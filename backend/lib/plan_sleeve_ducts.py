@@ -241,7 +241,7 @@ def _set_of(held: Dict[str, Any]) -> "P._Set":
 # ── one floor's marks ──────────────────────────────────────────────────────
 
 class _Duct:
-    __slots__ = ("trade", "sheet", "page", "at", "sheet_at", "w", "h", "d", "turn", "says", "tag", "note", "service", "alike", "reg", "short", "used", "more", "shape", "chute", "sizes", "unread")
+    __slots__ = ("trade", "sheet", "page", "at", "sheet_at", "w", "h", "d", "turn", "says", "tag", "note", "service", "alike", "reg", "short", "used", "more", "shape", "chute", "sizes", "unread", "loose")
 
     def __init__(self, **k):
         for n in self.__slots__:
@@ -357,6 +357,7 @@ class _Trades:
                      d=(m.get("d") or 0) * k or None, turn=float(m.get("turn") or 0.0), says=_said_of(m["says"], f), tag=m.get("tag"), note=" / ".join(m["lines"]), service=m.get("service"),
                      alike=[to_arch(*p, reg) for p in m.get("alike") or ()], reg=reg, short=short, more=m.get("more"), shape=m.get("shape"), chute=m.get("chute"),
                      sizes=[(x["kind"], tuple(x["size"])) for x in m["says"] if x.get("size")],
+                     loose=len(sh["floors"]) > 1 and all(not x["floors"] for x in m["says"]),
                      unread={x["way"] for x in m["says"] if x["kind"] == D.SMUDGED and (not x["floors"] or _number(f) in x["floors"])})
 
 
@@ -473,6 +474,19 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         """How far one duct's middle may stand from the other's: the drawings' own error, and half of what the two outlines differ by (they may lie flush)."""
         big = lambda x: max(x.w or 0, x.h or 0, x.d or 0)
         return P.SAME_PIPE_IN + sh["err_in"] + abs(big(m) - big(q)) / 2
+
+    def query(x, at, says, rest, m, q, sh):
+        """One yes or no of a person about one mark: does it come up through this slab."""
+        ident = f"duct:{f}:" + hashlib.sha1(f"{f}|{trade}|{round(at[0])}|{round(at[1])}|{x.note}".encode()).hexdigest()[:10]
+        said, size = str(answers.get(ident) or "").lower(), x.says.get(D.UP) or x.says.get(D.DOWN)
+        if said == "yes":
+            go.append({"m": m, "q": q, "at": at, "basis": "person", "text": f"{says}, and a person said that it goes through this slab here", "sh": sh, "doubt": []})
+        elif said == "no":
+            out(x.tag, what(x), x.sheet, x.sheet_at, at, f"{says}: a person said that it does not go through this slab here", True)
+        else:
+            ask.append({"id": ident, "text": f"Does the {_say(size) + ' ' if size else ''}{what(x)} come up through the {doc['floor']['slab']} here?", "why": says + rest, "sleeve_nos": [], "choices": None,
+                        "at_pt": [round(v, 2) for v in at], "answer": None})
+            out(x.tag, what(x), x.sheet, x.sheet_at, at, says + rest)
     pair: Dict[int, int] = {}
     if sh and ppi:
         near = sorted((math.dist(m.at, down_to(q)) / ppi, k, j) for k, m in enumerate(here) for j, q in enumerate(lows) if math.dist(m.at, down_to(q)) / ppi <= reach(m, q))
@@ -481,7 +495,10 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
                 pair[k] = j
     for k, m in enumerate(here):
         q = lows[pair[k]] if k in pair else None
-        if D.DOWN in m.says:
+        if m.loose and len(m.says) == 1 and (any(o.sheet == m.sheet and o.sheet_at == m.sheet_at for o in T.marks.get((b, trade), ())) or any(o["sheet"] == m.sheet for o, _why in T.unused.get((b, trade), ()))):
+            # one plan stands for both floors and its note names none: it goes one way only, and on which of the two it starts or ends, the plan cannot say
+            query(m, m.at, f"{m.sheet} is one plan for this floor and the floor below, and says {_ways(m.says)} without naming a floor", ": on which of them it starts or ends, the plan does not say", m, q, sh)
+        elif D.DOWN in m.says:
             text = f"{m.sheet} says {_ways(m.says)}" + (f", and {q.sheet}, the floor below, draws it at the same place and says {_ways(q.says)}" if q else "")
             go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors" if q else "up_dn_note", "text": text, "sh": sh, "doubt": []})
         elif q is not None:
@@ -522,22 +539,13 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
             near = sorted((math.dist(at, s[0]) / ppi, s) for s in T.spots.get((f, trade), ()) if math.dist(at, s[0]) / ppi <= r and (trade == SPRINKLER or size is None or size[0] == "round" or min(s[1]) >= min(size[1]) - DRAWN_IN))
             if near and (len(near) == 1 or near[1][0] - near[0][0] > P.NEARER_IN or math.dist(near[0][1][0], near[1][1][0]) / ppi <= P.ONE_PIPE_IN):
                 spot = near[0][1]
-        ident = f"duct:{f}:" + hashlib.sha1(f"{f}|{trade}|{round(at[0])}|{round(at[1])}|{q.note}".encode()).hexdigest()[:10]
-        said = str(answers.get(ident) or "").lower()
         if spot:
             go.append({"m": None, "q": q, "at": at, "basis": "both_floors", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}, and {spot[2]} draws a {'riser' if trade == SPRINKLER else 'crossed'} mark at the same place, without a note", "sh": sh, "doubt": []})
         elif not here_used:
             go.append({"m": None, "q": q, "at": at, "basis": "up_note", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}", "sh": sh,
                        "doubt": [f"only {q.sheet}, the floor below, shows it: no {trade} plan of this floor could be used, and the {what(q)} may step aside above the ceiling"]})
-        elif said == "yes":
-            go.append({"m": None, "q": q, "at": at, "basis": "person", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}, and a person said that it goes through this slab here", "sh": sh, "doubt": []})
-        elif said == "no":
-            out(q.tag, what(q), q.sheet, q.sheet_at, at, f"{q.sheet}, the floor below, says {_ways(q.says)}: a person said that it does not go through this slab here", True)
         else:
-            why = f"{q.sheet}, the floor below, says {_ways(q.says)} at this place, and the {trade} plan of this floor draws nothing there"
-            ask.append({"id": ident, "text": f"Does the {_say(q.says.get(D.UP)) + ' ' if q.says.get(D.UP) else ''}{what(q)} come up through the {doc['floor']['slab']} here?", "why": why, "sleeve_nos": [], "choices": None,
-                        "at_pt": [round(v, 2) for v in at], "answer": None})
-            out(q.tag, what(q), q.sheet, q.sheet_at, at, why)
+            query(q, at, f"{q.sheet}, the floor below, says {_ways(q.says)}", f" at this place, and the {trade} plan of this floor draws nothing there", None, q, sh)
     for x in T.lost.get((f, trade), ()):
         if D.DOWN in x["says"]:
             out(x["tag"], word[:-1] if trade == MECHANICAL else "sprinkler or standpipe riser", x["sheet"], x["at_sheet"], x["at"], f"\"{x['note']}\": {x['why']}")

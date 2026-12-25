@@ -399,6 +399,20 @@ def test_the_part_of_a_sheet_a_line_up_speaks_of():
     assert y0 > 1500 and y1 < 2600 and x0 < 500 and x1 > 1100
 
 
+@pytest.mark.parametrize("note, placed, asked", [('4" RISER UP', 0, 1), ('4" RISER DN', 0, 1), ('4" RISER UP/DN', 1, 0), ('3FL 4" RISER DN / 2FL 4" RISER UP', 1, 0)])
+def test_one_plan_for_two_floors_does_not_say_on_which_of_them_a_riser_starts(note, placed, asked):
+    sh = sheet(["2", "3"], [mark(300, 60, note, d=4)], trade="sprinkler")
+    d = floors([sh])["3"]
+    qs = [q for q in d["questions"] if q["id"].startswith("duct:")]
+    assert (len(d["ducts"]), len(qs)) == (placed, asked)
+    if asked:
+        assert reasons(d) and "one plan for this floor and the floor below" in qs[0]["why"]
+        r, = floors([sh], {qs[0]["id"]: "yes"})["3"]["ducts"]
+        assert r["basis"] == "person" and r["size"]["text"] == '4"'
+        no = floors([sh], {qs[0]["id"]: "no"})["3"]
+        assert not no["ducts"] and not reasons(no) and reasons(no, True)
+
+
 @pytest.mark.parametrize("tags, open_", [(("KE 1", "KE 1"), 0), (("KE 1", "KE 2"), 1), ((None, None), 1)])
 def test_a_duct_below_that_cannot_be_placed_is_the_one_of_its_name_and_size_on_this_floor(tags, open_, monkeypatch):
     monkeypatch.setattr(P._Set, "shift", lambda self, a, b: None)                 # nothing proves how the one plan lies under the other
