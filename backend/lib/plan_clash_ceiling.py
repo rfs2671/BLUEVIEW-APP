@@ -10,7 +10,8 @@ draws the sideways pipes that lie UNDER the floor of the sheet; then the same ci
                   where the set shows that it draws a pipe going down with an open circle and this circle is closed, and the floor above draws the
                   pipe at the same place: it goes up from here
     the turn      a sideways pipe of the sheet ends at the circle
-    the floor below   its plan of the same kind of pipes is in the set, lies on this one, and draws no pipe at the place: nothing comes up from there
+    the floor below   its plan of the same kind of pipes is in the set (a plan that draws water for water, gas for gas: the drains under the lowest
+                  floor are no plan of its water pipes), lies on this one, and draws no pipe at the place: nothing comes up from there
     the ceiling   the set itself shows where its sideways pipes hang (`hangs`): the pipes that turn DOWN out of a sideways pipe stand on their own
                   floor when it hangs under the ceiling, and are in the walls of that floor; the pipes that turn UP are not, and stand anywhere on it.
                   If the sideways pipes lay under the floor it would be the other way round. The difference has to be more than chance
@@ -44,6 +45,19 @@ def family(r: dict) -> Optional[str]:
     if any(w in s for w in ("sanitary", "waste", "soil", "drain")) and "storm" not in s:
         return "other" if "vent" in str(r.get("tag_system") or "").lower() else "drain"
     return "other" if any(w in s for w in ("vent", "storm", "water", "gas")) else None
+
+
+_SERVICES = {"drain": ("sanitary", "waste", "soil", "drain"), "vent": ("vent",), "storm": ("storm",), "water": ("water",), "gas": ("gas",)}
+
+
+def services(r: dict) -> frozenset:
+    """What runs in this pipe, one by one: drain, vent, storm, water, gas. A plan of the drains under a floor says nothing about the gas and the water."""
+    own = str(r.get("tag_system") or r.get("system") or "").lower()
+    words = [own, *(str(v or "").lower() for k in ("pipe_systems", "systems") for v in r.get(k) or [])]
+    if not any(words):
+        words = [str(v or "").lower() for v in r.get("group_systems") or []]
+    got = {k for w in words for k, ws in _SERVICES.items() if any(q in w for q in ws) and not (k == "drain" and ("storm" in w or "vent" in w))}
+    return frozenset(got)
 
 
 def said(r: dict) -> frozenset:
@@ -108,7 +122,7 @@ class Below:
     def __init__(self, ctx: "M.Ctx", track: Any, read: Sequence[Dict[str, Any]]):
         from lib import plan_clash_concrete as X
         self.read = {str(q["page"]["page_id"]): q for q in read}
-        self.pipes: Dict[str, List[Tuple[float, float, Optional[str], Optional[str]]]] = defaultdict(list)
+        self.pipes: Dict[str, List[Tuple[float, float, Optional[str], Optional[str], frozenset]]] = defaultdict(list)
         self.under: Dict[str, bool] = {}
         titles = {str(p.get("page_id")): p.get("sheet_title") for p in ctx.pages}
         for r in ctx.plumbing:
@@ -118,9 +132,9 @@ class Below:
             k = ctx.page_scale.get(pid, 1.0)
             kind = r.get("record_type", "stack")
             if kind == "stack" and r.get("stack_at"):
-                self.pipes[pid].append((r["stack_at"][0] * k, r["stack_at"][1] * k, family(r), r.get("tag_id")))
+                self.pipes[pid].append((r["stack_at"][0] * k, r["stack_at"][1] * k, family(r), r.get("tag_id"), services(r)))
             elif kind == "pipe_symbols":
-                self.pipes[pid] += [(q["x"] * k, q["y"] * k, family(q), None) for key in ("symbols", "unread", "unproven") for q in r.get(key) or [] if isinstance(q, dict) and "x" in q and "y" in q]
+                self.pipes[pid] += [(q["x"] * k, q["y"] * k, family(q), None, services(q)) for key in ("symbols", "unread", "unproven") for q in r.get(key) or [] if isinstance(q, dict) and "x" in q and "y" in q]
             else:
                 continue
             self.under[pid] = r.get("level") == "BELOW_SLAB"
@@ -135,19 +149,19 @@ class Below:
 
     def goes_on(self, pid: str, r: dict, ppi: float) -> bool:
         """Whether the plan of the floor over this one draws the same kind of pipe at this place."""
-        fl, fam = self.floors.get(pid) or [], family(r)
+        fl, fam, mine = self.floors.get(pid) or [], family(r), services(r)
         k = self.order.index(fl[0]) + 1 if len(fl) == 1 and fl[0] in self.order else 0
         if not fam or not 0 < k < len(self.order):
             return False
         for q, f in self.floors.items():
             if self.order[k] in f and not self.under[q]:
                 mv = self._move(pid, q)
-                if mv is not None and any(f2 == fam and math.dist((u - mv[0], v - mv[1]), r["_xy"]) <= SAME_IN * ppi for u, v, f2, _t in self.pipes[q]):
+                if mv is not None and any(f2 == fam and mine & k2 and math.dist((u - mv[0], v - mv[1]), r["_xy"]) <= SAME_IN * ppi for u, v, f2, _t, k2 in self.pipes[q]):
                     return True
         return False
 
-    def _sheets(self, pid: str, fam: str) -> List[str]:
-        """The sheets of the floor under this one that draw this kind of pipe; [] when that floor is not known or not drawn."""
+    def _sheets(self, pid: str, r: dict) -> List[str]:
+        """The sheets of the floor under this one when they draw every kind of this pipe; [] when that floor is not known, or not drawn for one of them."""
         fl = self.floors.get(pid) or []
         if len(fl) != 1 or fl[0] not in self.order:
             return []
@@ -156,16 +170,17 @@ class Below:
             got = [q for q, f in self.floors.items() if self.order[k - 1] in f and not self.under[q]]
         else:
             got = [q for q in self.pipes if self.under[q]]
-        return got if any(p[2] == fam for q in got for p in self.pipes[q]) else []
+        mine = services(r)
+        return got if mine and mine <= {k for q in got for p in self.pipes[q] for k in p[4]} else []
 
     def _tags(self, a: str, b: str) -> Optional[Tuple[float, float]]:
         """The move from `a` to `b` that the pipes with the same tag on both agree on."""
         votes: List[Tuple[float, float, str]] = []
         at = defaultdict(list)
-        for x, y, _f, tag in self.pipes[b]:
+        for x, y, _f, tag, _k in self.pipes[b]:
             if tag:
                 at[tag].append((x, y))
-        for x, y, _f, tag in self.pipes[a]:
+        for x, y, _f, tag, _k in self.pipes[a]:
             votes += [(u - x, v - y, tag) for u, v in at.get(tag, ())]
         tags = {t for *_d, t in votes}
         best: set = set()
@@ -218,7 +233,7 @@ class Below:
     def nothing(self, pid: str, r: dict, ppi: float) -> bool:
         """PROOF that no pipe comes up from the floor below at this pipe's place."""
         fam = family(r)
-        got = self._sheets(pid, fam) if fam else []
+        got = self._sheets(pid, r) if fam else []
         if not got:
             return False
         for q in got:
@@ -226,7 +241,7 @@ class Below:
             if mv is None:
                 return False
             x, y = r["_xy"][0] + mv[0], r["_xy"][1] + mv[1]
-            if any(math.dist((u, v), (x, y)) <= (SAME_IN if f in (fam, None) else SAME_ANY_IN) * ppi for u, v, f, _t in self.pipes[q]):
+            if any(math.dist((u, v), (x, y)) <= (SAME_IN if f in (fam, None) else SAME_ANY_IN) * ppi for u, v, f, _t, _k in self.pipes[q]):
                 return False
         return True
 

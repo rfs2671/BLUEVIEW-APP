@@ -148,6 +148,40 @@ def test_the_lowest_floor_keeps_its_pipes_when_no_plan_of_the_pipes_under_it_is_
     assert (1, (200, -90)) in spots(b, items)
 
 
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("over,below,left_out", [
+    ("gas", ("storm",), False), ("cold water", ("storm", "sanitary"), False), ("hot water return", ("storm",), False), ("vent", ("storm", "sanitary"), False), ("storm", ("vent", "cold water"), False),
+    ("gas", ("cold water", "gas"), True), ("cold water", ("hot water", "storm"), True), ("vent", ("vent",), True), ("storm", ("storm drain",), True)])
+def test_only_a_plan_that_draws_this_kind_of_pipe_says_that_none_comes_up(seed, over, below, left_out):
+    """The plan of the drains and storm pipes under the lowest floor is no plan of its gas and its water: a gas pipe on that floor stays on the list."""
+    rnd = random.Random(seed)
+    b, truth = hung(system="vent", each=4, rnd=rnd)
+    lo = min(b.pages)
+    b.pages[0] = O.plan()                                                    # one more sheet, under the lowest floor, with pipes in the walls only
+    at = rnd.choice([q for q in FLOOR if q not in {t[1] for t in truth}])
+    r = b.pipe(lo, at, "up", "G-9", tag_system=over)
+    b.sideways(lo, at, rnd.choice(WALL))
+    for k, q in enumerate(rnd.sample(WALL, 6)):
+        b.pipe(0, q, "up", f"U-{k}", tag_system=below[k % len(below)], level="BELOW_SLAB")
+    b.rows = [dict(q, plumbing_page_id="P90") if q["plumbing_page_id"] == "P0" else q for q in b.rows]
+    b.pages[90] = b.pages.pop(0)
+    rows, ctx = b.rows, None
+    from lib import plan_clash_concrete as X
+    pages = [{"page_id": f"P{f}", "sheet_number": f"P-2{f}", "sheet_title": "UNDERGROUND SANITARY & STORM PLAN" if f == 90 else f"{R.FO.nth(f).upper()} PLUMBING PLAN"} for f in b.pages]
+    ctx = M.Ctx(plumbing=rows, pages=pages, open_page=lambda q: None, facts={"labels": {}})
+    under = CE.Below(ctx, rows[0].get("track"), [])
+    under._ways = {(f"P{lo}", "P90"): (0.0, 0.0)}
+    assert X.floors_of(pages[0]["sheet_title"]) == [str(lo)] and under.under["P90"]
+    assert under.nothing(f"P{lo}", dict(r, _xy=r["stack_at"]), 1.5) == left_out
+
+
+def test_what_runs_in_a_pipe_is_read_one_by_one():
+    said = {"gas": ["gas"], "hot water return": ["water"], "storm drain": ["storm"], "sanitary": ["drain"], "sanitary vent": ["vent"], "soil": ["drain"], None: []}
+    for word, want in said.items():
+        assert sorted(CE.services({"tag_system": word})) == want == sorted(CE.services({"system": word}))
+    assert CE.services({"tag_system": "sanitary", "pipe_systems": ["sanitary", "vent"]}) == {"drain", "vent"}
+
+
 def test_a_floor_missing_from_the_set_proves_nothing_about_the_one_above_it():
     b, truth = hung()
     b.rows = [r for r in b.rows if r["plumbing_page_id"] != "P2"]
@@ -268,7 +302,7 @@ def test_the_sentence_is_plain():
 def _below(pipes, on=(), ppi=1.5):
     """What the sheets draw, {sheet: [(x, y, tag)]}, and the architect's plan and offset of those that lie on one."""
     u = CE.Below.__new__(CE.Below)
-    u.pipes = {k: [(x, y, "drain", t) for x, y, t in v] for k, v in pipes.items()}
+    u.pipes = {k: [(x, y, "drain", t, frozenset(["drain"])) for x, y, t in v] for k, v in pipes.items()}
     u.read = {k: {"arch": a, "offset": o, "ppi": ppi} for k, (a, o) in dict(on).items()}
     u._moves, u._ways = {}, {}
     return u
