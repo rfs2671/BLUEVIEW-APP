@@ -11,6 +11,8 @@ import re
 from collections import defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 #: two places are one spot of the building when each of their outlines has its partner this near (in)
 SPOT_IN = 27.0
 _WORST = {"flag": 0, "within_tolerance": 1, "plan_difference": 2}
@@ -31,13 +33,16 @@ def _few(a: Sequence[tuple], b: Sequence[tuple]) -> Optional[Dict[str, float]]:
     small = min(len(a), len(b))
     if small < 2:
         return None
+    kinds = {k: i for i, k in enumerate(dict.fromkeys(m[0] for m in a + b))}
+    col = lambda s, f: np.array([f(m) for m in s], dtype=float)                                                    # noqa: E731
+    alike = col(a, lambda m: kinds[m[0]])[:, None] == col(b, lambda m: kinds[m[0]])[None, :]
+    for k in (0, 1):
+        alike &= np.abs(col(a, lambda m: m[2][k])[:, None] - col(b, lambda m: m[2][k])[None, :]) <= 3.0
+    X, Y = (col(b, lambda m: m[1][k])[None, :] - col(a, lambda m: m[1][k])[:, None] for k in (0, 1))
+    mate, x, y = np.nonzero(alike)[0], X[alike], Y[alike]
     votes: List[Tuple[int, float, float]] = []
-    for p in a:
-        for q in b:
-            dx, dy = q[1][0] - p[1][0], q[1][1] - p[1][1]
-            n = sum(any(m[0] == o[0] and abs(m[2][0] - o[2][0]) <= 3.0 and abs(m[2][1] - o[2][1]) <= 3.0 and
-                        math.hypot(o[1][0] - m[1][0] - dx, o[1][1] - m[1][1] - dy) <= 3.0 for o in b) for m in a)
-            votes.append((n, dx, dy))
+    for dx, dy in zip(X.ravel().tolist(), Y.ravel().tolist()):
+        votes.append((len(set(mate[np.hypot(x - dx, y - dy) <= 3.0].tolist())), dx, dy))
     n, dx, dy = max(votes)
     if n < small or any(2 * v[0] > n and math.hypot(v[1] - dx, v[2] - dy) > 6.0 for v in votes):
         return None

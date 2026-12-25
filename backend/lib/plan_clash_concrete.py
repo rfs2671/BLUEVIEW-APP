@@ -1738,7 +1738,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                             continue            # a ceiling pipe hangs under the slab above: the beams there are NOT checked
                         pieces = []
                         for kind_, i, ptsl, system in C._pieces(prow):
-                            if C.path_poly_dist(ptsl, e["polygon_a"]) > 0:
+                            if not C.path_near_poly(ptsl, e["polygon_a"]) or C.path_poly_dist(ptsl, e["polygon_a"]) > 0:
                                 continue
                             pieces.append({"piece": kind_, "index": i, "points": [[round(p[0], 2), round(p[1], 2)] for p in ptsl],
                                            "system": system or "unknown",

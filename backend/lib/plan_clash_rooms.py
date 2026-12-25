@@ -487,10 +487,13 @@ def _bases(S: np.ndarray, long_in: float, ppi: float, most: int = 6) -> List[flo
     """The directions of the lines at least `long_in` long, the longest first."""
     L = _lengths(S) / ppi if len(S) else np.zeros(0)
     out: List[float] = []
-    for k in np.argsort(-L, kind="stable"):
-        if L[k] < long_in or len(out) >= most:
+    long_ = np.flatnonzero(L >= long_in)
+    if not len(long_):
+        return out
+    long_ = long_[np.argsort(-L[long_], kind="stable")]
+    for a in _angles(S[long_]).tolist():
+        if len(out) >= most:
             break
-        a = float(_angles(S[k][None])[0])
         if all(abs((a - b + 90.0) % 180.0 - 90.0) > 2.0 for b in out):
             out.append(a)
     return out

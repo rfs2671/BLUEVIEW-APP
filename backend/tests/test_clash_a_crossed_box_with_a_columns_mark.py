@@ -93,3 +93,17 @@ def test_offices_with_marks_of_their_own_letters(tmp_path):
         f = rng.choice(["P", "K", "SC", "Q"])
         others = "".join(column(x, y) + word(x + 20, y, f"{f}{n}") for n, (x, y) in enumerate(((150, 150), (150, 420), (700, 150)), 1))
         assert kinds(tmp_path, others + crossed(500, 330, 27, 27) + word(524, 330, f"{f}9")) == ["column"], f
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_a_hole_with_a_column_standing_in_it_stays_a_hole(tmp_path, seed):
+    """No column is drawn in a column: the mark names the one that stands there, and the hole round it is not lost."""
+    rng = random.Random(seed)
+    w, h = rng.uniform(24, 40) * P, rng.uniform(24, 40) * P
+    cw, ch = rng.uniform(11, 14), rng.uniform(15, 26)
+    dx, dy = rng.choice([0, w / 2 - 3, -w / 2 + 3]), rng.choice([0, h / 3, -h / 3])
+    body = OTHERS + crossed(500, 330, w, h) + column(500 + dx, 330 + dy, cw, ch) + word(500 + w / 2 + 11, 330, "C7")
+    got = SC.read_concrete(sheet(tmp_path, body))
+    near = [e for e in got["elements"] if abs(SC._bbox_of(e["polygon"])[0] - 500) < 60 and abs(SC._bbox_of(e["polygon"])[1] - 330) < 60]
+    assert not any(e["attrs"].get("crossed_box") for e in near)
+    assert any(e["element"] == "slab_opening" for e in near)

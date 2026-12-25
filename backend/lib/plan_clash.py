@@ -258,7 +258,32 @@ def path_poly_dist(points: Sequence[Sequence[float]], poly) -> float:
     if len(pts) == 1:
         return 0.0 if point_in_poly(pts[0], poly) else min(
             point_seg_dist(pts[0], a, b) for a, b in _edges(poly))
-    return min(seg_poly_dist(a, b, poly) for a, b in zip(pts, pts[1:]))
+    # the nearest pieces first: a piece whose own box is further from the polygon's box than what was already measured cannot be nearer
+    xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    least = []
+    for a, b in zip(pts, pts[1:]):
+        dx = max(x0 - max(a[0], b[0]), min(a[0], b[0]) - x1, 0.0)
+        dy = max(y0 - max(a[1], b[1]), min(a[1], b[1]) - y1, 0.0)
+        least.append((math.hypot(dx, dy) - _EPS, a, b))
+    best = math.inf
+    for low, a, b in sorted(least, key=lambda t: t[0]):
+        if low >= best:
+            break
+        best = min(best, seg_poly_dist(a, b, poly))
+        if best == 0.0:
+            break
+    return best
+
+
+def path_near_poly(points: Sequence[Sequence[float]], poly, reach: float = 0.0) -> bool:
+    """False when the box round the path is further than `reach` from the box round the polygon: then `path_poly_dist` is more than `reach` too."""
+    pts = [p for p in points if p is not None]
+    if not pts:
+        return False
+    more = reach + 2 * _EPS
+    return (min(p[0] for p in pts) <= max(q[0] for q in poly) + more and max(p[0] for p in pts) >= min(q[0] for q in poly) - more
+            and min(p[1] for p in pts) <= max(q[1] for q in poly) + more and max(p[1] for p in pts) >= min(q[1] for q in poly) - more)
 
 
 def boundary_dist(p, poly) -> float:
