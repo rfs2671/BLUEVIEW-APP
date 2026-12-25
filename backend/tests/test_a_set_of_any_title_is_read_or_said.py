@@ -140,9 +140,16 @@ def test_a_count_of_the_whole_set_says_nothing_of_a_floor():
 # ── the structure step says which framing plans are counted ───────────────
 
 def test_a_framing_plan_the_structure_step_refuses_is_named_and_shortens():
-    pages = the_set("AS", but={"A-102": "2ND THRU 4TH FLOOR PLAN"})
+    pages = the_set("AS", but={"A-102": None})
     group, what = said(pages)["S-102"]
     assert group == "named" and "no architectural plan is titled for its floor alone" in what and "S" in short(pages)
+
+
+def test_one_plan_titled_for_several_floors_carries_the_framing_of_each():
+    """The typical floor ruling: an architectural plan titled for floors 2 to 4 is the plan of each floor its title names."""
+    pages = the_set("AS", but={"A-102": "2ND THRU 4TH FLOOR PLAN"})
+    assert said(pages)["S-102"] == ("used", "the framing plan")
+    assert ("S-102", "A-102") in [(x["s"]["sheet_number"], x["a"]["sheet_number"]) for x in S.pairing_of(pages)["pairs"]]
 
 
 def test_property_every_framing_plan_is_used_exactly_when_it_is_paired():
@@ -282,7 +289,7 @@ def test_a_floor_another_drawing_set_holds_is_said_with_that_sheet():
 
 def test_framing_lent_to_a_second_set_is_judged_by_that_sets_own_plans():
     filed = the_set("AS")
-    second = [dict(p, file_name="TWO.pdf", file_id="g") for p in the_set("A", but={"A-102": "2ND THRU 3RD FLOOR PLAN", "A-103": None})]
+    second = [dict(p, file_name="TWO.pdf", file_id="g") for p in the_set("A", but={"A-102": None})]
     e = {x["name"]: x for x in L.ledger(filed + second, [("filed", filed), ("second", second)])}
     assert e["S-101"]["short"] == {"filed": [], "second": []}
     assert e["S-102"]["group"] == "used" and e["S-102"]["short"] == {"filed": [], "second": ["S"]}

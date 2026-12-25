@@ -76,6 +76,22 @@ def test_on_two_drawings_each_level_is_lined_up_on_its_own_drawing():
     assert {p["s"]["sheet_number"]: p["a_view"][0] for p in got["pairs"] if "a_view" in p} == {"S-102.00": (0, 20, 90, 90), "S-103.00": (0, 0, 10, 10)}
 
 
+def test_a_framing_plan_refused_for_what_the_plan_draws_is_named(monkeypatch):
+    """The page list pairs by the titles alone and calls the sheet used: the reading names it, so no total stands as whole."""
+    from lib import plan_set_health as H, plan_sheet_kind as K, plan_structural as ST
+    monkeypatch.setattr(K, "drawings_reader", lambda open_page: lambda p: [("ROOF",), ()])
+    pages = [pg("S-101.00", "FIRST FLOOR FRAMING PLAN"), pg("S-102.00", "ROOF FRAMING PLAN"),
+             pg("S-103.00", "BULKHEAD FRAMING PLAN")] + ARCH
+
+    def open_page(p):
+        raise ValueError("not read here")
+    out = ST.run_track(pages, open_page, track="filed")
+    items = H.unread_list(H.structure_not_read({"filed": out}))
+    said = {u["sheet"]: u for u in items}
+    assert "caption" in said["S-103.00"]["why"] and "not counted" in said["S-103.00"]["why"] and said["S-103.00"]["quantity"]
+    assert sum(u["sheet"] == "S-103.00" for u in items) == 1
+
+
 def test_a_key_or_a_detail_is_not_a_second_drawing(monkeypatch):
     from types import SimpleNamespace as N
     from lib import plan_scale, plan_sheet_kind as K

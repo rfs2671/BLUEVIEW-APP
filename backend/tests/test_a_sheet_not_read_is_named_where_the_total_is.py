@@ -72,4 +72,4 @@ def test_the_whole_structure_step_failing_is_named_per_track():
 
 def test_the_routes_read_the_one_list():
     src = (Path(__file__).resolve().parent.parent / "server.py").read_text(encoding="utf-8")
-    assert src.count("await _sheet_not_read_items(") == 3 and "structure_not_read(structure_results)" in src
+    assert src.count("_sheet_not_read_items(") == 4 and "structure_not_read(structure_results)" in src

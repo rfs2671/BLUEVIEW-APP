@@ -1735,8 +1735,17 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                 unread.append({"sheet": sn, "reason": sheet_failed(failures, p, "schedule", e)})
     summary = {"track": track, "offset": pairing["offset"], "pairs": [], "refused": [],
                "schedule_rows": len(schedule), "sheet_failures": failures}
+    # refused for what its architectural plan DRAWS: the page list pairs by the titles alone and calls the sheet used, so it is
+    # named here (a refusal its titles already give is the page list's to name)
+    def which(p):
+        return p.get("page_id"), p.get("file_name"), p.get("page_number"), p.get("sheet_number")
+    by_title = {which(r["page"]) for r in pairing_of(pages)["refused"]}
     for r in pairing["refused"]:
         summary["refused"].append({"sheet": r["page"].get("sheet_number"), "reason": r["reason"]})
+        if which(r["page"]) not in by_title:
+            failures.append({"sheet": r["page"].get("sheet_number"), "file_name": r["page"].get("file_name"),
+                             "page_number": r["page"].get("page_number"), "step": "framing",
+                             "why": f"{r['reason']}: its framing is not counted", "error": None})
     summary["refused"] += unread
     staged: List[tuple] = []
     kept: List[Optional[str]] = []

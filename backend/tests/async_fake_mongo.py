@@ -210,6 +210,8 @@ class AsyncFakeCollection:
                     cur[parts[-1]] = v
                 for k in (update.get("$unset") or {}):
                     d.pop(k, None)
+                for k, v in (update.get("$inc") or {}).items():
+                    d[k] = (d.get(k) or 0) + v
                 # $push, with or without $each, on a top-level or dotted list.
                 for k, v in (update.get("$push") or {}).items():
                     cur = d
@@ -221,6 +223,14 @@ class AsyncFakeCollection:
                 self.writes.append(("update", d.get("_id")))
                 return _Result(matched_count=1, modified_count=1, upserted_id=None)
         return _Result(matched_count=0, modified_count=0, upserted_id=None)
+
+    async def find_one_and_update(self, flt, update, **kw):
+        """The row after the update (server._claim_try asks for it so), or None."""
+        found = next((d for d in self.docs if matches(d, flt)), None)
+        if found is None:
+            return None
+        await self.update_one({"_id": found["_id"]}, update)
+        return copy.deepcopy(found)
 
     async def update_many(self, flt, update, **kw):
         n = 0
