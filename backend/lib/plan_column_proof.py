@@ -554,7 +554,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
               "structural_sheets": list(pg["sheets"]) if pg else [], "rep": reps[k], "has_plan": pg is not None,
               "columns": [], "architect_only": [], "at_skipped": [], "pieces": [],
               # every concrete body the architect paints on this floor (the furring and board on their faces are framing
-              # whatever the structural plan says of the bodies: plan_takeoff_trades.column_lines)
+              # whatever the structural plan says of the bodies: plan_takeoff_trades.proven_column_lines)
               "arch_rows": list(rows)}
         floors[k] = fl
         bodies = []

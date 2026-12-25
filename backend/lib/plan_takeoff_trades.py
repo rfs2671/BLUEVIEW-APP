@@ -1,6 +1,6 @@
 """THE TAKEOFF'S TRADE SHEETS FROM THE STORED PASS ROWS: walls, plumbing
 stacks, structure; and a painted plan's columns on the concrete (formwork) and
-sheetrock (exposed faces, wrap) sheets (column_lines).
+sheetrock (exposed faces, wrap) sheets (proven_column_lines).
 
 The glyph counts, areas and legend symbols of lib.plan_takeoff_export are
 bound by the chat's answer gate (plan_search.answer_is_grounded). The three
@@ -51,19 +51,25 @@ from __future__ import annotations
 from lib.plan_sheet_roles import typical_label
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+
+from lib import plan_column_certificate as CERT
 
 WALLS = "Walls"
 STACKS = "Plumbing stacks"
 STRUCTURE = "Structure"
 #: the columns of a painted plan, by the trade that builds round them: the concrete trade forms them, the sheetrock trade
-#: wraps their exposed faces (column_lines)
+#: wraps their exposed faces (proven_column_lines)
 CONCRETE = "Concrete"
 SHEETROCK = "Sheetrock"
 TRADE_SHEETS = (WALLS, STACKS, STRUCTURE, CONCRETE, SHEETROCK)
 
 VERIFIED, REFUSED = "Verified", "Refused"
+#: a line about something that IS in the numbers and worth a person's look: never among what was left out
+CHECK = "Counted - please check"
+#: looked at, and shown to be something else than what is counted: in no number, and no question for a person
+SETTLED = "Left out - settled"
 #: no takeoff line carries this status any more: square feet from a floor-to-floor were removed
 #: (Roy, 2026-12-15). Kept only so old imports do not break.
 CONFIRMED = "Operator-confirmed height"
@@ -1126,28 +1132,506 @@ def _detail(r: dict) -> str:
     return ""
 
 
+#: the item of a concrete column line, before its size (lib.plan_takeoff_plain builds its rows from the floor lines)
+COLUMN_ITEM = "Concrete column"
+#: the columns of a set together, whatever their size: a sum of the lines above it, never added to them
+ALL_COLUMNS = "All concrete columns"
+#: the note of a refused line that stands for a floor with no number at all (the By floor page then says "not counted")
+NO_NUMBER = "no number for this floor"
+#: in the note of a size's line on a floor where some counted column has no settled size
+NOT_IN_FIGURE = "are not in this figure"
+#: columns the outline reader placed where no count by mark exists: always "at least"
+OUTLINE_ITEM = COLUMN_ITEM + " counted from outlines"
+_COLUMN_METHOD = "columns counted by their schedule mark on the structural plan; size from the column schedule"
+
+
+_ALIKE = {"outline_without_mark": ("outline on {sheet} is drawn like a column, {size}, and carries no mark",
+                                   "outlines on {sheet} are drawn like columns, {size}, and carry no mark"),
+          "outline_other_size": ("outline on {sheet} is drawn like a column, {size}, not in the schedule, and carries no mark",
+                                 "outlines on {sheet} are drawn like columns, {size}, not in the schedule, and carry no mark"),
+          "plain_outline": ("plain outline of a column's size, {size}, on {sheet} carries no mark: is it a column",
+                            "plain outlines of a column's size, {size}, on {sheet} carry no mark: are they columns"),
+          "in_schedule_box": ("outline on {sheet}, {size}, stands inside the column schedule's table and is not counted",
+                              "outlines on {sheet}, {size}, stand inside the column schedule's table and are not counted")}
+#: what is named and does not unfinish a floor, one line a kind: (words, whether the places are given)
+_SAID = {"bubble": ("in a plain circle on {sheet}, and the schedule gives no round size for that mark: read as a grid, detail or view "
+                    "bubble and not counted", True),
+         "dashed": ("drawn broken on {sheet}: a column under or over this slab, not counted on this floor", True),
+         "mark_in_words": ("printed on {sheet} in a line of words, with no column outline at it: not taken as a column", True),
+         "scheduled_one_side_not_found": ("starts or ends at this floor in the schedule and {sheet} shows no column with that mark: not "
+                                          "counted on this floor", False),
+         "number_not_taken_as_mark": ("", False)}
+#: so many places in one line at most: a longer list goes on in the next line, and a settled kind says how many more there are
+PLACES_A_LINE, PLACES_SETTLED = 100, 12
+
+
+def floor_words(level: str) -> str:
+    """"FLOOR_4" -> "4th floor", "ELEVATOR_BULKHEAD" -> "Elevator bulkhead"."""
+    m = re.fullmatch(r"FLOOR_(\d+)", str(level))
+    if not m:
+        return str(level).replace("_", " ").capitalize()
+    n = int(m.group(1))
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} floor"
+
+
+def _in_line(words: str) -> str:
+    return words[:1].lower() + words[1:]
+
+
+def _and(names: Sequence[str]) -> str:
+    names = list(names)
+    return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1] if names else ""
+
+
+def _spots(named: Sequence[dict]) -> str:
+    """Where things stand on their sheet, as a person measures it on the print."""
+    got = []
+    for n in named:
+        try:
+            got.append((float(n["at"][0]) / 72, float(n["at"][1]) / 72))
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+    if not got:
+        return ""
+    (x, y), more = got[0], got[1:]
+    return f" (on the sheet {x:.1f} in from the left, {y:.1f} in from the top" + \
+        ("; then " + "; ".join(f"{x:.1f}, {y:.1f}" for x, y in more) if more else "") + ")"
+
+
+def _some_spots(named: Sequence[dict], n: int) -> str:
+    """The first places of a settled kind, and how many more there are."""
+    got = _spots(named[:PLACES_SETTLED])
+    return got[:-1] + (f"; and {n - PLACES_SETTLED} more" if n > PLACES_SETTLED else "") + ")" if got else ""
+
+
+def _mark_order(m: str):
+    d = re.search(r"\d+", m)
+    return (re.sub(r"\d.*", "", m), int(d.group()) if d else 0, m)
+
+
+def _level_order(level: str):
+    m = re.fullmatch(r"FLOOR_(\d+)", str(level))
+    return (1, int(m.group(1)), "") if m else (0 if level in ("CELLAR", "FOUNDATION") else 2, 0, str(level))
+
+
+def _sizes(by_size: Dict[str, int]) -> str:
+    return ", ".join(f"{z} ({n})" for z, n in sorted(by_size.items(), key=lambda t: (-t[1], t[0])))
+
+
+def _is_outline_column(r: dict) -> bool:
+    return (r.get("record_type") == "structure" and r.get("element") == "column"
+            and (r.get("attrs") or {}).get("system") == "concrete_column")
+
+
+def _s_sheet(r: dict) -> str:
+    return str((r.get("s_sheet") or {}).get("sheet_number") or "")
+
+
+def _below_words(r: dict) -> str:
+    """How an outline the reader takes for a column under the slab is drawn, as it was measured: that it is under the slab is said only
+    where its outline is broken and it is hatched too."""
+    cover = (r.get("attrs") or {}).get("outline_cover")
+    if isinstance(cover, (int, float)) and cover >= 0.95:
+        return "hatched inside a whole outline, of this floor or of the one below"
+    if (r.get("evidence") or {}).get("hatch_strokes"):
+        return "drawn broken and hatched, as a column under the slab is"
+    return "drawn another way than the columns of this floor"
+
+
+def _middle(r: dict) -> Optional[Tuple[float, float]]:
+    """The middle of a row's outline on its structural sheet, in points."""
+    p = r.get("polygon_s") or []
+    return (sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p)) if p else None
+
+
+def _outline_columns(rows: Sequence[dict], col: dict, row: dict, label: str, sched_why: str):
+    """(lines, refused, unfinished) for the columns the outline reader placed on floors no count by mark holds. Nothing proves
+    such a number whole: it is "at least", with the floors and the reason."""
+    floors = {str(lv): f for lv, f in (col.get("floors") or {}).items() if isinstance(f, dict)}
+    read = {s for f in floors.values() for s in str(f.get("sheet") or "").split(", ") if s}
+    mine = [r for r in rows if str(r.get("level") or "") not in floors and _s_sheet(r) not in read]
+    lines, refused, unfinished = [], [], []
+    here: Dict[Tuple[str, str], int] = defaultdict(int)
+    unplaced: Dict[Tuple[str, str], int] = defaultdict(int)
+    below: Dict[Tuple[str, str], Dict[Tuple[str, str], list]] = defaultdict(lambda: defaultdict(list))
+    for r in mine:
+        k = (str(r.get("level") or ""), _s_sheet(r))
+        if (r.get("attrs") or {}).get("drawn_as") == "below":
+            below[k][_below_words(r), str((r.get("attrs") or {}).get("size_in") or "")].append(r)
+        elif r.get("placement") == "placed" and registration_ok(r.get("registration"))[0]:
+            here[k] += 1
+        else:
+            unplaced[k] += 1
+    item = OUTLINE_ITEM
+    for (lv, ssh), n in sorted(here.items(), key=lambda t: _level_order(t[0][0])):
+        why = sched_why or "this floor was not counted by mark"
+        lines.append(TLine(STRUCTURE, item, "", "Count", floor_words(lv), ssh, label, float(n), "ea",
+                           "outlines drawn like concrete columns on the structural plan, with no mark read", ssh, "", VERIFIED,
+                           "at least this many on this floor"))
+    if lines:
+        unfinished.append(f"counted from drawn outlines, not by mark, on the "
+                          f"{_and(list(dict.fromkeys(_in_line(l.level) for l in lines)))} ({why})")
+    def left(lv, ssh, n, said):
+        refused.append(TLine(STRUCTURE, item, "", "Count", floor_words(lv), ssh, label, None, "ea", "", ssh, "", REFUSED, "",
+                             f"Columns, {_in_line(floor_words(lv))}: {n} outline{'s' if n > 1 else ''} on {ssh} {said}."))
+    for (lv, ssh), n in sorted(unplaced.items(), key=lambda t: _level_order(t[0][0])):
+        left(lv, ssh, n, "drawn like columns could not be placed on the architect's plan and are not counted")
+    for (lv, ssh), by in sorted(below.items(), key=lambda t: _level_order(t[0][0])):
+        for why in dict.fromkeys(w for w, _z in by):
+            groups = {z: rs for (w, z), rs in by.items() if w == why}
+            each = "; ".join(f"{len(rs)} at {z + ' in' if z else 'a size not read'}{_spots([{'at': _middle(q)} for q in rs])}" for z, rs in sorted(groups.items()))
+            left(lv, ssh, sum(map(len, groups.values())), f"{why}, not counted on this floor: {each}")
+    if lines:
+        # a structural plan nothing was read from: its columns are in no number
+        used = {l.sheet for l in lines} | read
+        for x in row.get("refused") or []:
+            sn = str((x or {}).get("sheet") or "")
+            if sn and sn not in used:
+                unfinished.append(f"sheet {sn} not counted")
+                refused.append(TLine(STRUCTURE, item, "", "Count", sn, sn, label, None, "ea", "", sn, "", REFUSED, "",
+                                     f"Columns, sheet {sn}: not counted - {x.get('reason')}."))
+    return lines, refused, unfinished
+
+
+def _floor_lines(lv: str, f: dict, sched: str, label: str):
+    """(count lines, refused and please-check lines, unfinished words) of one floor counted by mark."""
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    words = floor_words(lv)
+    sheet = str(f.get("sheet") or "")
+    both = ", ".join(x for x in (sheet, sched) if x)
+    named = [n for n in f.get("named") or [] if isinstance(n, dict)]
+    by_size = {str(z): int(n) for z, n in (f.get("by_size") or {}).items()}
+    short = int(f.get("count") or 0) - sum(by_size.values())
+    if short > 0:                                       # counted, and in no size: still in the number
+        by_size["size not settled"] = by_size.get("size not settled", 0) + short
+
+    def left(what: str, why: str, where: str = both, status: str = REFUSED, note: str = ""):
+        refused.append(TLine(STRUCTURE, COLUMN_ITEM, what, "Count", words, where, label, None, "ea", _COLUMN_METHOD, where or sched,
+                             "", status, note, why))
+    def settled(why: str):
+        left("", why, note="", status=SETTLED)
+
+    def parts(ns: Sequence[dict]):
+        """A list with more places than one line holds, in as many lines as it takes: nothing open is cut short."""
+        return [ns[i:i + PLACES_A_LINE] for i in range(0, len(ns), PLACES_A_LINE)]
+    exact = CERT.floor_exact(f)
+    no_number = f.get("count") is None
+    why_not = [] if exact else CERT.not_proven(f)
+    open_ = [n for n in named if n.get("open")]
+    kind = lambda n: str(n.get("kind") or "")                                                    # noqa: E731
+    unfinished = [] if exact else [f"{_in_line(words)} ({'not counted' if no_number else '; '.join(why_not)})"]
+    # a column whose size is in question is in the number and in no size's figure
+    unsized = sum(n for z, n in by_size.items() if z.startswith("size "))
+    typical = f"one plan drawn for the {_and([_in_line(floor_words(x)) for x in f['typical']])}: counted once on each" \
+        if f.get("typical") else ""
+    beside = [x for x in ("no scale on this sheet, sizes not checked" if any(kind(n) == "sizes_not_checked" for n in open_) else "",
+                          typical) if x]
+    for z, n in sorted(by_size.items()):
+        apart = "" if z.startswith("size ") or not unsized else \
+            f"{words}: {unsized} column(s) with a size to settle {NOT_IN_FIGURE}"
+        lines.append(TLine(STRUCTURE, f"{COLUMN_ITEM} {z.lower()}", z, "Count", words, sheet, label, float(n), "ea", _COLUMN_METHOD,
+                           f"{sheet}; column schedule {sched}", "", VERIFIED,
+                           "; ".join(([] if exact else ["at least this many on this floor"]) + beside + ([apart] if apart else []))))
+    if f.get("count") == 0:
+        lines.append(TLine(STRUCTURE, ALL_COLUMNS, "", "Count", words, sheet, label, 0.0, "ea", _COLUMN_METHOD,
+                           f"{sheet}; column schedule {sched}", "", VERIFIED,
+                           "; ".join(([] if exact else ["at least this many on this floor"]) + beside)))
+    if no_number:
+        left("", f"Columns, {words}: no number is given - {'; '.join(why_not)}.", note=NO_NUMBER)
+    else:
+        for p in f.get("certificate") or []:
+            if p.get("held") is not True and p.get("proof") in (CERT.ONE_DRAWING, CERT.SCALE):
+                left("", f"Columns, {words}: at least {f.get('count')}, not proven whole - {p.get('said')} ({sheet}).")
+    # outlines with no mark are many and alike: one line a kind and size, with the number and every place
+    alike: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
+    for n in open_:
+        if kind(n) in _ALIKE and not n.get("mark"):
+            alike[(kind(n), str(n.get("size") or ""))].append(n)
+    for k, size, ns in [(k, size, part) for (k, size), all_ in alike.items() for part in parts(all_)]:
+        said = _ALIKE[k][0 if len(ns) == 1 else 1].format(sheet=sheet, size=size or "size not read")
+        left("", f"Columns, {words}: {len(ns)} {said}{_spots(ns)}.")
+    # marks the schedule runs through this floor and the plan does not show: one line, with every mark
+    absent = sorted({str(n.get("mark")) for n in open_ if kind(n).startswith("scheduled_") and n.get("mark")}, key=_mark_order)
+    if absent:
+        left(absent[0] if len(absent) == 1 else "",
+             f"Column {_and(absent)}, {words}: the column schedule has {'it' if len(absent) == 1 else 'them'} at this floor and no "
+             f"confirmed outline carries {'its' if len(absent) == 1 else 'their'} mark on {sheet} (schedule {sched}).")
+    # columns drawn on the sheet and in no floor's number, or away from its plan: one line a reason, with every mark and size
+    away: Dict[tuple, List[dict]] = defaultdict(list)
+    for n in open_:
+        if kind(n) in ("apart", "not_placed"):
+            away[(kind(n), str(n.get("why")))].append(n)
+    for why, ns in [(why, part) for (_k, why), all_ in away.items() for part in parts(all_)]:
+        many = Counter((str(n.get("mark") or "no mark"), str(n.get("size") or "size not read")) for n in ns)
+        what = ", ".join(f"{m}, {z}" + (f" ({c} times)" if c > 1 else "") for (m, z), c in sorted(many.items(), key=lambda t: _mark_order(t[0][0])))
+        left("", f"Columns, {words}: {len(ns)} outline{'s drawn like columns' if len(ns) > 1 else ' drawn like a column'} on {sheet} not counted ({what}) - "
+                 f"{why}{_spots(ns)}.")
+    same: Dict[tuple, List[dict]] = {}
+    for n in open_:
+        if not (kind(n).startswith("scheduled_") and n.get("mark")) and not (kind(n) in _ALIKE and not n.get("mark")) \
+                and kind(n) not in ("apart", "not_placed", "unsplit_sheet"):
+            same.setdefault((kind(n), n.get("mark"), n.get("why"), n.get("size")), []).append(n)
+    for k, ns in [(k, part) for (k, *_), all_ in same.items() for part in parts(all_)]:
+        n = ns[0]
+        mark = f"Column {n['mark']}" if n.get("mark") and k != "number_not_taken_as_mark" else "Columns"
+        why = str(n.get("why") or "something on this sheet could not be read")
+        if k == "contradiction":
+            why = why.replace("contradiction: ", "").replace(" in, scheduled", f" in on {sheet}, scheduled") + f" on {sched}"
+        elif k in ("two_plans", "unread_sheet"):
+            why = why.replace("not counted: ", "")
+        else:
+            size = str(n.get("size") or "")
+            why = f"{why}{f', {size}' if size and size not in why else ''} ({both.replace(', ', ', schedule ', 1)})"
+        left(str(n.get("mark") or ""), f"{mark}, {words}: {f'{len(ns)} times: ' if len(ns) > 1 else ''}{why}{_spots(ns)}.")
+    broken = {n.get("mark") for n in named if kind(n) == "dashed"}
+    for k, (said, placed) in _SAID.items():
+        ns = [n for n in named if kind(n) == k and not n.get("open")
+              and not (k == "scheduled_one_side_not_found" and n.get("mark") in broken)]
+        ns.sort(key=lambda n: _mark_order(str(n.get("mark") or "")))
+        if k == "number_not_taken_as_mark":             # what is printed is quoted, never turned into a mark
+            for n in ns:
+                settled(f"Columns, {words}: on {sheet} {n.get('why')}{_spots([n])}.")
+        elif ns:
+            many = Counter(str(n.get("mark") or "an outline with no mark") for n in ns)
+            marks = _and([m + (f" ({c} times)" if c > 1 else "") for m, c in many.items()])
+            settled(f"Columns, {words}: {marks} - {said.format(sheet=sheet)}{_some_spots(ns, len(ns)) if placed else ''}.")
+    # everything else drawn at a column's size and left out for two reasons: one short line for each reason and size, with its places
+    for g in sorted((g for g in f.get("left_out") or [] if isinstance(g, dict)), key=lambda g: (bool(g.get("space")), not g.get("solid"))):
+        n = int(g.get("n") or 0)
+        one, many_, are = (("piece of concrete", "pieces of concrete", "too long for a column and not counted") if g.get("walls") else
+                           ("patch of ink", "patches of ink", "larger than any column and not counted") if g.get("ink") else
+                           ("space of a column's size between other lines", "spaces of a column's size between other lines", "no outline of a column")
+                           if g.get("space") else ("outline of a column's size", "outlines of a column's size", "no column of this floor"))
+        settled(f"Columns, {words}: {n} {many_ if n != 1 else one} on {sheet}, {g.get('size') or 'size not read'}: {are} - {g.get('why')}"
+                f"{_some_spots([{'at': p} for p in g.get('at') or []], n)}.")
+    # ── counted, and worth a look ──
+    if unsized:
+        split = "; ".join(f"{n} at {z.lower()}" if not z.startswith("size ") else f"{n} with a {z}"
+                          for z, n in sorted(by_size.items(), key=lambda t: t[0].startswith("size ")))
+        left("", f"Columns, {words}: {f.get('count')} columns - {split}. A size to settle is in the number of columns and in "
+                 "no size's figure.", status=CHECK)
+    gaps: Dict[str, List[str]] = defaultdict(list)
+    for n in named:
+        if kind(n) == "size_contradiction":
+            why = str(n.get("why") or "").replace("contradiction: ", "").replace(" in, scheduled", f" in on {sheet}, scheduled")
+            left(str(n.get("mark") or ""), f"Column {n.get('mark')}, {words}: {why} on {sched}{_spots([n])}. It is counted; which "
+                                           "size is right?", status=CHECK)
+        elif kind(n) == "size_gap":
+            gaps[str(n.get("why") or "").replace("size not settled: ", "")].append(str(n.get("mark")))
+    for why, marks in gaps.items():
+        many = Counter(marks)
+        left("", f"Column{'s' if len(many) > 1 else ''} {_and(list(many))}, {words}: counted, but no size is given - {why} "
+                 f"(schedule {sched}).", status=CHECK)
+    arch = f.get("architect") or {}
+    for d in arch.get("differences") or []:
+        mark, _, said = str(d).partition(": ")
+        left(mark, f"Column {mark}, {words}: the structural and architect's plans differ - {said}. The structural "
+                   "plan's count is used.", f"{arch.get('s_sheet')}, {arch.get('a_sheet')}", CHECK)
+    return lines, refused, unfinished
+
+
+def column_lines(rows_in: Sequence[dict]) -> Result:
+    """The concrete columns of each drawing set, by size and floor, from the structure step's rows. A floor the mark reader
+    looked at is its alone, a zero included; another floor's outline count is "at least", with the reason. Every item that keeps
+    a floor's count from being complete is a refused line, and every difference on a column that IS counted a please-check line,
+    in words that name the column and both sheets."""
+    lines: List[TLine] = []
+    refused: List[TLine] = []
+    totals: List[Total] = []
+    tracks = {str(r.get("track") or "filed"): r for r in rows_in if r.get("record_type") == "structure_track"}
+    outline_rows: Dict[str, List[dict]] = defaultdict(list)
+    for r in rows_in:
+        if _is_outline_column(r):
+            outline_rows[str(r.get("track") or "filed")].append(r)
+    for track in list(tracks) + [t for t in outline_rows if t not in tracks]:
+        r = tracks.get(track) or {}
+        col = r.get("columns_by_mark") or {}
+        mine = [q for q in outline_rows.get(track, []) if (q.get("attrs") or {}).get("size_from") != "column schedule"]
+        if not col and not mine:
+            continue
+        label = track_label(track, None, None)
+        if r.get("borrowed_from") or r.get("structure_notes") or any(q.get("structure_note") for q in mine):
+            label = f"{label} (structure per the filed set)"
+        sched = ", ".join(str(x) for x in col.get("schedule_sheets") or [])
+        by_item: Dict[str, List[TLine]] = defaultdict(list)
+        unfinished: List[str] = []
+
+        def whole(name: str, sheet: str, said: str):
+            refused.append(TLine(STRUCTURE, COLUMN_ITEM, "", "Count", name, sheet, label, None, "ea", _COLUMN_METHOD, sheet, "",
+                                 REFUSED, "", said))
+        no_count = ""
+        if col.get("failed"):
+            no_count = "the count by mark failed"
+            whole("", "", "Columns, all floors: the column reader failed on this set, so columns were not counted by mark. The rest of "
+                          "the structure was read.")
+            unfinished.append("columns were not counted by mark")
+        for u in col.get("unread_schedules") or []:
+            sn = str((u or {}).get("sheet") or "a sheet")
+            so = ", so columns were not counted by mark" if not sched else ", so a column only it lists is in no number"
+            whole(str(u.get("title") or sn), sn, f"Columns, sheet {sn}: Sheet {sn} is a column schedule and could not be read{so}.")
+            if sched or not mine:                           # else the reason stands with the outline count below
+                unfinished.append(f"column schedule {sn} could not be read")
+        if not col.get("failed") and not sched:
+            unread = [str((u or {}).get("sheet")) for u in col.get("unread_schedules") or []]
+            no_count = f"the column schedule could not be read: {_and(unread)}" if unread else "no column schedule was read"
+        # a sheet that could be a plan, was not read and names no floor: it stands against the whole count
+        for u in [u for u in col.get("skipped_sheets") or [] if u.get("open") and not u.get("levels")]:
+            sn = str(u.get("sheet") or "a sheet")
+            whole(str(u.get("title") or sn), sn,
+                  f"Columns, sheet {sn}: Sheet {sn} ({u.get('title') or 'no title'}) holds columns but its floor isn't clear."
+                  if u.get("holds") else f"Columns, sheet {sn} ({u.get('title') or 'no title'}): not read - {u.get('why')}.")
+            unfinished.append(f"sheet {sn}")
+        floors = {str(lv): f for lv, f in (col.get("floors") or {}).items() if isinstance(f, dict)}
+        said_of: Dict[tuple, int] = {}
+        for lv in sorted(floors, key=_level_order):
+            got, left, undone = _floor_lines(lv, floors[lv], sched, label)
+            if floors[lv].get("typical"):
+                # one plan drawn for several floors: what it says of each of them is said once, naming them all
+                words = floor_words(lv)
+                fresh = []
+                for ln in left:
+                    key = (ln.sheet, ln.status, ln.detail, ln.reason.replace(words, "{}"))
+                    if key in said_of:
+                        old = refused[said_of[key]]
+                        refused[said_of[key]] = old._replace(reason=old.reason.replace(": ", f" and {words}: ", 1).replace(
+                            " and ", ", ", max(0, old.reason.split(": ")[0].count(" and "))))
+                    else:
+                        said_of[key] = len(refused) + len(fresh)
+                        fresh.append(ln)
+                left = fresh
+            for ln in got:
+                by_item[ln.item].append(ln)
+            lines += got
+            refused += left
+            unfinished += undone
+        got, left, undone = _outline_columns(mine, col, r, label, no_count)
+        lines += got
+        refused += left
+        unfinished += undone
+        for ln in got:
+            by_item[ln.item].append(ln)
+        # the floors the schedule or the drawings name and nothing was counted for: the building's number is short by them
+        whole_ = CERT.building(col)
+        for lv, marks in whole_["missing"] if sched and not col.get("failed") else ():
+            words = floor_words(lv)
+            has = f"the column schedule {sched} has {_and(sorted(marks, key=_mark_order))} at this floor" if marks else \
+                "the drawings name this floor"
+            refused.append(TLine(STRUCTURE, COLUMN_ITEM, "", "Count", words, "", label, None, "ea", _COLUMN_METHOD, sched, "", REFUSED,
+                                 NO_NUMBER, f"Columns, {words}: {has} and no structural plan of it was counted. Its columns are in no number."))
+            unfinished.append(f"{_in_line(words)} (no plan of it was counted)")
+        if not whole_["exact"] and not unfinished:
+            unfinished.append("not every floor is proven whole")
+        missing = f"at least this many: {'; '.join(unfinished)}" if unfinished else ""
+        for item, ls in sorted(by_item.items()):
+            if item != ALL_COLUMNS:
+                # a column whose size is still a question may be one more of this size
+                asked = list(dict.fromkeys(x for l in ls for x in l.note.split("; ") if NOT_IN_FIGURE in x))
+                totals.append(Total(STRUCTURE, item, "Count", label, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
+                                    f"at least this many: {'; '.join(unfinished + asked)}" if asked else missing))
+        every = [l for ls in by_item.values() for l in ls]
+        if (every or floors) and set(by_item) != {OUTLINE_ITEM}:
+            totals.append(Total(STRUCTURE, ALL_COLUMNS, "Count", label, float(sum(l.qty or 0 for l in every)) if every else None, "ea",
+                                len(every), missing))
+    return Result(lines, refused, totals, [])
+
+
+def _from_outlines(row: dict) -> bool:
+    """A concrete member read from its drawn outline alone (lib.plan_structural_concrete), for the clash check: nothing on the
+    drawing proves such a list whole or names its members, so it is no quantity."""
+    a = row.get("attrs") or {}
+    return a.get("material") == "concrete" and a.get("size_from") != "column schedule"
+
+
+def _outline_members(rows: Sequence[dict]) -> List[TLine]:
+    """One line a set for the concrete beams, walls and openings the outline reader found: how many, and that none is counted."""
+    by: Dict[str, Counter] = defaultdict(Counter)
+    sheets: Dict[str, dict] = defaultdict(dict)
+    for r in rows:
+        t = str(r.get("track") or "filed")
+        by[t][str(r.get("element") or "member").replace("_", " ")] += 1
+        sheets[t][_s_sheet(r)] = True
+    return [TLine(STRUCTURE, "Concrete member", "", "Count", "", ", ".join(s for s in sheets[t] if s), track_label(t, None, None), None,
+                  "ea", "", "", "", REFUSED, "",
+                  f"Concrete {_and(sorted(k + ('s' if not k.endswith('s') else '') for k in by[t]))}: the outlines read from the "
+                  "structural plans are used to find clashes and are not counted here.") for t in by]
+
+
+def tracks_by_mark(rows_in: Sequence[dict]) -> set:
+    """The drawing sets whose column schedule was read: their columns are counted by its marks (column_lines), nowhere else."""
+    return {str(r.get("track") or "filed") for r in rows_in or [] if r.get("record_type") == "structure_track"
+            and (r.get("columns_by_mark") or {}).get("schedule_sheets") and not (r.get("columns_by_mark") or {}).get("failed")}
+
+
+def _held_to_the_marks(proof: Dict[str, Any], structure_rows: Sequence[dict]) -> Dict[Any, Tuple[str, str]]:
+    """{page of the proof: ("differs" | "open", words)}: the floors where the count by the schedule's marks is another number than
+    the columns laid on the architect's plan (the page's concrete figures are then refused), or is not proven whole."""
+    from lib import plan_column_proof as _cp
+    marked = tracks_by_mark(structure_rows)
+    floors = {(str(r.get("track") or "filed"), str(lv)): f for r in structure_rows or [] if r.get("record_type") == "structure_track"
+              and str(r.get("track") or "filed") in marked
+              for lv, f in ((r.get("columns_by_mark") or {}).get("floors") or {}).items() if isinstance(f, dict)}
+    if not floors:
+        return {}
+    levels_of: Dict[Any, set] = defaultdict(set)
+    for r in structure_rows:
+        if r.get("record_type") == "structure" and r.get("level"):
+            for n in _cp._key_page(r.get("a_sheet") or {}):
+                levels_of[n].add((str(r.get("track") or "filed"), str(r["level"])))
+    on: Dict[Any, set] = {pk: {x for n in (pk, fl.get("s_key")) if n for x in levels_of.get(n, ()) if x in floors}
+                          for pk, fl in proof["pages"].items()}
+    laid: Dict[tuple, Optional[int]] = {}
+    for pk, fl in proof["pages"].items():
+        n = None if fl["reason"] else len(fl["columns"]) + len(fl.get("person_cols") or [])
+        for x in on[pk]:
+            laid[x] = None if n is None or laid.get(x, 0) is None else laid.get(x, 0) + n
+    out: Dict[Any, Tuple[str, str]] = {}
+    for pk, xs in on.items():
+        for x in sorted(xs, key=lambda x: _level_order(x[1])):
+            f, n = floors[x], laid[x]
+            by, exact, words = f.get("count"), CERT.floor_exact(f), _in_line(floor_words(x[1]))
+            if n is not None and by is not None and (n != by if exact else n < by):
+                out[pk] = ("differs", f"the {words}: {'' if exact else 'at least '}{_cp._n(int(by), 'column')} by the marks of the column "
+                                      f"schedule on {f.get('sheet')}, and {n} laid on this plan")
+                break
+            if not exact:
+                out.setdefault(pk, ("open", f"the count of the {words} by the marks of the column schedule is not proven whole"))
+    return out
+
+
 def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], covered: Optional[set] = None) -> Result:
-    """The structural plan's members by sheet and floor. COLUMNS are counted ONCE, from the entities the Concrete trade counts
-    (ruling 2026-12-22; column_lines prints the Structure trade's column count of every floor the architect's drawing is
-    read for): a column row registered to an architectural page with no read drawing (`covered`: the pages column_lines
-    decided) is refused here - its count is never verified without the architect's corroboration."""
+    """The structural plan's members by sheet and floor. COLUMNS ARE COUNTED ONCE. Where the set's column schedule was read,
+    the count by its marks is the only one (column_lines). Where it was not, a floor whose architect's drawing is read is
+    counted from the entities the Concrete trade counts (`covered`: the pages proven_column_lines decided, and prints); the
+    outlines of every other floor are "at least", with the reason. A column that no reader names as concrete and no
+    architect's drawing corroborates is refused."""
     from lib import plan_column_proof as _cp
     covered = set(covered or ())
-    rows = []
+    marked = tracks_by_mark(rows_in)
+
+    def proven(r):
+        return str(r.get("track") or "filed") not in marked and any(n in covered for n in _cp._key_page(r.get("a_sheet") or {}))
+    # what stands under the slab is in neither count of the floor: it stays, to be named
+    cols = column_lines([r for r in rows_in if not (_is_outline_column(r) and proven(r)
+                                                    and (r.get("attrs") or {}).get("drawn_as", "at_level") == "at_level")])
+    outlined, rows = [], []
     no_arch: Dict[tuple, Dict[str, Any]] = {}
     for r in rows_in:
-        if r.get("record_type") != "structure":
+        if r.get("record_type") != "structure" or _is_outline_column(r):
             continue
         if r.get("element") == "column":
-            names = _cp._key_page(r.get("a_sheet") or {})
-            if names and any(n in covered for n in names):
-                continue                                   # column_lines counts it, from the one set of entities
+            if proven(r):
+                continue                                   # proven_column_lines counts it, from the one set of entities
             s_sheet, a_sheet = r.get("s_sheet") or {}, r.get("a_sheet") or {}
             k = (str(r.get("track") or "filed"), str(s_sheet.get("sheet_number") or ""), str(a_sheet.get("sheet_number") or ""))
-            a = no_arch.setdefault(k, {"n": 0, "r": r})
-            a["n"] += 1
-            continue
-        rows.append(r)
+            no_arch.setdefault(k, {"n": 0, "r": r})["n"] += 1
+        elif _from_outlines(r):
+            outlined.append(r)
+        else:
+            rows.append(r)
+    failed = [TLine(STRUCTURE, "Structure", "", "Count", "", "", track_label(None, None, None), None, "ea", "", "", "", REFUSED, "",
+                    "The structure was not checked: reading the structural drawings failed, so no beam, post, column or wall is "
+                    "counted from them.") for r in rows_in if r.get("record_type") == "structure_unavailable"][:1]
     lines: List[TLine] = []
     refused: List[TLine] = []
     agg: Dict[tuple, Dict[str, Any]] = {}
@@ -1237,7 +1721,7 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], covered: 
                                if x.track == track and x.item == item and x.basis == "Count"])
         totals.append(Total(STRUCTURE, item, "Count", track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
                             ("not in it: " + miss) if miss else ""))
-    return Result(lines, refused, totals, [])
+    return Result(lines + cols.lines, failed + refused + _outline_members(outlined) + cols.refused, totals + cols.totals, [])
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1380,7 +1864,7 @@ def _furring_lines(fl: dict, loc: dict, label: str, sheet: str, level: str, deck
         missing[label].append((said, sheet))
 
 
-def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None,
+def proven_column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_height: Optional[dict] = None,
                  structure_rows: Sequence[dict] = (), column_answers: Optional[Dict[str, dict]] = None,
                  project_id: Any = "", proof: Optional[Dict[str, Any]] = None) -> Result:
     """THE COLUMN LINES, one group per (set, sheet, floor, size). A wall's length stops at a column's faces; the column is
@@ -1411,7 +1895,13 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
     #: what the furring totals lack (a piece refused by name, a body read before its pieces were measured)
     furring_missing: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
     of_cols: Dict[Tuple[str, str], List[int]] = defaultdict(lambda: [0, 0])
+    marked, held = tracks_by_mark(structure_rows), _held_to_the_marks(proof, structure_rows)
     for pk, fl in sorted(proof["pages"].items(), key=lambda kv: str(kv[0])):
+        how, words = held.get(pk) or ("", "")
+        if how == "differs":
+            # TWO COUNTS OF ONE FLOOR: neither concrete figure is confirmed until a person has looked
+            why = f"the two column counts of this floor differ ({words}): no concrete figure is given for it"
+            fl = dict(fl, reason=why, sentence=why + ": check")
         rep = fl["rep"]
         rp = rep.get("payload") or {}
         sheet = str(rep.get("sheet_number") or "")
@@ -1426,6 +1916,8 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         _furring_lines(fl, loc, label, sheet, level, deck_height, lines, refused, furring_missing)
         if fl["reason"]:
             track_missing[label].append((f"floor refused: {fl['reason']}", sheet))
+        elif how == "open":
+            track_missing[label].append((words, sheet))
         outside = fl.get("outside") or []
         out_say = ""
         if outside:
@@ -1533,7 +2025,8 @@ def column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], deck_heigh
         # THE STRUCTURE TRADE COUNTS THE SAME ENTITIES (ruling 2026-12-22): its column count of this floor is this one, and
         # a floor refused here is refused there
         k_ent = len(fl["columns"]) + len(fl.get("person_cols") or [])
-        if fl["has_plan"] and (k_ent or fl["reason"]):
+        # ... unless the set's column schedule was read: the count by its marks is then the Structure trade's (column_lines)
+        if fl["has_plan"] and (k_ent or fl["reason"]) and track not in marked:
             ssh_ = "/".join(fl.get("structural_sheets") or []) or "the structural plan"
             said_s = (f"{_cp._n(k_ent, 'column')} on {ssh_}, registered to {sheet}: the same columns as the Concrete trade's "
                       f"count of this floor")
@@ -1693,7 +2186,7 @@ def build(*, wall_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
             walls_read = _wc.takeoff_rows(wall_rows, wall_result)
         parts.append(wall_lines(walls_read, opening_rows, sources, height, level_table_in,
                                 opening_sizes(schedules), deck_height, layer_answers=layer_answers))
-        parts.append(column_lines(wall_rows, sources, deck_height, structure_rows, column_answers, project_id, proof=proof))
+        parts.append(proven_column_lines(wall_rows, sources, deck_height, structure_rows, column_answers, project_id, proof=proof))
     if stack_rows:
         parts.append(stack_lines(stack_rows, sources))
     if structure_rows:

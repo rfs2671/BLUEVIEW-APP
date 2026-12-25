@@ -248,13 +248,13 @@ def _plan(num, title):
     return {"sheet_number": num, "sheet_title": title, "page_id": num}
 
 
-def test_a_floor_the_architect_draws_with_others_is_said_to_be_there():
+def test_a_floor_the_architect_draws_with_others_is_laid_on_that_plan():
+    """One plan titled for floors 4, 5 and 6 is the plan of each of them (ruling 2026-12-17)."""
     arch = [_plan("A-104.00", "PROPOSED 3RD FLOOR PLAN"), _plan("A-105.00", "PROPOSED 4TH, 5TH, 6TH FLOOR PLAN"),
             _plan("A-120.00", "PARTIAL 9TH FLOOR PLAN")]
     got = SK.pair_by_title_level([_plan("P-104.00", "4TH FLOOR PLUMBING PLAN"), _plan("P-103.00", "3RD FLOOR PLUMBING PLAN")], arch)
-    why = {p["sheet_number"]: w for p, w in got["refused"]}["P-104.00"]
-    assert "A-105.00 shows it together with other floors (4, 5, 6)" in why
-    assert "9TH" not in why and "A-120" not in why          # a sheet of another floor is no part of this reason
+    assert {p["sheet_number"]: a["sheet_number"] for p, a, *_ in got["pairs"]} == {"P-103.00": "A-104.00", "P-104.00": "A-105.00"}
+    assert not got["refused"]
 
 
 def test_the_trade_takeoff_reads_a_sheet_placed_by_the_drawings():

@@ -31,7 +31,7 @@ def test_an_overlap_smaller_than_the_residual_says_check_on_site(overlap_in):
     assert item["residual_in"] == pytest.approx(1.49)
     assert item["overlap_in"] == pytest.approx(overlap_in, abs=0.05)
     words = C.plain_items({"items": [dict(item, status=C.STATUS_WITHIN)]})
-    assert words[0][4] == "Probably fine, check on site"
+    assert words[0][4] == "Check on site"
 
 
 @pytest.mark.parametrize("overlap_in", [1.6, 2.5])

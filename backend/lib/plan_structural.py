@@ -63,7 +63,7 @@ import numpy as np
 
 from lib.plan_derive import title_says_no_plan
 from lib.plan_sheet_roles import classify_sheet
-from lib.plan_isolation import sheet_failed
+from lib.plan_isolation import FATAL, sheet_failed
 from lib import plan_align as AL
 from lib import plan_registration as reg
 from lib import plan_sheet as PS
@@ -91,6 +91,7 @@ COLLECTION = "plan_structural"
 from lib import plan_sheet_kind as _K  # noqa: E402  (the one sheet-role module)
 from lib import plan_sheet_roles as _R
 from lib import plan_title_floors as _TF
+
 
 PLAN_SERIES = _K.PLAN_NUMBER
 
@@ -2205,7 +2206,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             except Exception as e:
                 unread.append({"sheet": sn, "reason": sheet_failed(failures, p, "schedule", e)})
     summary = {"track": track, "offset": pairing["offset"], "pairs": [], "refused": [],
-               "schedule_rows": len(schedule), "sheet_failures": failures}
+               "schedule_rows": len(schedule), "sheet_failures": failures, "borrowed_from": borrowed_from}
     # refused for what its architectural plan DRAWS: the page list pairs by the titles alone and calls the sheet used, so it is
     # named here (a refusal its titles already give is the page list's to name)
     def which(p):
@@ -2218,6 +2219,20 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                              "page_number": r["page"].get("page_number"), "step": "framing",
                              "why": f"{r['reason']}: its framing is not counted", "error": None})
     summary["refused"] += unread
+    # concrete columns by their schedule mark (None when no sheet prints a column schedule): counted per floor in the summary
+    # whether or not the sheet pairs, and put among a paired sheet's elements below
+    from lib import plan_columns_by_mark as CM
+    try:
+        columns = CM.read_set(pages, open_page)
+        if columns:
+            summary["columns_by_mark"] = CM.report(columns)
+    except FATAL:                                                         # no file, no memory: not this reader's fault
+        raise
+    except Exception as e:                                                # noqa: BLE001 - recorded, and said by the takeoff
+        # the columns alone are lost: the set's walls, beams and posts stand
+        log.exception("columns by mark failed on the %s set", track)
+        columns = None
+        summary["columns_by_mark"] = {"failed": f"{type(e).__name__}: {e}"[:300]}
     staged: List[tuple] = []
     kept: List[Optional[str]] = []
 
@@ -2311,7 +2326,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
     for i, (pr, s, a, lv, levels, typical, rg, got, asheet) in enumerate(staged):
         try:
             rg = with_wall_check(rg, asked.get(i) or checks[i])
-            els = got["elements"]
+            els = CM.merge(got["elements"], columns, s)
             els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
                                          for h in hold_notes])
             for e in els:
@@ -2354,7 +2369,9 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                 for e in els:
                     if not _floor_gets(e, floor, levels, typical):
                         continue
-                    attrs = e["attrs"]
+                    attrs = CM.for_floor(e, e["attrs"], columns, floor)
+                    if attrs is None:
+                        continue
                     if typical:
                         attrs = dict(attrs, typical=True, typical_levels=list(levels))
                     pa = to_arch(e["polygon"], rg)
@@ -2506,7 +2523,12 @@ def track_row(track: str, result: Dict[str, Any], *, project_id: str,
                                  if (p.get("registration") or {}).get("basis") else {})}
                              for p in s.get("pairs") or []],
                    "refused": s.get("refused") or [], "rows": len(result.get("rows") or []),
-                   "structure_notes": notes})
+                   "structure_notes": notes,
+                   # whose structural sheets these are, said even when none of them paired and no row carries the note
+                   **({"borrowed_from": s["borrowed_from"]} if s.get("borrowed_from") else {}),
+                   # concrete columns counted per floor from the structural plans (lib.plan_columns_by_mark): a count needs
+                   # no registration, so it stands whether or not a sheet paired
+                   **({"columns_by_mark": s["columns_by_mark"]} if s.get("columns_by_mark") else {})})
 
 
 def pass_rows(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[dict], Any], *,

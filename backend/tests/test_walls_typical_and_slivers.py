@@ -35,8 +35,9 @@ class ATypicalSheetIsCountedOncePerNamedFloor(unittest.TestCase):
     def test_the_wall_lines_of_the_typical_sheet_carry_the_floors_it_stands_for(self):
         lines = [l for l in self.t.trades.lines if l.sheet.startswith("A-105") and l.basis.startswith("Gross")]
         self.assertTrue(lines)
-        for l in lines:
-            self.assertEqual(l.typical, ("5", "6", "7"))
+        # one line for each floor the plan stands for, and every type on each of the three
+        for item in {(l.item, l.basis) for l in lines}:
+            self.assertEqual(sorted(f for l in lines if (l.item, l.basis) == item for f in l.typical), ["5", "6", "7"])
 
     def test_the_building_counts_the_sheet_for_floors_5_6_and_7(self):
         r = [x for x in self.p.rows if x.what == "Wall type P2 (length)"][0]
