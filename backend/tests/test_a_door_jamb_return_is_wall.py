@@ -108,6 +108,15 @@ class AJambReturnIsAWallPiece(unittest.TestCase):
         self.assertEqual(w["opening_lf"], 3.33, w)
         self.assertEqual(res["untyped_lf"], 16.67)               # the T wall, untagged: nothing else
 
+    def test_a_return_that_touches_the_wall_at_the_corner_is_still_the_wall_it_continues(self):
+        # the corner stub is closed at the doorway and at its far side: read as a band across, it holds the 1" return.
+        # The return is still the wall's end, not a stroke across another wall
+        north = [_draw(WALL, _seg(X, 470.5, X + 15, 470.5), _seg(X, 488.5, X + 15, 488.5))]
+        res = _tagged(_east_wall(extra=north))
+        w = typed(res, "W1")[0]
+        self.assertIn((X, 470.5, X + 15.0, 472.0), _rects(w), _rects(w))
+        self.assertEqual(w["opening_lf"], 3.33, w)
+
     def test_without_the_jamb_stubs_nothing_is_added(self):
         # same layout, no returns drawn: the run is the long piece only (no stray piece)
         res = _tagged(_east_wall(north_stub=False, south_stub=False))

@@ -1496,17 +1496,17 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
         stubs = jamb_stubs(ink, doors, ppi)
         pieces = [Piece(ax, s, e, a, b, vp=k) for ax in ("h", "v")
                   for s, e, a, b in bands(ink[ax], ppi, max_t_in, stubs[ax], fits)]
-        # ... and a piece inside a perpendicular wall's band is a stroke across that wall
-        across = inside_perpendicular(pieces)
+        for p in pieces:
+            p.jamb = p.length < MIN_FACE_IN * ppi - EPS_PT and any(
+                p.axis == ax and p.s - 1.0 <= c <= p.e + 1.0 and a < p.b and b > p.a
+                for ax in (p.axis,) for c, a, b in stubs[ax])
+        # ... and a piece inside a perpendicular wall's band is a stroke across that wall (a jamb return is its own wall's end)
+        across = [x and not p.jamb for p, x in zip(pieces, inside_perpendicular(pieces))]
         fill_lf = sum(p.length for p, x in zip(pieces, across) if x) / ppi / 12
         pieces = [p for p, x in zip(pieces, across) if not x]
         if drop["h"] or drop["v"] or fill_lf:
             out["fill"].append({"viewport": v.title, "strokes": len(drop["h"]) + len(drop["v"]),
                                 "pieces_across_a_wall": int(sum(across)), "pieces_across_lf": round(fill_lf, 1)})
-        for p in pieces:
-            p.jamb = p.length < MIN_FACE_IN * ppi - EPS_PT and any(
-                p.axis == ax and p.s - 1.0 <= c <= p.e + 1.0 and a < p.b and b > p.a
-                for ax in (p.axis,) for c, a, b in stubs[ax])
         short = [p for p in pieces if p.length < p.t and not p.jamb]
         pieces = [p for p in pieces if p.length >= p.t or p.jamb]
         run_of, joints = join_runs(pieces, ppi, openings, ink, max_t_in, widest_door_in)
