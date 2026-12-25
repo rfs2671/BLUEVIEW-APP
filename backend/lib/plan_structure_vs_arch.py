@@ -290,6 +290,91 @@ def doors_in_walls(core: Sequence[dict], arch: dict, ppi: float) -> Dict[str, An
     return out
 
 
+#: a strip thinner than this (inches) is no wall or column by itself: a piece of a bigger fill
+PIECE_THIN_IN = 4.0
+
+
+def _same_outline(p, q) -> bool:
+    """The same outline drawn twice (a hair apart): what the two share is nearly all of both. Two pieces of one rectangle can have ONE bounding
+    rectangle (the two triangles a fill is cut into), so the rectangle alone never says it."""
+    from shapely.geometry import Polygon
+    a, b = Polygon(p).buffer(0), Polygon(q).buffer(0)
+    return a.symmetric_difference(b).area <= 0.05 * max(a.area, b.area, 1e-9)
+
+
+def join_pieces(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[List[Tuple[float, float]]]:
+    """The outlines of ONE fill as the reader sees them: a fill cut into triangles or thin strips that share edges is one outline again. Two whole
+    outlines that only touch (a column against a wall) stay two."""
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+    polys = [[tuple(map(float, q)) for q in p] for p in polys]
+    whole: List[Any] = []
+    for p in polys:
+        g = Polygon(p)
+        whole.append(g if g.is_valid else g.buffer(0))
+    piece = [len(p) == 3 or min_rect(p)["short"] < PIECE_THIN_IN * ppi for p in polys]
+    if not any(piece):
+        return polys
+    up = list(range(len(polys)))
+
+    def root(i):
+        while up[i] != i:
+            up[i] = up[up[i]]
+            i = up[i]
+        return i
+    tree = STRtree(whole)
+    fat = [g.buffer(0.15, join_style=2) if not g.is_empty else g for g in whole]
+    for i, is_piece in enumerate(piece):
+        if not is_piece or whole[i].is_empty:
+            continue
+        for j in tree.query(fat[i]):
+            j = int(j)
+            if j == i or root(i) == root(j) or whole[j].is_empty:
+                continue
+            # they share an edge, not a corner: along one side of the piece, for the greater part of the shorter of the two sides
+            if any(LineString((a, b)).intersection(fat[j]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[i], polys[i][1:] + polys[i][:1])) \
+                    or any(LineString((a, b)).intersection(fat[i]).length >= 0.6 * math.dist(a, b) and math.dist(a, b) > 1.0 for a, b in zip(polys[j], polys[j][1:] + polys[j][:1])):
+                up[root(i)] = root(j)
+    groups: Dict[int, List[int]] = defaultdict(list)
+    for i in range(len(polys)):
+        groups[root(i)].append(i)
+    out: List[List[Tuple[float, float]]] = []
+    for ids in groups.values():
+        if len(ids) == 1:
+            out.append(polys[ids[0]])
+            continue
+        g = unary_union([fat[i] for i in ids]).buffer(-0.15, join_style=2)
+        for part in (g.geoms if hasattr(g, "geoms") else [g]):
+            if not part.is_empty and part.interiors and part.area < 0.97 * Polygon(part.exterior).area:
+                out += [polys[i] for i in ids]             # a ring of strips round a room is no solid body: its pieces stay as drawn
+                break
+            if not part.is_empty:
+                out.append(SC.simplify([(float(x), float(y)) for x, y in part.exterior.coords[:-1]]))
+    return out
+
+
+def _bodies(page, want, ppi: float) -> List[dict]:
+    """The filled outlines of the paints in `want`, each once, the pieces of a cut fill joined."""
+    raw = []
+    for d in page.drawings:
+        if _fill(d) in want:
+            for s in _subpaths(d):
+                poly = SC.simplify(s[:-1] if math.dist(s[0], s[-1]) < 0.5 else s)
+                if len(poly) >= 3:
+                    raw.append(poly)
+    out: List[dict] = []
+    seen: Dict[tuple, List[Any]] = defaultdict(list)
+    for poly in join_pieces(raw, ppi):
+        mr = min_rect(poly)
+        key = (round(mr["centre"][0]), round(mr["centre"][1]), round(mr["short"]), round(mr["long"]))
+        if any(_same_outline(poly, q) for q in seen[key]):
+            continue
+        seen[key].append(poly)
+        out.append({"polygon": [[round(x, 2), round(y, 2)] for x, y in poly], "rect": mr, "short_in": mr["short"] / ppi, "long_in": mr["long"] / ppi})
+    return out
+
+
 def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: Optional[dict] = None) -> Dict[str, Any]:
     """What the A sheet draws that a structural outline can run into: its concrete bodies (learned paint),
     doors and windows (plan_doors, from the wall paints), parking stall lines, apartment boxes. `paint` is one proven on another
@@ -304,21 +389,7 @@ def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: O
     if not paint["concrete"]:
         out["refused"] = paint.get("why")
         return out
-    want = set(paint["concrete"])
-    seen = set()
-    for d in page.drawings:
-        if _fill(d) in want:
-            for s in _subpaths(d):
-                poly = SC.simplify(s[:-1] if math.dist(s[0], s[-1]) < 0.5 else s)
-                if len(poly) < 3:
-                    continue
-                mr = min_rect(poly)
-                key = (round(mr["centre"][0]), round(mr["centre"][1]), round(mr["short"]), round(mr["long"]))
-                if key in seen:
-                    continue
-                seen.add(key)
-                out["bodies"].append({"polygon": [[round(x, 2), round(y, 2)] for x, y in poly], "rect": mr,
-                                      "short_in": mr["short"] / ppi, "long_in": mr["long"] / ppi})
+    out["bodies"] = _bodies(page, set(paint["concrete"]), ppi)
     try:
         boxes = page.directed_word_boxes
     except Exception:

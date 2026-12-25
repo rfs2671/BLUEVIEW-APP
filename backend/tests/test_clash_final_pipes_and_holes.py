@@ -104,7 +104,7 @@ def test_pipes_in_a_narrow_opening_with_no_name_are_named_as_not_decided(w, h):
 def test_a_stair_name_right_beside_the_opening_names_it(at):
     it, = [r for r in stair_case(("STAIR B", *at)) if r["record_type"] == "clash_more_item"]
     assert it["title"] == "Pipes drawn inside a stair opening" and it["rank"] == M.EXIT
-    assert "cannot stand" not in it["note"] and "standpipe" in it["note"]
+    assert "have no place in a stair" in it["note"] and "standpipe" not in it["note"]
 
 
 def test_treads_drawn_in_the_opening_make_it_a_stair():

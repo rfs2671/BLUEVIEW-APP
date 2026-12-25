@@ -34,6 +34,8 @@ NEAR_FT = 16.0
 _LIFT = re.compile(r"\bELEV|\bHOISTWAY\b|\bLIFT\b")
 _STAIR = re.compile(r"\bSTAIR")
 _PIPES_OK = re.compile(r"\bSHAFT|\bCHASE\b|\bMECH|\bPLUMB|\bCLOSET\b|\bRISER")
+#: kinds of pipe that may stand in a stair: they serve it, or the building's fire protection runs there
+MAY_STAND = frozenset({"standpipe", "fire standpipe", "sprinkler", "fire", "fire protection"})
 #: the use of an opening of the sleeve drawing whose kind the legend does not tell
 UNREAD = "unread"
 _FOR = {"duct openings": "duct", "elec. lines": "electrical", "ref. lines": "refrigerant pipe"}
@@ -175,6 +177,8 @@ def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
                         s["structure"].update(fl)
                         continue
                     undecided = b["use"] is None
+                if b["use"] == "stair" and b["said"]:              # a pipe that may stand there is no place of the list
+                    hit = [q for q in hit if not (q["r"].get("systems") and set(map(str, q["r"]["systems"])) <= MAY_STAND)]
                 if b["use"] is None and not undecided:
                     if b["said"]:
                         s["structure"].update(fl)
@@ -190,6 +194,13 @@ def _found(ctx: M.Ctx) -> Tuple[List[dict], Dict[Any, dict]]:
     return out, seen
 
 
+def _kind_known(r: dict) -> bool:
+    """Whether the plumbing plan says what the pipe carries. A tag with letters nobody declares ("SP-1") may be a standpipe: that is not known."""
+    from lib.plan_clash_match import KIND_WORDS
+    ks = [str(s) for s in r.get("systems") or []]
+    return bool(ks) and all(k in KIND_WORDS for k in ks)
+
+
 def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     from lib.plan_clash_concrete import _floor_rank, _list_words
     from lib.plan_clash_match import kind_word
@@ -197,7 +208,7 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     f0, b = cl[0], cl[0]["box"]
     floors = sorted({f for r in cl for f in r["floors"]}, key=_floor_rank)
     called = next((r["box"]["called"] for r in cl if r["box"].get("called")), None)
-    sure = [] if called or f0["box"]["use"] == UNREAD else [r for r in cl if b.get("said") and any(h["sure"] for h in r["hit"]) and any(M.lined_up(ctx, r["track"], f) for f in r["floors"])]
+    sure = [] if called or f0["box"]["use"] == UNREAD else [r for r in cl if b.get("said") and any(h["sure"] and (b["sleeve"] or _kind_known(h["r"])) for h in r["hit"]) and any(M.lined_up(ctx, r["track"], f) for f in r["floors"])]
     pic = (sure or cl)[0]
     ns = [len(r["hit"]) for r in cl]
     n = f"{min(ns)}" if min(ns) == max(ns) else f"{min(ns)} to {max(ns)}"
@@ -215,8 +226,15 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     else:
         name = f"{use} opening" if b["said"] else "floor opening of the size of a stair or an elevator"
         what = f"The plumbing plan draws {'a pipe' if one else f'{n} pipes'} inside the {f0['w'] / 12:.0f} x {f0['h'] / 12:.0f} ft {name} of the structural plan"
-        why = ("No pipe has a place in an elevator shaft." if use == "elevator" else "Only pipes that serve the stair, like a fire standpipe, may stand in it.") if b["said"] else "Pipes belong in a shaft or a wall."
+        known = sorted({kind_word(s) for r in cl for h in r["hit"] if _kind_known(h["r"]) for s in h["r"]["systems"]})
+        lost = [h for r in cl for h in r["hit"] if not _kind_known(h["r"])]
+        which = "It could not be read which pipe it is" if one else "It could not be read which pipes they are" if not known else "It could not be read which pipe each one is"
+        why = "Pipes belong in a shaft or a wall." if not b["said"] else " ".join(
+            ([f"{_list_words(known).capitalize()} pipes have no place in {'an elevator shaft' if use == 'elevator' else 'a stair'}."] if known else [])
+            + ([which + (": a pipe that serves the stair may stand there, any other may not." if use == "stair" else ".")] if lost else []))
     ask = "Flag for engineer review before the pour: ask which drawing is right." if sure else "Check on site which drawing is right before the pour."
+    if not sure and not b["sleeve"] and b["said"] and lost and not known:
+        ask = f"Check on site which pipe{'' if one else 's'} {'it is' if one else 'they are'} before the pour."
     if called:
         ask = f"Check on site that the pipe{'' if one else 's'} and the {use if use != 'refrigerant pipe' else 'refrigerant pipes'} fit in it together before the pour."
     article = "an" if name[0] in "aeiou" else "a"
@@ -235,7 +253,7 @@ def _item(cl: List[dict], ctx: M.Ctx) -> dict:
     if len(cl) > 1 and pic is not cl[0]:
         detail.append(("Picture", f"the picture shows {floors_words(pic['floors'][:1])}"))
     if not sure:
-        detail.append(("Why only on site", f"the architect's plan names the opening \"{called.lower()}\"" if called else "the legend of the sleeve drawing does not say what the opening is for" if use == UNREAD else "the opening carries no name" if not b["said"] else "the pipe stands less far inside than the line-up error, or the two drawings are not proven to line up"))
+        detail.append(("Why only on site", f"the architect's plan names the opening \"{called.lower()}\"" if called else "the legend of the sleeve drawing does not say what the opening is for" if use == UNREAD else "the opening carries no name" if not b["said"] else "it could not be read what the pipe carries" if not b["sleeve"] and not known else "the pipe stands less far inside than the line-up error, or the two drawings are not proven to line up"))
     it = M.item(kind=KIND, key=("sleeve" if b["sleeve"] else "structure", use, round(f0["c"][0] / f0["ppi"] / 24), round(f0["c"][1] / f0["ppi"] / 24)), track=f0["track"],
                 floors=floors, sheets=list(dict.fromkeys([h["r"].get("plumbing_sheet") for r in cl for h in r["hit"]] + [r["box"]["sheet"] for r in cl] + [r["a"].get("sheet_number") for r in cl])),
                 tag=", ".join(tags) or None, title=f"{'Pipe' if one else 'Pipes'} drawn inside {article} {name}", place=f"{'Pipe' if one else 'Pipes'}{' ' + ', '.join(tags) if tags else ''}" + (f", by {rooms}" if rooms else ", marked on the picture"),
