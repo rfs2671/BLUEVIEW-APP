@@ -2004,7 +2004,7 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
                 numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
                 if not rs and left and (said := _stand_elsewhere(page, left, looks_of.get(family_of[t]) or _read_looks(
                         page, [r for n, rl in recs.items() for r in rl if r.get("tag")
-                               and (fams.get(n) or {}).get("kind") == fams[family_of[t]]["kind"]]))):
+                               and (fams.get(n) or {}).get("kind") == fams[family_of[t]].get("kind")]))):
                     numbers[t]["elsewhere"] = said
         # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
         # its count is "at least N" wherever it is said (mark_open).
@@ -2493,7 +2493,10 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
             elif got is not None:
                 sheets.append((sheet, str(page.get("sheet_title") or ""), pg, got))
                 # its doors are held to the drawing as every counted plan's are (lib.plan_plan_tags.census)
-                pg._openings_read = got
+                try:
+                    pg._openings_read = got
+                except AttributeError:                      # (a page that keeps nothing is read again there)
+                    pass
                 also_read.append({"arch_p": page, "sheet": sheet, "ledger_only": bool(mark)})
                 # DRAWN ON A REMOVAL LAYER, on a plan under a set question
                 # too (ruling 39): flags, marked with the question when open
