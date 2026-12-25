@@ -41,7 +41,7 @@ def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
 
 def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
     from lib import plan_sleeves as SL
-    used = {str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id")) for k in ("structure", "plumbing", "sleeve_sheets") for r in job.get(k) or []}
+    used = {str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id")) for k in ("structure", "plumbing", "sleeve_sheets", "skips") for r in job.get(k) or []}
     return SL.plan_scales(job["by_track"], used, open_page, job.get("scales"))
 
 
@@ -52,6 +52,13 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     trouble: List[Tuple[str, str]] = []
     given, job = job, _one_numbering(job)
     in_levels = job is not given
+    # the scale each architect's plan prints, before anything is measured: a plan with pipes or shapes nobody could read on it is measured too, not
+    # only one with concrete, and "its scale could not be read" is said only of a plan that prints none
+    try:
+        job = dict(job, scales=_scales(job, open_page))
+    except Exception as e:
+        logger.exception("plan clash scales failed: %r", e)
+        trouble.append(("scales", repr(e)))
     res = gated(job, job["skips"])
     # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list
     try:
@@ -59,12 +66,6 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     except Exception as e:
         logger.exception("plan structure-vs-architect failed: %r", e)
         trouble.append(("structure-vs-architect", repr(e)))
-    # the scale each architect's plan prints: the other checks measure on every one of them, not only on those with concrete
-    try:
-        job = dict(job, scales=_scales(job, open_page))
-    except Exception as e:
-        logger.exception("plan clash scales failed: %r", e)
-        trouble.append(("scales", repr(e)))
     # what the other checks add, and every page and kind of comparison that was or was not made (lib.plan_clash_more)
     try:
         res["more"] = C.more_checks(

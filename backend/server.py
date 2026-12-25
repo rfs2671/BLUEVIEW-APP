@@ -70233,8 +70233,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 try:
                     clash_scales = await asyncio.to_thread(
                         _sleeves.plan_scales, by_track,
-                        {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input
-                         if (r.get("attrs") or {}).get("material") == "concrete"}, open_page, clash_scales)
+                        {str((r.get("a_sheet") or {}).get("page_id")) for r in [*clash_input, *clash_skips]}, open_page, clash_scales)
                 except Exception as e:
                     logger.exception("plan clash scales %s failed: %r", pid, e)
                 clash_facts = {"dates": {}, "notes": []}

@@ -128,3 +128,28 @@ def test_a_comparison_that_could_not_run_names_the_step_and_the_drawings():
     why = K.no_structure_why([("filed", [s, _a("A-101", "2ND FLOOR PLAN")])], {"filed": {"summary": {"refused": [{"reason": "S-102: two plans"}]}}})
     assert "S-102: two plans" in why
     assert K.no_structure_why([("filed", [_a("A-101", "2ND FLOOR PLAN")])], {}) is None
+
+
+def test_the_scale_is_read_before_anything_is_measured(monkeypatch):
+    """A steel building's plan has no concrete, only a shape nobody could read: its scale is printed, so the list must not say it could not be read."""
+    from lib import plan_clash as C
+    from lib import plan_clash_run as RUN
+    from lib import plan_sleeves as SL
+    arch = {"page_id": "a1", "sheet_number": "A-101", "sheet_title": "1ST FLOOR PLAN", "file_id": "x", "file_name": "x.pdf", "page_number": 1}
+    frame = {"page_id": "s1", "sheet_number": "S-101", "sheet_title": "1ST FLOOR FRAMING PLAN", "file_id": "x", "file_name": "x.pdf", "page_number": 2}
+    reg = {"usable": True, "wall_check": True, "independently_confirmed": True, "dx": 0.0, "dy": 0.0, "max_in": 1.0, "rms_in": 0.5}
+    skip = {"track": "filed", "a_sheet": arch, "s_sheet": frame, "levels": ["FLOOR_1"], "registration": reg,
+            "areas": [{"box": [100, 100, 130, 130], "cells": [[100, 100, 130, 130]], "style": "dots"}]}
+    job = {"structure": [], "plumbing": [], "pages": [arch, frame], "sleeves": [], "redraw": [], "sleeve_sheets": [], "scales": {}, "skips": [skip],
+           "facts": {"labels": {}, "dates": {}, "notes": []}, "walls": [], "areas": [], "doors": [], "structure_results": {}, "by_track": [("filed", [arch, frame])],
+           "page_tracks": {"a1": "filed", "s1": "filed"}, "floor_tracks": {"a1": "filed", "s1": "filed"}, "pair_refusals": []}
+
+    class Pg:
+        def close(self):
+            pass
+    said = lambda out: [n for n in out["result"]["not_checked"] if "scale could not be read" in str(n)]
+    monkeypatch.setattr(SL, "page_scale", lambda pg: (1.5, "printed"))
+    monkeypatch.setattr(C, "more_checks", lambda *a, **k: {"items": [], "lines": []})
+    assert said(RUN.compare(job, lambda p: Pg())) == []
+    monkeypatch.setattr(SL, "page_scale", lambda pg: (None, "none printed"))
+    assert len(said(RUN.compare(job, lambda p: Pg()))) == 1             # and a plan that prints none is still named
