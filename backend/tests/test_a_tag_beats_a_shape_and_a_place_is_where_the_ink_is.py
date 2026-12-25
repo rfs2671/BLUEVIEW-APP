@@ -9,6 +9,7 @@ is still the wall its tag names.
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import math
 import os
@@ -76,6 +77,27 @@ class ATagBeatsAShape(unittest.TestCase):
                 self.assertEqual((feet(res), windows(res), held(res, "wall or window")),
                                  ({"2": round((600 - (b - a)) / 18, 1), "5": round((b - a) / 18, 1)}, [], []), (toned, a))
 
+    def test_a_leader_through_it_or_a_tag_against_it_tells_as_on_any_wall(self):
+        for toned in (False, True):
+            for a, b in ((450, 750), (555, 645)):                                       # 16.7 ft; 5 ft
+                want = {"2": round((600 - (b - a)) / 18, 1), "5": round((b - a) / 18, 1)}
+                for past in (1.5, 6, 24):                                               # the leader runs on past the far face
+                    res = self.wall(a, b, ("2", 350, 502), ("2", 850, 502), ("5", 600, 512 + past), toned=toned)
+                    self.assertEqual((feet(res), windows(res), held(res, "wall or window"), res["unattached"]), (want, [], [], []), (toned, a, past))
+                # a tag with no leader, its symbol touching the wall and its middle off it
+                dr, words = tagged(("2", 350, 502), ("2", 850, 502))
+                d, w = E.tag("5", 600, 492, 600, 492)
+                dr += [d, E.box(300, 500, 900, 512), W.seg(L, (a, 506, b, 506), (a, 500, a, 512), (b, 500, b, 512))]
+                res = read(dr + (tone((300, 500, a, 512), (b, 500, 900, 512)) if toned else []), words + [w])
+                self.assertEqual((feet(res), windows(res), res["unattached"]), (want, [], []), (toned, a))
+
+    def test_a_leader_that_only_passes_through_a_window_unsays_nothing(self):
+        # it ends in another wall, or runs through a frame on a window layer
+        dr, words = tagged(("2", 350, 502), ("2", 850, 502), ("5", 600, 562))
+        frame = lambda ly: W.seg(ly, (540, 506, 648, 506), (540, 500, 540, 512), (648, 500, 648, 512))                 # noqa: E731
+        res = read(dr + [E.box(300, 500, 900, 512), frame(L), E.box(300, 560, 900, 572)], words)
+        self.assertEqual((feet(res), windows(res)), ({"2": 27.3, "5": 33.3}, [6.0]))
+
     def test_an_untagged_frame_longer_than_a_window_is_held_with_its_place(self):
         for toned in (False, True):
             res = self.wall(450, 750, ("2", 350, 502), ("2", 850, 502), toned=toned)
@@ -124,6 +146,29 @@ class AnAnswerBelongsToItsTag(unittest.TestCase):
             self.assertEqual([(s.type, bool(s.why)) for s in got], [("2A", False)] * 2, who)
             self.assertEqual([lq.person_question(z, ans, 1, 2)["disputed"] for z in (u, v)], [False, False], who)
 
+    def test_an_answer_goes_with_its_tag_when_a_revised_sheet_moves_or_drops_it(self):
+        rows, (u, v) = self.rooms()
+        old = {u["id"]: self.say(u, "Ann", 1, "h")}
+        named = lambda rs, ans: [r["payload"]["axis"] for r in rs if r["payload"].get("kind") == "wall" and wt.Read(rs, ans).of(r).type == "2A"]  # noqa: E731
+        self.assertEqual(named(rows, old), ["h"])
+        at, other = u["tag_places"][0][1:], round(v["tag_places"][0][1])
+        mine = lambda r: r["payload"].get("kind") == "unattached_tag" and math.dist(r["payload"]["at"], at) < 1                  # noqa: E731
+        for by in (3.0, 12.0, None):                              # moved a little; moved to another place; gone
+            new = copy.deepcopy(rows)
+            if by is None:
+                new = [r for r in new if not mine(r)]
+            for r in new:
+                if mine(r):
+                    p = r["payload"]
+                    p["at"] = [p["at"][0], p["at"][1] - by]
+            us = [z for z in lq.asked(new, old)["units"] if z["kind"] == lq.TAG_Q]
+            said = {round(z["tag_places"][0][1]): lq.person_question(z, old, 1, 2)["answer"] for z in us}
+            self.assertEqual(said, {round(at[0]): "yes" if by == 3.0 else None, other: None} if by else {other: None}, by)
+            self.assertEqual(named(new, old), ["h"] if by == 3.0 else [], by)
+            # the next answer is the only one that stands
+            z = next(z for z in us if (round(z["tag_places"][0][1]) == other) == (by is None))
+            self.assertEqual(named(new, dict(old, **{z["id"]: self.say(z, "Ann", 3, "v", prior=old.get(z["id"]))})), ["v"], by)
+
     def test_two_answers_to_one_tag_disagree(self):
         rows, (u, _v) = self.rooms()
         one = self.say(u, "Ann", 1, "v")
@@ -160,6 +205,45 @@ class ATagIsAllItsWords(unittest.TestCase):
         line = [G._draw("A-ANNO-DIMS", G._seg(cx - 60, cy + 8.0, cx + 40, cy + 8.0))]
         self.assertEqual(feet(self.plan(None, {"P4": 8.0}, more=dim, lines=line)), {"P4": 33.3})
         self.assertEqual(feet(self.plan(None, {"P4": 8.0}, more=dim)).get("P4"), None)
+
+    def fraction(self, leg, low, tag="1", under=None, x=0.0):
+        """5'-6 1/2" printed over the foot of the tag: 5'-61, the small 2 whose middle is `low` of the letters' height lower, the inch
+        mark. `under`: the tag's own second word."""
+        cx, cy = self.AT
+        b = lambda t, mx, my, w, h: (t, mx - w / 2, my - h / 2, mx + w / 2, my + h / 2)                                 # noqa: E731
+        more = [b("5'-61", cx + x - 9.5, cy + 4, 22, 10), b("2", cx + x, cy + 4 + low * 10, 3, 6), b('"', cx + x + 4, cy + 4, 2, 10)]
+        own = [b(tag, cx, cy - (3 if under else 0), 5, 6)] + ([b(under, cx, cy + 5, 3, 5)] if under else [])
+        dr, words = tagged((tag, 600, 502))
+        line = G._draw("A-ANNO-DIMS", G._seg(cx - 60, cy + 12, cx + 40, cy + 12))
+        with mock.patch.object(G.Page, "directed_word_boxes", [(*q, "ltr") for q in own + more], create=True):
+            return read(dr + [E.box(300, 500, 900, 512), line], [(q[0], (q[1] + q[3]) / 2, (q[2] + q[4]) / 2) for q in own + more], leg)
+
+    def test_the_lower_digit_of_a_dimensions_fraction_is_never_a_type(self):
+        self.assertEqual(feet(self.fraction({"1": 8.0, "12": 8.0}, 0.1, x=3.0)), {"1": 33.3})
+        for low in (0.4, 0.5, 0.7):
+            for x in (-1.0, 0.0, 1.0):
+                got = feet(self.fraction({"1": 8.0, "12": 8.0}, low, x=x))
+                self.assertFalse({"1", "2", "12"} & set(got), (low, x, got))                 # (quoted whole, with a question mark)
+                self.assertTrue(all(t.endswith("?") for t in got), (low, x, got))
+
+    def test_a_tags_own_second_word_near_a_dimension_is_never_dropped_in_silence(self):
+        for low in (0.1, 0.4):
+            for x in (-8.0, -4.0, 0.0, 4.0, 8.0):
+                got = feet(self.fraction({"P4": 8.0, "P4-2": 8.0}, low, tag="P4", under="2", x=x))
+                self.assertNotIn("P4", got, (low, x))
+
+    def test_a_symbol_with_a_line_across_it_is_one_tag(self):
+        cx, cy = self.AT
+        hexagon = [(cx - 12, cy), (cx - 7, cy - 11), (cx + 7, cy - 11), (cx + 12, cy), (cx + 7, cy + 11), (cx - 7, cy + 11)]
+        d = G._draw("A-WALL-IDEN", *[G._seg(*a, *b) for a, b in zip(hexagon, hexagon[1:] + hexagon[:1])], G._seg(cx - 12, cy, cx + 12, cy),
+                    G._seg(cx + 12, cy, cx + 60, 502))
+        for low in ((("1HR", 0.0, 8.0),), (("1", -4.0, 2.0), ("HR", 1.5, 6.0))):
+            at = [("P4", cx, cy - 5, 8.0)] + [(t, cx + x, cy + 4, w) for t, x, w in low]
+            boxes = [(t, x - w / 2, y - 2.5, x + w / 2, y + 2.5, "ltr") for t, x, y, w in at]
+            for leg, want in (({"P4": 8.0, "P4-1HR": 8.0}, "P4-1HR"), ({"P4": 8.0, "P3": 6.0}, "P4")):
+                with mock.patch.object(G.Page, "directed_word_boxes", boxes, create=True):
+                    res = read([d, E.box(300, 500, 900, 512)], [(t, x, y) for t, x, y, _w in at], leg)
+                self.assertEqual((feet(res), res["unattached"]), ({want: 33.3}, []), (low, want))
 
     def test_a_tag_of_a_symbol_layer_with_a_word_too_many_stays_in_a_list(self):
         cx, cy = self.AT
@@ -205,6 +289,25 @@ class TwoSideBySide(unittest.TestCase):
         why = next(m["why"] for m in res["not_measured"])
         self.assertIn("Tagged 2", why)
         self.assertRegex(why, r"33\.3\d* ft as one wall, 66\.\d+ ft as two")
+
+    def test_a_type_as_thick_as_one_of_them_is_said_to_be(self):
+        # its leader runs through both and ends in neither
+        dr = [E.box(300, 500, 900, 512), E.box(300, 513.5, 900, 513.5 + 3.625 * Q)]
+        for thick, words_ in ((8.0, "as thick as one of them by itself"), (7.25, "not as thick as both together")):
+            d, w = tagged(("2", 600, 530))
+            res = read(dr + d, w, {"5": 12.625, "1": 3.625, "2": thick})
+            whys = [m["why"] for m in res["not_measured"] if m["what"] == "one wall or two"]
+            self.assertEqual((len(whys), feet(res)), (1, {}), res["walls"])
+            self.assertIn(words_, whys[0])
+            self.assertNotIn("neither", whys[0])
+
+    def test_a_layered_wall_drawn_off_its_legend_is_asked_about(self):
+        for thick in (14.0, 13.5, 12.0):
+            res = self.pair(thick)
+            self.assertEqual((feet(res), held(res, "one wall or two")), ({"2": 33.3}, []), thick)
+            rows = G._rows(res)
+            for r in rows:                                          # (what the set's legend step says of it: lib.plan_wall_legend)
+                self.assertEqual(round(r["payload"]["thick_in"], 1), 12.6)
 
     def test_a_tagged_wall_with_a_doorway_beside_a_shorter_wall_keeps_its_feet(self):
         # a 3 1/2" wall tagged 9 with a 3 ft door in it, and an 8" one of 6.7 ft beside its end: past the door it runs on alone
