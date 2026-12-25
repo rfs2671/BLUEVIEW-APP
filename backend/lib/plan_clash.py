@@ -790,15 +790,20 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     "frame", f["label"], f["track"], f["level"], f["a_sheet"],
                     "no plumbing sheet is placed on this architectural plan",
                     structure_note=f.get("structure_note")))
+    no_frame = ("no shear wall or braced frame is placed on this architectural plan "
+                "(no structural sheet paired, every frame refused, or every frame drawn below)")
     for key, prs in prow_pages.items():
         if key not in frames:
             for prow in prs:
                 not_checked.append(_not_checked(
                     "pipes", f"{prow.get('plumbing_sheet')} pipes", key[0], None,
-                    _sheet(prow.get("a_sheet")),
-                    "no shear wall or braced frame is placed on this architectural plan "
-                    "(no structural sheet paired, every frame refused, or every frame drawn below)",
-                    plumbing_sheet=prow.get("plumbing_sheet")))
+                    _sheet(prow.get("a_sheet")), no_frame, plumbing_sheet=prow.get("plumbing_sheet")))
+    for key, sts in stacks_pages.items():
+        if key not in frames:
+            for s in sts:
+                not_checked.append(_not_checked(
+                    "stack", f"{s.get('plumbing_sheet')} {s.get('tag_id') or 'tag unread'}", key[0], None,
+                    _sheet(s.get("a_sheet")), no_frame, plumbing_sheet=s.get("plumbing_sheet"), stack_status=s.get("status")))
     touch = pts(TOUCH_IN)
     floors: Dict[Tuple, List[Tuple[Any, list]]] = defaultdict(list)
     if off_stacks:

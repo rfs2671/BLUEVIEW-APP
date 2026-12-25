@@ -300,6 +300,13 @@ class NeverSilentNeverAVerdict(unittest.TestCase):
         self.assertIn(("stack", "P-204.00 S-3"), whats)
         self.assertTrue(all(n["reason"] for n in res["not_checked"]))
 
+    def test_stacks_on_a_plan_with_no_structure_are_not_checked_by_name(self):
+        """Placed on the roof's plan, whose structure is refused: their sheet's pipes were said, and the stacks were not."""
+        res = C.check([], [pipes([[0, 0, 9, 9]]), stack(700.0, 750.0), stack(720.0, 750.0, tag="W-5")])
+        said = [n for n in res["not_checked"] if n["what"] == "stack"]
+        self.assertEqual(sorted(n["label"] for n in said), ["P-204.00 V-3", "P-204.00 W-5"])
+        self.assertTrue(all("no shear wall or braced frame is placed on this architectural plan" in n["reason"] for n in said))
+
     def test_a_frame_no_plumbing_reached_is_not_checked(self):
         _present()
         res = C.check(structure(), [pipes([(1, 1, 2, 2, "sanitary")], a=A2)])
