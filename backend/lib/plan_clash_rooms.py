@@ -447,13 +447,14 @@ def nearest(S: np.ndarray, x: float, y: float) -> Tuple[float, int]:
     return float(d[j]), j
 
 
-def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: float, both: bool = False) -> List[Tuple[float, List[Tuple[float, float]]]]:
+def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: float, both: bool = False,
+          ang: Optional[np.ndarray] = None) -> List[Tuple[float, List[Tuple[float, float]]]]:
     """The lines running along `base` degrees, seen from the point: [(offset, [(from, to), ...])] in inches, offsets rising, pieces of one
     line joined over gaps up to 3 in, only offsets up to `half`. The longest line sets its row: a chain of small dashes (the dots of a
     concrete hatch) never runs two faces together. `both`: the caller only wants rows that pass the point on both of its sides; where no line comes
-    near enough for that on one side, there is nothing to put together and the answer is empty."""
+    near enough for that on one side, there is nothing to put together and the answer is empty. `ang`: the lines' angles, where they are known."""
     c, s = math.cos(math.radians(base)), math.sin(math.radians(base))
-    q = S[np.abs((_angles(S) - base + 90.0) % 180.0 - 90.0) <= 2.0]
+    q = S[np.abs(((_angles(S) if ang is None else ang) - base + 90.0) % 180.0 - 90.0) <= 2.0]
     if not len(q):
         return []
     u0, u1 = ((q[:, 0] - x) * c + (q[:, 1] - y) * s) / ppi, ((q[:, 2] - x) * c + (q[:, 3] - y) * s) / ppi
@@ -468,7 +469,7 @@ def _rows(S: np.ndarray, x: float, y: float, ppi: float, base: float, half: floa
             return []
     o = np.argsort(lo - hi, kind="stable")
     v, lo, hi = v[o].tolist(), lo[o].tolist(), hi[o].tolist()
-    by_v = sorted(range(len(v)), key=v.__getitem__)                # a hatch has hundreds of rows: each looks only at the offsets beside its own
+    by_v = np.argsort(v, kind="stable").tolist()                   # a hatch has hundreds of rows: each looks only at the offsets beside its own
     vs = [v[k] for k in by_v]
     out, used = [], [False] * len(v)
     for first, v0 in enumerate(v):
@@ -539,16 +540,18 @@ def _in_run(S: np.ndarray, x: float, y: float, ppi: float) -> Optional[Dict[str,
     """`in_wall` for a point beside both faces of one straight run of wall."""
     close = _near(S, x, y, (WALL_THICK_IN + 1.0) * ppi)
     near = None
+    ang = _angles(close)
     for base in _bases(close, 10.0, ppi):
         # quickly, from the lines beside it only: is there a pair at all?
-        at = _at(_rows(close, x, y, ppi, base, WALL_THICK_IN + 1.0, True), 10.0)
+        at = _at(_rows(close, x, y, ppi, base, WALL_THICK_IN + 1.0, True, ang), 10.0)
         if not any(v <= 0.0 for v, _r in at) or not any(v >= 0.0 for v, _r in at):
             continue
         if near is None:
             near = _near(S, x, y, (WALL_ALONG_IN + 20.0) * ppi)
-        rows = _rows(near, x, y, ppi, base, TUB_LONG_IN[1] + 2.0)
+            far = _angles(near)
+        rows = _rows(near, x, y, ppi, base, TUB_LONG_IN[1] + 2.0, False, far)
         at = _at(rows, 12.0)
-        cross = near[np.abs((_angles(near) - base + 90.0) % 180.0 - 90.0) > 10.0]
+        cross = near[np.abs((far - base + 90.0) % 180.0 - 90.0) > 10.0]
         pairs = [(a, b) for a in at if a[0] <= 0.0 for b in at if b[0] >= 0.0 and WALL_THIN_IN <= b[0] - a[0] <= WALL_THICK_IN]
         for a, b in sorted(pairs, key=lambda p: p[1][0] - p[0][0]):
             if _is_wall(cross, x, y, ppi, base, at, a, b) and not _before_a_wall(cross, x, y, ppi, base, rows, at, a, b):
@@ -766,9 +769,10 @@ def floor_lines(S: np.ndarray, x: float, y: float, ppi: float, least: int = ROW_
     their faces stand near and far by turns."""
     near = _near(S, x, y, REACH_IN * ppi)
     beside = _near(S, x, y, (ROW_PITCH_IN[1] + 2.0) * ppi)
+    ang_ = _angles(near)
 
     def row(base, want, pitch=None):
-        at = [(v, r) for v, r in _at(_rows(near, x, y, ppi, base, REACH_IN, True), 16.0)]
+        at = [(v, r) for v, r in _at(_rows(near, x, y, ppi, base, REACH_IN, True, ang_), 16.0)]
         best = None
         i0 = max((i for i, (v, _r) in enumerate(at) if v <= 0.0), default=None)
         if i0 is None or i0 + 1 >= len(at):
