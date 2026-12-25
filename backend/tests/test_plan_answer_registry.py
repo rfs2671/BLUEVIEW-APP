@@ -138,7 +138,7 @@ class EveryPlanCollectionIsClassified(unittest.TestCase):
     def test_the_fingerprint_reads_the_registry_and_names_no_answer_collection_itself(self):
         src = (BACKEND / "server.py").read_text(encoding="utf-8")
         body = src[src.index("async def _takeoff_summary_fingerprint"):src.index("async def _takeoff_summary_build")]
-        self.assertIn("for coll in ANSWER_COLLECTIONS", body)
+        self.assertRegex(body, r"for \w+ in ANSWER_COLLECTIONS\b")
 
 
 if __name__ == "__main__":

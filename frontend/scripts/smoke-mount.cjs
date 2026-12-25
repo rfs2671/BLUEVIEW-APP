@@ -540,7 +540,7 @@ const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status 
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['9 quick questions to answer', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
+const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
   'See the building floor by floor.', 'Problems to check', 'Places where the drawings do not fit together, to check before the work is built.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
@@ -875,7 +875,8 @@ async function modelLookChecks(page, errors, phone, theme) {
   if (!ways) errors.push(`${tag}: no button to show the structure in colour under "More ways to look"`);
   await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
   // THE LINES UNDER THE PICTURE name what is drawn, with no figure a person could take for the floor's own count, and say what may be missing.
-  if (/\d+ (walls|doors|windows)\b/.test(first.body)) errors.push(`${tag}: a number of walls, doors or windows stands under the picture: what is drawn is not the floor's own count`);
+  const under = first.body.split('Drawings that disagree')[0];      // (that list, further down, quotes the door schedule's own counts)
+  if (/\d+ (walls|doors|windows)\b/.test(under)) errors.push(`${tag}: a number of walls, doors or windows stands under the picture (${(under.match(/.{0,60}\d+ (walls|doors|windows)\b.{0,60}/) || [])[0]}): what is drawn is not the floor's own count`);
   if (!first.body.includes('Some doors and windows may be missing or wrong.')) errors.push(`${tag}: nothing under the picture says that doors and windows may be missing or wrong`);
   if (!/Drawing A-101\.00/.test(first.body)) errors.push(`${tag}: no tag on the picture says which drawing the floor was read from`);
   // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
@@ -2171,7 +2172,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await tap('Not sure');
           await until(leave ? 'All done. Thank you.' : 'Your change to 1 question was not saved.');
           const end = await body();
-          if (!/1 left as Not sure/.test(end) || /how thick is the slab/.test(end)) errors.push(`floors: the end is not the end (${end.slice(0, 200)})`);
+          // (the list of answers under it repeats what was asked: only what stands above that list is asked now)
+          if (!/1 left as Not sure/.test(end) || /how thick is the slab/.test(end.split('See or change your answers')[0])) errors.push(`floors: the end is not the end (${end.slice(0, 200)})`);
           if (!leave && /All done/.test(end)) errors.push('floors: says All done over a change that was lost');
           await grab('floors-2-end');
           if (!leave) { await tap('Change it now'); await until('The 3rd floor: how thick is the slab?'); }
@@ -2402,7 +2404,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`stale clash: jargon on the screen: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
-          if (t.includes('floor height') || t.includes('Floor height') || t.includes('square feet')) errors.push('the screen must not offer a floor height or square feet');
+          // (that they can NOT be worked out for a floor is said, with the way to see why)
+          if (/floor height|square feet/i.test(t.replace(/Wall square feet can't be worked out for \d+ floors?/, ''))) errors.push('the screen must not offer a floor height or square feet');
         }
         if (route === '/projects/p1/plan-tools?pt=baily') {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);

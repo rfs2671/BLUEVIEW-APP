@@ -204,7 +204,7 @@ export function answerWords(q) {
  * (bannerWords). With nothing open, the answers can still be seen and changed, and floors that have no slab question still get
  * their way in: `also`, beside the button for the questions. */
 export function bannerFor(spot, deck, more) {
-  const small = 'Each one is a picture and a yes or no. It takes a few seconds.';
+  const small = 'Each one is a picture and a few buttons to choose from. It takes a few seconds.';
   const openIn = (list) => ((list && list.questions) || []).filter((q) => !q.answer).length;
   const lists = more || {};
   const tags = spot && spot.state === 'ready' ? Number(spot.summary && spot.summary.open) || 0 : 0;
