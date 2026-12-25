@@ -158,6 +158,18 @@ def test_framing_with_many_walls_in_rooms_is_refused_though_the_plan_is_behind_i
     assert not used and "of its walls" in why, why
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+def test_framing_with_no_plan_behind_it_whose_walls_stand_only_in_partitions_is_refused(seed):
+    """The columns and the core are those of every scheme on the lot; its other walls, of 8 in, lie along partitions of 5 in."""
+    P = I.tower(seed, seed + 1)
+    x0, _y0, x1, _y1 = P.core[0]
+    thin = [q for q in P.walls if q[2] - q[0] <= 6 and q[3] - q[1] > 110 and (q[2] < x0 - 24 or q[0] > x1 + 24)]
+    Q = P.copy()
+    Q.conc = P.conc + [((a + c) / 2 - 4, b + 5, (a + c) / 2 + 4, b + 95) for a, b, c, d in (thin[0], thin[-1])]
+    _c, _rg, used, why = framed(P, Q, seed)
+    assert not used and "or only in one thinner than they are" in why, why
+
+
 @pytest.mark.parametrize("beams", [True, False])
 @pytest.mark.parametrize("seed", SEEDS + [204, 206])
 def test_a_right_framing_sheet_with_nothing_of_the_architects_behind_it_stands(seed, beams):

@@ -336,7 +336,8 @@ APART_LEAST_IN, APART_IN, LONE_REACH_IN, FINISHED_IN, MIRROR_REACH_IN = 48.0, 6.
 #: another building's framing on the same lot and core: the walls behind it are not the plan's (plan_parts.OF_THE_PLAN), and this many of
 #: its walls inside the building, ROOM_WALL_IN long or more and this share of all there, stand in no wall of the plan. INSIDE_IN: inside
 #: Where the walls behind it are shown to be another plan's, one is enough. BEHIND_IN: less wall face than this beside the structure's own is
-#: no background; then what stands on the plan by itself, away from the core (LONE_GAP_IN), must outweigh what stands in its rooms
+#: no background; then what stands on the plan by itself, away from the core (LONE_GAP_IN), must outweigh what stands in its rooms, and
+#: what stands in none or in a wall thinner than itself. A background that agrees by less than twice that beside the structure's own says no more
 IN_ROOMS, ROOM_WALL_IN, IN_ROOMS_SHARE, INSIDE_IN = 2, 60.0, 0.15, 36.0
 BEHIND_IN, LONE_GAP_IN = 240.0, 12.0
 #: ... and where less than this share of the background agrees, that the structure stands in the plan's walls does not say whose it is (a core,
@@ -625,10 +626,10 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
     """The structure's walls held against the plan's one by one: {"apart": [{"at": member, "to": its box, "by": [x, y] in, "way"}] - drawn
     elsewhere, "bare": {member: inches of it in no wall of the plan} - all others of which the plan does not have that much, "rooms":
     [member] - inside the building and in no wall of the plan, "stand_in": inches of the walls inside that stand, "lone_in": of those that
-    touch no other}."""
+    touch no other, "weak": [member] - of all that touch no other, those that stand in none or only in one thinner than they are}."""
     walls = [k for k, m in enumerate(members) if not _is_post(m)]
     B = [b for b in boxes if not _is_post(b)]
-    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0}
+    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": []}
     if not walls or not B:
         return out
     in_ = {k: [b for b in B if _stand_in(members[k], b)] for k in walls}
@@ -645,7 +646,9 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
     out["stand_in"] = float(sum(members[k][2] for k in walls if up[k] and inside(members[k])))
     end = np.array([np.r_[m[0] - np.abs(m[1]) * m[2] / 2, m[0] + np.abs(m[1]) * m[2] / 2] for m in (members[k] for k in walls)])
     apart = (np.maximum(end[:, None, :2], end[None, :, :2]) - np.minimum(end[:, None, 2:], end[None, :, 2:])).max(-1) - LONE_GAP_IN
-    out["lone_in"] = float(sum(members[k][2] for i, k in enumerate(walls) if up[k] and inside(members[k]) and (np.delete(apart[i], i) > 0).all()))
+    lone = [k for i, k in enumerate(walls) if inside(members[k]) and (np.delete(apart[i], i) > 0).all()]
+    out["lone_in"] = float(sum(members[k][2] for k in lone if up[k]))
+    out["weak"] = [k for k in lone if (not up[k] or k in thin) and members[k][2] >= ROOM_WALL_IN]
     loose = [k for k in walls if (not up[k] or k in thin) and members[k][2] >= APART_LEAST_IN]
     out["rooms"] = [k for k in loose if k not in thin and inside(members[k]) and members[k][2] >= ROOM_WALL_IN]
     # a wall of the plan is taken when the structure stands in half of it: a short piece does not take a long wall
@@ -1051,17 +1054,26 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         off = _moved_members(placed, stands, boxes)
         lines = np.asarray(arch_sheet.get("segs") or (), dtype=float).reshape(-1, 4) / ppi
         each = _walls_apart(placed, stands, boxes, lines)
-        behind_it, agrees = registration.get("parts"), None
+        # a wall drawn as the storey's under this floor is not looked for on this floor's plan (plan_clash says that it is not compared)
+        under = {k for k in range(len(placed)) if (whose[k].get("attrs") or {}).get("drawn_as") == "below"}
+        each.update(rooms=[q for q in each["rooms"] if q not in under], weak=[q for q in each["weak"] if q not in under],
+                    bare={k: v for k, v in each["bare"].items() if k not in under})
+        behind_it, agrees, own = registration.get("parts"), None, 2 * sum(m[2] for m in placed if not _is_post(m))
+        faint = False
         if behind_it:
             agrees, (beamless, faces) = behind_it["agree"], behind_it.get("behind") or (None, None)
             if agrees < BEHIND_AGREES and faces is not None:
                 agrees = beamless                               # ... its beams are no walls of a building
-            if faces is not None and faces - 2 * sum(m[2] for m in placed if not _is_post(m)) < BEHIND_IN:
+            if faces is not None and faces - own < BEHIND_IN:
                 agrees = None                                   # what is there is the structure's own
+            elif faces is not None:                             # ... and all that agrees may be, with a few other lines beside it
+                faint = agrees >= BEHIND_AGREES and beamless * faces - own < max(BEHIND_AGREES * (faces - own), 2 * BEHIND_IN)
         ours = agrees >= BEHIND_AGREES if agrees is not None else None          # None: no wall behind the structure to say it by
         apart_in = sum(placed[g["at"]][2] for g in each["apart"])
         # what is elsewhere is said wall by wall where the rest says the place: the walls behind it, and as much of the structure
         said = ours and each["apart"] and each["stand_in"] >= max(apart_in, WALLS_ALONE_IN)
+        nothing = ("what the sheet draws beside its structure does not show the architect's walls" if faint else
+                   "the sheet draws no walls of the architect's behind its structure")
         rooms = sum(placed[q][2] for q in each["rooms"])
         slip = _common_shift(placed, boxes) if lot else 0.0
         why = "; ".join(registration.get("against") or ()) or None
@@ -1071,16 +1083,21 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
             why = (f"{off[1] / 12:.0f} ft of the structure's walls stand in no wall of the plan here and in walls of their own size "
                    f"{AL._length(off[0])} away: one of the two drawings has that core elsewhere, and one offset cannot place both")
         elif each["rooms"] and not vouched and (
-                rooms > each["lone_in"] and len(each["rooms"]) > IN_ROOMS if ours else          # ... the walls every scheme of a block has agree
+                rooms > each["lone_in"] and len(each["rooms"]) > IN_ROOMS if ours and not faint else          # ... the walls every scheme of a block has agree
                 ours is False or rooms > each["lone_in"] or len(each["rooms"]) >= IN_ROOMS and rooms >= IN_ROOMS_SHARE * (rooms + each["stand_in"])):
-            behind = (f"no more than {each['lone_in'] / 12:.0f} ft of the structure's walls away from its core stand in walls of the plan" if ours else
-                      "the sheet draws no walls of the architect's behind its structure" if ours is None else
-                      f"only {agrees:.0%} of the parts of the building drawn behind the structure agree with the plan's")
+            behind = (f"no more than {each['lone_in'] / 12:.0f} ft of the structure's walls away from its core stand in walls of the plan" if ours and not faint else
+                      f"only {agrees:.0%} of the parts of the building drawn behind the structure agree with the plan's" if ours is False else nothing)
             named = sorted({str(tags[q]) for q in each["rooms"] if tags[q]})
             one = len(each["rooms"]) == 1
             why = (f"{behind}, and {'one' if one else len(each['rooms'])} of its walls, {rooms / 12:.0f} ft{' (' + ', '.join(named[:8]) + ')' if named else ''}, "
                    f"stand{'s' if one else ''} in the plan's rooms, in no wall of it: it may be another building's framing on the same lot and core, or of "
                    "another plan of this one, and nothing on the two sheets says which")
+        elif (ours is None or faint and len(each["weak"]) >= IN_ROOMS) and not vouched and each["weak"] and \
+                sum(placed[q][2] for q in each["weak"]) > each["lone_in"] - sum(placed[q][2] for q in each["weak"] if q not in each["rooms"]):
+            weak = sum(placed[q][2] for q in each["weak"]) / 12
+            why = (f"{nothing}, and of its walls away from its core {weak:.0f} ft stand in no wall "
+                   "of the plan, or only in one thinner than they are, and less in a wall that would hold them: it may be another building's framing on "
+                   "the same lot and core, or of another plan of this one, and nothing on the two sheets says which")
         elif ours is False and not vouched:
             why = (f"only {agrees:.0%} of the parts of the building drawn behind the structure agree with the plan's: that its walls stand "
                    "in walls of the plan does not say that it is this building's framing, and no floor next to it says so")
@@ -1094,9 +1111,6 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
             out.update(ok=False, why=why, doubt_in=None, apart=True, whose=ours is False and not vouched)
             out.pop("doubt_paper_in", None)
         else:
-            # a wall drawn as the storey's under this floor is not looked for on this floor's plan (plan_clash says that it is not compared)
-            under = {k for k in range(len(placed)) if (whose[k].get("attrs") or {}).get("drawn_as") == "below"}
-            each["bare"] = {k: v for k, v in each["bare"].items() if k not in under}
             if each["apart"] or each["bare"]:
                 def named(k, by, way, to, **more):
                     return {"tag": tags[k], "name": _wall_name(whose[k], placed[k]), "by_in": by, "way": way,
