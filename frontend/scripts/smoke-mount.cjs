@@ -586,7 +586,7 @@ const DRAWING_FILES = {
     { file_id: 'f1', name: 'Architectural.pdf', state: 'read', label: 'Read, 42 pages', next_step: '', pages: 42, not_used: null },
     { file_id: 'f2', name: 'Structural.pdf', state: 'failed', label: 'Could not be read: it is locked with a password',
       next_step: 'Ask whoever sent it for a copy without a password. Add the new copy, then delete this one.', pages: 0, not_used: null },
-    { file_id: 'f3', name: 'Plumbing.pdf', state: 'reading', label: 'Reading', next_step: 'This can take a while. You can leave this screen.', pages: 0, not_used: null },
+    { file_id: 'f3', name: 'Plumbing.pdf', state: 'reading', label: 'Reading', next_step: 'This can take a while.', pages: 0, not_used: null },
     { file_id: 'f4', name: 'Building B.pdf', state: 'partial', label: 'Read 6 of 8 pages. 2 pages could not be opened.', next_step: 'Press Sync to try them again.', pages: 6,
       not_used: '"Building B.pdf" is not used: "Architectural.pdf" has the same sheet numbers, and "Architectural.pdf" is used instead. If they are two different buildings, keep only this job\'s drawings here.' },
   ],

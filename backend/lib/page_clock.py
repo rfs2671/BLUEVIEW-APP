@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextvars
 import logging
+import random
 import re
 import time
 import zlib
@@ -74,10 +75,12 @@ def _unpacked(stream) -> tuple:
     return size, marks, placed
 
 
-def _times(placed: Counter, name: str) -> int:
-    """How often a form is placed; one that is never seen placed counts once."""
-    return sum(n for k, n in placed.items() if "/" + re.sub(
-        r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), k.decode("latin-1")) == name) or 1
+def _by_name(placed: Counter) -> Counter:
+    """{a drawing's name as the page's list writes it: times placed}; one never seen placed counts once (`or 1`)."""
+    out: Counter = Counter()
+    for k, n in placed.items():
+        out["/" + re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), k.decode("latin-1"))] += n
+    return out
 
 
 def _forms(resources, seen: Dict[Any, tuple], placed: Counter, depth: int = 0) -> tuple:
@@ -85,6 +88,7 @@ def _forms(resources, seen: Dict[Any, tuple], placed: Counter, depth: int = 0) -
     with it, each as often as it is placed. One used by many pages is unpacked once and counted on each."""
     size = marks = images = 0
     found = resources.get_object().get("/XObject") if resources is not None else None
+    times = _by_name(placed) if found is not None else {}
     for name, ref in (found.get_object() if found is not None else {}).items():
         x = ref.get_object()
         if x.get("/Subtype") == "/Image":
@@ -96,7 +100,7 @@ def _forms(resources, seen: Dict[Any, tuple], placed: Counter, depth: int = 0) -
                 s, m, inside = _unpacked(x)
                 more = _forms(x.get("/Resources"), seen, inside, depth + 1) if depth < 4 else (0, 0, 0)
                 seen[key] = (s + more[0], m + more[1], more[2])
-            n = _times(placed, str(name))
+            n = times.get(str(name)) or 1
             size, marks, images = size + n * seen[key][0], marks + n * seen[key][1], images + seen[key][2]
     return min(size, _MOST), marks, images
 
@@ -147,10 +151,10 @@ async def save_weight(db, project_id: str, file_id: str, data: bytes) -> None:
 _CALLS: contextvars.ContextVar = contextvars.ContextVar("plan_page_calls", default=None)
 
 
-def count_calls() -> List[int]:
-    """Begin counting this page's [calls, calls that were turned away or timed out]. Each page is read in its
-    own task, so the counts of two pages never mix."""
-    box = [0, 0]
+def count_calls() -> List[float]:
+    """Begin counting this page's [calls, calls that were turned away or timed out, seconds waited for a service that
+    turned us away]. Each page is read in its own task, so the counts of two pages never mix."""
+    box = [0, 0, 0.0]
     _CALLS.set(box)
     return box
 
@@ -166,6 +170,90 @@ def turned_away() -> None:
     box = _CALLS.get()
     if box is not None:
         box[1] += 1
+
+
+def paused(seconds: float) -> None:
+    box = _CALLS.get()
+    if box is not None:
+        box[2] += max(0.0, seconds)
+
+
+class Refused:
+    """How one call was refused, over all its asks."""
+
+    def __init__(self):
+        self.own, self.answers, self.since = 0, None, None
+
+
+class Away:
+    """The reading service while it turns us away. A REFUSED CALL IS NOT BILLED, SO IT IS ASKED AGAIN, AND NOT GIVEN UP:
+    after the pause the service asked for (Retry-After), else after growing ones, the same for every page under way.
+    Before 2026-12-24 every sheet met in such a stretch was marked failed at once, and the floor plans were read
+    without it.
+
+    It ends. A service that answers nobody is asked for GIVE_UP_S (an error of its own, 500 or 502, for ERROR_S); and
+    a call that alone is met with errors while others are answered is given up after OWN_MOST: that is about the page."""
+
+    FIRST_S, MOST_S, GAP_S = 5.0, 60.0, 2.0
+    GIVE_UP_S, ERROR_S, OWN_MOST, STALE_S = 3600.0, 1200.0, 5, 900.0
+
+    def __init__(self, clock=time.monotonic, sleep=None, rand=random.random):
+        self.clock, self.sleep, self.rand = clock, sleep or (lambda s: asyncio.sleep(s)), rand
+        self.since: Optional[float] = None          # the first refusal since the last answer
+        self.until, self.last, self.times, self.answers, self.waiting = 0.0, 0.0, 0, 0, 0
+
+    def _long_ago(self) -> bool:
+        """Nobody has asked for a while: what was then says nothing about now."""
+        return self.since is not None and self.clock() > max(self.last, self.until) + self.STALE_S
+
+    def answered(self) -> None:
+        self.since, self.until, self.times = None, 0.0, 0
+        self.answers += 1
+
+    def refused(self, call: Refused, retry_after: Optional[float] = None, *, error: bool = False) -> bool:
+        """Note one refusal. True: wait() and ask again; False: give this call up."""
+        now = self.clock()
+        if self._long_ago():
+            self.since, self.times = None, 0
+        self.last, self.since = now, now if self.since is None else self.since
+        call.since = now if call.since is None else call.since
+        if error and call.answers is not None and self.answers > call.answers:
+            call.own += 1
+        call.answers = self.answers
+        most = self.ERROR_S if error else self.GIVE_UP_S
+        left = most - (now - min(self.since, call.since))
+        if left <= 0 or call.own >= self.OWN_MOST:
+            return False
+        if now >= self.until:                       # pages refused in one moment are one refusal
+            self.times += 1
+            pause = min(self.FIRST_S * 2 ** min(self.times - 1, 10), self.MOST_S) * (0.8 + 0.4 * self.rand())
+            self.until = now + min(pause if retry_after is None else max(retry_after, self.GAP_S), left)
+        elif retry_after is not None:
+            self.until = max(self.until, now + min(retry_after, left))
+        return True
+
+    async def wait(self) -> float:
+        """Until the service may be asked again; the seconds it took. One page asks first and the others a little
+        after it: when it is refused too, they go on waiting."""
+        began, place = self.clock(), self.waiting
+        self.waiting += 1
+        try:
+            while self.since is not None and self.clock() < self.until + place * self.GAP_S:
+                await self.sleep(self.until + place * self.GAP_S - self.clock())
+        finally:
+            self.waiting -= 1
+        return self.clock() - began
+
+    def said(self) -> Optional[Dict[str, float]]:
+        """{since, until} on the wall clock while the service turns us away, else None."""
+        if self.since is None or self._long_ago():
+            return None
+        now, wall = self.clock(), time.time()
+        return {"since": round(wall - (now - self.since), 1), "until": round(wall + self.until - now, 1)}
+
+
+#: one service, one process: what one page learns every page knows
+SERVICE = Away()
 
 
 class SideBySide:
@@ -200,7 +288,7 @@ class FileClock:
     def start(self, total: int, todo: Sequence[int]) -> None:
         self.fresh, self.at0 = True, self.now()
         self._set(total=int(total), todo=[int(p) for p in todo], opened={}, open_s=0.0, step="open",
-                  going={}, begun_at=self.now())
+                  going={}, begun_at=self.now(), away=None)
         self._opened: Dict[str, float] = {}
 
     def opened(self, page: int, seconds: float) -> None:
@@ -239,13 +327,18 @@ class FileClock:
 
     async def keep_writing(self) -> None:
         """While a file is read: its times are written every few seconds."""
+        told = None
         while True:
             await asyncio.sleep(WRITE_SECONDS)
+            away = SERVICE.said()
+            if away or told:
+                self._set(away=away)
+            told = away
             await self.write()
 
     async def close(self) -> None:
         self.began = {}
-        self._set(going={})
+        self._set(going={}, away=None)
         await self.write()
 
 
@@ -305,4 +398,5 @@ def file_facts(row: Optional[dict], *, state: str, size: float, now: float) -> D
     out["to_read"] = [{"calls": calls(p)} for p in todo if p not in going and p not in ended]
     out["going"] = [{"calls": calls(p), "spent_s": max(0.0, now - t)} for p, t in going.items()]
     out["step"] = row.get("step") if here else None
+    out["away_since"] = (row.get("away") or {}).get("since") if here else None
     return out

@@ -526,7 +526,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
     facts: files [{bytes, bytes_left, guessed, to_open [{mb}], opened_work, opened_pages, open_cpu_s,
     to_read [{calls}], going [{calls, spent_s}], timed [{calls, wait_s, draw_s, at}], read_units, over}],
     upload {sent, seconds}, workers, pages_at_once, ahead_calls, ahead_mb, wait_s (a known wait: the
-    company's page limit until midnight), reading {state, pass, units, ahead_s, ahead_spread, tap},
+    company's page limit until midnight), away_s (how long the service has turned us away), reading {state, pass, units, ahead_s, ahead_spread, tap},
     questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs},
     again: a second reading after the one that runs, for drawings that came in meanwhile ({state, units}).
 
@@ -539,7 +539,9 @@ def estimate(facts: dict) -> Dict[str, Any]:
     rd = facts.get("reading") or {}
     reading, r_pieces, basis, ratio = reading_pieces(facts, cpu)
     ahead = Rest(float(rd.get("ahead_s") or 0.0), (float(rd.get("ahead_s") or 0.0) * 0.35) ** 2)
-    until = Rest(index.mean + wait, index.var)
+    # the reading service turns us away: it has lasted this long, and may last as long again
+    away = float(facts.get("away_s") or 0.0) if index.mean > 0 else 0.0
+    until = Rest(index.mean + wait + away, index.var + away ** 2)
     # another project's reading runs while our pages are read: only what outlasts them is waited for
     if ahead.mean > until.mean:
         until = Rest(ahead.mean, max(ahead.var, until.var))
@@ -577,7 +579,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
             "slow": next((p.key for p in pieces if p.slow), None),
             "paces": {"call_s": seen["call"].value, "call_was": seen["call"].prior,
                       "open_s": opens.value, "open_was": opens.prior, "server": ratio},
-            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait), "wait": wait,
+            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait - away), "wait": wait, "away": away,
                       **needs}}
 
 

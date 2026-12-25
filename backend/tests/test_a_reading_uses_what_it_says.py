@@ -473,7 +473,7 @@ class ACallThatWentOutIsATry(unittest.TestCase):
 
     def test_a_timeout_beside_a_refusal(self):
         class Http:
-            calls = 0
+            calls = 0                           # that went out and may be billed; a refused one is not
 
             def __init__(self, *a, **k):
                 pass
@@ -485,8 +485,8 @@ class ACallThatWentOutIsATry(unittest.TestCase):
                 return False
 
             async def post(self, *a, **k):
-                Http.calls += 1
                 if "too-slow" in str(k):
+                    Http.calls += 1
                     raise httpx.ReadTimeout("slow")
                 return await Q.refusing(503)().post()
 
@@ -510,7 +510,7 @@ class ACallThatWentOutIsATry(unittest.TestCase):
             tries = [r["n"] for r in w.db[server.PAGE_TRIES].docs
                      if r["_id"].startswith(fid) and r["_id"].endswith(Q.md5(Q.V2))]
             self.assertEqual(tries, [drawing_files.MAX_TRIES] * PAGES[Q.V2])
-            self.assertEqual(Http.calls, 2 * drawing_files.MAX_TRIES * PAGES[Q.V2])
+            self.assertEqual(Http.calls, drawing_files.MAX_TRIES * PAGES[Q.V2])
         play(body)
 
 

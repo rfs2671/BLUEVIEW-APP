@@ -91,9 +91,10 @@ export function partWhen(run, key) {
 /**
  * Everything the block draws, from the server's `run`:
  *   { title, words, detail, pct, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live, gaps }
+ * `sendingHere`: THIS screen is sending files. Nobody is told they can leave while files are still being sent.
  * `gaps`: ready, but something that was sent is not in it. The server's words name it and are the title.
  */
-export function progressView(run, job) {
+export function progressView(run, job, sendingHere) {
   const r = run && typeof run === 'object' ? run : {};
   const live = isLive(r);
   const share = Number(r.bar);
@@ -102,7 +103,7 @@ export function progressView(run, job) {
   const left = (iso) => (iso && now ? (new Date(iso) - now) / 1000 : null);
   const range = live && r.ready_from && r.ready_to ? rangeWords(Math.max(0, left(r.ready_from)), left(r.ready_to)) : '';
   const when = range ? betweenWords(r.ready_from, r.ready_to, r.server_time) : '';
-  const sending = live && r.step === 'send';
+  const sending = live && (r.sending || r.step === 'send');
   return {
     live,
     state: r.state || 'working',
@@ -122,7 +123,8 @@ export function progressView(run, job) {
       key: p.key, words: p.words, ready: !!p.ready,
       line: p.ready ? 'Ready. You can open it now.' : partWhen(r, p.key) || (live ? 'Not ready yet.' : 'Not ready.'),
     })),
-    leaveLine: !live ? '' : sending ? 'Keep this screen open until all files are sent. After that you can leave.'
+    leaveLine: !live ? '' : sendingHere ? 'Keep this screen open until all files are sent. After that you can leave.'
+      : sending ? 'Files are still being sent. Keep the screen that sends them open until all are in.'
       : r.state === 'waiting' ? '' : 'You can leave this screen. We will keep going and tell you when it is ready.',
   };
 }

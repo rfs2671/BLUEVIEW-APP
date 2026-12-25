@@ -10,10 +10,10 @@ import { progressView } from '../utils/readingProgress';
 // THE progress of a set of drawings, the same on every screen that shows it (Files, Takeoff & Model): what is done
 // now in plain words, how much of the work is behind, how long is left as a RANGE with the time on the clock, what
 // moved it and why, the steps, and when each result can be opened. It draws what readingProgress.progressView says
-// and nothing else. Every word is 16 points or more. `onOpen` (Files) leads to the results.
-export default function ReadingProgress({ run, job, onOpen }) {
+// and nothing else. Every word is 16 points or more. `onOpen` (Files) leads to the results; `sending`: this screen is sending files.
+export default function ReadingProgress({ run, job, onOpen, sending }) {
   const { colors } = useTheme();
-  const view = progressView(run, job);
+  const view = progressView(run, job, sending);
   const ink = { color: colors.text.primary };
   const soft = { color: colors.text.secondary };
   const stopped = view.state === 'stopped' || view.gaps;

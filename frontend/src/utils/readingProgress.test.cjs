@@ -67,7 +67,12 @@ ok(v.pct === 42 && v.title === 'Reading the drawings for Tower' && v.words === '
 ok(v.timeLine === 'About 50 minutes to 1 hour 10 left' && v.clockLine === 'Everything should be ready between 3:50 and 4:10 PM.', 'the range left and the time on the clock');
 ok(v.notes[0].at === '2:31 PM' && /more to read/.test(v.notes[0].words), 'why it moved, and when');
 ok(v.parts[0].line === 'Ready. You can open it now.' && v.parts[1].line === 'Ready between 3:45 and 4:05 PM', 'each result: ready to open, or when it will be');
-ok(/You can leave/.test(v.leaveLine) && /Keep this screen open/.test(R.progressView({ ...RUN, step: 'send' }).leaveLine), 'you can leave, except while your own files are being sent');
+ok(/You can leave/.test(v.leaveLine) && /Keep this screen open/.test(R.progressView({ ...RUN, step: 'send' }, '', true).leaveLine), 'you can leave, except while your own files are being sent');
+{ // files are read while others are still being sent: the step is not "send", and nobody may leave
+  const here = R.progressView({ ...RUN, sending: true }, '', true).leaveLine;
+  const elsewhere = R.progressView({ ...RUN, sending: true }).leaveLine;
+  ok(!/You can leave this screen/.test(here + elsewhere) && /Keep this screen open/.test(here) && /Keep the screen that sends them open/.test(elsewhere), 'while files are still being sent no screen says you can leave');
+}
 ok(R.progressView({ ...RUN, rough: true }).roughLine !== '' && v.roughLine === '', 'an early wide range says it is a first estimate');
 ok(R.progressView({ ...RUN, bar: 1 }).pct === 99 && R.progressView({ ...RUN, bar: -1 }).pct === 0 && R.progressView({ ...RUN, bar: undefined }).pct === null, 'never full while work goes on, never below nothing, unknown is not 0');
 const asleep = R.progressView({ ...RUN, asleep: true, asleep_words: 'The server is starting again. Nothing is lost; the work goes on by itself.' });
@@ -148,6 +153,12 @@ ok(!BANNED.test(everyWord), `none of its words is jargon: ${(everyWord.match(BAN
   ok(none.length === 0, 'a server that does not know this never stops an upload; nothing to send, nothing said');
   ok(/await sending\.begin\(\);/.test(files) && /await sending\.failed\(file\);\s*throw error;/.test(files) && /clearInterval\(alive\)/.test(files), 'the Files screen says it, passes the error on, and stops the timer');
   ok(/setRun\.readBefore === false/.test(files) && /canRunPlanReading\(user\)/.test(files), 'reading by itself is on by default only for a job never read, and only for who may start one');
+
+  // while files are sent: this screen knows it is the one that sends, the list fills as they come in, and it is never called empty
+  ok(/<ReadingProgress run=\{setRun\.run\} job=\{project\?\.name\} sending=\{uploading\}/.test(files) && /progressView\(run, job, sending\)/.test(comp), 'the sending screen says to keep it open');
+  ok(/fetchFiles\(\{ quiet: true \}\);\s*\/\/[^\n]*\n\s*if \(got\?\.read\?\.state/.test(files), 'each file is in the list as soon as it is there');
+  ok(/files\.length === 0 && \(uploading \|\| setRun\.live\)\) \? null/.test(files), '"No Files Yet" is never said while files are sent or read');
+  ok(/!downloadsReady && !\(comingWhen && isOnline && !cardQ\.canOpen\)/.test(screen), 'the Quantities card says one time, not two');
 
   // two files of one name, told apart by the id each upload carries; and a file that has none
   const ids = [];

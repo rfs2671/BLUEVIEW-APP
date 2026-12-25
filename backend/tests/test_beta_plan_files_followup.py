@@ -905,7 +905,7 @@ class OnlyOneReaderCallsItDamaged(unittest.TestCase):
             h.dropbox = {"/Job/s.pdf": pdf(1)}
             sync(h)
         self.assertNotIn("damaged", r.json()["read"]["label"])
-        self.assertEqual(states(h)["old.pdf"]["label"], "Reading")
+        self.assertEqual(states(h)["old.pdf"]["label"], "Waiting for its turn")
         self.assertEqual(queued(h), {"old.pdf": "queued", "s.pdf": "queued"})
 
 

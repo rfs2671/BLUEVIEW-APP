@@ -819,7 +819,7 @@ export default function ProjectPlanToolsScreen() {
                 </View>
                 )}
               >
-                {!downloadsReady ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
+                {!downloadsReady && !(comingWhen && isOnline && !cardQ.canOpen) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
                 {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
                 {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
                 {cardQ.lines && cardQ.lines.length ? (

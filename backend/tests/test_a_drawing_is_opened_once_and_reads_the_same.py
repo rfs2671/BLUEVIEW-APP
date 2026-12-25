@@ -269,7 +269,7 @@ class AFormIsWeighedWithItsPage(_Folder):
         for piece in (7, 64, 201, 1 << 20):
             with patch.object(page_clock, "_CHUNK", piece):
                 size, _marks, placed = page_clock._unpacked(s)
-            self.assertEqual((size, page_clock._times(placed, "/Sym A")), (len(body), 3000), piece)
+            self.assertEqual((size, page_clock._by_name(placed)["/Sym A"]), (len(body), 3000), piece)
 
 
 if __name__ == "__main__":

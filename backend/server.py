@@ -71670,6 +71670,7 @@ async def _index_single_page(
     _page_deadline = _time.monotonic() + PLAN_INDEX_PAGE_BUDGET
 
     async def _section_call(image_b64: str, prompt: str, max_tokens: int):
+        nonlocal went_out, answered, away, _page_deadline
         remaining = _page_deadline - _time.monotonic()
         if remaining < PLAN_INDEX_MIN_CALL_SECONDS:
             logger.warning(
@@ -71682,7 +71683,6 @@ async def _index_single_page(
             )
         call_timeout = min(PLAN_INDEX_CALL_TIMEOUT, remaining)
 
-        nonlocal went_out, answered, away
         await _count_this_page()
         page_clock.called()
         await record_vision_call(
@@ -71691,10 +71691,15 @@ async def _index_single_page(
         # 180s: measured 165-225s for a four-call page on the production model,
         # and a 90s cap timed out the schedules call on S-001.00. Now a cap on
         # the call AND on the page, per the block above.
-        went_out += 1
-        try:
+        #
+        # A CALL THAT IS REFUSED IS NOT BILLED: it waits and is asked again (page_clock.Away), so a sheet
+        # met by a busy service is read later and not lost. Counted once, however often it was refused,
+        # and the page's own time does not run while it waits.
+        refusals = page_clock.Refused()
+
+        async def _ask_once():
             async with ServerHttpClient(timeout=call_timeout) as client_http:
-                resp = await client_http.post(
+                return await client_http.post(
                     f"{QWEN_API_BASE}/chat/completions",
                     headers={
                         "Authorization": f"Bearer {QWEN_API_KEY}",
@@ -71714,28 +71719,49 @@ async def _index_single_page(
                         }],
                     },
                 )
-        except Exception as call_exc:
+
+        while True:
+            asked_at = _time.monotonic()
+            went_out += 1
+            resp, call_exc = None, None
+            try:
+                resp = await _ask_once()
+            except Exception as e:
+                call_exc = e
+            never_left = type(call_exc).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout")
+            status = resp.status_code if resp is not None else 0
+            if not never_left and status != 429 and status < 500:
+                if resp is not None:
+                    page_clock.SERVICE.answered()
+                break
             page_clock.turned_away()
-            if type(call_exc).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout"):
-                went_out -= 1                   # it never left this server
+            went_out -= 1                       # refused outright, or it never left this server: not billed
+            retry_after = _refusal_detail(resp)[1] if resp is not None else None
+            if not page_clock.SERVICE.refused(refusals, retry_after, error=status >= 500 and status != 503):
                 away += 1
+                break
+            logger.info("[plan-index] the service is busy (%s) for %s p%s: asked again in a while",
+                        status or type(call_exc).__name__, file_name, page_number)
+            page_clock.paused(await page_clock.SERVICE.wait())
+            _page_deadline += _time.monotonic() - asked_at
+        if call_exc is not None:
+            if not never_left:
+                page_clock.turned_away()
             # SITE 2 OF 5. plan_extract catches this and records
             # `call_failed:<TypeName>` on the section — a flag, not a log, and
             # a flag cannot carry a traceback or the model id. On a ReadTimeout
             # the row said `call_failed:ReadTimeout` and the log said nothing
             # at all, so a page that quietly indexed with no notes looked
             # identical to one the model had nothing to say about.
-            logger.exception(
+            logger.error(
                 "[plan-index] vision call failed for %s p%s: %r "
                 "(model=%s timeout=%.0fs)",
-                file_name, page_number, call_exc, QWEN_MODEL, call_timeout,
+                file_name, page_number, call_exc, QWEN_MODEL, call_timeout, exc_info=call_exc,
             )
-            raise
+            raise call_exc
         if resp.status_code != 200:
-            if resp.status_code == 429 or resp.status_code >= 500:
-                page_clock.turned_away()
-            if _away_status(resp.status_code):
-                went_out -= 1                   # refused outright: not billed
+            if _away_status(resp.status_code) and not (resp.status_code == 429 or resp.status_code >= 500):
+                went_out -= 1                   # no key, no money (401, 402, 403): not billed, and waiting changes nothing
                 away += 1
             kept, retry_after, body = _refusal_detail(resp)
             logger.warning(
@@ -71752,6 +71778,7 @@ async def _index_single_page(
 
     # here, not inside a section call, whose errors the extractor keeps to itself
     await _count_this_page()
+    stopped = False
     try:
         if vector_layout is not None:
             # One call: title block, sheet type, summary. Everything else is text.
@@ -71772,9 +71799,15 @@ async def _index_single_page(
                 vlm_call=_section_call,
                 boilerplate=boilerplate,
             )
+    except asyncio.CancelledError:
+        stopped = True
+        raise
     finally:
         if reserved and not went_out:
             await page_budget.release_page(db, reserved)
+        if stopped and not went_out:            # the server stops while the page waits for a busy service: no try was used
+            await db[PAGE_TRIES].update_one({"_id": _try_key(file_id, page_number, file_hash), "n": {"$gt": 0}}, {"$inc": {"n": -1}})
+            await db.document_page_index.update_one({"file_id": file_id, "page_number": page_number}, {"$set": {"read_tries": tries - 1}})
     fields = result["fields"]
     if away and not answered:
         raise ProviderAway("the provider did not answer", sent=bool(went_out))
@@ -73238,7 +73271,7 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     if calls[1]:
                         troubled.add(page_num)
                     times.page_ended(page_num, calls=calls[0], draw_s=spent[0], read=read,
-                                     wait_s=max(0.0, _time.monotonic() - t0 - spent[0]))
+                                     wait_s=max(0.0, _time.monotonic() - t0 - spent[0] - calls[2]))
 
             async def _process_page(page_num: int, spent: Optional[list] = None):
                 dpi = _render_dpi_for(file_name, page_num)
@@ -90019,7 +90052,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
             tracker.finish(STOPPED if summary.get("newer") else ABORTED, summary=dict(
                 counts, reindex=summary.get("reindex"), reason=summary["aborted"],
                 **({"newer": summary["newer"]} if summary.get("newer") else {})))
-            outcome = ("stopped", None)
+            outcome = ("stopped", plan_set_run.DRAWINGS_CHANGED if summary.get("newer") or summary.get("reindex") else None)
         else:
             await _record_reading_files(pid, read_from, read_pages, summary.get("sheets_read"),
                                         read_at=read_at, counted=summary.get("counted"))
@@ -90028,8 +90061,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
             outcome = ("done", None)
     except asyncio.CancelledError as e:     # the server shutting down, or the time limit
         if job.get("timed_out"):
-            e = RunTookTooLong(
-                f"This reading ran for more than {int(_run_time_limit() // 60)} minutes and was stopped.")
+            e = RunTookTooLong(job["timed_out"])
         tracker.finish(FAILED, error=e, summary={"reason": str(e)} if job.get("timed_out") else None)
         raise
     except Exception as e:
@@ -90111,9 +90143,14 @@ async def _run_beat(jid: str, slot: str) -> None:
             logger.warning("plan run %s: lease not renewed: %r", jid, e)
 
 
-#: A reading or question preparation running longer than this is stopped. The
-#: longest full reading measured took about 25 minutes.
+#: A reading or question preparation that got nothing more done for this long hangs, and is stopped. WHAT COUNTS IS
+#: WORK DONE, NOT THE CLOCK (2026-12-24): a set of 160 pages on a slow day takes more than 90 minutes, and was stopped
+#: in its last step with nothing saved, every time it was started again.
 RUN_TIME_LIMIT_SECONDS = 90 * 60
+#: ...and one that goes on getting work done is stopped after this many times as long
+RUN_LIMITS_AT_MOST = 6
+#: how often it is looked at
+RUN_LOOK_SECONDS = 30
 #: how long a stopped run is given to end before the queue goes on without it
 RUN_STOP_SECONDS = 30
 
@@ -90130,9 +90167,21 @@ class RunTookTooLong(Exception):
     pass
 
 
+async def _run_work_done(kind: str, pid: str) -> Any:
+    """What a run has got done: it changes whenever a piece of the work ends. None when it cannot be told now."""
+    try:
+        if kind != "read":
+            return await _question_pages(pid, None)
+        state = _GLYPH_PASS_PROGRESS[pid].estimate_state()
+        sub = state.get("sub") or {}
+        return (state.get("stage"), str(state.get("done")), str(state.get("occurrences")), sub.get("stage"), sub.get("done"))
+    except Exception:
+        return None
+
+
 async def _run_capped(job: dict) -> Tuple[str, Optional[str]]:
-    """The run, stopped after _run_time_limit so that one hung run does not
-    hold every company's.
+    """The run, stopped when nothing of it got done for _run_time_limit, so
+    that one hung run does not hold every company's.
 
     STOPPED, NOT KILLED. Cancelling ends the run where it waits: no later step
     starts and nothing more is written. A step already working in a thread
@@ -90141,16 +90190,27 @@ async def _run_capped(job: dict) -> Tuple[str, Optional[str]]:
     kind, pid = job["kind"], job["project_id"]
     task = asyncio.create_task(
         _run_reading(pid, job) if kind == "read" else _run_questions(pid))
+    limit, began = _run_time_limit(), _time.monotonic()
+    seen, since, done = None, began, set()
     try:
-        done, _ = await asyncio.wait({task}, timeout=_run_time_limit())
+        while not done:
+            work, now = await _run_work_done(kind, pid), _time.monotonic()
+            if work is not None and work != seen:
+                seen, since = work, now
+            left = min(since + limit, began + RUN_LIMITS_AT_MOST * limit) - now
+            if left <= 0:
+                break
+            done, _ = await asyncio.wait({task}, timeout=min(left, RUN_LOOK_SECONDS))
     except asyncio.CancelledError:          # the server shutting down
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         raise
     if done:
         return task.result()
-    logger.error("plan run %s ran longer than %ss and is stopped", job["_id"], _run_time_limit())
-    job["timed_out"] = True
+    job["timed_out"] = (f"Nothing more of this reading got done for {int(limit // 60)} minutes, so it was stopped."
+                        if now < began + RUN_LIMITS_AT_MOST * limit else
+                        f"This reading ran for more than {int(RUN_LIMITS_AT_MOST * limit // 3600)} hours and was stopped.")
+    logger.error("plan run %s is stopped after %.0f s: %s", job["_id"], now - began, job["timed_out"])
     task.cancel()
     await asyncio.wait({task}, timeout=RUN_STOP_SECONDS)
     return "failed", RunTookTooLong.__name__
@@ -90334,20 +90394,35 @@ async def _set_run_gaps(pid: str, sit: dict) -> Tuple[str, str]:
     return " and ".join(short), " ".join(s for s in said if s)
 
 
-async def _set_run_over(pid: str, run: dict, state: str, words: str, detail: str = "", gaps: bool = False) -> None:
+async def _set_run_over(pid: str, run: dict, state: str, words: str, detail: str = "", gaps: bool = False,
+                        without: Tuple[str, ...] = ()) -> None:
     """End the run and say so once, in the app's own inbox."""
-    if not await plan_set_run.end(db, pid, run, state, words, detail=detail, gaps=gaps):
-        return
-    if not run.get("by"):               # a Dropbox sync nobody is waiting for
-        return
-    project = await db.projects.find_one({"_id": to_query_id(pid)})
-    if project:
-        await _notifications_inbox.dispatch_notification(
-            db, project=project, kind="plan_set_ready" if state == "done" else "plan_set_stopped",
-            severity="info" if state == "done" and not gaps else "warning", title=words,
-            message=f"{project.get('name') or 'Your job'}: {detail or words}",
-            source_kind="plan_set_run", source_id=str(run["run_id"]),
-            only=lambda u: holds_rank(u, PROJECT_ADMIN_ROLES))      # who may open the plan tools
+    view = await plan_set_run.end(db, pid, run, state, words, detail=detail, gaps=gaps, without=without)
+    if view:
+        await _set_run_tell({**run, "view": view})
+
+
+async def _set_run_notice(run: dict, kind: str, severity: str, title: str, detail: str, source_id: str) -> bool:
+    """One notice about a run, to whoever may open the plan tools. True when everybody has it: the inbox writes one a
+    person and source, so it may be asked for again."""
+    project = await db.projects.find_one({"_id": to_query_id(str(run["_id"]))}) if run.get("by") else None
+    if not project:                     # a Dropbox sync nobody is waiting for
+        return True
+    fresh = await _notifications_inbox.dispatch_notification(
+        db, project=project, kind=kind, severity=severity, title=title,
+        message=f"{project.get('name') or 'Your job'}: {detail or title}",
+        source_kind="plan_set_run", source_id=source_id, only=lambda u: holds_rank(u, PROJECT_ADMIN_ROLES))
+    return not fresh and bool(await db[_notifications_inbox.NOTIFICATIONS_COLLECTION].find_one({"source_id": source_id}))
+
+
+async def _set_run_tell(run: dict) -> None:
+    """The notice of a run that is over. Asked for on every look until all have it (`notified`): the server may stop, or
+    the database be away, between the end and the notice."""
+    view = run.get("view") or {}
+    done, gaps = view.get("state") == "done", bool(view.get("gaps"))
+    if await _set_run_notice(run, "plan_set_ready" if done else "plan_set_stopped", "info" if done and not gaps else "warning",
+                             view.get("words") or "", view.get("detail") or "", str(run["run_id"])):
+        await db[plan_set_run.RUNS].update_one({"_id": run["_id"], "run_id": run["run_id"]}, {"$set": {"notified": True}})
 
 
 async def _set_run_step(pid: str, run: dict) -> None:
@@ -90359,12 +90434,20 @@ async def _set_run_step(pid: str, run: dict) -> None:
         return                          # another server process is reading it, and says how far it is
     view, fields = plan_set_run.look(run, sit, now)
     missing, quiet = sit["upload"]["missing"], not (sit["index"]["open"] or sit["upload"]["sending"])
+    silent = now - (run_queue.as_utc((run.get("upload") or {}).get("seen_at")) or now)
+    if missing and run.get("read_after") and not sit["upload"]["sending"] and silent.total_seconds() > plan_set_run.UPLOAD_SILENT_S:
+        # the screen that sent them is closed: the set waits for them, and nobody would know
+        told = f"{run['run_id']}:waits:{plan_set_run._key('|'.join(sorted(missing)))}"
+        if run.get("waits_told") != told and await _set_run_notice(
+                run, "plan_set_waits", "warning", f"{plan_set_run._names(missing, 2)} did not arrive",
+                f"The floor plans are read when all files are in. Send {'it' if len(missing) == 1 else 'them'} again, or read the "
+                "drawings that are here.", told):
+            fields["waits_told"] = told
     asked = run_queue.job_id("read", pid) if rd["state"] in ("running", "queued") else None
     in_line = bool(asked and await db[run_queue.QUEUE].find_one({"_id": asked, "status": {"$in": list(run_queue.ACTIVE)}}))
     if quiet and rd["state"] == "queued" and not in_line:
         if missing:
             n = len(missing)
-            silent = now - (run_queue.as_utc((run.get("upload") or {}).get("seen_at")) or now)
             if silent > timedelta(hours=12):
                 await _set_run_over(pid, run, "stopped", "Some files were not sent",
                                     f"{', '.join(missing[:3])}{' and more' if n > 3 else ''} did not arrive. Send them again, "
@@ -90377,8 +90460,8 @@ async def _set_run_step(pid: str, run: dict) -> None:
                         parts=[p if p["ready"] else {**p, "ready_from": None, "ready_to": None} for p in view["parts"]])
         else:
             settled, refused = await _set_run_read(pid, run)
-            if settled:                     # the questions are made from the newest reading
-                fields.update(reading_asked=now, questions_asked=None)
+            if settled:
+                fields.update(reading_asked=now)
             if refused:
                 await plan_set_run.keep(db, pid, run, fields)
                 await _set_run_over(pid, run, "stopped", "The drawings cannot be read yet", refused)
@@ -90386,7 +90469,7 @@ async def _set_run_step(pid: str, run: dict) -> None:
     elif quiet and rd["state"] == "off":
         await plan_set_run.keep(db, pid, run, fields)
         short, gaps = await _set_run_gaps(pid, sit)
-        if set(sit["names"]) - set(sit["unread"]):
+        if set(sit["there"]) - set(sit["unread"]):
             await plan_set_run.keep_paces(db, run, sit["facts"])
             await _set_run_over(pid, run, "done", f"Read, but {short}" if gaps else "Every sheet is read", gaps, bool(gaps))
         elif sit["unread"]:
@@ -90400,17 +90483,22 @@ async def _set_run_step(pid: str, run: dict) -> None:
             await _set_run_over(pid, run, "stopped", "The reading stopped",
                                 "The app could not finish reading the drawings. Open Takeoff & Model to see why and start it again.")
             return
-        if q["state"] == "later" and not run.get("questions_asked"):
-            fields["questions_asked"] = now
-            await _spot_run(pid, by=run.get("by"))
+        if q["state"] == "later":           # asked at every look until they are in the queue
+            if await _spot_run(pid, by=run.get("by")):
+                fields["questions_asked"] = now
         elif q["state"] in ("done", "off"):
             await plan_set_run.keep(db, pid, run, fields)
             await plan_set_run.keep_paces(db, run, sit["facts"])
             short, gaps = await _set_run_gaps(pid, sit)
             ready = ("The lists, the 3D building, the problems to check and the picture questions are ready."
                      if q["state"] == "done" else "The lists, the 3D building and the problems to check are ready.")
+            asked_for = q.get("outcome") in (None, "done")
+            if not asked_for:
+                short = " and ".join(x for x in (short, "the picture questions are not") if x)
+                gaps = " ".join(x for x in (gaps, "The picture questions could not be made. Open them and tap the button to try again.") if x)
+                ready = "The lists, the 3D building and the problems to check are ready."
             await _set_run_over(pid, run, "done", f"Ready, but {short}" if gaps else "Your drawings are ready",
-                                f"{gaps} {ready}" if gaps else ready, bool(gaps))
+                                f"{gaps} {ready}" if gaps else ready, bool(gaps), () if asked_for else ("questions",))
             return
     await plan_set_run.keep(db, pid, run, fields)
 
@@ -90426,6 +90514,13 @@ async def _set_runs_tick() -> None:
             await _set_run_step(str(run["_id"]), run)
         except Exception as e:          # one job's bar holds no other's
             logger.warning(f"plan set run {run.get('_id')}: not looked at: {e!r}")
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    for run in await db[plan_set_run.RUNS].find(
+            {"notified": False, "state": {"$ne": plan_set_run.OPEN}, "ended_at": {"$gte": since}}).to_list(200):
+        try:
+            await _set_run_tell(run)
+        except Exception as e:
+            logger.warning(f"plan set run {run.get('_id')}: its end not told yet: {e!r}")
 
 
 class PlanSetSending(BaseModel):
@@ -92889,16 +92984,23 @@ async def _record_reading_files(pid: str, read_from: Optional[Dict[str, str]],
                                 sheets: Optional[list] = None,
                                 read_at: Optional[datetime] = None,
                                 counted: Optional[list] = None) -> None:
-    """Keep what a finished reading started from, and when it did. Never raises."""
+    """Keep what a finished reading started from, and when it did. A drawing deleted while it went on stays noted:
+    the reading had it. Never raises."""
     if read_from is None:
         return
     try:
-        await db[PLAN_READ_FILES].delete_many({"project_id": str(pid)})
-        await db[PLAN_READ_FILES].insert_one(
-            {"project_id": str(pid), "files": read_from, "pages": read_pages or {},
-             "read_at": read_at or datetime.now(timezone.utc),
-             **({"sheets": [list(s) for s in sheets]} if sheets is not None else {}),
-             **({"counted": counted} if counted is not None else {})})
+        new = {"files": read_from, "pages": read_pages or {},
+               "read_at": read_at or datetime.now(timezone.utc),
+               **({"sheets": [list(s) for s in sheets]} if sheets is not None else {}),
+               **({"counted": counted} if counted is not None else {})}
+        old = await db[PLAN_READ_FILES].find_one({"project_id": str(pid)})
+        if not old:
+            await db[PLAN_READ_FILES].insert_one({"project_id": str(pid), **new})
+            return
+        gone = {k: "" for k in old if k not in ("_id", "project_id", "removed", *new)}
+        gone.update({f"removed.{f}": "" for f, at in (old.get("removed") or {}).items()
+                     if run_queue.as_utc(at) <= run_queue.as_utc(new["read_at"])})
+        await db[PLAN_READ_FILES].update_one({"_id": old["_id"]}, {"$set": new, **({"$unset": gone} if gone else {})})
     except Exception as e:
         logger.warning("drawing files of the reading of %s not recorded: %r", pid, e)
 

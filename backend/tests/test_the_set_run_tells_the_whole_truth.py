@@ -169,6 +169,7 @@ class WhatCouldNotBeReadIsNamed(_One):
             await self.say(c, pid, [{"name": n, "size": 5 * MB} for n in ("AR.pdf", "ST.pdf")], read_after=True)
             self.read(db, await self.file(db, pid, "AR.pdf"))
             bad = await self.file(db, pid, "ST.pdf")
+            _row(db, pid, bad, "ST.pdf")
             next(j for j in db["plan_index_jobs"].docs if j["_id"] == bad).update(status="failed", finished_at=_utc())
             await self.ticks(3)
             mid = await self.bar(c, pid)
@@ -222,11 +223,25 @@ class WhatCouldNotBeReadIsNamed(_One):
         async def go(c):
             await self.say(c, pid, [{"name": "AR.pdf", "size": 5 * MB}])
             bad = await self.file(db, pid, "AR.pdf")
+            _row(db, pid, bad, "AR.pdf")
             next(j for j in db["plan_index_jobs"].docs if j["_id"] == bad).update(status="failed", finished_at=_utc())
             await self.ticks(3)
             return await self.bar(c, pid)
         end = self.drive(db, go)
         self.assertEqual((end["state"], end["words"]), ("stopped", "The drawings could not be read"))
+
+    def test_the_only_file_was_deleted(self):
+        db, pids = _world()
+        pid = pids["co-a"][0]
+
+        async def go(c):
+            await self.say(c, pid, [{"name": "AR.pdf", "size": 5 * MB}])
+            bad = await self.file(db, pid, "AR.pdf")
+            next(j for j in db["plan_index_jobs"].docs if j["_id"] == bad).update(status="failed", finished_at=_utc())
+            await self.ticks(3)
+            return await self.bar(c, pid)
+        end = self.drive(db, go)
+        self.assertEqual((end["state"], end["words"]), ("stopped", "Nothing to read"))
 
     def test_a_page_in_work_has_not_failed(self):
         rec = {"_id": "f", "name": "AR.pdf"}

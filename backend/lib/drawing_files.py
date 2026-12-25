@@ -85,6 +85,7 @@ def _could_not(why: str, next_step: str, pages: int = 0) -> dict:
 #: how often one page of one version of a file is tried. Each try can pay for
 #: model calls.
 MAX_TRIES = 3
+TAKES_A_WHILE, IN_LINE = "This can take a while.", "Waiting for its turn"
 
 #: project_files.index_status.state of a file over the daily page limit
 WAITING = "waiting_daily_limit"
@@ -251,7 +252,7 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
         label = newer_version_sentence(str(rec.get("name") or "this file"),
                                        rec.get("read_version_at"), reading=active,
                                        stated=not unkept)
-        next_step = (waiting or "This can take a while. You can leave this screen." if active
+        next_step = (waiting or TAKES_A_WHILE if active
                      else advice["pages"] or "Check the new version in the PDF.")
         # every page out of tries: no Sync reads them again
         if status == "failed" and (job or {}).get("tried_out"):
@@ -262,10 +263,13 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
     if waiting:
         return {**_state("waiting", "Waiting for the daily page limit", waiting, pages),
                 "missing": unopened if pages else 0}
+    if status == "queued" and not pages:
+        # ONE FILE IS READ AT A TIME: only the one in work says "Reading"
+        return {**_state("reading", IN_LINE, "The drawings are read one after the other.", pages), "missing": 0}
     if status in ("queued", "running"):
         # `resume`: pages that failed are being tried again, and until they
         # are read they are still not in the numbers. A page in work did not fail.
-        return {**_state("reading", "Reading", "This can take a while. You can leave this screen.", pages),
+        return {**_state("reading", "Reading", TAKES_A_WHILE, pages),
                 "missing": (unopened if failed is None else failed) if (job or {}).get("resume") else 0}
     if not rec.get("r2_key"):
         return _failed_but_used(rec, _could_not("it did not finish copying", again, pages), pages)

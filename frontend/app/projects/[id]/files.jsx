@@ -339,6 +339,10 @@ export default function ProjectFilesScreen() {
   const readsAlready = setRun.live && !!setRun.run.reads_after;
   const readAfter = mayRead && (readsAlready || (readChoice ?? setRun.readBefore === false));
 
+  // sent from another phone: the list here follows
+  const noneYet = setRun.live && !uploading && fetchState === 'ok' && files.length === 0 ? setRun.run.computed_at : null;
+  useEffect(() => { if (noneYet) fetchFiles({ quiet: true }); }, [noneYet]);  // eslint-disable-line react-hooks/exhaustive-deps
+
   const scopeKey = `plans:${projectId}`;
 
   // Redirect if not authenticated
@@ -675,11 +679,11 @@ export default function ProjectFilesScreen() {
     }
   };
 
-  const fetchFiles = async () => {
+  const fetchFiles = async ({ quiet = false } = {}) => {
     const r = await settleFetch(() => dropboxAPI.getProjectFiles(projectId));
     if (r.status === 'ok') {
       adoptFiles(r.data);
-    } else {
+    } else if (!quiet) {
       // Keep the list that is already on screen; a refresh that fails must not
       // erase the plans the user can still see.
       console.error('Failed to refresh files:', r.error);
@@ -752,6 +756,7 @@ export default function ProjectFilesScreen() {
         res = await uploadEach(files, async (file) => {
           try {
             const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file, (bytes) => sending.sent(file, bytes));
+            fetchFiles({ quiet: true });                     // in the list as soon as it is there, not after the last one
             if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
           } catch (error) {
             await sending.failed(file);
@@ -1121,7 +1126,7 @@ export default function ProjectFilesScreen() {
               )}
 
               {setRun.live || justEnded(setRun.run) ? (
-                <ReadingProgress run={setRun.run} job={project?.name} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
+                <ReadingProgress run={setRun.run} job={project?.name} sending={uploading} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
               ) : null}
               {mayRead && isAdmin ? (
                 <View style={s.readAfterRow}>
@@ -1146,7 +1151,7 @@ export default function ProjectFilesScreen() {
 
               {/* File list or empty state — the "No Files" cards render ONLY
                   when the server actually answered with none. */}
-              {fetchState !== 'ok' ? null : files.length === 0 && !project?.dropbox_folder_path ? (
+              {fetchState !== 'ok' || (files.length === 0 && (uploading || setRun.live)) ? null : files.length === 0 && !project?.dropbox_folder_path ? (
                 <GlassCard style={s.notLinkedCard}>
                   <Cloud size={48} strokeWidth={1} color={colors.text.muted} />
                   <Text style={s.notLinkedTitle}>No Files Yet</Text>

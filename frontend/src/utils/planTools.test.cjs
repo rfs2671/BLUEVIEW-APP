@@ -410,7 +410,8 @@ for (const m of ends.matchAll(/^([A-Z]+(?:, [A-Z]+)*) = (".*")$/gm)) m[1].split(
 const ENDS = /^ENDS = \((.*)\)$/m.exec(ends)[1].split(', ').map((k) => names[k]);
 ok(ENDS.length >= 4 && ENDS.every(Boolean) && ENDS.includes('aborted: re-index during the pass') && ENDS[0] === 'ok', 'the ends are read from the server\'s own list');
 const TOLD = [undefined, {}, { summary: {} }, { summary: { reason: 'AR.pdf was read again while the drawings were being read, so nothing was saved.' } }, { interrupted: true }, { interrupted: true, gave_up: true },
-  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 90 minutes and was stopped.' } }];
+  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 9 hours and was stopped.' } },
+  { summary: { reason: 'Nothing more of this reading got done for 90 minutes, so it was stopped.' } }];
 const silent = [];
 const wrongButton = [];
 for (const end of [...ENDS.slice(1), 'unknown']) for (const more of TOLD) for (const before of [null, '2026-12-01T00:00:00Z']) for (const mayRun of [true, false]) {
