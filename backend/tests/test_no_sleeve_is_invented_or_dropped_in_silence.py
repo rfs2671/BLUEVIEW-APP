@@ -363,3 +363,9 @@ def test_a_floor_with_no_sleeve_and_no_mark_to_show_is_a_line_on_the_cover_list(
     assert W.nothing_to_draw(doc)
     doc["not_placed"][0]["mark"] = True
     assert not W.nothing_to_draw(doc)
+
+
+def test_a_refused_sheet_is_named_once():
+    bad = dict(riser("2", "S-1", "sanitary", 100, 100, '4" UP&DN'), placement_refused="P-102: its title names 2 levels", at_arch=None)
+    said = build([riser("1", "S-1", "sanitary", 100, 100, '4" UP'), bad])["2"]["reason"]
+    assert "P-102 was not used: its title names 2 levels" in said and "P-102: its" not in said

@@ -923,7 +923,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     status = "refused" if not sleeves and refused else "ready" if sleeves and not refused and grid["status"] == "proven" and not ask and all(s["hole"]["d_in"] for s in sleeves) else "partial"
     why = []
     if refused:
-        why.append("; ".join(f"{s['sheet']} was not used: {s['why_not']}" for s in refused))
+        why.append("; ".join(f"{s['sheet']} was not used: " + str(s['why_not']).removeprefix(f"{s['sheet']}: ") for s in refused))
     if grid["status"] != "proven":
         why.append(f"no dimensions: {grid['why']}")
     if not sleeves and not refused:
