@@ -238,6 +238,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     meet the shared confidence floors (re-read from the row); an S pair must also pass its wall check. A sleeve
     sheet's pair is decided in plan_sleeves (title floor, one plan); here its registration is re-read."""
     idx = C._index_by_page(pages)
+    saved = C._saved(idx)
     refused: List[dict] = []
     basis: Dict[Tuple, dict] = {}
 
@@ -277,10 +278,12 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     by_track_series: Dict[Tuple, List] = defaultdict(list)
     for k, d in spairs.items():
         if d["why"] is None:
-            si, ai = _seq(d["s"].get("sheet_number")), _seq(d["a"].get("sheet_number"))
-            d["off"] = (si[2] - ai[2]) if si and ai else None
+            si = _seq(d["s"].get("sheet_number"))
             by_track_series[(k[0], si[1] if si else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
+        for (_k, d), v in zip(ok, C._K.series_offsets([(d["s"].get("sheet_number"), _title(d["s"], idx), d["a"].get("sheet_number"), _title(d["a"], idx))
+                                                       for _k, d in ok], saved(track))[0]):
+            d["off"] = v
         maj = C._majority([d["off"] for _k, d in ok])
         for k, d in ok:
             if d["off"] is None:
@@ -350,10 +353,12 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
     by_track_series = defaultdict(list)
     for k, d in ppairs.items():
         if d["why"] is None:
-            pi, ai = _seq(d["p_sheet"]), _seq(d["a"].get("sheet_number"))
-            d["off"] = (pi[2] - ai[2]) if pi and ai else None
+            pi = _seq(d["p_sheet"])
             by_track_series[(k[0], pi[1] if pi else None)].append((k, d))
     for (track, ser), ok in by_track_series.items():
+        for (_k, d), v in zip(ok, C._K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), _title(d["a"], idx)) for _k, d in ok],
+                                                      saved(track))[0]):
+            d["off"] = v
         maj = C._majority([d["off"] for _k, d in ok])
         for k, d in ok:
             if d["off"] is None:

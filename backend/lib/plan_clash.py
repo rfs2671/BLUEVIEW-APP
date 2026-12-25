@@ -1335,11 +1335,23 @@ def _index_by_page(pages: Iterable[dict]) -> Dict[str, dict]:
     return {str(p.get("page_id")): p for p in pages or [] if p.get("page_id")}
 
 
+def _saved(idx: Dict[str, dict]) -> Callable[[Any], dict]:
+    """track -> the sheets its architect saved (plan_sheet_kind.saved_sheets); pages that name no track are every track's."""
+    got: Dict[Any, dict] = {}
+
+    def of(track):
+        if track not in got:
+            got[track] = _K.saved_sheets(p for p in idx.values() if p.get("track") in (None, track))
+        return got[track]
+    return of
+
+
 def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterable[dict]) -> Dict[str, Any]:
     """{"structure", "plumbing", "refused", "basis"}: the rows whose pair is shown by printed
     level and title, the not_checked entries for the pairs that are not, and for each kept (track,
     A page id) the evidence. See the section comment."""
     idx = _index_by_page(pages)
+    saved = _saved(idx)
 
     def gate_level(title):
         """The levels of one printed title for a PAIR: one level, or a compound plan's named levels; a typical set of numbered
@@ -1395,10 +1407,9 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
         d.update(level=lvtext(sl) if sl else None, why=why, sl=sl, al=al)
     for track in {k[0] for k in spairs}:
         ok = [(k, d) for k, d in spairs.items() if k[0] == track and d["why"] is None]
-        offs = {}
-        for k, d in ok:
-            i, j = _K.plan_number(d["s"].get("sheet_number")), _K.plan_number(d["a"].get("sheet_number"))
-            offs[k] = (i[1] - j[1]) if i and j else None
+        got, _floors = _K.series_offsets([(d["s"].get("sheet_number"), title_of(d["s"]), d["a"].get("sheet_number"), title_of(d["a"]))
+                                          for _k, d in ok], saved(track))
+        offs = {k: v for (k, _d), v in zip(ok, got)}
         majority = _majority([v for v in offs.values()])
         for k, d in ok:
             if offs[k] is None:
@@ -1463,10 +1474,8 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
     for track, digit in {(k[0], p_series(d)) for k, d in ppairs.items()}:
         ok = [(k, d) for k, d in ppairs.items()
               if k[0] == track and d["why"] is None and p_series(d) == digit]
-        offs = {}
-        for k, d in ok:
-            i, j = _K.plan_number(d["p_sheet"]), _K.plan_number(d["a"].get("sheet_number"))
-            offs[k] = (i[1] - j[1]) if i and j else None
+        got, _floors = _K.series_offsets([(d["p_sheet"], d["p_title"], d["a"].get("sheet_number"), title_of(d["a"])) for _k, d in ok], saved(track))
+        offs = {k: v for (k, _d), v in zip(ok, got)}
         majority = _majority(list(offs.values()))
         for k, d in ok:
             if offs[k] is None:

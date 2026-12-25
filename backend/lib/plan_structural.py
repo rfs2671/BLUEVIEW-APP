@@ -292,6 +292,8 @@ POST_LONG_IN, POST_RATIO = 60.0, 3.0
 OUTSIDE_IN, STANDS_OUT, STANDS_OUT_SHARE = 36.0, 4, 0.10
 #: a lot around the building runs along its walls on a side within LOT_ALONG_IN and clear of them on another by LOT_CLEAR_IN
 LOT_ALONG_IN, LOT_CLEAR_IN = 12.0, 36.0
+#: the architect draws a wall with its finish, the engineer the bare one: their middles stand this far apart, each wall its own way
+FINISH_IN = 4.0
 
 
 def _oriented(poly) -> Optional[Tuple[np.ndarray, np.ndarray, float, float]]:
@@ -374,14 +376,14 @@ def bodies_of(got: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _covered(samples: np.ndarray, thick: np.ndarray, along: np.ndarray, whole: np.ndarray, bodies: list,
-             shifts: np.ndarray) -> np.ndarray:
+             shifts: np.ndarray, tol: float = BODY_TOL_IN) -> np.ndarray:
     """[sample, shift] True where the sample (of thickness `thick`, running `along`), moved by -shift, lies inside a
     fitting body. A wall's sample is a point of its centre line (`whole` 0: it may lie anywhere along the body); a
     column's is its centre with its length in `whole`: the whole footprint must lie inside the body, or the body in it.
     All in inches."""
     out = np.zeros((len(samples), len(shifts)), dtype=bool)
     for (c, u, length, t) in bodies:
-        reach = length / 2 + t / 2 + BODY_TOL_IN
+        reach = length / 2 + t / 2 + tol
         fits = np.abs(thick - t) <= BODY_FIT_IN
         # a body nearly as wide as long (a column, a pier) is matched either way round
         square = length < 1.5 * t
@@ -399,8 +401,8 @@ def _covered(samples: np.ndarray, thick: np.ndarray, along: np.ndarray, whole: n
             a = d @ u
             x = d @ np.array([-u[1], u[0]])
             w = whole[idx]
-            room = np.where(w > 0, np.abs(length - w) / 2, length / 2)[:, None] + BODY_TOL_IN
-            hit = (np.abs(a) <= room) & (np.abs(x) <= np.abs(t - thick[idx])[:, None] / 2 + BODY_TOL_IN)
+            room = np.where(w > 0, np.abs(length - w) / 2, length / 2)[:, None] + tol
+            hit = (np.abs(a) <= room) & (np.abs(x) <= np.abs(t - thick[idx])[:, None] / 2 + tol)
             out[idx, j0:j0 + len(sh)] |= hit
     return out
 
@@ -417,7 +419,7 @@ _OTHER_WAYS = (("turned half round", ((-1, 0), (0, -1))), ("drawn opposite hand"
 
 
 def _stands_better_otherwise(members: Sequence[tuple], S: Dict[str, np.ndarray], boxes: Sequence[tuple], mine: np.ndarray,
-                             weights: Sequence[np.ndarray]) -> Optional[str]:
+                             weights: Sequence[np.ndarray], tol: float = BODY_TOL_IN) -> Optional[str]:
     """Why the walls do not say which way round the sheet goes: turned, or in a mirror, as many of them stand in the
     architect's. A frame that is the same both ways lies on itself; the wall on one side only says which is right.
     `members` [(centre, along, length, thickness)] and the samples `S` in inches on the plan, `mine` what stands here."""
@@ -434,7 +436,7 @@ def _stands_better_otherwise(members: Sequence[tuple], S: Dict[str, np.ndarray],
         i, j = np.nonzero(np.abs(size[:, None, :] - b_size[None, :, :]).max(-1) <= BODY_FIT_IN)
         at = AL._peaks(c[i] - B[j], cell=3.0, n=3) if len(i) else []
         at.append((c.min(0) + c.max(0)) / 2 - (B.min(0) + B.max(0)) / 2)
-        cov = _covered(S["pts"] @ M.T, S["thick"], S["along"] @ M.T, S["whole"], boxes, np.array(at))
+        cov = _covered(S["pts"] @ M.T, S["thick"], S["along"] @ M.T, S["whole"], boxes, np.array(at), tol)
         for w in weights:
             for k in range(len(at)):
                 only_so, only_here = float(w @ (cov[:, k] & ~mine)), float(w @ (mine & ~cov[:, k]))
@@ -530,7 +532,17 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
     It reads a kind of evidence the placement was not fitted on: the S walls when the fit holds without wall linework,
     the S columns when it holds without columns. With neither left it refuses and says so.
     `arch_sheet["bodies"]` is arch_bodies() (or a function returning it).
+    The bodies are asked first; where they do not settle it and both sheets draw one lot (_lot_witness), the lot is asked too.
     {"wall_share_best", "wall_share_second", "wall_length_pt", "wall_check_kind", "fit_kinds", "doubt_in", "ok", "why"}."""
+    out = _wall_check(elements, arch_sheet, registration, False)
+    if not out["ok"] and registration.get("lot") and not registration.get("frame_only"):
+        by_lot = _wall_check(elements, arch_sheet, registration, True)
+        if by_lot["ok"]:
+            return by_lot
+    return out
+
+
+def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, ask_lot: bool) -> dict:
     out = {"wall_length_pt": 0.0, "wall_share_best": None, "wall_share_second": None, "wall_check_kind": None,
            "fit_kinds": None, "doubt_in": None, "ok": False, "why": None}
     if registration.get("dx") is None:
@@ -571,7 +583,7 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
             if not read:
                 out.update(ok=True, witness=AL.LOT, witness_text=lot, wall_check_kind=" and ".join(n for n, _e, _u in have))
                 return out
-            if "wall bodies" in [n for n, _e in free]:
+            if "wall bodies" in [n for n, _e in free] and not ask_lot:
                 lot = None                          # the bodies can say it by themselves
             else:
                 free = [(n, els) for n, els, _u in have]
@@ -626,7 +638,9 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
         if np.abs(other).max() > BODY_TOL_IN:
             shifts.append((float(other[0]), float(other[1])))
     shifts = np.asarray(shifts, dtype=float)
-    cov = _covered(np.asarray(pts), np.asarray(thick), np.asarray(along), np.asarray(whole), boxes, shifts)
+    # where the lot says the place, the bodies are asked which plan it is and not which inch: a finished wall stands around a bare one
+    tol = BODY_TOL_IN + (FINISH_IN if lot else 0.0)
+    cov = _covered(np.asarray(pts), np.asarray(thick), np.asarray(along), np.asarray(whole), boxes, shifts, tol)
     w = np.asarray(weight)
     mine = cov[:, 0]
     alone = np.where(np.arange(len(w)) < n_wall, w, 0.0)
@@ -699,7 +713,7 @@ def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -
         out["ok"] = True
     if out["ok"]:           # it stands here: does it stand better the other way round?
         why = _stands_better_otherwise(placed, {"pts": np.asarray(pts), "thick": np.asarray(thick), "along": np.asarray(along),
-                                                "whole": np.asarray(whole)}, boxes, mine, [w] + ([alone] if by_walls else []))
+                                                "whole": np.asarray(whole)}, boxes, mine, [w] + ([alone] if by_walls else []), tol)
         if why:
             out.update(ok=False, why=why, doubt_in=None)
             out.pop("doubt_paper_in", None)

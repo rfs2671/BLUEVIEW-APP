@@ -301,6 +301,52 @@ def is_typical_levels(levels: Sequence[str]) -> bool:
     return len(_numbered(levels)) > 1
 
 
+def saved_sheets(arch: Iterable[dict]) -> Dict[Tuple[str, str], List[Tuple[int, int]]]:
+    """{(letters, series digit): [(sequence, sheets saved)]}: the architect's plans that draw several numbered floors on one sheet, each
+    set of floors once. A discipline with one sheet a floor runs away from his numbers by these."""
+    from lib import plan_title_floors as TF
+    out: Dict[Tuple[str, str], List[Tuple[int, int]]] = defaultdict(list)
+    seen = set()
+    for a in arch:
+        num, title = a.get("sheet_number"), a.get("sheet_title")
+        at = plan_number(num)
+        if not at or not is_discipline(a, "A") or TF.sheet_role(str(title or "")) != "plan" or not_whole_why(num, title) or other_purpose_why(num, title):
+            continue
+        st, lv, _why = floors_status(title)
+        if st != "named" or len(lv) < 2 or not all(v.startswith("FLOOR_") for v in lv) or tuple(lv) in seen:
+            continue
+        seen.add(tuple(lv))
+        out[(_letters(num), at[0])].append((at[1], len(lv) - 1))
+    return out
+
+
+def _letters(sheet_number: Optional[str]) -> str:
+    m = re.match(r"\s*([A-Za-z]*)", str(sheet_number or ""))
+    return m.group(1).upper()
+
+
+def series_offsets(rows: Sequence[Tuple[Any, Any, Any, Any]], saved: Dict[Tuple[str, str], List[Tuple[int, int]]]) -> Tuple[List[Optional[int]], bool]:
+    """(the offset of each pair in its series, True when it is counted in floors) for [(number, title, A number, A title)] of one series.
+    The sheets' own numbers, unless they do not all hold one offset and, once the architect's are counted in floors (a sheet that draws
+    three takes three places; of a roof and bulkhead plan each level its own), EVERY pair holds one."""
+    plain: List[Optional[int]] = []
+    floors: List[Optional[int]] = []
+    for num, title, a_num, a_title in rows:
+        i, j = plan_number(num), plan_number(a_num)
+        off = i[1] - j[1] if i and j else None
+        plain.append(off)
+        if off is None:
+            floors.append(None)
+            continue
+        mine, lv = floors_of(a_title), floors_of(title)
+        up = mine.index(lv[0]) if len(lv) == 1 and lv[0] in mine else 0
+        floors.append(off - up - sum(n for seq, n in saved.get((_letters(a_num), j[0]), ()) if seq < j[1]))
+    known = {v for v in plain if v is not None}
+    if len(known) > 1 and None not in floors and len(set(floors)) == 1:
+        return floors, True
+    return plain, False
+
+
 def is_typical(title: Optional[str]) -> bool:
     """A plan that names several NUMBERED floors (counted once per floor, labelled typical)."""
     return len(_numbered(floors_of(title))) > 1

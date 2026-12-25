@@ -172,6 +172,19 @@ def test_a_lot_both_sheets_draw_vouches_for_walls_that_gave_the_offset(lot, ok):
         assert AL.not_proven(rg) is None and C._wall_problem(rg) is None and "by the lot" in AL.position_basis(rg)
 
 
+@pytest.mark.parametrize("kinds", [("outline", "walls"), ("corners", "outline", "walls")])
+@pytest.mark.parametrize("by,ok", [(0, True), (30, False)])
+def test_with_a_lot_the_engineers_bare_walls_may_stand_inside_the_architects_finished_ones(by, ok, kinds):
+    """Every wall stands 4 in further out on the plan, as a finished wall does. No one shift undoes that, and the walls alone name a place
+    a few inches off; the lot says where the sheet goes. Walls that stand together 30 in away are another plan's all the same."""
+    out = [(-4, 0), (4, 0), (4, 0), (0, -4), (0, 4), (0, 4)]
+    drawn = [[[x + (dx + by) * W.PPI, y + dy * W.PPI] for x, y in p] for p, (dx, dy) in zip(W.WALLS, out)]
+    lot = {"box": [40.0, 95.0, 900.0, 700.0], "off_in": 0.1, "ppi": W.PPI}
+    got = W.check(W.elements(W.WALLS), {"bodies": W.bodies(drawn)}, W.fit(kinds, lot=lot, second=(by * W.PPI or 300.0, 0.0)))
+    assert got["ok"] is ok and not (ok and got["doubt_in"]), got
+    assert not W.check(W.elements(W.WALLS), {"bodies": W.bodies(drawn)}, W.fit(("columns", "corners")))["ok"]
+
+
 def test_the_lot_is_read_from_both_sheets():
     house = I.rects([(110, 105, 700, 115), (110, 500, 700, 510), (110, 115, 120, 500), (690, 115, 700, 500)])
     lot = I.rect((50, 100, 1250, 700))
@@ -216,6 +229,37 @@ def test_a_series_that_runs_away_by_the_sheets_the_architect_saved_is_paired():
     assert pairs == {"P-201.00": "A-001.00", "P-202.00": "A-002.00", "P-203.00": "A-003.00", "P-207.00": "A-005.00", "P-208.00": "A-006.00",
                      "P-209.00": "A-007.00", "P-210.00": "A-007.00"}
     assert set(refused) == {"P-204.00", "P-205.00", "P-206.00"}
+
+
+REG = {"usable": True, "margin": 4.0, "anchors": 5000, "best_peak_anchors": 900, "second_peak_anchors": 100, "corners_arch": 1000, "corners_other": 1000,
+       "anchor_fraction": 0.9, "max_in": 1.0, "rms_in": 0.5, "wall_share_best": 0.5, "wall_share_second": 0.1, "wall_check": True,
+       "independently_confirmed": True}
+
+
+def gates(others, arch, pairs):
+    """What each clash gate says of the pairs the pairing made, as (steel, concrete) reasons of the refused plumbing pairs."""
+    from lib import plan_clash_concrete as X
+    book = [dict(p, page_id=p["sheet_number"]) for p in others + arch]
+    of = {p["sheet_number"]: p for p in book}
+    rows = [{"record_type": "stack", "track": "t", "tag_id": "S-1", "plumbing_page_id": p, "plumbing_sheet": p, "a_sheet": of[a],
+             "footprint_arch": {"type": "circle", "x": 9.0, "y": 9.0, "r": 3.0}, "registration": dict(REG)} for p, a in pairs.items()]
+    both = (C.pair_gate([], rows, book), X.gate([], rows, [], book))
+    return [{r["plumbing_sheet"]: r["reason"] for r in g["refused"]} for g in both]
+
+
+def test_the_clash_gates_count_the_series_as_the_pairing_did():
+    """The upper floors were paired and then dropped: "pairs at +2 in the series; the track's offset is +1"."""
+    pairs, _below, _refused = paired(PIPES, ARCH)
+    assert gates(PIPES, ARCH, pairs) == [{}, {}]
+    # one roof and bulkhead sheet at the end of a series that holds everywhere else
+    arch = pages("A", ["FIRST FLOOR PLAN", "SECOND FLOOR PLAN", "THIRD FLOOR PLAN", "ROOF AND BULKHEAD PLAN"], 0, "1")
+    pipes = pages("P", [f"{n} SANITARY PLAN" for n in ("FIRST FLOOR", "SECOND FLOOR", "THIRD FLOOR", "ROOF", "BULKHEAD")], 1, "2")
+    pairs, _below, refused = paired(pipes, arch)
+    assert pairs["P-204.00"] == pairs["P-205.00"] == "A-103.00" and not refused and gates(pipes, arch, pairs) == [{}, {}]
+    # a sheet no count explains is still held back by both
+    odd = dict(pairs, **{"P-209.00": "A-101.00"})
+    more = pipes + [{"sheet_number": "P-209.00", "sheet_title": "SECOND FLOOR SANITARY PLAN"}]
+    assert all("in the series" in g["P-209.00"] for g in gates(more, arch, odd))
 
 
 def test_a_series_that_no_count_explains_is_still_refused():

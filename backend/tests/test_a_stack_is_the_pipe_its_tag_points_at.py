@@ -868,14 +868,14 @@ class OnTheBoylandSet(unittest.TestCase):
         pairs = {p["sheet_number"]: a["sheet_number"] for p, a, _o in got["pairs"]}
         self.assertEqual(pairs, {"P-201.00": "A-100.01", "P-202.00": "A-101.00",
                                  "P-203.00": "A-102.00", "P-204.00": "A-103.00",
-                                 "P-205.00": "A-104.00", "P-206.00": "A-105.01"})
-        refused = {p["sheet_number"] for p, _w in got["refused"]}
-        self.assertEqual(refused, {"P-207.00"})
+                                 "P-205.00": "A-104.00", "P-206.00": "A-105.01",
+                                 "P-207.00": "A-105.01"})      # the architect draws the roof and the bulkhead on one sheet
+        self.assertEqual(got["refused"], [])
         # P-200 is the below-slab plan (ruling 117): the first-floor plan's
-        # footprint, no storey, and not one of the series' six
+        # footprint, no storey, and not one of the series' seven
         self.assertEqual([(p["sheet_number"], a["sheet_number"]) for p, a in got["below_slab"]],
                          [("P-200.00", "A-100.01")])
-        self.assertEqual(got["series"]["P-2"], {"offset": 1, "held_by": 6, "of": 6})
+        self.assertEqual(got["series"]["P-2"], {"offset": 1, "held_by": 7, "of": 7, "counted": "floors"})
 
     def test_p204_registers_to_a103_by_the_one_rule(self):
         PS = _ps("register_pair", "to_arch")

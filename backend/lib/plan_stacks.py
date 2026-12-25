@@ -1902,15 +1902,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             for one in named:
                 if K.same_floor((one,), named):
                     arch_shared[one].append(a)
-
-    def saved_before(p, a) -> int:
-        """How many sheets the architect saved up to the level of `p` on his sheet `a` by drawing several levels on one."""
-        s = _series(a["sheet_number"])
-        mine = K.floors_of(a.get("sheet_title"))
-        lv = title_level(p.get("sheet_title"))[0]
-        return (mine.index(lv) if lv in mine and len(mine) > 1 else 0) + sum(
-            len(fl) - 1 for fl, plans in arch_typical.items() for t in plans[:1]
-            if _series(t["sheet_number"])[:2] == s[:2] and _series(t["sheet_number"])[2] < s[2])
+    saved = K.saved_sheets(a for plans in arch_typical.values() for a in plans)
     typical: List[Tuple[dict, dict, List[str]]] = []
     refused: List[Tuple[dict, str]] = []
     below: List[Tuple[dict, dict]] = []
@@ -1972,9 +1964,9 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     for key, rows in sorted(cand.items()):
         c = Counter(off for _p, _a, off in rows)
         off, n = c.most_common(1)[0]
-        in_floors = {o - saved_before(p, a) for p, a, o in rows}
-        if n < len(rows) and len(in_floors) == 1:
-            series[key] = {"offset": in_floors.pop(), "held_by": len(rows), "of": len(rows), "counted": "floors"}
+        in_floors, counted = K.series_offsets([(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title")) for p, a, _o in rows], saved)
+        if counted:
+            series[key] = {"offset": in_floors[0], "held_by": len(rows), "of": len(rows), "counted": "floors"}
             pairs += rows
             continue
         if 2 * n <= len(rows):
