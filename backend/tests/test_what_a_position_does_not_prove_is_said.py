@@ -4,7 +4,6 @@ compared with. Each is refused with its own reason, or stands with what is not k
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -69,6 +68,42 @@ def test_a_core_the_plan_has_elsewhere_refuses_the_sheet_and_says_how_far(seed, 
     Q.conc, Q.stair = I.move(P.conc, by), I.move(P.stair, by)
     _rg, used, why = result(I.pack("P", P, Q, seed, truth="core", keep=1.0))
     assert not used and f"stand {AL._length(by)} from where the plan draws the same part" in why, why
+
+
+def test_what_a_moved_part_means_depends_on_what_the_two_sheets_are():
+    """Between two floors flats differ: nothing. On a sheet whose structure is compared by itself it is the background: said. On a
+    plumbing sheet the pipes follow it: against the place."""
+    P = I.tower(103, 104, nx=6, ny=3)
+    Q = P.copy()
+    Q.conc, Q.stair = I.move(P.conc, 60.0), I.move(P.stair, 60.0)
+    c = I.pack("P", P, Q, 103, truth="core", keep=1.0)
+    a, o = AL._features(c["A"], 1.5, 0), AL._features(c["O"], 1.5, 0)
+    p = AL.read_placement(a, o, next(t for t, _q in AL.screened(a, o)))
+    p["rotation"] = 0
+    beside = lambda **kw: AL._said_beside(a, o, p, None, ("columns", "outline"), **kw)                # noqa: E731
+    assert "stand 5.0 ft from" in " ".join(beside(traces=True)["why"])
+    got = beside(traces=False, walls_follow=True)
+    assert not got["why"] and "background" in got["says"][0] and "5.0 ft" in got["says"][0]
+    got = beside(traces=False, floors=True)
+    assert not got["why"] and not got["says"]
+
+
+def label(x, y, w=56.0, h=32.0, rows=0):
+    """The box of a flat's label, a line drawn double, with rows as a small table has them."""
+    out = I.rect((x, y, x + w, y + h)) + I.rect((x + 0.7, y + 0.7, x + w - 0.7, y + h - 0.7))
+    return out + [(x, y + h * k / (rows + 1), x + w, y + h * k / (rows + 1)) for k in range(1, rows + 1)]
+
+
+@pytest.mark.parametrize("seed,rows,control", [(103, 0, False), (105, 3, False), (109, 0, True)])
+def test_the_labels_of_the_flats_are_no_part_of_the_building(seed, rows, control, monkeypatch):
+    """Both sheets label the flats, each where it has room: four boxes set alike elsewhere are no core that stands elsewhere."""
+    if control:                     # the count alone finds them: it is what they are that says they are none
+        monkeypatch.setattr(AL, "SYMBOL_IN", 0.0)
+    P = I.tower(seed, seed + 1, nx=6, ny=3)
+    at = [(P.W * f + 60.0, P.D * g + 40.0) for f, g in ((0.12, 0.1), (0.62, 0.1), (0.12, 0.6), (0.62, 0.6))]
+    _rg, used, why = result(I.pack("P", P, P, seed, S=I.underlay(P, seed) + [q for x, y in at for q in label(x, y, rows=rows)],
+                                   xa=[q for x, y in at for q in label(x + 3.0, y + 86.0, rows=rows)]))
+    assert used is not control and ("stand 7.2 ft from where" in why) is control, why
 
 
 def members(polys, dx=0.0, dy=0.0):
@@ -176,6 +211,7 @@ def test_the_reason_is_the_places_own_and_the_place_is_the_reasons():
     c = I.pack("P", P, Q, 103, S=I.underlay(Q, 103, keep=1.0), sa="1/4", so="3/16", known=(1, 0))
     rg, used, why = result(c)
     assert not used and "no standard scale lines the sheets up" not in rg["refused"], rg["refused"]
+    assert "anchor" not in rg["refused"] and "off the scale" not in rg["refused"], rg["refused"]       # the corner count's, of another place
     assert rg["ratio"] == pytest.approx(1.3333, abs=0.01) and "1.33 times its drawn size" in rg["refused"], rg
     assert I.error_in(rg, c["fa"], c["fo"], c["pts"]) < 2.0
 
