@@ -240,6 +240,8 @@ def _in_gap(P, names, grid, a: Pt, b: Pt, nm: Any, skip: set, loops: Dict[int, i
     """The strokes that stand wholly in the gap between two dashes, on both sides of the line or on it: the letters of its name. [] when what is there
     goes on out of the gap (a fitting, a branch)."""
     g = math.dist(a, b)
+    if g <= END_PT:                                                  # the two dashes meet: there is no gap
+        return []
     ux, uy = (b[0] - a[0]) / g, (b[1] - a[1]) / g
     cell = 6.0
     xs, ys = sorted((a[0], b[0])), sorted((a[1], b[1]))

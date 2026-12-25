@@ -188,3 +188,29 @@ def test_a_box_a_fitting_and_a_corner_are_no_letters():
     assert n(offset) == 3
     branch = [[200, 300, 250, 300, S], [260, 300, 300, 300, S], [255, 296, 255, 330, S], [251, 296, 255, 296, S]]
     assert n(branch) == 4
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_strokes_that_meet_repeat_or_have_no_length_stop_nothing(seed):
+    """Real sheets draw a dash twice, end two dashes at one point and leave strokes of no length. None of it may stop the check of the whole set."""
+    import random
+    from lib import plan_pipe_strokes as S
+    rnd = random.Random(seed)
+    step = rnd.choice((0.5, 1.0, 2.0, 4.0))
+    at = lambda: (step * rnd.randint(0, 24), step * rnd.randint(0, 3))          # noqa: E731
+    segs, curves = [], []
+    for _ in range(rnd.randint(2, 70)):
+        (x, y), (u, v) = at(), at()
+        if rnd.random() < 0.6:
+            v = y
+        segs.append((x, y, u, v, rnd.choice(("sanitary", "vent"))))
+    for _ in range(rnd.randint(0, 6)):
+        curves.append(([at() for _ in range(rnd.randint(1, 5))], "sanitary"))
+    got = S.split(segs, curves)
+    assert all(r["points"] for r in got)
+
+
+def test_a_dash_drawn_over_the_end_of_another_with_small_strokes_between_is_read():
+    from lib import plan_pipe_strokes as S
+    segs = [(0, 0, 40, 0, "vent"), (40, 0, 80, 0, "vent"), (39, 0, 41, 0, "vent"), (39, 0, 39, 2, "vent"), (41, 0, 41, 2, "vent")]
+    assert any(r["what"] == "straight" for r in S.split(segs, []))
