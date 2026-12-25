@@ -787,7 +787,8 @@ def name_symbols(cands: Dict[Any, Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
                 set_sizes.append(rings[j]["r"])
         pen_from = "the symbols that carry a printed name"
     layered_sizes = [r for c in cands.values() if not c["layerless"] for _x, _y, r, _w, _l in c["claimed"]]
-    return {k: (_name_flat(c, set_pens, set_sizes, pen_from, tag_inks) if c["layerless"] else _name_layered(c, layered_sizes)) for k, c in cands.items()}
+    from lib import plan_end_notes as EN
+    return {k: EN.attach(_name_flat(c, set_pens, set_sizes, pen_from, tag_inks) if c["layerless"] else _name_layered(c, layered_sizes), c.get("end_notes") or ()) for k, c in cands.items()}
 
 
 def _others(c, unlike: Sequence[dict] = ()) -> List[dict]:

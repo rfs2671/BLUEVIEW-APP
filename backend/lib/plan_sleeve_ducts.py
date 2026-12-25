@@ -267,7 +267,7 @@ def _set_of(held: Dict[str, Any]) -> "P._Set":
 # ── one floor's marks ──────────────────────────────────────────────────────
 
 class _Duct:
-    __slots__ = ("trade", "sheet", "page", "at", "sheet_at", "w", "h", "d", "turn", "says", "tag", "note", "service", "alike", "reg", "short", "used", "more", "shape", "chute", "sizes", "unread", "loose")
+    __slots__ = ("trade", "sheet", "page", "at", "sheet_at", "w", "h", "d", "turn", "says", "tag", "note", "service", "alike", "reg", "short", "used", "more", "shape", "chute", "sizes", "unread", "loose", "also", "words")
 
     def __init__(self, **k):
         for n in self.__slots__:
@@ -354,7 +354,7 @@ class _Trades:
             for m in list(sh["marks"]) + list(sh["lost"]):
                 says = _said_of(m["says"], f)
                 if says and f in (on(m["at"]) or (f,)):
-                    self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"),
+                    self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
                                            "why": f"{sh['sheet']} was not used: {str(why).removeprefix(str(sh['sheet']) + ': ')}"})
             return
         self.used[key].append(sh)
@@ -370,7 +370,7 @@ class _Trades:
             return True if own <= AROUND else None if len(areas) == len({self.S.page_of.get(x) for x in sh["floors"]}) else False
         away = [m for m in list(sh["marks"]) + list(sh["lost"]) if here(m["at"]) is None and _said_of(m["says"], f)]
         for m in away:
-            self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"),
+            self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
                                    "why": "it is drawn beside the part of the sheet that lies on the architect's plan of this floor"})
         k = float(reg.get("scale") or 1.0) / ppi
         put = lambda x, y: to_arch(x, y, reg)
@@ -396,7 +396,7 @@ class _Trades:
             if near and m["why"].startswith("its leader ends at no") and any(v and _same_size((v[0], v[1]), ("rect", (near["w"] * k, near["h"] * k))) for v in says.values()):
                 got.append(self._mark(sh, f, reg, k, dict(m, **{x: near[x] for x in ("at", "shape", "w", "h", "turn")}), near["off"] * k))
                 continue
-            self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": put(*m["at"]), "why": m["why"], "service": m.get("service")})
+            self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": put(*m["at"]), "why": m["why"], "service": m.get("service"), "also": _named_too(m), "ends": [put(*p) for p in m.get("ends") or ()]})
         for m in got:
             if m is None or not m.says:
                 continue
@@ -409,14 +409,25 @@ class _Trades:
                 same.unread = {w for w in same.unread | m.unread if not same.says.get(w)}
                 same.tag = same.tag or m.tag
                 same.sizes = same.sizes + m.sizes
+                same.also = same.also + [a for a in m.also if a not in same.also]
 
     def _mark(self, sh, f, reg, k, m, short) -> _Duct:
         return _Duct(trade=sh["trade"], sheet=sh["sheet"], page=self.S.page_of[f], at=to_arch(*m["at"], reg), sheet_at=tuple(m["at"]), w=(m.get("w") or 0) * k or None, h=(m.get("h") or 0) * k or None,
                      d=(m.get("d") or 0) * k or None, turn=float(m.get("turn") or 0.0), says=_said_of(m["says"], f), tag=m.get("tag"), note=" / ".join(m["lines"]), service=m.get("service"),
                      alike=[to_arch(*p, reg) for p in m.get("alike") or ()], reg=reg, short=short, more=m.get("more"), shape=m.get("shape"), chute=m.get("chute"),
-                     sizes=[(x["kind"], tuple(x["size"])) for x in m["says"] if x.get("size")],
+                     sizes=[(x["kind"], tuple(x["size"])) for x in m["says"] if x.get("size")], also=_named_too(m), words=_goes_on(m),
                      loose=len(sh["floors"]) > 1 and all(not x["floors"] for x in m["says"]),
                      unread={x["way"] for x in m["says"] if x["kind"] == D.SMUDGED and (not x["floors"] or _number(f) in x["floors"])})
+
+
+def _named_too(m: dict) -> List[tuple]:
+    """The other pipes a note names: [(kind, size, its words)]."""
+    return [(a["kind"], tuple(a["size"]), a["text"]) for a in m.get("also") or ()]
+
+
+def _goes_on(m: dict) -> str:
+    """What a note says behind the riser it is read for."""
+    return " ".join(x for x in (str(m.get("more") or "").strip(), " ".join(m.get("rest") or ())) if x)
 
 
 def _at_its_size(m: dict, boxes: Sequence[dict], k: float) -> dict:
@@ -576,7 +587,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
                         "at_pt": [round(v, 2) for v in at], "answer": None})
             out(x.tag, what(x), x.sheet, x.sheet_at, at, says + rest)
             if m is x:
-                asked_here.append({"tag": x.tag, "size": size, "sheet": x.sheet})
+                asked_here.append({"tag": x.tag, "size": size, "sheet": x.sheet, "at": at})
     def one(m, q) -> Optional[bool]:
         """Whether two marks may be one duct: of one service, near; of two services, only where the two outlines cover one another by half, as two ducts cannot."""
         d = math.dist(m.at, down_to(q)) / ppi
@@ -604,7 +615,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
                 go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors", "text": f"{m.sheet} says {_ways(m.says)} here, and {q.sheet if q else spot[2]}, the floor below, draws "
                            + (f"it at the same place and says {_ways(q.says)}" if q else "a riser mark at the same place, without a note"), "sh": sh, "doubt": []})
             else:
-                query(m, m.at, f"{m.sheet} calls it a riser (\"{m.note}\") and does not say UP or DN", f", and {f'the {trade} plan of the floor below draws nothing there' if low_used and sh else f'no {trade} plan of the floor below could be used'}", m, q, sh)
+                query(m, m.at, f"{m.sheet} calls it a riser (\"{m.note}\") and does not say UP or DN", f", and {f'the {trade} plan of the floor below draws ' + _there(T, (b, trade), lows, (m.at[0] + sh['dx'], m.at[1] + sh['dy']), ppi, sh) if low_used and sh else f'no {trade} plan of the floor below could be used'}", m, q, sh)
         elif D.DOWN in m.says:
             text = f"{m.sheet} says {_ways(m.says)}" + (f", and {q.sheet}, the floor below, draws it at the same place and says {_ways(q.says)}" if q else "")
             go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors" if q else "up_dn_note", "text": text, "sh": sh,
@@ -628,12 +639,11 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
                 q = lows[near[0][1]]
                 size = _say(_through(q.says, D.UP))
                 g["doubt"].append(f"{q.sheet}, the floor below, draws a {size} {what(q)} going up {P.feet(near[0][0])} from here: if they are one, the two plans do not agree on its place")
-                if q.tag and g["m"].tag and _letters(q.tag) == _letters(g["m"].tag) and sum(1 for o in go if o["m"] is not None and o["q"] is None and _through(o["m"].says, D.DOWN) == _through(q.says, D.UP)
-                                                                                            and _letters(o["m"].tag) == _letters(q.tag) and math.dist(o["at"], down_to(q)) / ppi <= STEP_IN) == 1:
-                    # one pipe that steps aside: this floor's own plan says where it comes through
+                if sum(1 for o in go if o["m"] is not None and o["q"] is None and _through(o["m"].says, D.DOWN) == _through(q.says, D.UP) and not _other_kind(o["m"].tag, q.tag) and math.dist(o["at"], down_to(q)) / ppi <= STEP_IN) == 1:
+                    # one riser that steps aside, with a tag or without: this floor's own plan says where it comes through, and the doubt stands at that hole
                     free.remove(near[0][1])
                     taken.add(near[0][1])
-                    out(q.tag, what(q), q.sheet, q.sheet_at, down_to(q), f"{q.sheet}, the floor below, says {_ways(q.says)} at this place, and {g['m'].sheet} draws a {what(q)} of the same service and size coming up {P.feet(near[0][0])} "
+                    out(q.tag, what(q), q.sheet, q.sheet_at, down_to(q), f"{q.sheet}, the floor below, says {_ways(q.says)} at this place, and {g['m'].sheet} draws a {what(q)} of the same size coming up {P.feet(near[0][0])} "
                         f"away: its hole is drawn there, {HOLES}, with the doubt said on it", True, 1, [g])
     for j, q in enumerate(lows):
         at = down_to(q) if sh and ppi else None
@@ -669,8 +679,11 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         elif (moved := _moved(q, lows, go, down_to, ppi)):
             g, off = moved
             out(q.tag, what(q), q.sheet, q.sheet_at, at, f"{q.sheet}, the floor below, draws it a second time going up, {P.feet(off)} from here, and this floor's plan draws that one coming up: it steps aside below this slab, and its hole is there, {HOLES}", True, 1, [g])
+        elif (twin := _asked_aside(q, at, asked_here, lows, taken, down_to, ppi)):
+            out(q.tag, what(q), q.sheet, q.sheet_at, at, f"{q.sheet}, the floor below, says {_ways(q.says)} at this place, and {twin['sheet']} draws one {what(q)} of that size {P.feet(math.dist(twin['at'], at) / ppi)} away and says neither UP nor DN there: "
+                "it is asked about at that place, and not a second time here", True)
         else:
-            query(q, at, f"{q.sheet}, the floor below, says {_ways(q.says)}", f" at this place, and the {trade} plan of this floor draws nothing there", None, q, sh)
+            query(q, at, f"{q.sheet}, the floor below, says {_ways(q.says)}", f" at this place, and the {trade} plan of this floor draws {_there(T, (f, trade), here, at, ppi, sh)}", None, q, sh)
     lost_as = "duct" if trade == MECHANICAL else "sprinkler or standpipe riser"
     for x in T.lost.get((b, trade), ()) if b else ():
         if D.UP in x["says"] or D.OPEN in x["says"]:
@@ -683,6 +696,16 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         _bare(doc, T, f, b, sh, go, ask, answers, out)
     if trade == MECHANICAL and here_used and b and ppi:
         _shafts(doc, T, f, b, sh, go, ask, answers, out)
+    # every other pipe a note names: its arrow ends at the one riser, and no place is shown for the rest
+    second = [(m, m.sheet, m.sheet_at, m.at, a, "", [g for g in go if g["m"] is m]) for m in here for a in m.also or ()]
+    second += [(None, x["sheet"], x["at_sheet"], x["at"], a, "", []) for x in T.lost.get((f, trade), ()) for a in x["also"]]
+    told = {(a[1], a[2]) for _m, _s, _p, _q, a, _b, _g in second}
+    second += [(q, q.sheet, q.sheet_at, down_to(q) if sh and ppi else None, a, ", the floor below,", [g for g in go if g["q"] is q]) for q in lows for a in q.also or () if (a[1], a[2]) not in told]
+    second += [(None, x["sheet"], x["at_sheet"], None, a, ", the floor below,", []) for x in (T.lost.get((b, trade), ()) if b else ()) for a in x["also"] if (a[1], a[2]) not in told and not ({D.DOWN} == set(x["says"]))]
+    for m, sheet, at_sheet, at, (kind, size, text), low, holes in second:
+        kind_ = "duct" if trade == MECHANICAL else "pipe"
+        out(None, lost_as, sheet, at_sheet, at, f"the note of {sheet}{low} at {HOLES if holes else 'this place'} names one more {kind_}, \"{text}\"" + (f", and its arrow ends at the other {kind_} alone" if m is not None else "")
+            + f": where the {_say((kind, size))} {kind_} goes through this slab, the plan does not show", False, 1, holes)
     for x in T.lost.get((f, trade), ()):
         if D.DOWN in x["says"] or D.OPEN in x["says"]:
             continue
@@ -695,7 +718,7 @@ def _shafts(doc, T, f, b, sh, go, ask, answers, out) -> None:
     of its size on each. A shaft's duct is drawn so, and so is a register: a person says which."""
     ppi, S = doc["frame"]["ppi"], T.S
     here = [x for x in T.bare.get((f, MECHANICAL), ()) if x[0] == "rect"]
-    noted = [m.at for m in T.marks.get((f, MECHANICAL), ())] + [x["at"] for x in T.lost.get((f, MECHANICAL), ()) if x["at"]] + [g["at"] for g in go] + [y["at"] for y in _traced(T, f)]
+    noted = [m.at for m in T.marks.get((f, MECHANICAL), ())] + [p for x in T.lost.get((f, MECHANICAL), ()) if x["at"] for p in [x["at"]] + x.get("ends", [])] + [g["at"] for g in go] + [y["at"] for y in _traced(T, f)]
     clear = lambda x: all(math.dist(x[2], p) / ppi > max(P.SAME_PIPE_IN, max(x[1]) / 2) for p in noted)
     found = []
     if sh:
@@ -704,7 +727,7 @@ def _shafts(doc, T, f, b, sh, go, ask, answers, out) -> None:
         found = [(x, y[3]) for x in here if clear(x) for y in [next((y for y in low if y[3] != x[3] and _same_size(x[:2], y[:2]) and math.dist((y[2][0] - sh["dx"], y[2][1] - sh["dy"]), x[2]) / ppi <= r), None)] if y]
     else:
         def silent(s):
-            at = [m["at"] for m in list(s["marks"]) + list(s["lost"])] + [m["near"]["at"] for m in s["lost"] if m.get("near")]
+            at = [m["at"] for m in list(s["marks"]) + list(s["lost"])] + [m["near"]["at"] for m in s["lost"] if m.get("near")] + [p for m in s["lost"] for p in m.get("ends") or ()]
             return [q for q in s["boxes"] if all(math.dist(q["at"], p) > max(q["w"], q["h"]) / 2 for p in at)]
         alike = lambda p, q: all(abs(u - v) <= 0.03 * v for u, v in zip(sorted((p["w"], p["h"])), sorted((q["w"], q["h"]))))
         for top in T.used.get((f, MECHANICAL), ()):
@@ -755,6 +778,24 @@ def _moved(q, lows, go, down_to, ppi):
     hits = [(g, math.dist(down_to(q), down_to(g["q"])) / ppi) for g in go if g["m"] is not None and any(g["q"] is o for o in rest) and q.tag in (g["q"].tag, g["m"].tag)]
     alone = sum(1 for o in lows if o.tag == q.tag and D.DOWN in o.says and _through(o.says, D.UP) == size and not any(g["q"] is o for g in go)) == 1
     return hits[0] if len(hits) == 1 and alone else None
+
+
+def _there(T, key, marks, at, ppi, sh) -> str:
+    """What a plan draws at a place where no match was found, looked up before it is said: "nothing there", or what stands there instead."""
+    near = lambda p: math.dist(p, at) / ppi <= P.SAME_PIPE_IN + sh["err_in"]
+    got = [f"a {_say(size) + ' ' if size else ''}{m.name if m.trade == SPRINKLER else 'duct'} with the note \"{m.note}\"" for m in marks if near(m.at) for size in [_through(m.says, D.DOWN) or _through(m.says, D.UP) or m.says.get(D.OPEN)]]
+    got += [f"a duct or riser whose note was not understood (\"{x['note']}\")" for x in T.lost.get(key, ()) if x["at"] and near(x["at"])] if not got else []
+    got += [("a crossed outline of " + " x ".join(str(round(v)) for v in sorted(x[1], reverse=True)) + " in" if x[0] == "rect" else f"a ring of {round(x[1][0], 1):g} in") + " without a note" for x in T.bare.get(key, ()) if near(x[2])] if not got else []
+    return "nothing there" if not got else "there only " + " and ".join(list(dict.fromkeys(got))[:2])
+
+
+def _asked_aside(q, at, asked, lows, taken, down_to, ppi) -> Optional[dict]:
+    """The question of this floor's own riser that is likely the one of the floor below, drawn a few feet aside: the only one of its size near, on both plans."""
+    size = _through(q.says, D.UP)
+    alike = lambda tag, v: size is not None and v == size and not _other_kind(tag, q.tag)
+    near = [x for x in asked if alike(x["tag"], x["size"]) and math.dist(x["at"], at) / ppi <= STEP_IN]
+    same = [o for j, o in enumerate(lows) if j not in taken and alike(o.tag, _through(o.says, D.UP)) and near and math.dist(down_to(o), near[0]["at"]) / ppi <= STEP_IN]
+    return near[0] if len(near) == 1 == len(same) else None
 
 
 def _spot(T, key, at, ppi, sh, size):
@@ -964,6 +1005,9 @@ def _row(doc, S, g, ppi, no, answers) -> Optional[dict]:
         confirm.append(MAKER)
     elif size and size[1][0] >= LARGE_PIPE_IN:
         confirm.append(QUAKE)
+    words = list(dict.fromkeys(k.words for k in (m, q) if k and k.words))
+    if words:
+        confirm.append("its note goes on: " + "; ".join(f"\"{w}\"" for w in words) + ". No hole is drawn for what these words name")
     if not duct and x.chute:
         confirm.append("its note says that it runs in the chute: where the slab is open for the chute it needs no sleeve of its own")
     g_rms = next((s["lineup"].get("rms_in") for s in doc["sheets_used"] if s["role"] == "framing" and s["lineup"].get("usable")), None)

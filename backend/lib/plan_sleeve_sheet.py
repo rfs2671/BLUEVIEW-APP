@@ -152,7 +152,10 @@ def in_plain_words(doc: dict) -> dict:
         return is_program(re.sub(r"\b[A-Z]{1,3}-?\d+(?:\.\d+)?", "", t)) or "pipe circle" in t
 
     def say(t):
-        return plain_reason(t) if t and program(t) else t
+        if not t or not program(t):
+            return t
+        first, *more = re.split(r"\. (?=[A-Z][a-z]* [a-z])", t)      # what the app adds behind the program's own sentence is said as it stands
+        return ". ".join([plain_reason(first)] + [x for x in more if not program(x)])
     lead = "the plan could not be lined up with the architect's plan: "
 
     def reason(t):
@@ -1308,7 +1311,10 @@ def not_placed_groups(doc: dict, settled: bool = False) -> List[Dict[str, Any]]:
     out = []
     for (sheet, why), ns in g.items():
         tags = sorted({n["tag"] for n in ns if n.get("tag")})
-        names = tags or sorted({service_word(n["service"]) for n in ns if n.get("service") and "," not in n["service"]})
+        bare = [n for n in ns if not n.get("tag")]                               # the pipes without a tag are named beside the tagged ones, by what they carry
+        told = [service_word(n["service"]) for n in bare if n.get("service") and "," not in n["service"]]
+        names = tags + sorted(set(told))
+        names += ["pipe without a tag"] if names and len(told) < len(bare) else []
         out.append({"count": sum(n.get("count") or 1 for n in ns), "names": names, "sheet": sheet, "reason": why})
     return sorted(out, key=lambda r: (-r["count"], str(r["sheet"]), r["reason"]))
 
@@ -1316,7 +1322,7 @@ def not_placed_groups(doc: dict, settled: bool = False) -> List[Dict[str, Any]]:
 def _not_placed(doc: dict, w: float, f: float) -> Optional[_Block]:
     rows = []
     for r in not_placed_groups(doc):
-        names = ", ".join(r["names"][:14]) + (f" and {len(r['names']) - 14} more" if len(r["names"]) > 14 else "")
+        names = ", ".join(r["names"][:30]) + (f" and {len(r['names']) - 30} more" if len(r["names"]) > 30 else "")
         rows += _para(f"{names or ('pipes' if r['count'] > 1 else 'pipe')}{', ' + str(r['count']) + ' of them' if r['count'] > 1 else ''} ({r['sheet']}): {r['reason']}.", w, f, gap=3.5)
     n = sum(r["count"] for r in not_placed_groups(doc))
     return _Block(f"NOT PLACED   {n} on the plumbing plans", rows) if rows else None
@@ -1325,7 +1331,7 @@ def _not_placed(doc: dict, w: float, f: float) -> Optional[_Block]:
 def _settled(doc: dict, w: float, f: float) -> Optional[_Block]:
     rows = []
     for r in not_placed_groups(doc, True):
-        names = ", ".join(r["names"][:14]) + (f" and {len(r['names']) - 14} more" if len(r["names"]) > 14 else "")
+        names = ", ".join(r["names"][:30]) + (f" and {len(r['names']) - 30} more" if len(r["names"]) > 30 else "")
         rows += _para(f"{names or 'pipe'} ({r['sheet']}): {r['reason']}.", w, f, gap=3.5)
     return _Block("NOT THROUGH THIS SLAB   other ends of pipes, and pipes that start here", rows) if rows else None
 

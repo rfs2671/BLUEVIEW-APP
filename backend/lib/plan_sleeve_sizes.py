@@ -181,6 +181,34 @@ def note_lines(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out or _parsed(row.get("note_lines") or ())
 
 
+_FIGURE = re.compile(r"(?<![\d/])" + _FIG + _INCH)
+
+
+def pipes_named(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every size a note prints with the word of a pipe behind it, one after another and whether or not the line says a way: [{"inches", "service" | None, "also",
+    "ways", "text"}]. The size of a valve or a cleanout is fitted to a pipe and is none."""
+    from lib.plan_duct_marks import _A_RISER, _FITTED, _PIPE_WORD
+    out = []
+    strokes = [ls for _side, ls in sorted((row.get("note_strokes") or {}).items()) if ls]
+    for t in (_plain(ln) for ls in strokes or [list(row.get("note_lines") or ())] for ln in ls):
+        at = [m for m in _FIGURE.finditer(t)]
+        for k, m in enumerate(at):
+            piece = t[m.start():at[k + 1].start() if k + 1 < len(at) else len(t)].strip(" ,;&+/-")
+            v, behind = inches(m.group(1)), t[m.end():at[k + 1].start() if k + 1 < len(at) else len(t)].strip(" ,;&+/-.")
+            if v not in NOMINAL or "?" in piece or _FITTED.search(piece) and not _A_RISER.search(piece):
+                continue
+            p = parse_line(piece) or group_line(piece)
+            if not p:
+                what = _what(behind)
+                if what and what["service"]:
+                    p = {**what, "ways": ()}
+                elif _PIPE_WORD.search(piece):
+                    p = {"service": None, "also": (), "ways": ways_said(piece)}
+            if p and (p["service"] or _PIPE_WORD.search(piece)):
+                out.append({"inches": v, "service": p["service"], "also": tuple(p.get("also") or ()), "ways": tuple(p["ways"]), "text": piece})
+    return out
+
+
 _SIZE_ONLY = re.compile(r"^[-–\s]*" + _FIG + _INCH + r"\s*(?:[A-Z]{1,4}(?:&[A-Z]{1,3})?)?\s*$")
 
 

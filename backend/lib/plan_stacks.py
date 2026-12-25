@@ -335,9 +335,9 @@ def _opposite(members: Sequence[dict]) -> bool:
     88-degree arc, 176 degrees in all."""
     mids = []
     for m in members:
-        a = min(iv[0] for iv in m["intervals"])
-        b = max(iv[1] for iv in m["intervals"])
-        mids.append((a + b) / 2)
+        # the middle as a direction, not as a number: an arc that faces left runs over the half turn, where the angle starts again
+        mids.append(math.atan2(sum((b - a) * math.sin((a + b) / 2) for a, b in m["intervals"]),
+                               sum((b - a) * math.cos((a + b) / 2) for a, b in m["intervals"])))
     for i in range(len(mids)):
         for j in range(i + 1, len(mids)):
             d = abs((mids[i] - mids[j] + math.pi) % (2 * math.pi) - math.pi)
@@ -902,16 +902,34 @@ def stack_at(lead: dict, pipes: Sequence[dict]
     first.sort(key=lambda h: h[2])
     _t, c0, off0 = first[0]
     k = (c0["x"], c0["y"])
-    rivals = [c for _t2, c, off in first[1:]
-              if math.dist((c["x"], c["y"]), k) > SAME_CENTRE_PT and off - off0 <= JOIN_PT]
+
+    def circle(c, off):
+        group = [q for q in pipes if math.dist((q["x"], q["y"]), (c["x"], c["y"])) <= SAME_CENTRE_PT]
+        return {"x": c["x"], "y": c["y"], "r": max(q["r"] for q in group),
+                "layers": sorted({q["layer"] for q in group}),
+                "systems": sorted({q["system"] for q in group if q["system"]}),
+                "drawn": "closed" if any(q["closed"] for q in group) else "open",
+                "entry_pt": round(t0, 2), "aim_off_pt": round(off, 2)}
+    beside = [(c, off) for _t2, c, off in first[1:] if math.dist((c["x"], c["y"]), k) > SAME_CENTRE_PT]
+    if beside:                                         # the tag's letter is not read yet: by_its_service settles it
+        lead["reached"] = [circle(c, off) for c, off in [(c0, off0)] + beside]
+    rivals = [c for c, off in beside if off - off0 <= JOIN_PT]
     if rivals:
         return None, f"the arrow reaches {len(rivals) + 1} pipe circles at once, not one centre"
-    group = [c for c in pipes if math.dist((c["x"], c["y"]), k) <= SAME_CENTRE_PT]
-    return {"x": k[0], "y": k[1], "r": max(c["r"] for c in group),
-            "layers": sorted({c["layer"] for c in group}),
-            "systems": sorted({c["system"] for c in group if c["system"]}),
-            "drawn": "closed" if any(c["closed"] for c in group) else "open",
-            "entry_pt": round(t0, 2), "aim_off_pt": round(off0, 2)}, "the arrow points at it"
+    return circle(c0, off0), "the arrow points at it"
+
+
+def by_its_service(tag: dict) -> None:
+    """Of two pipes side by side that the arrow reaches at once, the tag's own is the one drawn on the layer of its service (CW: the cold water line). Where
+    none of them is, or more than one, the arrow's own answer stands and tag_system_check says so."""
+    want = TAG_POINTS_AT.get(tag.get("letter") or "")
+    for ld in tag.get("leaders") or () if want else ():
+        st = ld.get("stack")
+        if st and set(st["systems"]) & want:
+            continue
+        mine = {(round(c["x"], 1), round(c["y"], 1)): c for c in ld.get("reached") or () if set(c["systems"]) & want}
+        if len(mine) == 1:
+            ld["stack"], ld["why"] = next(iter(mine.values())), "of the pipes the arrow reaches, the one on the layer of the tag's service"
 
 
 # ── a ROW of pipe symbols, on a sheet with no pipe layer ───────────────────
@@ -1804,7 +1822,7 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
             else:
                 st, why = stack_at(ld, pipes)
             t["leaders"].append({"path": ld["path"], "tip": ld["tip"], "layer": ld["layer"],
-                                 "stack": st, "why": why})
+                                 "stack": st, "why": why, **({"reached": ld["reached"]} if ld.get("reached") else {})})
     for t in [] if tags_only else tags:
         own = [{"path": l["path"]} for l in t["leaders"]]
         t["note_polys"] = note_strokes_on(sheet, t, note_strokes(sheet, t, own, tags), own, tags)
@@ -1831,6 +1849,14 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
         except Exception as e:                      # never the stacks' problem: the row says it was not read
             logger.exception("pipe symbols of a sheet could not be read")
             out["symbols_failed"] = f"{type(e).__name__}: {e}"
+        else:
+            # "UP TO RD/ORD" with an arrow to a ring that has no tag (plan_end_notes)
+            from lib import plan_end_notes as ends
+            c = out["symbol_candidates"]
+            try:
+                c["end_notes"] = ends.read(page, sheet, [r for r in c["rings"] + c.get("part_rings", []) if not symbols._is_claimed(r, c["claimed"])], tags)
+            except Exception:                           # a note that cannot be read leaves the end as it was: asked about
+                logger.exception("the notes of a sheet's pipe ends could not be read")
     return out
 
 
@@ -2414,6 +2440,7 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
         from lib.plan_sheet_roles import typical_label
         base.update(typical=True, typical_floors=list(typical), typical_label=typical_label(typical))
     for t in tags:
+        by_its_service(t)
         tbase = dict(base, tag_id=t.get("id"), tag_letter=t.get("letter"),
                      tag_number=t.get("number"), tag_read=t.get("read_why"),
                      tag_at=(round(t["x"], 2), round(t["y"], 2)),

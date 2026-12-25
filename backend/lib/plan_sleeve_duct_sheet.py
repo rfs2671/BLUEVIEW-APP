@@ -109,7 +109,7 @@ def blocks(doc: dict, w: float, f: float) -> Dict[str, Any]:
     out: Dict[str, Any] = {"schedule": _schedule(doc, w, f) if rows else None, "open": None, "settled": None}
     for key, settled in (("open", False), ("settled", True)):
         g = unread(doc, settled)
-        lines = [x for r in g for x in H._para(f"{', '.join(r['names'][:14])}{', ' + str(r['count']) + ' of them' if r['count'] > 1 else ''} ({r['sheet']}): {r['reason']}.", w, f, gap=3.5)]
+        lines = [x for r in g for x in H._para(f"{', '.join(r['names'][:30])}{', ' + str(r['count']) + ' of them' if r['count'] > 1 else ''} ({r['sheet']}): {r['reason']}.", w, f, gap=3.5)]
         if lines:
             out[key] = H._Block("DUCTS AND RISERS NOT THROUGH THIS SLAB" if settled else f"DUCTS AND RISERS NOT PLACED   {sum(r['count'] for r in g)}", lines)
     return out

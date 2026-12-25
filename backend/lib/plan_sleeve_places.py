@@ -63,6 +63,8 @@ LEAST_HOLE_IN = Z.FORMED[0]
 YARD_IN, YARD_MEMBERS = 60.0, 6
 #: two pipes that one note speaks of together stand this near each other (inches)
 BESIDE_IN = 14.0
+#: an arrow that ends short of its pipe ends no farther than this from the middle of it (inches)
+SHORT_IN = 12.0
 #: a step between the pipes of two floors' plans that is larger than this is said on the sheet
 STEP_SAID_IN = 1.0
 #: what a drawn point can be read to (points)
@@ -112,7 +114,7 @@ _NO_FLOORS_PLAN = re.compile(r"\bRISERS?\b|\bDIAGRAMS?\b|\bLEGENDS?\b|\bGENERAL\
 
 
 def unnamed_sheets(pages: Sequence[dict]) -> List[Dict[str, Any]]:
-    """The plumbing plans of a whole floor whose titles do not name a floor that could be read (GROUND FLOOR, PENTHOUSE, TYPICAL (3RD THRU 9TH)): no drawing
+    """The plumbing plans of a whole floor whose titles do not name a floor that could be read (PENTHOUSE, TYPICAL FLOOR): no drawing
     can be made from them, and they are named instead of being passed over."""
     from lib.plan_stacks import below_slab_title
     out = []
@@ -382,14 +384,18 @@ class _Set:
                 self.loose[f].append({"row": dict(r, tag_id=u.get("text") if kind == "labels_alone" else None, stack_at=(u["x"], u["y"])), "service": u.get("system"), "mark": True,
                                       "ids": [enter(u["x"], u["y"], {"tags_lost": "tag", "labels_alone": "lettering"}.get(kind, "ring"))],
                                       "at_arch": None if r.get("placement_refused") else u.get("at_arch"),
-                                      "why": say.format(why=u.get("why") or "what it is could not be read", text=u.get("text") or "a drain") + ": check it on the plan"})
+                                      "why": say.format(why=u.get("why") or "what it is could not be read", text=u.get("text") or "a drain") + (f"; the note whose arrow points at it says \"{'; '.join(u['note'])}\"" if u.get("note") else "") + ": check it on the plan"})
         for s in list(r.get("symbols") or ()) + [dict(s, kind="pipe", text=None) for s in turned]:
+            said = {"plumbing_sheet": r.get("plumbing_sheet"), "plumbing_page_id": r.get("plumbing_page_id"), "a_sheet": r.get("a_sheet"), "arch_page_id": r.get("arch_page_id"),
+                    "note_lines": list(s["note"]), "end_note": True} if s.get("note") and s.get("kind") == "pipe" and not s.get("through") else None
+            ways = Z.ways_of(said, s.get("system")) if said else None
             if not s.get("at_arch"):
                 self.loose[f].append({"row": dict(r, tag_id=None, stack_at=(s.get("x"), s.get("y"))), "service": s.get("system"), "ids": [enter(s.get("x"), s.get("y"), "ring")],
                                       "why": "the plan could not be lined up with the architect's plan: " + str(r.get("placement_refused") or "no line-up")})
                 continue
-            self.marks[f].append(_Mark(floor=f, page=pid, ids=[enter(s["x"], s["y"], "drain mark" if "drain" in str(s.get("kind")) else "ring")], at=tuple(s["at_arch"]), sheet_at=(s["x"], s["y"]), service=s.get("system"), tags=[], ways=None, rows=[], kind=s.get("kind") or "pipe",
-                                       sheet=r.get("plumbing_sheet"), reg=r.get("registration"), through=s.get("through"), size_text=s.get("size"), through_roof=False))
+            self.marks[f].append(_Mark(floor=f, page=pid, ids=[enter(s["x"], s["y"], "drain mark" if "drain" in str(s.get("kind")) else "ring")], at=tuple(s["at_arch"]), sheet_at=(s["x"], s["y"]), service=s.get("system"), tags=[], ways=ways, rows=[said] if ways else [], kind="riser" if Z.UP in (ways or ()) else s.get("kind") or "pipe",
+                                       sheet=r.get("plumbing_sheet"), reg=r.get("registration"), through=s.get("through"), size_text=s.get("size"),
+                                       through_roof=bool(ways) and any(p.get("through_roof") for p in Z.note_lines(said))))
 
     def _and_return(self):
         """A note may speak of two pipes in one line (3/4" DHW&R UP&DN) while the tag's arrow ends at one of them. The other is the one mark of the second
@@ -564,10 +570,11 @@ def _one_pipe(marks: List[_Mark], ppi: float) -> List[_Mark]:
     """Marks of one service at one point are one pipe (two tags pointing at it, or the water and the drain sheet both drawing it)."""
     out: List[_Mark] = []
     for m in marks:
-        same = next((q for q in out if q.service == m.service and q.page == m.page and math.dist(q.at, m.at) <= ONE_PIPE_IN * ppi and (m.service or q.at == m.at)), None)
+        same = next((q for q in out if q.page == m.page and math.dist(q.at, m.at) <= ONE_PIPE_IN * ppi and (q.service == m.service and (m.service or q.at == m.at) or _same_name(q, m))), None)
         if same is None:
             out.append(_Mark(**{n: getattr(m, n) for n in _Mark.__slots__}))
             continue
+        same.service = same.service or m.service
         same.tags = same.tags + [t for t in m.tags if t not in same.tags]
         same.ids = same.ids + [i for i in m.ids if i not in same.ids]
         same.rows = same.rows + m.rows
@@ -583,9 +590,16 @@ def _one_pipe(marks: List[_Mark], ppi: float) -> List[_Mark]:
     return out
 
 
+def _same_name(a: _Mark, b: _Mark) -> bool:
+    """Two marks with one tag, one of which carries a service and the other nothing of its own that says another: the letters of its note could not be read."""
+    return bool(set(a.tags) & set(b.tags)) and not a.group and not b.group and bool(a.service) != bool(b.service)
+
+
 def _alike(a: _Mark, b: _Mark) -> bool:
     if a.service and b.service:
         return a.service == b.service
+    if _same_name(a, b):
+        return True
     if a.group and b.group:
         return bool(set(a.tags) & set(b.tags)) if a.tags and b.tags else bool(set(a.group) & set(b.group))
     return bool(a.service and a.service in (b.group or ()) or b.service and b.service in (a.group or ()))
@@ -684,13 +698,41 @@ def _id(floor: str, m: _Mark, at) -> str:
     return hashlib.sha1(f"{floor}|{m.service or '/'.join(m.group or ())}|{'+'.join(sorted(m.tags))}|{round(at[0])}|{round(at[1])}".encode()).hexdigest()[:12]
 
 
+def _tag_lost(m: _Mark) -> bool:
+    """A tag points at the pipe and its name could not be read. A pipe end with a note of its own has no tag."""
+    return bool(m.rows) and not m.tags and not all(r.get("end_note") for r in m.rows)
+
+
 def _tag_of(m: _Mark) -> str:
-    return "/".join(m.tags) or ("a riser whose tag could not be read" if m.rows else "a pipe without a tag")
+    return "/".join(m.tags) or ("a riser whose tag could not be read" if _tag_lost(m) else "a pipe without a tag")
+
+
+def _a(what: str) -> str:
+    return ("an " if what[:1].lower() in "aeiou" else "a ") + what
+
+
+_VTR = re.compile(r"\bV\.?\s?T\.?\s?R\b|\bVENT\b")
+
+
+#: a pipe that ends at a drain of the floor above: UP TO AD, 4" UP TO RD/ORD
+_TO_A_DRAIN = re.compile(r"\bTO\s+(?:THE\s+)?(?:(?:FD|AD|RD|ORD|OD|TD|DD|PD)\b|[A-Z ]*DRAIN)")
+
+
+def _to_the_roof(m: _Mark) -> Tuple[str, bool]:
+    """(the line of a pipe's note that says it goes through the roof, whether the plan says that it is a vent)."""
+    ls = [p["text"] for r in m.rows for p in Z.note_lines(r) if p.get("through_roof")]
+    return (ls[0] if ls else "THRU ROOF"), m.service == "vent" or any(_VTR.search(t.upper()) for t in ls)
+
+
+def _says_up(m: _Mark) -> str:
+    if m.rows and all(r.get("end_note") for r in m.rows):
+        return f"{m.sheet} says \"{'; '.join(m.rows[0]['note_lines'])}\" with an arrow to this pipe end"
+    return f"{m.sheet} says UP"
 
 
 def _name(m: _Mark) -> str:
     sv = _WORD.get(m.service, m.service) or ("one of " + ", ".join(m.group) if m.group else "pipe")
-    return f"{sv} {'/'.join(m.tags)}".strip() + (" (its tag could not be read)" if m.rows and not m.tags else "")
+    return f"{sv} {'/'.join(m.tags)}".strip() + (" (its tag could not be read)" if _tag_lost(m) else "")
 
 
 def _no_way(m: _Mark) -> str:
@@ -740,6 +782,9 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                      "by it, and one of the two plans may be that much off its place: measure a riser on the floor first.")
     pair = _pairs(here, lows, laid, ppi) if sh else {}
     pair.update({i: j for i, (j, _d) in over.items()})
+    for i, j in pair.items():                                  # the letters of its note were not read here, and the same tag stands under it with them
+        if not here[i].service and not here[i].group and lows[j].service:
+            here[i] = _Mark(**dict({n: getattr(here[i], n) for n in _Mark.__slots__}, service=lows[j].service))
     given, sh = sh, laid                                       # from here on the lower plan is held where its pipes stand under this floor's
     book = L.Ends(S.book, S.book.of[floor] + _from_below(S, below))
     # a mark that was read as a pipe on one sheet and could not be read on the other of the same floor is that pipe
@@ -753,6 +798,11 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
 
     def add(m, q, basis, text, at, far=None, doubt=None):
         i = _id(floor, m, at)
+        there = next((g for g in go if m.floor != g["m"].floor and math.dist(g["at"], at) <= ONE_PIPE_IN * ppi and _alike(g["m"], m)), None)
+        if there is not None:                                  # the pipe of the floor below and this floor's own at one spot: one hole
+            there["low"] = there["low"] or m
+            book.give(m.ids, L.HOLE, there["id"])
+            return
         go.append({"m": m, "low": q, "basis": basis, "text": text, "at": at, "id": i, "far": far, "doubt": doubt})
         book.give(m.ids + (q.ids if q else []), L.HOLE, i)
 
@@ -777,6 +827,18 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         book.give(also, *book.end[m.ids[0]])
 
     here_words = f"the plan of {the_floor(floor)}"
+    def none_there(m, at, low):
+        """What the other plan (`low`: the floor below; else this floor's own) draws within reach of a place where no pipe was found for `m`: looked up, never supposed."""
+        dx, dy = (sh["dx"], sh["dy"]) if low else (0.0, 0.0)
+        reach = (SAME_PIPE_IN + sh["err_in"]) * ppi
+        near = [x for x in (lows if low else here) if math.dist((x.at[0] - dx, x.at[1] - dy), at) <= reach]
+        unread = [x for x in S.loose.get(below if low else floor, ()) if x.get("at_arch") and _page(x["row"]) == (lows[0].page if low else frame) and math.dist((x["at_arch"][0] - dx, x["at_arch"][1] - dy), at) <= reach]
+        kin = [x for x in near if _alike(m, x)]
+        said = f"{low_name if low else here_words} draws "
+        if kin:
+            return said + f"{'one pipe' if len(kin) == 1 else f'{len(kin)} pipes'} of its kind within {SAME_PIPE_IN:.0f} in of the place, and {'it is' if len(kin) == 1 else 'they are'} matched to another pipe there"
+        what = list(dict.fromkeys(_name(x) for x in near if x.service or x.group))[:3] + ["a pipe that could not be told"] * bool(unread or any(not x.service and not x.group for x in near))
+        return said + f"nothing of its kind within {SAME_PIPE_IN:.0f} in of the place" + (f", only {' and '.join(what)}" if what else "")
     def apart(m, others):
         """How far the same tag and service stands from here on the other floor's plan (in); None when that plan does not draw it."""
         d = [math.hypot(o.at[0] - sh["dx"] - m.at[0], o.at[1] - sh["dy"] - m.at[1]) / ppi for o in others if set(o.tags) & set(m.tags) and _alike(m, o)] if sh else []
@@ -816,11 +878,11 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             what = {"drain": "floor drain", "pipe": "pipe"}.get(m.kind, m.kind if "drain" in str(m.kind) else "pipe")
             off = _outside(outline, m.at, ppi) if "drain" in str(m.kind) and m.kind != "roof drain" and floor not in H.ROOFS else 0.0
             if off > YARD_IN and lowest:                       # nothing is under this floor: beside the building there is ground, not a slab
-                stays(m, f"{m.sheet} draws a {what} here, {feet(off)} outside the columns and walls of this floor: it stands in the yard, in the ground, and has no hole in the slab", settled=True)
+                stays(m, f"{m.sheet} draws {_a(what)} here, {feet(off)} outside the columns and walls of this floor: it stands in the yard, in the ground, and has no hole in the slab", settled=True)
             elif off > YARD_IN:
-                question(m, None, f"{m.sheet} draws a {what} here, {feet(off)} outside the columns and walls of this floor: a drain in the yard or in the ground has no hole in the slab", m.at)
+                question(m, None, f"{m.sheet} draws {_a(what)} here, {feet(off)} outside the columns and walls of this floor: a drain in the yard or in the ground has no hole in the slab", m.at)
             else:
-                add(m, q, "drain", f"{m.sheet} draws a {what} here: its outlet goes through the slab it stands on", m.at)
+                add(m, q, "drain", f"{m.sheet} draws {_a(what)} here: its outlet goes through the slab it stands on", m.at)
         elif m.group and q is None and (m.ways and Z.DOWN in m.ways or Z.DOWN in (m.some or ())) and i in surplus:
             stays(m, surplus[i])
         elif m.group and Z.DOWN in (m.some or ()):
@@ -833,10 +895,12 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                 add(m, got["low"], "both_floors", got["why"], m.at, doubt=None if got["sure"] else f"the note of the pipes that {got['low'].sheet}, the floor below, draws at this place could not be read: they are told by their places alone" if _no_name(got["low"]) else f"{got['low'].sheet}, the floor below, says that only some of the pipes of its row go up, not which ones")
             else:
                 stays(m, got["why"], settled=got["what"] == "starts")
+        elif m.kind == "pipe" and m.ways == (Z.DOWN,) and q is None:
+            ends.append(m)                                     # a fixture's own outlet may carry such a note
         elif (end := _ends_at(m)) and not (q is not None and Z.UP in (q.ways or ())):
             says = f"the note of {_tag_of(m)} on {m.sheet} says \"{end['line']}\""
             if end["kind"] == "fixture" and sh and q is None:
-                stays(m, f"{says}: it goes down to a fixture, and {low_name} draws nothing of its kind under it", settled=True)
+                stays(m, f"{says}: it goes down to a fixture, and {none_there(m, m.at, True)}", settled=True)
             else:
                 question(m, q, says + {"fixture": ": it goes down to a fixture. Whether that is on this floor or under it, the drawing does not say", "wall": ": it goes down in a wall. Whether it goes on through the slab, the drawing does not say",
                                        "unknown": ": what it goes down to could not be understood"}[end["kind"]], m.at)
@@ -870,26 +934,29 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                               "and the hole of this slab may be at the other", m.at, also=arrow["ids"])
         elif m.ways and Z.DOWN in m.ways:
             far = apart(m, lows)
+            if sh and any(_one_tag(m, x) and math.dist(m.at, (x.at[0] - sh["dx"], x.at[1] - sh["dy"])) <= (SAME_PIPE_IN + sh["err_in"]) * ppi for x in lows):
+                far = None                                     # the floor below draws this very riser here too, with the line of another service: it is not "away"
             tail = "" if not sh else (f"; {low_name} draws the same riser {feet(far)} away" if far is not None else
-                                      f"; nothing of its kind stands within {SAME_PIPE_IN:.0f} in of it on {low_name}")
+                                      f"; {none_there(m, m.at, True)}")
             add(m, None, "up_dn_note", f"{m.sheet} says {_words(m.ways)}{tail}", m.at, far,
-                doubt=f"{m.sheet} says {_words(m.ways)}, and {low_name} draws nothing of its kind within {SAME_PIPE_IN:.0f} in of the place: only this floor's plan shows that it goes through" if sh and far is None else blind_below)
+                doubt=f"{m.sheet} says {_words(m.ways)}, and {none_there(m, m.at, True)}: only this floor's plan shows that it goes through" if sh and far is None else blind_below)
         elif m.ways == (Z.UP,) and floor in H.ROOFS and (m.through_roof or m.service == "vent"):
-            add(m, q, "up_dn_note", f"{m.sheet} draws a vent that goes up from the roof: it comes through the roof's slab", m.at,
-                doubt=f"{low_name} draws nothing of its kind within {SAME_PIPE_IN:.0f} in of the place: this may be the far end of a pipe that comes up elsewhere and steps aside on the roof, and then it is no hole" if sh and q is None else blind_below if q is None else None)
+            line, vent = _to_the_roof(m)
+            add(m, q, "up_dn_note", (f"{m.sheet} draws a vent that goes up from the roof" if vent else f"{m.sheet} draws {_name(m)} here and says \"{line}\"") + ": it comes through the roof's slab", m.at,
+                doubt=f"{none_there(m, m.at, True)}: this may be the far end of a pipe that comes up elsewhere and steps aside on the roof, and then it is no hole" if sh and q is None else blind_below if q is None else None)
         elif m.ways == (Z.UP,):
             twin = [x for x in lows if set(x.tags) & set(m.tags) and _alike(m, x) and Z.UP in (x.ways or ())] if q is None and sh else []
             if m.unsure and q is None:
-                question(m, None, f"{m.sheet} says UP, and {m.unsure}: it may say that the pipe goes down too", m.at)
+                question(m, None, f"{_says_up(m)}, and {m.unsure}: it may say that the pipe goes down too", m.at)
             elif twin:
-                stays(m, f"{m.sheet} says UP: from this mark the riser goes on through the slab above. {twin[0].sheet}, the floor below, draws it going up {feet(apart(m, lows) or 0.0)} away", settled=True)
+                stays(m, f"{_says_up(m)}: from this mark the riser goes on through the slab above. {twin[0].sheet}, the floor below, draws it going up {feet(apart(m, lows) or 0.0)} away", settled=True)
             elif q is not None and not m.group:
-                question(m, q, f"{m.sheet} says UP, and {q.sheet}, below, draws it at the same place with {_words(q.ways)}", m.at)
+                question(m, q, f"{_says_up(m)}, and {q.sheet}, below, draws it at the same place with {_words(q.ways)}", m.at)
             elif lowest and below is None and m.service in ("sanitary", "storm") and not m.group:
                 under.append(m)
-                stays(m, f"{m.sheet} says UP: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it")
+                stays(m, f"{_says_up(m)}: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it")
             else:
-                stays(m, f"{m.sheet} says UP: it starts on this floor and goes through the slab above, not this one", settled=True)
+                stays(m, f"{_says_up(m)}: it starts on this floor and goes through the slab above, not this one", settled=True)
         elif m.ways is None and q is None and (base := listed_below(i, m)):
             stays(m, f"{base.sheet}, the floor below, lists the pipes of this riser and no {_WORD.get(m.service, m.service)} is among them: it starts on this floor", settled=True)
         elif not m.tags and m.kind != "riser":
@@ -902,7 +969,11 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
     for m in ends:                                             # a fixture's own: its end is written in when the outlets are placed
         if not any(m is q for q in left):
             book.give(m.ids, L.OUTLET, _id(floor, m, m.at))
-    _ends(left, answers, floor, add, stays, ask, "on a roof most often a vent, a gas pipe or a water pipe to equipment" if "roof" in floor or floor == "bulkhead" else "sinks, branches in walls" if len(left) < len(ends) else "toilet outlets, branches in walls")
+    for m in [m for m in left if m.ways]:
+        add(m, None, "up_dn_note", f"{m.sheet} says \"{'; '.join(m.rows[0]['note_lines'])}\" with an arrow to this pipe end", m.at,
+            doubt=f"no tag stands at it, and {none_there(m, m.at, True)}: only its note shows that it goes through" if sh else blind_below)
+    noted, left = [m for m in left if m.ways], [m for m in left if not m.ways]
+    _ends(left, answers, floor, add, stays, ask, "on a roof most often a vent, a gas pipe or a water pipe to equipment" if "roof" in floor or floor == "bulkhead" else "sinks, branches in walls" if len(left) + len(noted) < len(ends) else "toilet outlets, branches in walls")
     for i, j in pair.items():                                  # the pipe below is the pipe of this floor it stands under: one end for both
         for e in [book.end.get(k) for k in here[i].ids[:1]]:
             book.give(lows[j].ids, *(e or (L.NAMED, L.NO_END)))
@@ -910,8 +981,27 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
     for m in here:
         n, k, ls = _row_note(m)
         if _row_of(m) and 0 < n < k and Z.DOWN in (m.ways or ()) + tuple(m.some or ()) and short.setdefault(_row_of(m), m) is m:
-            for _ in range(k - n):
-                stays(m, f"{m.sheet} names {k} pipes here ({', '.join(ls[:6])}) and draws {n} circle{'s' if n > 1 else ''}: where the other{'s' if k - n > 1 else ''} go{'' if k - n > 1 else 'es'} through the slab, the plan does not show")
+            row = [x for x in here if _row_of(x) == _row_of(m)]
+            by = lambda p: min(math.dist(p, x.at) for x in row) / ppi
+            free = sorted({(round(x.at[0], 1), round(x.at[1], 1)) for x in here if not x.tags and x.kind in ("pipe", "riser") and x.sheet == m.sheet and x not in row}
+                          | {(round(x["at_arch"][0], 1), round(x["at_arch"][1], 1)) for x in S.loose.get(floor, ()) if x.get("mark") and x.get("at_arch") and x["row"].get("plumbing_sheet") == m.sheet and _page(x["row"]) == frame}, key=by)
+            free = [p for p in free if ONE_PIPE_IN < by(p) <= BESIDE_IN][:k - n]
+            for p in free:
+                stays(m, f"{m.sheet} names {k} pipes here ({', '.join(ls[:6])}) and the arrow of the tag ends at {n} of them. It draws another circle {feet(by(p))} beside, which stands in this list or in a question under its own place: that may be the other pipe of this note")
+            for _ in range(k - n - len(free)):
+                stays(m, f"{m.sheet} names {k} pipes here ({', '.join(ls[:6])}) and draws {n + len(free)} circle{'s' if n + len(free) > 1 else ''}: where the other{'s' if k - n - len(free) > 1 else ''} go{'' if k - n - len(free) > 1 else 'es'} through the slab, the plan does not show")
+    told = set()
+    for x, plan, low in [(m, S.marks.get(floor, ()), False) for m in here] + [(m, S.marks.get(below, ()), True) for m in (lows if sh else ())]:
+        for p in _named_too(x, plan, ppi):
+            if (Z.UP if low else Z.DOWN) not in (p["ways"] or (Z.UP, Z.DOWN)) or (tuple(x.tags), p["text"]) in told:
+                continue
+            at = (x.at[0] - sh["dx"], x.at[1] - sh["dy"]) if low else x.at
+            if low and any(p["service"] and k.service == p["service"] and math.dist(k.at, at) / ppi <= BESIDE_IN for k in here):
+                continue                                       # this floor's own plan draws it, and answers for it
+            told.add((tuple(x.tags), p["text"]))
+            no.append({"tag": "/".join(x.tags) or None, "service": p["service"], "count": 1, "sheet": x.sheet, "at_sheet_pt": [round(v, 2) for v in x.sheet_at], "at_pt": [round(v, 2) for v in at], "settled": False, "mark": False,
+                       "reason": f"the note of {_tag_of(x)} on {x.sheet}{', the floor below,' if low else ''} names one more pipe, \"{p['text']}\", and its arrow ends at the {_WORD.get(x.service, x.service)} pipe alone: where the "
+                                 f"{Z.said(p['inches'])} pipe goes through this slab, the plan does not show"})
     if under:
         tags = sorted({t for m in under for t in m.tags})
         notes.append(f"CHECK THE LOWEST SLAB: {len(under)} drain stack{'s' if len(under) > 1 else ''} marked UP ({', '.join(tags) or 'no tag'}) may run down to a main under the slab. No plan that could be used "
@@ -929,7 +1019,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                 if j not in taken and q.unsure and q.ways and q.kind == "riser":
                     stays(q, f"{q.sheet}, the floor below, says {_words(q.ways)} here, and {q.unsure}: it may come up through this slab")
                 elif j not in taken and q.kind == "riser" and not q.ways and not q.some:
-                    stays(q, f"{q.sheet}, the floor below, draws it here without an UP or DN that could be read, and {here_words} draws nothing of its kind within {SAME_PIPE_IN:.0f} in of the place: it may come up through this slab")
+                    stays(q, f"{q.sheet}, the floor below, draws it here without an UP or DN that could be read, and {none_there(q, (q.at[0] - sh['dx'], q.at[1] - sh['dy']), False)}: it may come up through this slab")
                 continue
             at = (q.at[0] - sh["dx"], q.at[1] - sh["dy"])
             if q.aside is None and q.shared and any(x.shared and x.row == q.row for k, x in enumerate(lows) if k in taken):
@@ -942,7 +1032,9 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                 stays(q, f"{q.sheet}, the floor below, draws a vent through its roof here, {feet(off)} outside the columns and walls the framing plan of this floor draws: it ends in the open air beside this slab", settled=True)
                 continue
             if q.through_roof and floor in H.ROOFS:
-                add(q, None, "up_dn_note", f"{q.sheet}, the floor below, says VTR: a vent through the roof", at)
+                line, vent = _to_the_roof(q)
+                add(q, None, "up_dn_note", f"{q.sheet}, the floor below, says \"{line}\": " + (f"{_name(q)}, a vent through the roof" if vent else f"{_name(q)} goes up through the roof"), at,
+                    doubt=f"{unused[0]}: only {q.sheet}, the floor below, shows this hole" if unused else f"{none_there(q, at, False)}: only {q.sheet}, the floor below, shows this hole")
             elif tagged is not None:
                 r = tagged["row"]
                 used.append(tagged)
@@ -952,8 +1044,12 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             elif same:
                 far = min(math.dist(x.at, at) for x in same) / ppi
                 other = [x for x in same if not _alike(x, q)]
-                if any(g["m"] in same for g in go):
-                    stays(q, f"{q.sheet}, the floor below, draws it here going up" + (f", its line as {q.service}" if other else "") + f", but {here_words} draws the same riser {feet(far)} away"
+                if len(other) == len(same) and far > SAME_PIPE_IN + sh["err_in"]:
+                    question(q, None, f"{q.sheet}, the floor below, draws {_name(q)} here going up. {here_words[0].upper() + here_words[1:]} draws no {_WORD.get(q.service, q.service)} pipe of that name; {feet(far)} away it draws "
+                                      f"the line of one as {other[0].service or 'another service'}: whether that is this pipe, the drawings do not say", at)
+                elif any(g["m"] in same for g in go):
+                    away = "at the same place" if far < 1.0 else feet(far) + " away"
+                    stays(q, f"{q.sheet}, the floor below, draws it here going up" + (f", its line as {q.service}" if other else "") + f", but {here_words} draws the same riser {away}"
                           + (f", as {other[0].service}" if other else "") + ": this floor's hole is where this floor's plan draws it", settled=True)
                 else:
                     question(q, None, f"{q.sheet}, the floor below, draws it here going up, and {here_words} draws the same riser {feet(far)} away and does not say there that it goes down: where it comes "
@@ -968,13 +1064,16 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                 left = len(ups) - sum(1 for k in mine if k in taken)
                 if left > 0:
                     stays(q, f"{q.sheet}, the floor below, draws pipes side by side here ({len(mine)}) and its note says that some of them go up ({', '.join(ups[:6])}), not which ones; "
-                             + (f"{unused[0]}, so where they come through this slab could not be seen" if unused else f"{here_words} draws nothing of their kind within {SAME_PIPE_IN:.0f} in of the place"), count=left)
+                             + (f"{unused[0]}, so where they come through this slab could not be seen" if unused else none_there(q, at, False).replace("of its kind", "of their kind")), count=left)
                 else:
                     book.give(q.ids, L.NAMED, f"{q.sheet}, the floor below, says that only some of the pipes of this row go up, and as many of them as its note names are found on this floor: this one is not of those")
+            elif _TO_A_DRAIN.search(" ".join(p["text"] for r in q.rows for p in Z.note_lines(r) if Z.UP in p["ways"]).upper()) and (
+                    over_ := next((g["m"] for g in go if "drain" in str(g["m"].kind) and math.dist(g["at"], at) <= (SAME_PIPE_IN + sh["err_in"]) * ppi), None)):
+                stays(q, f"{_says_up(q)}, on the floor below, and {over_.sheet} draws {_a(_WORD.get(over_.kind, over_.kind))} at the same place: its hole is the hole of that drain", settled=True)
             elif unused:
                 stays(q, f"{q.sheet}, the floor below, says it goes up here; {unused[0]}, so whether it comes through this slab could not be seen")
             else:
-                stays(q, f"{q.sheet}, the floor below, says it goes up, but {here_words} draws nothing of its kind within {SAME_PIPE_IN:.0f} in of the place: it may turn below this slab")
+                stays(q, f"{q.sheet}, the floor below, says it goes up, but {none_there(q, at, False)}: it may turn below this slab")
     elif lows:                                                 # the two plans were not laid over each other: a riser is known again by its tag alone
         for q in lows:
             if Z.UP not in (q.ways or ()) + tuple(q.some or ()) and (q.kind != "riser" or q.ways or q.some):
@@ -983,8 +1082,8 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             if mine:
                 book.give(q.ids, *book.end[mine.ids[0]])
             elif not book.has(q.ids):
-                stays(q, f"{q.sheet}, the floor below, " + ("says it goes up" if q.ways or q.some else "draws it without an UP or DN that could be read") + f" here. The two plans could not be laid over each other and {here_words} tags no riser of its name and "
-                         "service: it may come up through this slab")
+                stays(q, f"{q.sheet}, the floor below, " + ("says it goes up" if q.ways or q.some else "draws it without an UP or DN that could be read") + " here. The two plans could not be laid over each other" + (f" and {here_words} tags no riser of its name and service" if q.tags else ", and no tag stands at it by which it could be "
+                         "known again") + ": it may come up through this slab")
     for m in S.marks.get(floor, ()):
         if m.page != frame:
             other, mine = S.pages.get(m.page) or {}, S.pages.get(frame) or {}
@@ -1033,6 +1132,22 @@ def _tags_below(S: "_Set", floor: str, below: Optional[str], here: List[_Mark], 
         out.append({"tag": r.get("tag_id"), "service": x["service"], "count": 1, "sheet": r.get("plumbing_sheet"), "at_sheet_pt": [round(float(v), 2) for v in at] if at else None, "at_pt": None, "reason": why, "settled": False, "mark": False})
         book.give(x["ids"], L.NAMED, why)
     return out
+
+
+def _named_too(m: _Mark, plan: Sequence[_Mark], ppi: float) -> List[Dict[str, Any]]:
+    """The pipes the note of one tag names and no mark of its plan is: of another service than every pipe the tag points at, than every pipe drawn beside it, and not
+    a line that a neighbour's note has too. A tag over a row of pipes is told of with its row."""
+    r = m.rows[0] if m.rows else {}
+    if not m.service or m.group or not r.get("tag_at") or r.get("riser_group"):
+        return []
+    mine = [x for x in plan if x.sheet == m.sheet and any(q.get("tag_at") == r["tag_at"] for q in x.rows)]
+    if any(x.group for x in mine):
+        return []
+    beside = [x for x in plan if x.page == m.page and any(math.dist(x.at, y.at) / ppi <= BESIDE_IN for y in [m, *mine])]
+    known = {sv for x in [m, *mine, *beside] for sv in (x.service, *(q.get("tag_system") for q in x.rows)) if sv} | ({"hot water", "hot water return"} if m.service in _HOT else set())
+    own = {p["inches"] for x in [m, *mine] for q in x.rows for p in Z.note_lines(q) if p["inches"]}
+    others = {p["text"] for x in plan if x.sheet == m.sheet and x not in mine and x is not m for q in x.rows if q.get("tag_at") != r["tag_at"] for p in Z.pipes_named(q)}
+    return [p for p in Z.pipes_named(r) if p["service"] not in known and (p["service"] or p["inches"] not in own) and p["text"] not in others]
 
 
 def _narrowed(m: _Mark, got: Dict[str, Any]) -> _Mark:
@@ -1119,6 +1234,19 @@ def _twice_on_the_roof(go: List[dict], floor: str, ppi: float) -> None:
             g["doubt"] = "; ".join(x for x in (g["doubt"], f"a second hole of {_tag_of(m)} is drawn {feet(far)} away: they may be one pipe that steps aside at the roof, and then one of the two is no hole") if x)
 
 
+def _probably(no: Sequence[dict], sleeves: Sequence[dict], ppi: float) -> None:
+    """A tag whose arrow ends short of a pipe, and one pipe of its service without a tag right at the arrow's point: the sleeve it probably belongs to is named."""
+    for n in no:
+        tip = n.pop("tip", None)
+        if tip is None or not n["service"]:
+            continue
+        d = sorted((math.dist(s["at_pt"], tip) / ppi, s["no"]) for s in sleeves)
+        bare = {s["no"] for s in sleeves if not s["tag"] and s["service"] == n["service"]}
+        mine = [v for v in d if v[1] in bare and v[0] <= SHORT_IN]
+        if mine and (len(mine) == 1 or mine[1][0] > 2 * mine[0][0]) and mine[0] == d[0]:
+            n["reason"] += f". It probably belongs to sleeve {mine[0][1]} of this drawing, the {_WORD.get(n['service'], n['service'])} pipe without a tag {feet(mine[0][0])} from the arrow's point"
+
+
 def _loose_rows(S: _Set, floor: str, told: Sequence[dict] = ()) -> List[dict]:
     """The tags and marks of a floor's plans whose pipe has no place. `told`: those a question of this floor speaks of already."""
     out = []
@@ -1129,6 +1257,9 @@ def _loose_rows(S: _Set, floor: str, told: Sequence[dict] = ()) -> List[dict]:
         at, there = r.get("stack_at") or r.get("tag_at"), x.get("at_arch")
         out.append({"tag": r.get("tag_id"), "service": x["service"], "count": 1, "sheet": r.get("plumbing_sheet"), "at_sheet_pt": [round(float(v), 2) for v in at] if at else None,
                     "at_pt": [round(float(v), 2) for v in there] if there and _page(r) == S.page_of.get(floor) else None, "reason": x["why"], "settled": False, "mark": bool(x.get("mark"))})
+        reg = r.get("registration") or {}
+        if not x.get("mark") and r.get("leader_tip") and reg.get("usable") and _page(r) == S.page_of.get(floor):
+            out[-1]["tip"] = tuple(to_arch(*r["leader_tip"], reg))
     return out
 
 
@@ -1402,7 +1533,7 @@ def _no_plan(S: _Set, floor: str, rule: dict, proofs: dict, others: Optional[dic
     if low in S.sheets and S._next(low, floor):
         up_ = _coming_up(S, low)
         for m in up_:
-            what = "says that this vent goes up through the roof (VTR)" if m.through_roof and floor in H.ROOFS else "says it goes up here" if m.ways else "says that some of the pipes drawn here go up" if m.some else "draws it here without an UP or DN that could be read"
+            what = f"says \"{_to_the_roof(m)[0]}\"" if m.through_roof and floor in H.ROOFS else "says it goes up here" if m.ways else "says that some of the pipes drawn here go up" if m.some else "draws it here without an UP or DN that could be read"
             no.append({"tag": "/".join(m.tags) or None, "service": m.service or (", ".join(m.group) if m.group else None), "count": 1, "sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "at_pt": None,
                        "reason": f"{m.sheet}, the floor below, {what}, and no plumbing plan of {the_floor(floor)} was read: whether and where it goes through this slab could not be seen", "settled": False, "mark": False})
     left = [f"{u['sheet']} ({u['title']})" for u in S.unnamed]
@@ -1458,7 +1589,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     if not frame or not ppi:
         why = "no architect's plan of this floor could be paired with the plumbing plan" if not frame else scaled["text"] if scaled and not scaled["ok"] else "the scale of the architect's plan was not read"
         no = [{"tag": m.tags[0] if m.tags else None, "service": m.service, "count": 1, "sheet": m.sheet, "at_sheet_pt": list(m.sheet_at), "at_pt": None, "reason": why, "settled": False, "mark": False} for m in S.marks.get(floor, ())]
-        no += [dict(x, at_pt=None) for x in _loose_rows(S, floor)]
+        no += [{k: v for k, v in dict(x, at_pt=None).items() if k != "tip"} for x in _loose_rows(S, floor)]
         below = S.below(floor)
         for m in _coming_up(S, below) if below else ():
             no.append({"tag": "/".join(m.tags) or None, "service": m.service or (", ".join(m.group) if m.group else None), "count": 1, "sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "at_pt": None,
@@ -1512,12 +1643,13 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                                apart, *doubt, None if m.service else "which of these services it is, the drawing does not say") if c]
         sleeves.append({"no": k, "id": x["id"], "shape": "round", "service": m.service or "one of " + ", ".join(m.group or ["the services in its note"]),
                         "service_basis": ("the drain mark on the plan" if x["basis"] == "drain" else _basis(m) if m.service and m.rows and m.rows[0].get("pipe_systems") else
-                                          "the note beside its tag" if m.service else "not known: the note names the row's services, not which pipe is which"),
-                        "tag": "/".join(m.tags) or None, "tag_unread": bool(m.rows and not m.tags), "at_pt": [round(x["at"][0], 2), round(x["at"][1], 2)], "pipe_size": dict(size, basis="the note beside its tag" if size["status"] == "printed" else None),
+                                          "what the plan draws the pipe as" if m.service and not m.rows else "the note beside its tag" if m.service else "not known: the note names the row's services, not which pipe is which" if m.group else "not known: the drawing does not say"),
+                        "tag": "/".join(m.tags) or None, "tag_unread": _tag_lost(m), "at_pt": [round(x["at"][0], 2), round(x["at"][1], 2)], "pipe_size": dict(size, basis=("the note whose arrow points at it" if m.rows and m.rows[0].get("end_note") else "the note beside its tag") if size["status"] == "printed" else None),
                         "hole": hole, "passes": {"status": "asked" if x["basis"] == "person" else "proven", "basis": x["basis"], "text": x["text"],
                                                   "from_above": floor, "from_below": below if q is not None else None},
                         "dims": dims, "dims_why": why, "tolerance_in": tol, "source": {"sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "below_sheet": q.sheet if q else None},
                         "in_opening": bool(inside), "trouble": [], "confirm": confirm, "doubt": [c for c in ([apart] if apart else []) + doubt]})
+    _probably(no, sleeves, ppi)
     ask = _questions(ask, sleeves, rule, S, floor)
     outlets = O.rows(S, floor, frame, ppi, rule, grid, _up_eighth(math.sqrt((3 * max((_lineup_in(s["reg"], ppi)[0] or 1.0 for s in S.sheets[floor].values() if not s["why_not"]), default=1.0)) ** 2 + (3 * (g_rms or 0.0)) ** 2 + (3 * DRAWN_PT / ppi) ** 2)),
                      sleeves, members, openings)
@@ -1591,6 +1723,8 @@ def _against(m: _Mark) -> List[Tuple[str, str]]:
 
 def _basis(m: _Mark) -> str:
     bad = _against(m)
+    if all(r.get("end_note") for r in m.rows):
+        return "what the plan draws the pipe as"
     return f"the layer its line is drawn on; its tag says {bad[0][1]}" if bad else "the pipe's layer and its tag"
 
 

@@ -24,6 +24,15 @@ _OWN = ((r"GROUND (?:FLOOR|LEVEL|FLR|FL)", "ground"), (r"(?:MAIN|ENTRY|STREET) (
         (r"ATTIC(?: (?:FLOOR|LEVEL))?", "attic"), (r"UPPER ROOF", "upper_roof"), (r"MAIN ROOF", "roof"))
 _BASEMENT = re.compile(r"\bLEVEL B-?([1-9])\b|\bB-?([1-9]) LEVEL\b")
 _LEVELS = re.compile(r"\bLEVELS? (\d{1,2})\s*(-|TO|THRU|THROUGH|&|AND)\s*(?:LEVEL )?(\d{1,2})\b")
+_ITEM, _SEP = r"\d{1,2}(?:ST|ND|RD|TH)?", r"\s*(?:,\s*(?:AND|&)|,|-|&|\b(?:TO|THRU|THROUGH|AND)\b)\s*"
+_END = r"(?![\d/\"'.])"
+#: LEVELS 3, 4 AND 5 / FLOORS 3-6: the word before the numbers, which a plain title writes behind them
+_RUN = re.compile(rf"\b(LEVEL|FLOOR|FLR|FL)S\b\.? ({_ITEM}(?:{_SEP}{_ITEM})+)\b{_END}")
+_ORDINALS = r"\d{1,2}(?:ST|ND|RD|TH)(?:" + _SEP + r"\d{1,2}(?:ST|ND|RD|TH))*"
+#: 3RD TO 6TH FL
+_SHORT = re.compile(rf"\b({_ORDINALS}) (?:FLRS?|FLS?)\b\.?")
+#: TYPICAL FLOOR PLUMBING PLAN (3RD-6TH): the bracket says which floors the typical one is
+_TYPICAL = re.compile(rf"\bTYP(?:ICAL|\.)? (?:FLOOR|LEVEL)S?\b(.*?)\s*\((?:(LEVEL|FLOOR)S? )?({_ITEM}(?:{_SEP}{_ITEM})*)(?: (FLOOR|LEVEL|FLR|FL)S?\.?)?\)")
 #: where a floor stands among the others, for the names plan_clash_holes does not order
 RANKS = {"subbasement": -5.0, "sub_basement": -5.0, "lower_level": -1.0, "concourse": -0.5, "main_floor": 0.4, "lobby": 0.5, "penthouse": 901.0}
 _SAID = {"ground": "ground floor", "main_floor": "main floor", "lobby": "lobby level", "concourse": "concourse level"}
@@ -42,6 +51,23 @@ def _nth(n: int) -> str:
     return f"{n}" + ("TH" if 10 <= n % 100 <= 20 else {1: "ST", 2: "ND", 3: "RD"}.get(n % 10, "TH"))
 
 
+def _in_order(t: str) -> Optional[Tuple[str, bool]]:
+    """(the title with its run of floors written as the one parser reads it, whether it speaks of LEVELS): 3RD, 4TH & 5TH FLOOR SANITARY PLAN. None when it has
+    no such run. Every other word stays, and is judged by the parser."""
+    def run(words):
+        out = re.sub(r"\s*(?:,\s*(?:AND|&)|&|\bAND\b)\s*", " & ", words)
+        out = re.sub(r"\s*(?:-|\b(?:TO|THRU|THROUGH)\b)\s*", " THRU ", re.sub(r"\s*,\s*", ", ", out))
+        return re.sub(r"\d{1,2}(?:ST|ND|RD|TH)?", lambda m: _nth(int(re.match(r"\d+", m.group(0)).group(0))), out)
+    m = _TYPICAL.search(t)
+    if m:
+        return t[:m.start()] + f"{run(m.group(3))} FLOOR{m.group(1)}" + t[m.end():], "LEVEL" in (m.group(2), m.group(4))
+    m = _RUN.search(t)
+    if m:
+        return t[:m.start()] + f"{run(m.group(2))} FLOOR" + t[m.end():], m.group(1) == "LEVEL"
+    m = _SHORT.search(t)
+    return (t[:m.start()] + f"{run(m.group(1))} FLOOR" + t[m.end():], False) if m else None
+
+
 @functools.lru_cache(maxsize=4096)
 def _keys(title: str) -> Tuple[str, ...]:
     got = K.floor_keys(title)
@@ -51,6 +77,10 @@ def _keys(title: str) -> Tuple[str, ...]:
     got = K.floor_keys(t)
     if got:
         return tuple(got)
+    put = _in_order(t)
+    if put:
+        run = K.floor_keys(put[0])
+        return tuple(f"level_{k}" if put[1] else k for k in run) if run and all(k.isdigit() for k in run) else ()
     # a run of levels: read as the same run of floors, which the parser knows, and named levels again
     m = _LEVELS.search(t)
     if m:
