@@ -203,6 +203,7 @@ def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
             dl.claim(open_, extra, ppi, walls)
     _may_be(found, [t for t in missed if width_of(t["text"]) is None], ppi)
     _perhaps(found, [t for t in missed if width_of(t["text"]) is None and not t.get("asked")], ppi, walls)
+    page.size_doors = found                         # read once more by lib.plan_size_questions, from the same page
     return dict(out, found=found, missed=missed, hold=hold, ppi=ppi)
 
 
@@ -368,7 +369,13 @@ def with_places(items: Sequence[Dict[str, Any]], page) -> List[Dict[str, Any]]:
 
 
 def _as_wide_as_its_leaf(o: Dict[str, Any]) -> bool:
-    return bool(o["gaps"]) and abs(min(o["gaps"]) - o["drawn_in"]) <= SAME_DRAWN_IN
+    return bool(o.get("gaps")) and abs(min(o["gaps"]) - o["drawn_in"]) <= SAME_DRAWN_IN
+
+
+def printed_widths(found: Sequence[Dict[str, Any]]) -> List[Tuple[float, float, bool]]:
+    """What the doors that print their width say of how this sheet draws a leaf (`_from_drawing`): the one shape every
+    reader of it hands over."""
+    return [(o["drawn_in"], o["width_in"], _as_wide_as_its_leaf(o)) for o in found if o.get("width_in") is not None]
 
 
 def _from_drawing(o: Dict[str, Any], proven: Sequence[Tuple[float, float, bool]]):
@@ -468,7 +475,7 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     unread = [o for o in found if not o["tags"] and (o.get("unread") and not o.get("elsewhere") or _hangs_on_nothing(o))]
     found = [o for o in found if not _hangs_on_nothing(o)]
     found = [o for o in found if not o.get("unread") or o.get("elsewhere")]
-    printed = [(o["drawn_in"], o["width_in"], _as_wide_as_its_leaf(o)) for o in found if o["width_in"] is not None]
+    printed = printed_widths(found)
     proven = len(printed) >= PROOF_DOORS
     by: Dict[Tuple[int, float], List[Dict[str, Any]]] = defaultdict(list)
     about: Dict[Tuple[int, int, float], List[Dict[str, Any]]] = defaultdict(list)

@@ -136,10 +136,10 @@ ok(/wallAnswer\(projectId, q\.id, value, q\.geometry_hash\)/.test(scr) && /wall-
 
 // a wall question: the picture is on the first screen (a new question scrolls to the top; on a laptop the picture
 // sits beside the question; on a phone it is held to half the screen height so the question's first line shows).
-ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && nameOf\(q\)\]/.test(screen), 'a new question starts at the top of the page');
-ok(/const side = wall && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
+ok(/scrollRef\.current\.scrollTo\(\{ y: 0/.test(screen) && /\[q && nameOf\(q\), finished, !!asked\]/.test(screen), 'a new question starts at the top of the page');
+ok(/const side = \(wall \|\| sizeQ\) && isDesktop/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
-ok(/onPress=\{\(\) => ready && setOpen\(true\)\}/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
+ok(/onPress=\{\(\) => ready && show\(\)\}/.test(zoomSrc) && /const show = [^\n]*setOpen\(true\)/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
 // ── "Tap where a wall is missing": optional, after a No, counts nothing ──
 ok(M.TAP_TITLE === 'Tap where a wall is missing' && /optional/.test(M.TAP_HELP) && /does not change any count/.test(M.TAP_HELP), 'the follow-up says it is optional and changes no count');
 const R = M.pictureRect(400, 400, 2);
@@ -221,11 +221,11 @@ ok(sup.length === 1 && sup[0].group_id === 'gC', 'a tag the app now reads is nev
 }
 ok(M.dropReadByApp(list, { read_by_app: [] }) === list, 'nothing read by the app, nothing dropped');
 const scrOnce = read('app/projects/[id]/plan-questions.jsx');
-ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) && /const verdict = q\.verdicts \? q\.verdicts\[mark \? 'yes' : value\] : undefined/.test(scrOnce), 'the screen sends one verdict for a group, taken from the question as the server wrote it');
+ok(/spotAnswerMany\(projectId, q\.members, verdict, q\.shown\)/.test(scrOnce) && /const verdict = size && givenInches\(value\) \? value : q\.verdicts \? q\.verdicts\[mark \? 'yes' : value\] : undefined/.test(scrOnce), 'the screen sends one verdict for a group, taken from the question as the server wrote it');
 ok(/isGroupQuestion\(q\) && verdict === 'open_one_by_one'/.test(scrOnce), 'only a button that says open_one_by_one opens the places one at a time, and saves nothing');
 ok(/if \(isFloorQuestion\(q\)\) return planToolsAPI\.spotCrop/.test(scrOnce), 'the whole-floor picture is never kept from before an answer');
 ok(/loadPic=\{\(m\) => planToolsAPI\.spotCrop\(projectId, m\.group_id, m\.spot_id, q\.kind === 'spot_group'\)/.test(scrOnce) && /\/crop\$\{tight \? '\?tight=true' : ''\}/.test(read('src/utils/api.js')), 'a place in a group is cut close (the tag, the door and its size)');
-ok(/const heading = leftWords\(questions, visit\.skipped, visit\.seen\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
+ok(/const heading = unknown \? UNCONFIRMED : changing \? CHANGING\s*: withArchitect\(q\) && !openCount\(questions, visit\.skipped, visit\.seen\) \? WITH_ARCHITECT : leftWords\(questions, visit\.skipped, visit\.seen\)/.test(scrOnce) && !/progressWords\(index/.test(scrOnce) && !/wallProgressWords\(questions\)/.test(scrOnce.replace(/import[\s\S]*?from/, '')) && /unreadWords\(data\.summary\)/.test(scrOnce), 'the heading is one number (how many are left) and the line under it says only what is true');
 ok(/!isFloorQuestion\(questions\[to\]\)/.test(scrOnce), 'the whole-floor picture is never fetched ahead of the last answer');
 ok(/spot-questions\/answer-many/.test(read('src/utils/api.js')), 'the group answer call is wired');
 
@@ -292,7 +292,7 @@ ok(!!M.withSaved && M.withSaved({ kind: 'deck_height', answer: 'yes', where: 'Sa
 ok((block.match(/tick\(isPicked\(o\)\)/g) || []).length === 4 && (block.match(/tick\(q\.tapped === 'not_sure'\)/g) || []).length === 2 && /<Check /.test(screen), 'the saved answer has a tick on every kind of button');
 const place = /const place = useCallback\(([\s\S]*?)\n  \}, \[/.exec(screen)[1];
 ok(/nextOpen\(list, from, visit\.skipped, visit\.seen\)/.test(place) && /else if \(to < 0 && list\.length\) setFinished\(true\)/.test(place) && !/setIndex\(0\)/.test(screen)
-  && /if \(to < 0\) await afterLast\(\)/.test(screen) && (screen.match(/await goOn\(/g) || []).length === 3, 'after the last answer: the finished screen, never question 1 again');
+  && /if \(to < 0\) await afterLast\(\)/.test(screen) && (screen.match(/await goOn\(/g) || []).length === 4, 'after the last answer: the finished screen, never question 1 again');
 ok(/if \(kept >= 0\) \{ setIndex\(kept\); return; \}\s*place\(data, 0\);/.test(screen), 'opening the screen with everything answered says so');
 // floors just left "Not sure" never come back as if they were asked again, also when the server asks them together with others
 const left = { kind: 'deck_height', floor_keys: ['a', 'b'], answer: 'not_sure' };
@@ -330,7 +330,7 @@ ok(/sideSeq\.current \+= 1/.test(side) && !/[^e]seq\.current/.test(side), 'the p
 ok((block.match(/q\.one_figure \? \(\s*<View style=\{styles\.buttons\}/g) || []).length === 1 && block.indexOf('title={q.buttons.no}') > 0
   && block.indexOf('title={q.buttons.no}') < block.indexOf("answer('unsure')") && /title=\{q\.buttons\.no\}[^\n]*answer\('not_sure'\)/.test(block),
   'a one-figure question has Yes, then No, then Not sure, and Not sure turns nothing down');
-ok(/phone && deck \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
+ok(/phone && \(deck \|\| sizeQ\) \? null : notesBlock/.test(screen) && block.indexOf('phone ? notesBlock : null') > block.indexOf("answer('unsure')"),
   'on a phone the notes of a slab question (a conflict too) sit under its answers');
 // on a phone the zoom button is a magnifier and "Bigger", on one line; the full words are its accessibility label
 ok(/accessibilityLabel=\{bigName\}[\s\S]{0,400}<Search [\s\S]{0,200}numberOfLines=\{1\}>Bigger</.test(screen) && !/whereStack/.test(screen),

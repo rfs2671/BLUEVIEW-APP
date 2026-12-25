@@ -126,11 +126,12 @@ def test_a_remark_beside_a_mark_loses_no_mark(remark, head):
     assert f["tags"] == ["D1", "D2", "D3"]
 
 
-@pytest.mark.parametrize("cells", [["D1 (E)", "D1", "D2"], ["D1 LOBBY", "D2", "D3"]])
-def test_a_remark_is_never_guessed(cells):
-    """two rows of one mark, or a word that is on no list: the column stays as it is printed"""
+@pytest.mark.parametrize("cells, read", [(["D1 (E)", "D1", "D2"], ["D1", "D2"]), (["D1 LOBBY", "D2", "D3"], ["D2", "D3"])])
+def test_a_remark_is_never_guessed(cells, read):
+    """two rows of one mark, or a word that is on no list: the row stays as it is printed, is read as no mark, and is named"""
     f, = op.families(door_schedule(cells)).values()
-    assert f["tags"] == []
+    assert f["tags"] == read and f["odd_rows"] == [cells[0]]
+    assert any(cells[0] in h["detail"] and "was not read as a mark" in h["detail"] for h in op.unit_health({"DOOR SCHEDULE": f}))
 
 
 def test_a_schedule_the_app_could_not_read_is_not_said_to_have_no_numbers():

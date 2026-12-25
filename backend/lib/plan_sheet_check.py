@@ -614,14 +614,15 @@ def _slot(q: Dict[str, Any]) -> List[str]:
 def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[str]]], track_of: Callable[[str], str],
                most: Optional[int] = None, floor_later: Sequence[str] = (), floor_waits: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
     """(the questions to show, what is now chosen per set, the ones not asked). The three most valuable questions of a set
-    are chosen once: a place in dispute first, then the answers that settle the most places. A chosen question stays (its
+    are chosen once: a place in dispute first, then the answers that settle the most places; a question about which size to
+    order comes after every question a count waits for (its type is counted either way). A chosen question stays (its
     places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free.
     THE FLOOR LOOK KEEPS A SLOT (`floor_later`: it comes once the places are answered): without it no answer settles a floor. It
     is ONE look, after the last place shown is answered (`floor_waits`: the sets with a floor that has one), never one look now
     and another for the next floor."""
     most = MAX_QUESTIONS if most is None else most
     chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
-    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"),
+    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"), questions[i].get("kind") == "size",
                                                          -int(questions[i].get("count") or len(questions[i].get("members") or [1])), i))
     keep, dropped = set(), []
     looks = set(floor_later) | {track_of(_first(q)) for q in questions if q.get("kind") in _FLOOR_KINDS and _unanswered(q)}

@@ -581,6 +581,24 @@ class _Walls:
                         seen.add(k)
                         yield self.segs[k]
 
+    def is_dimension(self, a: Point, b: Point) -> bool:
+        """The line is a dimension line: a slanted tick is drawn through it at both its ends. (A wall's hatching ends at
+        its face, it does not run through it.)"""
+        long = math.dist(a, b)
+        if long < 1:
+            return False
+        u = ((b[0] - a[0]) / long, (b[1] - a[1]) / long)
+
+        def ticked(end: Point) -> bool:
+            for p, q, _w, n in self.near(end, 8.0 * self.ppi):
+                if n > 12.0 * self.ppi or not 0.42 <= abs((q[0] - p[0]) * u[0] + (q[1] - p[1]) * u[1]) / n <= 0.91:
+                    continue
+                m = ((p[0] + q[0]) / 2 - end[0], (p[1] + q[1]) / 2 - end[1])
+                if abs(m[0] * u[1] - m[1] * u[0]) <= 0.15 * n and abs(m[0] * u[0] + m[1] * u[1]) <= 8.0 * self.ppi:
+                    return True
+            return False
+        return ticked(a) and ticked(b)
+
     def _face(self, end: Point, away: Point, weight: float, leaf: Optional[Dict[str, Any]] = None) -> bool:
         """A line of the wall leaves `end` in the direction `away`. The lines of `leaf` are no wall."""
         ppi = self.ppi
@@ -1951,7 +1969,7 @@ def wall_between(p: Point, o: Dict[str, Any], walls: _Walls) -> bool:
             if any(_seg_dist(a, lf["a"], lf["b"]) < 3 * ppi and _seg_dist(b, lf["a"], lf["b"]) < 3 * ppi
                    for lf in o["leaves"]):
                 continue                                # the leaf's own side
-            if side(p, q, a) * side(p, q, b) < 0 and side(a, b, p) * side(a, b, q) < 0:
+            if side(p, q, a) * side(p, q, b) < 0 and side(a, b, p) * side(a, b, q) < 0 and not walls.is_dimension(a, b):
                 return True
         return False
     mids = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in o.get("doorways") or []

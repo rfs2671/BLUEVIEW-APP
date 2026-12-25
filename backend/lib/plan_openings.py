@@ -313,8 +313,6 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                          "sheet": s.get("sheet_number") or s.get("sheet"), "qty": {}, "numeric": [], "proof": False,
                          "form": None, "why_not": "it lists hardware, not doors"}
             continue
-        if s.get("rows"):
-            s = dict(s, rows=psm.without_remarks(s.get("columns") or [], s["rows"]))      # "D-1 entr." is the mark D-1
         tags, _corr = psym.closed_set_from_schedule(s.get("columns") or [], s.get("rows") or [])
         if not tags:
             tags = panel_tags(s.get("columns") or [], s.get("rows") or [])

@@ -13,6 +13,7 @@ Pure: no database, no PDF, no model.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_schedule_marks as psm
@@ -43,6 +44,17 @@ _SCHEDULE_WORD = re.compile(r"\bschedule\b", re.I)
 
 def _clean(v: Any) -> str:
     return re.sub(r"\s+", " ", str(v or "")).strip()
+
+
+#: a long dash, a dash that does not break and a soft one, between the feet and the inches or before a figure
+_LONG_DASH = re.compile(r"(?<=[\d'\u2019\u2032\u00b4)])(\s*)[\u00ad\u2010-\u2015\u2212\ufe58\ufe63\uff0d](?=\s*[\d\u00bc-\u00be\u2150-\u215e])")
+_ONE_SIGN = re.compile(r"(\d)?\s*-?\s*([\u00bc-\u00be\u2150-\u215e])")
+
+
+def typed(text: Any) -> str:
+    """A text whose lengths are written as on a keyboard: 2'\u20136" is 2'-6", 32\u00bd" is 32 1/2". Nothing else changes."""
+    s = _LONG_DASH.sub(lambda m: m.group(1) + "-", str(text or "")).replace("\u00b4", "'")
+    return _ONE_SIGN.sub(lambda m: (m.group(1) + " " if m.group(1) else "") + unicodedata.normalize("NFKC", m.group(2)).replace("\u2044", "/"), s)
 
 
 def _head(v: Any) -> str:
@@ -191,7 +203,7 @@ _WXH = re.compile(rf"^\s*(?P<w>{_DIM})\s*[xX\u00d7]\s*(?P<h>{_DIM})(?P<rest>\s*(
 
 def inches(text: Any) -> Optional[float]:
     """A whole printed length in inches ("3'-2\"" is 38, "36\"" is 36); None for anything else."""
-    m = _LEN.match(_clean(text))
+    m = _LEN.match(_clean(typed(text)))
     if not m:
         return None
     ft, inch, a, b, only, c, d = m.groups()
@@ -209,6 +221,8 @@ _DITTO = re.compile(r"""^\s*(?:"|''|\u201d|\u3003|do\.?|ditto|same)\s*$""", re.I
 _BARE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _BARE_UNIT = re.compile(r"(?i)^\s*(\d+(?:\.\d+)?)\s*(mm|in)\s*$")
 _UNIT_HEAD = re.compile(r"(?i)\(\s*(mm|in|inches)\.?\s*\)")
+#: a note over the whole column ("WIDTH (V.I.F.)"): the column is still the width's
+_HEAD_NOTE = re.compile(r"(?i)\(?\s*\b(?:v\.?\s*i\.?\s*f\b\.?|(?:verify|confirm)\s+(?:in|on)\s+(?:the\s+)?(?:field|site)|field\s+verify|varies)\s*\)?")
 
 
 def unit_of(header: str) -> Optional[str]:
@@ -272,7 +286,7 @@ _THICK = re.compile(r"""(?i)(?<=[\d"'])\s*[x\u00d7]\s*(?:[123](?:\s+\d/\d)?|\d/\
 def spoken(text: str, head: str, kind: str = "door") -> str:
     """The trade's short ways of saying a size, written out: 3-0 x 7-0, 3068 (3'-0" x 6'-8", under a SIZE heading
     only) and a third figure that is the leaf's thickness. Anything else comes back as it was."""
-    s = str(text or "").strip()
+    s = typed(text).strip()
     if re.search(r"(?i)\b(?:mm|cm|metric)\b", head or ""):
         return s
     m = re.match(r"^([1-9])(1[01]|\d)([1-9])(1[01]|\d)$", s) if re.search(r"(?i)\bsize\b", head or "") else None
@@ -291,7 +305,7 @@ def spoken(text: str, head: str, kind: str = "door") -> str:
 def size_of(cell: Any, header: str = "") -> Tuple[Optional[float], Optional[float]]:
     """(width, height) of a size cell. Width x height unless the heading says height first. A side the cell does
     not print ("VARIES X 8'-0\"") stays None."""
-    s = _clean(cell)
+    s = _clean(typed(cell))
     m = _WXH.match(s)
     if m:
         w, h = inches(m.group("w")), inches(m.group("h"))
@@ -312,7 +326,7 @@ def _value(cell: Any) -> Optional[str]:
 
 def _roles(headers: Sequence[str]) -> Dict[str, Optional[int]]:
     def first(pattern: str) -> Optional[int]:
-        return next((i for i, h in enumerate(headers) if re.match(pattern, _UNIT_HEAD.sub("", h).strip(), re.I)), None)
+        return next((i for i, h in enumerate(headers) if re.match(pattern, _HEAD_NOTE.sub("", _UNIT_HEAD.sub("", h)).strip(), re.I)), None)
     of = r"^(?:(?:door|window|opening|unit|panel|leaf|overall|nominal)\s+)?(?:size\s+)?"
     return {"size": first(r"^(?:(?:overall|unit|door|window|opening|nominal)\s+)?size\b(?!\s+(?:width|height|w|h|hgt|ht)\b)"),
             "width": first(of + r"(?:width|w)\.?$"),
@@ -372,6 +386,7 @@ def _entry(mark: str, note: str, name: str, sub: Optional[str], header: str, cel
             "width_said": said["width"], "height_said": said["height"], "said": shown,
             "no_unit": bool(bare and not (w and h)), "qty": _value(cells.get("qty")), "pair": pairs,
             "width_in": w, "height_in": h, "size_text": size_text, "type": _value(cells.get("type")),
+            "heads": {k: cells.get(f"{k}_head") or "" for k in ("size", "width", "height")},
             "rating": _value(cells.get("rating")), "words": words}
 
 
@@ -393,7 +408,8 @@ def _read_down(name: str, headers: List[str], rows: Sequence[Sequence[Any]], can
         for k in ("size", "width", "height"):
             cells[f"{k}_head"] = headers[at[k]] if at[k] is not None else ""
         words = " ".join(c for i, c in enumerate(row) if i != cand["column"])
-        out.append(_entry(mark, note, name, subs.get(n), cand["header"], cells, words))
+        out.append(dict(_entry(mark, note, name, subs.get(n), cand["header"], cells, words),
+                        cells=[(h, c) for i, (h, c) in enumerate(zip(headers, row)) if c and i != cand["column"]]))
     return out
 
 
@@ -432,7 +448,8 @@ def _read_across(name: str, rows: Sequence[Sequence[Any]]) -> Tuple[List[Dict[st
             for key in ("size", "width", "height"):
                 cells[f"{key}_head"] = heads.get(key, "")
             words = " ".join(r[j] for r in grid[i + 1:end] if j < len(r))
-            out.append(_entry(mark, note, name, None, "", cells, words))
+            out.append(dict(_entry(mark, note, name, None, "", cells, words),
+                            cells=[(next((c for c in r if c), ""), r[j]) for r in grid[i + 1:end] if j < len(r) and r[j]]))
     if len({e["mark"] for e in out}) != len(out):
         return [], "a mark is listed twice across the table"
     return out, None
@@ -838,6 +855,15 @@ def _odd_rows_named(s: Dict[str, Any]) -> Dict[str, Any]:
 _CONTINUED = re.compile(r"(?i)\s*[(\[,\u2013\u2014-]*\s*\bCONT(?:INUED|INUATION|['\u2019]?D)?\b\.?\s*[)\]]?\s*:?\s*$")
 
 
+def _remarks_off(s: Dict[str, Any], name: str) -> Dict[str, Any]:
+    """The record with the remark beside a mark taken off it ("D-1 entr." is the mark D-1: plan_schedule_marks.without_remarks),
+    before its rows are told apart, so no known remark makes a row one that is not read. The SAME object when there is none."""
+    if not s.get("rows") or not kind_of(name) or _HARDWARE.search(name):
+        return s
+    rows = psm.without_remarks(s.get("columns") or [], s["rows"])
+    return s if rows == [list(r or []) for r in s["rows"]] else dict(s, rows=rows)
+
+
 def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The schedule records, normalised for lib.plan_openings.families(). A record that needs none of this comes
     back as the SAME object.
@@ -863,6 +889,7 @@ def expand_schedules(schedules: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]
         whole = _CONTINUED.sub("", name)
         if whole != name and kind_of(whole) and _SCHEDULE_WORD.search(whole):
             name, s = whole, dict(s, name=whole)
+        s = _remarks_off(s, name)
         if not name or not kind_of(name) or not _SCHEDULE_WORD.search(name) or s.get("form") \
                 or _HARDWARE.search(name):
             out.append(s)

@@ -77,11 +77,14 @@ def _measures(got: Sequence[Dict[str, Any]], n: int, w: int) -> str:
 
 
 def every(project_id: Any, items: Sequence[Dict[str, Any]],
-          answers: Dict[str, Dict[str, Any]] | None = None) -> List[Dict[str, Any]]:
-    """The questions of the set, answered or not: MAX_PER_SET a drawing set, most doors first."""
+          answers: Dict[str, Dict[str, Any]] | None = None, sets: Dict[str, str] | None = None) -> List[Dict[str, Any]]:
+    """The questions of the set, answered or not: MAX_PER_SET a drawing set, most doors first. `sets`: {track: how that drawing
+    set is called}. On a job with more than one set each question names its own."""
+    from lib.plan_search import _track_label
     out: List[Dict[str, Any]] = []
     asked: Dict[str, int] = {}
     waiting = sorted(_waiting(items).items(), key=lambda kv: (kv[0][0], -sum(it["count"] for it in kv[1]), kv[0]))
+    many = len({k[0] for k, _got in waiting} | set(sets or {})) > 1
     for (track, n, w), got in waiting:
         places = _places(got)
         if not places or asked.get(track, 0) >= MAX_PER_SET:
@@ -98,7 +101,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                   else "the one in the picture")
         out.append({"kind": "spot", "group_id": gid, "spot_id": gid, "tag": f'{w}"', "track": track,
                     "sheet": places[0]["sheet"], "floor": ", ".join(sheets), "callout": "", "hidden": False,
-                    "question": f"Is this a {one}?",
+                    "question": f"Is this a {one}{f' ({(sets or {}).get(track) or _track_label(track, [])})' if many else ''}?",
                     "where": f"No width is printed at {others}: {', '.join(sheets)}.",
                     "help": f'{_measures(got, n, w)}. One answer counts {"all " + str(k) if k > 1 else "it"}.',
                     "buttons": {"yes": f'Yes, {w}"', "no": "No", "not_sure": "Not sure"}, "verdicts": dict(VERDICTS),

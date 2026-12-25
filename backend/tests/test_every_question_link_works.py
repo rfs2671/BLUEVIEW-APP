@@ -51,6 +51,7 @@ from lib import plan_deck_height as dh  # noqa: E402
 from lib import plan_disagree as pd  # noqa: E402
 from lib import plan_set_questions as setq  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
+from lib import plan_size_questions as sq  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
 from lib import plan_wall_confirm as wc  # noqa: E402
 from lib import plan_width_questions as wq  # noqa: E402
@@ -110,19 +111,37 @@ def wall_rows(word):
     return rows
 
 
-def seed_spot(db, pid, word):
+#: every maker of ids on the list of door and window questions; a set asks at most three of them at once
+MAKERS = ("tag", "place", "width", "size")
+
+
+def seed_spot(db, pid, word, makers=MAKERS):
     page = {"file_hash": f"hash {word}", "file_id": word, "file_name": f"{word}.pdf", "page_number": 1, "sheet_title": word}
     item = {"kind": psq.KIND, "sheet": word, "subject": word, "track": "filed",
             "detail": "(1 tag symbol(s) read, 2 printed outside tables"}
     live = {"read": [{"x": 10, "y": 10, "box": [5, 5, 15, 15], "shape": "circle"}], "unseated": [(50, 50)]}
-    db[psq.COLLECTION].docs.append(psq.build_group(pid, item, page, "DOOR", live, now=NOW, company_id=CO))
-    # the reading still refuses the tag (a group nothing refuses any more is not asked), and it left a place aside on another sheet
-    db[HEALTH].docs.append({**item, "_id": ObjectId(), "project_id": pid})
+    if "tag" in makers:
+        db[psq.COLLECTION].docs.append(psq.build_group(pid, item, page, "DOOR", live, now=NOW, company_id=CO))
+        # the reading still refuses the tag (a group nothing refuses any more is not asked), and it left a place aside on another sheet
+        db[HEALTH].docs.append({**item, "_id": ObjectId(), "project_id": pid})
     other = dict(sheet_page(word), sheet_title=word)
     check = sc.health_item(other["sheet_number"], "filed", word, [{"x": 40, "y": 40, "families": ["DOOR"], "words": ["7"], "plain": True}],
                            [], {word: "DOOR"}, [], {}, ["DOOR"])
-    db[HEALTH].docs.append({**check, "_id": ObjectId(), "project_id": pid})
-    db[sc.COLLECTION].docs.append(sc.build(pid, check, other, None, now=NOW, company_id=CO))
+    if "place" in makers:
+        db[HEALTH].docs.append({**check, "_id": ObjectId(), "project_id": pid})
+        db[sc.COLLECTION].docs.append(sc.build(pid, check, other, None, now=NOW, company_id=CO))
+    if "size" in makers:
+        # a type whose schedule and plan give two widths: which size will you order
+        sheet = other["sheet_number"]
+        door = {"sheet": sheet, "box": [10.0, 10.0, 50.0, 30.0], "label": [20.0, 12.0, 30.0, 20.0], "tag": None, "width_in": 36.0,
+                "leaves": 1, "near": word, "levels": ["2"]}
+        db[HEALTH].docs.append({"_id": ObjectId(), "project_id": pid, "record_type": "set_health", "kind": sq.DOUBT, "sheet": sheet, "subject": word,
+                                "family": f"DOOR SCHEDULE {word}", "track": "filed", "kind_of": "door", "scheduled_in": 38.0,
+                                "by_width": [{"width_in": 36.0, "leaves": 1, "count": 1, "sheets": {sheet: 1}}],
+                                "schedule_place": {"sheet": sheet, "box": [5.0, 5.0, 60.0, 15.0], "mark_box": None, "text": "3'-2\""},
+                                "doubt_places": [door], "content": {sheet: "s"}, "detail": word})
+    if "width" not in makers:
+        return
     # doors with no width printed: the width question of the set (its picture is on the sheet the check is on)
     db[HEALTH].docs.append({"_id": ObjectId(), "project_id": pid, "record_type": "set_health", "kind": wq.ITEMS, "class": "untagged",
                             "kind_of": "door", "sheet": other["sheet_number"], "track": "filed", "count": 2, "counted": False,
@@ -197,7 +216,7 @@ KINDS = {
     "spot": Kind("spot-questions", "questions", ids=("group_id", "spot_id"),
                  picture=lambda q: f"spot-questions/{seg(q['group_id'])}/{seg(q['spot_id'])}/crop",
                  answer=lambda q: f"spot-questions/{seg(q['group_id'])}/{seg(q['spot_id'])}/answer",
-                 body=lambda q: {"verdict": q["verdicts"]["yes"], "shown": q["shown"], "seen": q.get("seen") or "",
+                 body=lambda q: {"verdict": q["verdicts"].get("yes") or q["choices"][0]["value"], "shown": q["shown"], "seen": q.get("seen") or "",
                                  **({"mark": q["marks"][0]} if q.get("marks") else {})},
                  routes=("spot-questions/{group_id}/{spot_id}/crop", "spot-questions/{group_id}/{spot_id}/answer")),
     "set": Kind("plan-set-questions", "questions",
@@ -216,7 +235,7 @@ KINDS = {
 class World:
     """One company with two jobs, and a job of another company. `word` is printed on every drawing of PROJ."""
 
-    def __init__(self, word="FLOOR PLAN"):
+    def __init__(self, word="FLOOR PLAN", makers=MAKERS):
         self.word, self.db = word, AsyncFakeDB()
         for pid, co in ((PROJ, CO), (SISTER, CO), (FOREIGN, OTHER_CO)):
             self.db.projects.docs.append({"_id": pid, "company_id": co, "name": "Tower", "status": "active", "is_deleted": False})
@@ -227,7 +246,7 @@ class World:
         pid = str(PROJ)
         self.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": pid, "quote": "x", "created_at": "2026-12-01"})
         self.walls = {pid: wall_rows(word)}
-        seed_spot(self.db, pid, word)
+        seed_spot(self.db, pid, word, makers)
         seed_set(self.db, pid, word)
         seed_disagreement(self.db, pid, word)
         seed_clash(self.db, pid, word)
@@ -263,7 +282,7 @@ class World:
                     patch("lib.plan_page.open_page", lambda *a, **k: _Page()), \
                     patch.object(wc, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(psq, "render_crop", lambda *a, **k: _png()), patch.object(psq, "render_floor", lambda *a, **k: _png()), \
-                    patch.object(wq, "render_place", lambda *a, **k: _png()), \
+                    patch.object(wq, "render_place", lambda *a, **k: _png()), patch.object(sq, "render", lambda *a, **k: _png()), \
                     patch.object(pd, "render_place", lambda *a, **k: _png()), \
                     patch.object(pcc, "render_crop", lambda *a, **k: Image.new("RGB", (30, 20))), \
                     patch.object(dh, "render_crop_info", lambda *a, **k: (_png(), True)):
@@ -280,16 +299,16 @@ class World:
 
 
 class EveryKindIsWalked(unittest.TestCase):
-    def _walk(self, name):
+    def _walk(self, name, makers=MAKERS):
         kind = KINDS[name]
         for word in HARD:
             with self.subTest(kind=name, printed=word):
-                w = World(word)
+                w = World(word, makers)
                 qs = w.questions(kind)
                 self.assertTrue(qs, "the list is empty: this kind was not walked")
-                if name == "spot":          # a tag's place, a sheet check's place and a width: every maker of ids on this list
-                    self.assertEqual({sc.PREFIX, wq.PREFIX} - {q["group_id"][:3] for q in qs}, set(), qs)
-                    self.assertTrue([q for q in qs if q["group_id"][:3] not in (sc.PREFIX, wq.PREFIX)])
+                if name == "spot":          # every maker of ids that was seeded is on this list
+                    known = {sc.PREFIX: "place", wq.PREFIX: "width", sq.PREFIX: "size"}
+                    self.assertEqual({known.get(q["group_id"][:3], "tag") for q in qs}, set(makers), qs)
                 bad = []
                 pictured = [q for q in qs if kind.picture and q.get("pictures") != []]      # a slab question may cite no sheet
                 self.assertTrue(pictured or not kind.picture, "no question has a picture: the pictures were not walked")
@@ -313,7 +332,8 @@ class EveryKindIsWalked(unittest.TestCase):
         self._walk("slab")
 
     def test_tag_questions(self):
-        self._walk("spot")
+        self._walk("spot", ("tag", "size"))
+        self._walk("spot", ("place", "width"))
 
     def test_drawing_set_questions(self):
         self._walk("set")
@@ -331,7 +351,7 @@ class EveryKindIsWalked(unittest.TestCase):
                 self.assertEqual(World(word).ask("GET", f"plan-clash/{seg(f'spot {word}')}/crop").status_code, 200)
 
     def test_every_id_a_list_hands_out_is_plain_letters(self):
-        bad = [(name, q[field]) for word in HARD for w in (World(word),) for name, kind in KINDS.items()
+        bad = [(name, q[field]) for word in HARD for w in (World(word), World(word, ("size",))) for name, kind in KINDS.items()
                for q in w.questions(kind) for field in kind.ids if not PLAIN.fullmatch(q[field]) or ".." in q[field]]
         self.assertEqual(bad, [])
 

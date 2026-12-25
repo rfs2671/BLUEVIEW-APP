@@ -70053,6 +70053,15 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             health = _health.dedupe(health + _sconf.unlisted_items(health, rows, _kind, {str(q.get("sheet_number")): q.get("sheet_title") or "" for _t, _ps in tracks for q in _ps}))
         except Exception as e:
             logger.exception("plan schedule-against-itself %s failed: %r", pid, e)
+        # A WIDTH THE SCHEDULE AND THE PLAN PRINT DIFFERENTLY (lib.plan_size_questions): what both sheets show, kept on the
+        # item, so an answer holds while they show it and is asked again when one of them changes. Without it nothing is
+        # asked; the item stays a named line.
+        try:
+            from lib import plan_size_questions as _psq
+            health = await asyncio.to_thread(_psq.stamp, health, {(t_, str(q.get("sheet_number"))): q for t_, ps_ in by_track for q in ps_}, open_page,
+                                             {t_: s_.get("plan_floors") or {} for t_, s_ in summary["tracks"].items()})
+        except Exception as e:
+            logger.exception("plan size questions %s not prepared: %r", pid, e)
         # PLUMBING STACKS (lane T4, lib.plan_stacks), while the PDFs are still
         # here: every stack the P plans tag, placed on each track's
         # architectural plan paired BY TITLE LEVEL - the rows clash v1 reads.
@@ -90718,8 +90727,24 @@ async def _width_answers(pid: str) -> Dict[str, dict]:
     return {d["_id"]: d for d in await db[wq.COLLECTION].find({"project_id": str(pid)}).to_list(500)}
 
 
+async def _size_answers(pid: str) -> Dict[str, dict]:
+    """{question id: the stored answer} for the "which size will you order?" questions (lib.plan_size_questions)."""
+    from lib import plan_size_questions as sq
+    return {d["_id"]: d for d in await db[sq.COLLECTION].find({"project_id": str(pid)}).to_list(500)}
+
+
 async def _apply_person_counts(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
-    """Every person's answer joins the evidence here: the tag questions, then the door widths."""
+    """Every person's answer joins the evidence here: the tag questions, the door widths, then the sizes to order."""
+    out = await _apply_width_answers(pid, page_ids, records)
+    from lib import plan_size_questions as sq
+    try:
+        return sq.apply(str(pid), out, await _size_answers(pid)) if sq.items_of(out) else out
+    except Exception as e:                  # every size stays "to settle": never a half-read answer
+        logger.warning("door size answers unreadable for %s: %r", pid, e)
+        return out
+
+
+async def _apply_width_answers(pid: str, page_ids: List[str], records: List[dict]) -> List[dict]:
     out = await _apply_tag_answers(pid, page_ids, records)
     from lib import plan_width_questions as wq
     try:
@@ -91433,11 +91458,19 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                   if g.get("status") == psq.READY and psq.needs_completeness(g)
                   and (g.get("completeness") or {}).get("answer") != psq.YES}
     questions = sc.questions(checks) + questions + sc.floor_questions(checks, with_group)
-    # the doors whose width only the drawing gives, one question a width (lib.plan_width_questions). They are door questions like
-    # the others: at most three of ALL of them a drawing set (_spot_within_cap)
+    # the doors whose width only the drawing gives, one question a width (lib.plan_width_questions), and the types the schedule and
+    # the plan give two widths (lib.plan_size_questions). They are door questions like the others: at most three of ALL of them a
+    # drawing set (_spot_within_cap)
+    from lib import plan_size_questions as sq
     from lib import plan_width_questions as wq
-    widths = wq.questions(pid, wq.items_of(health_now), await _width_answers(pid))
-    questions = questions + widths
+    size_items = sq.items_of(health_now)
+    size_questions = sq.every(pid, size_items, await _size_answers(pid), me=str((current_user or {}).get("id") or (current_user or {}).get("_id") or ""))
+    answered_sizes = [q for q in size_questions if q["answer"] == "yes"]        # to see again, and change
+    widths = [q for q in wq.every(pid, wq.items_of(health_now), await _width_answers(pid), sets=sq.set_names(size_items))
+              if q["answer"] not in ("yes", "no")]
+    sizes = [q for q in size_questions if q["answer"] != "yes"]
+    questions = questions + widths + sizes
+    size_ids, no_tag_ids = {q["group_id"] for q in sizes}, {q["group_id"] for q in widths}
     # A PLACE IN DISPUTE WHOSE FLOOR HAS NO REFUSAL LEFT (the app counts the tag itself, and a person's no stands against one
     # of its rows) is asked again too, with both readings: the only way the app can settle it
     by_id = {g["_id"]: g for g in any_reader}
@@ -91445,7 +91478,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                 for q_ in [psq.dispute_question(by_id[gid_], c_)] if q_ and by_id.get(gid_) is not None]
     questions = [dict(q_, dispute=True) for q_ in disputes] + questions
     track_by = {str(d["_id"]): str(d.get("track") or "filed") for d in list(by_id.values()) + list(checks)}
-    track_by.update({str(q_["group_id"]): str(q_.get("track") or "filed") for q_ in widths})
+    track_by.update({str(q_["group_id"]): str(q_.get("track") or "filed") for q_ in widths + sizes})
     track_of = lambda gid: track_by.get(str(gid), "filed")
     questions = sc.one_floor_question(questions, track_of)
     ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
@@ -91465,9 +91498,11 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                                                   later, whole, waits)
     await _spot_say_circles(pid, questions, {**by_id, **{d["_id"]: d for d in checks}})
     for q_ in left_over if whole else ():
+        if q_["group_id"] in size_ids:                  # a size left to settle holds up no count: sizes_left_out says it
+            continue
         for m_ in (q_.get("members") or [q_]):
             row_ = {"sheet": m_.get("sheet") or q_.get("sheet"), "tag": q_.get("tag") or "", "track": track_of(m_["group_id"]),
-                    "why": sc.NOT_ASKED_WHY, **({"no_tag": True} if q_ in widths else {})}
+                    "why": sc.NOT_ASKED_WHY, **({"no_tag": True} if q_["group_id"] in no_tag_ids else {})}
             if row_ not in not_asked:
                 not_asked.append(row_)
     for i, q in enumerate(questions, 1):
@@ -91477,7 +91512,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     asked_for = {(g.get("track"), g.get("sheet_number"), g.get("tag")) for g in live_all}
     more = any((str(i.get("track") or "filed"), str(i["sheet"]), str(i["subject"])) not in asked_for
                for i in items)
-    if not raw and not live and not not_asked and not questions and not unbuilt and not preparing:
+    if not raw and not live and not not_asked and not questions and not unbuilt and not preparing and not answered_sizes:
         st = "none"
     elif preparing:
         st = "preparing"
@@ -91501,7 +91536,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         and any(s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])}
     short = {str(g.get("tag")) for g in live if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in unasked_on} if whole else set()
     finish = {**finish, "building": [t_ for t_ in finish["building"] if t_ not in short],
-              "floors_only": [x_ for x_ in finish["floors_only"] if x_["tag"] not in short], "some": bool(short) or any(q_ in widths for q_ in questions)}
+              "floors_only": [x_ for x_ in finish["floors_only"] if x_["tag"] not in short], "some": bool(short) or any(q_["group_id"] in no_tag_ids for q_ in questions)}
     banner = psq.banner(open_n + (len((later & waits) - looks_on) if open_n else 0), finish)
     problem = None
     if not preparing and (pending or (st == "needs_prepare" and job
@@ -91522,6 +91557,9 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                 dict(g_, spots=[s_ for s_ in g_.get("spots") or [] if s_.get("answer") == psq.NO and s_.get("redecided")])
                 for g_ in superseded_ok if str(g_["_id"]) not in group_copies]
                 if (str(g.get("track") or "filed"), str(g.get("sheet_number"))) in cur_hash]),
+            "answered_sizes": answered_sizes,
+            # the types nobody is asked about, and still have two sizes; said once it is chosen who is asked what
+            "sizes_left_out": sq.left_out(size_questions, questions, size_items) if whole else "",
             "summary": {"open": open_n, "banner": banner,
                         "would_finish": {"building": finish["building"], "floors_only": finish["floors_only"]}, "more_to_prepare": bool(more and not pending),
                         "groups": len([g for g in live if g.get("status") == psq.READY]),
@@ -91559,6 +91597,9 @@ async def spot_question_crop(project_id: str, group_id: str, spot_id: str, tight
     from lib import plan_width_questions as wq
     if group_id.startswith(wq.PREFIX):
         return await _width_question_crop(str(project_id), group_id)
+    from lib import plan_size_questions as sq
+    if group_id.startswith(sq.PREFIX):
+        return await _size_question_crop(str(project_id), group_id)
     from lib import plan_sheet_check as sc
     pid = str(project_id)
     if group_id.startswith(sc.PREFIX):
@@ -91625,6 +91666,38 @@ async def _width_question_crop(pid: str, group_id: str) -> dict:
             return wq.render_place(pg, place["box"])
         finally:
             pg.close()
+    png = await asyncio.to_thread(_render)
+    from PIL import Image as _Image
+    import io as _io
+    w, h = _Image.open(_io.BytesIO(png)).size
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h}
+
+
+async def _size_question_crop(pid: str, group_id: str) -> dict:
+    """The schedule's row and the clearest door on the plan, one over the other, for one "which size?" question."""
+    from lib import plan_size_questions as sq
+    from lib.plan_page import open_page
+    q = next((x for x in sq.every(pid, sq.items_of(await _spot_health_docs(pid))) if x["group_id"] == group_id), None)
+    if q is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    _items, page_of, files = await _spot_current_items(pid)
+    pages = [page_of.get((q["track"], str(p["sheet"]))) for p in q["places"]]
+    if any(p is None for p in pages):
+        raise HTTPException(status_code=409, detail="the drawing was replaced; this question is no longer open")
+    try:
+        paths = [await _spot_pdf(files, p["file_id"], p.get("file_hash")) for p in pages]
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+
+    def _render():
+        opened: List[Any] = []
+        try:
+            for path, p in zip(paths, pages):
+                opened.append(open_page(path, int(p["page_number"])))
+            return sq.render(opened[0], opened[1], q)
+        finally:
+            for pg in opened:
+                pg.close()
     png = await asyncio.to_thread(_render)
     from PIL import Image as _Image
     import io as _io
@@ -92188,6 +92261,9 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
     from lib import plan_width_questions as wq
     if group_id.startswith(wq.PREFIX):
         return await _width_write_answer(pid, group_id, spot_id, body, current_user)
+    from lib import plan_size_questions as sq
+    if group_id.startswith(sq.PREFIX):
+        return await _size_write_answer(pid, group_id, spot_id, body, current_user)
     from lib import plan_sheet_check as sc
     if group_id.startswith(sc.PREFIX):
         docs = await _sheet_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen,
@@ -92249,6 +92325,62 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
                     {"project_id": pid, "answer": answer, "doors": q["count"], "width": q["tag"], "track": q["track"]})
     return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": answer,
             "seen": wq.stamp({group_id: doc}, group_id), "reset_completeness": False}
+
+
+async def _size_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotAnswer", current_user: dict) -> dict:
+    """One "which size will you order?" answer: both sheets must still show what the person saw, and nobody else may have
+    answered since the screen was loaded. Kept with who, their role and the time; audit-logged."""
+    from lib import plan_size_questions as sq
+    from pymongo.errors import DuplicateKeyError
+    answers = await _size_answers(pid)
+    q = next((x for x in sq.every(pid, sq.items_of(await _spot_health_docs(pid)), answers)
+              if x["group_id"] == group_id), None)
+    if q is None or spot_id != q["spot_id"]:
+        raise HTTPException(status_code=409, detail="that question is no longer open")
+    if not body.shown or not body.verdict:
+        raise HTTPException(status_code=409, detail=_SPOT_STALE_SCREEN)
+    if body.shown != q["shown"]:
+        raise HTTPException(status_code=409, detail=_SPOT_CHANGED)
+    said = sq.answer_doc(q, body.verdict)
+    if said is None:
+        raise HTTPException(status_code=422, detail="that is not one of this question's buttons")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+
+    def out(doc: dict, words: str = "") -> dict:
+        return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": doc["answer"], "picked": doc["choice"],
+                "seen": sq.stamp_of({group_id: doc}, group_id), "reset_completeness": False, **({"words": words} if words else {})}
+
+    async def came_first() -> dict:
+        """Another answer is there already. The same answer is that answer, whoever gave it: the person's own, whose reply was lost, or
+        another's, whose name is said. A different one is said with who gave it, and nothing is written over it."""
+        now = (await _size_answers(pid)).get(group_id) or {}
+        if now.get("choice") == said["choice"] and now.get("shown") == said["shown"]:
+            return out(now, "" if now.get("answered_by") == who else sq.same_already(q, now))
+        raise HTTPException(status_code=409, detail=sq.already(q, now, who) if now else "someone else answered this since you loaded it")
+    if (body.seen or "") != q["seen"]:
+        return await came_first()
+    before = answers.get(group_id)
+    if q["waiting"] and said["choice"] == sq.NOT_SURE:       # no answer yet: it stays with the architect, and who asked stays said
+        return out(before)
+    asked = {k: before.get(k) for k in ("answered_by_name", "answered_by_role", "answered_at")} if q["waiting"] and said["answer"] == "yes" else None
+    doc = {**said, "asked_architect": asked, "project_id": pid, "answered_by": who,
+           "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
+           "answered_by_role": str((current_user or {}).get("role") or ""),
+           "answered_at": datetime.now(timezone.utc).isoformat()}
+    if before is None:
+        try:
+            await db[sq.COLLECTION].insert_one(dict(doc, _id=group_id))
+        except DuplicateKeyError:
+            return await came_first()
+    else:
+        res = await db[sq.COLLECTION].update_one(
+            {"_id": group_id, "project_id": pid, "answered_at": before.get("answered_at")}, {"$set": doc})
+        if not getattr(res, "matched_count", 0):
+            return await came_first()
+    await audit_log("plan_spot_answered", who, "plan_size_answer", group_id,
+                    {"project_id": pid, "answer": said["choice"], "said": said["said"], "type": q["tag"],
+                     "sizes": said["sizes"], "doors": q["count"], "track": q["track"]})
+    return out(doc)
 
 
 class SpotAnswerMany(BaseModel):
@@ -93212,6 +93344,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     spots += (await db[_sc.COLLECTION].find(by_project).to_list(2000)) if with_answers else []
     from lib import plan_width_questions as _wq
     spots += (await db[_wq.COLLECTION].find(by_project).to_list(500)) if with_answers else []
+    from lib import plan_size_questions as _szq
+    spots += (await db[_szq.COLLECTION].find(by_project).to_list(500)) if with_answers else []
     # A PERSON'S PICKED WALL HEIGHT makes wall square feet (lib.plan_deck_height): every pick is an input
     from lib import plan_deck_height as _dhh
     # the WHOLE answer document: which answer wins is decided by answered_at, and resolve() reads the floor keys, the

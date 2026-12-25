@@ -8,6 +8,8 @@
  * used an app.
  */
 
+import { isSizeQuestion, sizesBanner } from './planSizeQuestion';
+
 export const STATES = ['none', 'needs_prepare', 'preparing', 'ready', 'done'];
 
 /** "3 of 8" - the question being shown (1-based) out of the batch. */
@@ -140,7 +142,8 @@ export function mergeLists(was, got) {
     if (came[name]) unchecked = true; else lost = true;
     return came[name] ? kept : null;
   };
-  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted }) || { state: 'none', questions: [], summary: {} };
+  const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted,
+    answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
   const walls = part('walls', { questions: old('walls') });
   return { ...mergeWalls(mergeDeck(spot, deck), walls), spot_state: spot.state, came, lost, unchecked };
@@ -184,7 +187,7 @@ export function bannerFor(spot, deck) {
     return { words: `${open} quick question${open === 1 ? '' : 's'} about wall heights`, small, button: 'Answer the questions', primary: true };
   }
   const n = noSlabRows(mergeDeck(null, deck)).length;
-  if (!n) return null;
+  if (!n) return sizesBanner(spot);
   return { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
     small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' };
 }
@@ -322,6 +325,10 @@ export function nextZoom(zoom, dir) {
   const j = Math.min(ZOOM_LEVELS.length - 1, Math.max(0, (i < 0 ? 0 : i) + (dir > 0 ? 1 : -1)));
   return ZOOM_LEVELS[j];
 }
+
+/** The first level of the big view of a picture that stands `inPage` wide on the page and `viewWidth` wide at level 1: the
+ * smallest one that is at least half as big again. */
+export const firstZoom = (viewWidth, inPage) => ZOOM_LEVELS.find((z) => viewWidth * z >= 1.5 * (Number(inPage) || 0)) || ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
 
 /** What to tell somebody while the app finds the places on the drawings. Honest: the server's own page count
  * and the time the pages already read took. Nothing is invented before one page is done. */
@@ -609,6 +616,7 @@ export const skippedLine = (maybe, kept) => (maybe ? 'Skipped. Your answer may b
 /** Does the list hold the answer that was sent? `sent`: { choice, revs, refused }. A slab answer is told by the floors' revision
  * numbers, which every save raises: a typed thickness is no option of the list. */
 export function holdsAnswer(q, sent) {
+  if (isSizeQuestion(q)) return q.picked === sent.choice;
   if (!isDeckQuestion(q)) return q.answer === sent.choice;
   if (q.answer === 'yes' && !!q.picked_option && q.picked_option === sent.choice) return true;
   const revs = (r) => JSON.stringify(Object.entries(r || {}).sort());

@@ -1082,6 +1082,29 @@ function apiHandler(req, res) {
         f.unsure ? one('s5again', 'The 5th floor again', ['FLOOR_5'], { answer: 'not_sure', tapped: 'not_sure' }) : one('s5', 'The 5th floor', ['FLOOR_5'])] };
     }
   }
+  // WHICH SIZE WILL YOU ORDER (backend lib/plan_size_questions.py): the button that was tapped is what is stored.
+  else if (/\/spot-questions\/sq-[^/]+\/[^/]+\/answer(\?|$)/.test(url) && seen.size) {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      try { seen.size.posts.push(JSON.parse(raw)); } catch (e) { /* not json */ }
+      const v = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
+      res.writeHead(200, cors);
+      res.end(JSON.stringify({ answer: v === 'not_sure' || v === 'architect' ? 'not_sure' : 'yes', picked: v, seen: `v${seen.size.posts.length}`, reset_completeness: false }));
+    });
+    return undefined;
+  }
+  else if (seen.size && seen.size.alone && /\/(deck-height|wall)-questions(\?|$)/.test(url)) body = { state: 'none', questions: [], no_slab: [], summary: {} };
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.size) {
+    const last = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
+    const other = { ...PLAN_TOOLS.spot_questions.questions[0], number: 2, of: 2 };
+    const open = !last || last === 'not_sure' || last === 'architect';
+    const mine = { ...seen.size.q, answer: last ? (open ? 'not_sure' : 'yes') : null, picked: last || null, waiting: last === 'architect', mine: !!last, seen: `v${seen.size.posts.length}` };
+    const qs = [...(open ? [mine] : []), ...(seen.size.alone ? [] : [other])];
+    body = { ...PLAN_TOOLS.spot_questions, state: qs.length ? 'ready' : 'done', questions: qs,
+      answered_sizes: open ? [] : [{ ...mine, chosen: 'Door type D-2: 36", 4 doors', chosen_by: 'Ann A, admin' }],
+      summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length, ...(seen.size.alone ? { groups: 0 } : {}) } };
+  }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
   else if (/\/spot-questions\/answer-many(\?|$)/.test(url)) {
     // ASK ONCE: one answer for places that look the same. "Not sure" is stored on every place, so the list read again
@@ -2024,6 +2047,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push(`a second number is on the screen at ${cur.n} left: ${(cur.body.match(/Question \d+ of \d+|\d+ of \d+ answered/) || [''])[0]}`);
             await ready();
             const yes = page.getByText(/^(Yes|Same as the)/).first();
+            await page.waitForTimeout(800);
             if (await yes.count()) await yes.click().catch(() => null);
             else if (/how thick is the slab\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
             else await page.getByText('9\'-8"', { exact: true }).first().click().catch(() => null);
@@ -2123,6 +2147,91 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!(await page.evaluate(() => /1 place marked/.test(document.body.innerText || '')))) errors.push('floor tap: a tap on the picture marked no place');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tapped-${theme}.png`), fullPage: false });
           seen.marks = null;
+          // WHICH SIZE WILL YOU ORDER: both places in one picture, both sizes as buttons, the suggested one named; on a phone the
+          // picture and every answer are on the first screen, and the tapped button is what is sent.
+          // (local look only: SMOKE_SIZE_JSON=<a question outside the repo> with SMOKE_SPOT_IMAGE=<its picture>)
+          seen.size = { posts: [], q: process.env.SMOKE_SIZE_JSON ? { ...PLAN_TOOLS.size_question, ...JSON.parse(fs.readFileSync(process.env.SMOKE_SIZE_JSON, 'utf8')) } : PLAN_TOOLS.size_question };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Which size will you order?')
+            && (!!document.querySelector('[aria-label="Make the picture bigger"]') || (document.body.innerText || '').includes('Make the picture bigger')), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(600);
+          const sizeTexts = seen.size.q.choices.map((c) => c.text);
+          const sz = await page.evaluate((want) => {
+            const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, h: r.height }; };
+            const btns = [...document.querySelectorAll('[role="button"]')];
+            const img = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map(box).filter((r) => r.r - r.l > 40)[0] || null;
+            return { t: document.body.innerText || '', vw: window.innerWidth, vh: window.innerHeight, scrollW: document.documentElement.scrollWidth, img,
+                     found: want.map((w) => { const b = btns.find((e) => (e.innerText || '').includes(w)); return b ? { w, ...box(b), label: b.getAttribute('aria-label') } : { w, missing: true }; }) };
+          }, sizeTexts);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-question-${VIEW_W}-${theme}.png`), fullPage: false });
+          if (!sz.t.includes(seen.size.q.question)) errors.push('size question: its words are not on the screen');
+          if (!/Suggested: the schedule's size/.test(sz.t)) errors.push('size question: the suggested size is not named');
+          for (const f of sz.found) {
+            if (f.missing) { errors.push(`size question: no button "${f.w}"`); continue; }
+            if (f.h < 48) errors.push(`size question: the button "${f.w}" is ${Math.round(f.h)} tall`);
+            if (PHONE && (f.t < 0 || f.b > sz.vh || f.r > sz.vw)) errors.push(`size question: "${f.w}" is not on the first screen (${JSON.stringify(f)})`);
+          }
+          if (!sz.img) errors.push('size question: no picture');
+          if (sz.scrollW > sz.vw + 1) errors.push('size question: the page scrolls sideways');
+          if (PLAN_TOOLS_NEVER.test(sz.t)) errors.push(`size question: jargon: ${(sz.t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (seen.size.q.also_line) {
+            await page.getByText(seen.size.q.also_line, { exact: true }).first().click().catch(() => errors.push('size question: no list of the other places'));
+            await page.waitForTimeout(400);
+            const more = await page.evaluate(() => document.body.innerText || '');
+            const placeSaid = `${seen.size.q.also_notes[0].sheet}: ${seen.size.q.also_notes[0].quote}`;
+            if (!more.includes(placeSaid)) errors.push('size question: the other places are not named');
+            if (!more.includes('Hide the places')) errors.push('size question: the button of the open list does not say "Hide the places"');
+            await page.waitForTimeout(500);
+            const readable = await page.evaluate((said) => [...document.querySelectorAll('[dir="auto"]')].filter((e) => (e.innerText || '').trim() === said).some((e) => {
+              const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + 5, r.top + r.height / 2);
+              return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && !!at && (at === e || e.contains(at) || at.contains(e));
+            }), placeSaid);
+            if (!readable) errors.push('size question: the list of other places opened out of sight');
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-question-places-${VIEW_W}-${theme}.png`), fullPage: false });
+          }
+          // a size is shown with a hyphen that never breaks (sheetText)
+          await page.getByText(new RegExp(`^${sizeTexts[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\\u2011]')}$`)).last().click().catch(() => null);
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(`Saved: ${w}.`), sizeTexts[0], { timeout: 8000 }).catch(() => null);
+          const done = await page.evaluate(() => document.body.innerText || '');
+          if (!done.includes(`Saved: ${sizeTexts[0]}.`)) errors.push('size question: the saved size was not said');
+          if (!done.includes('Is this a D36 door?')) errors.push('size question: the next question did not follow');
+          const sent = seen.size.posts[0] || {};
+          if (sent.verdict !== 'schedule' || sent.shown !== seen.size.q.shown) errors.push(`size question: the answer sent was ${JSON.stringify(sent)}`);
+          if (PHONE) {
+            await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(800);
+            const back = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((e) => e.getAttribute('aria-label') || '').filter((l) => /saved answer/.test(l)));
+            if (!(back.length === 1 && back[0].startsWith(sizeTexts[0]))) errors.push(`size question: going back does not mark the saved size (${JSON.stringify(back)})`);
+          }
+          // THE ARCHITECT, AND A CHANGED MIND: the words to send come up at once, the question waits on the list, and the size that
+          // is then given can be seen and changed from the closing screen.
+          const says = async (what, words) => {
+            await page.waitForFunction((x) => (document.body.innerText || '').replace(/\u2011/g, '-').includes(x), words, { timeout: 8000 }).catch(() => errors.push(`size question: ${what}: "${words}" is not on the screen`));
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-${what.replace(/\W+/g, '-')}-${VIEW_W}-${theme}.png`), fullPage: false });
+          };
+          // (a tap in the first 700 ms of a new screen is the second half of a double tap, and does nothing)
+          const press = (name) => page.waitForTimeout(800).then(() => page.getByRole('button', { name }).last().click({ timeout: 8000 })).catch(() => errors.push(`size question: no button ${name}`));
+          seen.size = { posts: [], q: PLAN_TOOLS.size_question, alone: true };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText('Which size will you order?').first().waitFor({ timeout: 20000 }).catch(() => null);
+          await press(/^Ask the architect/);
+          await says('asked the architect', 'Door type D-2: the door schedule on sheet A-900 says');
+          await press(/^Go on/);
+          await says('waiting', 'One size is waiting for the architect.');
+          await press(/^Say what the architect said/);
+          await says('architect answered', 'You asked the architect. What did the architect say?');
+          if (/No questions left/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('size question: "No questions left" stands over a question');
+          await press(/^36"/);
+          await says('chosen', 'Door type D-2: 36", 4 doors');
+          const end = await page.evaluate(() => document.body.innerText || '');
+          if (/Nothing to ask|confirmed by a person from the drawing|Nothing is counted/.test(end)) errors.push('size question: the closing words are about counts');
+          await press(/^Change my answer/);
+          await says('change', 'Keep this answer');
+          const marked = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((e) => e.getAttribute('aria-label') || '').filter((l) => /saved answer/.test(l)));
+          if (!(marked.length === 1 && marked[0].startsWith('36"'))) errors.push(`size question: the saved size is not marked when it is changed (${JSON.stringify(marked)})`);
+          await press(/^Keep this answer/);
+          await says('kept', 'Sizes that were chosen');
+          seen.size = null;
         }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
