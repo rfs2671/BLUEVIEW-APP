@@ -2213,7 +2213,9 @@ def _by_lineup(scales: Dict[str, float], ppis: Sequence[float], pairs, printed: 
 
 
 def _plan_shifts(S: _Set, scales: Dict[str, float], refs: Dict[str, dict], open_page, printed: Dict[str, List[float]]) -> Dict[Tuple[str, str], dict]:
-    """Two neighbouring floors' plans that neither columns nor tagged pipes tie together, lined up with each other by the walls they share."""
+    """Two neighbouring floors' plans that neither columns nor tagged pipes tie together, lined up with each other by the walls they share. Only a position the
+    shared walls prove (lib.plan_align, the door every reader goes through) carries a sleeve from one floor to the next."""
+    from lib import plan_align as AL
     from lib.plan_sheet import PT_PER_INCH, load_sheet, register_offset
     S.scales = {str(k): v for k, v in scales.items()}
     order = [f for f in S.floors if (f in S.sheets or f in S.members) and S.page_of.get(f)]
@@ -2254,7 +2256,7 @@ def _plan_shifts(S: _Set, scales: Dict[str, float], refs: Dict[str, dict], open_
         if not sheet(a) or not sheet(b):
             continue
         try:
-            reg = register_offset(sheet(a), sheet(b))
+            reg = AL.proven_shift(sheet(a), sheet(b), census=register_offset, floors=True)
         except Exception:
             continue
         if reg.get("usable") and not reg.get("turned") and abs(float(reg.get("scale") or 1.0) - 1.0) < 1e-6:
