@@ -815,3 +815,19 @@ def test_an_opening_with_a_size_and_nothing_drawn_in_it_is_no_door(draw, sure, t
     _place(s, [lambda: s.door(36, "3068")] * 4 + [it])
     got = Read(s.read(tmp_path), [])
     assert (_sure(got, 'Doors with no tag, by width 36" doors') in (4, 5)) is sure, (got.order, got.at_least_widths, got.left)
+
+
+def test_a_line_through_a_wall_that_ends_on_an_open_leaf_behind_it_is_the_walls(tmp_path):
+    """A door stands open against the other side of the wall. The wall type's line runs through the wall and a little past it, onto the leaf."""
+    from lib import plan_door_leaves as dl
+    s = Sheet("")
+    s.cell(600, 600)
+    s.wall(-60, 130)
+    s.leaf((0, -7.5), 0, 36, 1)
+    s.line((20, 24), (20, -8.5), "note", 0.25)
+    page = s.read(tmp_path)
+    start, end, tag, a, b = s.at(20, 24), s.at(20, -8.5), s.at(20, 32), s.at(0, -7.5), s.at(36, -7.5)
+    door = {"leaves": [{"a": (a.x, a.y), "b": (b.x, b.y), "len": 54.0}], "n": 1, "centre": ((a.x + b.x) / 2, a.y), "box": (a.x, a.y - 3, b.x, b.y + 3),
+            "arcs": [], "doorways": [], "tags": [], "kind": None, "gaps": []}
+    assert dl._at_door(door, (end.x, end.y), 1.5) <= dl.ON_IT_IN * 1.5
+    assert dl._runs_through((start.x, start.y), (end.x, end.y), (tag.x, tag.y), [door], dl._walls_of(page, 1.5), 0.0, 1.5)

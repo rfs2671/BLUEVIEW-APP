@@ -2827,8 +2827,10 @@ ON_IT_IN = 2.0
 def _runs_through(e: Point, f: Point, c: Point, found: Sequence[Dict[str, Any]], walls: _Walls, weight: float, ppi: float) -> bool:
     """The line from `e`, which points at `c`, crosses both faces of a wall on its way to `f`, and at no door's leaf or doorway."""
     n = math.dist(e, f)
-    if n <= 0 or n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0 or any(_at_door(o, f, ppi) <= ON_IT_IN * ppi for o in found):
+    if n <= 0 or n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0:
         return False
+    # (a line that ends on a door that stands in the wall is the door's; one that has run out of the wall may end on an open leaf)
+    on_door = any(_at_door(o, f, ppi) <= ON_IT_IN * ppi for o in found)
     u = ((f[0] - e[0]) / n, (f[1] - e[1]) / n)
     at = []
     for a, b, w, m in walls.near(((e[0] + f[0]) / 2, (e[1] + f[1]) / 2), n / 2):
@@ -2839,7 +2841,7 @@ def _runs_through(e: Point, f: Point, c: Point, found: Sequence[Dict[str, Any]],
         x = (e[0] + s * u[0], e[1] + s * u[1])
         if -1.0 <= s <= n + ON_WALL_PT and _seg_dist(x, a, b) <= 1.0:
             at.append((s, x))
-    return any(WALL_LEAST_IN * ppi <= t - s <= WALL_THICK_IN * ppi and not any(_at_door(o, x, ppi) <= ON_IT_IN * ppi for o in found)
+    return any(WALL_LEAST_IN * ppi <= t - s <= WALL_THICK_IN * ppi and not (on_door and n - t <= 1.5 * ppi) and not any(_at_door(o, x, ppi) <= ON_IT_IN * ppi for o in found)
                for s, x in at for t, _y in at)
 
 
