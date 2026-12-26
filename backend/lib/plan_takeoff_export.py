@@ -1782,7 +1782,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 elif r.caveat:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="7A4A00")
                 if r.caveat:
-                    ws.append([f"{_pl.CAVEAT_TITLE}: {r.what} - {r.caveat}."])
+                    ws.append([f"{_pl.CAVEAT_TITLE}: {r.what} - {_pl.caveat_said(r.caveat)}"])
                     for col in range(1, 5):
                         ws.cell(row=ws.max_row, column=col).fill = amber_fill
                     ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="5C3900")

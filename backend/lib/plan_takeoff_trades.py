@@ -1665,15 +1665,23 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
     for ln in lines:
         by[ln.track].append(ln)
     for track, ls in sorted(by.items()):
-        miss = _group_missing([(x.reason[:90], f"{x.item} {x.sheet}") for x in refused if x.track == track])
+        miss = _group_missing([(_short(x.reason), f"{x.item} {x.sheet}") for x in refused if x.track == track])
         ids = sorted({l.item for l in ls})
-        new = _group_missing([(x.reason[:90], f"{x.item} {x.sheet}") for x in refused if x.track == track and x.item not in ids])
+        new = _group_missing([(_short(x.reason), f"{x.item} {x.sheet}") for x in refused if x.track == track and x.item not in ids])
         totals.append(Total(STACKS, "Distinct stack IDs located", "IDs", track, float(len(ids)), "ids", len(ls),
                             ("not located or not placed: " + new) if new else ""))
         totals.append(Total(STACKS, "Stack-floor locations (a riser counted once per floor)", "Floor locations",
                             track, float(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)), "ea", len(ls),
                             ("not located or not placed: " + miss) if miss else ""))
     return Result(lines, refused, totals, [])
+
+
+def _short(reason: str, n: int = 90) -> str:
+    """The reason in at most `n` letters, ended where a part or a word of it ends."""
+    if len(reason) <= n:
+        return reason
+    head = reason[:n + 1]
+    return head[:head.rindex("; ")] if "; " in head[:n] else (head[:head.rindex(" ")] if " " in head else head[:n]).rstrip(" ,:(") + " ..."
 
 
 def _group_missing(pairs: List[Tuple[str, str]]) -> str:
@@ -2327,7 +2335,7 @@ def structure_lines(rows_in: Sequence[dict], sources: Dict[str, dict], covered: 
     for ln in lines:
         by[(ln.track, ln.item)].append(ln)
     for (track, item), ls in sorted(by.items()):
-        miss = _group_missing([(x.reason[:90], x.level) for x in refused
+        miss = _group_missing([(_short(x.reason), x.level) for x in refused
                                if x.track == track and x.item == item and x.basis == "Count"])
         totals.append(Total(STRUCTURE, item, "Count", track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
                             ("not in it: " + miss) if miss else ""))

@@ -81,5 +81,29 @@ def test_a_room_label_the_drawing_breaks_is_no_half_sentence(monkeypatch):
 def test_a_note_never_ends_in_two_stops():
     class Page:
         rows = [P.Item("filed", "Equipment", "PTACs", 3.0, "ea", True, "", (("1", 3.0),), caveat=c) for c in ("Check it against the drawing.", "one door")]
+    assert P.caveat_said("The size is 3'-0\". Check it against the drawing.; Another one.") == "The size is 3'-0\". Check it against the drawing. Another one."
     said = P.floor_notes(Page, "filed")
     assert len(said) == 2 and all(x.endswith(".") and not x.endswith("..") for x in said), said
+
+
+def test_a_warning_in_the_two_lists_ends_in_one_stop(monkeypatch):
+    """The yellow lines of the workbook and of the printed list."""
+    from openpyxl import Workbook
+    from lib import plan_takeoff_export as X
+    row = P.Item("filed", "Equipment", "PTACs", 3.0, "ea", True, "", (("1", 3.0),), caveat="Placement not proven; the list was read from a picture. Check it.")
+    page = P.Plain([row], [], None)
+    monkeypatch.setattr(P, "plain", lambda *a, **k: page)
+    wb = Workbook()
+    X._write_plain(wb, X.Takeoff([], []), "job", "today", None)
+    cells = [str(c) for ws in wb for r in ws.iter_rows(values_only=True) for c in r if c]
+    for said in (" ".join(cells), P.html(page)):
+        assert "Check it." in said and "Check it.." not in said
+
+
+def test_a_long_reason_is_never_cut_inside_a_part():
+    long = "not located: the arrow points at no pipe circle; nearest pipe circle's rim 7.6pt from the tip of the arrow"
+    assert TT._short(long) == "not located: the arrow points at no pipe circle"
+    assert TT._short("one short reason") == "one short reason"
+    words = "the " + "word " * 30
+    got = TT._short(words)
+    assert got.endswith("word ...") and len(got) <= 95
