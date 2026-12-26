@@ -392,12 +392,12 @@ def not_counted(docs: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]]
                 row.update(person=True, mark=p.get("mark"), noun=psq.noun(family_named(d, p)),
                            why=_said(p, f"It is a tag: {p.get('mark')}"))
                 if by_width:                                # ONE DOOR IS IN ONE ROW: it is in the row of its width
-                    row.update(counted=True, why=f"{row['why']} The app counts this door by the width printed at it, "
+                    row.update(counted=False, why=f"{row['why']} The app counts this door by the width printed at it, "
                                                  f"{by_width['text']}, so it is not counted as {p.get('mark')} as well.")
             elif person:
                 read = ", ".join(p.get("read_then") or [])
                 row.update(person=True, mark=read or None, why=_said(p, "Not a tag", read))
-            (yes if named else out).append(row)
+            (yes if named and not by_width else out).append(row)
     for g in sorted(groups, key=lambda g: psq.floor_order_key(_where(g))):
         if g.get("status") != psq.READY:
             continue

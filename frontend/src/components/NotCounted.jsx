@@ -63,11 +63,15 @@ export default function NotCounted({ rows, loadPic, onSay, disabled, open, onTog
         <Chevron size={20} color={colors.text.secondary} strokeWidth={2} />
       </Pressable>
       {open ? <Text style={[styles.small, styles.hint, sub]}>Tap a picture to see it bigger.</Text> : null}
-      {open ? list.map((r) => {
+      {open ? list.map((r, i) => {
         const k = `${r.group_id}/${r.spot_id}`;
+        // what a person's answer counts is listed after what is left out, under its own words
+        const first = !!r.counted && i > 0 && !list[i - 1].counted;
         const pic = pics[k] || { state: 'loading', uri: '', w: 0, h: 0 };
         return (
-          <View key={k} style={[styles.card, phone ? null : styles.cardWide,
+          <React.Fragment key={k}>
+          {first ? <Text style={[styles.head, styles.hint, text]}>Counted, by a person</Text> : null}
+          <View style={[styles.card, phone ? null : styles.cardWide,
             { backgroundColor: colors.glass.background, borderColor: colors.glass.border }]}>
             <View style={[styles.pic, { borderColor: colors.glass.border }, phone ? null : styles.picWide]}>
               <ZoomPicture uri={pic.uri} state={pic.state} width={pic.w || 0} height={pic.h || 0} noBigButton
@@ -87,7 +91,8 @@ export default function NotCounted({ rows, loadPic, onSay, disabled, open, onTog
                 style={[styles.btn, { borderColor: colors.text.secondary }, r.counted || r.person ? styles.btnUndo : phone ? null : styles.btnWide]} />
               {failed.key === k ? <Text accessibilityRole="alert" style={[styles.small, { color: colors.status.error }]}>{failed.words}</Text> : null}
             </View>
-          </View>);
+          </View>
+          </React.Fragment>);
       }) : null}
     </View>);
 }

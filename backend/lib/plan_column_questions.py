@@ -314,8 +314,9 @@ PLAIN_WHY = (("not rectilinear", "its shape is not a rectangle"),
 
 
 def plain_why(why: Any) -> str:
+    """the reason in plain words, or "" where there is none beside "could not measure" itself"""
     w = str(why or "")
-    return next((p for k, p in PLAIN_WHY if k in w), "the app could not measure it")
+    return next((p for k, p in PLAIN_WHY if k in w), "")
 
 
 def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
@@ -325,7 +326,8 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     floors = [str((e.get("a_sheet") or {}).get("sheet_number") or "") for e in u["members"]]
     ans, stale = state(u, answers)
     sz = _size(first)
-    size_words = (f"about {sz[0]:.0f} x {sz[1]:.0f} in" if sz else "its size could not be measured")
+    size_words = f"about {sz[0]:.0f} x {sz[1]:.0f} in" if sz else ""
+    in_brackets = "; ".join(x for x in (plain_why(first.get("why")), size_words) if x)
     n_places = len(places_of(u)) if u.get("pages") else 1
     these = n_places > 1
     fl_u = list(dict.fromkeys(floors))
@@ -344,7 +346,7 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
             "help": ((f"The structural drawing (left of each picture) draws {n_places} concrete outlines that look the "
                       f"same and that the app could not measure" if these else
                       "The structural drawing (left) draws a concrete outline here that the app could not measure") +
-                     f" ({plain_why(first.get('why'))}; {size_words}). The architect's drawing of the same place"
+                     (f" ({in_brackets})" if in_brackets else "") + f". The architect's drawing of the same place"
                      f"{'s' if these else ''} is on the right. Yes counts {'them' if these else 'it'} as "
                      f"{'columns' if these else 'a column'} of the structural plan, with {'their' if these else 'its'} "
                      f"size left to be measured. No leaves {'them' if these else 'it'} out." +
