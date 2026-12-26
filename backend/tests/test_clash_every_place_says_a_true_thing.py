@@ -418,6 +418,11 @@ def test_a_wall_he_does_not_draw_is_still_a_difference(extra):
     assert [i for i in out["items"] if i["element"] in ("wall", "shear_wall_core")]
 
 
+def test_marks_in_an_end_shorter_than_the_wall_is_thick_prove_no_concrete_there():
+    out, e = _wall_there(T.body(400, 700, 12, 112), _dots(400, 700 + 112 * T.PPI, 12, 8, each=0.5))
+    assert e["state"] == ML.SIZE and "about 8 in" in e["reason"]
+
+
 def test_concrete_he_leaves_out_is_said_with_its_length():
     out, e = _wall_there(T.body(400, 700, 12, 60))
     core = [i for i in out["items"] if i["element"] == "shear_wall_core"]

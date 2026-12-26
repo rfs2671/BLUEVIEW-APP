@@ -607,7 +607,8 @@ def _not_bare(c: dict, member: dict, dots: Optional[np.ndarray], ppi: float, lim
         u = (math.cos(a), math.sin(a))
         spans = [(p, q) for p, q in c.get("_bare") or () if (q - p) >= 3.0]
         at = lambda p, q: dict(ms, centre=(ms["centre"][0] + u[0] * (p + q) / 2 * ppi, ms["centre"][1] + u[1] * (p + q) / 2 * ppi), long=(q - p) * ppi)      # noqa: E731
-        if spans and all(dotted(_expanded(at(p, q), 0.0), dots, ppi) for p, q in spans):
+        # a few marks fill a stretch shorter than the wall is thick by chance: that end is still said to be bare, as measured
+        if spans and all((q - p) * ppi >= ms["short"] and dotted(_expanded(at(p, q), 0.0), dots, ppi) for p, q in spans):
             left = [x for x in d if x not in ("partly", "same", "inside")]
             return dict(c, differences=left or ["inside"], dotted=True)
     return c
