@@ -111,6 +111,9 @@ _STRING_CALLS = {
     # surfaced, so this widens the guard's reach without relaxing it by a
     # single assertion.
     "unparse", "getsource", "dedent", "getdoc",
+    # json.dumps, learnt when fourteen branches met on one and the rate stood AT its bound: a whole answer or a whole stored row turned
+    # into text and searched is source text like any other. Every bare literal it brought up is a phone number a fixture planted, below.
+    "dumps",
 }
 # ...or produced by one of the renderers, which return HTML strings.
 _RENDER_PREFIXES = ("render", "generate", "_render", "_generate", "build_html")
@@ -451,4 +454,20 @@ _BARE_BY_DESIGN: set[tuple[str, str]] = {
     # finding, so any occurrence at all is the violation and there is nothing
     # to anchor to.
     ("test_filed_document_layout.py", "iVBORw0KGgo"),
+
+    # ── PHONE NUMBERS THE FIXTURE PLANTED, or the digits of one ──────────────
+    # The claim is that no answer, stored row or log line carries the number in any form: any occurrence is the finding.
+    ("test_dm_actions.py", "7185551234"),
+    ("test_mention_test_send.py", "9520"),
+    ("test_mention_test_send.py", "0123"),
+    ("test_punch_server.py", "1718555"),
+    ("test_punch_walk_brain.py", "17185550100"),
+    ("test_review_queue_takeoff_clash.py", "2125550199"),
+    ("test_whatsapp_attention.py", "7185550101"),
+    ("test_whatsapp_dm_picker_headcount.py", "171855501"),
+
+    # ── THE CHARACTER, OR THE WORD, IS THE CLAIM ─────────────────────────────
+    # No arrow in a sentence sent to a phone; and a type whose first layer already tells it apart never goes on to its board layer.
+    ("test_punch_walk_brain.py", "\u2192"),
+    ("test_a_question_shows_what_tells_its_choices_apart.py", "GYPSUM"),
 }

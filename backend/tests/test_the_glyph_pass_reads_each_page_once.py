@@ -101,7 +101,7 @@ class DrawingsAreParsedOncePerPass(unittest.TestCase):
     def test_the_pass_hands_every_page_its_scratch_directory(self):
         src = (BACKEND / "server.py").read_text(encoding="utf8")
         src = src[src.index("async def _plan_glyph_pass"):]
-        m = re.search(r"def look_at\(page\):.*?return PlanPage\(([^\n]*)\)", src, re.S)
+        m = re.search(r"def look_at\(page\):(?:(?!\n        def ).)*?\n            pg = PlanPage\(([^\n]*)\)\n(?:(?!\n        def ).)*?\n            return pg\n", src, re.S)
         self.assertIsNotNone(m)
         self.assertIn("cache_dir=tmp", m.group(1))
         self.assertRegex(src[m.end():], r"\A\s+def open_page\(page\):(?s:.*?)return look_at\(page\)")

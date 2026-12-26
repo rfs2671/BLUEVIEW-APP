@@ -1,0 +1,343 @@
+"""THE SLEEVE DRAWING BETWEEN THE READING AND THE SCREEN: what a reading keeps, where it is worked out, and what the screen is given.
+
+THE READING (`make`) opens the sheets once and keeps, for each set of drawings, everything a drawing is made of: the rows it was made from, the grid lines,
+notes and scales read from the sheets, and the lines that lie under the sleeves. After that no drawing is opened: a floor is built from the kept rows in a
+second or two, again whenever a person picks a rule or answers a question (`floors`).
+
+A PERSON'S RULE AND ANSWERS are in a document of their own (ANSWERS) with who and when: a new reading replaces the first collection and never those.
+
+THE JOB'S OWN SLEEVE SHEET is kept apart from the rest, and is laid beside a floor only after that floor is made: nothing of the drawing comes from it.
+
+Pure but for `make`, which runs in a process of its own at a lower priority, as the clash comparison does (lib.plan_clash_run)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import pickle
+import zlib
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
+
+COLLECTION = "plan_sleeve_drawings"
+ANSWERS = "plan_sleeve_answers"
+R_INPUT, R_UNDER, R_BESIDE, R_FAILED = "sleeve_input", "sleeve_underlay", "sleeve_beside", "sleeve_failed"
+VERSION = 1
+#: no measured set took a quarter of this
+CEILING_S = 1800.0
+#: a document may hold 16 MB
+MOST_BYTES = 15_000_000
+#: how much larger than the pipe a hole may be asked to be (inches)
+LEAST_ADD, MOST_ADD = 0.5, 6.0
+
+
+# ── kept small ─────────────────────────────────────────────────────────────
+
+def _plain(v: Any) -> Any:
+    import datetime
+    if isinstance(v, datetime.datetime):
+        return v.isoformat()
+    if hasattr(v, "tolist"):
+        return v.tolist()
+    if isinstance(v, (set, frozenset)):
+        return sorted(v)
+    return str(v)
+
+
+def pack(v: Any) -> bytes:
+    return zlib.compress(json.dumps(v, default=_plain, separators=(",", ":")).encode("utf-8"), 6)
+
+
+def unpack(b: bytes) -> Any:
+    return json.loads(zlib.decompress(bytes(b)).decode("utf-8"))
+
+
+# ── the reading ────────────────────────────────────────────────────────────
+
+def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], structure: Sequence[dict], sleeve_read: Optional[dict]) -> Dict[str, Any]:
+    """What the reading hands over: {"tracks": [{track, plumbing, structure, holes}], "pages"}. The rows of the job's own sleeve sheets go
+    into `holes` and nowhere else; not even a scale read beside them is handed on."""
+    from lib.plan_sleeve_places import of_a_sleeve_sheet
+    out = []
+    for track, pages in by_track:
+        plumbing = [r for r in stacks if (r.get("track") or "filed") == track and not of_a_sleeve_sheet(r)]
+        if not plumbing:
+            continue
+        out.append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": [r for r in structure if (r.get("track") or "filed") == track],
+                    "holes": [r for r in (sleeve_read or {}).get("sleeves") or () if (r.get("track") or "filed") == track]})
+    return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps]}
+
+
+def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -> List[Dict[str, Any]]:
+    """The documents of one reading: for each set an input, its underlays, and the job's own sleeve sheet when there is one."""
+    from lib import plan_sleeve_ducts as DU, plan_sleeve_places as P, plan_sleeve_under as U
+    refs = {str(p.get("page_id")): p for p in job["pages"]}
+    out: List[Dict[str, Any]] = []
+    for t in job["tracks"]:
+        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=job["pages"], open_page=open_page, progress=progress)
+        got["shifts"] = [[a, b, v] for (a, b), v in got["shifts"].items()]
+        held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
+        mine = set(t.get("page_ids") or refs)            # another set's mechanical plan is not this set's
+        held["trades"] = DU.read_sheets(held, [p for p in job["pages"] if str(p.get("page_id")) in mine], open_page, progress)
+        docs = floors(held)
+        if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
+            continue
+        out.append({"record_type": R_INPUT, "track": t["track"], "version": VERSION, "data": pack(held)})
+        if len(out[-1]["data"]) > MOST_BYTES:            # said as a failure, never as "nothing to draw"
+            raise ValueError("what the sleeve drawing is made from is too large to keep")
+        want: Dict[str, Dict[str, dict]] = {"plumbing": {}, "framing": {}}
+        for d in docs:
+            for s in d["sheets_used"]:
+                if s["lineup"].get("usable") and s.get("page_id"):
+                    want[s["role"]][str(s["page_id"])] = refs.get(str(s["page_id"])) or dict(s, page_id=str(s["page_id"]))
+            if d["frame"].get("ppi") and not any(s["role"] == "plumbing" and s["lineup"].get("usable") for s in d["sheets_used"]):
+                for s in backgrounds(d):                 # no plumbing sheet to show the rooms: the duct or sprinkler plan draws them too
+                    if refs.get(str(s["page_id"])):
+                        want["plumbing"][str(s["page_id"])] = refs[str(s["page_id"])]
+        for pid, data in U.read(list(want["plumbing"].values()), list(want["framing"].values()), open_page, progress).items():
+            if len(data) <= MOST_BYTES:
+                out.append({"record_type": R_UNDER, "track": t["track"], "page_id": pid, "data": data})
+        if t["holes"]:
+            out.append({"record_type": R_BESIDE, "track": t["track"], "data": pack(t["holes"])})
+    return [d for d in out if len(d["data"]) <= MOST_BYTES]
+
+
+def _in_process(job_file: str) -> List[Dict[str, Any]]:
+    """IN THE PROCESS: the job read back, its pages opened from the files on this disk."""
+    from lib import plan_page as pp
+    with open(job_file, "rb") as fh:
+        held = pickle.load(fh)
+    for key, words in held["words"]:
+        pp._WORDS.put(key, words)
+    from lib import plan_clash_run as R
+    tell = R.tells(held["cache_dir"])
+
+    def open_page(page):
+        tell(page)
+        path = held["paths"].get(str(page.get("file_id")))
+        if not path:
+            raise FileNotFoundError(f"no file for {page.get('file_name')}")
+        return pp.PlanPage(path, int(page["page_number"]), cache_dir=held["cache_dir"])
+    return read(held["job"], open_page)
+
+
+async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, make_pool: Optional[Callable] = None,
+               saw: Optional[Callable[[dict], None]] = None) -> List[Dict[str, Any]]:
+    """`read`, off the web server's own work: in one process at a lower priority, or in a thread when there is no memory for a second reader.
+    `saw(page)` hears of each drawing as it is opened (the progress bar)."""
+    from lib import plan_clash_run as R, plan_set_health as H, work_memory
+    if not job["tracks"]:
+        return []
+    job_file = None
+    if H.room_for_a_reader():
+        try:
+            job_file = await asyncio.to_thread(R._hand_over, job, open_page, folder)
+        except Exception as e:
+            logger.warning("sleeve drawing: read in the web process, the job could not be handed over: %r", e)
+    if job_file is None:
+        return await asyncio.to_thread(read, job, R.seen_by(open_page, saw))
+    pool, fine = None, False
+    try:
+        work_memory.promise("sleeves", H._WORKER_BUDGET_BYTES)
+        pool = (make_pool or H._make_pool)(1)
+        out = await R.followed(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), CEILING_S, folder, saw)
+        fine = True
+        return out
+    except asyncio.TimeoutError:
+        raise RuntimeError("the sleeve drawing did not finish in the time it is given")
+    finally:
+        if pool is not None:
+            await asyncio.to_thread(H._stop_pool, pool, fine)
+        work_memory.give_back("sleeves")
+
+
+# ── a person's rule and answers ────────────────────────────────────────────
+
+def with_rule(doc: Optional[dict], add_in: Optional[float], by: str, at: str) -> Dict[str, Any]:
+    """The answers document with another rule; None goes back to the drawings' own. ValueError says what is wrong in plain words."""
+    from lib.plan_sleeve_sizes import SUGGESTED
+    d = dict(doc or {})
+    rule = None
+    if add_in is not None:
+        v = float(add_in)
+        if not (LEAST_ADD <= v <= MOST_ADD) or abs(v * 4 - round(v * 4)) > 1e-9:
+            raise ValueError(f"The hole can be 1/2 inch to {MOST_ADD:g} inches larger than the pipe, in steps of a quarter inch")
+        rule = {"add_in": v, "by": by, "at": at, "suggested_by_app": v == SUGGESTED["add_in"]}
+    d["history"] = (list(d.get("history") or ()) + [{"what": "rule", "value": add_in, "by": by, "at": at}])[-200:]
+    d["rule"], d["changed_at"] = rule, at
+    return d
+
+
+def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None) -> Dict[str, Any]:
+    """The answers document with one question answered, changed, or (None) open again. `question`: as the floor asks it now, None when it is answered already."""
+    d = dict(doc or {})
+    held = {a["id"]: a for a in d.get("answers") or ()}
+    old = held.get(qid)
+    if question is None and old is None:
+        raise ValueError("That question is not asked for this floor any more")
+    if value is None:
+        held.pop(qid, None)
+    else:
+        choices = (question or old).get("choices") or []
+        if qid.startswith("ends:"):
+            ids = [c["id"] for c in choices]
+            if isinstance(value, (list, tuple)):
+                value = [i for i in ids if i in set(map(str, value))]
+                value = "all" if len(value) == len(ids) else value or "none"
+            elif str(value).lower() not in ("all", "none"):
+                raise ValueError("Pick all of them, none of them, or their numbers")
+        elif str(value).lower() not in ("yes", "no"):
+            raise ValueError("The answer is yes or no")
+        held[qid] = {"id": qid, "value": value if isinstance(value, list) else str(value).lower(), "text": (question or old).get("text"), "choices": choices, "floor": (old or {}).get("floor") if question is None else str(floor), "by": by, "at": at}
+    d["history"] = (list(d.get("history") or ()) + [{"what": qid, "value": value, "by": by, "at": at}])[-200:]
+    d["answers"], d["changed_at"] = list(held.values()), at
+    return d
+
+
+# ── the floors ─────────────────────────────────────────────────────────────
+
+def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[Sequence[dict]] = None, **base) -> List[Dict[str, Any]]:
+    """The `sleeve_floor` documents from what a reading kept and what a person said; then, and only then, the job's own sleeve sheet beside each."""
+    from lib import plan_sleeve_ducts as DU, plan_sleeve_places as P
+    person = person or {}
+    docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
+                          shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
+                          answers={a["id"]: a["value"] for a in person.get("answers") or ()}, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
+                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"), **base)
+    docs = DU.add(docs, held, {a["id"]: a["value"] for a in person.get("answers") or ()})
+    if holes:
+        from lib import plan_sleeve_compare as C
+        for d in docs:
+            d["comparison"] = C.compare(d, holes)
+    return docs
+
+
+def date_of(*stamps: Any) -> str:
+    """The latest of the times, as the title block writes it: the day it was in New York."""
+    from lib import plan_sleeve_sheet as H
+    best = max((str(s) for s in stamps if s), default="")
+    return H.day_words(best) if H.day_of(best) else ""
+
+
+# ── what the screen is given ───────────────────────────────────────────────
+
+def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence[dict], track: str, made_at: Any, date: str, unnamed: Sequence[dict] = ()) -> Dict[str, Any]:
+    from lib import plan_sleeve_sheet as H
+    from lib.plan_sleeve_sizes import SUGGESTED
+    rule = docs[0]["hole_rule"] if docs else {}
+    needs = any(s["pipe_size"]["status"] == "printed" for d in docs for s in d["sleeves"])
+    return {"status": "ready", "draft": H.DRAFT, "made_at": made_at, "date": date, "sets": list(sets), "set": track,
+            "rule": {"project_note": _note_of(rule), "notes": list(rule.get("notes") or ())[:3], "why": rule.get("why"), "source": rule.get("source"), "add_in": rule.get("add_in"), "words": H.rule_words(rule) if rule else "", "suggested_add_in": SUGGESTED["add_in"],
+                     "needed": bool(needs and rule.get("source") == "none"), "by": rule.get("chosen_by"), "at": H.day_words(rule["chosen_at"]) if rule.get("chosen_at") else None},
+            "floors": [{"key": d["floor"]["key"], "label": d["floor"]["label"], "number": H.number_of(d["floor"]), "placed": len(d["sleeves"]), **missing_of(d), "not_placed": d["counts"]["not_placed"],
+                        "decide": len(d["trouble"]), "confirm": sum(1 for s in d["sleeves"] if s.get("doubt")), "ducts": (d.get("duct_info") or {}).get("counts"), "checked": bool((d.get("checked") or {}).get("framing")) and bool(d["sleeves"] or d.get("ducts") or d.get("outlets")), "questions": sum(q["id"] != "hole_rule" for q in d["questions"]), "dimensions": d["grids"]["status"] == "proven" and bool(d["sleeves"] or d.get("ducts") or d.get("outlets")),
+                        "outlets": len(d.get("outlets") or ()), "outlets_not_placed": (d.get("outlet_counts") or {}).get("not_placed", 0),
+                        "drawn": bool(d["frame"].get("ppi") and (d["sleeves"] or d.get("ducts") or d.get("outlets")))} for d in docs],
+            "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" for u in unnamed]}
+
+
+def missing_of(doc: dict) -> Dict[str, int]:
+    """What a crew cannot drill by yet: how many sleeves of a floor have no pipe size, and how many no known service."""
+    return {"no_size": sum(1 for s in doc["sleeves"] if not s["pipe_size"].get("inches")), "no_service": sum(1 for s in doc["sleeves"] if str(s["service"]).startswith("one of "))}
+
+
+def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
+    """The project's own rule, whether it is used or a person picked another: with it the screen can offer the way back."""
+    own = rule if rule.get("source") == "project_note" else rule.get("project_note")
+    return {k: own.get(k) for k in ("text", "sheet", "note", "quote")} if own else None
+
+
+def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
+    from lib import plan_sleeve_duct_sheet as DS, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H
+    datum = doc["grids"].get("datum")
+    c = doc.get("comparison")
+    key = doc["floor"]["key"]
+    at = {q["id"]: i for i, q in enumerate(_one_place(doc), 1)}
+    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "yes_no",
+              "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe")} for i, x in enumerate(q.get("choices") or (), 1)]}
+             for q in doc["questions"] if q["id"] != "hole_rule"]
+    said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
+            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "duct_rule") or str(a.get("floor")) == str(key)]
+    return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
+            "reason": doc.get("reason") if not (doc["sleeves"] or doc.get("ducts") or doc.get("outlets")) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
+            "tolerance": (doc.get("tolerance") or {}).get("text"),
+            "checked": {"framing": bool((doc.get("checked") or {}).get("framing")), "text": " ".join([H.clear_words(doc)[0], *H.not_held(doc)]), "not_held": H.not_held(doc)}, "opening_notes": list(doc.get("opening_notes") or ()), "not_in": list(doc["not_read"]), "grids_left_out": doc["grids"].get("left_out") or [],
+            "confirm": [{"sleeves": nos, "text": t} for nos, t in H.doubts(doc)], "settled": H.not_placed_groups(doc, True),
+            "decide": [{"no": t["no"], "text": t["text"], "sleeves": t["of"], "certain": bool(t.get("certain"))} for t in doc["trouble"]],
+            "ducts": DS.payload(doc), "not_placed": H.not_placed_groups(doc), "questions": asked, "answered": said,
+            "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "hole": H.hole_words(s),
+                         "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
+                         "decide": s["trouble"], "confirm": s.get("doubt") or []} for s in doc["sleeves"]],
+            **O.screen(doc),
+            "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
+                                                      "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ()),
+                                                      "outlets": len(c.get("outlets") or ()), "perhaps": len(c.get("perhaps") or ()), "ducts": len(c.get("ducts") or ())}}
+
+
+def places_of(doc: dict, kind: str) -> List[dict]:
+    """The places a question's picture numbers: the ends of one question (`ends`), or one place for each yes or no question (`yes_no`), in the order of the screen."""
+    if kind == "ends":
+        return next((q["choices"] for q in doc["questions"] if q["id"].startswith("ends:")), [])
+    return [{"at_pt": q["at_pt"], "at_pts": q.get("at_pts"), "service": ""} for q in _one_place(doc)]
+
+
+def _one_place(doc: dict) -> List[dict]:
+    return [q for q in doc["questions"] if not q["id"].startswith("ends:") and q.get("at_pt")]
+
+
+def nothing_to_draw(doc: dict) -> bool:
+    """A floor whose sheet would be empty: no sleeve, and no mark that could be shown on a plan of it. It is a line on the cover list instead."""
+    return bool(doc.get("no_plan")) or not doc["sleeves"] and not doc.get("ducts") and not doc.get("outlets") and not (doc["frame"].get("ppi") and any(n.get("at_pt") and n.get("mark") for n in doc["not_placed"]))
+
+
+def cover(docs: Sequence[dict], meta: dict) -> bytes:
+    from lib import plan_sleeve_sheet as H
+    from lib.plan_sleeve_pdf import write
+    return write([H.cover_page(docs, meta)], f"Sleeve shop drawing, floors without a drawing, {meta.get('project') or 'project'}", H.DRAFT)
+
+
+def backgrounds(doc: dict) -> List[dict]:
+    """The duct and sprinkler sheets of a floor that lie on its plan: they draw the rooms in grey as a plumbing sheet does."""
+    return [s for s in (doc.get("duct_info") or {}).get("sheets") or () if s.get("used") and s.get("lineup") and s.get("page_id")]
+
+
+def under_ids(doc: dict) -> List[str]:
+    """The pages whose kept lines may lie under a floor's sleeves."""
+    return [str(s["page_id"]) for s in list(doc["sheets_used"]) + backgrounds(doc) if s.get("page_id")]
+
+
+def drawn(doc: dict, under: Dict[str, bytes], meta: dict) -> Dict[str, Any]:
+    """One floor's sheets: {"pdf", "titles", "plan"} where `plan` is the box of the plan on the first sheet, None when it has none."""
+    from lib import plan_sleeve_sheet as H
+    from lib.plan_sleeve_pdf import write
+    s = H.sheets(doc, under, meta)
+    box = None
+    if s["plan"] is not None:
+        x0, y0, x1, y1 = s["plan"].on
+        p = s["pages"][0]
+        box = (max(x0 - H.AROUND, H.EDGE), max(y0 - H.AROUND, H.EDGE + H.BAND), min(x1 + H.AROUND, p.w - H.EDGE - H.STRIP), min(y1 + H.AROUND, p.h - H.EDGE))
+    return {"pdf": write(s["pages"], f"Sleeve shop drawing, {doc['floor']['label']}, {meta.get('project') or 'project'}", H.DRAFT), "titles": s["titles"], "plan": box, "conflicts": len(s["conflicts"])}
+
+
+def joined(pdfs: Iterable[bytes]) -> bytes:
+    """Several floors' files as one."""
+    import io
+    import pypdfium2 as pdfium
+    out = pdfium.PdfDocument.new()
+    try:
+        for b in pdfs:
+            f = pdfium.PdfDocument(b)
+            try:
+                out.import_pages(f)
+            finally:
+                f.close()
+        buf = io.BytesIO()
+        out.save(buf)
+        return buf.getvalue()
+    finally:
+        out.close()
+
+
+__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "list_payload", "floor_payload",
+           "drawn", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

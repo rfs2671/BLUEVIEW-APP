@@ -1,7 +1,7 @@
 """A made-up building office with a stand-in clock: whole runs, from the tap on Upload to the last
 question, of many sizes and speeds. Nothing here reads lib.plan_eta: how long things take in this
-world is drawn from the spread of the LIVE measurements (2026-12-17 to 12-24), not from the figures the
-estimate believes, so the estimate can be wrong here.
+world is drawn from the spread of the MEASUREMENTS (live 2026-12-17 to 12-24; the steps of the reading on
+four real sets, 2026-12-25 and 26), not from the figures the estimate believes, so the estimate can be wrong here.
 
 World(seed).facts(t) is what a server would know at second t - never what is still to happen."""
 from __future__ import annotations
@@ -11,24 +11,42 @@ import math
 import random
 
 LETTERS = ("a", "a", "s", "p", "m", "p", "a", "s")
-#: seconds one unit of a reading step took in the live run of 110 pages, by sheet, page or megabyte
-LIVE = {"door": 3, "sheet_scope": 13, "floors": 21, "openings": 7, "takeoff": 9, "plan_only": 6,
-        "areas": 1.9, "walls": 1.4, "stairs": 2.5, "voids": 6.0, "set_questions": 1.0,
-        "set_health": 0.8, "stacks": 14, "plumbing": 3.5, "structure": 3, "model3d": 5, "clash": 9.3,
+#: seconds one unit of a reading step took, by sheet, page or megabyte: the middle of the four sets, each set the middle
+#: of its runs (pipes 96, 44, 30 and 27 s a page; structure 29, 19, 16 and 12; sleeves 46, 37, 28 and 18; clash 15, 5.7, 4.6 and 0.7)
+LIVE = {"door": 3, "sheet_scope": 13, "floors": 21, "openings": 21, "takeoff": 9, "plan_only": 6,
+        "areas": 1.9, "wall_legend": .4, "walls": 20, "stairs": 1.5, "voids": 9.5, "set_questions": 1.0,
+        "set_health": 0.8, "stacks": 44, "plumbing": .4, "structure": 18.8, "model3d": 8, "clash": 4.1, "sleeves": 31,
         "writing": 0.03}
+#: the steps that take longer the more is drawn on a sheet, all of them on the same sets; and how far one set's step
+#: lies from the others beside that (of the logarithm): what there is to compare is a set's own
+DRAWN = ("floors", "openings", "walls", "voids", "stacks", "structure", "model3d", "clash", "sleeves")
+DENSE, MOOD = .25, {"clash": .8, "model3d": .45, "plumbing": .6}
+
+
+def bigger(s, pages):
+    """on the sets of 49 and 59 pages these steps took .7 of the middle for each sheet, on those of 110 and 173 1.3 and 1.6"""
+    return (pages / 90) ** .5 if s in ("walls", "voids", "stacks", "structure", "sleeves") else 1.0
 PER_SHEET = {"sheet_scope": .1, "floors": .25, "openings": .25, "takeoff": .22, "plan_only": .04}
-ORDER = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "areas", "walls", "stairs",
-         "voids", "set_questions", "set_health", "stacks", "plumbing", "structure", "model3d", "clash", "writing")
-UNIT = {"door": "one", "areas": "a", "walls": "a", "stairs": "a", "voids": "a", "set_questions": "one",
+ORDER = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "areas", "wall_legend", "walls",
+         "stairs", "voids", "set_questions", "set_health", "stacks", "plumbing", "structure", "model3d", "clash", "sleeves",
+         "writing")
+UNIT = {"door": "one", "areas": "a", "wall_legend": "all", "walls": "a", "stairs": "a", "voids": "a", "set_questions": "one",
         "set_health": "mb", "stacks": "p", "plumbing": "p", "structure": "s", "model3d": "a", "clash": "sp",
-        "writing": "all"}
+        "sleeves": "p", "writing": "all"}
 #: what the pass tells while a step runs: a count of a known total from the step's own loop (lib.plan_pass_progress
 #: substep), or only the drawings it opened, by what for (looked). Held to server.py by
 #: test_the_set_run_tells_the_whole_truth.
-TICKS = ("set_health", "stacks", "clash")
+TICKS = ("set_health", "stacks", "structure")
 LOOKS = {"voids": ("drawings looked at",), "stacks": ("drawings looked at",), "plumbing": ("drawings looked at",), "structure": ("drawings looked at",),
+         "clash": ("drawings looked at",), "sleeves": ("drawings looked at",), "wall_legend": ("drawings looked at",),
          "areas": ("drawings looked at",), "walls": ("drawings looked at",), "stairs": ("drawings looked at",),
          "model3d": ("floor plans lined up", "floor plans checked for doors")}
+
+
+def _revs(stages):
+    """these runs are of today's code"""
+    from lib import plan_eta
+    return plan_eta.revs(stages) if hasattr(plan_eta, "revs") else {}
 
 
 class World:
@@ -43,7 +61,8 @@ class World:
         self.server = math.exp(r.uniform(math.log(.6), math.log(1.8)))       # how slow our processor is today
         self.service = math.exp(r.uniform(math.log(15), math.log(60)))       # seconds a call
         self.wave = (r.uniform(0, .25), r.uniform(1200, 6000), r.uniform(0, 6.3))
-        self.stage_mood = {s: math.exp(r.gauss(0, .28)) for s in LIVE}       # one set's own nature
+        dense = r.gauss(0, DENSE)                                            # one set's own nature
+        self.stage_mood = {s: math.exp(r.gauss(0, MOOD.get(s, .28)) + (dense if s in DRAWN else 0)) for s in LIVE}
         self.files, left = [], n
         while left > 0:
             k = min(left, max(1, int(r.gauss(n / 5, n / 12))))
@@ -71,12 +90,13 @@ class World:
             day = self.server * math.exp(r.gauss(0, .15))
             u = {"a": r.randint(4, 50), "p": r.randint(3, 40), "s": r.randint(3, 40), "all": r.randint(20, 180), "one": 1}
             u["sp"], u["mb"] = u["s"] + u["p"], u["all"] * r.uniform(1, 2.4)
-            secs, units = {}, {}
+            secs, units, dense = {}, {}, r.gauss(0, DENSE)
             for s in ORDER:
                 cnt = max(1, round(u["a"] * PER_SHEET[s])) if s in PER_SHEET else u[UNIT[s]]
-                units[s] = cnt
-                secs[s] = cnt * LIVE[s] * day * math.exp(r.gauss(0, .28))
-            runs.append({"result": "ok", "stage_seconds": secs, "stage_units": units, "weighed": True})
+                units[s] = cnt * bigger(s, u["all"])
+                secs[s] = units[s] * LIVE[s] * day * math.exp(r.gauss(0, MOOD.get(s, .28)) + (dense if s in DRAWN else 0))
+            runs.append({"result": "ok", "stage_seconds": secs, "stage_units": units, "weighed": True,
+                         "stage_revs": _revs(secs)})
             calls.append(math.exp(r.uniform(math.log(15), math.log(60))))
             opens.append(2.4 * day)
         return {"other_runs": runs, "call_s": calls, "open_s": opens, "own_runs": []}
@@ -140,7 +160,7 @@ class World:
         self.planned = {}
         for s in ORDER:
             cnt = max(1, round(c["a"] * PER_SHEET[s])) if s in PER_SHEET and c["a"] else 0 if s in PER_SHEET else n[UNIT[s]]
-            each = LIVE[s] * self.server * self.stage_mood[s]
+            each = LIVE[s] * self.server * self.stage_mood[s] * bigger(s, len(everything))
             if s in PER_SHEET:
                 self.planned[s] = cnt
                 for i in range(cnt):
@@ -233,7 +253,7 @@ class World:
                           "elapsed_s": t - cur[1]}
         elif cur and cur[0] in LOOKS:
             what, gone = LOOKS[cur[0]], (t - cur[1]) / (cur[2] - cur[1]) * .999
-            n = max(1, round(self.units.get(UNIT[cur[0]], 1) * self.looks))       # not every page is opened, some twice
+            n = max(1, round(dict(self.units, sp=self.units["s"] + self.units["p"]).get(UNIT[cur[0]], 1) * self.looks))       # not every page is opened, some twice
             each = [int(n * min(1.0, max(0.0, gone * len(what) - i))) for i in range(len(what))]
             i = min(len(what) - 1, int(gone * len(what)))
             if sum(each):

@@ -25,7 +25,7 @@ import test_beta_plan_files_followup as F  # noqa: E402
 import lib.plan_glyph_pass  # noqa: E402
 import lib.plan_page  # noqa: E402
 from lib import drawing_files, plan_derive, plan_only, plan_pass_progress, plan_sheet_roles  # noqa: E402
-from lib import plan_openings, plan_plumbing_fixtures, plan_stacks, plan_structural  # noqa: E402
+from lib import plan_clash, plan_openings, plan_plumbing_fixtures, plan_sleeves, plan_stacks, plan_structural  # noqa: E402
 from lib import run_queue  # noqa: E402
 from lib.plan_walls import COLLECTION as WALLS  # noqa: E402
 
@@ -339,7 +339,27 @@ class TheCountsAreRefusedByTheReadingsOwnTest(unittest.TestCase):
         return (plan_derive.looks_like_a_mechanical_plan(page)
                 or plan_sheet_roles.classify_sheet(page)["discipline"] in ("A", "M")
                 or n.startswith(("A", "M-"))        # the schedules' sheets
+                or self.opened_for_its_marks(page)
                 or any(plan_only.is_family_plan(page, name) for name in plan_only.PLAN_ONLY))
+
+    def opened_for_its_marks(self, page):
+        """The door and window schedules are read off the sheet itself, whatever its number: that step, asked."""
+        opened = []
+
+        def open_page(p):
+            opened.append(p)
+            raise ValueError("only whether it is opened is asked")
+
+        with patch.object(plan_openings, "log"):
+            plan_openings.page_schedules([page], open_page)
+        return bool(opened)
+
+    def test_a_door_schedule_on_any_sheet_is_one_the_counts_stand_on(self):
+        for n in (None, "ID-600", "S-101.00", "102", "A-400.00"):
+            page = {"sheet_number": n, "sheet_title": "DOOR SCHEDULE", "page_number": 1, "file_hash": "h"}
+            self.assertTrue(self.opened_for_its_marks(page), n)
+            self.assertTrue(server._symbol_sheets([("filed", [page])]), n)
+        self.assertFalse(self.opened_for_its_marks({"sheet_number": "S-101.00", "sheet_title": "COLUMN SCHEDULE"}))
 
     def test_they_never_part(self):
         apart = []
@@ -381,7 +401,10 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
             for step in (lambda: plan_openings.page_schedules(pages, open_page),
                          lambda: plan_plumbing_fixtures.run_plumbing(tracks, open_page),
                          lambda: plan_stacks.run_stacks(tracks, open_page, reader=lambda _png: []),
-                         lambda: plan_structural.run_tracks(tracks, open_page)):
+                         lambda: plan_structural.run_tracks(tracks, open_page),
+                         lambda: plan_sleeves.read_sleeve_sheets(tracks, open_page, look=lambda _p: object()),
+                         lambda: plan_sleeves.sheet_facts(tracks, open_page, ()),
+                         lambda: plan_clash.opening_facts(tracks, open_page)):
                 try:
                     step()
                 except Exception:           # the page it opened is a stand-in
@@ -399,7 +422,8 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
                 patch.object(plan_plumbing_fixtures, "read_plan", lambda *_a: dict(fixtures)):
             for n, t in itertools.product((*NUMBERS, "P-501.00", "S-301.00", "A-101"),
                                           (*TITLES, "RISER DIAGRAM", "SHEAR WALL SCHEDULE", "1ST FLOOR PLUMBING PLAN",
-                                           "FOURTH FLOOR", "ENLARGED PLANS")):
+                                           "FOURTH FLOOR", "ENLARGED PLANS", "4TH FLOOR SLEEVES", "STEEL DETAILS",
+                                           "5TH-7TH FLOOR PLAN", "ROOF AND BULKHEAD PLAN")):
                 page = {"sheet_number": n, "sheet_title": t}
                 if self.opened(page):
                     found += 1
@@ -410,8 +434,12 @@ class TheSheetsTheOtherStepsOpenAreKnownBefore(unittest.TestCase):
 
     def test_a_sheet_none_opens(self):
         for n, t in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
-                     ("S-501.00", "STEEL DETAILS"), ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
+                     ("E-101.00", "ELECTRICAL FLOOR PLAN"), (None, None)):
             self.assertFalse(plan_derive.a_step_opens({"sheet_number": n, "sheet_title": t}), (n, t))
+
+    def test_every_structural_sheet_is_opened(self):
+        """Any of them may print the column schedule, whatever its title says (lib.plan_columns_by_mark)."""
+        self.assertTrue(plan_derive.a_step_opens({"sheet_number": "S-501.00", "sheet_title": "BRACED FRAME ISOMETRIC"}))
 
 
 class EveryEndOfARunIsKnown(unittest.TestCase):

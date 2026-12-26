@@ -64,11 +64,11 @@ punctuation, English, Spanish or Yiddish mixed, voice-note transcripts.
 Reply with ONE JSON object, nothing else:
 {"action": one of "add_job" | "add_sub" | "add_person" | "set_punch_contact" | "set_setting"
             | "undo" | "unsupported" | "none",
- "address": street address of a NEW job, as written ("9 menahan st"),
+ "address": street address of a NEW job, as written ("9 cedar st"),
  "borough": "Manhattan" | "Brooklyn" | "Queens" | "Bronx" | "Staten Island" if they said one,
  "zip": 5-digit ZIP if they said one,
- "job": the EXISTING job they mean, as they said it ("588", "thomas boyland"),
- "company": a subcontractor company's name ("Power Direct"); "GC team" when they say "our"/"we",
+ "job": the EXISTING job they mean, as they said it ("412", "elm street"),
+ "company": a subcontractor company's name ("Bright Electric"); "GC team" when they say "our"/"we",
  "trade": the sub's trade in one or two words ("electrical", "plumbing"),
  "name": a person's name,
  "role": the person's role if said ("super", "foreman", "pm"),
@@ -82,14 +82,14 @@ Reply with ONE JSON object, nothing else:
  "what": for "unsupported", the thing they asked in 2-4 words}
 Leave out keys you do not know. Never invent a value they did not say.
 
-- add_job: a new job / address to start tracking. "add 9 menahan", "we got a new job on 9 menahan
-  st", "start tracking 588 thomas boyland", "nuevo trabajo en 9 menahan".
-- add_sub: a company working on a job. "put power direct on 588 they're the electrician".
+- add_job: a new job / address to start tracking. "add 9 cedar", "we got a new job on 9 cedar
+  st", "start tracking 412 elm street", "nuevo trabajo en 9 cedar".
+- add_sub: a company working on a job. "put bright electric on 412 they're the electrician".
 - add_person: someone's name and number. "chris is our super his number is 718 555 1234".
-- set_punch_contact: who gets a sub's punch lists. "dov handles punch for power direct".
-- set_setting: "stop bugging people on weekends at 588" -> rest, days ask, off true, job 588;
+- set_punch_contact: who gets a sub's punch lists. "sam handles punch for bright electric".
+- set_setting: "stop bugging people on weekends at 412" -> rest, days ask, off true, job 412;
   "shabbos only" -> days shabbos; "sundays too" / "whole weekend" -> days both;
-  "start sending punch lists for real at 588" -> punch_sends live.
+  "start sending punch lists for real at 412" -> punch_sends live.
 - undo: "undo that", "never mind", "wait no", "cancel", "olvídalo".
 - unsupported: anything else they want CHANGED (delete a job, remove a user, rename...).
 - none: a question or anything that is not a request to change something."""

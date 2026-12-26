@@ -105,6 +105,10 @@ def next_id(x) -> str:
     return f"{x}{NEXT}"
 
 
+#: beside "Read, 3 pages" of a file whose pages opened with no words the app could read (the same is said by plan-scan-check)
+NO_WORDS = "The app could not read any words on it."
+
+
 def real_id(x) -> str:
     return str(x).removesuffix(NEXT)
 
@@ -213,13 +217,14 @@ def _advice(rec: dict, admin: Optional[bool], linked: bool) -> dict:
 def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
                admin: Optional[bool] = True, linked: bool = True,
                unopened: int = 0, unrendered: int = 0, tried_out: int = 0,
-               failed: Optional[int] = None) -> dict:
+               failed: Optional[int] = None, no_words: int = 0) -> dict:
     """What one file says about itself: reading, read, waiting, not used or
     failed, with the words a person reads and what to do next. `job` is its
     plan_index_jobs row, `pages` how many of its pages are indexed complete,
     `unopened` how many are not (`unrendered` of those could not be drawn,
     `tried_out` of those are not tried again, `failed` of those had a reading that
     failed: the others are being read now or wait for it; None: all of them failed),
+    `no_words` on how many of the complete ones no words could be read,
     `admin` whether the reader can press Sync and delete. Of the unopened ones,
     `job`'s `service_pages` wait for the reading service: never the drawing's fault."""
     advice = _advice(rec, admin, linked)
@@ -244,7 +249,7 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
         return {**_state("not_used", "Not a drawing: this is a LeveLog report"), "own_report": True}
     # over the company's daily page limit: waiting, not left out
     waiting = str((rec.get("index_status") or {}).get("reason") or "") if skipped == WAITING else ""
-    if skipped and skipped != WAITING:
+    if skipped and skipped != WAITING and (job or {}).get("status") not in ("queued", "running"):    # (it is being read after all)
         return _state("not_used", "Not read: its sheets seem to be in other files already. It is not in these numbers.")
     status = (job or {}).get("status")
     if status == "failed":
@@ -314,6 +319,9 @@ def read_state(rec: dict, job: Optional[dict] = None, pages: int = 0, *,
                          f"Read {pages} of {pages_words(pages + unopened)}. "
                          f"{pages_words(unopened)} could not be {what}.", next_step, pages),
                 "missing": unopened}
+    if pages and no_words >= pages:     # opened, and nothing on it can be counted
+        return _state("read", f"Read, {pages_words(pages)}. {NO_WORDS}",
+                      "If it is a drawing, upload the original PDF.", pages)
     if pages:
         return _state("read", f"Read, {pages_words(pages)}", "", pages)
     if status == "done":
@@ -605,7 +613,7 @@ def changed_sentence(when: Optional[datetime]) -> str:
 # ── the sentence on a download ───────────────────────────────────────────────
 
 def stamp_page(html: str, sentence: Optional[str]) -> str:
-    """The "What to order" page with the sentence first."""
+    """The "Takeoff" page with the sentence first."""
     if not sentence:
         return html
     box = ('<p style="border:2pt solid #b45309;padding:8pt;font-size:13pt;font-weight:bold">'

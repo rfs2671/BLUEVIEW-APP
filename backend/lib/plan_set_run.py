@@ -57,12 +57,13 @@ STEPS = (
     ("open", "Opening the drawings", ("open",)),
     ("sheets", "Reading every sheet", ("pages",)),
     ("plans", "Reading the floor plans", ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only",
-                                         "seeding", "areas", "walls", "stairs", "voids", "set_questions")),
+                                         "seeding", "areas", "wall_legend", "walls", "stairs", "voids", "set_questions")),
     ("agree", "Checking that the drawings agree with each other", ("set_health",)),
     ("pipes", "Finding pipes that run through floors", ("stacks", "plumbing")),
     ("structure", "Reading the structure", ("structure",)),
     ("model", "Building the 3D model", ("model3d",)),
     ("clash", "Looking for clashes and sleeves", ("clash",)),
+    ("sleeves", "Drawing the sleeves of each floor", ("sleeves",)),
     ("saving", "Saving the results", ("writing",)),
     ("questions", "Getting the picture questions ready", ("questions",)),
 )
@@ -71,13 +72,14 @@ PLAN_WORDS = {
     "door": "Reading the door list", "sheet_scope": "Reading the sheets that show more than one floor",
     "floors": "Reading the rooms and tags of each floor", "openings": "Counting doors and windows",
     "takeoff": "Counting the items on each floor", "plan_only": "Counting what only the plans show",
-    "seeding": "Getting ready to measure", "areas": "Measuring the rooms", "walls": "Measuring the walls",
+    "seeding": "Getting ready to measure", "areas": "Measuring the rooms", "wall_legend": "Reading the list of wall types", "walls": "Measuring the walls",
     "stairs": "Reading the stairs", "voids": "Finding the openings in the floors",
     "set_questions": "Checking which drawings belong together",
 }
 STEP_OF = {piece: key for key, _w, pieces in STEPS for piece in pieces}
 WORDS = {key: words for key, words, _p in STEPS}
-INDEX_STEPS, READ_STEPS = ("send", "open", "sheets"), ("plans", "agree", "pipes", "structure", "model", "clash", "saving")
+INDEX_STEPS, READ_STEPS = ("send", "open", "sheets"), ("plans", "agree", "pipes", "structure", "model", "clash", "sleeves",
+                                                   "saving")
 
 
 def _n(n: Any, one: str, many: str) -> str:
@@ -281,7 +283,7 @@ def _now_words(sit: dict, est: dict, now: Optional[datetime] = None) -> Tuple[Op
         done, total = int(sub.get("done") or 0), int(sub.get("total") or 0)
         if sub.get("stage") == stage and total:
             what = {"set_health": "drawings checked", "stacks": "pipe tags read",
-                    "clash": "walls and frames compared with the pipes"}.get(stage, "done")
+                    "structure": "structural drawings read"}.get(stage, "done")
             detail = f"{min(done, total)} of {total} {what}"
         elif sub.get("stage") == stage and sub.get("of_what"):
             detail = f"{sub['of_what']} {one_of(sub['what']) if sub['of_what'] == 1 else sub['what']}"

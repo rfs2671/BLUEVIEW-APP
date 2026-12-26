@@ -62,6 +62,7 @@ import {
   spacing, borderRadius, typography, touchTarget, outdoor, outdoorShadow,
 } from '../src/styles/theme';
 import { opacity } from '../src/styles/tokens';
+import { backOr } from '../src/utils/goBack';
 
 export default function ConsentScreen() {
   const router = useRouter();
@@ -117,7 +118,7 @@ export default function ConsentScreen() {
       // BACK TO WHAT HE WAS DOING, with his entry intact. He then taps Sign
       // himself: agreeing must not apply a signature, because a signature
       // applied from a tap on a different button is not an intent to sign.
-      if (consentState(after) === READY) router.back();
+      if (consentState(after) === READY) backOr(router, '/');
     } catch (e) {
       if (alive.current) {
         setBusy(false);
@@ -153,7 +154,7 @@ export default function ConsentScreen() {
       <View style={[s.page, { paddingTop: insets.top }]}>
         <View style={s.header}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={() => backOr(router, '/')}
             style={s.headerBtn}
             accessibilityRole="button"
             accessibilityLabel={t('back')}
@@ -261,7 +262,7 @@ export default function ConsentScreen() {
                 )}
 
                 <Pressable
-                  onPress={() => router.back()}
+                  onPress={() => backOr(router, '/')}
                   style={s.tertiary}
                   accessibilityRole="button"
                 >

@@ -24,6 +24,23 @@ export function feetInches(inches) {
   return `${ft}'-${whole}${f ? ` ${f}` : ''}"`;
 }
 
+/** What the walls would be, for the picker's line; null when a floor is left with none. `heights`: [{floors, floor_to_floor_in}]
+ * when the question's floors are not all the same height. */
+export function wallWords(floorToFloorIn, heights, whole, frac) {
+  if (!heights || heights.length < 2) {
+    const one = wallHeight(floorToFloorIn, whole, frac);
+    return one && `Walls would be ${one} tall (floor to floor ${feetInches(Number(floorToFloorIn))}).`;
+  }
+  const rows = heights.map((h) => ({ floors: h.floors, inches: Number(h.floor_to_floor_in), wall: wallHeight(h.floor_to_floor_in, whole, frac) }));
+  if (rows.some((r) => !r.wall)) return null;
+  if (rows.length > 3) {
+    const by = [...rows].sort((a, b) => a.inches - b.inches);
+    return `Walls would be ${by[0].wall} to ${by[by.length - 1].wall} tall, by floor.`;
+  }
+  const said = rows.map((r) => `${r.wall} on ${r.floors}`);
+  return `Walls would be ${said.slice(0, -1).join(', ')} and ${said[said.length - 1]}.`;
+}
+
 /** the wall height a slab leaves, or null when it leaves none */
 export const wallHeight = (floorToFloorIn, whole, frac) => {
   const deck = Number(floorToFloorIn) - (whole + frac);

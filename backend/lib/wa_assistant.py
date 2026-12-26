@@ -246,7 +246,7 @@ def parse_menu_choice(body: Any, count: int) -> Optional[int]:
 
 
 #: A message that asks nothing and names no job (not "Which job?").
-NOT_A_QUESTION_TEXT = "Not sure what you need. Ask me about a job, e.g. \"what's open at 588?\""
+NOT_A_QUESTION_TEXT = "Not sure what you need. Ask me about a job, e.g. \"what's open at 12 Main St?\""
 MENU_AGAIN_TEXT = "Reply with the number or the address — or \"never mind\"."
 NUDGE_TEXT = "I'm here. Ask about a job and I'll check it."
 

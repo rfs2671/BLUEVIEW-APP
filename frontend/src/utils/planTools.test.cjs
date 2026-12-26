@@ -46,6 +46,11 @@ ok(m.tracks[0].track === 'post_co' && m.tracks[1].track === 'filed', 'the latest
 ok(m.tracks[1].label === 'Drawings filed with the city' && m.tracks[0].label === 'Latest drawings (after changes)', 'each set is named in plain words');
 const nd = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', not_drawn: [{ kind: 'wall', what: 'Walls', why: 'no wall layers' }, { what: 'x' }], scale: 'Sizes follow the 3/16" scale.' }] });
 ok(nd.tracks[0].notDrawn.length === 1 && nd.tracks[0].notDrawn[0].what === 'Walls' && nd.tracks[0].scaleNote === 'Sizes follow the 3/16" scale.', 'what the model leaves out and the scale sentence come through, junk dropped');
+{
+  const t = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', door_marks: [{ level: 'FLOOR_1', marked: 17, drawn: 3 }, { marked: 2 }, null], levels: { shown: [{ level: 'CELLAR', label: 'Cellar' }, {}] } }] }).tracks[0];
+  ok(t.doorMarks.length === 1 && t.doorMarks[0].marked === 17 && t.doorMarks[0].drawn === 3, 'how many doors the drawings mark and how many are drawn comes through, junk dropped');
+  ok(t.levels.shown.length === 1 && t.levels.shown[0].label === 'Cellar', 'and the floors\' own names');
+}
 ok(M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', typical: ['Floors 5, 6, 7 share one plan, A-105.00: it is one drawing, shown on each of them.', 3] }] }).tracks[0].typical.length === 1, 'the typical-floor sentences come through, junk dropped');
 ok(M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u' }] }).tracks[0].notDrawn.length === 0, 'an older answer leaves out nothing it did not say');
 ok(m.tracks[0].refused[0].why === 'no section printed' && m.tracks[0].heightsBasis === 'printed elevations',
@@ -91,8 +96,8 @@ ok(M.toCheckLine(8) === '8 to check' && M.toCheckLine(0) === 'Nothing to check',
 
 // ── the words ────────────────────────────────────────────────────────────────
 ok(M.clashStatusLabel('flag') === 'An engineer should look at this one', 'flag wording');
-ok(M.clashStatusLabel('within_tolerance') === 'Probably fine, check on site', 'within-margin wording');
-ok(M.levelLabel('FLOOR_2') === 'Floor 2' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === 'Level 3'
+ok(M.clashStatusLabel('within_tolerance') === 'Check on site', 'within-margin wording');
+ok(M.levelLabel('FLOOR_2') === '2nd floor' && M.levelLabel('MEZZANINE') === 'Mezzanine' && M.levelLabel('3') === '3rd floor'
   && M.levelLabel(null) === 'No level', 'level labels');
 ok(M.lengthWords(3.5) === '3 1/2 in' && M.lengthWords(18) === '1 ft 6 in' && M.lengthWords(12) === '1 ft' && M.lengthWords(30.25) === '2 ft 6 1/2 in'
   && M.lengthWords(null) === '' && M.lengthWords(-1) === '', 'lengths are said in feet and inches');
@@ -107,20 +112,55 @@ ok(M.setOptions(['filed', 'post_co']).map((o) => o.label).join() === 'Latest dra
 ok(M.defaultSet(['filed', 'post_co']) === 'post_co' && M.defaultSet(['filed']) === 'filed' && M.defaultSet([]) === null, 'the default is the latest drawings when there are any');
 
 // ── a problem, in a line ─────────────────────────────────────────────────────
+// What the server really sends: drawing numbers, the machine's own floor names, an object as the basis, an engineer's note.
+{
+  const real = (a, b, x) => M.normalizeClash({ status: 'ready', items: [{ id: 'q', level: 'FLOOR_1', track: 'post_co', a, b, where: 'A-900.00 FLOOR_1 (post_co)', status: 'flag',
+    note: 'flag for engineer review: 31 drawn piece(s) (15 straight, 16 curved); margins S->A 1.679, P->A 3.489', overlap_in: 4.4, sheets: ['S-901.00', 'A-900.00'],
+    pair_basis: { level: 'FLOOR_1', a: 'x' }, counts: { runs: 2, risers: 1 }, ...x }] }).items[0];
+  const says = (a, b) => M.meetsLine(real(a, b));
+  const want = [
+    ['S-901.00 SW 1 (shear wall)', 'P-901.00 sanitary pipe', 'Shear wall SW 1 meets a sanitary pipe'],
+    ['S-901.00 SW 1 (shear wall) hold-down zone (end posts)', 'P-901.00 vent pipe', 'Shear wall SW 1 (its tied-down end) meets a vent pipe'],
+    ['SW 3 braced frame', 'P-901.00 stacks', 'Steel brace SW 3 meets pipes going up through the floors'],
+    ['S-900.00 concrete shear wall', 'P-901.00, P-902.00 water pipe', 'Concrete shear wall meets a water pipe'],
+    ['Duct D-1', 'Beam B-4', 'Duct D-1 meets Beam B-4'], ['', '', 'Two things on the drawings meet'],
+  ];
+  for (const [a, b, line] of want) ok(says(a, b) === line, `${says(a, b)}`);
+  const one = real('S-901.00 SW 1 (shear wall)', 'P-901.00 vent pipe');
+  ok(M.whereWords(one) === '1st floor' && M.placeWords(one) === '', `where: ${M.whereWords(one)}`);
+  const rows = M.itemDetails(one).map((x) => `${x.label}: ${x.value}`).join(' | ');
+  ok(!/object|FLOOR_|flag for|margin|->/.test(rows) && /Pipes here: 2 running across, 1 going up/.test(rows) && /Drawings: S-901\.00, A-900\.00/.test(rows), rows);
+  const off = M.disagreeLine({ note: 'V-4 drawn 23.8 in off its stack position on P-904.00; other floors agree: V-4 sits 23.8 in from the position P-901.00 agree on (ruling 9)' });
+  ok(off === 'Pipe V-4 is drawn about 2 ft away from where the other floors show it. See drawing P-904.00.', off);
+  ok(M.disagreeLine({ note: 'something else' }) === '', 'a note it does not know makes no sentence');
+  const groups = M.groupByFloor([real('a', 'b'), real('c', 'd', { id: 'z', level: 'FLOOR_2' }), real('e', 'f', { id: 'y' })]);
+  ok(M.pageGroups(groups, 1)[0].flags === 2 && M.floorsLine(groups) === 'To check: 1st floor 2, 2nd floor 1.', M.floorsLine(groups));
+  const fine = { status: 'within_tolerance' };
+  const mixed = M.groupByFloor([real('a', 'b'), real('c', 'd', { id: 'z', ...fine }), real('e', 'f', { id: 'y', level: 'ROOF', ...fine })]);
+  ok(mixed.map(M.floorCount).join('|') === '1st floor: 1 for an engineer, 1 to check on site|Roof: 1 to check on site' && M.floorsLine(mixed) === 'To check: 1st floor 1.', `the floors add up to the number on the card: ${mixed.map(M.floorCount).join('|')}`);
+  const order = M.groupByFloor([real('a', 'b', { level: 'MEZZANINE' }), real('c', 'd', { id: 'z', level: 'FLOOR_4' })], ['FLOOR_1', 'FLOOR_4', 'MEZZANINE', 'ROOF']);
+  ok(order.map((g) => g.label).join() === '4th floor,Mezzanine', 'in the order the building has them, when the building is there');
+  const page = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  ok(/`\/project\/\$\{projectId\}`/.test(page) && !/`\/projects\/\$\{projectId\}`/.test(page) && /backOr\(router, /.test(page), 'Back goes to the job, on a screen that is there');
+  ok(/title="See the 3D building"/.test(page) && page.indexOf('title="See the 3D building"') < page.indexOf('<PlanQuestionsBanner'), 'the building can be opened from the top of the page');
+  ok(/title="See this floor in 3D"/.test(page) && /\{floorCount\(g\)\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
+}
 const itm = M.normalizeClash({ status: 'ready', items: [
   { id: 'a', level: 'FLOOR_2', track: 'filed', a: 'Duct D-1', b: 'Beam B-4', where: 'Gridline C/4, sheet M-102.00', status: 'flag',
     note: 'Overlap about 3.5 in.', overlap_in: 3.5, sheets: ['M-102.00', 'S-201.00'], pair_basis: 'both drawn on the same grid', residual_in: 0.4 }] }).items[0];
 ok(M.meetsLine(itm) === 'Duct D-1 meets Beam B-4', 'one line: what meets what');
-ok(M.whereWords(itm) === 'Floor 2, Gridline C/4', 'where, in words, without the drawing sheet');
+ok(M.whereWords(itm) === '2nd floor, Gridline C/4', 'where, in words, without the drawing sheet');
 const det = M.itemDetails(itm);
 ok(det.map((r) => r.label).join() === 'Where,How far they overlap,Drawings,Based on,Note' && det[1].value === '3 1/2 in' && det[2].value === 'M-102.00, S-201.00',
   'the numbers and sheets live under Details, in feet and inches');
 ok(!JSON.stringify(det).includes('0.4'), 'the leftover-gap number is not shown');
+const rec = M.normalizeClash({ status: 'ready', items: [{ id: 'a', status: 'flag', a: 'x', b: 'y', pair_basis: { s_basis: 'one', p: [] } }] }).items[0];
+ok(!JSON.stringify(M.itemDetails(rec)).includes('object Object'), 'a record of an older server is not printed as [object Object]');
 ok(M.itemDetails({}).length === 0, 'an item with nothing to say has no Details');
 const grp = M.groupByFloor([
   { id: '1', level: 'FLOOR_10', status: 'flag' }, { id: '2', level: 'FLOOR_2', status: 'within_tolerance' },
   { id: '3', level: 'FLOOR_2', status: 'flag' }, { id: '4', level: null, status: 'flag' }, { id: '5', level: 'ROOF', status: 'flag' }]);
-ok(grp.map((g) => g.label).join() === 'Floor 2,Floor 10,Roof,Floor not stated', 'grouped by floor, lowest first, floor-not-stated last');
+ok(grp.map((g) => g.label).join() === '2nd floor,10th floor,Roof,Floor not stated', 'grouped by floor, lowest first, floor-not-stated last');
 ok(grp[0].items.map((i) => i.id).join() === '3,2', 'inside a floor the ones to check come first');
 const pg = M.pageGroups(grp, 3);
 ok(pg.reduce((n, g) => n + g.items.length, 0) === 3 && pg.length === 2, 'paging cuts across floors');
@@ -133,7 +173,7 @@ const done = { running: false, last_written_at: '2026-12-15T10:00:00Z', rows: 5,
 const q1 = M.quantitiesCard({ load: 'ok', reading: rd(none), now: NOW });
 ok(q1.badge === 'Waiting for the drawings to be read' && q1.canOpen === false && q1.tone === 'idle', 'quantities: nothing read yet -> calm "waiting" line, not an error');
 const q2 = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'ok', data: { checked: 3, not_checked: 0 } } });
-ok(q2.badge === 'Ready: 3 items checked' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
+ok(q2.badge === 'Ready: 3 items read from the drawings' && q2.note === 'Updated Dec 15' && q2.canOpen, 'quantities: ready, with the date');
 ok(/Being made now/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: true, progress: { sheets_done: 1, sheets_total: 9 } }), now: NOW }).badge), 'quantities: reading now');
 ok(/did not finish/.test(M.quantitiesCard({ load: 'ok', reading: rd({ running: false, last_result: { result: 'failed' } }), now: NOW }).badge), 'quantities: a failed reading says so');
 ok(M.quantitiesCard({ load: 'loading' }).tone === 'wait' && M.quantitiesCard({ load: 'offline' }).badge === 'You are offline'
@@ -153,18 +193,39 @@ ok(/^Cannot be made from these drawings\. No walls, structure, rooms or pipes co
 const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', items: [
   { id: 'a', track: 'post_co', status: 'flag' }, { id: 'b', track: 'post_co', status: 'flag' }, { id: 'c', track: 'post_co', status: 'within_tolerance' }, { id: 'd', track: 'filed', status: 'flag' }] });
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
-ok(pc.badge === '2 to check' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
+ok(pc.badge === '2 to check, 1 to check on site' && pc.count === 2 && pc.note === 'Updated Dec 3' && pc.canOpen, 'problems card: the count for the chosen set only');
 ok(M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).badge === '1 to check', 'problems card: the other set has its own count');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).badge === 'None found', 'problems card: none found');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === 'Nothing to check',
-  'problems card: only "probably fine" items is nothing to check');
+const NONE = 'No problems found in what the app could check';
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).badge === NONE, 'problems card: none found');
+const onlyFiled = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['pipes against columns'], not_done: [] }] });
+ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).badge === 'These drawings were not compared' && M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'post_co', now: NOW }).tone === 'warn',
+  'problems card: a set the check never compared does not say none found');
+ok(M.problemsCard({ load: 'ok', clash: onlyFiled, set: 'filed', now: NOW }).badge === NONE, 'problems card: the compared set may say none found');
+// A SET WHOSE ROW SAYS THAT NO COMPARISON WAS MADE (it lacks a drawing) was not compared, on its own and beside a set that was
+for (const beside of [[], [{ track: 'filed', done: ['pipes against columns'], not_done: [] }]]) {
+  const none = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: [], not_done: ['pipes against columns'] }, ...beside] });
+  const c = M.problemsCard({ load: 'ok', clash: none, set: 'post_co', now: NOW });
+  ok(c.badge === 'These drawings were not compared' && c.tone === 'warn' && M.neverCompared(none, 'post_co'), 'problems card: a set with an empty list of comparisons was not compared');
+  const said = M.nothingFoundLine(none, 'post_co', 'Owner drawings');
+  ok(/were not compared/.test(said) && /other set/.test(said) === beside.length > 0, 'the list sends a person to the other set only when that one was compared');
+}
+// A FLOOR LINE THAT NAMES A PART LEFT OUT: the card and the list do not say that nothing is there
+for (const [status, words] of [['partial', '1 floor checked in part'], ['not_checked', '1 floor not checked'], ['full', '']]) {
+  const some = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }],
+    floors: [{ track: 'post_co', level: 'FLOOR_1', status, text: 'Floor 1: x.' }, { track: 'post_co', level: 'FLOOR_2', status: 'full', text: 'Floor 2: x.' }] });
+  const c = M.problemsCard({ load: 'ok', clash: some, set: 'post_co', now: NOW });
+  ok(words ? c.badge === `Nothing found yet, ${words}` && c.tone === 'warn' : c.badge === NONE && c.tone === 'info', `problems card: a floor that is ${status}`);
+  ok(M.nothingFoundLine(some, 'post_co', 'X') === (words ? 'Nothing found in what was checked of the x.' : `${NONE} of the x.`), `the empty list: a floor that is ${status}`);
+}
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).badge === '1 to check on site',
+  'problems card: places to check on site are counted, never called nothing');
 const pn = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'The last run could not finish. Why.' }), set: 'post_co', now: NOW });
 ok(pn.badge === 'Not ready yet: ' + M.FALLBACK_REASON && !pn.canOpen && pn.count === 0 && pn.detail === 'The last run could not finish. Why.',
   'problems card: not ready shows only a plain sentence (an unknown reason gets the safe one); the server\'s words are the detail');
 ok(pc.tone === 'warn' && M.problemsCard({ load: 'ok', clash: cl, set: 'filed', now: NOW }).tone === 'warn',
   'a problem count above 0 is amber (warn), never the green of all-good');
-ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'none'
-  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [] }), set: 'post_co', now: NOW }).tone === 'none',
+ok(M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [{ id: 'w', track: 'post_co', status: 'within_tolerance' }] }), set: 'post_co', now: NOW }).tone === 'warn'
+  && M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'post_co', done: ['pipes against columns'] }] }), set: 'post_co', now: NOW }).tone === 'info',
   'green only when there is nothing to check');
 const longWhy = 'The plan reading has not been run for this project yet, so there is nothing to build a model from at all.';
 const sr = M.shortReason(longWhy);   // still exported; the cards no longer cut anything
@@ -174,12 +235,13 @@ ok(M.fullReason(longWhy) === longWhy && M.fullReason('Short one.') === '', 'the 
 const mcLong = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)' }) });
 ok(!/\u2026|\.\.\./.test(mcLong.badge) && mcLong.badge.endsWith('3D building yet.') && mcLong.detail === '',
   'a card line is a whole sentence, never cut; a reason it understands needs no engineer text behind it');
-ok(M.marginLine('Moving any wall 1 in would change 3 of the 24 items listed.') === '3 of these 24 depend on less than an inch. Check those on site.'
-  && !/sensitivity|tolerance/i.test(M.marginLine('Sensitivity: tolerance 1 in')), 'the margin line, said plainly');
+ok(M.marginLine(3) === '3 of these places are closer than the error of lining the drawings up. Measure them on site.'
+  && ['Moving any wall 1 in would change 3 of the 24 items listed.', 'At 3-sigma of the registration residual', 0, null, undefined, {}, -1, 1.5].every((x) => M.marginLine(x) === ''),
+  'the margin line is built from a number; text the server wrote for the program is never shown');
 ok(M.shortDate('2026-12-15T10:00:00Z', NOW) === 'Dec 15' && M.shortDate('2025-03-02T10:00:00Z', NOW) === 'Mar 2, 2025' && M.shortDate('x', NOW) === null, 'short dates');
 
 // ── a tapped part ────────────────────────────────────────────────────────────
-ok(M.plainPart({ class: 'struct_post', level: 'FLOOR_2', tag: 'P1' }).name === 'Steel post P1' && M.plainPart({ class: 'struct_post', level: 'FLOOR_2' }).where === 'Floor 2', 'a post is a steel post');
+ok(M.plainPart({ class: 'struct_post', level: 'FLOOR_2', tag: 'P1' }).name === 'Steel post P1' && M.plainPart({ class: 'struct_post', level: 'FLOOR_2' }).where === '2nd floor', 'a post is a steel post');
 ok(M.plainPart({ class: 'wall_stud_line' }).name === 'Wall' && M.plainPart({ class: 'plumbing_stack' }).name === 'Plumbing stack' && M.plainPart({ kind: 'beam' }).name === 'Beam', 'plain names');
 ok(M.plainPart({ class: 'mystery_thing' }).name === 'Mystery thing' && M.plainPart(null).name === 'Part of the building' && M.plainPart({}).where === '', 'an unknown part is named from itself, never invented');
 
@@ -191,6 +253,21 @@ ok(M.classifyFailure(http(500)).state === 'failed' && M.classifyFailure(http(503
 ok(M.classifyFailure({ request: {}, message: 'Network Error', code: 'ERR_NETWORK' }).state === 'offline', 'no answer -> offline');
 ok(M.classifyFailure({ request: {}, response: { status: 0 }, message: 'Network Error', code: 'ERR_NETWORK' }).state === 'offline',
   'a browser network failure (response object with status 0) is offline, not a server failure');
+for (const slow of [{ code: 'ECONNABORTED', message: 'timeout of 120000ms exceeded' }, { code: 'ETIMEDOUT', message: '' }, { message: 'timeout of 25000ms exceeded' }]) {
+  const f = M.classifyFailure({ request: {}, ...slow });
+  ok(f.state === 'failed' && f.slow === true, `an answer that took too long is not "offline": ${slow.code || slow.message}`);
+}
+for (const load of ['failed', 'offline']) {
+  const q = M.quantitiesCard({ load: 'ok', reading: { hasData: true }, takeoff: { load, data: null } });
+  ok(q.retry === true && q.canOpen && !/not finished/.test(q.badge), `the counts that did not load can be asked for again, and the list is not called unfinished (${load})`);
+}
+{ // the seconds after a reading ends: the old "not read yet" is not said under "Drawings read on Dec 25"
+  const before = { loadState: 'ok', data: { status: 'not_ready', reason: 'The drawings have not been read yet.' } };
+  ok(M.loadOf(before) === 'ok' && M.loadOf({ ...before, again: true }) === 'loading' && M.modelCard({ load: M.loadOf({ ...before, again: true }), model: before.data }).badge === 'Checking...',
+    'an old "not read yet" is being checked while the new answer comes');
+  const real = { loadState: 'ok', again: true, data: { status: 'not_ready', reason: 'the printed level marks do not agree: x' } };
+  ok(M.loadOf(real) === 'ok' && M.loadOf({ loadState: 'failed' }) === 'failed' && M.loadOf(null) === undefined, 'any other answer stays on the screen');
+}
 ok(M.classifyFailure(new TypeError('x is not a function')).state === 'failed', 'a client-side throw is a failure, not "offline"');
 ok(/Not ready yet/.test(M.STATE_WORDS.unavailable) && !/error/i.test(M.STATE_WORDS.unavailable),
   '"not ready yet" does not call itself an error');
@@ -244,7 +321,9 @@ ok(/canUsePlanTools\(user\) \? \[\{ title: 'Takeoff & Model'[^\n]*\/plan-tools`/
 ok(/canUsePlanTools\(user\)/.test(screen) && /canRunPlanReading\(user\)/.test(screen), 'the screen holds the same gates');
 ok(/readingHero\(\{[^}]*mayRun[^}]*online: isOnline/.test(screen) && /const mayRun = canRunPlanReading\(user\)/.test(screen), 'the read button is behind the run gate and the connection');
 const web = read('src/components/ModelViewer.web.jsx');
-ok(/import\('three'\)/.test(web) && /import\('three\/examples\/jsm\/loaders\/GLTFLoader\.js'\)/.test(web), 'the 3D library is a dynamic import');
+// ONE DOOR: a second on-demand import of any piece of the library makes the bundler put it in the part EVERY page downloads.
+const warmSrc = read('src/components/modelViewerWarm.web.js');
+ok(/three = import\('\.\/modelViewerThree'\)/.test(warmSrc) && !/import\(\s*['"]three/.test(web) && /loadThree\(\)/.test(web), 'the 3D library is one dynamic import, through one door');
 const stat = /^\s*import[^;]*from\s+['"]three(\/[^'"]*)?['"]/m;
 const walk = (d, out = []) => {
   for (const n of fs.readdirSync(d, { withFileTypes: true })) {
@@ -254,9 +333,11 @@ const walk = (d, out = []) => {
   }
   return out;
 };
-const staticThree = [...walk(path.join(ROOT, 'src')), ...walk(path.join(ROOT, 'app'))]
-  .filter((p) => stat.test(fs.readFileSync(p, 'utf8')));
-ok(staticThree.length === 0, `no file imports three statically (that would be in everyone's bundle): ${staticThree.join(', ') || 'none'}`);
+const every = [...walk(path.join(ROOT, 'src')), ...walk(path.join(ROOT, 'app'))].map((p) => [path.relative(ROOT, p).replace(/\\/g, '/'), fs.readFileSync(p, 'utf8')]);
+const DOOR = 'src/components/modelViewerThree.js';
+const staticThree = every.filter(([p, s]) => p !== DOOR && (stat.test(s) || /import\(\s*['"]three/.test(s) || /from\s+['"][^'"]*modelViewerThree['"]/.test(s))).map(([p]) => p);
+ok(every.some(([p, s]) => p === DOOR && stat.test(s)) && every.filter(([, s]) => /import\(\s*['"][^'"]*modelViewerThree['"]/.test(s)).length === 1, 'the door is there and is opened from one place');
+ok(staticThree.length === 0, `no other file names the 3D library, or imports its door plainly (it would be in everyone's bundle): ${staticThree.join(', ') || 'none'}`);
 ok(!/from 'three/.test(read('src/components/ModelViewer.jsx')) && !/three/.test(read('src/components/ModelViewer.jsx').replace(/[^\n]*\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')),
   'the phone version has no 3D library');
 ok(/"three": "\d/.test(read('package.json')) && !/react-native-gl|expo-gl|expo-three/.test(read('package.json')),
@@ -280,10 +361,10 @@ const helperWords = [
   M.downloadErrorText(http(404)),
 ].join('\n');
 ok(!BANNED.test(helperWords.replace(/did not finish/g, '')), 'the helper wording never says a banned word');
-ok(/Drawings disagree with each other/.test(screen) && /What we could not check/.test(screen) 
+ok(/that don't match \(/.test(screen) && /What we could not check/.test(screen) 
   && /Which drawings\?/.test(screen) && /refused=\{track\.refused\}/.test(screen)
   && /More detail/.test(screen) && /Takeoff &amp; Model/.test(screen), 'the plain words Roy asked for are on the screen');
-ok(/seen3d && cardM\.canOpen \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
+ok(/const has3d = seen3d && cardM\.canOpen;/.test(screen) && /panel3d = has3d \?/.test(screen) && /useEffect\(\(\) => \{ if \(openCard === '3d'\) setSeen3d\(true\)/.test(screen),
   'the 3D viewer (and so three and the model file) mounts only after the 3D card is opened');
 ok(/useState\(false\);\s*\n\s*useEffect\(\(\) => \{ if \(openCard/.test(screen) && !/<ModelViewer[\s\S]{0,40}$/.test(screen.split('return (\n    <AnimatedBackground>')[0]),
   'nothing mounts the viewer before the screen has chosen what to show');
@@ -293,9 +374,9 @@ ok(/minHeight: 52/.test(planUi) && /minHeight: 48/.test(screen) && !/minHeight: 
 ok(!/horizontal/.test(screen), 'no sideways-scrolling rows (floor buttons wrap)');
 
 // ── floor to floor height, made-on dates, inconsistencies (coordinator additions) ─
-const made = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', summary: { flags: 1, within_tolerance: 0, sensitivity: 'A 1 in change flips 3 items.' },
+const made = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', summary: { flags: 1, within_tolerance: 0, sensitivity: 3 },
   items: [{ id: 'a', track: 'filed', status: 'flag' }], inconsistencies: [{ id: 'i1', level: 'FLOOR_3', track: 'filed', where: 'Stack S-2', note: 'off the other floors' }] });
-ok(M.shortDate(made.computedAt, new Date('2026-12-20')) === 'Dec 3' && made.summary.sensitivity === 'A 1 in change flips 3 items.', 'the date the list was made, and the margin line');
+ok(M.shortDate(made.computedAt, new Date('2026-12-20')) === 'Dec 3' && made.summary.closePlaces === 3 && !made.summary.sensitivity, 'the date the list was made, and the margin line');
 ok(made.inconsistencies.length === 1 && made.inconsistencies[0].where === 'Stack S-2' && made.items.length === 1, 'inconsistencies are kept apart from items');
 const stale = M.normalizeClash({ status: 'not_ready', reason: 'the last pass could not run the comparison', computed_at: '2026-01-01T00:00:00Z',
   items: [{ id: 'old', status: 'flag' }], inconsistencies: [{ id: 'o' }], not_checked: [{ what: 'Roof', why: 'standing limit' }] });
@@ -307,7 +388,7 @@ ok(M.shortDate(mm.tracks[0].madeOn, new Date('2026-12-20')) === 'Dec 4' && M.sho
 const ms = M.normalizeModel({ status: 'not_ready', reason: 'rebuild failed', made_at: '2026-01-01T00:00:00Z', tracks: [{ track: 'filed', url: '/old.glb' }] });
 ok(ms.status === 'not_ready' && ms.tracks.length === 0 && ms.madeOn === undefined && ms.reason === 'rebuild failed', 'a not_ready model never shows an old model');
 const scr = read('app/projects/[id]/plan-tools.jsx');
-ok(/Drawings disagree with each other/.test(scr), 'the screen has the disagreements section');
+ok(/that don't match \(/.test(scr), 'the screen has the disagreements section');
 // Roy 2026-12-15: wall square feet never come from the floor-to-floor height, so nothing on screen offers it.
 const allSrc = scr + read('src/utils/planTools.js');
 ok(!/square feet|floor height|Floor height|plan-settings|planSettings|floor_to_floor/i.test(allSrc.replace(/\/\/[^\n]*/g, '')),
@@ -360,10 +441,23 @@ const CENSUS = [
   'drawn below: the walls of the storey under this plan',
   'the pair is not shown to be one floor: S-101\'s printed title \'X\' does not name one level',
   'the track\'s S/A pairs state no one series offset',
-  'roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
-  'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'roof stacks and pipes are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
+  'only plumbing against the shear walls and braced frames of the structural plans is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'S-101 also draws 20 walls and 2 columns there, and no pipe is compared with them: only shear walls and braced frames are; standing in one of them: V-1 of P-101 in a column',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
+  'in a building of steel studs only its braced walls, posts, beams and bearing walls are compared; a pipe sleeve through a concrete wall or slab is not looked for',
+  'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the steel',
   'this is a plan-view comparison: no pipe\'s or frame\'s height is proven from the drawings, so a pipe drawn through a wall in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  // CONCRETE (lib/plan_clash_concrete.py CONCRETE_LIMITS, plan_sleeves refusals, not-checked reasons)
+  'the roof is checked only where the list shows it under what was checked, floor by floor; where it is not shown, no flag does not mean it is clear',
+  'reinforcing steel is not read from the drawings: a pipe near rebar is never flagged, and no flag or absence of a flag says anything about rebar',
+  'whether each sleeve or opening has an approved core or slab opening is not checked: a thing inside a drawn slab opening is not flagged, and one outside it is not flagged either',
+  'duct runs are not read; a duct opening is read only where the sleeve sheet draws one',
+  'this is a plan-view comparison: no pipe\'s, beam\'s or wall\'s height is proven from the drawings, so a pipe drawn across a beam in plan may pass above or below it. Every flag is for an engineer to look at, none is a finding',
+  'the plan\'s scale could not be read, so no distance in inches can be stated: not checked',
+  'the sleeve sheet is not read: the title \'ROOF FLOOR SLEEVES\' does not name exactly one floor',
+  'the sleeves are not placed on the plan: registration not usable: no single confident best peak',
+  'the sleeve reader failed (RuntimeError); no sleeve was read',
   'a re-index is in progress for this project; run the pass when it is done (GET .../plan-index/jobs/{job_id})',
   'a pass is already running',
   'The model has no file yet.',
@@ -448,13 +542,13 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   const page = read('app/projects/[id]/plan-tools.jsx');
   const parts = [...page.matchAll(/const \[\w+, (reload\w+)\] = usePart\(/g)].map((m) => m[1]);
   const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
-  ok(parts.length === 6 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
+  ok(parts.length === 7 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
   ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
   ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
-    && /\[(projectId, allowed|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
+    && /\[(projectId, allowed(, who, key)?|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
   ok(/const unchecked = reading\.hasData && filesPart\.data == null/.test(page), 'files that did not answer are said over older lists too, after a reading that failed');
   ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/setInterval\(/g) || []).length === 1
-    && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(quiet !== true\) setPart\(startPart\)/.test(page),
+    && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(!quiet\) setPart\(startPart\)/.test(page),
     'one look without an answer does not end the looking, and nothing flickers meanwhile');
   const filesPage = read('app/projects/[id]/files.jsx');
   ok(/drawingFiles\(projectId\)[\s\S]{0,200}?\.catch\(\(\) => \{ if \(live\) setDrawings\(\(d\) => \(\{ \.\.\.d, unanswered: true \}\)\); \}\)/.test(filesPage)
@@ -511,7 +605,7 @@ ok(/^Nothing could be counted from these drawings yet\./.test(qNone.badge || '')
 const qSome = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 12, not_checked: 40 }) });
 ok(/^Only some items could be counted: 12 counted, 40 left out/.test(qSome.badge) && !/Ready/.test(qSome.badge) && qSome.canOpen === true, 'truth 1: some checked -> the counts, as numbers');
 const qAll = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 1, not_checked: 0 }) });
-ok(qAll.badge === 'Ready: 1 item checked' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
+ok(qAll.badge === 'Ready: 1 item read from the drawings' && qAll.tone === 'ready', 'truth 1: everything checked -> plain ready, singular');
 const qLoad = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'loading', data: null } });
 ok(qLoad.tone === 'wait' && !/Ready/.test(qLoad.badge), 'truth 1: counts still loading -> never "Ready"');
 const qUnk = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: { load: 'unavailable', data: null } });
@@ -528,6 +622,10 @@ ok(qTrade.lines.length === 3 && qTrade.lines[0].startsWith('Doors and windows: 1
   'headline: one plain line per trade, printed areas of printed areas and types of types');
 const qTradeNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 9, by_trade: [BT[2]] }) });
 ok(/^Nothing could be counted from these drawings yet/.test(qTradeNone.badge) && qTradeNone.lines.length === 1, 'headline: no trade counted anything -> says so, with the trade line');
+// a count that is "at least" is listed above: the card never says nothing could be counted
+const AL = [{ trade: 'Doors and windows', text: 'Doors and windows: 0 of 5 types counted.', counted: 0, at_least: 3, of: 5, unit: 'types' }];
+const qLeast = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 9, by_trade: AL }) });
+ok(!/Nothing could be counted/.test(qLeast.badge) && /at least/.test(qLeast.badge) && !/Ready/.test(qLeast.badge), 'headline: only "at least" counts -> says so, never "nothing"');
 ok(M.tradeLines({}).length === 0 && M.tradeLines({ by_trade: [{ text: '' }, null] }).length === 0, 'headline: no list from an older server -> no lines');
 const wb = read('../backend/server.py');
 const routeAt = wb.indexOf('/takeoff-summary"');
@@ -616,10 +714,27 @@ ok(qSome.leftOut && qSome.leftOut.total === 40 && /<LeftOut /.test(scrU) && /Wha
 // 4. 3D / Problems after a finished reading.
 const BAILY_3D = 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)';
 const m4 = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: true });
-ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet\b/.test(m4.badge) && /add the drawing/.test(m4.badge) && m4.canOpen === false,
+ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet\b/.test(m4.badge) && /add a building section/.test(m4.badge) && m4.canOpen === false,
   'ux 4: a finished reading with no level marks says it CANNOT be made from these drawings, and the one next step');
 ok(/^Not ready yet/.test(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: false }).badge),
   'ux 4: before the reading finishes it stays "Not ready yet"');
+// The step that failed, and the drawings, when the server names them (plan_sheet_kind.no_structure_why).
+for (const [raw, want, never] of [
+  ["not run: no structural plan with a floor in its title was found: S-1 (FRAMING PLAN A), S-2 (FRAMING PLAN B)", /None of the structural plans says in its title which floor it is: S-1 \(FRAMING PLAN A\), S-2 \(FRAMING PLAN B\)\.$/, /could not be run/],
+  ["not run: no architect's plan with a floor in its title was found: A-1 (PLAN)", /None of the architect's plans says in its title which floor it is: A-1 \(PLAN\)\.$/, /could not be run/],
+  ["not run: no architect's plan was found in this set, so nothing could be placed on one", /No architect's floor plan was found in this set/, /could not be run/],
+  ["not run: no structural plan could be put on its architect's plan: no architectural plan in this track is titled ROOF (S-9 'ROOF')", /None of the structural plans could be laid on the architect's plan of the same floor\.$/, /track/],
+]) {
+  const reason = `the last pass on 2026-12-24 could not compare plumbing with structure: ${raw}`;
+  const got = M.plainReason(reason);
+  ok(want.test(got) && !never.test(got) && M.officeText(reason) === '', `the step that failed is said: ${got}`);
+  const p = M.permanentReason(reason);
+  ok(p && want.test(p.why) && p.next.length > 20, 'and what to do about it');
+}
+
+const NEW_3D = 'no level marks with elevations could be read in the project\'s drawings (it takes a section that prints the elevation of two named floors; heights between floors alone are not enough)';
+ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: NEW_3D }), finished: true }).badge === m4.badge
+  && M.plainReason(NEW_3D) === M.plainReason(BAILY_3D), 'the reason as the server words it now, and as older readings stored it, are said alike');
 const BAILY_CLASH2 = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
 const p4 = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: BAILY_CLASH2 }), set: null, finished: true });
 ok(/^Cannot be made from these drawings\. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them\./.test(p4.badge)
@@ -658,6 +773,252 @@ ok(/About 1 hour until it starts/.test(M.describePlanReading({ ...WAITING, queue
 ok(/Your drawings are next\. You can leave/.test(M.runOutcome({ started: true, queued: true, message: 'Your drawings are next.' }).text), 'queued: the tap answers with the place in line');
 ok(/restarted every time/.test(M.describePlanReading({ running: false, last_result: { result: 'failed', interrupted: true, gave_up: true } }).stoppedWords.body), 'given up: says the restarts and that the office knows');
 ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the screen keeps asking');
+
+// ── CONCRETE: a symbol-sized pipe says its size is not known; a typical plan says it counts for several floors;
+// the per-floor coverage reaches the screen in plain words.
+{
+  const cc = M.normalizeClash({ status: 'ready', summary: { flags: 1 }, items: [{
+    id: 'x', level: 'FLOOR_6', track: 't', a: '1 pipe riser (sanitary)', b: 'Concrete column', where: 'A-105 FLOOR_6',
+    status: 'flag', note: 'n', overlap_in: null, size_confirmed: false, typical_floors: ['5', '6', '7'] }],
+    coverage: [{ level: 'FLOOR_6', where: 'A-105', typical_floors: ['5', '6', '7'], checked: ['1 columns'], not_checked: ['rebar is not read'] }],
+    not_checked: [] });
+  const rows = M.itemDetails(cc.items[0]);
+  ok(rows.some((r) => r.label === 'Pipe size' && /Not known/.test(r.value)) && !rows.some((r) => r.label === 'How far they overlap'),
+    'concrete: a pipe drawn as a symbol claims no overlap and says its size is not known');
+  ok(rows.some((r) => r.label === 'Same on several floors' && /5, 6, 7/.test(r.value)), 'concrete: a typical plan says which floors it stands for');
+  ok(cc.coverage.length === 1 && cc.coverage[0].notChecked[0] === 'rebar is not read' && cc.coverage[0].typical.length === 3,
+    'concrete: the per-floor coverage reaches the screen');
+  const zero = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'z', a: 'a', b: 'b', status: 'within_tolerance', overlap_in: 0, floors_text: 'floors 2 to 7' }],
+    coverage_common: ['rebar is not read'] });
+  ok(!M.itemDetails(zero.items[0]).some((r) => r.label === 'How far they overlap') && zero.coverageCommon.length === 1 && zero.items[0].floorsText === 'floors 2 to 7',
+    'concrete: a touch with no overlap shows no overlap line; lines shared by every floor are said once');
+  ok(M.normalizeClash({ status: 'ready', summary: {}, items: [] }).coverage.length === 0, 'a steel list has no coverage section');
+  const sp = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 's', a: 'a', b: 'b', status: 'flag', story: ['On floor 2, a pipe is inside a wall.', '', 'Ask the engineer.'],
+      spot: { w_in: 100, h_in: 80, wall: [[0, 0], [10, 0], [10, 80], [0, 80]], pipes: [{ x: 5, y: 40, r: 1 }], sleeves: [] } },
+    { id: 't', a: 'a', b: 'b', status: 'flag', spot: { wall: 'x' } }] });
+  const pl2 = M.normalizeClash({ status: 'ready', summary: { headline: '1 place needs an engineer, 2 to check on site' }, items: [
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: '4 pipes drawn inside a concrete wall', place: 'Apartment 3F, near the room printed as KITCHEN', per_floor: [{ floor: '3', sheet: 'A-103', text: '4 drawn inside the wall' }] },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Near BATHROOM' }] });
+  const grp = M.groupByFloor(pl2.items);
+  ok(pl2.summary.headline.startsWith('1 place needs an engineer') && grp.length === 2 && /^Needs an engineer/.test(grp[0].label) && /^Check on site/.test(grp[1].label)
+     && M.meetsLine(pl2.items[0]) === '4 pipes drawn inside a concrete wall' && /^Apartment 3F/.test(M.whereWords(pl2.items[0]))
+     && M.itemDetails(pl2.items[0]).some((r) => r.label === 'Floor 3 (A-103)'),
+    'concrete: places read engineer first then check-on-site, with a plain title, a place in words and the per-floor facts behind More detail');
+  ok(sp.items[0].story.length === 2 && sp.items[0].spot && sp.items[0].spot.pipes.length === 1 && sp.items[1].spot === null && sp.items[1].story.length === 0,
+    'concrete: the plain-words story and the picture of the spot reach the screen; a malformed picture is dropped, not drawn');
+  // ROUND 3: concrete card wording, two counts, the pill, the detail rows and the picture flag; steel wording unchanged
+  const pl3 = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: 'Gas and water pipes drawn inside a concrete wall', place: 'Stair wall, by Corridor.',
+      story: ['3 pipes (2 on the 1st floor); the sleeve drawing shows no hole here.', 'Ask the engineer and the plumber which drawing is right.'],
+      detail: [{ label: 'Floors', value: 'Floors 1 to 7 and the roof.' }], crop: { page_id: 'p1' } },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall, by Bathroom.' }] });
+  const card3 = M.problemsCard({ load: 'ok', clash: pl3, set: null, now: new Date('2026-12-21T00:00:00Z'), finished: true });
+  ok(card3.badge === '1 for an engineer, 1 to check on site' && M.problemsMeaning(pl3) === M.PROBLEMS_MEANING,
+    'concrete card: both counts and the concrete wording');
+  const steel3 = M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 's', a: 'a', b: 'b', status: 'flag' }] });
+  ok(M.problemsMeaning(steel3) === M.PROBLEMS_MEANING && !/pipe|hole|concrete|steel/i.test(M.PROBLEMS_MEANING)
+     && M.problemsCard({ load: 'ok', clash: steel3, set: null, now: new Date(), finished: true }).badge === '1 to check',
+    'steel card wording is unchanged');
+  ok(M.placeStatusLabel('within_tolerance') === 'Check on site' && !/fine/i.test(M.placeStatusLabel('within_tolerance')) && M.placeStatusLabel('flag') === 'Needs an engineer',
+    'concrete pill never says "probably fine"');
+  ok(pl3.items[0].hasCrop === true && pl3.items[1].hasCrop === false && pl3.items[0].story.length === 2
+     && M.itemDetails(pl3.items[0])[0].label === 'Floors',
+    'concrete: the picture flag, two sentences on the first level, the rest behind More detail');
+  // a rerun that moves an outline inside the same box keeps the id and hasCrop: the picture must still be fetched again
+  const mk = (poly) => M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'c', a: 'x', b: 'y', status: 'flag', title: 't', place: 'p',
+    crop: { page_id: 'p1', box: [0, 0, 100, 100], polygons: { structural_a: poly } } }] }).items[0];
+  const k1 = mk([[1, 1], [5, 1], [5, 5]]); const k1b = mk([[1, 1], [5, 1], [5, 5]]); const k2 = mk([[1, 1], [6, 1], [5, 5]]);
+  ok(k1.hasCrop && k2.hasCrop && k1.id === k2.id && typeof k1.cropKey === 'string' && k1.cropKey !== '' && k1.cropKey === k1b.cropKey && k1.cropKey !== k2.cropKey,
+    'concrete: the crop fingerprint changes when the geometry changes under the same id, and not otherwise');
+  ok(/\[projectId, item\.id, item\.hasCrop, item\.cropKey\]/.test(read('app/projects/[id]/plan-tools.jsx')) && /clashCrop\(projectId, item\.id, item\.cropKey\)/.test(read('app/projects/[id]/plan-tools.jsx')),
+    'concrete: the picture effect depends on, and requests with, the crop fingerprint');
+  ok(M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'n', a: 'x', b: 'y', status: 'flag', title: 't' }] }).items[0].cropKey === '',
+    'concrete: an item without a crop has no fingerprint');
+  // plan differences: their own section last, own count on the card, own pill
+  const pl4 = M.normalizeClash({ status: 'ready', summary: {}, items: [
+    { id: 'd', a: 'x', b: 'y', status: 'plan_difference', title: 'Parking, 1st floor: bigger columns take room from 10 spaces', place: 'Parking spaces. 1st floor.' },
+    { id: 'e', a: 'x', b: 'y', status: 'flag', title: 'Doors drawn through solid concrete walls', place: 'Core wall. 1st floor.' },
+    { id: 'w', a: 'x', b: 'y', status: 'within_tolerance', title: '1 duct opening drawn touching a concrete wall', place: 'Wall.' }] });
+  const g4 = M.groupByFloor(pl4.items);
+  ok(pl4.items[0].status === 'plan_difference' && g4.length === 3 && /^Where the plans differ \(1\)/.test(g4[2].label) && M.placeStatusLabel('plan_difference') === 'The plans differ',
+    'plan differences: a section of their own after check on site');
+  ok(M.problemsCard({ load: 'ok', clash: pl4, set: null, now: new Date(), finished: true }).badge === '1 for an engineer, 1 to check on site, 1 where the plans differ',
+    'plan differences: counted on the card');
+  // coverage belongs to a set: the chosen set shows only its own floors, its own common lines and its own limits
+  const two = M.normalizeClash({ status: 'ready', summary: {}, items: [],
+    coverage: [{ track: 'filed', level: 'FLOOR_2', where: 'A-102 (filed)', checked: ['1 columns'], not_checked: ['heights'] },
+               { track: 'post_co', level: 'FLOOR_2', where: 'A-102 (post_co)', checked: ['3 columns'], not_checked: [] }],
+    coverage_common: [], coverage_common_by_track: { filed: ['rebar'], post_co: ['ducts'] },
+    not_checked: [{ what: 'sleeve sheet', why: 'not read', track: 'filed' }, { what: 'the roof', why: 'standing' }] });
+  const cf = M.coverageFor(two, 'filed');
+  const cp = M.coverageFor(two, 'post_co');
+  ok(two.coverage[0].track === 'filed' && cf.coverage.length === 1 && cf.coverage[0].checked[0] === '1 columns'
+     && cp.coverage.length === 1 && cp.coverage[0].checked[0] === '3 columns', 'coverage: each set shows only its own floors');
+  ok(cf.common[0] === 'rebar' && cp.common[0] === 'ducts' && cf.common.length === 1, 'coverage: the common lines are the chosen set\'s own');
+  ok(M.limitsFor(two, 'post_co').length === 1 && M.limitsFor(two, 'filed').length === 2, 'limits: a set\'s own plus the standing ones');
+  const one = M.normalizeClash({ status: 'ready', summary: {}, items: [], coverage: [{ level: 'FLOOR_2', checked: ['x'], not_checked: [] }], coverage_common: ['rebar'] });
+  ok(M.coverageFor(one, 'filed').coverage.length === 1 && M.coverageFor(one, 'filed').common[0] === 'rebar', 'coverage: a list with no track looks as before');
+  // the headline and the sensitivity line belong to a set too
+  const hs = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'all', headline_by_track: { filed: 'A for filed', post_co: 'B for post' },
+    sensitivity: 9, sensitivity_by_track: { filed: 2, post_co: 'program text' } } });
+  ok(M.summaryFor(hs, 'filed').headline === 'A for filed' && M.summaryFor(hs, 'post_co').headline === 'B for post'
+     && M.summaryFor(hs, 'filed').closePlaces === 2 && M.summaryFor(hs, 'post_co').closePlaces === 0, 'summary: the headline and sensitivity line are the chosen set\'s own');
+  const h1 = M.normalizeClash({ status: 'ready', items: [], summary: { headline: 'only', sensitivity: 4 } });
+  ok(M.summaryFor(h1, 'filed').headline === 'only' && M.summaryFor(h1, 'filed').closePlaces === 4, 'summary: one track looks as before');
+}
+
+// a real reason comes first; a null level is never "No level"
+{
+  ok(M.whereWords({ place: 'Core wall by Stairs (67 SF). 1st floor.' }).includes('67\u00a0SF'), 'where: a figure and its SF never split');
+  ok(M.whereWords({ level: null, where: 'floors 2 to 7' }) === 'Floors 2 to 7', 'where: a list over several floors says the floors, not "No level"');
+  ok(M.whereWords({ level: null, where: 'Column. Floors 2 to 7.' }) === 'Column. Floors 2 to 7.', 'where: no level, no "No level"');
+  const b = M.normalizeClash({ status: 'ready', items: [], summary: {}, never_checked: 'Not part of this check: ducts.',
+    inconsistencies: [{ id: 'x', where: 'floors 2 to 7', note: 'long', plain: '48 pipes have no sleeve near them.' }],
+    not_checked: [{ what: 'The roof', why: 'w', line: 'The roof is checked only where this list says so, floor by floor.' },
+      { what: 'frame SW 1', why: 'its end posts are not drawn on this sheet' }, { what: 'x', why: 'RuntimeError: boom' }] });
+  ok(b.neverChecked === 'Not part of this check: ducts.', 'what is never checked is kept');
+  ok(b.inconsistencies[0].plain === '48 pipes have no sleeve near them.', 'drawings that disagree keep their plain reason');
+  const rows = M.clashReasonRows(b.notChecked);
+  ok(rows[0].what === '' && rows[0].why === 'The roof is checked only where this list says so, floor by floor.' && !rows[0].office, 'a reason leads with the plain sentence');
+  ok(rows[1].why === 'Its end posts are not drawn on this sheet' && !rows[1].office, 'an unknown real reason replaces the generic sentence');
+  ok(rows[2].why === M.FALLBACK_REASON && !/RuntimeError/.test(rows[2].office), 'a raw exception keeps the generic sentence');
+}
+
+// the list first: one summary line under the headline, the floor lines after the problems and shut
+{
+  const b = M.normalizeClash({ status: 'ready', items: [], summary: {}, floor_summary: [{ track: 'filed', line: 'Checked: floor 2.' }],
+    floor_groups: [{ track: 'filed', status: 'full', text: 'Floor 2: pipes.' }, { track: 'post_co', status: 'full', text: 'x' }] });
+  ok(M.floorSummaryFor(b, 'filed') === 'Checked: floor 2.' && M.floorSummaryFor(b, 'post_co') === '', 'the summary line of the chosen set only');
+  ok(M.floorGroupsFor(b, 'filed').length === 1 && M.floorGroupsFor(b, 'filed')[0].text === 'Floor 2: pipes.', 'grouped floor lines of the chosen set');
+  const src = fs.readFileSync(path.join(ROOT, 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  const panel = src.slice(src.indexOf('function ProblemsPanel'), src.indexOf('function FloorLines'));
+  const at = (w) => panel.indexOf(w);
+  ok(at('{sum.headline ?') < at('{floorLine ?') && at('{floorLine ?') < at('groups.map') && at('See what was checked') < at('groups.map') && at('groups.map') < at('title="What was checked"'),
+    'headline, the summary line and its button, the problems, then What was checked');
+  ok(!/<FloorLines[\s\S]*groups\.map\(\(g\)/.test(panel), 'no floor lines before the problems');
+  ok(!/For the office: \$\{plain\(r\.note\)\}/.test(panel) && /CardDetails text=\{plain\(r\.note\)\}/.test(panel), 'the office text is behind More detail');
+}
+
+// ── a list is calm only about what it says it compared; no place is judged fine; the screen and the Excel file use the same words ─────────
+{
+  const done = [{ track: 'filed', done: ['pipes against columns'] }];
+  for (const comparisons of [undefined, null, [], [{ track: 'filed', done: [] }], [{ track: 'filed' }], [{ track: 'post_co', done: ['x'] }], done]) {
+    for (const floors of [undefined, [{ track: 'filed', level: 'FLOOR_1', status: 'full', text: 'Floor 1: x.' }]]) {
+      const old = M.normalizeClash({ status: 'ready', summary: {}, items: [], comparisons, floors });
+      const card = M.problemsCard({ load: 'ok', clash: old, set: 'filed', now: NOW });
+      const line = M.nothingFoundLine(old, 'filed', 'Filed drawings');
+      ok(comparisons === done ? card.badge === NONE && card.tone === 'info' && line.startsWith(NONE)
+        : card.tone === 'warn' && !/none found|nothing found|no problems found/i.test(card.badge + line), `a list that records ${JSON.stringify(comparisons)} is${comparisons === done ? '' : ' not'} calm`);
+    }
+  }
+  const py = fs.readFileSync(path.join(__dirname, '../../../backend/lib/plan_clash.py'), 'utf8');
+  ok(py.includes(`ACTION_SITE = "${M.SITE_WORDS}"`) && py.includes(`PROBLEMS_MEANING = "${M.PROBLEMS_MEANING}"`), 'the Excel file and the screen say the same');
+  ok(['flag', 'within_tolerance', 'plan_difference', 'x'].every((s) => !/\b(fine|ok|clear|safe)\b/i.test(M.placeStatusLabel(s) + M.clashStatusLabel(s))), 'no status is a verdict');
+  const unknown = M.clashReasonRows([{ what: 'sleeves through concrete', why: 'the app could not tell from the drawings what the columns and walls are made of, so pipe sleeves through concrete walls and floors were not looked for' }]);
+  ok(!/steel studs/i.test(JSON.stringify(unknown)) && /made of/.test(unknown[0].why), 'an unread material is not called steel studs');
+}
+
+// a place a pipe goes through is counted on the card; "Based on" reads as sheets
+{
+  const place = { id: 'u1', what: 'x', why: 'y', crosses: true, crop: { page_id: 'p', box: [0, 0, 1, 1] } };
+  const card = (items, places) => M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'ready', items, not_checked: places, comparisons: [{ track: 'filed', done: ['pipes against columns'] }] }), set: 'filed', now: NOW });
+  ok(card([], [place]).badge === 'Nothing found yet, 1 place to check on site' && card([], [place]).tone === 'warn', 'never "No problems found" over a place to check');
+  ok(card([], [place, { ...place, id: 'u2' }]).badge === 'Nothing found yet, 2 places to check on site', 'two places');
+  ok(card([], [place, { ...place, id: 'u3', places: 4 }]).badge === 'Nothing found yet, 5 places to check on site', 'one line for four places counts four');
+  ok(card([], [{ ...place, crosses: false }]).badge === NONE, 'an area no pipe goes through is not a place to check');
+  ok(/1 more place to check on site/.test(card([{ id: 'a', track: 'filed', status: 'flag', title: 'A pipe' }], [place]).badge), 'beside the list too');
+  // the opened list says the same as the card: never "Nothing found" over a place to check, and the places are open to see
+  const both = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ ...place, track: 'filed' }, { ...place, id: 'u4', places: 3, track: 'filed' }, { ...place, id: 'u5', track: 'post_co' }, { ...place, id: 'u6', crosses: false }] });
+  ok(M.openPlaces(both, 'filed') === 4 && M.openPlaces(both, 'post_co') === 1 && M.openPlaces(null, 'filed') === 0, 'places to check, per set, as the card counts them');
+  const list = fs.readFileSync(path.join(ROOT, 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
+  const shown = list.slice(list.indexOf('function ProblemsPanel'), list.indexOf('function FloorLines'));
+  ok(/mine\.length === 0 \?[\s\S]*?\{nothingFoundLine\(clash, set, trackLabel\(set\)\)\}/.test(shown) && /const spots = openPlaces\(clash, set\)/.test(shown), 'the empty list asks for the places first');
+  for (const comparisons of [[{ track: 'filed', done: ['x'] }, { track: 'post_co', done: ['x'] }], [{ track: 'filed', done: [] }], undefined]) {
+    const at = { ...both, comparisons: M.normalizeClash({ status: 'ready', items: [], comparisons }).comparisons };
+    const said = M.nothingFoundLine(at, 'filed', 'Filed drawings');
+    ok(said.endsWith(' 4 places to check on site are listed below.') && !/Nothing found in what|No problems found/.test(said), `the empty list says the places: ${said}`);
+    ok(/4 places to check on site/.test(M.problemsCard({ load: 'ok', clash: at, set: 'filed', now: NOW }).badge), 'and so does the card, whatever was compared');
+  }
+  ok(M.nothingFoundLine({ ...both, comparisons: [{ track: 'post_co', done: ['x'] }] }, 'post_co', 'Owner drawings') === 'Nothing found for certain in the owner drawings. One place to check on site is listed below.', 'one place');
+  ok(/startOpen=\{spots > 0\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
+  const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
+  ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
+  // ... nor over a whole drawing that was not compared, though every floor line is whole
+  for (const [role, state, open] of [['plumbing', 'not_compared', true], ['sleeve', 'not_compared', true], ['structural', 'not_compared', true], ['plumbing', 'compared', false], ['architect', 'not_compared', false]]) {
+    const left = M.normalizeClash({ status: 'ready', items: [], comparisons: [{ track: 'filed', done: ['x'] }], floors: [{ track: 'filed', level: 'FLOOR_1', status: 'full', text: 'Floor 1: x.' }],
+      sheets_compared: [{ track: 'filed', role, sheet: 'P-107', state }] });
+    const k = M.problemsCard({ load: 'ok', clash: left, set: 'filed', now: NOW });
+    ok(open ? k.badge === 'Nothing found yet, 1 drawing not compared' && k.tone === 'warn' && /in what was checked/.test(M.nothingFoundLine(left, 'filed', 'X')) : k.badge === NONE, `a ${role} drawing that is ${state}: ${k.badge}`);
+    ok(M.sheetsNotCompared(left, 'post_co') === '', 'of the chosen set only');
+  }
+  // "No problems found" never stands without which drawing styles are looked for
+  const kinds = { what: 'Shapes in another drawing style', why: 'S-201 and S-202: the app looks for hatched shapes. Shapes drawn in any other style are not listed.', track: 'filed', style_note: 'kinds' };
+  const late = { ...kinds, why: 'S-203: the app could not go through everything drawn here.', style_note: 'not looked' };
+  const none = card([], [kinds]);
+  ok(none.badge === NONE && /style the app does not know are not listed/.test(none.note) && /Updated|^Shapes/.test(none.note), `the card says so beside it: ${none.note}`);
+  ok(card([], []).note === 'No date for the last update' || !/style/.test(card([], []).note || ''), 'a set the search did not go over says nothing of it');
+  ok(/some shapes not looked at/.test(card([], [kinds, late]).badge) && !card([], [kinds, late]).badge.includes(NONE), 'a sheet that was not looked at is on the badge');
+  const two = M.normalizeClash({ status: 'ready', items: [], not_checked: [kinds, { ...late, track: 'post_co' }] });
+  ok(M.styleNotesFor(two, 'filed').length === 1 && M.styleNotesFor(two, 'post_co')[0].styleNote === 'not looked' && M.styleNotesFor(null, 'filed').length === 0, 'each set has its own');
+  ok(M.clashReasonRows(M.styleNotesFor(two, 'filed'))[0].why.includes('any other style are not listed'), 'under what is not checked the sentence is whole');
+  ok(/mine\.length === 0 \? styleNotesFor\(clash, set\)\.map/.test(shown) && shown.indexOf('styleNotesFor(clash, set).map') > shown.indexOf('{nothingFoundLine(clash'), 'the page says it right under the empty line');
+  ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
+}
+
+// a long list: the places the server put under "more" wait for a tap, and what was compared is said for the chosen set
+{
+  // a line can hold several places of one sort: each counted, each with its own picture
+  const long = M.normalizeClash({ status: 'ready', items: [
+    { id: 's', title: '2 places where pipes are drawn in a wall', place: 'Floors 1 and 2.', status: 'flag', track: 'filed', places: [
+      { id: 'p1', title: 'Pipe in a wall', place: 'By the stairs. Floor 1.', status: 'flag', track: 'filed', crop: { page_id: 'x', box: [0, 0, 9, 9] } },
+      { id: 'p2', title: 'Pipe in a wall', place: 'By the hall. Floor 2.', status: 'flag', track: 'filed', places: [{ id: 'never' }] }, null] },
+    { id: 'q', title: 'Drain', place: 'Roof.', status: 'within_tolerance', track: 'filed' }] });
+  ok(long.items[0].places.length === 2 && long.items[0].places[0].hasCrop && long.items[0].places[1].places.length === 0 && long.items[1].places.length === 0,
+    'a line holds its places, one level deep');
+  ok(M.countClash(long.items).flags === 2 && M.countClash(long.items).withinTolerance === 1 && M.everyPlace(long.items).map((i) => i.id).join() === 'p1,p2,q', 'the places are what is counted');
+  ok(M.groupByFloor(long.items)[0].label === 'Needs an engineer (2)', 'the heading counts places, not lines');
+  ok(M.placesTap(long.items[0], false) === 'See the 2 places' && M.placesTap(long.items[0], true) === 'Hide the places' && M.placesTap(long.items[1], false) === '', 'the tap says how many');
+  ok(/2 for an engineer, 1 to check on site/.test(M.problemsCard({ load: 'ok', clash: long, set: 'filed' }).badge), 'the card counts places too');
+  const c = M.normalizeClash({ status: 'ready', items: [{ id: 'a' }, { id: 'b', more: true }],
+    comparisons: [{ track: 'filed', done: ['holes against beams'], not_done: ['x'] }, { track: 'post_co', done: ['y'] }] });
+  ok(M.firstPlaces(c.items, false).map((i) => i.id).join() === 'a' && M.firstPlaces(c.items, true).length === 2, 'first places, then all');
+  ok(M.firstPlaces(c.items.slice(1), false).length === 1, 'a set whose places are all under more still shows them');
+  ok(M.comparedFor(c, 'filed').join() === 'holes against beams' && M.comparedFor(M.normalizeClash({ status: 'ready' }), 'filed').length === 0, 'compared, for the chosen set');
+}
+
+// what each colour of a picture is stands under it, and More detail says nothing twice
+{
+  const story = ['The pipe is drawn 2.5 in from the wall.'], detail = [{ label: 'Floors', value: 'Floors 1 and 2.' }, { label: 'Sheets', value: 'P-1, A-1' }];
+  const [it, extra] = M.normalizeClash({ status: 'ready', items: [
+    { id: 'a', title: 'A pipe', place: 'Stair wall.', status: 'flag', story, detail, sheets: ['P-1', 'A-1'], note: `${story[0]} Floors: Floors 1 and 2. Sheets: P-1, A-1`, picture_key: 'Pink ring: the pipe.', crop: { page_id: 'x', sheet: 'A-1', box: [0, 0, 9, 9] } },
+    { id: 'b', title: 'A pipe', status: 'flag', story, detail: [], note: `${story[0]} The other plan draws no hole here at all.` }] }).items;
+  ok(M.pictureWords(it, false) === 'The picture is cut from drawing A-1. Pink ring: the pipe.', 'the colours of a picture are named');
+  ok(M.itemDetails(it).map((r) => r.label).join() === 'Floors,Sheets', 'More detail repeats neither the story nor the sheets');
+  ok(M.itemDetails(extra).some((r) => r.label === 'Note' && r.value === 'The other plan draws no hole here at all.'), 'what only the note says is still said');
+  const [g] = M.groupByFloor([{ id: 'a', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }], [], [{ id: 'a', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }, { id: 'b', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }]);
+  ok(/1 of 2/.test(g.label || g.title || JSON.stringify(g)), 'a heading that shows one of two places says so');
+}
+
+// a picture says which drawing it is cut from, a sketch that it is none
+{
+  const [one, bare, none] = M.normalizeClash({ status: 'ready', items: [
+    { id: 'a', title: 't', status: 'flag', crop: { page_id: 'x', sheet: 'A-103.00', box: [0, 0, 9, 9] } }, { id: 'b', title: 't', status: 'flag', crop: { page_id: 'x', box: [0, 0, 9, 9] } },
+    { id: 'c', title: 't', status: 'flag' }] }).items;
+  ok(M.pictureWords(one, false) === 'The picture is cut from drawing A-103.' && M.pictureWords(bare, false) === '' && M.pictureWords(none, false) === '', 'the picture names its drawing');
+  ok(/^A sketch, not a drawing/.test(M.pictureWords(one, true)) && /A-103/.test(M.pictureWords(one, true)) && /read\.$/.test(M.pictureWords(none, true)), 'a sketch says it is one');
+  const u = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ id: 'u', what: 'x', why: 'y', crop: { page_id: 'p', sheet: 'A-101', box: [0, 0, 1, 1] } }] }).unreadPlaces[0];
+  ok(u.pictureSheet === 'A-101', 'a place that could not be read names its drawing too');
+  const scr = read('app/projects/[id]/plan-tools.jsx');
+  ok((scr.match(/words=\{pictureWords\(item, true\)\}/g) || []).length === 2 && /pictureWords\(item, false\)/.test(scr) && /\{words \?/.test(read('src/components/ClashSpot.jsx')), 'the screen shows the line under both');
+}
+
+// nothing counted or compared: the server's sentence, which names each trade, is what a person reads
+const nothing = 'Nothing was compared, so this is not a clean result. Structure: no structural framing plan was found (no S sheet whose title names a floor).';
+ok(M.plainReason(nothing) === nothing && M.officeText(nothing) === '', 'a set with nothing to compare says why, as written');
+ok(M.plainReason('Nothing could be built. Walls: no wall could be measured on A-101. (Filed set: no rows)') === 'Nothing could be built. Walls: no wall could be measured on A-101.', 'a model with nothing in it says why, per trade');
+const empty = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: nothing }), set: 'filed', finished: true });
+ok(empty.tone !== 'ready' && !/none found/i.test(empty.badge) && !empty.canOpen, 'nothing compared never reads as none found');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

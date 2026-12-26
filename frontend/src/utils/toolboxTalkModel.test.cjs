@@ -150,7 +150,7 @@ console.log('\n-- both load paths re-check, as in #130 --');
 ok((SCREEN.match(/reconcileAttendees\(/g) || []).length === 2,
   'reconcileAttendees is called on BOTH load paths, not just the server one');
 const draftBlock = SCREEN.slice(0, SCREEN.indexOf('setLoading(false);'));
-ok(draftBlock.includes('getCheckinsForDate(projectId, date)'),
+ok(draftBlock.includes('getCheckinsForDate(projectId, date, { marks: false })'),
   'the DRAFT path fetches today\'s check-ins before returning — that early return was the defect');
 ok(!SCREEN.includes('setAttendees(d.attendees);'),
   'the stored payload is never trusted unchecked');

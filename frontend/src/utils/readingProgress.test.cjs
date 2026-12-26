@@ -125,7 +125,8 @@ ok((screen.match(/<ReadingProgress /g) || []).length === 1 && /<ReadingProgress 
 ok(!/progressbar/.test(screen) && !/progress_bar|sheets_done/.test(screen + comp + hook) && !/fraction/.test(screen), 'there is no second bar on the screen');
 ok(!/setInterval|Date\.now|setTimeout/.test(comp) && !/setInterval|setTimeout/.test(read('src/utils/readingProgress.js')), 'nothing counts down by itself');
 ok(/next \? 10000 : 60000/.test(hook) && /asked: true, answers: g\.answers \+ 1 \}\)\);\s*\} catch \(_e\) \{\s*\/\/ asked again\s*if \(mine === seq\.current\) setGot\(\(g\) => \(g\.asked \? g : \{ \.\.\.g, asked: true \}\)\);/.test(hook), 'asked every ten seconds while it goes on, and an answer that does not come changes nothing');
-ok(/setRun\.live, useCallback\(\(\) => \{ reloadReading\(true\); \}/.test(screen) && /setInterval\(look, 10000\)/.test(screen), 'while the run goes on the results are looked for too');
+ok(/useReadingWatch\(projectId, allowed, \(\) => reloadReading\(\{ quiet: true \}\)\)/.test(screen) && /TICK_MS = 10000;/.test(read('src/hooks/useReadingWatch.js')), 'a running reading is looked at again every ten seconds');
+ok(/useFollow\(readingPart, waiting \|\| answerLost \|\| setRun\.live, useCallback\(\(\) => \{ reloadReading\(\{ quiet: true \}\); \}/.test(screen) && /setInterval\(look, 10000\)/.test(screen), 'and so is one that waits its turn, or whose start got no answer; while the run goes on the results are looked for too');
 ok(/view\.needsLine/.test(comp), 'the block draws what a person has to do');
 ok(/const reached = fetchState !== 'ok' && !uploading \? setRun\.answers : 0;/.test(files) && /\[reached, filesHere\]/.test(files), 'a list that did not load is asked for again as soon as the server answers, and follows files sent elsewhere');
 ok(/if \(wasLive\.current && !setRun\.live\) setDrawingsAsk\(/.test(files), 'when the reading ends, what each drawing says of itself is asked for again');

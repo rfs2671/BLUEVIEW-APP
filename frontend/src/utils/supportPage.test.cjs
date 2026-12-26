@@ -45,7 +45,7 @@ console.log('\n-- it is actually reachable at /support --');
 {
   const rw = VERCEL.rewrites;
   const support = rw.findIndex((r) => r.source === '/support');
-  const catchAll = rw.findIndex((r) => r.source === '/:path*');
+  const catchAll = rw.findIndex((r) => r.source === '/((?!_expo/|assets/).*)' && r.destination === '/index.html');
   ok(support > -1, 'a /support rewrite exists');
   ok(catchAll > -1, 'ANCHOR: the SPA catch-all is still there');
   // THE ORDERING RULE. Vercel evaluates in order; anything after the catch-all

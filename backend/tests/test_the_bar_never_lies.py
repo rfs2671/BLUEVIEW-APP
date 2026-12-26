@@ -81,7 +81,7 @@ class TheTimeWhileTheServiceIsAway(unittest.TestCase):
     def test_the_rule(self):
         self.assertEqual(plan_eta.outage({}), (plan_eta.Rest(0, 0), True))
         rng = random.Random(5)
-        for w in [w for w in map(World, range(20)) if not w.ahead]:
+        for w in [World(k, added=False) for k in range(20)]:
             facts = w.facts(w.index_end * .5)
             work = plan_eta.estimate(facts)
             lasted, named = rng.uniform(20, 9000), rng.uniform(30, 40000)
@@ -338,7 +338,7 @@ class TheEarlyRange(unittest.TestCase):
                 wide += [hi / lo] if m <= .25 else []
         for m, held in inside.items():
             self.assertGreaterEqual(sum(held) / len(held), 0.9, f"at {m:.0%}")
-        self.assertLess(sorted(wide)[len(wide) // 2], 2.0)
+        self.assertLess(sorted(wide)[len(wide) // 2], 3.0)      # one set takes twice another's time for the same page count
 
 
 if __name__ == "__main__":

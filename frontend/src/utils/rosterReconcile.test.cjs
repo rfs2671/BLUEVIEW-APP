@@ -177,7 +177,7 @@ for (const [file, helper, stored] of [
     && !s2.includes('setAttendees(draft.data.attendees);'),
     'toolbox_talk.jsx: the stored payload is never trusted unchecked');
   const draftBlock = s2.slice(0, s2.indexOf('setLoading(false);'));
-  ok(draftBlock.includes('getCheckinsForDate(projectId, date)'),
+  ok(draftBlock.includes('getCheckinsForDate(projectId, date, { marks: false })'),
     'toolbox_talk.jsx: the draft path fetches check-ins before returning');
 }
 

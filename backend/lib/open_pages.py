@@ -92,7 +92,7 @@ def open_one(pdf_path: str, page_number: int, layout_path: Optional[str]) -> Tup
 
     def first(page) -> None:
         try:
-            box.append(plan_text.page_facts(page, page_number))
+            box.append(plan_text.page_facts(page, page_number, pdf_path))
         except MemoryError:
             raise
         except Exception as e:
@@ -251,4 +251,4 @@ class OpenedFile:
                     facts[page] = await asyncio.to_thread(plan_text.page_facts_at, pdf_path, page)
                     if opened is not None:
                         opened(page, time.monotonic() - t0)
-        return plan_text.join_facts([facts[p] for p in range(1, n + 1)])
+        return plan_text.join_facts([facts[p] for p in range(1, n + 1)], pdf_path)

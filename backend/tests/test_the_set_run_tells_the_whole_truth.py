@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import sys
 import unittest
+import re
+import time
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from bson import ObjectId
 
@@ -19,10 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_run_harness as H  # noqa: E402
 from plan_run_harness import server  # noqa: E402
 import set_run_world as W  # noqa: E402
-import test_clash_pairs_runs_sensitivity as P  # noqa: E402
 from test_a_set_run_from_upload_to_ready import MB, _Run, _utc, _world  # noqa: E402
 
-from lib import drawing_files, plan_clash, plan_eta, plan_set_run as R  # noqa: E402
+from lib import drawing_files, plan_eta, plan_set_run as R  # noqa: E402
 from lib.plan_pass_progress import PassProgress  # noqa: E402
 
 READY = "Your drawings are ready"
@@ -309,8 +311,8 @@ class TheLongStepsHaveACount(unittest.TestCase):
         self.assertEqual((sub["done"], sub["total"], sub["what"], sub["of_what"]), (4, 0, "floor plans checked for doors", 1))
         with self.assertRaises(KeyError):
             p.looked(lambda page: {}["x"])({"page_id": 9})
-        p.server_stage("clash")
-        p.substep("clash")(3, 40)
+        p.server_stage("structure")
+        p.substep("structure")(3, 40)
         p.looked(real)({"page_id": 1})
         self.assertEqual(p._estimate_state()["sub"]["total"], 40, "a loop's own count is not written over")
 
@@ -327,19 +329,40 @@ class TheLongStepsHaveACount(unittest.TestCase):
         said = {}
         for step, a, b, _i in w.steps:
             said[step] = R._now_words(W.situation(w, (a + b) / 2), {})[2]
-        self.assertIn("walls and frames compared with the pipes", said["clash"])
+        self.assertRegex(said["structure"], r"^\d+ of \d+ structural drawings read$")
+        for step in ("clash", "sleeves"):
+            self.assertRegex(said[step], r"^\d+ drawings? looked at$")
         self.assertRegex(said["model3d"], r"^\d+ floor plans (lined up|checked for doors)$")
         self.assertRegex(said["openings"], r"^Counting doors and windows: \d+ of \d+ sheets?$")
         self.assertNotIn("done", said["openings"])
 
-    def test_the_clash_check_tells_its_loop_and_finds_the_same(self):
-        told = []
-        a = plan_clash.check_gated(P.srows(s_max=0.5), P.plumbing(), P.pages())
-        b = plan_clash.check_gated(P.srows(s_max=0.5), P.plumbing(), P.pages(), tick=lambda d, t: told.append((d, t)))
-        self.assertEqual(a, b)
-        self.assertTrue(a["flags"] or a["within_tolerance"])
-        self.assertEqual(told, [(i, len(told)) for i in range(len(told))])
-        self.assertTrue(told)
+    def test_a_step_in_a_process_of_its_own_tells_what_it_opens(self):
+        """the comparison and the sleeve drawing are minutes in another process: the bar stood still, and a reading that
+        works looked like one that hangs"""
+        import asyncio
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        from lib import plan_clash_run
+        p = PassProgress("p")
+        p.server_stage("sleeves")
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(1) as other, patch.object(plan_clash_run, "LOOK_S", .02):
+            def work():
+                tell = plan_clash_run.tells(folder)
+                for n in (1, 2, 2, 3):
+                    tell({"page_id": n})
+                    time.sleep(.05)
+                return "drawn"
+
+            async def go():
+                counts, held = [], p.saw()
+                got = await plan_clash_run.followed(asyncio.get_running_loop().run_in_executor(other, work), 20, folder,
+                                                    lambda page: (held(page), counts.append(p._estimate_state()["sub"]["done"])))
+                with self.assertRaises(asyncio.TimeoutError):
+                    await plan_clash_run.followed(asyncio.get_running_loop().run_in_executor(other, work), .01, folder)
+                return got, counts
+            got, counts = asyncio.run(go())
+        self.assertEqual((got, counts), ("drawn", [1, 2, 2, 3]))
+        self.assertLess(p.still_for(), 5)
 
     def test_the_stand_in_runs_tell_what_the_real_pass_tells(self):
         src = Path(server.__file__).read_text(encoding="utf-8")
@@ -349,7 +372,11 @@ class TheLongStepsHaveACount(unittest.TestCase):
             self.assertIn(f'progress.substep("{stage}")', body)
         for what in W.LOOKS["model3d"]:
             self.assertIn(f'shown("{what}")', body)
-        self.assertGreaterEqual(body.count("shown()"), 4)
+        self.assertGreaterEqual(body.count("shown()"), 9)
+        for step in ("_clash_run.run(", "_slv.make("):
+            self.assertRegex(body, re.escape(step) + r"[^\n]*, saw=saw\)")
+        for stage in ("set_health", "stacks", "plumbing", "structure", "model3d", "clash", "sleeves", "writing"):
+            self.assertIn(f'progress.server_stage("{stage}")', body)
 
 
 class AnOldRunHasItsClashInTheModelStep(unittest.TestCase):
@@ -358,8 +385,9 @@ class AnOldRunHasItsClashInTheModelStep(unittest.TestCase):
         units = {"model3d": 20, "clash": 43, "structure": 27, "stacks": 16}
         old = {"stage_seconds": {"model3d": 500.0}, "stage_units": {k: v for k, v in units.items() if k != "clash"}}
         got = [plan_eta.expected(s, units[s], [old, old], [])[0] for s in ("model3d", "clash")]
-        self.assertAlmostEqual(sum(got), 500.0, delta=60)
-        new = {"stage_seconds": {"model3d": 100.0, "clash": 400.0}, "stage_units": units}
+        # (the comparison has other code since, so its share is the table's, not that run's)
+        self.assertAlmostEqual(sum(got), 500.0, delta=100)
+        new = {"stage_seconds": {"model3d": 100.0, "clash": 400.0}, "stage_units": units, "stage_revs": plan_eta.revs(["model3d", "clash"])}
         self.assertAlmostEqual(plan_eta.expected("model3d", 20, [new, new], [])[0], 100.0, delta=12)
 
 

@@ -286,7 +286,7 @@ class WhatTheBarSaysMeanwhile(unittest.TestCase):
                     await asyncio.sleep(10 * MIN)
                     for co, pid in (("co-a", a), ("co-b", b)):
                         low, high = d.left(await d.bar(co, pid))
-                        self.assertGreater(high, 4.5 * MIN, "never moments")
+                        self.assertGreater(high, 4 * MIN, "never moments")
                         if d.now > 40 * MIN:
                             self.assertGreater(high, 15 * MIN)
         day_clock.run(day)

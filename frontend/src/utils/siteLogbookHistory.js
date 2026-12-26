@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import apiClient from './api';
 import { readManifestList, writeManifestList } from './siteManifestStore';
+import { asking } from './keptPages';
 // THE DEFERRAL PROTOCOL LIVES IN A MODULE THAT IMPORTS NOTHING, so the screen's
 // renderers — which are sliced out and EXECUTED by
 // logbookViewRenderers.test.cjs, a harness that cannot require a module
@@ -689,6 +690,7 @@ export async function syncLogbookHistory(projectId, opts = {}) {
   }
   const scope = historyScope(projectId);
 
+  const from = asking();            // whose session this walk was begun in
   const walk = await fetchSubmittedHistory(projectId, {
     ...opts,
     onPage: async (dates) => {
@@ -719,7 +721,7 @@ export async function syncLogbookHistory(projectId, opts = {}) {
    */
   let wrote = { ok: false, reason: 'skipped' };
   if (walk.complete) {
-    wrote = await writeManifestList(scope, next, { at: Date.now() });
+    wrote = await writeManifestList(scope, next, { at: Date.now(), from });
   } else if (walk.rows.length === 0) {
     wrote = { ok: false, reason: `no-news:${walk.reason || 'incomplete'}` };
   } else if (prev.state !== 'complete') {
@@ -729,7 +731,7 @@ export async function syncLogbookHistory(projectId, opts = {}) {
     // a dropped page stops being able to shrink anything — but it is not
     // evidence the device has seen the whole history, and stamping it would
     // let a tablet on a flaky link report itself current for ever.
-    wrote = await writeManifestList(scope, next, { at: prev.at === undefined ? null : prev.at });
+    wrote = await writeManifestList(scope, next, { at: prev.at === undefined ? null : prev.at, from });
   }
 
   // ONLY A COMPLETE WALK MAY PRUNE, AND ONLY IF THE COMMIT LANDED. A run whose
@@ -870,20 +872,21 @@ export async function syncLogbookIndex(projectId, opts = {}) {
     };
   }
   const scope = historyScope(projectId);
+  const from = asking();            // whose session this walk was begun in
   const walk = await fetchSubmittedIndex(projectId, opts);
   const prev = await readHistoryIndex(projectId);
   const next = mergeHistoryRows(prev.rows, walk.rows, walk.complete);
 
   let wrote = { ok: false, reason: 'skipped' };
   if (walk.complete) {
-    wrote = await writeManifestList(scope, next, { at: Date.now() });
+    wrote = await writeManifestList(scope, next, { at: Date.now(), from });
   } else if (walk.rows.length === 0) {
     wrote = { ok: false, reason: `no-news:${walk.reason || 'incomplete'}` };
   } else if (prev.state !== 'complete') {
     wrote = { ok: false, reason: `partial-store:${prev.reason}` };
   } else {
     // The age is CARRIED, not refreshed — see syncLogbookHistory.
-    wrote = await writeManifestList(scope, next, { at: prev.at === undefined ? null : prev.at });
+    wrote = await writeManifestList(scope, next, { at: prev.at === undefined ? null : prev.at, from });
   }
 
   const pruned = (walk.complete && wrote.ok) ? await pruneDayDetails(projectId, next) : 0;

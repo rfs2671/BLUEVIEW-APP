@@ -169,7 +169,7 @@ class HowLongItWaits(unittest.TestCase):
 class TheBarSaysTheServiceIsBusy(unittest.TestCase):
 
     def test_the_range_the_words_and_the_why(self):
-        w = World(3)
+        w = World(3, added=False)
         facts = w.facts(w.index_end * .6)
         before, after = plan_eta.estimate(facts), plan_eta.estimate({**facts, "away_s": 600.0})
         self.assertGreater(after["high_s"], before["high_s"] + 600)
@@ -504,6 +504,9 @@ class ALongReadingThatGetsOnIsNotStopped(_Run):
                 self.n += 1
                 return {"stage": "openings", "done": {"openings": self.n if moves else 1}, "occurrences": {}, "sub": None}
 
+            def still_for(self):
+                return 0.0 if moves else 99.0
+
         async def go(db, c):
             t = [asyncio.get_running_loop().time()]
 
@@ -512,7 +515,7 @@ class ALongReadingThatGetsOnIsNotStopped(_Run):
                 return ("done", None)
             job = {"_id": "read:p1", "kind": "read", "project_id": "p1"}
             server._GLYPH_PASS_PROGRESS["p1"] = Progress()
-            with patch.object(server, "_run_reading", lambda pid, j: work()), patch.object(server, "_run_time_limit", lambda: .4), \
+            with patch.object(server, "_run_reading", lambda pid, j: work()), patch.object(server, "_run_still_limit", lambda: .4), \
                     patch.object(server, "RUN_LOOK_SECONDS", .05, create=True):
                 try:
                     return await server._run_capped(job), job, asyncio.get_running_loop().time() - t[0]

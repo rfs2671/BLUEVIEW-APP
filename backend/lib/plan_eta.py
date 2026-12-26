@@ -45,10 +45,12 @@ class Weight(NamedTuple):
 
 
 #: HOW TO REFRESH IT. Nothing has to be done for a figure to follow this server: every finished run is kept (the steps of
-#: a reading in `plan_glyph_pass_runs`, the paces of the rest in `plan_run_paces`), and what was finished counts instead
-#: of `seconds` from the first run on. The figures here are the start, for a server or a step with no finished run.
+#: a reading in `plan_glyph_pass_runs`, the paces of the rest in `plan_run_paces`). A project's own runs count instead of
+#: `seconds` from the first on; other projects' beside it, and the more of them there are the less it counts. The figures
+#: here are the start, for a server or a step with no finished run.
 #:   a step was CHANGED      raise its `rev`: runs of the old code no longer say how long the new one takes. Put a
-#:                           guess in `seconds` (twice as slow: twice the figure) until one run has finished.
+#:                           guess in `seconds` (twice as slow: twice the figure) until one run has finished. A wrong
+#:                           guess is put right within each reading by the steps already done (TAUGHT).
 #:   a step was ADDED        give it a row, at its place in the order. A step that reports itself and has no row is not
 #:                           lost: it is learned from finished runs too, by the page, and shown under the floor plans.
 #:   new start figures       measured([documents of plan_glyph_pass_runs]) says seconds, spread and number of runs of
@@ -56,10 +58,13 @@ class Weight(NamedTuple):
 #: Units: "sheet" the sheets the step works on; "tracks" once a drawing set; "a" "p" "s" the architectural, plumbing,
 #: structural pages; "sp" both; "mb" megabytes of page content; "all" every page.
 #:
-#: Measured live on a set of 110 pages (20 A, 12 M, 16 P, 27 S; 286 MB of page content), 2026-12-17, 1466 s in all; the
-#: 221 s that log did not name are shared over the sheet steps in the proportions of a later run. set_health is the
-#: figure with worker processes (2026-12-20); clash is the 5 to 8 minutes measured live. Plumbing and structure had no
-#: live time and carry a wide spread. One call to the service: two live sets, about 30 and about 80 s.
+#: Measured 2026-12-26 on whole readings of four real sets (173 pages: 28 A 45 P 37 S, 11,454 s; 110: 20 A 16 P 27 S,
+#: 3,921 and 5,575 s; 59: 12 A 11 P 21 S, 1,267 to 1,389 s; 49: 6 A 20 P 16 S, 1,130 to 2,447 s), several times each on a
+#: busy PC. `seconds` is the middle of the sets, `spread` how far they lie from it: a big plan with much on it takes many
+#: times what a small one does, and the run finds that out for itself (reading_pieces: the steps done, and the sheets
+#: done of the step that runs). Rooms, walls and doors were timed together and are shared by the times in the logs. The
+#: sheets nobody planned for yet and the steps before the plans are as measured live on 2026-12-17; one call to the
+#: service: two live sets, about 30 and about 80 s.
 WEIGHTS: Dict[str, Weight] = {
     # before the floor plans
     "upload": Weight("byte", 1 / 2.5e6, 0.8),
@@ -70,26 +75,32 @@ WEIGHTS: Dict[str, Weight] = {
     "door": Weight("tracks", 3.0, 0.5),
     "sheet_scope": Weight("sheet", 12.0, 0.5),
     "floors": Weight("sheet", 19.0, 0.45),
-    "openings": Weight("sheet", 6.4, 0.5),
+    "openings": Weight("sheet", 20.0, 0.6, 2),
     "takeoff": Weight("sheet", 8.0, 0.5),
     "plan_only": Weight("sheet", 6.0, 0.6),
     "seeding": Weight("a", 0.05, 0.8),
     "areas": Weight("a", 1.75, 0.45),
-    "walls": Weight("a", 1.5, 0.45),
-    "stairs": Weight("a", 2.3, 0.45),
-    "voids": Weight("a", 6.25, 0.45),
+    "wall_legend": Weight("all", 0.4, 0.8),     # the set's wall legend is read from EVERY sheet
+    "walls": Weight("a", 22.0, 0.45, 2),
+    "stairs": Weight("a", 1.5, 0.6),
+    "voids": Weight("a", 9.0, 0.6, 2),
     "set_questions": Weight("tracks", 1.0, 0.8),
     # ...and once, after every set
     "set_health": Weight("mb", 0.75, 0.45),
-    "stacks": Weight("p", 15.0, 0.45),
-    "plumbing": Weight("p", 3.0, 0.7),
-    "structure": Weight("s", 2.5, 0.7),
-    "model3d": Weight("a", 5.35, 0.45),
-    "clash": Weight("sp", 9.0, 0.45),
+    "stacks": Weight("p", 44.0, 0.45, 2),       # 33 to 69
+    "plumbing": Weight("p", 0.5, 0.7),
+    "structure": Weight("s", 18.5, 0.4, 2),     # 15 to 26: the columns are counted
+    "model3d": Weight("a", 8.0, 0.6),
+    "clash": Weight("sp", 5.0, 0.9, 2),         # 0.3 to 16: what there is to compare, not how many sheets
+    "sleeves": Weight("p", 31.0, 0.4),          # 24 to 42: the sleeve drawing of each floor
     "writing": Weight("all", 0.03, 0.6),
     # after them
     "question": Weight("page", 30.0, 0.4),      # a page looked at again for the picture questions
 }
+#: A SET OF MORE SHEETS IS A BIGGER BUILDING, AND EACH OF ITS SHEETS TAKES LONGER TOO in these steps: a page of pipes took
+#: 27 to 30 s on the sets of 49 and 59 pages, 44 on that of 110 and 96 on that of 173. Their figure is that of a set of
+#: SET_PAGES, and a page counts for (pages of the set / SET_PAGES) ** GROWS of one.
+GROW, SET_PAGES, GROWS = ("walls", "voids", "stacks", "structure", "sleeves"), 90.0, 0.5
 #: a step that has no row
 UNLISTED = Weight("all", 0.5, 1.0)
 
@@ -103,10 +114,26 @@ PER_TRACK = tuple(s for s in ALL_STAGES if s not in SERVER and s not in SHEET_ST
 #: A stage that is not counted in sheets, and what it works on.
 STAGE_UNIT = {s: WEIGHTS[s].unit for s in ALL_STAGES if s not in SHEET_STAGES}
 BASELINE: Dict[str, Tuple[float, float]] = {s: (WEIGHTS[s].seconds, WEIGHTS[s].spread) for s in ALL_STAGES}
-#: the model step opens each floor plan twice: to line it up, and for its doors
-LOOKS_AT_EACH = {"model3d": 2}
+#: how many drawings a step opens for each unit it counts: the model step lines each floor plan up and then looks at its
+#: doors; the sleeve drawing opens the plan of the pipes and what lies under it
+LOOKS_AT_EACH = {"model3d": 2, "sleeves": 2}
 
 KEEP_RUNS = 5
+#: LEARNED WITHIN THE JOB, so that a figure that is wrong for this set, this server or this week's code corrects itself:
+#: {where the figures come from: (how far off they may all be together, how much of what the finished steps show is
+#: taken over to the steps to come)}. This project's own times were measured here and are moved the least.
+TAUGHT = {"built_in": (0.60, 1.0), "other_projects": (0.50, 1.0), "this_project": (0.30, 0.5)}
+#: what the finished steps show of the others is never closer than this
+TAUGHT_LEAST = 0.15
+#: ...and where the finished steps strayed from it each its own way, so may those to come: their spread grows, by this much
+#: at most, once as many steps strayed as this
+STRAY_MOST, STRAY_SURE = 2.5, 1.5
+#: a step that only tells the drawings it opened: how far off the number it will open may be
+LOOKS_SPREAD = 0.45
+#: ...and before any step has finished, how far all of them may be off together: a set with more on each sheet
+DRAWN_OFF = 0.30
+#: how much of that is in the steps still to come beside what each strays by itself
+TOGETHER = 0.80
 
 #: of the architectural pages, how many each sheet step works on, until the reading has planned them
 SHEET_GUESS = {"sheet_scope": 0.1, "floors": 0.25, "openings": 0.25, "takeoff": 0.25, "plan_only": 0.05}
@@ -133,10 +160,10 @@ UPLOAD_BPS, UPLOAD_SPREAD = 1 / WEIGHTS["upload"].seconds, WEIGHTS["upload"].spr
 
 PAGES_AT_ONCE = 3
 #: how much of the likely ends the range covers, in standard deviations, and its least half width
-RANGE_Z = 1.8
+RANGE_Z = 1.65
 #: what goes wrong makes a set late, seldom early: the range reaches this much further to the late side, and EARLY more
-#: while all the work is still to come. Measured on 120 made-up sets (2026-12-25): with neither (and RANGE_Z 1.65) the
-#: end was past the range in up to 15 of 100, before it in 3
+#: while all the work is still to come. Measured on 120 made-up sets (2026-12-25): with neither the end was past the
+#: range in up to 15 of 100, before it in 3
 LATE, EARLY = 1.4, 0.4
 MIN_SPREAD = 0.06
 MIN_REMAINING_S = 30.0
@@ -160,6 +187,13 @@ def units_from_pages(by_track: Sequence[Tuple[str, Sequence[dict]]]) -> Dict[str
 
 
 def unit_count(stage: str, units: Dict[str, Any]) -> float:
+    """How much work a step has, in the unit of its row (and how much each page of it counts for: GROW)."""
+    n = _pages_of(stage, units)
+    every = float((units or {}).get("all") or 0)
+    return n * min(2.0, max(0.5, (every / SET_PAGES) ** GROWS)) if stage in GROW and every else n
+
+
+def _pages_of(stage: str, units: Dict[str, Any]) -> float:
     u = STAGE_UNIT.get(stage, UNLISTED.unit)
     units = units or {}
     if u == "sp":
@@ -178,7 +212,7 @@ def stage_units(planned: Dict[str, int], units: Dict[str, int], ran: Iterable[st
     out: Dict[str, float] = {s: int((planned or {}).get(s, 0)) for s in SHEET_STAGES}
     for s, u in STAGE_UNIT.items():
         n = unit_count(s, units)
-        out[s] = round(n, 1) if u == "mb" else int(n)
+        out[s] = round(n, 1) if u == "mb" or s in GROW else int(n)
     for s in ran:
         out.setdefault(s, int(unit_count(s, units)))
     return out
@@ -249,7 +283,9 @@ def _from_history(values: Sequence[float], scatter: float) -> Optional[Tuple[flo
 
 # ── what one step of the reading is expected to take ────────────────────────
 
-OWN_SCATTER, OTHER_SCATTER = 0.12, 0.28
+#: how far one reading of a set lies from the next of the same set, and one set from another; and how far off a figure of
+#: the table may be on this server
+OWN_SCATTER, OTHER_SCATTER, FIGURE_OFF = 0.12, 0.40, 0.35
 
 
 def _clash_told_apart(run: dict) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -287,10 +323,13 @@ def expected(stage: str, n: float, own: Sequence[dict], others: Sequence[dict]) 
     got = _from_history([r for r in (_rate(r, stage) for r in ran_here) if r is not None], OWN_SCATTER)
     if got:
         return got[0] * n, got[1], "this_project"
-    got = _from_history([r for r in (_rate(r, stage) for r in others) if r is not None], OTHER_SCATTER)
-    if got:
-        return got[0] * n, got[1], "other_projects"
     start = WEIGHTS.get(stage, UNLISTED)
+    rates = [r for r in (_rate(r, stage) for r in others) if r]
+    if rates:
+        # one set says little of another: the figure of the table counts beside the first few of them
+        middle, off = pull(start.seconds, max(FIGURE_OFF, start.spread / 2), math.exp(statistics.median(map(math.log, rates))),
+                           OTHER_SCATTER / math.sqrt(len(rates)))
+        return middle * n, math.hypot(off, OTHER_SCATTER, statistics.pstdev(map(math.log, rates)) / 2), "other_projects"
     return start.seconds * n, start.spread, "built_in"
 
 
@@ -509,25 +548,35 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
         if s in unlisted and share < 1 and s != cur and cur == ALL_STAGES[-1]:
             share = 1.0                     # nothing of its kind comes after the last step
         rows.append([s, n, mean, spread, basis, share])
-    # how fast this server is today against what was expected: the steps finished, and the opening
+    order = {"built_in": 0, "other_projects": 1, "this_project": 2}
+    weakest = min((b for s, n, m, sp, b, sh in rows if m > 5), key=order.__getitem__, default="built_in")
+    loose, lean = TAUGHT[weakest]
+    # how fast this server and this set go against what was expected: the steps finished, and the opening
     ratio, r_spread = cpu if cpu[1] > 0 else (1.0, 0.0)
     exp_done = sum(m * sh for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)
     act_done = sum(float(spent[s]) for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)
     if exp_done >= 30 and act_done > 0:
-        ratio, r_spread = pull(ratio, max(r_spread, 0.25) if r_spread else 0.30, act_done / exp_done,
-                               0.22 + 3.0 / math.sqrt(exp_done))
+        # one step far from its figure may be that step alone; several of them are this set and this server
+        alone = math.sqrt(sum((m * sh * sp) ** 2 for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)) / exp_done
+        ratio, r_spread = pull(ratio, max(r_spread, loose), act_done / exp_done,
+                               max(TAUGHT_LEAST, alone) + 3.0 / math.sqrt(exp_done))
     else:
-        r_spread = r_spread or 0.30
-    known_here = all(b == "this_project" for s, n, m, sp, b, sh in rows if m > 5)
-    # with this project's own times the pace of today moves them less: they were measured here
-    lean = 0.5 if known_here else 0.75
-    f, f_spread = ratio ** lean, max(0.05, r_spread * (0.4 if known_here else 0.6))
+        # the opening shows how fast the server is, not how much is drawn on these sheets
+        r_spread = math.hypot(r_spread, DRAWN_OFF * (0.5 if weakest == "this_project" else 1.0))
+    f, f_spread = ratio ** lean, max(0.05, r_spread * TOGETHER)
+    # ...each its own way: how many of its own spreads a finished step lies from that, by the weight it has in the time
+    seen = [(m * sh, math.log(max(float(spent[s]), 0.1) / (m * sh * f)) / max(sp, 0.1))
+            for s, n, m, sp, b, sh in rows if sh > 0 and s in spent and m * sh >= 10]
+    big = max((w for w, _z in seen), default=1.0)
+    counts = [(min(1.0, 3 * w / big), z) for w, z in seen]
+    stray = min(STRAY_MOST, max(1.0, math.sqrt((STRAY_SURE + sum(w * z * z for w, z in counts)) /
+                                                (STRAY_SURE + sum(w for w, _z in counts)))))
     total = var = common = 0.0
     pieces: List[Piece] = []
     bases = []
     for s, n, mean, spread, basis, share in rows:
         slow = False
-        mean *= f
+        mean, spread = mean * f, spread * stray
         if not known and s in SHEET_STAGES:
             spread = math.hypot(spread, 0.25)
         whole = max(n, 1.0)
@@ -554,12 +603,17 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
                 slow = steps_past(once, spread, cur_s) > OVERRUN_Z and cur_s > OVERRUN_MIN_S
                 pieces.append(Piece(s, whole * min(d / k, 1.0) * 0.95, whole, once / whole, rest, slow))
             else:
+                looks = _pages_of(s, units) * LOOKS_AT_EACH.get(s, 0)
+                if sub.get("stage") == s and looks and d >= 2 and float(sub.get("elapsed_s") or 0) > 0:
+                    once, spread = pull(max(once, 1.0), spread, float(sub["elapsed_s"]) / min(0.95, d / max(looks, d + 1)),
+                                        math.hypot(LOOKS_SPREAD, 0.6 / math.sqrt(d)))
                 rest = rest_of(once, spread, cur_s)
                 slow = steps_past(once, spread, cur_s) > OVERRUN_Z and cur_s > OVERRUN_MIN_S
                 gone = whole * share
-                if sub.get("stage") == s and d and s not in SHEET_STAGES:     # drawings looked at, of about `whole`
-                    gone += whole / (tracks if s in PER_TRACK else 1) * min(
-                        0.9, d / max(whole * LOOKS_AT_EACH.get(s, 1), d + 1))
+                if sub.get("stage") == s and d and s not in SHEET_STAGES:
+                    # drawings looked at, of about this many; past them each one still moves the bar a little
+                    part = d / max((_pages_of(s, units) or whole) * LOOKS_AT_EACH.get(s, 1), 1.0)
+                    gone += whole / (tracks if s in PER_TRACK else 1) * (0.8 * part if part < 1 else 1 - 0.2 / part)
                 pieces.append(Piece(s, gone, whole, mean / whole, rest, slow))
             later = max(0.0, 1 - share - (1 / n if s in SHEET_STAGES and n else 1 / tracks if s in PER_TRACK else 1))
             if later > 0:
@@ -577,7 +631,6 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
     var += (common * f_spread) ** 2
     if rd.get("spent_s") and cur is None and not spent and total > 0:      # it runs, and names no step
         total, var = rest_of(total, math.sqrt(math.log(1 + var / total ** 2)), float(rd["spent_s"]))
-    order = {"built_in": 0, "other_projects": 1, "this_project": 2}
     basis = min(bases, key=order.__getitem__) if bases else "none"
     return Rest(total, var), pieces, basis, ratio
 
@@ -712,7 +765,15 @@ def reading_left(state: Optional[Dict[str, Any]], spent: float, usual: float, ow
     return rest_of(usual, 0.5, spent)
 
 
+def nothing_known(state: Dict[str, Any]) -> bool:
+    """WHAT THERE IS TO READ IS NOT KNOWN YET (the drawings are being fetched): every step would count nothing, and the
+    answer would be "about a minute" of an hour's reading (2026-12-26). Nothing is said until it is known."""
+    return not (state.get("planned") or state.get("occurrences") or state.get("done") or any((state.get("units") or {}).values()))
+
+
 def reading_only(state: Dict[str, Any], own_runs: Iterable[dict] = (), other_runs: Iterable[dict] = ()) -> Dict[str, Any]:
     """The estimate of a reading alone, from its measured state."""
+    if nothing_known(state):
+        return {"low_s": None, "high_s": None, "mean_s": None, "basis": "none", "pieces": [], "slow": None, "no_end": True}
     return estimate({"files": [], "reading": {"state": "running", "pass": state},
                      "paces": {"own_runs": list(own_runs), "other_runs": list(other_runs)}})

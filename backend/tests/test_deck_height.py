@@ -56,11 +56,29 @@ def _qs(slabs=SLABS, types=None):
     return {q["floor"]: q for q in dh.build_questions("p", LEVELS, dh.slab_facts(slabs), types or dh.full_height_types(LEGEND))["questions"]}
 
 
+def _pick(floor="2nd floor"):
+    """THE HEIGHT A PERSON CONFIRMED for `floor` (2026-12-22: a slab is always confirmed): the questions, the types and
+    the one answer - "o1" on the ask that covers that floor (its proposal, Yes). Shared by the column takeoff tests."""
+    types = dh.full_height_types(LEGEND)
+    qs = list(_qs().values())
+    ask = next(a for a in dh.plan_asks("p", qs, {})["asks"] if floor in (a.get("floors") or [a.get("floor")]))
+    a = dh.make_answer("p", "c", ask, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+    return types, qs, {a["_id"]: a}
+
+
 def _pick_doc(q, inches, name="Roy", against=None, at=datetime(2026, 12, 20, 12, tzinfo=timezone.utc)):
     return {"_id": "old-" + q["id"], "answer": dh.PICK, "picked_inches": inches, "picked_text": dh.f2f.feet_inches(Fraction(inches).limit_denominator(16)),
             "level_token": q["level_token"], "level": q["level"], "answered_by_name": name, "answered_by_role": "Admin",
             "answered_at": at, "input_hash": "from-an-older-reading", "against_structural_in": against,
             "evidence": {dh.floor_key(q): q["evidence"]}, "picked_slab_in": q["floor_to_floor_in"] - inches}          # given while the drawings showed what they show now
+
+
+def _pick(floor):
+    """(full-height types, questions, answers) with `floor`'s height confirmed by a person (read by the column tests too)."""
+    types, qs = dh.full_height_types(LEGEND), list(_qs().values())
+    ask = next(a for a in dh.plan_asks("p", qs, {})["asks"] if a["floor"] == "the " + floor)
+    y = dh.make_answer("p", "c", ask, "o1", user_id="u", name="Ann", role="pm", now=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
+    return types, qs, {y["_id"]: y}
 
 
 def test_the_structural_plan_PROPOSES_the_slab_and_a_person_confirms_it():

@@ -164,6 +164,12 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r requirements.txt -c backend/constraints.txt
 
+      # TESTS ONLY, never in the image: PyMuPDF draws the invented plans that the drawing
+      # tests read back. Without it every one of those files SKIPS here and the job is green
+      # without having run them.
+      - name: Install the plan-drawing library (tests only)
+        run: pip install PyMuPDF==1.27.1
+
       # Full suite, not a subset. Runs from backend/ so conftest's sys.path
       # insert resolves sibling imports the same way it does locally.
       # No env block on purpose — see the header note.

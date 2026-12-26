@@ -7,9 +7,9 @@ import Text from './PlanText';
 import { PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { WHOLE_INCHES, PARTS, slabWords, slabChoice, wallHeight, prefillParts } from '../utils/slabPicker';
+import { WHOLE_INCHES, PARTS, slabWords, slabChoice, wallHeight, wallWords, prefillParts } from '../utils/slabPicker';
 
-export default function ThicknessPicker({ visible, floor, floorToFloor, floorToFloorIn, prefill, note, saving, onUse, onClose }) {
+export default function ThicknessPicker({ visible, floor, floorToFloorIn, heights, prefill, note, saving, onUse, onClose }) {
   const { colors } = useTheme();
   const [whole, setWhole] = useState(null);
   const [frac, setFrac] = useState(0);
@@ -21,7 +21,7 @@ export default function ThicknessPicker({ visible, floor, floorToFloor, floorToF
   }, [visible, prefill]);
   const text = { color: colors.text.primary };
   const sub = { color: colors.text.secondary };
-  const wall = whole === null ? null : wallHeight(floorToFloorIn, whole, frac);
+  const wall = whole === null ? null : wallWords(floorToFloorIn, heights, whole, frac);
   const chip = (key, label, on, off, press, a11y, wide) => (
     <Pressable key={key} onPress={press} disabled={off} accessibilityRole="button" accessibilityLabel={a11y}
                accessibilityState={{ selected: on, disabled: off }}
@@ -47,8 +47,7 @@ export default function ThicknessPicker({ visible, floor, floorToFloor, floorToF
         </ScrollView>
         <View style={[styles.dock, { borderTopColor: colors.glass.border }]}>
           <Text style={[styles.result, text]}>
-            {whole === null ? 'Tap a number above.' : wall ? `Walls would be ${wall} tall (floor to floor ${floorToFloor || ''}).`
-              : 'That is as tall as the floor. Pick a thinner slab.'}
+            {whole === null ? 'Tap a number above.' : wall || 'That is as tall as the floor. Pick a thinner slab.'}
           </Text>
           <PlanButton big variant="primary" title={whole === null ? 'Use this slab' : `Use ${slabWords(whole, frac)} slab`} disabled={!wall || saving} busy={saving}
                       onPress={() => onUse(slabChoice(whole, frac))} />

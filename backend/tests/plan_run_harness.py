@@ -255,6 +255,15 @@ class Client:
         return await self.http.request(method, path, headers=headers, **kw)
 
 
+async def until(true, seconds=60.0):
+    """Wait until `true()` is, a minute at most, then let what follows it happen. One fixed short wait was too short where
+    the first reading that ends in a process loads the drawing libraries; the caller's own check says what did not come."""
+    end = asyncio.get_running_loop().time() + seconds
+    while not true() and asyncio.get_running_loop().time() < end:
+        await settle()
+    await settle()
+
+
 async def settle(n=200):
     for _ in range(n):
         await asyncio.sleep(0)

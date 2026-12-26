@@ -76,6 +76,7 @@ import {
 import { spacing, borderRadius, typography } from '../../src/styles/theme';
 import { semantic, withAlpha } from '../../src/styles/semanticColors';
 import { useT } from '../../src/i18n';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * Overlay decisions recorded on this device but not yet posted, and clear the
@@ -376,7 +377,7 @@ export default function CheckInReviewScreen() {
           <GlassButton
             variant="icon"
             icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-            onPress={() => router.back()}
+            onPress={() => backOr(router, '/logbooks')}
           />
           <Text style={s.headerTitle}>{t('title')}</Text>
           {/* The language toggle that used to sit here is gone. It controlled

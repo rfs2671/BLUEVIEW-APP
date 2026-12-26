@@ -1,0 +1,2390 @@
+{
+"no_rule": {
+"list": {
+"status": "ready",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"made_at": "2026-12-05T10:00:00Z",
+"date": "December 5, 2026",
+"sets": [
+{
+"track": "filed",
+"label": "Filed set"
+}
+],
+"set": "filed",
+"rule": {
+"project_note": null,
+"notes": [],
+"why": "no note of the set that could be read says how large a floor's hole is",
+"source": "none",
+"add_in": null,
+"words": "TO CONFIRM. No note of the set that could be read says how large a floor's hole is. Nobody has picked a rule yet, so no hole size is given on this sheet.",
+"suggested_add_in": 2.0,
+"needed": true,
+"by": null,
+"at": null
+},
+"floors": [
+{
+"key": "1",
+"label": "1st floor",
+"number": "SL-01",
+"placed": 1,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 18,
+"decide": 0,
+"confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
+"checked": true,
+"questions": 3,
+"dimensions": true,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": true
+},
+{
+"key": "2",
+"label": "2nd floor",
+"number": "SL-02",
+"placed": 31,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 7,
+"decide": 3,
+"confirm": 0,
+"ducts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"checked": true,
+"questions": 7,
+"dimensions": true,
+"outlets": 3,
+"outlets_not_placed": 1,
+"drawn": true
+},
+{
+"key": "3",
+"label": "3rd floor",
+"number": "SL-03",
+"placed": 0,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 35,
+"decide": 0,
+"confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
+},
+{
+"key": "roof",
+"label": "roof",
+"number": "SL-ROOF",
+"placed": 0,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 0,
+"decide": 0,
+"confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
+}
+],
+"sheets_without_a_floor": []
+},
+"floors": {
+"1": {
+"key": "1",
+"label": "1st floor",
+"title": "1ST FLOOR PLUMBING SLEEVE PLAN",
+"number": "SL-01",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 3/4\".",
+"checked": {
+"framing": true,
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are read from M-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Sprinkler and standpipe risers are read from SP-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [
+{
+"count": 16,
+"names": [
+"T-12",
+"T-14",
+"T-16",
+"T-17",
+"T-20",
+"T-23",
+"T-24",
+"T-26",
+"T-28",
+"T-3",
+"T-30",
+"T-4",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor and goes through the slab above, not this one"
+}
+],
+"decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
+"not_placed": [],
+"settled": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 12 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 8 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"standpipe"
+],
+"sheet": "SP-101",
+"reason": "SP-101 says 4\" UP: it goes only up from here, through the slab above, not this one"
+}
+],
+"confirm": [],
+"sheets": [
+{
+"text": "M-101, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-101, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
+"not_placed": [
+{
+"count": 15,
+"names": [
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-13",
+"T-15",
+"T-18",
+"T-19",
+"T-2",
+"T-21",
+"T-25",
+"T-27",
+"T-32",
+"T-33",
+"T-5"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-101",
+"reason": "no UP or DN could be read beside it on P-101"
+}
+],
+"questions": [
+{
+"id": "pass:57e92fa0ceb5",
+"n": 1,
+"text": "Does the gas T-22 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:3262e3e3e0b1",
+"n": 2,
+"text": "Does the vent T-29 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2dd5e2f3fb7d",
+"n": 3,
+"text": "Does the hot water T-31 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "sanitary",
+"code": "S",
+"riser": "S-90",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "8'-4\" right of 2",
+"y": "1'-8\" above B",
+"decide": [],
+"confirm": []
+}
+],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [
+"No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
+],
+"comparison": null
+},
+"2": {
+"key": "2",
+"label": "2nd floor",
+"title": "2ND FLOOR SLEEVE PLAN",
+"number": "SL-02",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 3/4\".",
+"checked": {
+"framing": true,
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets and the holes of ducts and risers were held against one another too. A duct whose hole has no size yet was held at the size of the duct. What was not read is in the notes.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are read from M-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Sprinkler and standpipe risers are read from SP-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [
+{
+"no": 1,
+"text": "Sleeves 1 and 2 are within 3 ft of a concrete column C0 (nearest 2'-1 1/2\"): a hole there weakens the slab at the column.",
+"sleeves": [
+1,
+2
+],
+"certain": true
+},
+{
+"no": 2,
+"text": "Sleeves 3 to 7 are within 3 ft of a concrete column C2 (nearest 0'-5 1/4\"): a hole there weakens the slab at the column.",
+"sleeves": [
+3,
+4,
+5,
+6,
+7
+],
+"certain": true
+},
+{
+"no": 3,
+"text": "Outlet F-3 is within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
+"sleeves": [
+"F-3"
+],
+"certain": true
+}
+],
+"ducts": {
+"rows": [
+{
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "to confirm",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102 says 4\" DN and 4\" UP, and SP-101, the floor below, draws it at the same place and says 4\" UP",
+"decide": [],
+"confirm": []
+},
+{
+"no": "D-2",
+"service": "duct",
+"kind": "duct",
+"riser": null,
+"size": "12 x 8 in",
+"hole": "to confirm",
+"x": "8'-6\" right of 2",
+"y": "1'-6\" above B",
+"how": "M-102 says 12 x 8 in DN, and M-101, the floor below, draws it at the same place and says 12 x 8 in UP",
+"decide": [],
+"confirm": []
+}
+],
+"counts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there"
+}
+],
+"settled": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "no rule for the size of the hole has been picked"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+},
+{
+"rows": "D-2",
+"text": "how much larger than the duct its hole is, no note says and nobody has picked"
+},
+{
+"rows": "D-2",
+"text": "confirm the size of the hole with the maker of the fire damper"
+}
+],
+"sheets": [
+{
+"text": "M-102, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-102, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
+"not_placed": [
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "no UP or DN could be read beside it on P-102, nor on P-101 below"
+},
+{
+"count": 3,
+"names": [
+"sanitary",
+"vent"
+],
+"sheet": "P-102",
+"reason": "the plan draws a pipe end here without a tag, and does not say whether it goes up or down"
+},
+{
+"count": 1,
+"names": [
+"S-90"
+],
+"sheet": "P-102",
+"reason": "the two plans disagree: P-102 says UP and P-101, below, says DN"
+}
+],
+"questions": [
+{
+"id": "pass:b1fbaae51fa4",
+"n": 1,
+"text": "Does the gas T-22 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2614afbe8a0f",
+"n": 2,
+"text": "Does the vent T-29 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:4d75ba8f8241",
+"n": 3,
+"text": "Does the hot water T-31 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:e15abf89af00",
+"n": 4,
+"text": "Does the sanitary S-90 go through the 2nd floor slab?",
+"why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "ends:2",
+"n": null,
+"text": "The plan marks 3 pipe ends without a tag (toilet outlets, branches in walls). Which of them go through the 2nd floor slab?",
+"why": "the plan does not say whether they go up or down",
+"kind": "ends",
+"choices": [
+{
+"id": "625f5b9a3e5b",
+"n": 1,
+"service": "sanitary"
+},
+{
+"id": "bb47f55774fe",
+"n": 2,
+"service": "sanitary"
+},
+{
+"id": "5622f42ead3f",
+"n": 3,
+"service": "vent"
+}
+]
+},
+{
+"id": "duct:2:fb608ddd67",
+"n": 5,
+"text": "Does the 8 x 8 in duct come up through the 2nd floor slab here?",
+"why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "duct_rule",
+"n": null,
+"text": "Is the hole for a duct 1 in larger than the duct on every side, on every floor?",
+"why": "no note that could be read says how much larger than a duct its hole is. 1 in on every side is the app's suggestion, not the engineer's; the maker of the fire damper may ask for more",
+"kind": "yes_no",
+"choices": []
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "hot water",
+"code": "HW",
+"riser": "T-16",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "2'-6 3/4\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+1
+],
+"confirm": []
+},
+{
+"no": 2,
+"service": "gas",
+"code": "G",
+"riser": "T-17",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "3'-3 1/2\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+1
+],
+"confirm": []
+},
+{
+"no": 3,
+"service": "sanitary",
+"code": "S",
+"riser": "T-19",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "2'-0\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 4,
+"service": "hot water",
+"code": "HW",
+"riser": "T-26",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "1'-11 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 5,
+"service": "sanitary",
+"code": "S",
+"riser": "T-27",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "1'-3 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 6,
+"service": "hot water",
+"code": "HW",
+"riser": "T-20",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "0'-9 1/2\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 7,
+"service": "storm",
+"code": "ST",
+"riser": "T-21",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "0'-3 3/4\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 8,
+"service": "gas",
+"code": "G",
+"riser": "T-23",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "1'-8 1/4\" right of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 9,
+"service": "sanitary",
+"code": "S",
+"riser": "T-0",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "1'-7 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 10,
+"service": "storm",
+"code": "ST",
+"riser": "T-1",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "0'-9 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 11,
+"service": "storm",
+"code": "ST",
+"riser": "T-2",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "0'-1 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 12,
+"service": "vent",
+"code": "V",
+"riser": "T-3",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "0'-11\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 13,
+"service": "hot water",
+"code": "HW",
+"riser": "T-4",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "2'-2 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 14,
+"service": "sanitary",
+"code": "S",
+"riser": "T-5",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "2'-8 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 15,
+"service": "gas",
+"code": "G",
+"riser": "T-12",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "4'-6 3/4\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 16,
+"service": "sanitary",
+"code": "S",
+"riser": "T-13",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "5'-10 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 17,
+"service": "vent",
+"code": "V",
+"riser": "T-14",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "6'-11 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 18,
+"service": "sanitary",
+"code": "S",
+"riser": "T-15",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "7'-7 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 19,
+"service": "hot water",
+"code": "HW",
+"riser": "T-28",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "7'-0\" right of 1",
+"y": "3'-7 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 20,
+"service": "hot water",
+"code": "HW",
+"riser": "T-30",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "7'-11\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 21,
+"service": "storm",
+"code": "ST",
+"riser": "T-32",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "6'-9 1/2\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 22,
+"service": "sanitary",
+"code": "S",
+"riser": "T-33",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "on 2",
+"y": "5'-8\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 23,
+"service": "hot water",
+"code": "HW",
+"riser": "T-24",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "7'-4 1/4\" right of 1",
+"y": "1'-5\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 24,
+"service": "storm",
+"code": "ST",
+"riser": "T-25",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "8'-0\" left of 2",
+"y": "1'-5\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 25,
+"service": "sanitary",
+"code": "S",
+"riser": "T-18",
+"pipe": "2\"",
+"hole": "to confirm",
+"x": "7'-6\" left of 2",
+"y": "0'-1 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 26,
+"service": "hot water",
+"code": "HW",
+"riser": "T-6",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "11'-8 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 27,
+"service": "vent",
+"code": "V",
+"riser": "T-7",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "12'-11 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 28,
+"service": "hot water",
+"code": "HW",
+"riser": "T-8",
+"pipe": "4\"",
+"hole": "to confirm",
+"x": "14'-0 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 29,
+"service": "vent",
+"code": "V",
+"riser": "T-9",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "15'-1 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 30,
+"service": "sanitary",
+"code": "S",
+"riser": "T-10",
+"pipe": "3\"",
+"hole": "to confirm",
+"x": "15'-8 3/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 31,
+"service": "sanitary",
+"code": "S",
+"riser": "T-11",
+"pipe": "3/4\"",
+"hole": "to confirm",
+"x": "16'-9 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+}
+],
+"outlets": [
+{
+"no": "F-1",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "3'-6\" right of 2",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": []
+},
+{
+"no": "F-2",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "6'-6\" left of 3",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": []
+},
+{
+"no": "F-3",
+"kind": "tub",
+"tag": "BT",
+"hole": "size to confirm",
+"x": "3'-3\" right of 2",
+"y": "0'-10\" above B",
+"known": "drain mark",
+"place": "the drain mark drawn in the tub on P-102",
+"doubt": false,
+"decide": [
+3
+]
+}
+],
+"outlet_groups": [
+{
+"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet"
+},
+{
+"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it"
+},
+{
+"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size"
+},
+{
+"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read"
+}
+],
+"outlets_not_placed": [
+"1 tub (BT), P-102: no drain mark is drawn in the tub on P-102, and no pipe end at it: at which end its drain is, the drawings do not show."
+],
+"outlets_not_placed_count": 1,
+"outlet_notes": [
+"A-102 was not looked at for fixtures: its scale or its page could not be read.",
+"A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.",
+"Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
+"A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
+],
+"comparison": null
+},
+"3": {
+"key": "3",
+"label": "3rd floor",
+"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"number": "SL-03",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"FSP-1"
+],
+"sheet": "SP-102",
+"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+}
+],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the 3rd floor was found in the set.",
+"No sprinkler plan of the 3rd floor was found in the set."
+]
+},
+"not_placed": [
+{
+"count": 32,
+"names": [
+"S-90",
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-12",
+"T-13",
+"T-14",
+"T-15",
+"T-16",
+"T-17",
+"T-18",
+"T-19",
+"T-2",
+"T-20",
+"T-21",
+"T-23",
+"T-24",
+"T-25",
+"T-26",
+"T-27",
+"T-28",
+"T-3",
+"T-30",
+"T-32",
+"T-33",
+"T-4",
+"T-5",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, says it goes up here, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, draws it here without an UP or DN that could be read, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+}
+],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
+"comparison": null
+},
+"roof": {
+"key": "roof",
+"label": "roof",
+"title": "ROOF PLUMBING SLEEVE PLAN",
+"number": "SL-ROOF",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the roof was found in the set.",
+"No sprinkler plan of the roof was found in the set."
+]
+},
+"not_placed": [],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
+"comparison": null
+}
+}
+},
+"ready": {
+"list": {
+"status": "ready",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"made_at": "2026-12-05T10:00:00Z",
+"date": "December 5, 2026",
+"sets": [
+{
+"track": "filed",
+"label": "Filed set"
+}
+],
+"set": "filed",
+"rule": {
+"project_note": null,
+"notes": [],
+"why": null,
+"source": "user_choice",
+"add_in": 2.0,
+"words": "Hole = pipe size + 2\", made up to the next size a hole is formed in, picked by Pat Smith on December 5, 2026. It is the app's suggestion, not the engineer's.",
+"suggested_add_in": 2.0,
+"needed": false,
+"by": "Pat Smith",
+"at": "December 5, 2026"
+},
+"floors": [
+{
+"key": "1",
+"label": "1st floor",
+"number": "SL-01",
+"placed": 1,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 18,
+"decide": 0,
+"confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
+"checked": true,
+"questions": 3,
+"dimensions": true,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": true
+},
+{
+"key": "2",
+"label": "2nd floor",
+"number": "SL-02",
+"placed": 31,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 7,
+"decide": 5,
+"confirm": 0,
+"ducts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 2,
+"not_placed": 1,
+"settled": 0
+},
+"checked": true,
+"questions": 6,
+"dimensions": true,
+"outlets": 3,
+"outlets_not_placed": 1,
+"drawn": true
+},
+{
+"key": "3",
+"label": "3rd floor",
+"number": "SL-03",
+"placed": 0,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 35,
+"decide": 0,
+"confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
+},
+{
+"key": "roof",
+"label": "roof",
+"number": "SL-ROOF",
+"placed": 0,
+"no_size": 0,
+"no_service": 0,
+"not_placed": 0,
+"decide": 0,
+"confirm": 0,
+"ducts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
+"checked": false,
+"questions": 0,
+"dimensions": false,
+"outlets": 0,
+"outlets_not_placed": 0,
+"drawn": false
+}
+],
+"sheets_without_a_floor": []
+},
+"floors": {
+"1": {
+"key": "1",
+"label": "1st floor",
+"title": "1ST FLOOR PLUMBING SLEEVE PLAN",
+"number": "SL-01",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 3/4\".",
+"checked": {
+"framing": true,
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are read from M-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Sprinkler and standpipe risers are read from SP-101: no size with UP or DN on them could be shown to cross this slab, so no hole of theirs is drawn.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [
+{
+"count": 16,
+"names": [
+"T-12",
+"T-14",
+"T-16",
+"T-17",
+"T-20",
+"T-23",
+"T-24",
+"T-26",
+"T-28",
+"T-3",
+"T-30",
+"T-4",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor and goes through the slab above, not this one"
+}
+],
+"decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 3
+},
+"not_placed": [],
+"settled": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 12 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101 says 8 x 8 in UP: it goes only up from here, through the slab above, not this one"
+},
+{
+"count": 1,
+"names": [
+"standpipe"
+],
+"sheet": "SP-101",
+"reason": "SP-101 says 4\" UP: it goes only up from here, through the slab above, not this one"
+}
+],
+"confirm": [],
+"sheets": [
+{
+"text": "M-101, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-101, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
+"not_placed": [
+{
+"count": 15,
+"names": [
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-13",
+"T-15",
+"T-18",
+"T-19",
+"T-2",
+"T-21",
+"T-25",
+"T-27",
+"T-32",
+"T-33",
+"T-5"
+],
+"sheet": "P-101",
+"reason": "P-101 says UP: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-101",
+"reason": "no UP or DN could be read beside it on P-101"
+}
+],
+"questions": [
+{
+"id": "pass:57e92fa0ceb5",
+"n": 1,
+"text": "Does the gas T-22 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:3262e3e3e0b1",
+"n": 2,
+"text": "Does the vent T-29 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2dd5e2f3fb7d",
+"n": 3,
+"text": "Does the hot water T-31 go through the 1st floor slab?",
+"why": "no UP or DN could be read beside it on P-101",
+"kind": "yes_no",
+"choices": []
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "sanitary",
+"code": "S",
+"riser": "S-90",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "8'-4\" right of 2",
+"y": "1'-8\" above B",
+"decide": [],
+"confirm": []
+}
+],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [
+"No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
+],
+"comparison": null
+},
+"2": {
+"key": "2",
+"label": "2nd floor",
+"title": "2ND FLOOR SLEEVE PLAN",
+"number": "SL-02",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": null,
+"dims_why": null,
+"tolerance": "Places are read from the drawings to within 3/4\".",
+"checked": {
+"framing": true,
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets and the holes of ducts and risers were held against one another too. What was not read is in the notes.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are read from M-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Sprinkler and standpipe risers are read from SP-102: 1 hole of theirs is drawn, numbered D and counted apart from the pipes.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [
+{
+"no": 1,
+"text": "Sleeves 6 and 7 stand less than 1 in apart: too little is left between the holes.",
+"sleeves": [
+6,
+7
+],
+"certain": true
+},
+{
+"no": 2,
+"text": "Sleeves 13 and 14 stand less than 1 in apart: too little is left between the holes.",
+"sleeves": [
+13,
+14
+],
+"certain": true
+},
+{
+"no": 3,
+"text": "Sleeves 1 and 2 are within 3 ft of a concrete column C0 (nearest 2'-0 1/2\"): a hole there weakens the slab at the column.",
+"sleeves": [
+1,
+2
+],
+"certain": true
+},
+{
+"no": 4,
+"text": "Sleeves 3 to 8 are within 3 ft of a concrete column C2 (nearest 0'-4 1/4\"): a hole there weakens the slab at the column.",
+"sleeves": [
+3,
+4,
+5,
+6,
+7,
+8
+],
+"certain": true
+},
+{
+"no": 5,
+"text": "Outlet F-3 is within 3 ft of a concrete column C4 (nearest 3'-0\"): a hole there weakens the slab at the column.",
+"sleeves": [
+"F-3"
+],
+"certain": true
+}
+],
+"ducts": {
+"rows": [
+{
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "6\" round",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102 says 4\" DN and 4\" UP, and SP-101, the floor below, draws it at the same place and says 4\" UP",
+"decide": [],
+"confirm": []
+},
+{
+"no": "D-2",
+"service": "duct",
+"kind": "duct",
+"riser": null,
+"size": "12 x 8 in",
+"hole": "14 x 10 in",
+"x": "8'-6\" right of 2",
+"y": "1'-6\" above B",
+"how": "M-102 says 12 x 8 in DN, and M-101, the floor below, draws it at the same place and says 12 x 8 in UP",
+"decide": [],
+"confirm": []
+}
+],
+"counts": {
+"placed": 2,
+"ducts": 1,
+"risers": 1,
+"sized": 2,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"duct"
+],
+"sheet": "M-101",
+"reason": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there"
+}
+],
+"settled": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+},
+{
+"rows": "D-2",
+"text": "confirm the size of the hole with the maker of the fire damper"
+}
+],
+"sheets": [
+{
+"text": "M-102, mechanical plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+},
+{
+"text": "SP-102, sprinkler plan: lined up with the architect's plan, usual error 0.00 in",
+"used": true
+}
+],
+"notes": []
+},
+"not_placed": [
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "no UP or DN could be read beside it on P-102, nor on P-101 below"
+},
+{
+"count": 3,
+"names": [
+"sanitary",
+"vent"
+],
+"sheet": "P-102",
+"reason": "the plan draws a pipe end here without a tag, and does not say whether it goes up or down"
+},
+{
+"count": 1,
+"names": [
+"S-90"
+],
+"sheet": "P-102",
+"reason": "the two plans disagree: P-102 says UP and P-101, below, says DN"
+}
+],
+"questions": [
+{
+"id": "pass:b1fbaae51fa4",
+"n": 1,
+"text": "Does the gas T-22 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:2614afbe8a0f",
+"n": 2,
+"text": "Does the vent T-29 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:4d75ba8f8241",
+"n": 3,
+"text": "Does the hot water T-31 go through the 2nd floor slab?",
+"why": "no UP or DN could be read beside it on P-102, nor on P-101 below",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "pass:e15abf89af00",
+"n": 4,
+"text": "Does the sanitary S-90 go through the 2nd floor slab?",
+"why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
+"kind": "yes_no",
+"choices": []
+},
+{
+"id": "ends:2",
+"n": null,
+"text": "The plan marks 3 pipe ends without a tag (toilet outlets, branches in walls). Which of them go through the 2nd floor slab?",
+"why": "the plan does not say whether they go up or down",
+"kind": "ends",
+"choices": [
+{
+"id": "625f5b9a3e5b",
+"n": 1,
+"service": "sanitary"
+},
+{
+"id": "bb47f55774fe",
+"n": 2,
+"service": "sanitary"
+},
+{
+"id": "5622f42ead3f",
+"n": 3,
+"service": "vent"
+}
+]
+},
+{
+"id": "duct:2:fb608ddd67",
+"n": 5,
+"text": "Does the 8 x 8 in duct come up through the 2nd floor slab here?",
+"why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there",
+"kind": "yes_no",
+"choices": []
+}
+],
+"answered": [],
+"sleeves": [
+{
+"no": 1,
+"service": "hot water",
+"code": "HW",
+"riser": "T-16",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "2'-6 3/4\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+3
+],
+"confirm": []
+},
+{
+"no": 2,
+"service": "gas",
+"code": "G",
+"riser": "T-17",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "3'-3 1/2\" right of 1",
+"y": "3'-2\" below A",
+"decide": [
+3
+],
+"confirm": []
+},
+{
+"no": 3,
+"service": "sanitary",
+"code": "S",
+"riser": "T-19",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "2'-0\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+4
+],
+"confirm": []
+},
+{
+"no": 4,
+"service": "hot water",
+"code": "HW",
+"riser": "T-26",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "1'-11 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+4
+],
+"confirm": []
+},
+{
+"no": 5,
+"service": "sanitary",
+"code": "S",
+"riser": "T-27",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "1'-3 1/4\" left of 3",
+"y": "1'-3 1/4\" below A",
+"decide": [
+4
+],
+"confirm": []
+},
+{
+"no": 6,
+"service": "hot water",
+"code": "HW",
+"riser": "T-20",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "0'-9 1/2\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+1,
+4
+],
+"confirm": []
+},
+{
+"no": 7,
+"service": "storm",
+"code": "ST",
+"riser": "T-21",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "0'-3 3/4\" left of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+1,
+4
+],
+"confirm": []
+},
+{
+"no": 8,
+"service": "gas",
+"code": "G",
+"riser": "T-23",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "1'-8 1/4\" right of 3",
+"y": "4'-7 1/4\" below A",
+"decide": [
+4
+],
+"confirm": []
+},
+{
+"no": 9,
+"service": "sanitary",
+"code": "S",
+"riser": "T-0",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "1'-7 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 10,
+"service": "storm",
+"code": "ST",
+"riser": "T-1",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "0'-9 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 11,
+"service": "storm",
+"code": "ST",
+"riser": "T-2",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "0'-1 3/4\" left of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 12,
+"service": "vent",
+"code": "V",
+"riser": "T-3",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "0'-11\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [],
+"confirm": []
+},
+{
+"no": 13,
+"service": "hot water",
+"code": "HW",
+"riser": "T-4",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "2'-2 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 14,
+"service": "sanitary",
+"code": "S",
+"riser": "T-5",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "2'-8 1/2\" right of 3",
+"y": "7'-3 1/4\" below A",
+"decide": [
+2
+],
+"confirm": []
+},
+{
+"no": 15,
+"service": "gas",
+"code": "G",
+"riser": "T-12",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "4'-6 3/4\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 16,
+"service": "sanitary",
+"code": "S",
+"riser": "T-13",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "5'-10 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 17,
+"service": "vent",
+"code": "V",
+"riser": "T-14",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "6'-11 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 18,
+"service": "sanitary",
+"code": "S",
+"riser": "T-15",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "7'-7 1/2\" right of 2",
+"y": "10'-2 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 19,
+"service": "hot water",
+"code": "HW",
+"riser": "T-28",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "7'-0\" right of 1",
+"y": "3'-7 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 20,
+"service": "hot water",
+"code": "HW",
+"riser": "T-30",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "7'-11\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 21,
+"service": "storm",
+"code": "ST",
+"riser": "T-32",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "6'-9 1/2\" left of 2",
+"y": "3'-7 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 22,
+"service": "sanitary",
+"code": "S",
+"riser": "T-33",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "on 2",
+"y": "5'-8\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 23,
+"service": "hot water",
+"code": "HW",
+"riser": "T-24",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "7'-4 1/4\" right of 1",
+"y": "1'-5\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 24,
+"service": "storm",
+"code": "ST",
+"riser": "T-25",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "8'-0\" left of 2",
+"y": "1'-5\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 25,
+"service": "sanitary",
+"code": "S",
+"riser": "T-18",
+"pipe": "2\"",
+"hole": "4\"",
+"x": "7'-6\" left of 2",
+"y": "0'-1 1/4\" above B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 26,
+"service": "hot water",
+"code": "HW",
+"riser": "T-6",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "11'-8 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 27,
+"service": "vent",
+"code": "V",
+"riser": "T-7",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "12'-11 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 28,
+"service": "hot water",
+"code": "HW",
+"riser": "T-8",
+"pipe": "4\"",
+"hole": "6\"",
+"x": "14'-0 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 29,
+"service": "vent",
+"code": "V",
+"riser": "T-9",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "15'-1 1/2\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 30,
+"service": "sanitary",
+"code": "S",
+"riser": "T-10",
+"pipe": "3\"",
+"hole": "5\"",
+"x": "15'-8 3/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+},
+{
+"no": 31,
+"service": "sanitary",
+"code": "S",
+"riser": "T-11",
+"pipe": "3/4\"",
+"hole": "3\"",
+"x": "16'-9 1/4\" right of 3",
+"y": "1'-0 1/2\" below B",
+"decide": [],
+"confirm": []
+}
+],
+"outlets": [
+{
+"no": "F-1",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "3'-6\" right of 2",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": []
+},
+{
+"no": "F-2",
+"kind": "toilet",
+"tag": "WC",
+"hole": "size to confirm",
+"x": "6'-6\" left of 3",
+"y": "3'-10\" above B",
+"known": "12 in rough-in",
+"place": "on the bowl's middle line, 12 in from the wall drawn behind it: the usual rough-in, no pipe end is drawn",
+"doubt": false,
+"decide": []
+},
+{
+"no": "F-3",
+"kind": "tub",
+"tag": "BT",
+"hole": "size to confirm",
+"x": "3'-3\" right of 2",
+"y": "0'-10\" above B",
+"known": "drain mark",
+"place": "the drain mark drawn in the tub on P-102",
+"doubt": false,
+"decide": [
+5
+]
+}
+],
+"outlet_groups": [
+{
+"text": "Outlets F-1 and F-2: place by the usual 12 in rough-in, confirm with the fixture's sheet"
+},
+{
+"text": "Outlets F-1 and F-2: the opening for a toilet varies with the fixture and the way it is set: the plumber confirms it"
+},
+{
+"text": "Outlet F-3: the opening for a tub usually runs from the drain toward the end wall, for the trap and the overflow, and varies with the tub: the plumber confirms its place and size"
+},
+{
+"text": "Outlets F-1 to F-3: size to confirm: no drain size for it is printed where it could be read"
+}
+],
+"outlets_not_placed": [
+"1 tub (BT), P-102: no drain mark is drawn in the tub on P-102, and no pipe end at it: at which end its drain is, the drawings do not show."
+],
+"outlets_not_placed_count": 1,
+"outlet_notes": [
+"A-102 was not looked at for fixtures: its scale or its page could not be read.",
+"A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.",
+"Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
+"A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
+],
+"comparison": null
+},
+"3": {
+"key": "3",
+"label": "3rd floor",
+"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"number": "SL-03",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 1,
+"settled": 0
+},
+"not_placed": [
+{
+"count": 1,
+"names": [
+"FSP-1"
+],
+"sheet": "SP-102",
+"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+}
+],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the 3rd floor was found in the set.",
+"No sprinkler plan of the 3rd floor was found in the set."
+]
+},
+"not_placed": [
+{
+"count": 32,
+"names": [
+"S-90",
+"T-0",
+"T-1",
+"T-10",
+"T-11",
+"T-12",
+"T-13",
+"T-14",
+"T-15",
+"T-16",
+"T-17",
+"T-18",
+"T-19",
+"T-2",
+"T-20",
+"T-21",
+"T-23",
+"T-24",
+"T-25",
+"T-26",
+"T-27",
+"T-28",
+"T-3",
+"T-30",
+"T-32",
+"T-33",
+"T-4",
+"T-5",
+"T-6",
+"T-7",
+"T-8",
+"T-9"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, says it goes up here, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+},
+{
+"count": 3,
+"names": [
+"T-22",
+"T-29",
+"T-31"
+],
+"sheet": "P-102",
+"reason": "P-102, the floor below, draws it here without an UP or DN that could be read, and no plumbing plan of the 3rd floor was read: whether and where it goes through this slab could not be seen"
+}
+],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
+"comparison": null
+},
+"roof": {
+"key": "roof",
+"label": "roof",
+"title": "ROOF PLUMBING SLEEVE PLAN",
+"number": "SL-ROOF",
+"draft": "DRAFT FOR ENGINEER REVIEW",
+"reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
+"dims_why": null,
+"tolerance": null,
+"checked": {
+"framing": false,
+"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"not_held": []
+},
+"opening_notes": [],
+"not_in": [
+"Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
+"Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
+"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"Electrical and fire alarm are not in this drawing: their holes must be added.",
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole; a duct drawn through the slab without a note is not in this drawing.",
+"The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+],
+"grids_left_out": [],
+"confirm": [],
+"settled": [],
+"decide": [],
+"ducts": {
+"rows": [],
+"counts": {
+"placed": 0,
+"ducts": 0,
+"risers": 0,
+"sized": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
+"settled": [],
+"confirm": [],
+"sheets": [],
+"notes": [
+"No mechanical plan of the roof was found in the set.",
+"No sprinkler plan of the roof was found in the set."
+]
+},
+"not_placed": [],
+"questions": [],
+"answered": [],
+"sleeves": [],
+"outlets": [],
+"outlet_groups": [],
+"outlets_not_placed": [],
+"outlets_not_placed_count": 0,
+"outlet_notes": [],
+"comparison": null
+}
+}
+},
+"picture": {
+"width": 1199,
+"height": 706,
+"pages": 1,
+"title": "2ND FLOOR SLEEVE PLAN",
+"draft": "DRAFT FOR ENGINEER REVIEW"
+}
+}

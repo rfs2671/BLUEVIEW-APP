@@ -52,6 +52,19 @@ def _mul(m, n):
 
 log = logging.getLogger(__name__)
 
+#: A PAGE TOO DENSE TO READ. Parsing the text of a page with a million drawn paths takes gigabytes and minutes, and a
+#: process that runs out of memory there dies with everything it was reading (Baily's zoning sheet: 942,974 paths,
+#: 4.7 GB). Past this many objects a page is not parsed at all: no ink, no words, and the reason on the takeoff.
+TOO_DENSE_OBJECTS = int(os.environ.get("PLAN_TOO_DENSE_OBJECTS", "600000"))
+TOO_DENSE = "This page is too dense to read. Its doors, windows and walls are not counted"
+#: the set-health kind the takeoff lists such a page by
+TOO_DENSE_KIND = "page_too_dense"
+
+
+def too_dense_health(page: dict, track: str) -> dict:
+    sheet = str(page.get("sheet_number") or f"p{page.get('page_number')}")
+    return {"kind": TOO_DENSE_KIND, "sheet": sheet, "subject": sheet, "track": track, "detail": TOO_DENSE}
+
 #: THE DRAWINGS OF A PAGE ARE PARSED ONCE PER PASS, NOT ONCE PER STAGE. Reading a page's
 #: paths through pdfium is the slowest single step of the glyph pass (5-13 s a plan sheet,
 #: 890,000 paths over Baily's six floors) and every stage opened its own PlanPage and read
@@ -62,7 +75,7 @@ log = logging.getLogger(__name__)
 #: gave, so no stage can change what another reads. The file is keyed on the PDF's size and
 #: modification time; one that does not read back is parsed again. Bounded: past
 #: PLAN_DRAWINGS_CACHE_MB a page is simply not cached (and parsed each time, as before).
-_DRAWINGS_CACHE_VERSION = 1
+_DRAWINGS_CACHE_VERSION = 2
 _cache_lock = threading.Lock()
 _cache_bytes: dict = {}                    # cache_dir -> bytes written
 
@@ -88,6 +101,8 @@ class PlanPage:
             self._pg = self._doc[self.page_number - 1]
             self.rotation = int(self._pg.get_rotation()) % 360
             l, b, r, t = self._pg.get_cropbox()
+            import pypdfium2.raw as R
+            self.too_dense = R.FPDFPage_CountObjects(self._pg) > TOO_DENSE_OBJECTS
         self._box = (l, b, r, t)
         uw, uh = r - l, t - b
         self.width, self.height = ((uh, uw) if self.rotation in (90, 270)
@@ -115,6 +130,8 @@ class PlanPage:
     # ── drawings ──────────────────────────────────────────────────────────
     @property
     def drawings(self) -> List[dict]:
+        if self.too_dense:
+            return []
         if self._drawings is None:
             got = self._load_cached_drawings()
             if got is None:
@@ -215,6 +232,8 @@ class PlanPage:
                 d["layer"] = layer or ""
                 d["filled"] = bool(fill.value)
                 d["colour"] = self._colour(obj, stroke.value)
+                if fill.value and stroke.value:                 # "colour" is then its pen: what it is filled with is said too
+                    d["fill_colour"] = self._colour(obj, 0)
                 d["width"] = self._stroke_width(obj, stroke.value, m)
                 out.append(d)
 
@@ -339,13 +358,17 @@ class PlanPage:
         `directed_words`, keeping each one's box. A dimension string sits ON
         its dimension line, and which edge of the box faces the line depends
         on the direction (lib.plan_scale)."""
+        if self.too_dense:
+            self._frame_refusal = TOO_DENSE
+            return []
         if self._word_boxes is None:
             key = _words_key(self.path, self.page_number)
             got = _WORDS.get(key)
             if got is None:
                 import pdfplumber
                 with pdfplumber.open(self.path) as pdf:
-                    page = pdf.pages[self.page_number - 1]
+                    from lib.plan_text import text_only
+                    page = text_only(pdf.pages[self.page_number - 1])      # words need no drawn path
                     try:
                         got = _word_boxes_by_direction(page)
                     finally:
@@ -355,6 +378,37 @@ class PlanPage:
             # (never into the cached list or its tuples), so a hit can neither return shifted words nor shift twice
             self._word_boxes = self._reconcile_frame(list(got))
         return self._word_boxes
+
+    def letters(self) -> List[Tuple[str, float, float, float, float]]:
+        """[(letter, x0, top, x1, bottom)] of every printed letter, by its own shape and in the ink's frame. A word's box does
+        not say that one of its digits is small and raised (lib.plan_printed_widths.spelled_raised). A page that is closed is
+        opened once more for it; one whose file is gone has no letters."""
+        if self.too_dense:
+            return []
+        out = []
+        with PDFIUM_LOCK:
+            doc, pg = None, self._pg
+            if pg.raw is None:
+                import pypdfium2 as pdfium
+                try:
+                    doc = pdfium.PdfDocument(self.path)
+                    pg = doc[self.page_number - 1]
+                except (OSError, pdfium.PdfiumError):
+                    return []
+            tp = pg.get_textpage()
+            try:
+                for i in range(tp.count_chars()):
+                    ch = tp.get_text_range(i, 1)
+                    if ch and not ch.isspace():
+                        l, b, r, t = tp.get_charbox(i)
+                        (xa, ya), (xb, yb) = self._to_display(l, b), self._to_display(r, t)
+                        out.append((ch, min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+            finally:
+                tp.close()
+                if doc is not None:
+                    pg.close()
+                    doc.close()
+        return out
 
     # -- one frame for words and ink ---------------------------------------
     @property
@@ -552,6 +606,13 @@ def _words_by_direction(page) -> List[Tuple[str, float, float, str]]:
 
 
 def _word_boxes_by_direction(page) -> List[Tuple[str, float, float, float, float, str]]:
+    # a glyph the page's text layer cannot name reads "(cid:N)": read it from the embedded font's own tables
+    # when they name it (exact, no guess); a glyph they do not name stays "(cid:N)" (lib.plan_glyph_text)
+    try:
+        from lib import plan_glyph_text
+        plan_glyph_text.decode_chars_by_font(page)
+    except Exception:
+        pass
     groups = {}
     for c in page.chars:
         groups.setdefault(_char_dir(c), set()).add(id(c))

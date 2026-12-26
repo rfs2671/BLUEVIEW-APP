@@ -1,4 +1,4 @@
-"""A whole-building number on "What to order" is shown as checked ONLY when nothing was refused for it.
+"""A whole-building number on "Takeoff" is shown as checked ONLY when nothing was refused for it.
 
 The live defect (Baily, 3846 Bailey): the page said "for the whole building" and printed "F1 door 32 each | Yes"
 while floors 5-7 were refused whole, F1 on the 3rd floor was refused (short count) and every building total was
@@ -66,7 +66,7 @@ def test_a_tag_refused_anywhere_has_no_checked_total():
     assert r.qty is None, "the sum of the surviving floors (20) must never be shown as the building"
     assert not r.minimum and "at least" not in (r.what + r.checked_text).lower()
     assert "Yes" not in r.checked_text
-    assert r.checked_text.startswith(("Not counted for the whole building", "No - Not counted"))
+    assert r.checked_text.startswith("Not finished. Not counted")
 
 
 def test_the_words_name_the_floors_from_the_refused_lines():
@@ -78,7 +78,7 @@ def test_the_words_name_the_floors_from_the_refused_lines():
 def test_a_tag_nothing_was_refused_for_stays_a_checked_number():
     r = _rows()["T2 window"]
     assert (r.checked, r.qty) == (True, 8), "the all-tags refusal is for the DOOR schedule only"
-    assert r.checked_text.startswith("Yes")
+    assert r.checked_text.startswith("Read from the drawings")
 
 
 def test_every_yes_row_has_zero_refused_lines_for_its_tag():
@@ -176,7 +176,7 @@ def test_a_door_no_plan_prints_says_so():
                         "D30 (DOOR SCHEDULE): in the schedule, but not counted - the schedule draws it as a rect but "
                         "no plan prints it in one; also: sheets that could carry these symbols could not be read: "
                         + SHEET_105)
-    assert s.startswith("In the door schedule, but no door tag for it is drawn on any floor plan")
+    assert s.startswith("In the door schedule, but no door tag for it could be read on any floor plan")
     assert "could not be read" not in s
 
 

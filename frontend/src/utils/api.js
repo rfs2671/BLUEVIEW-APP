@@ -2,10 +2,13 @@ import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
 import { clearAccountQueues } from './accountQueues';
+import { wipeLast } from './lastKnown';
+import { clearKeptPages, pagesFor, noteAsker } from './keptPages';
+import { dropCachedProject } from './projectCache';
 import Constants from 'expo-constants';
 import { uploadIdFor, uploadDone, uploadTimeoutMs, uploadTimeoutError } from './uploadIdentity';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, KEEP, EXPIRED, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -99,6 +102,15 @@ export const newRequestId = () => {
   ].join('-');
 };
 
+/**
+ * OUR server answered, and the answer is that this person may not have it or that it is not there. Its refusals carry a
+ * `detail`; a 404 without one is the host saying the server is not up, and says nothing about the job.
+ */
+export const isRefusal = (e) => {
+  const r = e && e.response;
+  return !!r && [403, 404, 410].includes(r.status) && !!(r.data && r.data.detail);
+};
+
 // Create axios instance
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -117,7 +129,13 @@ export const getToken = async () => {
   }
 };
 
-export const setToken = async (token) => {
+export const setToken = async (token, { renewed = false } = {}) => {
+  // Somebody else is signing in: the pages kept for the one before are gone before this token is here.
+  // A RENEWED token is the same person's and is written at once: anything waited for here is time in which they may sign
+  // out, and this write would bring the ended session back.
+  if (!renewed) {
+    try { if ((await pagesFor(token)) || !samePerson(await getToken(), token)) await wipeLast(); } catch (_e) { /* best effort */ }
+  }
   try {
     await AsyncStorage.setItem('blueview_token', token);
   } catch (e) {
@@ -177,6 +195,8 @@ export const clearAuth = async () => {
   await removeToken();
   await removeStoredUser();
   await clearAllCpProfiles();
+  await clearKeptPages();
+  await wipeLast();
 };
 
 // Request interceptor to attach JWT
@@ -262,13 +282,22 @@ export const parseRateLimitError = (err) => {
 // before this one) leaves the device exactly as it was, and refreshedTokenFrom
 // refuses anything that is not a live JWT rather than writing it over a token
 // that is currently working.
+// AND ONLY FOR THE PERSON WHO ASKED. An answer can arrive after a sign-out, or after somebody else has signed in on the
+// same phone: a renewed token of the first person is then not stored, and a refusal of theirs (handleUnauthorized) is
+// not a refusal of the session that is here now.
+const askedWith = (config) => {
+  const sent = String((config && config.headers && config.headers.Authorization) || '');
+  return sent.startsWith('Bearer ') ? sent.slice(7) : null;
+};
+
 apiClient.interceptors.response.use(
   (response) => {
     try {
+      noteAsker(response.data, askedWith(response.config));
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
-      if (fresh) setToken(fresh);
+      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh, { renewed: true }); });
     } catch (_e) { /* never let the success path throw */ }
     return response;
   },
@@ -315,12 +344,15 @@ const endSession = async () => {
  * a log typed while the token was dead is waiting in them, and every queued
  * item carries its owner (accountQueues.ownerOfToken), so it is sent when
  * the same person signs back in and dropped for anyone else. Signer profiles
- * still go, as at every logout (a signature must never cross accounts).
+ * still go, as at every logout (a signature must never cross accounts), and so
+ * does every page kept for a quick start: whoever signs in next is not shown them.
  */
 export const expireSession = async () => {
   try { await removeToken(); } catch (_e) { /* best effort */ }
   try { await removeStoredUser(); } catch (_e) { /* best effort */ }
   try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
+  try { await clearKeptPages(); } catch (_e) { /* best effort */ }
+  try { await wipeLast(); } catch (_e) { /* best effort */ }
   try {
     if (_onAuthRejected) _onAuthRejected('expired');
   } catch (_e) { /* the sign-out must complete even if a listener throws */ }
@@ -341,6 +373,8 @@ export const handleUnauthorized = async (error) => {
   try {
     const url = error?.config?.url || '';
     const token = await getToken();
+    const sent = askedWith(error?.config);
+    if (sent && sent !== token) return;
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
@@ -549,8 +583,14 @@ export const projectsAPI = {
   },
 
   getById: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}`);
-    return response.data;
+    try {
+      const response = await apiClient.get(`/api/projects/${projectId}`);
+      return response.data;
+    } catch (e) {
+      // Refused or gone: the copy kept on this device goes too, so no screen falls back on it.
+      if (isRefusal(e)) await dropCachedProject(projectId);
+      throw e;
+    }
   },
 
   // PR #15D — Compliance Risk forecast. Returns the
@@ -1384,18 +1424,39 @@ export const logbooksAPI = {
     return Array.isArray(data) ? data : (data?.items ?? []);
   },
 
-  // A per-worker log (the orientation) holds one row per man and outgrows the
-  // server's default page of 50 on a real job. Same read, the server's max page.
-  getAllByProject: async (projectId, logType) => {
+  // THE CP HOME'S READ: which logs exist today and whether each is filed, with
+  // no content. The whole records carry every photo and signature of the day,
+  // megabytes for a screen that prints "Filed" or "Draft". A server older than
+  // this app ignores `view` and answers with the whole records, which the
+  // screen reads the same way.
+  getDayStatus: async (projectId, date) => {
     const response = await apiClient.get(`/api/logbooks/project/${projectId}`, {
-      params: { log_type: logType, limit: 500 },
+      // The most the server gives: each new man's orientation is a record of its
+      // own, so a busy day passes the usual 50 and the rest went missing.
+      params: { date, view: 'index', limit: 500 },
     });
     const data = response.data;
     return Array.isArray(data) ? data : (data?.items ?? []);
   },
 
-  getById: async (logbookId) => {
-    const response = await apiClient.get(`/api/logbooks/${logbookId}`);
+  // A per-worker log (the orientation) holds one row per man and outgrows the
+  // server's default page of 50 on a real job. Same read, the server's max page.
+  // `view: 'text'` leaves out each man's signature picture (~42 KB, which this
+  // list never draws) and says `worker_signature_deferred` in its place. SAVING
+  // SUCH A ROW IS SAFE: the server puts the picture back (_restore_light_copy).
+  getAllByProject: async (projectId, logType) => {
+    const response = await apiClient.get(`/api/logbooks/project/${projectId}`, {
+      params: { log_type: logType, limit: 500, view: 'text' },
+    });
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.items ?? []);
+  },
+
+  // `light` leaves the pictures out of the record. Only for a screen that draws
+  // its photos from their own address and never saves what it read.
+  getById: async (logbookId, { light = false } = {}) => {
+    const response = await apiClient.get(`/api/logbooks/${logbookId}`,
+      light ? { params: { view: 'text' } } : undefined);
     return response.data;
   },
 
@@ -1495,8 +1556,11 @@ export const logbooksAPI = {
     return response.data;
   },
 
-  getCheckinsForDate: async (projectId, date = null) => {
+  // `marks: false` leaves out each man's signature picture. Only the pre-shift
+  // sheet puts it on its form, so only that screen asks with it.
+  getCheckinsForDate: async (projectId, date = null, { marks = true } = {}) => {
     const params = date ? { date } : {};
+    if (!marks) params.signatures = 0;
     const response = await apiClient.get(`/api/logbooks/project/${projectId}/checkins-today`, { params });
     return response.data;
   },
@@ -1522,7 +1586,8 @@ export const logbooksAPI = {
    * never has to guess whether it got the list or the wrapper.
    */
   getCheckinsRoster: async (projectId, date = null) => {
-    const params = { envelope: 1 };
+    // No signature pictures: the daily log counts men and never draws one.
+    const params = { envelope: 1, signatures: 0 };
     if (date) params.date = date;
     const response = await apiClient.get(
       `/api/logbooks/project/${projectId}/checkins-today`, { params },
@@ -2109,9 +2174,22 @@ export const upcomingAPI = {
  * The model and clash routes are built by other lanes: a 404 from them means
  * "not available yet", not a failure. The workbooks come back as blobs.
  */
+// The revision and evidence hash of a question as the screen got it, for its answer (one answer document per place on the
+// server: an answer must say which revision it replaces). Absent fields are sent absent, never invented.
+function answerVersion(version) {
+  const v = version || {};
+  const out = {};
+  if (Number.isInteger(v.rev)) out.rev = v.rev;
+  if (typeof v.evidence_hash === 'string' && v.evidence_hash) out.evidence_hash = v.evidence_hash;
+  return out;
+}
+
+// The first look after a reading or an answer is counted then and there, and a big set takes more than the usual 25 seconds.
+const PLAN_BUILD_MS = 120000;
+
 export const planToolsAPI = {
   model: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}/plan-model3d`);
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-model3d`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
   // The model file, as bytes for the web viewer. `url` is the track's own
@@ -2124,8 +2202,15 @@ export const planToolsAPI = {
     });
     return response.data;
   },
+  // A floor's plan drawing, printed under the 3D floor: a small picture. The address changes when the drawing does, so the browser keeps it.
+  // The first time it has to be made. The server then answers 202 before the time here is up: it is still coming (`coming`), not failed.
+  floorPicture: async (url) => {
+    const response = await apiClient.get(url, { responseType: 'blob', timeout: 60000 });
+    if (response.status === 202) throw Object.assign(new Error('the picture is still being made'), { coming: true });
+    return response.data;
+  },
   clash: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
   // What each drawing file says about itself, and whether the set changed after the last reading
@@ -2136,21 +2221,52 @@ export const planToolsAPI = {
   },
   // { checked, not_checked }: what the takeoff list holds (items checked / lines that could not be).
   takeoffSummary: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`);
+    const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
-  // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob, fileName }
+  // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob }. The screen names the file (planWords.downloadName).
   workbook: async (projectId, name) => {
     const response = await apiClient.get(`/api/projects/${projectId}/${name}`, {
       responseType: 'blob',
       timeout: 120000,
     });
-    // The file name is made here, not read from the response: a browser hides
-    // that response header from a cross-origin page unless the server exposes it.
-    const isPdf = name === 'takeoff.pdf';
-    const stem = name === 'plan-clash.xlsx' ? 'clash' : isPdf ? 'what_to_order' : name.replace(/\.xlsx$/, '');
-    const day = new Date().toISOString().slice(0, 10);
-    return { blob: response.data, fileName: `Levelog_${stem}_${day}.${isPdf ? 'pdf' : 'xlsx'}` };
+    return { blob: response.data };
+  },
+  // { unread_files, partial, stopped, left_out, ocr, where_ocr }: what the numbers are missing or read from a picture.
+  scanCheck: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-scan-check`);
+    return response.data;
+  },
+  // THE SLEEVE DRAWING (backend lib/plan_sleeve_store.py), always a draft for the engineer. `set`: which drawings, or null for the server's first.
+  // { status: ready | not_ready | failed, floors: [...], rule: {...}, sets: [...], set }
+  sleeves: async (projectId, set) => {
+    const url = `/api/projects/${projectId}/sleeve-drawings`;
+    try {
+      return (await apiClient.get(url, { params: set ? { set } : {}, timeout: 60000 })).data;
+    } catch (e) {                  // a new reading no longer has that set: the server's own first one
+      if (!set || !e.response || e.response.status !== 404) throw e;
+      return (await apiClient.get(url, { timeout: 60000 })).data;
+    }
+  },
+  sleeveFloor: async (projectId, floor, set) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
+    return response.data;
+  },
+  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no'. { image: 'data:image/png;base64,...', width, height, pages, title }
+  sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false } = {}) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
+      { params: { view, page, large, ...(set ? { set } : {}) }, timeout: 120000 });
+    return response.data;
+  },
+  // how many inches larger than the pipe the hole is, for the whole job; null = back to the drawings' own rule
+  sleeveRule: async (projectId, addIn) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/rule`, { add_in: addIn });
+    return response.data;
+  },
+  // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
+  sleeveAnswer: async (projectId, floor, id, value, set) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value }, { params: set ? { set } : {} });
+    return response.data;
   },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
   planSettings: async (projectId) => {
@@ -2197,9 +2313,17 @@ export const planToolsAPI = {
     return response.data;
   },
   // The picture of one question: { image: 'data:image/png;base64,...' }
-  spotCrop: async (projectId, groupId, spotId) => {
+  // tight: the close picture of a place in a group (the tag, the door and its size, readable on a phone)
+  spotCrop: async (projectId, groupId, spotId, tight = false) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/crop${tight ? '?tight=true' : ''}`, { timeout: 60000 });
+    return response.data;
+  },
+  // ASK ONCE: one answer for places that look the same. members: [{ group_id, spot_id }]. Each place keeps its own stored answer.
+  spotAnswerMany: async (projectId, members, verdict, shown) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/spot-questions/answer-many`,
+      { shown, members: members.map((m) => ({ group_id: m.group_id, spot_id: m.spot_id, seen: m.seen || '', verdict })) });
     return response.data;
   },
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings'
@@ -2231,18 +2355,63 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/wall-questions`);
     return response.data;
   },
-  wallCrop: async (projectId, id) => {
+  // plan: which floor plan's picture of a question that is for walls on several (the question's `plans`)
+  wallCrop: async (projectId, id, plan = 0) => {
     const response = await apiClient.get(
-      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+      `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/crop${plan ? `?plan=${plan}` : ''}`, { timeout: 60000 });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the walls the picture showed (a stale one is a 409)
   // missingTaps (only after a No, optional): [{ x, y }] as fractions of the picture, where a wall is missing. Counts nothing.
-  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps) => {
-    const body = { answer, geometry_hash: geometryHash };
+  // version: { rev, evidence_hash } of the question as the screen got it (one answer document per place: a missing or
+  // stale one is a 409 that names who answered since). The answer's reply carries the new ones.
+  // choice: the legend type picked on a "these walls have no tag" question (answer 'yes').
+  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps, version, choice) => {
+    const body = { answer, geometry_hash: geometryHash, ...answerVersion(version) };
+    if (choice) body.choice = choice;
     if (answer === 'no' && Array.isArray(missingTaps) && missingTaps.length) body.missing_taps = missingTaps;
     const response = await apiClient.post(
       `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);
+    return response.data;
+  },
+  // IS THIS A COLUMN? (backend lib/plan_column_questions.py): one question per place the structural reader could not
+  // measure an outline. { state, questions: [{ kind: 'column_confirm', geometry_hash, buttons }], summary: { answered, questions } }
+  columnQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/column-questions`);
+    return response.data;
+  },
+  // the structural sheet round the outline beside the architect's sheet at the same place
+  columnCrop: async (projectId, id) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the outlines the picture showed (a stale one is a 409)
+  // version: { rev, evidence_hash } as for wallAnswer
+  columnAnswer: async (projectId, id, answer, geometryHash, version) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/answer`,
+      { answer, geometry_hash: geometryHash, ...answerVersion(version) });
+    return response.data;
+  },
+  // ARE THESE WALLS? (backend lib/plan_layer_questions.py): one question per layer per set that draws paired faces and is
+  // not a wall layer by name. { state, questions: [{ kind: 'layer_confirm', layer, geometry_hash, buttons }], summary }
+  layerQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/layer-questions`);
+    return response.data;
+  },
+  // the floor where the layer draws the most, its paired faces in red
+  layerCrop: async (projectId, id) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/layer-questions/${encodeURIComponent(id)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // answer: 'yes' | 'no' | 'not_sure'; version: { rev, evidence_hash } as for wallAnswer; choice: the type picked on a
+  // question per thickness (kind 'wall_thickness'), sent with a yes
+  layerAnswer: async (projectId, id, answer, geometryHash, version, choice) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/layer-questions/${encodeURIComponent(id)}/answer`,
+      { answer, geometry_hash: geometryHash, ...answerVersion(version), ...(choice ? { choice } : {}) });
     return response.data;
   },
   // WHERE THE DRAWINGS DISAGREE WITH THEMSELVES (backend lib/plan_disagree.py).
@@ -2257,10 +2426,26 @@ export const planToolsAPI = {
       `/api/projects/${projectId}/drawing-disagreements/${encodeURIComponent(key)}/${n}/crop`, { timeout: 60000 });
     return response.data;
   },
+  // The picture of one concrete clash item, cut from the real plan: { image: 'data:image/png;base64,...', width, height, sheet }
+  clashCrop: async (projectId, itemId, version) => {
+    const response = await apiClient.get(
+      `/api/projects/${projectId}/plan-clash/${encodeURIComponent(itemId)}/crop`,
+      { timeout: 60000, params: version ? { v: version } : undefined });
+    return response.data;
+  },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
-  spotAnswer: async (projectId, groupId, spotId, answer) => {
+  // seen: the version of the question this screen showed (the list's `seen`); the server refuses (409) if somebody else
+  // answered it since.
+  spotMissing: async (projectId, groupId, taps, seen) => {
     const response = await apiClient.post(
-      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/answer`, { answer });
+      `/api/projects/${projectId}/spot-questions/missing`, { group_id: groupId, taps, seen }, { timeout: 60000 });
+    return response.data;
+  },
+
+  spotAnswer: async (projectId, groupId, spotId, verdict, shown, seen, mark) => {
+    const response = await apiClient.post(
+      `/api/projects/${projectId}/spot-questions/${encodeURIComponent(groupId)}/${encodeURIComponent(spotId)}/answer`,
+      { verdict, shown, seen: seen || '', ...(mark ? { mark } : {}) });
     return response.data;
   },
 };

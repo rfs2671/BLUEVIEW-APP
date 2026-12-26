@@ -1766,11 +1766,14 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
     but does not hold."""
     # the drawings-against-themselves findings (lib.plan_disagree) have their own screen: not the agent's prompt
     items = [h for h in _set_health(records) if not str(h.get("kind")).startswith(_DISAGREE_KINDS)]
+    items = [h for h in items if h.get("kind") != "tag_sheet_check" or h.get("places")]
     if not items:
         return ""
     lines = ["Drawing-set health (what the set says about its own completeness):"]
     for h in sorted(items, key=lambda h: (str(h.get("kind")), str(h.get("subject")), str(h.get("sheet")))):
         kind, detail = h.get("kind"), h.get("detail") or ""
+        if kind in ("schedule_unit_size", "schedule_unit_type"):     # the line note does not name its mark
+            detail = f"{h.get('subject')}: {detail}"
         if kind == "family_not_reconciled":
             lines.append(f"- {detail} - state no count of these.")
         elif kind == "plan_tag_not_in_schedule":
@@ -1778,7 +1781,7 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
         elif kind == "missing_referenced_sheet":
             lines.append(f"- warning: {detail}.")
         else:
-            lines.append(f"- {detail}.")
+            lines.append(f"- {detail.rstrip('.')}.")
     return "\n".join(lines)
 
 
@@ -2307,6 +2310,11 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
     for r in rows:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         page, t = str(r.get("page_id")), _row_track(r)
+        if p.get("kind") == "opening":
+            # ONE SHEET THAT DRAWS TWO FLOORS is read as two plans ("A-101 [level 1]"): each has its own number of doors
+            page = (page, str(r.get("sheet_number") or ""))
+        elif drawing := re.search(r"\[level [^\]]*\]", str(r.get("sheet_number") or "")):
+            page = f"{page} {drawing.group(0)}"         # (and of every other thing read drawing by drawing)
         on.setdefault(page, set()).add(t)
         floor.setdefault((t, page), _row_floor(r))
         if "label_at" not in p:
@@ -2321,7 +2329,7 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
             n = have.get((t, page, fam), 0)
             if len(ns) == 1 and n == next(iter(ns)):
                 continue
-            k = floor.get((t, page)) or page
+            k = floor.get((t, page)) or (page[0] if isinstance(page, tuple) else page)
             why = (f"{fam}: {n} located on the {t or 'single'} track against "
                    f"{' / '.join(map(str, sorted(ns)))} on its mechanical sheet")
             out[(t, k)] = why
@@ -2471,8 +2479,9 @@ def _floor_count(book: GlyphBook, fam: GlyphFamily, tags: Sequence[str],
                  k: str) -> Optional[int]:
     if fam.why or k in _refused_floors(book):
         return None
-    if book.opening and any(_unread(r) and _row_floor(r) == k for r in fam.rows):
-        return None                     # a tag or symbol there named nothing
+    if book.opening and any(_unread(r) and _row_floor(r) == k for r in fam.rows) and not _open(
+            [r for r in fam.rows if _row_floor(r) == k], tags, "open"):
+        return None                     # a tag or symbol there named nothing, and nothing says the count is "at least"
     n = sum(1 for r in _resolved(fam, tags) if _row_floor(r) == k)
     return n or None                    # zero rows never binds
 
@@ -2495,6 +2504,8 @@ def _qty_check(fam: GlyphFamily, tags: Sequence[str], n: int) -> Tuple[str, Opti
             return "unreadable", None
         vals.append(int(v))
     total = sum(vals)
+    if n < total and any((r.get("payload") or {}).get("held_any") for r in _resolved(fam, tags)):
+        return "short", total           # the doors proven are fewer, and the count is said as "at least"
     return ("agrees" if total == n else "disagrees"), total
 
 
@@ -2562,7 +2573,7 @@ def _building_count(book: GlyphBook, fam: GlyphFamily,
                     tags: Sequence[str]) -> Optional[int]:
     if fam.why or _building_refused(book):
         return None
-    if book.opening and any(_unread(r) for r in fam.rows):
+    if book.opening and any(_unread(r) for r in fam.rows) and not _open(fam.rows, tags, "open_any"):
         return None
     n = _resolved_n(fam, tags)
     if not n:
@@ -3394,7 +3405,12 @@ def opening_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
                 qs.setdefault(q, str((r.get("payload") or {}).get(_SQ_LABEL) or "some plans"))
         per[t] = b._replace(opening=True, questions=qs,
                             invariant={k: w for (tt, k), w in inv.items() if tt == t})
-    return GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
+    books = GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
+    from lib import plan_door_ledger, plan_openings
+    if plan_door_ledger.ledgers_of(records):
+        # WHAT A SHEET'S DRAWN DOORS DO NOT PROVE is in no figure of any answer (lib.plan_door_ledger)
+        books = plan_door_ledger.hold(books, records, lambda name: plan_openings.schedule_kind(name) or "")
+    return books
 
 
 # ── THE SET IS NOT DECIDED: count every reading (ruling 21) ───────────────
@@ -3575,7 +3591,11 @@ def opening_values(clause: str, books: GlyphBooks,
         if len(named) != 1:
             return set()
         b = books.tracks.get(next(iter(named)))
-        return _agreed_values(bare, b, spec) if b is not None else set()
+        if b is None or _bare_figure_of_an_open_count(bare, b):
+            return set()
+        return _agreed_values(bare, b, spec)
+    if any(_bare_figure_of_an_open_count(bare, b) for b in books.tracks.values()):
+        return set()
     vals = [_agreed_values(bare, b, spec) for b in books.tracks.values()]
     if not vals[0] or any(v != vals[0] for v in vals):
         return set()
@@ -3584,6 +3604,28 @@ def opening_values(clause: str, books: GlyphBooks,
 
 def _type_name(t: str) -> str:
     return f"type {t}" if len(t) == 1 else t
+
+
+def _open(rows: Sequence[Dict[str, Any]], tags: Sequence[str], key: str) -> bool:
+    """A doubtful place is still open for one of these tags (plan_sheet_check.mark_open)."""
+    return any(r.get("label") in tags and isinstance(r.get("payload"), dict) and r["payload"].get(key) for r in rows)
+
+
+def _said(n: int, rows: Sequence[Dict[str, Any]], tags: Sequence[str], key: str) -> str:
+    return f"at least {n}" if _open(rows, tags, key) else str(n)
+
+
+_AT_LEAST = re.compile(r"(?i)\b(?:at\s+least|no\s+fewer\s+than|a\s+minimum\s+of|or\s+more)\b")
+
+
+def _bare_figure_of_an_open_count(clause: str, book: GlyphBook) -> bool:
+    """The clause states a figure that is only a floor of the true count, without saying so: nothing of it binds."""
+    if _AT_LEAST.search(clause):
+        return False
+    subjects = _clause_subjects(clause, book) or []
+    keys, _unknown = _clause_floors(clause, book)
+    return any(_open([r for r in fam.rows if not keys or _row_floor(r) in keys], tags,
+                     "open" if keys else "open_any") for fam, tags in subjects)
 
 
 def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
@@ -3611,9 +3653,10 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
         per_tag = [(t, n) for t, n in per_tag if n]
         if not per_tag:
             continue
-        text = f"{label}: " + ", ".join(f"{_type_name(t)} {n}" for t, n in per_tag)
+        here = [r for r in fam.rows if _row_floor(r) == k]
+        text = f"{label}: " + ", ".join(f"{_type_name(t)} {_said(n, here, [t], 'open')}" for t, n in per_tag)
         if len(per_tag) > 1:
-            text += f"; {sum(n for _t, n in per_tag)} in all"
+            text += f"; {_said(sum(n for _t, n in per_tag), here, fam.tags, 'open')} in all"
         text += _person_text([r for r in fam.rows if _row_floor(r) == k])
         out.append((f"floor {k}", text))
     units: List[str] = []
@@ -3625,10 +3668,11 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
             continue
         shown = [(t, n) for t, n in per_tag if n]
         held = [t for t, n in per_tag if n is None]
-        text = f"{u}: " + ", ".join(f"{_type_name(t)} {n}" for t, n in shown)
+        on = [r for r in fam.rows if _row_floor(r) in set(_apartment_floors(book, u) or [])]
+        text = f"{u}: " + ", ".join(f"{_type_name(t)} {_said(n, on, [t], 'open')}" for t, n in shown)
         whole = _apartment_count(book, fam, fam.tags, u)
         if whole and len(shown) > 1:
-            text += f"; {whole} in all"
+            text += f"; {_said(whole, on, fam.tags, 'open')} in all"
         fl = _apartment_floors(book, u) or []
         if len(fl) > 1:
             text += f" (the whole apartment, {' + '.join(_floor_label(book, k) for k in fl)})"
@@ -3638,7 +3682,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
     if (not fam.why and book.questions and book.reading is None
             and not _building_refused(_reading_book(book, frozenset()))):
         out.append(("building", _undecided_building(book, fam)))
-    elif fam.why or _building_refused(book) or any(_unread(r) for r in fam.rows):
+    elif fam.why or _building_refused(book) or (any(_unread(r) for r in fam.rows) and not _open(fam.rows, fam.tags, "open_any")):
         why = (fam.why or (f"{len(_blocking_refusals(book))} plan(s) carrying these tags were "
                            f"not read" if _blocking_refusals(book) or not book.refusals_complete
                            or book.invariant else
@@ -3649,10 +3693,11 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
         parts = [(t, _building_count(book, fam, [t])) for t in fam.tags]
         parts = [(t, n) for t, n in parts if n]
         if parts:
-            text = "Whole building: " + ", ".join(f"{_type_name(t)} {n}" for t, n in parts)
+            text = "Whole building: " + ", ".join(f"{_type_name(t)} {_said(n, fam.rows, [t], 'open_any')}"
+                                                  for t, n in parts)
             n = _building_count(book, fam, fam.tags)
             if n and len(parts) > 1:
-                text += f"; {n} in all"
+                text += f"; {_said(n, fam.rows, fam.tags, 'open_any')} in all"
             text += _person_text(fam.rows)
             out.append(("building", text))
     return out
@@ -4168,19 +4213,11 @@ def _strip_header_tags(header: str) -> str:
 #: sheets: a claim that names NO panel tag (a family claim - "interior doors:
 #: 3'-0"" - would have to hold in every panel, and F's and G's do not), unless a
 #: counting source confirms it.
-_PANEL_SHEETS = frozenset({"A-400.00"})
-
-
 #: True only while `_route_counts` re-reads a clause the count rule has already
 #: bound from a counting source (a located tally the census checked, every
 #: track stating it): a family claim on a panel sheet is then allowed, exactly
 #: as before #938, so the value path can still agree.
 _COUNT_CONFIRMED: contextvars.ContextVar = contextvars.ContextVar("plan_search_count_confirmed", default=False)
-
-
-def _is_panel_sheet(record: Dict[str, Any]) -> bool:
-    """Is this record a grid from a sheet drawn as panels?"""
-    return str(record.get("sheet_number") or "").strip().upper() in _PANEL_SHEETS
 
 
 _PANEL_LABEL_WORDS = frozenset({"NUMBER", "TYPE", "NO", "MARK", "TAG", "SYMBOL"})
@@ -4199,6 +4236,24 @@ def _panel_label(cell: Any) -> Optional[List[str]]:
     if not rest or any(w not in _PANEL_LABEL_WORDS for w in rest):
         return None
     return tags
+
+
+#: one printed feet-inch dimension
+_ONE_DIMENSION = re.compile(r"\d+\s*'\s*-?\s*\d+(?:\s+\d+/\d+)?\s*\"")
+
+
+def _is_panel_sheet(record: Dict[str, Any]) -> bool:
+    """Is this record a grid of drawn PANELS rather than a column table? Told by its own cells: no identifier column;
+    two or more column headers that are only a label word and a tag ("NUMBER D", "W1 NUMBER"); and a cell holding two or
+    more printed dimensions, which is a drawing's own text gathered up, not a table's value."""
+    payload = record.get("payload") or {}
+    cols = [c if isinstance(c, dict) else {"header": c} for c in payload.get("columns") or []]
+    if any(c.get("role") == "identifier" for c in cols):
+        return False
+    if sum(1 for c in cols if _panel_label(str(c.get("header") or "").strip())) < 2:
+        return False
+    return any(len(_ONE_DIMENSION.findall(str(cell or ""))) > 1
+               for row in payload.get("rows") or [] if isinstance(row, (list, tuple)) for cell in row)
 
 
 def _panel_tags(col_tags: Sequence[Sequence[str]], rows: Sequence[Any]) -> List[List[str]]:
@@ -4937,8 +4992,8 @@ def _subject_bound(clause: str, records: Sequence[Dict[str, Any]],
                 hits = [h for h in heads if sw and names_subject(h, sw, table)]
                 if hits and len(hits) < len(heads):
                     family = False
-            # TYPE-BY-PANEL (Roy, 2026-10-30, after #938): on a sheet drawn as
-            # panels (A-400.00) a claim that names a type binds on that type's
+            # TYPE-BY-PANEL (Roy, 2026-10-30, after #938): on a grid drawn as
+            # panels a claim that names a type binds on that type's
             # panel (value_parts names a cell by the panel it lies in); a
             # claim that names NO type is about every panel, which the cells
             # do not all print, so it needs a counting source and none is read

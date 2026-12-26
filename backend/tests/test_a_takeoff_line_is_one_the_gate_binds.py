@@ -217,7 +217,7 @@ class TheWorkbook(unittest.TestCase):
         ref = [[c.value for c in r] for r in wb[X.details(X.REFUSED_SHEET)].iter_rows(min_row=5)]
         self.assertTrue(any(r[1] == "WINDOW SCHEDULE" and r[-1] == "no located symbols"
                             for r in ref))
-        self.assertIn("abc123", wb[X.details(X.EQUIPMENT)]["A3"].value)
+        self.assertIn("abc123", wb.properties.keywords)     # the build: hidden, never on a sheet
 
 
 # ── the route ──────────────────────────────────────────────────────────────
@@ -333,7 +333,7 @@ class TheRoute(unittest.TestCase):
         r, queued = _get("admin")
         self.assertEqual(r.status_code, 200, r.text[:300])
         self.assertIn("spreadsheetml", r.headers["content-type"])
-        self.assertIn('filename="Levelog_takeoff_588_Boyland_', r.headers["content-disposition"])
+        self.assertIn('filename="588 Boyland - Takeoff - ', r.headers["content-disposition"])
         wb = load_workbook(io.BytesIO(r.content))
         self.assertEqual(wb.sheetnames[-1], X.details(X.REFUSED_SHEET))
         self.assertTrue(queued)

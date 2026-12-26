@@ -322,9 +322,15 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
     WAYS = ({"job": "failed"}, {"job": None, "next_pages": 2, "next_hash": md5("two")},
             {"job": None, "unkept_hash": md5("two")})
 
+    def test_a_structural_sheet_of_any_title_is_used(self):
+        """The column reader opens every one of them: any may print the column schedule."""
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                self.assertIsNotNone(self.refusal(sheets=[("S-501.00", "BRACED FRAME ISOMETRIC")] * 2, **way))
+
     def test_a_file_no_reading_uses(self):
         for sheet in ((None, "BUILDING PERMIT"), ("Z-001.00", "ZONING ANALYSIS"), ("A-601.00", "WALL SECTIONS"),
-                      ("S-501.00", "STEEL DETAILS"), ("E-101.00", "ELECTRICAL FLOOR PLAN")):
+                      ("E-101.00", "ELECTRICAL FLOOR PLAN")):
             for way in self.WAYS:
                 with self.subTest(sheet=sheet, way=way):
                     self.assertIsNone(self.refusal(sheets=[sheet, sheet], **way))
@@ -334,7 +340,7 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
         for sheet in (("A-101.00", "FIRST FLOOR PLAN"), (None, "FIRST FLOOR PLAN"), ("M-102.00", "THIRD FLOOR HVAC PLANS"),
                       ("P-201.00", "1ST FLOOR PLUMBING PLAN"), ("P-501.00", "RISER DIAGRAM"),
                       ("P-601.00", "PLUMBING SCHEDULES"), ("S-101.00", "FIRST FLOOR FRAMING PLAN"),
-                      ("S-301.00", "SHEAR WALL SCHEDULE"), ("A-601.00", "DOOR SCHEDULE"),
+                      ("S-301.00", "SHEAR WALL SCHEDULE"), ("S-501.00", "STEEL DETAILS"), ("A-601.00", "DOOR SCHEDULE"),
                       ("A-601.00", "WALL SECTIONS", "DOOR SCHEDULE D1 3'-0\"")):
             for way in self.WAYS:
                 with self.subTest(sheet=sheet, way=way):
@@ -377,8 +383,8 @@ class AFileHalfReadByTheAppBeforeThisOne(unittest.TestCase):
             self.assertIsNone(await server._unkept_copy_refusal(job.pid), "the copy is the one read")
             look, seen = server._glyph_pages, []
 
-            async def then_deleted(pid):
-                got = await look(pid)
+            async def then_deleted(pid, **kw):
+                got = await look(pid, **kw)
                 if not seen:
                     seen.append(1)
                     await job.delete(copy)

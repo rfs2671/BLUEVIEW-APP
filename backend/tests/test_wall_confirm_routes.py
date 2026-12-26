@@ -43,6 +43,13 @@ ROLES = {"admin": {"role": "admin"}, "pm_assigned": {"role": "pm", "pm_access": 
          "pending_pm": {"role": "pm", "pm_access": "full", "account_status": "pending"}}
 
 
+
+def ver(h, who, qid):
+    """The rev and evidence hash of question `qid` as a fresh screen gets them (one answer document per place: every answer
+    names the revision it replaces)."""
+    q = next(x for x in run(h.send(who, "GET", "wall-questions")).json()["questions"] if x["id"] == qid)
+    return {"rev": q["rev"], "evidence_hash": q["evidence_hash"]}
+
 class Harness:
     def __init__(self):
         self.db = AsyncFakeDB()
@@ -64,7 +71,7 @@ class Harness:
             return r
         col.update_one = upserting
 
-    async def _rows(self, pid, collection):
+    async def _rows(self, pid, collection, **_how):
         return copy.deepcopy(self.rows)
 
     async def send(self, who, method, path, **kw):
@@ -89,7 +96,7 @@ class WhoMay(unittest.TestCase):
             self.assertEqual([q["name"] for q in qs], ["core", "5A", "2A"])            # biggest first
             self.assertEqual(r.json()["summary"]["apartments"], 3)
             q = qs[2]
-            a = run(h.send(who, "POST", f"wall-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"]}))
+            a = run(h.send(who, "POST", f"wall-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"], **ver(h, who, q["id"])}))
             self.assertEqual(a.status_code, 200, (who, a.text[:200]))
             self.assertIn("answered by", a.json()["provenance"])
             doc = h.db[wc.COLLECTION].docs[0]
@@ -129,7 +136,7 @@ class Refusals(unittest.TestCase):
     def test_a_reread_that_moves_a_wall_makes_the_old_answer_stale_and_a_late_submit_409(self):
         h = Harness()
         q = run(h.send("admin", "GET", "wall-questions")).json()["questions"][2]
-        run(h.send("admin", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"]}))
+        run(h.send("admin", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"], **ver(h, "admin", q["id"])}))
         w = next(r for r in h.rows if r["page_number"] == 15 and r["payload"].get("lf") == 30.0)
         w["payload"]["pieces"] = [[90, 90, 92, 94]]
         again = run(h.send("admin", "GET", "wall-questions")).json()["questions"]
@@ -143,9 +150,9 @@ class Refusals(unittest.TestCase):
     def test_no_and_not_sure_are_stored_and_say_why_they_do_not_count(self):
         h = Harness()
         q = run(h.send("admin", "GET", "wall-questions")).json()["questions"][2]
-        r = run(h.send("admin", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "no", "geometry_hash": q["geometry_hash"]}))
+        r = run(h.send("admin", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "no", "geometry_hash": q["geometry_hash"], **ver(h, "admin", q["id"])}))
         self.assertEqual((r.status_code, r.json()["reason"]), (200, "a person said walls are missing"))
-        r = run(h.send("pm_full", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "not_sure", "geometry_hash": q["geometry_hash"]}))
+        r = run(h.send("pm_full", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "not_sure", "geometry_hash": q["geometry_hash"], **ver(h, "pm_full", q["id"])}))
         self.assertEqual(r.json()["reason"], "not confirmed")
         self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)                           # one answer per question: the last one
 
@@ -154,23 +161,31 @@ class Refusals(unittest.TestCase):
         q = run(h.send("admin", "GET", "wall-questions")).json()["questions"][2]
         base = {"geometry_hash": q["geometry_hash"]}
         url = f"wall-questions/{q['id']}/answer"
-        run(h.send("admin", "POST", url, json={**base, "answer": "no"}))
-        before = (run(h.send("admin", "GET", "wall-takeoff")).json(), run(h.send("admin", "GET", "wall-questions")).json())
-        r = run(h.send("admin", "POST", url, json={**base, "answer": "no", "missing_taps": [{"x": 0.25, "y": 0.5}, {"x": 1, "y": 0}]}))
+        run(h.send("admin", "POST", url, json={**base, **ver(h, "admin", q["id"]), "answer": "no"}))
+        def qs_():          # (the answer's revision moves with every answer: what it counts is what is compared)
+            out = run(h.send("admin", "GET", "wall-questions")).json()
+            for x in out["questions"]:
+                x.pop("rev", None)
+                x.pop("evidence_hash", None)
+                for c in x.get("covers") or []:
+                    c.pop("rev", None)
+            return out
+        before = (run(h.send("admin", "GET", "wall-takeoff")).json(), qs_())
+        r = run(h.send("admin", "POST", url, json={**base, **ver(h, "admin", q["id"]), "answer": "no", "missing_taps": [{"x": 0.25, "y": 0.5}, {"x": 1, "y": 0}]}))
         self.assertEqual(r.status_code, 200, r.text[:200])
         self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [[0.25, 0.5], [1.0, 0.0]])
         # counts nothing: the state, the reason and the takeoff are what a bare No gives
         self.assertEqual(r.json()["reason"], "a person said walls are missing")
-        self.assertEqual((run(h.send("admin", "GET", "wall-takeoff")).json(), run(h.send("admin", "GET", "wall-questions")).json()), before)
+        self.assertEqual((run(h.send("admin", "GET", "wall-takeoff")).json(), qs_()), before)
         # skippable: a No without taps stores an empty list (the new answer replaces the old taps)
-        run(h.send("admin", "POST", url, json={**base, "answer": "no"}))
+        run(h.send("admin", "POST", url, json={**base, **ver(h, "admin", q["id"]), "answer": "no"}))
         self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [])
         # taps ride only on a No: a Yes with taps stores none
-        run(h.send("admin", "POST", url, json={**base, "answer": "yes", "missing_taps": [{"x": 0.5, "y": 0.5}]}))
+        run(h.send("admin", "POST", url, json={**base, **ver(h, "admin", q["id"]), "answer": "yes", "missing_taps": [{"x": 0.5, "y": 0.5}]}))
         self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [])
         # validated: out of the picture, wrong shape, too many
         for bad in ([{"x": 1.5, "y": 0.5}], [{"x": -0.1, "y": 0.5}], [{"x": 0.5}], "here", [{"x": 0.1, "y": 0.1}] * 25):
-            r = run(h.send("admin", "POST", url, json={**base, "answer": "no", "missing_taps": bad}))
+            r = run(h.send("admin", "POST", url, json={**base, **ver(h, "admin", q["id"]), "answer": "no", "missing_taps": bad}))
             self.assertEqual(r.status_code, 422, (bad, r.status_code))
         self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)
 

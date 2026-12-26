@@ -300,6 +300,13 @@ class NeverSilentNeverAVerdict(unittest.TestCase):
         self.assertIn(("stack", "P-204.00 S-3"), whats)
         self.assertTrue(all(n["reason"] for n in res["not_checked"]))
 
+    def test_stacks_on_a_plan_with_no_structure_are_not_checked_by_name(self):
+        """Placed on the roof's plan, whose structure is refused: their sheet's pipes were said, and the stacks were not."""
+        res = C.check([], [pipes([[0, 0, 9, 9]]), stack(700.0, 750.0), stack(720.0, 750.0, tag="W-5")])
+        said = [n for n in res["not_checked"] if n["what"] == "stack"]
+        self.assertEqual(sorted(n["label"] for n in said), ["P-204.00 V-3", "P-204.00 W-5"])
+        self.assertTrue(all("no shear wall or braced frame is placed on this architectural plan" in n["reason"] for n in said))
+
     def test_a_frame_no_plumbing_reached_is_not_checked(self):
         _present()
         res = C.check(structure(), [pipes([(1, 1, 2, 2, "sanitary")], a=A2)])
@@ -447,7 +454,9 @@ class RulingOneHundredSixteen(unittest.TestCase):
 
     def test_a_sheet_that_repeats_the_offset_is_named_and_may_be_outvoted(self):
         _present()
-        res = self._res(extra=_floors("P-205.00", at=V4_DRAWN))
+        rows = [stack(*V4_DRAWN, tag="V-4")] + _floors(*VOTERS) + _floors("P-205.00", at=V4_DRAWN)
+        self.assertEqual(C.check(structure(), rows)["inconsistencies"], [])         # ... on the drawing it was ruled on, and on no other
+        res = C.check(structure(), [dict(r, file_digest=C.RULED_DRAFTING[0][0]) for r in rows])
         it = one(res["inconsistencies"])
         self.assertEqual(it["same_position_on"], ["P-205.00"])
         self.assertIn("P-205.00", it["detail"])
@@ -509,7 +518,7 @@ class RulingOneHundredSeventeen(unittest.TestCase):
         self.assertEqual([n for n in res["not_checked"] if "P-200" in str(n.get("label"))], [])
         sk = one([k for k in res["skipped"] if "P-200.00" in k["what"]])
         self.assertIn("below-slab", sk["why"])
-        self.assertIn("no cellar", sk["why"])
+        self.assertIn("in the ground under the lowest slab", sk["why"])
         self.assertEqual((sk["pipe_rows"], sk["stack_rows"]), (1, 1))
         self.assertEqual(sk["level"], "below slab")
 
@@ -531,7 +540,7 @@ class RulingOneHundredSeventeen(unittest.TestCase):
         sk = one([k for k in res["skipped"] if "P-200.00" in k["what"]])
         self.assertEqual((sk["pipe_rows"], sk["stack_rows"]), (1, 1))
         self.assertEqual(sk["level"], "below slab")
-        self.assertIn("no cellar", sk["why"])
+        self.assertIn("in the ground under the lowest slab", sk["why"])
         # the same row WITHOUT the level is a storey's row and IS flagged
         res2 = C.check(structure(), [pipes([SPARE_PIPE]), dict(slab_stack, level=None)])
         self.assertEqual(len(flags(res2, C.KIND_STACK)), 1)
@@ -605,7 +614,7 @@ class WithinDrawingTolerance(unittest.TestCase):
 
     def test_a_hold_down_pieces_overlap_is_against_the_end_post(self):
         _present_tol()
-        near = (1631.0, 714.0, 1631.0, 730.0, "sanitary")            # 1 in below the post, in the zone
+        near = (1632.5, 714.0, 1632.5, 730.0, "sanitary")            # 1 in below the post, in the zone
         deep = (1631.0, 703.0, 1631.0, 720.0, "sanitary")            # runs into the post
         res = self._res([near, deep], p_max=None, s_max=None)
         got = {p["index"]: p for p in one(flags(res, C.KIND_HOLD_DOWN))["pieces"]}
@@ -729,7 +738,7 @@ class WithinDrawingTolerance(unittest.TestCase):
 
     def test_a_hold_down_piece_not_touching_the_post_is_within_tolerance_one_in_it_is_not(self):
         _present_tol()
-        near = (1631.0, 714.0, 1631.0, 730.0, "sanitary")
+        near = (1632.5, 714.0, 1632.5, 730.0, "sanitary")            # a line of its own: two strokes of one line are one pipe
         deep = (1631.0, 703.0, 1631.0, 720.0, "sanitary")
         res = self._res([near, deep])
         f = one(flags(res, C.KIND_HOLD_DOWN))

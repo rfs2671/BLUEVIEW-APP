@@ -39,6 +39,7 @@ function that imports the PDF library, lazily.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time as _time
@@ -766,46 +767,122 @@ def _open_pdf(source):
     return pdfplumber.open(source)
 
 
-def page_facts(page, number: int) -> Dict[str, Any]:
-    """What one OPEN page gives to the facts of its whole file (join_facts)."""
+#: the operators that only build a drawn path, with their numbers (m l c v y re h). A string, a hex string or an inline
+#: picture is matched first and kept whole, so a number and a letter written inside one are never taken for an operator.
+_PATH_OPERATORS = re.compile(
+    rb"(\((?:[^()\\]|\\.|\((?:[^()\\]|\\.){0,4000}\)){0,4000}\)|<[^<>]{0,8000}>|\bBI\b.*?\bEI\b)"
+    rb"|(?:[-+.\d]+\s+){2,6}(?:[mlcvy]|re)(?=\s)|(?<=\s)h(?=\s)", re.S)
+
+
+def without_paths(data: bytes) -> bytes:
+    """A content stream with its path-building operators taken out: what is left draws the same text. Everything else stays byte for byte: a space
+    put after `<</MCID 0>` would part the `>>` that closes a dictionary, and the page would read as one with no words at all."""
+    return _PATH_OPERATORS.sub(rb"\1", data)
+
+
+def text_only(page):
+    """`page` (pdfplumber) parsed WITHOUT building its drawn paths, for a reader that wants its characters and nothing
+    else. A CAD sheet holds hundreds of thousands of paths and pdfplumber makes a dict of each before it can hand over
+    one word; most of the parse is spent on their numbers, so those are taken out of the stream first. The characters
+    are the same objects in the same order; the page's lines, curves and rects read empty, so never hand such a page to a
+    reader of drawings."""
+    if hasattr(page, "_layout") or hasattr(page, "_objects"):
+        return page                                  # already parsed: nothing to save
+    try:
+        from pdfminer.pdfinterp import PDFPageInterpreter
+        from pdfminer.pdftypes import PDFStream, stream_value
+        from pdfplumber.page import PDFPageAggregatorWithMarkedContent
+
+        class _NoPaths(PDFPageAggregatorWithMarkedContent):
+            def paint_path(self, *a, **k):
+                return None
+
+        class _NoPathOperators(PDFPageInterpreter):          # the page's own stream and every form drawn from it
+            def execute(self, streams):
+                super().execute([PDFStream({}, without_paths(stream_value(s).get_data())) for s in streams])
+        device = _NoPaths(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
+        _NoPathOperators(page.pdf.rsrcmgr, device).process_page(page.page_obj)
+        page._layout = device.get_result()
+    except Exception:                                # the ordinary parse says what is wrong with the page
+        page.__dict__.pop("_layout", None)
+    return page
+
+
+def text_lines_at(pdf_path: str, page_number: int) -> List[Tuple[str, Tuple[float, float, float, float]]]:
+    """page_layout_at's text lines and their boxes, and nothing else of the page."""
+    with _open_pdf(pdf_path) as pdf:
+        page = text_only(pdf.pages[page_number - 1])
+        try:
+            L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                                 height=float(page.height), page_number=page_number, tables=[])
+        finally:
+            page.close()
+    return [(t, tuple(bb)) for b in L.get("blocks") or []
+            for t, bb in zip(b.get("lines") or [], b.get("line_bboxes") or [])]
+
+
+def page_facts(page, number: int, pdf_path: str = "") -> Dict[str, Any]:
+    """What one OPEN page gives to the facts of its whole file (join_facts). A page whose text cannot be read gives
+    none, and does not take the others with it. `block`: its words as lines, for the sheet number and title the sheet
+    itself prints (lib.plan_title_block); None where the page would not read."""
     from lib import plan_outlined_sheet as _pos
-    L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
-                         height=float(page.height), page_number=number)
-    _note_origin(L, page)
+    try:
+        L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                             height=float(page.height), page_number=number)
+        _note_origin(L, page)
+    except MemoryError:
+        raise
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("page %d of %s has no readable text: %r", number, pdf_path, e)
+        return {"number": number, "text": "", "profile": None, "vocab": set(), "index": {}, "title": "", "origin": False,
+                "titles": {}, "block": None}
+    block = None
+    try:
+        from lib import plan_title_block as _ptb
+        block = _ptb.page_text(page)
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("title block: page %d of %s unread: %r", number, pdf_path, e)
     return {"number": number, "text": L["text"], "profile": file_sheet_profile([L]), "vocab": set(tag_vocabulary([L])),
             "index": drawing_list_index([L]), "title": title_region(L), "origin": bool(L.get("origin")),
-            "titles": _pos.drawing_list_titles([L])}
+            "titles": _pos.drawing_list_titles([L]), "block": block}
 
 
 def page_facts_at(pdf_path: str, number: int) -> Dict[str, Any]:
     with _open_pdf(pdf_path) as pdf:
         page = pdf.pages[number - 1]
         try:
-            return page_facts(page, number)
+            return page_facts(page, number, pdf_path)
         finally:
             page.close()
 
 
-def join_facts(facts: List[Dict[str, Any]]) -> Dict[str, Any]:
+def join_facts(facts: List[Dict[str, Any]], pdf_path: str = "") -> Dict[str, Any]:
     """The whole file's facts from its pages', in page order: the first page to name a thing keeps it."""
     title_prefixes: set = set()
     text_prefixes: set = set()
     vocab: set = set(SEED_TAGS)
     drawing_index: Dict[str, int] = {}
     drawing_titles: Dict[str, str] = {}
+    profiles = [f["profile"] for f in facts if f["profile"]]
     for f in facts:
-        title_prefixes |= set(f["profile"]["title_prefixes"])
-        text_prefixes |= set(f["profile"]["text_prefixes"])
+        title_prefixes |= set((f["profile"] or {}).get("title_prefixes") or ())
+        text_prefixes |= set((f["profile"] or {}).get("text_prefixes") or ())
         vocab |= f["vocab"]
         for sid, n in f["index"].items():
             drawing_index.setdefault(sid, n)
         for sid, t in f["titles"].items():
             drawing_titles.setdefault(sid, t)
+    try:
+        from lib import plan_title_block as _ptb
+        sheet_reads = _ptb.read_set([f["block"] for f in facts], drawing_titles)
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("title block: %s unread: %r", pdf_path, e)
+        sheet_reads = {}
     return {
         "page_count": len(facts),
         "texts": [f["text"] for f in facts],
-        "profile": {"vector_pages": sum(f["profile"]["vector_pages"] for f in facts),
-                    "title_id_pages": sum(f["profile"]["title_id_pages"] for f in facts),
+        "profile": {"vector_pages": sum(p["vector_pages"] for p in profiles),
+                    "title_id_pages": sum(p["title_id_pages"] for p in profiles),
                     "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
         "tag_vocab": frozenset(vocab),
         "drawing_index": drawing_index,
@@ -814,6 +891,7 @@ def join_facts(facts: List[Dict[str, Any]]) -> Dict[str, Any]:
         "title_texts": [f["title"] for f in facts],
         "origin_pages": [f["number"] for f in facts if f["origin"]],
         "drawing_titles": drawing_titles,
+        "sheet_reads": sheet_reads,
     }
 
 
@@ -834,12 +912,12 @@ def file_context(pdf_path: str, opened=None) -> Dict[str, Any]:
         with _open_pdf(pdf_path) as pdf:
             page = pdf.pages[i - 1]
             try:
-                facts.append(page_facts(page, i))
+                facts.append(page_facts(page, i, pdf_path))
             finally:
                 page.close()
         if opened is not None:
             opened(i, _time.monotonic() - t0)
-    return join_facts(facts)
+    return join_facts(facts, pdf_path)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1155,8 +1233,10 @@ _SHEET_POSITION_RE = re.compile(r"(?<![\d.])(\d{1,3})\s*OF\s*(\d{1,3})(?!\d)", r
 # MEASURED BEFORE CHANGING, against all 173 sheet numbers the corpus holds:
 # zero become unfindable, zero become invalid. The six shapes above stop being
 # accepted, and `A.0.1` starts being both found and valid.
+#: 'SP/SD-002.00': two trades on one sheet. The same closed list as plan_sheet_roles.TWO_TRADES (this module imports nothing of it)
+_TWO_TRADES = r"(?:SP|SD|FP|FA|PL|ME|MH|EL|ST|AR)"
 _SHEET_NUMBER_RE = re.compile(
-    r"^(?:[A-Z]{1,3}-\d{3}(?:\.\d{2}|[A-Z]?)"
+    r"^(?:(?:" + _TWO_TRADES + r"/" + _TWO_TRADES + r"|[A-Z]{1,3})-\d{3}(?:\.\d{2}|[A-Z]?)"
     r"|[A-Z]{1,3}\.\d{1,2}(?:\.\d{1,2})+)$")
 
 
@@ -2312,7 +2392,8 @@ def set_prefix_count(set_prefixes: Optional[Iterable[str]]) -> Optional[int]:
 
 def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
                         file_discipline: str = "",
-                        set_prefixes: Optional[Iterable[str]] = None) -> str:
+                        set_prefixes: Optional[Iterable[str]] = None,
+                        file_trade: str = "") -> str:
     """Sheet number, title, file — never the file first.
 
     `file_discipline` is what `detect_discipline(file_name)` returned. It is
@@ -2352,6 +2433,14 @@ def discipline_for_page(sheet_number: str = "", sheet_title: str = "",
     if by_number and (n is None or n >= 2):
         return by_number
     by_title = discipline_from_title(sheet_title)
+    # "FIRST FLOOR PLAN" names no trade: a number that names one (P-201, SP/SD-002) says whose plan it is
+    if by_number in ("ME", "PL", "ST", "SP", "FA", "EL") and by_title == "AR" \
+            and discipline_from_title(re.sub(r"\bFLOOR\s+PLANS?\b", " ", str(sheet_title or ""), flags=re.I)) != "AR":
+        return by_number
+    # A PAGE WITH NO SHEET NUMBER, IN A FILE WHOSE OTHER SHEETS PRINT ONE TRADE: "FIRST FLOOR PLAN" in a plumbing set is that
+    # trade's plan, not the architect's. A title that names a trade of its own still wins.
+    if file_trade and not str(sheet_number or "").strip() and by_title in (None, "AR"):
+        return file_trade
     if by_title:
         return by_title
     if by_number:

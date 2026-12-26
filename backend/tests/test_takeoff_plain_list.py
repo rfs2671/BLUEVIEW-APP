@@ -33,7 +33,9 @@ def _takeoff(with_height=True):
     p2 = TS.wall("w1", "P2", 27.0, opening=3.0,
                  pieces=[[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]])
     p2b = TS.wall("w3", "P2", 12.0, track="post_co", sheet="A-101.00", page="pg2")
-    walls = [p2, p2b, TS.wall("w2", None, 5.0, status="untyped")]
+    # w2: no tag reaches it, so it counts on its own line, "Walls, type not shown" (2026-12-23). w4: ambiguous between two
+    # types, so it is left out and named on the red line
+    walls = [p2, p2b, TS.wall("w2", None, 5.0, status="untyped"), TS.wall("w4", None, 4.0, status="ambiguous")]
     recs = list(T5._world()) + [TS.opening("B", [244.0, 100.0, 298.0, 160.0])]
     return X.build(recs, T5.AREAS, T5.SOURCES, [], light_rows=[], wall_rows=walls,
                    stack_rows=[TS.stack("S-2"), TS.stack("S-2", track="post_co"), TS.stack("V-1", findings=["x"])],
@@ -60,11 +62,11 @@ def _by_set(ws):
 
 
 def _page1(wb):
-    """{(set, item): (how many, unit, checked)} from What to order."""
+    """{(set, item): (how many, unit, how we know)} from the first sheet."""
     out = {}
     for k, rows in _by_set(wb[X.PLAIN_SHEET]).items():
         for r in rows:
-            if r[0] and r[3] and r[1] is not None or (r[0] and str(r[3] or "").startswith("Not checked")):
+            if r[0] and r[3] and r[1] is not None or (r[0] and str(r[3] or "").startswith("Not finished")):
                 out[(k, r[0])] = (r[1], r[2], r[3])
     return out
 
@@ -193,11 +195,11 @@ def test_the_first_sheet_has_four_columns_the_set_and_no_floor_height_line():
     assert "588 Boyland" in flat and "2026-12-15" in flat
     assert "Floor height" not in flat and "given by" not in flat and "passed in" not in flat
     assert "Latest drawings" in flat and "City-filed drawings" in flat
-    assert ["Item", "How many", "Unit", "Count sure?"] in [list(r[:4]) for r in rows]
+    assert ["Item", "How many", "Unit", "How we know"] in [list(r[:4]) for r in rows]
     units = {r[2] for r in rows if isinstance(r[1], (int, float))}
     assert units <= {"each", "feet", "sq ft"}          # written out; the stored unit stays LF / SF
     checks = {r[3] for r in rows if isinstance(r[1], (int, float))}
-    assert "Yes" in checks
+    assert "Read from the drawings" in checks
     assert any(str(r[0]).startswith("Not in these totals") for r in rows)
     assert sum(1 for r in rows if r[0] and str(r[0]).startswith("Counts are for the whole building")) == 1
     assert not any("floor height" in str(c).lower() for r in rows for c in r if c)
@@ -257,13 +259,13 @@ def test_wall_square_feet_are_never_a_number_and_never_from_the_floor_height():
     t = _takeoff()
     rows = [r for r in PL.plain(t, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
     assert len(rows) == len({r.set_key for r in rows}) and all(
-        r.what == "Wall square feet" and r.qty is None for r in rows) and rows[0].why == "Not given – the ceiling height is not on the drawings"   # one row, no number
+        r.what == "Wall square feet" and r.qty is None for r in rows) and rows[0].why.startswith("Not given – the ceiling height is not on the drawings (")   # one row, no number
     # and if one ever does, it is shown only as not checked, with no number and no floor cells
     bad = t.trades.lines[0]._replace(basis="Gross SF (floor height x run)", unit="SF", qty=99.0)
     t2 = t._replace(trades=t.trades._replace(lines=list(t.trades.lines) + [bad]))
     rows = [r for r in PL.plain(t2, t.height).rows if r.unit == "SF" and r.trade == "Walls"]
     assert rows and all(r.qty is None and not r.checked and r.floors == ()
-                        and r.why == PL.WALL_HEIGHT_WHY for r in rows)
+                        and r.why.startswith(PL.WALL_HEIGHT_WHY + " (") for r in rows)
     wb = _wb(t)
     assert not [k for k in _grid(wb)[0] if "Wall area" in k[1]]
     text = " ".join(str(c) for ws in (wb[X.PLAIN_SHEET], wb[X.FLOOR_SHEET]) for r in ws.iter_rows(values_only=True) for c in r if c)
@@ -353,7 +355,7 @@ def test_the_pdf_route_serves_a_pdf_with_the_same_gate_as_the_workbook():
     r = _route("/api/projects/proj1/takeoff.pdf")
     assert r.status_code == 200, r.text[:300]
     assert r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
-    assert 'filename="Levelog_what_to_order_588_Boyland_' in r.headers["content-disposition"]
+    assert 'filename="588 Boyland - Takeoff - ' in r.headers["content-disposition"]
     assert _route("/api/projects/proj1/takeoff.pdf?set=bogus").status_code == 422
     assert _route("/api/projects/proj1/takeoff.pdf", user_role="cp").status_code == 403
     assert _route("/api/projects/proj1/takeoff.xlsx?set=filed").status_code == 200
@@ -372,7 +374,7 @@ def test_a_real_pdf_has_the_words_and_the_numbers_when_weasyprint_can_run():
     t = _takeoff()
     pdf = HTML(string=PL.html(PL.plain(t, t.height), project_name="588 Boyland", generated="2026-12-15")).write_pdf()
     text = " ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages)
-    assert "What to order" in text and "Not checked (" in text and "588 Boyland" in text
+    assert "Takeoff: what the drawings show" in text and "Not checked (" in text and "588 Boyland" in text
     for word in JARGON:
         assert word.lower() not in text.lower(), word
     for r in PL.plain(t, t.height).rows:
@@ -447,7 +449,7 @@ def test_every_trade_with_unchecked_items_says_so_under_its_heading_with_the_sam
         assert PL.not_in_totals(p, k, tr)[0] == n
         assert f"Not in these totals: " in html
     assert html.count("class='gap'") == len(want)
-    assert "Walls (typed walls only)" in html and "Count sure?" in html
+    assert "typed walls only" not in html and "<h3>Walls</h3>" in html and "How we know" in html
 
 
 def test_the_red_line_check_fails_when_a_line_is_removed():
@@ -478,7 +480,7 @@ def test_wall_square_foot_refusals_are_never_counted_as_walls_left_out_of_the_le
     line = PL.not_in_totals(p, "latest", "Walls")
     assert line is None or "ceiling" not in line[1] and "could not be confirmed" not in line[1]
     html = PL.html(p, project_name="x", generated="d")
-    assert "Wall square feet" in html and "Not given – the ceiling height is not on the drawings" in html
+    assert "Wall square feet" in html and "Not finished. The ceiling height is not on the drawings" in html
 
 
 def test_no_refusal_collapses_into_the_catch_all_reason_except_what_is_unknown():
@@ -516,10 +518,12 @@ def test_a_wall_length_with_a_measured_basis_part_says_door_headers_are_missing_
     assert "framer must add" in PL.html(PL.plain(t), project_name="x", generated="y")   # the PDF page
     only = _walls_only([_wall_line("Second floor", 270.64, frm, "A-102")])
     r2 = [r for r in PL.plain(only).rows if r.what == "Wall type W1 (length)"][0]
-    assert r2.checked and r2.checked_text == "Yes"                         # framing-only rows are unchanged
+    assert r2.checked and r2.checked_text == "Read from the drawings"                         # framing-only rows are unchanged
 
 
-# the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass
+# the plain rows' numbers, captured from the fixture BEFORE the first-time-reader wording pass. One row added 2026-12-23
+# by a RULE change, not a wording change: the 5 LF wall no tag reaches is now counted as "Walls, type not shown"
+# ... and 2026-12-25: a length holds solid wall only (30 LF with a 3 LF door is 27, the door said in the row's name)
 _QTY_BEFORE = [
     ("latest", "Type A interior door", 2), ("latest", "Type B interior door", 4), ("latest", "Type E interior door", 4),
     ("latest", "Type F interior door", 1), ("latest", "Type G interior door", 4), ("latest", "PTAC-1 room AC unit", 3),
@@ -529,7 +533,9 @@ _QTY_BEFORE = [
     ("filed", "Type A interior door", 2), ("filed", "Type B interior door", 4), ("filed", "Type D interior door", 1),
     ("filed", "Type E interior door", 4), ("filed", "Type G interior door", 3), ("filed", "PTAC-1 room AC unit", 3),
     ("filed", "PTAC-2 room AC unit", 3), ("filed", "PTAC-3 room AC unit", 3), ("filed", "Apartment 2A net area", 482),
-    ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Wall type P2 (length)", 30),
+    ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Walls, type not shown (length)", 5),
+    # (5 ft of walls whose type is not shown may be P2 too: the same number, said to be the least, 2026-12-26)
+    ("filed", "Wall type P2 (length, 3 ft of openings left out) (at least)", 27),
     ("filed", "Wall square feet", None), ("filed", "Pipe stacks found (each numbered stack once)", 1),
     ("filed", "Pipe stack positions (every floor counted)", 1), ("filed", "Posts", 1),
 ]
@@ -562,7 +568,7 @@ def test_the_red_line_says_what_was_left_out_with_the_item_word():
     t = _takeoff()
     p = PL.plain(t, t.height)
     lines = [PL.not_in_totals(p, n.set_key, n.trade)[1] for n in p.not_checked if n.kind == "gap"]
-    assert any("3 lines \u2013 no symbol was found on the drawing" in l for l in lines)
+    assert any("3 lines \u2013 W1, W2, W3: no tag of it could be read on the floor plans" in l for l in lines)
     assert not any(" x " in l for l in lines)
 
 
