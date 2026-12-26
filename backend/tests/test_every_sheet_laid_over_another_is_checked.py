@@ -362,3 +362,34 @@ def test_no_page_request_reads_a_drawing_for_this():
     assert fns == set() and len(refs) == 1          # handed to a thread by the pass, called nowhere else
     body = src[src.index("async def _plan_glyph_pass"):]
     assert "_clash.structure_pass" in body
+
+
+@pytest.mark.parametrize("vouched, apart, sister_at, taken", [
+    (True, False, 0.0, True),         # the walls vouched for a near miss and the wall check did not hold: the sister is still asked
+    (False, False, 0.0, True),        # as she is when nothing vouched for it
+    (True, True, 0.0, False),         # the structure stands plainly elsewhere: nobody is asked
+    (True, False, 40.0, False)])      # the sister puts it somewhere else
+def test_a_near_miss_the_wall_check_refused_is_still_put_to_the_sister(tmp_path, vouched, apart, sister_at, taken):
+    f = _pdf(tmp_path / "a.pdf", WORDS)
+    pages = [{"page_id": s, "file_id": "f", "file_name": "a.pdf", "page_number": 1, "track": "filed", "sheet_number": s, "sheet_title": t}
+             for s, t in (("A-101.00", "FIRST FLOOR PLAN"), ("A-102.00", "SECOND FLOOR PLAN"),
+                          ("S-101.00", "FIRST FLOOR FRAMING PLAN"), ("S-102.00", "SECOND FLOOR FRAMING PLAN"))]
+    own = {"usable": False, "refused": "x", "dx": 100.0, "dy": 50.0, "ratio": 1.0, "rotation": 0, "max_in": 0.5, "proven_by": "evidence",
+           "open": {"ppi": 1.5, "hand": None, "lot_in": 0.0, "agree": 0.58, "reach": 1.0}}
+    good = dict({k: v for k, v in own.items() if k != "open"}, usable=True, refused=None, name="S-102")
+    asked = iter([own, good])
+    told = {"wall_share_best": 0.9, "wall_share_second": 0.1, "wall_length_pt": 9.0}
+
+    def check(elements, sheet, rg):
+        ok = rg.get("confirmed_by") != "walls" and bool(rg.get("usable"))
+        return dict(told, ok=ok, why=None if ok else "the walls do not choose", **({"apart": [1]} if apart and not ok else {}))
+    vouch = lambda els, a, rg: dict(rg, usable=True, refused=None, confirmed_by="walls") if vouched and not rg["usable"] else rg      # noqa: E731
+    at = {"name": "S-102.00", "at": (100.0 + sister_at, 50.0), "text": "S-102.00 stands in the walls of A-102.00"}
+    with patch.object(ST, "register_pair", lambda *a, **k: dict(next(asked))), patch.object(ST, "walls_prove", vouch), \
+            patch.object(AL, "rechecked", lambda rg, *a: rg), patch.object(ST, "read_structure", lambda *a, **k: {"elements": [], "notes": [], "unassigned_tags": []}), \
+            patch.object(ST, "arch_bodies", lambda *a: {"ppi": 1.5, "walls": [], "columns": [], "why": None}), \
+            patch("lib.plan_lineup.at_one_scale", lambda rg, *a: rg), patch.object(ST, "wall_check", check), \
+            patch.object(ST, "neighbour_position", lambda *a, **k: dict(at)):
+        out = ST.run_track(pages, lambda p: PP.PlanPage(f, 1), track="filed")
+    pair = {q["s"]: q for q in out["summary"]["pairs"]}["S-101.00"]
+    assert (pair["registration"].get("witness") == AL.SISTER and bool(pair["registration"]["usable"])) is taken, pair

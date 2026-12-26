@@ -2797,6 +2797,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         columns = None
         summary["columns_by_mark"] = {"failed": f"{type(e).__name__}: {e}"[:300]}
     staged: List[tuple] = []
+    own: Dict[int, dict] = {}            # by its place in `staged`: what a sheet's own drawing said before the walls vouched for a near miss
     # the floors each structural sheet is read for, over every plan it stands on: a member it draws as stopping under its slab is
     # the lowest of THOSE floors', once, and is looked for on the floor beneath them
     drawn_for: Dict[int, List[str]] = defaultdict(list)
@@ -2843,6 +2844,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                 for sh, pg, row in ((asheet, apg, a), (ssheet, spg, s)):
                     AL.describe(sh, pg, row)
                 rg = dict(register_pair(asheet, reg_sheet, evidence_struct=ssheet))
+                own.pop(len(staged), None)
 
                 def scaled_sheet(scaled, under=basis is not None):
                     from lib import plan_structural_concrete as SC
@@ -2853,6 +2855,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                 if not rg.get("usable"):         # a near miss of the corners, proven by the walls: read against the drawings like any other
                     near = walls_prove([e for e in got["elements"] if (e.get("attrs") or {}).get("drawn_as") != "below"], asheet, rg)
                     if near.get("usable"):
+                        own[len(staged)] = dict(rg, basis=basis) if basis else rg
                         rg = AL.rechecked(near, asheet, ssheet)
                 if basis:
                     rg["basis"] = basis
@@ -2893,6 +2896,10 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
 
     for i, st in enumerate(list(staged)):
         got = by_sister(i, staged, checks, load)
+        if not got and i in own and not checks[i]["ok"] and not checks[i].get("apart"):
+            # the corners' near miss the walls had vouched for, and the wall check did not hold: the question the sheet itself left open is
+            # still open, and the sister is asked it like that of any other sheet
+            got = by_sister(i, [*staged[:i], (*st[:6], own[i], *st[7:]), *staged[i + 1:]], checks, load)
         if got:
             staged[i] = (*st[:6], got[0], st[7], dict(st[8], bodies=bodies_of(st[2])), *st[9:])
             checks[i] = wall_check(st[7]["elements"], dict(staged[i][8], neighbour=got[1]), got[0])
