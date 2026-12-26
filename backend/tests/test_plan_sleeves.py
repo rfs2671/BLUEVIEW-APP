@@ -144,6 +144,24 @@ class Place(unittest.TestCase):
         self.assertTrue(out["sheets"] and out["sheets"][0]["status"] == "refused")
 
 
+    def test_a_sheet_that_redraws_the_columns_still_gives_its_sleeves(self):
+        # the background's columns are read beside the sleeves: a column is no hole, so its size is held to no hole's limits
+        from unittest import mock
+        from lib import plan_sheet as PS
+        pages = [{"page_id": "x", "sheet_number": None, "sheet_title": "3RD FLOOR SLEEVES"},
+                 {"page_id": "a3", "sheet_number": "A-103", "sheet_title": "THIRD FLOOR PLAN"}]
+        reg = lambda a, o: {"usable": True, "dx": 0.0, "dy": 0.0}                       # noqa: E731
+        for side, seen in ((13.5, 1), (60.0, 1), (4.0, 0), (120.0, 0)):
+            pg = sheet()
+            pg.drawings.append(dict(with_col(box(400, 200, side, side, None), None), layer="S-CON-COL"))
+            self.assertEqual(len(SL.read_redraw(pg)["columns"]), seen, side)
+            with mock.patch.object(PS, "load_sheet", lambda p: {}), mock.patch("lib.plan_align.describe", lambda *k: None), \
+                    mock.patch.object(SL, "page_scale", lambda p: (1.125, "stated")):
+                out = SL.read_sleeve_sheets([("t", pages)], lambda p: pg, register=reg)
+            self.assertEqual([(r["status"], r.get("reason")) for r in out["sheets"]], [("read", None)])
+            self.assertEqual((len(out["sleeves"]), len(out["redraw"])), (len(SL.read_sheet(pg)["sleeves"]), seen), side)
+
+
 if __name__ == "__main__":
     unittest.main()
 
