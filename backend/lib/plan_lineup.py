@@ -15,6 +15,8 @@ import numpy as np
 from scipy.fft import irfft2, next_fast_len, rfft2
 from scipy.spatial import cKDTree
 
+from lib.plan_once import digest
+
 #: the eight ways a plan can be drawn: (name, 2x2 matrix in display points)
 WAYS: Tuple[Tuple[str, Tuple[Tuple[int, int], Tuple[int, int]]], ...] = (
     ("as drawn", ((1, 0), (0, 1))), ("turned a quarter", ((0, -1), (1, 0))), ("turned upside down", ((-1, 0), (0, -1))),
@@ -70,13 +72,79 @@ def _on_paper(P) -> np.ndarray:
     return P[(np.abs(P - np.median(P, 0)) <= FAR_PT).all(1)] if len(P) else P
 
 
-def _count(tree: cKDTree, P: np.ndarray, offs: np.ndarray, r: float) -> np.ndarray:
-    out = np.empty(len(offs), int)
-    step = max(1, 2_000_000 // max(len(P), 1))
-    for a in range(0, len(offs), step):
-        o = offs[a:a + step]
-        d, _ = tree.query((P[None] + o[:, None]).reshape(-1, 2), distance_upper_bound=r, workers=2)
-        out[a:a + step] = np.isfinite(d).reshape(len(o), len(P)).sum(1)
+#: the most cells of the ground a search is told from (bytes): over that they are larger
+GROUND_MOST = 1.6e7
+_NONE, _MAYBE, _SURE = 0, 1, 2
+
+
+class Ground:
+    """The ground round the points of a tree: from which cells a search within r finds one of them (_SURE), from which it finds none, and from
+    which it must be asked. A sheet is counted at thousands of offsets, and nearly all of its points are told by the cell they fall in."""
+
+    def __init__(self, Q: np.ndarray, r: float):
+        self.lo, h = Q.min(0) - 3 * r, r / 2.0
+        while float(np.prod((Q.max(0) + 3 * r - self.lo) / h + 2)) > GROUND_MOST:
+            h *= 2.0
+        self.per = 1.0 / h
+        self.shape = tuple(int(n) for n in np.ceil((Q.max(0) + 3 * r - self.lo) / h) + 2)
+        maybe, sure = np.zeros(self.shape[0] * self.shape[1], dtype=bool), np.zeros(self.shape[0] * self.shape[1], dtype=bool)
+        at = np.floor((Q - self.lo) * self.per).astype(np.int64)
+        k, slop = int(math.ceil(r / h)) + 1, 1e-6 * r
+        for u in range(-k, k + 1):
+            for v in range(-k, k + 1):
+                a = self.lo + (at + (u, v)) * h - Q                 # from the point to the cell's near and far sides, each way
+                b = a + h
+                far = np.hypot(*np.maximum(np.abs(a), np.abs(b)).T)
+                near = np.hypot(*np.maximum(np.maximum(a, -b), 0.0).T)
+                c = np.clip(at[:, 0] + u, 0, self.shape[0] - 1) * self.shape[1] + np.clip(at[:, 1] + v, 0, self.shape[1] - 1)
+                maybe[c[near <= r + slop]] = True
+                sure[c[far <= r - slop]] = True
+        self.cells = np.where(sure, _SURE, np.where(maybe, _MAYBE, _NONE)).astype(np.uint8)
+
+
+_LAST_GROUND: tuple = (None, None)
+
+
+def _ground_of(tree: cKDTree, r: float) -> Ground:
+    global _LAST_GROUND
+    key = (digest(tree.data), float(r))
+    was, ground = _LAST_GROUND
+    if was != key:
+        ground = Ground(np.asarray(tree.data), r)
+        _LAST_GROUND = (key, ground)
+    return ground
+
+
+def matched(tree: cKDTree, P: np.ndarray, offs: np.ndarray, r: float) -> np.ndarray:
+    """For each offset: how many of the points P moved by it have a point of the tree within r (what tree.query answers for every one of them)."""
+    out = np.zeros(len(offs), dtype=np.int64)
+    if not len(P) or not tree.n:
+        return out
+    if len(offs) < 4:                                               # too few to be worth reading the ground for
+        d, _ = tree.query((P[None] + offs[:, None]).reshape(-1, 2), distance_upper_bound=r, workers=1)
+        return np.isfinite(d).reshape(len(offs), len(P)).sum(1)
+    g = _ground_of(tree, r)
+    x, y = ((P[:, i] - g.lo[i]) * g.per for i in (0, 1))
+    top, wide = (g.shape[0] - 1, g.shape[1] - 1), g.shape[1]
+    asked, of, many = [], [], 0
+
+    def ask():
+        d, _ = tree.query(np.concatenate(asked), distance_upper_bound=r, workers=1)
+        out[:] += np.bincount(np.concatenate(of)[np.isfinite(d)], minlength=len(out))
+    for n, o in enumerate(offs):
+        i, j = (np.clip(v + o[k] * g.per, 0, top[k]).astype(np.int32) for k, v in enumerate((x, y)))
+        c = g.cells[i * wide + j]                                   # the cells of the rim are never held
+        out[n] = np.count_nonzero(c == _SURE)
+        at = np.flatnonzero(c == _MAYBE)
+        if len(at):
+            asked.append(P[at] + o)
+            of.append(np.full(len(at), n))
+            many += len(at)
+        if many > 200_000:
+            ask()
+            asked, of, many = [], [], 0
+    if many:
+        ask()
     return out
 
 
@@ -113,13 +181,13 @@ def places(P, Q, r: float, *, h: float = 1.0, apart: float = 6.0, n: int = 2, fl
     # a true place is a flat top some cells wide on the lattice, and the cell picked may be its edge: a whole cell round it is looked at
     near = np.array(sorted(((i * h / 2.0, j * h / 2.0) for i in range(-2, 3) for j in range(-2, 3)), key=lambda v: math.hypot(*v)))
     o = (offs[:, None] + near[None])
-    c = _count(tree, sub, o.reshape(-1, 2), r).reshape(-1, len(near))
+    c = matched(tree, sub, o.reshape(-1, 2), r).reshape(-1, len(near))
     at = o[np.arange(len(o)), c.argmax(1)]
     lead = np.argsort(-c.max(1), kind="stable")[:max(3 * n, 6)]
     got = []
     for i in lead:                                           # the leaders settled to a quarter cell and counted with every point
         fine = at[i] + near / 2.0
-        k = _count(tree, P, fine, r)
+        k = matched(tree, P, fine, r)
         got.append((int(k.max()), tuple(float(v) for v in fine[int(k.argmax())])))
     out: List[Tuple[int, Tuple[float, float]]] = []
     for v, d in sorted(got, key=lambda t: -t[0]):

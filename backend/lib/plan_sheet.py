@@ -294,11 +294,10 @@ def _seed(A, B):
 
 def _match_counts(tree, A, offsets, r):
     """For each (dx, dy) in `offsets`: how many of A land within r of a
-    corner of the tree's sheet. One batched query per call."""
+    corner of the tree's sheet."""
     offsets = np.asarray(offsets, dtype=float).reshape(-1, 2)
-    pts = (A[None, :, :] + offsets[:, None, :]).reshape(-1, 2)
-    d, _ = tree.query(pts, distance_upper_bound=r, workers=-1)
-    return np.isfinite(d).reshape(len(offsets), len(A)).sum(1)
+    from lib.plan_lineup import matched
+    return matched(tree, A, offsets, r)
 
 
 def _coarse_scan(tree, A, seed, grid, r):
@@ -318,6 +317,16 @@ def _coarse_scan(tree, A, seed, grid, r):
 #: how far past the match radius the pair enumeration looks (pt): float noise
 #: between two ways of writing one distance, nothing the drawing means
 _COARSE_SLOP_PT = 1e-6
+
+
+def _within(x: np.ndarray, y: np.ndarray, r: float) -> np.ndarray:
+    """np.hypot(x, y) <= r, the slow function asked only where the squares are too near each other to say."""
+    q = x * x + y * y
+    ok = q <= r * r
+    close = np.flatnonzero(np.abs(q - r * r) <= 1e-9 * r * r)
+    if len(close):
+        ok[close] = np.hypot(x[close], y[close]) <= r
+    return ok
 
 
 def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: int = 256):
@@ -355,28 +364,35 @@ def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: i
         return _coarse_scan(tree, A, seed, grid, r)
     chunk = max(1, pairs // nB)
 
+    A_, x_order = A[np.argsort(A[:, 0], kind="stable")], np.argsort(B[:, 0], kind="stable")
+    Bx, By = B[x_order, 0], B[x_order, 1]
+
     def tally(votes, s0):
-        a = A[s0:s0 + chunk]
-        d = B[None, :, :] - a[:, None, :] - seed                # b - a, from the seed
-        near = (np.abs(d) <= span).all(-1)
-        who = np.broadcast_to(np.arange(len(a))[:, None], near.shape)[near]
-        d = d[near]
-        if not len(d):
+        # the corners of B this chunk of A can meet at all: a strip of the sheet, then the pairs near each other both ways
+        a = A_[s0:s0 + chunk]
+        i0, i1 = np.searchsorted(Bx, (a[:, 0].min() + seed[0] - span - 1.0, a[:, 0].max() + seed[0] + span + 1.0))
+        dx = Bx[None, i0:i1] - a[:, 0, None] - seed[0]          # b - a, from the seed
+        dy = By[None, i0:i1] - a[:, 1, None] - seed[1]
+        near = np.flatnonzero(((np.abs(dx) <= span) & (np.abs(dy) <= span)).ravel())
+        if not len(near):
             return
-        lo = np.ceil((d - reach) / step).astype(np.int64)       # first lattice index within reach
-        hi = np.floor((d + reach) / step).astype(np.int64)
-        k = np.arange(width)
-        gx = lo[:, 0, None, None] + k[None, :, None] + centre   # (n, width, width) grid indices
-        gy = lo[:, 1, None, None] + k[None, None, :] + centre
-        gx, gy = np.broadcast_arrays(gx, gy)
-        ok = ((gx - centre <= hi[:, 0, None, None]) & (gy - centre <= hi[:, 1, None, None])
-              & (gx >= 0) & (gx < G) & (gy >= 0) & (gy < G))
-        vx = grid[np.clip(gx, 0, G - 1)] - d[:, 0, None, None]
-        vy = grid[np.clip(gy, 0, G - 1)] - d[:, 1, None, None]
-        ok &= np.hypot(vx, vy) <= reach
+        who = near // (i1 - i0)
+        ways = []
+        for d in (dx.ravel()[near], dy.ravel()[near]):
+            lo = np.ceil((d - reach) / step).astype(np.int64)   # first lattice index within reach
+            hi = np.floor((d + reach) / step).astype(np.int64)
+            of = []
+            for k in range(width):                              # (grid index, whether it is one, how far off)
+                g = lo + k + centre
+                of.append((g, (g - centre <= hi) & (g >= 0) & (g < G), grid[np.clip(g, 0, G - 1)] - d))
+            ways.append(of)
+        key = []
+        for gx, in_x, vx in ways[0]:
+            for gy, in_y, vy in ways[1]:
+                ok = in_x & in_y & _within(vx, vy, reach)
+                key.append((who[ok] * G + gx[ok]) * G + gy[ok])
         # each A corner counts once per offset: sort the (corner, offset) keys
-        key = (np.broadcast_to(who[:, None, None], ok.shape)[ok] * (G * G) + (gx * G + gy)[ok]).astype(
-            np.int32 if chunk * G * G < 2 ** 31 else np.int64)
+        key = np.concatenate(key).astype(np.int32 if chunk * G * G < 2 ** 31 else np.int64)
         if len(key):
             key.sort()
             first = np.empty(len(key), dtype=bool)
@@ -693,23 +709,34 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
     S = int(span_pt)
     n = 2 * S + 1
     k = np.arange(-int(math.floor(r)), int(math.floor(1 + r)) + 1)
-    offs = np.array([(i, j) for i in k for j in k])
+    A = A[np.argsort(A[:, 0], kind="stable")]                 # neighbours are voted together: a chunk meets a narrow strip of B
+    x_order = np.argsort(B[:, 0], kind="stable")
+    Bx, By = B[x_order, 0], B[x_order, 1]
+    room = S + r + 1
+
     def tally(votes, s):
+        # the corners of B a chunk of A can meet at all: a strip of the sheet, then the pairs near each other both ways
         a = A[s:s + chunk]
-        d = B[None, :, :] - a[:, None, :] - seed
-        who = np.broadcast_to(np.arange(len(a))[:, None], d.shape[:2])
-        near = (np.abs(d) <= S + r + 1).all(-1)
-        d, who = d[near], who[near]
-        cells = np.floor(d).astype(np.int64)[:, None, :] + offs[None, :, :]
-        ok = (np.hypot(*(cells - d[:, None, :]).transpose(2, 0, 1)) <= r) \
-            & (np.abs(cells) <= S).all(-1)
-        cell = (cells[..., 0] + S) * n + (cells[..., 1] + S)
+        i0, i1 = np.searchsorted(Bx, (a[:, 0].min() + seed[0] - room - 1.0, a[:, 0].max() + seed[0] + room + 1.0))
+        dx = Bx[None, i0:i1] - a[:, 0, None] - seed[0]
+        dy = By[None, i0:i1] - a[:, 1, None] - seed[1]
+        near = np.flatnonzero(((np.abs(dx) <= room) & (np.abs(dy) <= room)).ravel())
+        who = near // max(i1 - i0, 1)
+        dx, dy = dx.ravel()[near], dy.ravel()[near]
+        cx, cy = np.floor(dx).astype(np.int64), np.floor(dy).astype(np.int64)
+        base = (who * n + cx + S) * n + cy + S
+        ex, ey = ([(c + i) - d for i in k] for c, d in ((cx, dx), (cy, dy)))
+        in_x, in_y = ([np.abs(c + i) <= S for i in k] for c in (cx, cy))
+        key = []
+        for i, u in enumerate(k):
+            for j, v in enumerate(k):
+                ok = _within(ex[i], ey[j], r) & in_x[i] & in_y[j]
+                key.append(base[ok] + (u * n + v))
         # one vote per (corner, cell): the distinct (corner, cell) pairs, found
         # by sorting the keys once in the narrowest integer that holds them
         # (np.unique sorts 64-bit keys and returns more than is asked: 86 s of
         # Baily's stacks stage was that call)
-        key = (np.broadcast_to(who[:, None], ok.shape)[ok] * (n * n) + cell[ok]).astype(
-            np.int32 if chunk * n * n < 2 ** 31 else np.int64)
+        key = np.concatenate(key).astype(np.int32 if chunk * n * n < 2 ** 31 else np.int64)
         if len(key):
             key.sort()
             first = np.empty(len(key), dtype=bool)
