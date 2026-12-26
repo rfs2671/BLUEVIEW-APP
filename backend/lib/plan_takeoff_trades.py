@@ -168,6 +168,9 @@ class TLine(NamedTuple):
     #: on a wall's length: the thicknesses its walls are drawn, ((inches, feet of wall), ...). Walls with no type can only be of a
     #: type that is drawn as thick as they are (lib.plan_takeoff_plain.may_be_of)
     thicks: Tuple[Tuple[float, float], ...] = ()
+    #: on a wall's length: who gave its walls this type, one entry for each kind of run in it: (a name,) for walls typed by a
+    #: person's answer, () for walls whose type the drawing gives
+    typed_who: Tuple[Tuple[str, ...], ...] = ()
 
 
 class Total(NamedTuple):
@@ -272,7 +275,7 @@ def registration_ok(reg: Optional[dict]) -> Tuple[bool, str]:
 def _reg_text(reg: Optional[dict]) -> str:
     if not isinstance(reg, dict):
         return "no registration"
-    bits = [f"margin {reg.get('margin')}", f"{reg.get('best_peak_anchors') or reg.get('anchors')} anchors"]
+    bits = ([f"margin {reg['margin']}"] if reg.get("margin") is not None else []) + [f"{reg.get('best_peak_anchors') or reg.get('anchors')} anchors"]
     if reg.get("rms_in") is not None:
         bits.append(f"rms {reg['rms_in']}in")
     if reg.get("anchor_fraction") is not None:
@@ -976,6 +979,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     agg_notes[k].add(leg_note)
                 if by_answer:
                     agg_notes[k].add(by_answer)
+                whose = (said.who,) if said.who else ()
                 a = agg.setdefault(k, {"gross": 0.0, "net": 0.0, "matched": 0.0, "n": 0, "unm_gap": 0.0,
                                        "file": first.get("file_name"), "page": first.get("page_number"),
                                        "scale": p.get("scale_text"), "tags": 0})
@@ -1007,6 +1011,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     a["door_left_n"] = None if nd is None or a.get("door_left_n", 0) is None else a.get("door_left_n", 0) + nd
                 a["window_left"] = a.get("window_left", 0.0) + max(0.0, net - solid - door_ft)
                 a["n"] += 1
+                a.setdefault("typed_who", {})[whose] = None
                 _thick(a, p, solid)
                 if p.get("confirmed_by"):
                     a.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
@@ -1201,7 +1206,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
                            basis=gross_basis, qty=_r2(a["gross"]), header_lf=_r2(a.get("header", 0.0)),
-                           openings_lf=_r2(max(0.0, a["gross"] - a.get("solid", 0.0))), thicks=_thicks(a),
+                           openings_lf=_r2(max(0.0, a["gross"] - a.get("solid", 0.0))), thicks=_thicks(a), typed_who=tuple(a.get("typed_who") or ()),
                            note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         for mat_, basis_, said_ in (("studs", "Framing LF (plus headers)", "the studs the legend entry lists beside the concrete"),
                                     ("furring", "Furring LF", "the furring or channel the legend entry lists")):

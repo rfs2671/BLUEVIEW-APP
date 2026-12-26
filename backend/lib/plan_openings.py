@@ -283,6 +283,23 @@ def _witnessed(psa, out: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str
                         f[key] = {k: v for k, v in f[key].items() if k != m}
 
 
+def widest_door(fams: Dict[str, Dict[str, Any]], none: Dict[str, Any]) -> Dict[str, Any]:
+    """{"inches", "doors", "why", "sheet"}: the widest door the set's DOOR SCHEDULES state, in whatever form an office draws
+    them (a doorway up to that wide joins the wall on its two sides). A width read off a picture of a schedule is no proof, nor
+    is one no door has. `none` is returned as it is when no schedule states a width."""
+    doors: Dict[str, float] = {}
+    sheet = None
+    for f in fams.values():
+        if f.get("kind") != "door" or f.get("picture"):
+            continue
+        for mark, w in (f.get("widths") or {}).items():
+            if isinstance(w, (int, float)) and 18.0 <= w <= 144.0 and mark not in (f.get("picture_marks") or []):
+                if not doors or w > max(doors.values()):
+                    sheet = f.get("sheet")
+                doors[mark] = max(float(w), doors.get(mark, 0.0))
+    return {"inches": max(doors.values()), "doors": doors, "why": None, "sheet": sheet} if doors else none
+
+
 def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """name -> {"tags", "corroborations", "tier", "sheet", "kind"} for every
     door or window schedule, read at its BEST tier (as

@@ -247,6 +247,21 @@ ok(M.classifyFailure(http(500)).state === 'failed' && M.classifyFailure(http(503
 ok(M.classifyFailure({ request: {}, message: 'Network Error', code: 'ERR_NETWORK' }).state === 'offline', 'no answer -> offline');
 ok(M.classifyFailure({ request: {}, response: { status: 0 }, message: 'Network Error', code: 'ERR_NETWORK' }).state === 'offline',
   'a browser network failure (response object with status 0) is offline, not a server failure');
+for (const slow of [{ code: 'ECONNABORTED', message: 'timeout of 120000ms exceeded' }, { code: 'ETIMEDOUT', message: '' }, { message: 'timeout of 25000ms exceeded' }]) {
+  const f = M.classifyFailure({ request: {}, ...slow });
+  ok(f.state === 'failed' && f.slow === true, `an answer that took too long is not "offline": ${slow.code || slow.message}`);
+}
+for (const load of ['failed', 'offline']) {
+  const q = M.quantitiesCard({ load: 'ok', reading: { hasData: true }, takeoff: { load, data: null } });
+  ok(q.retry === true && q.canOpen && !/not finished/.test(q.badge), `the counts that did not load can be asked for again, and the list is not called unfinished (${load})`);
+}
+{ // the seconds after a reading ends: the old "not read yet" is not said under "Drawings read on Dec 25"
+  const before = { loadState: 'ok', data: { status: 'not_ready', reason: 'The drawings have not been read yet.' } };
+  ok(M.loadOf(before) === 'ok' && M.loadOf({ ...before, again: true }) === 'loading' && M.modelCard({ load: M.loadOf({ ...before, again: true }), model: before.data }).badge === 'Checking...',
+    'an old "not read yet" is being checked while the new answer comes');
+  const real = { loadState: 'ok', again: true, data: { status: 'not_ready', reason: 'the printed level marks do not agree: x' } };
+  ok(M.loadOf(real) === 'ok' && M.loadOf({ loadState: 'failed' }) === 'failed' && M.loadOf(null) === undefined, 'any other answer stays on the screen');
+}
 ok(M.classifyFailure(new TypeError('x is not a function')).state === 'failed', 'a client-side throw is a failure, not "offline"');
 ok(/Not ready yet/.test(M.STATE_WORDS.unavailable) && !/error/i.test(M.STATE_WORDS.unavailable),
   '"not ready yet" does not call itself an error');
@@ -693,10 +708,13 @@ ok(qSome.leftOut && qSome.leftOut.total === 40 && /<LeftOut /.test(scrU) && /Wha
 // 4. 3D / Problems after a finished reading.
 const BAILY_3D = 'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)';
 const m4 = M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: true });
-ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet\b/.test(m4.badge) && /add the drawing/.test(m4.badge) && m4.canOpen === false,
+ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet\b/.test(m4.badge) && /add a building section/.test(m4.badge) && m4.canOpen === false,
   'ux 4: a finished reading with no level marks says it CANNOT be made from these drawings, and the one next step');
 ok(/^Not ready yet/.test(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: false }).badge),
   'ux 4: before the reading finishes it stays "Not ready yet"');
+const NEW_3D = 'no level marks with elevations could be read in the project\'s drawings (it takes a section that prints the elevation of two named floors; heights between floors alone are not enough)';
+ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: NEW_3D }), finished: true }).badge === m4.badge
+  && M.plainReason(NEW_3D) === M.plainReason(BAILY_3D), 'the reason as the server words it now, and as older readings stored it, are said alike');
 const BAILY_CLASH2 = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
 const p4 = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: BAILY_CLASH2 }), set: null, finished: true });
 ok(/^Cannot be made from these drawings\. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them\./.test(p4.badge)

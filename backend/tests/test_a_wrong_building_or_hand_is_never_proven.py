@@ -74,6 +74,35 @@ def test_the_opposite_hand_of_a_symmetrical_frame_is_not_proven():
     assert not used and "opposite hand" in why, why
 
 
+def mirror_like(seed):
+    """Two floors of a building whose frame and core are the same from both sides, each with its own rooms."""
+    P, Q = I.symmetric(seed, seed + 1, nx=5), I.symmetric(seed, seed + 700, nx=5)
+    c = I.pack("P", P, Q, seed, S=Q.arch())
+    c["A"]["pt_per_in"] = c["O"]["pt_per_in"] = 1.5
+    return c
+
+
+@pytest.mark.parametrize("seed", [17, 18, 19])
+def test_a_floor_of_a_building_alike_from_both_sides_stands_in_the_picture_and_is_not_called_proven(seed):
+    """The second floor was left out of the 3D building: "489 anchors as drawn, 492 when it is mirrored". One set draws its floors one way
+    round; nothing measured may stand on it."""
+    c = mirror_like(seed)
+    door = dict(census=I.PS.register_offset, floors=True)
+    plain = AL.checked_shift(c["A"], c["O"], **door)
+    assert not plain["usable"] and "which way round" in plain["refused"], plain
+    assert not AL.proven_shift(c["A"], c["O"], **door)["usable"]
+    seen = AL.checked_shift(c["A"], c["O"], picture=True, **door)
+    assert seen["usable"] and "which way round" in AL.not_proven(seen), seen
+    assert I.error_in(seen, c["fa"], c["fo"], c["pts"]) < 0.5
+    assert not AL.proven_shift(c["A"], c["O"], picture=True, **door)["usable"]
+
+
+def test_a_plan_that_fits_clearly_better_in_a_mirror_stays_out_of_the_picture():
+    P = I.tower(17, 18, nx=5, ny=3)
+    c = I.pack("P", P, P.map(lambda S: I.flip(S, P.W)), 17, truth="wrong")
+    assert not AL.checked_shift(c["A"], c["O"], census=I.PS.register_offset, floors=True, picture=True)["usable"]
+
+
 @pytest.mark.parametrize("how", ["mirror", "turn"])
 def test_one_wall_on_one_side_tells_the_structures_hand_and_turn(how):
     """Frame and core are the same both ways; ten feet of concrete stand on one side only."""

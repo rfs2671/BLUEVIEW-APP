@@ -357,6 +357,16 @@ def count_lines(r):
     return [l for l in r.lines if l.trade == TT.CONCRETE and l.basis == "Count"]
 
 
+def whole_counts(r):
+    """The counts of floors whose columns are all known. A floor with an outline nobody could measure, not answered yet, shows
+    the columns that were read as "at least" (2026-12-26; it showed nothing before)."""
+    return [l for l in count_lines(r) if not l.note.startswith("at least")]
+
+
+def at_least_counts(r):
+    return [l for l in count_lines(r) if l.note.startswith("at least")]
+
+
 def pieces(r):
     return [l for l in r.refused if l.item.startswith("Concrete piece")]
 
@@ -429,7 +439,8 @@ class IsThisAColumn(unittest.TestCase):
             with self.subTest(size=size):
                 tr = track_of((PAGE, [skip(700, 800, size)], 0.0, 0.0, "S-201"))
                 r = build(wall_rows=self.rows[:2], structure_rows=self.S[:2] + [tr])
-                self.assertEqual(bool(count_lines(r)), out, [l.reason for l in refused_counts(r)])
+                self.assertEqual(bool(whole_counts(r)), out, [l.reason for l in refused_counts(r)])
+                self.assertEqual([l.qty for l in at_least_counts(r)], [] if out else [2.0])
         self.assertTrue(plan_column_proof.too_big_for_a_column([61.0, 10.0]))
         self.assertFalse(plan_column_proof.too_big_for_a_column([59.0, 59.0]))
         self.assertFalse(plan_column_proof.too_big_for_a_column(None))
@@ -445,9 +456,9 @@ class IsThisAColumn(unittest.TestCase):
         self.assertEqual(len(u["members"]), 2)
         self.assertEqual([e["sheet"] for e in u["members"]], ["S-201", "S-202"])
         r = build(wall_rows=self.rows, structure_rows=sr)
-        self.assertEqual(count_lines(r), [])
-        self.assertEqual(len(refused_counts(r)), 2)
-        self.assertTrue(all('1 question to answer ("Is this a column?")' in l.reason for l in refused_counts(r)))
+        self.assertEqual(whole_counts(r), [])
+        self.assertEqual([l.qty for l in at_least_counts(r)], [2.0, 2.0])
+        self.assertTrue(all("1 outline the app could not measure is not in it (1 question to answer)" in l.note for l in at_least_counts(r)))
         pq = CQ.person_question(u, {}, 1, 1)
         self.assertEqual((pq["kind"], pq["question"], pq["answer"]), ("column_confirm", "Is this a column?", None))
         self.assertIn("2 floors", pq["help"])
@@ -468,7 +479,7 @@ class IsThisAColumn(unittest.TestCase):
         # NOT SURE, or an answer given about another picture (the outlines were read again): still refused, asked again
         for a in (answer(u, CQ.NOT_SURE), answer(u, CQ.YES, h="0" * 16)):
             r = build(wall_rows=self.rows, structure_rows=sr, column_answers=a)
-            self.assertEqual(count_lines(r), [])
+            self.assertEqual(whole_counts(r), [])
         self.assertEqual(CQ.state(u, answer(u, CQ.YES, h="0" * 16)), (None, True))
 
     def test_different_places_or_looks_are_different_questions_and_overlapping_outlines_on_one_page_are_one(self):
@@ -767,8 +778,8 @@ class TheStructuralPlanDecides(unittest.TestCase):
                                      "a curved outline: its size is not measured"))]
         sk.append(dict(sk[0]))                                  # the reader can list one outline twice: counted once
         r = build(wall_rows=rows, structure_rows=[s_col(1000, 500), track(sk, dx=30.0, dy=-20.0)])
-        self.assertEqual(count_lines(r), [])
-        self.assertIn("the structural read skipped 3 outlines it could not measure", refused_counts(r)[0].reason)
+        self.assertEqual(whole_counts(r), [])
+        self.assertIn("3 outlines the app could not measure are not in it", at_least_counts(r)[0].note)
         c = contradictions(r)
         self.assertEqual(len(c), 3)
         self.assertTrue(all("could not measure" in l.reason for l in c), [l.reason for l in c])

@@ -1391,7 +1391,7 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
                                     f'{n} drawn on {sheet}' if h.get("kind_of") == "elevator door"
                                     else f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
                                     else f'{n} drawn on {sheet}' if h.get("class") == "sliding"
-                                    else f'{n} tags reading {tag} on {sheet}', minimum=bool(once)))
+                                    else f'{n} tag{"" if n == 1 else "s"} reading {tag} on {sheet}', minimum=bool(once)))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "

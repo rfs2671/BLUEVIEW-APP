@@ -104,7 +104,7 @@ class WhoMay(unittest.TestCase):
     def test_admin_and_pm_list_and_answer_and_the_takeoff_counts_the_column(self):
         for who in ("admin", "pm_assigned", "pm_full"):
             h = Harness()
-            self.assertEqual(F.count_lines(h.takeoff()), [])                           # unanswered: both floors refused
+            self.assertEqual(F.whole_counts(h.takeoff()), [])                          # unanswered: no floor's count is whole
             r = run(h.send(who, "GET", "column-questions"))
             self.assertEqual(r.status_code, 200, (who, r.text[:200]))
             qs = r.json()["questions"]
@@ -120,6 +120,7 @@ class WhoMay(unittest.TestCase):
             got = sorted((l.sheet, l.item, l.qty) for l in F.count_lines(h.takeoff()))
             self.assertIn(("A-102", "Columns, size not measured", 1.0), got)
             self.assertIn(("A-103", "Columns, size not measured", 1.0), got)
+            self.assertEqual(F.at_least_counts(h.takeoff()), [])                       # answered: nothing is missing any more
 
     def test_super_cp_and_a_pending_account_are_refused_everywhere(self):
         for who in ("superintendent", "cp", "pending_pm"):
@@ -154,7 +155,7 @@ class Refusals(unittest.TestCase):
         tr["pairs"][0]["skipped"][0]["size_in"] = [15.0, 14.0]                          # read again: the outline changed
         again = run(h.send("admin", "GET", "column-questions")).json()["questions"][0]
         self.assertEqual((again["answer"], again["stale"]), (None, True))
-        self.assertEqual(F.count_lines(h.takeoff()), [])                              # the old yes no longer applies
+        self.assertEqual(F.whole_counts(h.takeoff()), [])                             # the old yes no longer applies
         late = run(h.send("admin", "POST", f"column-questions/{q['id']}/answer", json={"answer": "yes", "geometry_hash": q["geometry_hash"]}))
         self.assertEqual(late.status_code, 409)
 

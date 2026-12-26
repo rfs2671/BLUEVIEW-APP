@@ -43,6 +43,7 @@ from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib.plan_dates import local_day
+from lib.plan_words import entry_words
 from lib import plan_wall_evidence as ev
 
 COLLECTION = "plan_wall_answers"
@@ -1251,7 +1252,7 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                 "sheet": u["sheet"], "lf": u["lf"], "lf_unproven": 0.0, "geometry_hash": u["geometry_hash"],
                 "rev": int(u.get("rev") or 0), "evidence_hash": evidence_hash(u), **w,
                 "choices": [{"value": t, "text": s if "|" in t else
-                             f"All of them are {t}" + (f": {s}" if s else "")} for t, s in opts.items()],
+                             f"All of them are {t}" + (f": {w}" if (w := entry_words(t, s)) else "")} for t, s in opts.items()],
                 "prefill": next(iter(opts)) if len(opts) == 1 else None,
                 "buttons": {YES: "", NO: "They are different types", NOT_SURE: BUTTONS[NOT_SURE]},
                 "finishes": (f"The blue walls, with the others like them, are {u['lf']:,.0f} ft on the drawings."

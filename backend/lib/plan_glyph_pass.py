@@ -262,6 +262,9 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         opening_schedules = list(opening_schedules) + page_scheds
     summary["schedule_sheet_notes"] = sched_notes
     ofams = popen.families(opening_schedules)
+    if door["inches"] is None:                      # no schedule drawn door by door: the widths its door schedules state
+        door = popen.widest_door(ofams, door)
+        summary["door"] = door
     open_run = any(f["tags"] or f.get("numeric") for f in ofams.values())
 
     def sheet_scope(mech_p, arch_p, why):
@@ -673,6 +676,12 @@ def _frame_why(pg) -> Optional[str]:
     return why
 
 
+def _lines_of(pg) -> List[Dict[str, Any]]:
+    """The page's words as lines, for the captions on it; none for a page that has no words to give."""
+    from lib import plan_scale as ps
+    return ps.text_lines(getattr(pg, "directed_word_boxes", None) or [])
+
+
 def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]":
     """(the architectural plans to read alone, paired with the multi-floor
     sheets resolved). A sheet naming several floors is read for its
@@ -711,9 +720,15 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             sheet_vps = ps.read_sheet(pg).viewports
             vps, why = roles.separate_viewports(info, sheet_vps, pg.width, pg.height)
             typical = one = None
+            by_title = False
             step = "floors"
             if vps is None:
                 typical, _tw = roles.typical_floors(info, sheet_vps)
+                if not typical:
+                    typical, tw = roles.one_uncaptioned_plan(info, p.get("printed_sheet_title") or p.get("sheet_title"), sheet_vps, _lines_of(pg))
+                    by_title = bool(typical)
+                    if not typical and not any((getattr(v, "title", "") or "").strip() for v in sheet_vps):
+                        why = tw
             if vps is None and "roof" in info["levels"]:
                 one, roof_why = roles.one_roof_drawing(info, sheet_vps)
                 if not one and roles.roof_and_bulkhead(info["levels"]):
@@ -736,7 +751,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             q["typical_levels"] = list(typical)
             q["sheet_reading"] = dict(info, level=None, typical_levels=list(typical),
                                       why=info["why"] + "; " + roles.typical_label(typical)
-                                      + " (the one drawing's own title names them)")
+                                      + (" (the sheet's title names them, and it has one plan)" if by_title else " (the one drawing's own title names them)"))
             out.append(q)
             continue
         if vps is None:
@@ -771,8 +786,16 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             continue
         label = p.get("sheet_number")
         try:
-            sheet_vps = ps.read_sheet(open_page(p)).viewports
+            pg = open_page(p)
+            sheet_vps = ps.read_sheet(pg).viewports
             typical, tw = roles.typical_floors(info, sheet_vps)
+            by_title = False
+            if not typical:
+                twin = any(sorted(q.get("typical_levels") or ()) == sorted(info["levels"]) for q in out)
+                typical, tw1 = roles.one_uncaptioned_plan(info, p.get("sheet_title"), sheet_vps, _lines_of(pg), twin=twin)
+                by_title = bool(typical)
+                if not any((getattr(v, "title", "") or "").strip() for v in sheet_vps):
+                    tw = tw1
         except Exception as e:                      # one sheet never sinks the pass
             log.exception("viewports %s failed: %r", label, e)
             typical, tw = None, f"its drawings could not be read ({type(e).__name__})"
@@ -781,7 +804,7 @@ def resolve_arch_only(paired: Dict[str, Any], open_page) -> "tuple[List[Dict[str
             q["typical_levels"] = list(typical)
             q["sheet_reading"] = dict(info, level=None, typical_levels=list(typical),
                                       why=info["why"] + "; " + roles.typical_label(typical)
-                                      + " (the one drawing's own title names them)")
+                                      + (" (the sheet's title names them, and it has one plan)" if by_title else " (the one drawing's own title names them)"))
             unpaired.append(q)
         else:
             refused.append((p, f"{label} ({p.get('sheet_title')}) names {len(info['levels'])} floors "

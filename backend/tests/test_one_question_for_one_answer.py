@@ -142,7 +142,7 @@ def test_a_floor_with_an_outline_nobody_could_measure_has_an_at_least_number(n):
     s = [C.s_col(400 + 150 * k, 500) for k in range(n)]
     r = C.build(wall_rows=walls, structure_rows=s + C.track_rows(s, SKIP))
     got = C.count_lines(r)
-    assert [l.qty for l in got] == [float(n)] and got[0].note.startswith("at least: 1 outline the app could not measure is not in it")
+    assert [l.qty for l in got] == [float(n)] and got[0].note.startswith("at least: 1 outline the app could not measure is not in it (1 question to answer)")
     whole = [l for l in r.lines if l.trade == "Structure" and l.item == "Columns"]
     assert [l.qty for l in whole] == [float(n)] and whole[0].note.startswith("at least")
     assert all("not in it" in t.missing for t in r.totals if t.item.startswith("Columns"))     # never a finished total

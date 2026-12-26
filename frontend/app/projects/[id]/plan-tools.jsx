@@ -48,7 +48,7 @@ import {
   clashStatusLabel, placeStatusLabel, problemsMeaning, readingTone, filterClash, emptyClashLine, neverCompared, noRecord, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, styleNotesFor, unreadFor, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
-  setOptions, defaultSet, NOT_YET, settlePart, startPart, officeText, downloadsWhy as downloadsWhyWords,
+  setOptions, defaultSet, NOT_YET, settlePart, loadOf, startPart, officeText, downloadsWhy as downloadsWhyWords,
   quantitiesCard, modelCard, problemsCard, meetsLine, whereWords, placeWords, disagreeLine, floorsLine, floorCount, itemDetails, groupByFloor, pageGroups, firstPlaces, everyPlace, placesTap, comparedFor, nothingFoundLine,
   plain, marginLine, shortDate,
 } from '../../../src/utils/planTools';
@@ -965,8 +965,8 @@ export default function ProjectPlanToolsScreen() {
                                 takeoff: { load: summaryPart.loadState, data: summaryPart.data } });
   // The reading is FINISHED (it ran, and is not running now): a reason that came out of it will not change by waiting.
   const finished = readingPart.loadState === 'ok' && !!reading.hasData && !reading.running;
-  const cardM = modelCard({ load: modelPart.loadState, model, finished });
-  const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
+  const cardM = modelCard({ load: loadOf(modelPart), model, finished });
+  const cardP = problemsCard({ load: loadOf(clashPart), clash, set: activeSet, finished });
   const cardS = sleeveCard({ load: sleevePart.loadState, data: sleeves, running });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
   // Not from what was kept on this device: megabytes of a building that has changed since would come down for nothing.

@@ -1254,6 +1254,8 @@ def was_answered(group: Dict[str, Any]) -> bool:
 def floor_name(title: Any, sheet: Any) -> str:
     t = str(title or "").strip()
     t = re.sub(r"(?i)^(proposed|existing)\s+", "", t)
+    t = re.sub(r"(?i)\b(?:proposed|existing)\s+(?=floors?\b)", "", t)                # "1st PROPOSED FLOOR PLAN"
+    t = re.sub(r"\b(?:FLOORS?|ROOF|CELLAR|BASEMENT|BULKHEAD)\b", lambda m: m.group(0).lower(), t) if not t.isupper() else t
     t = re.sub(r"(?i)\s+plans?$", "", t).strip() or str(sheet or "this sheet")
     return t.lower() if t.isupper() else t
 

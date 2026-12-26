@@ -298,8 +298,8 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     level of its own (ruling 48: "BASE PLANE to SECOND FLOOR", named as
     printed), and from nothing otherwise."""
     if not level_record:
-        return {"ok": False, "reason": "no level marks are printed in the project's drawings "
-                                       "(no section prints two named levels with elevations)"}
+        return {"ok": False, "reason": "no level marks with elevations could be read in the project's drawings (it takes a section that "
+                                       "prints the elevation of two named floors; heights between floors alone are not enough)"}
     p = level_record.get("payload") or {}
     if p.get("why"):
         return {"ok": False, "reason": "the printed level marks do not agree: " + str(p["why"])}
@@ -2198,7 +2198,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
             try:
-                r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True, floors=True)     # the base is read once
+                r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True, floors=True, picture=True)     # the base is read once
             except Exception as e:                  # one plan never sinks the step
                 out.append(_reg_row(t, p, base, False, refused=sheet_failed([], p, "level", e),
                                     project_id=project_id, company_id=company_id))

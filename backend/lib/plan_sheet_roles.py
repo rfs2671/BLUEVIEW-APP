@@ -568,6 +568,55 @@ def typical_floors(info: Dict[str, Any], sheet_viewports: Sequence[Any]) -> Tupl
     return levels, ""
 
 
+#: another drawing at least this much of the plan's width and height could be a plan of another floor (a key plan, a legend and a
+#: detail are much smaller; the floors of one building are about one size)
+_PLAN_SIZE = 0.5
+#: a caption that is only a floor's name: "4TH FLOOR", "PROPOSED 5TH FLOOR PLAN"
+_FLOOR_CAPTION = re.compile(r"(?:PROPOSED\s+)?(?:(?:\d{1,2}\s*(?:ST|ND|RD|TH)|[A-Z]+)\s+(?:FLOORS?|FLRS?\.?|FL\.?|LEVEL)|(?:FLOOR|LEVEL)\s+\d{1,2})(?:\s+PLAN)?", re.I)
+
+
+def one_uncaptioned_plan(info: Dict[str, Any], sheet_title: Optional[str], sheet_viewports: Sequence[Any], lines: Sequence[Dict[str, Any]] = (),
+                         twin: bool = False) -> Tuple[Optional[List[str]], str]:
+    """(the floors, "") when no drawing on the sheet has a caption and the sheet is ONE plan for the numbered floors its own title names
+    ("4TH-6TH FLOOR PLAN"), or (None, why not). A title block is often all the title a plan has (2026-12-26). PROOF REQUIRED:
+      the title names one plan for all its floors (several_plans is false)
+      one drawing on the sheet is plan-sized; every other is less than half its width or height
+      that drawing is measured: three of its own dimensions back the one scale the sheet prints - or, for a mechanical plan, which prints
+      few dimensions, the architect's plan of the same floors was proven to be one drawing (`twin`)
+      no two captions on it name two of the floors in two places (`lines`: plan_scale.text_lines): two plans drawn into each other"""
+    levels = [str(x) for x in info.get("levels") or []]
+    if len(levels) < 2 or not all(x.isdigit() for x in levels):
+        return None, "the sheet's title does not name two or more numbered floors"
+    if several_plans(sheet_title) or more_floors(sheet_title):
+        return None, f"the title {sheet_title!r} does not name one plan for exactly these floors"
+    if any((getattr(v, "title", "") or "").strip() for v in sheet_viewports):
+        return None, "a drawing on it has a caption"
+    size = lambda v: (v.drawing_bbox[2] - v.drawing_bbox[0], v.drawing_bbox[3] - v.drawing_bbox[1])                # noqa: E731
+    by = sorted(sheet_viewports, key=lambda v: -size(v)[0] * size(v)[1])
+    if not by:
+        return None, "no drawing was found on it"
+    plan, (w, h) = by[0], size(by[0])
+    like = [v for v in by[1:] if size(v)[0] >= _PLAN_SIZE * w and size(v)[1] >= _PLAN_SIZE * h]
+    if like:
+        return None, f"it has {len(like) + 1} drawings of about one size and none has a caption: which is which floor's is not shown"
+    if not twin and not (getattr(plan, "verified", False) and getattr(plan, "scale_from", "") in ("title block", "dimensions")):
+        return None, "its drawing has no caption, and its own dimensions do not prove its scale"
+    x0, y0, x1, y1 = plan.drawing_bbox
+    said = []
+    for ln in lines:
+        b = ln["bbox"]
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if x0 <= cx <= x1 and y0 <= cy <= y1 and _FLOOR_CAPTION.fullmatch(str(ln["text"]).strip()):
+            got = title_levels(ln["text"])
+            if len(got) == 1 and got[0] in levels:
+                said.append((got[0], cx, cy))
+    for i, (a, ax, ay) in enumerate(said):
+        for b_, bx, by_ in said[i + 1:]:
+            if a != b_ and (abs(ax - bx) >= 0.3 * w or abs(ay - by_) >= 0.3 * h):
+                return None, f"floors {a} and {b_} are named in two places on it: they may be two plans"
+    return levels, ""
+
+
 #: what stands within this far of a floor's drawing is that floor's
 BESIDE_PT = 36.0
 
