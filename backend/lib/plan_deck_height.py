@@ -399,7 +399,7 @@ _ZERO_DEN = re.compile(r"\d\s*/\s*0+(?![\d.])")
 #: the same note written as a sentence, '2. SLAB SHALL BE 8" THICK U.O.N.'. Only this whole shape is a head.
 _NOTE_SHALL = re.compile(r"SLAB\s+SHALL\s+BE\s+(?P<n>" + NUMBER + r")\s*[\"”]\s*THICK(?:NESS)?\b\s*,?\s*(?P<uon>U\.?O\.?N\.?)?(?P<at>(?!x)x)?", re.I)
 _NOTE_HEAD = re.compile(r"SLAB\s+THICKNE|SLAB\s+SHALL\s+BE\s+(?=" + NUMBER + r"\s*[\"”]\s*THICK)", re.I)
-_OWN_HEAD = re.compile(r"\b(?:STAIRS?|RAMP|LANDINGS?|PIT)\s+$", re.I)
+_OWN_HEAD = re.compile(r"\b(?:STAIRS?|RAMP|LANDINGS?|PIT)\s+$|(?<![\d./])\d\s*/\s*\d{1,2}\s+OF\s+(?:THE\s+)?$", re.I)      # (or "1/3 OF SLAB THICKNESS")
 #: THE ACCOUNTING VOCABULARY. Every number a slab/deck/thickness record prints is either a figure (read, or asked) or consumed by ONE of
 #: these anchored tokens, each a whole printed form with its own shape ("GRADE 60", "#5@12" O.C.", "6000 PSI", "f'c = 4000", "ASTM A615",
 #: "SEE DETAIL 5", "S-202.00"). A bare "C 12", "#8", "10.", "(10)", "TYPE 10", "NOTE 10", "DETAIL 8"" is NOT one: it asks. The first list
@@ -428,10 +428,22 @@ _NF_HEAD = [(r_, re.compile(p_, re.I)) for r_, p_ in (
     ("a board or panel of another material", r"\b\d+(?:\s+\d+)?(?:\s*/\s*\d+)?\s*[\"\u201d]?\s*THICK\s+(?:DRAGONBOARD|GYP(?:SUM)?|GWB|PLYWOOD|SHEATHING|DENSGLASS|CEMENT\s+BOARD)\b"),
     ("a slab on grade", r"\b\d+(?:\.\d+)?\s*[\"\u201d]?\s*(?:THICK|THK\.?)\s+(?:SOG|S\.O\.G\.|SLAB[- ]ON[- ]GRADE)\b"),
     ("a rod or bar diameter", r"\b\d+(?:\s*/\s*\d+)?\s*[\"\u201d]?\s*[\u00d8\u2205\u2300]|\b\d+(?:\s*/\s*\d+)?\s*[\"\u201d]?\s*DIA(?:METER)?\b"),
+    # WHAT ELSE A SLAB'S NOTES MEASURE (2026-12-26): each a whole printed form that says itself what it is, never a thickness of a slab
+    ("a part of the slab's thickness", r"(?<![\d./])\d\s*/\s*\d{1,2}\s+OF\s+(?:THE\s+)?SLAB\s+THICKNE[A-Z]*"),
+    ("a number of diameters", r"(?<![\d./])\d{1,2}\s*X\s+(?:THE\s+)?(?:OUTSIDE\s+)?DIAMETERS?\b"),
+    ("a distance from something", r"\bWITHIN\s+" + NUMBER + r"\s*[\"\u201d]\s+OF\b"),
+    ("a place in the pour", r"(?<![\d./])" + NUMBER + r"\s*[\"\u201d]\s+(?:CLEAR\s+)?FROM\s+(?:THE\s+)?(?:TOP|BOTTOM|EDGE|FACE)\s+OF\b"),
+    ("a wire mesh", r"(?<![\d./])\d{1,2}\s*X\s*\d{1,2}\s*-?\s*W\s*\d+(?:\.\d+)?\s*X\s*W\s*\d+(?:\.\d+)?"),
+    ("an equipment pad's own thickness", r"\bPADS?\s+SHALL\s+BE\s+" + NUMBER + r"\s*[\"\u201d]\s*(?:MIN(?:IMUM)?\b\.?\s*)?(?:IN\s+)?THICK(?:NESS)?\b"),
+    ("a steel plate's size", r"(?<![\d./])" + NUMBER + r"\s*[\"\u201d]\s*(?:THK\.?|THICK)\s*X\s*" + NUMBER + r"\s*[\"\u201d]\s*(?:BRG\.?|BEARING|BASE|STEEL)\s*PLATE\b"),
+    ("a width added to a beam's", r"\bWIDTH\s*\+\s*" + NUMBER + r"\s*[\"\u201d]"),
+    ("the size of an opening", r"\b(?:OPENINGS?|OPNGS?\b\.?)\s+(?:(?:IS|ARE)\s+" + NUMBER + r"\s*(?:[\"\u201d]|MM\b)\s+OR\s+(?:LESS|SMALLER|LARGER|MORE)|(?:LESS|SMALLER|LARGER|GREATER)\s+THAN\s+" + NUMBER + r"\s*(?:[\"\u201d]|MM\b))"),
+    ("a bar with its length", r"#\s*\d{1,2}\s*X\s*\d+['\u2019]\s*-\s*\d+(?:\s+\d+/\d+)?\s*[\"\u201d]"),
     ("a stair's, ramp's or pit's own slab", r"\b(?:STAIRS?|RAMP|LANDINGS?|PIT)\s+SLAB\s+THICKNE[A-Z]*\.?(?:\s*[:=]?\s*\d+(?:\.\d+)?(?:\s+\d+/\d+)?\s*[\"\u201d])?"),
 )]
 _NF_EXTRA = [(r_, re.compile(p_, re.I)) for r_, p_ in (
-    ("an elevation", r"(?:\bEL(?:EV(?:ATION)?)?\b\.?|\bT\.?\s*/\s*[A-Z]+\b\.?|\bT\.O\.\s*[A-Z]+\b\.?)\s*[=:]?\s*[+\-]?\s*\d+['\u2019]\s*(?:-\s*\d+(?:\s+\d+/\d+|\.\d+)?[\"\u201d]?)?"),
+    ("an elevation", r"(?:\bEL(?:EV(?:ATION)?)?\b\.?|\bT\.?\s*/\s*[A-Z]+\b\.?|\bT\.O\.\s*[A-Z]+\b\.?)\s*[=:]?\s*[+\-]?\s*(?:\d+['\u2019]\s*(?:-\s*\d+(?:\s+\d+/\d+|\.\d+)?[\"\u201d]?)?|\d+\.\d+\s*['\u2019](?!\s*-?\s*\d))"),
+    ("an elevation's datum", r"\bN[AG]VD\s*(?:OF\s+)?(?:19)?\d{2}\b"),
     # a length over six feet is no slab thickness (MAX_UNKEYED_INCHES); a shorter feet-inch length in a slab note IS a figure
     ("a length over six feet", r"(?<![\d.])(?:[7-9]|[1-9]\d+)['\u2019]\s*(?:-\s*\d+(?:\s+\d+/\d+|\.\d+)?[\"\u201d]?)?"),
     ("a table, schedule or detail label", r"\b(?:TABLE|SCHEDULE|FIGURE|FIG|DETAIL|DTL|SHEET|NOTE|NOTES|TYPE)\s*#?\s*\d+(?:\.\d+)*\b(?![\d.]*\s*" + _UNIT + r")"),
@@ -441,6 +453,14 @@ _NF_EXTRA = [(r_, re.compile(p_, re.I)) for r_, p_ in (
 )]
 #: a note number that heads a record ("5.", "NOTE 3:", "GENERAL NOTES: 5.", "2.1.3.") followed by text: counted only at the very start
 _NF_NOTE_NO = re.compile(r"^\s*(?:(?:GENERAL\s+)?NOTES?\s*\d{0,2}\s*[:.)-]?\s*)?(?:\d{1,2}(?:\.\d{1,2}){0,3}\s*[.:)]+\s+(?=[A-Z]))?", re.I)
+#: THE CONCRETE OVER THE BARS: in a sentence whose subject is the cover (it names no thickness and no slab that "shall be"), a figure
+#: standing "OF n"" after COVER, or "n" FOR <what it covers>"
+_NF_COVER = re.compile(r"\bCONCRETE\s+COVER\b", re.I)
+_NF_COVER_FIG = re.compile(r"\bCOVER\s+OF\s+" + NUMBER + r"\s*[\"\u201d]|(?<![\d./])" + NUMBER + r"\s*[\"\u201d]\s+FOR\s+(?:SLABS?|BEAMS?|WALLS?|COLUMNS?|FOOTINGS?|"
+                           r"(?:#\s*\d{1,2}\s+)?BARS\b|ALL\s+CONCRETE\s+(?:PLACED|EXPOSED|CAST))", re.I)
+#: A STAIR'S SLAB TABLE ("STAIR SLAB THICK. & REINF. FOR DIFF. NO. OF ..."): every figure in it is the stair's, while it names no other slab
+_NF_STAIR_TABLE = re.compile(r"^\s*(?:\d{1,2}\s*[\u2014\u2013-]\s*)?STAIR\s+SLAB\s+(?:THICK(?:NESS)?|THK)\b\.?\s*(?:&|AND)\s*REINF", re.I)
+_OTHER_SLAB = re.compile(r"SLAB|DECK|TOPPING|FLOOR|ROOF", re.I)
 _NF_STAIR_T = re.compile(r"\bT\s*=\s*\d+(?:\.\d+)?\s*[\"\u201d]", re.I)
 
 
@@ -458,6 +478,15 @@ def _consume(text: str, extra: bool = False, lead: bool = False) -> Tuple[str, L
     if extra and re.search(r"\bSTAIRS?\b", t, re.I) and _NF_STAIR_T.search(t):
         why.append("a stair's own slab (t = n)")
         t = _NF_STAIR_T.sub(" ", t)
+    m = _NF_STAIR_TABLE.match(t)
+    if m and not _OTHER_SLAB.search(t[m.end():]):
+        return " ", why + ["a stair's own slab table"]
+    if _NF_COVER.search(t):
+        said = [_NF_COVER_FIG.sub(" ", s) if _NF_COVER.search(s) and not re.search(r"THICK|THK|SLABS?\s+SHALL", s, re.I) else s
+                for s in re.split(r"(?<=[A-Z\"\u201d]\.)(?=\s)", t)]
+        if "".join(said) != t:
+            why.append("the concrete cover over the bars")
+            t = "".join(said)
     for r_, rx in (_NF_HEAD + (_NF_EXTRA if extra else [])):
         t2 = rx.sub(" ", t)
         if t2 != t:
@@ -547,6 +576,8 @@ _MARKED = [re.compile(x) for x in (
     r"(?<![A-Z])(?:ACI|AISC|NYC ?BC|BC|SECTION|TABLE|FIG|DETAIL) ?#? ?\d+(?:\.\d+)*(?![\d/])" + _LEN,     # a standard, section, table ...
     r"(?<![\d.])\d+(?:\.\d+){2,}(?![\d.])" + _LEN,                                                   # a reference with two dots or more
     r"(?<![A-Z0-9/])[A-Z]/\d(?![\d./])" + _LEN,                                                        # D/2, L/4
+    r"(?<![A-Z])EL(?:EV(?:ATION)?)?[=:]? ?[+\-]? ?\d+\.\d+'(?! ?-? ?\d)",                                # an elevation in decimal feet
+    r"(?<![A-Z])N[AG]VD ?(?:19)?\d{2}(?!\d)" + _LEN,                                                    # its datum
     r"(?<![A-Z])T/SLAB ?(?:(?:ELEV(?:ATION)?|EL) ?)?[=:]? ?[+\-] ?\d+'(?:-?\d+(?:\.\d+)?\"?)?",           # top of slab, signed, in feet
 )]
 #: a signed elevation (in feet, or in decimals): used only on a record that says it is an elevation
@@ -1268,7 +1299,7 @@ def _slab_facts_impl(records: Iterable[Dict[str, Any]], storeys: Optional[Sequen
         q = _q(r)
         got = touched.get(id(r))
         if got:
-            if got == "fact" and len(unmarked_numbers(q, scales=False)) > 1:
+            if got == "fact" and len(unmarked_numbers(_LIST_NUMBER.sub(" ", q), scales=False)) > 1:
                 shown(r, "a slab note with more numbers than the one the app read")
             if ledger is not None:
                 ledger.append({"sheet": r.get("sheet_number"), "quote": q, "outcome": got, "reason": ""})
@@ -1651,7 +1682,7 @@ def section_floor_facts(rows: Sequence[Dict[str, Any]], levels: Optional[Dict[st
                               "tier": r.get("tier") or r.get("source") or "", "read_by": r.get("read_by"), "glyph_exact": False,
                               "tag": "", "quote": said, "page_id": r.get("page_id"), "page_number": r.get("page_number"),
                               "file_id": r.get("file_id"), "file_hash": r.get("file_hash"), "record_type": r.get("record_type"),
-                              "region": None, "bbox": list(r.get("bbox")), "structural": False, "slab_tokens": [],
+                              "region": None, "bbox": list(r.get("bbox")), "drawn_at": list(r.get("bbox")), "structural": False, "slab_tokens": [],
                               "sheet_title": r.get("sheet_title"), "uon": False, "others": [], "composite": None,
                               "proposed": False, "on_structural": False, "seen_only": False, "fire": None})
         f["slab_tokens"].append(to)
@@ -1733,7 +1764,7 @@ def fact_applies(f: Dict[str, Any], iv: Dict[str, Any]) -> bool:
 #: what an option keeps of each figure it comes from: where it is, and HOW IT WAS READ (a copy that dropped these lost the caption)
 _FACT_KEYS = ("sheet", "page_id", "page_number", "file_id", "file_hash", "quote", "tier", "needle", "context", "region",
               "read_by", "record_type", "glyph_exact", "structural", "composite", "proposed", "on_structural", "sheet_title", "bbox",
-              "seen_only")
+              "seen_only", "drawn_at")
 #: how many figures seen beside an unread head are offered, the nearest first ("Another thickness" covers the rest)
 MAX_SEEN = 4
 
@@ -3270,10 +3301,23 @@ def _pictures(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> List[Dict[
     return out
 
 
+#: a person looks at a few pictures, never at ten: the others' sheets are named in the words
+MAX_PICTURES = 3
+
+
 def _question_pictures(q: Dict[str, Any], unread: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Every slab question opens on a slab note: the structural one it was read from, else the structural plan that could not be read,
     else the architect's figure. Never the wall-type drawing."""
     pics = sorted(_pictures(q, unread), key=lambda p: (not p["structural"], p["part"] != "slab"))
+    if len(pics) > MAX_PICTURES:
+        # a figure to confirm: the sheets it was read from, first. An ask: the first of them and the first sheet with a note that was
+        # not read come before the rest (a sheet pictured for its figure shows its other notes too)
+        read_on = {p["sheet"] for p in pics if p["part"] == "slab" and p["structural"]}
+        other = [p for p in pics if p["part"] == "unread" and p["sheet"] not in read_on]
+        rest = [p for p in pics if p["part"] != "unread" or p in other]
+        firsts = [] if q.get("proposal") else rest[:1] + [p for p in other[:1] if p not in rest[:1]]
+        keep = (firsts + [p for p in rest if p not in firsts])[:MAX_PICTURES]
+        pics = [p for p in pics if p in keep]
     if pics:
         return pics
     return [{"part": "note", "n": i, "k": 0, "sheet": str(u.get("sheet")), "structural": True, "label": "", "floors": ""}
@@ -4083,6 +4127,10 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         yes_ = ("Yes uses the structural plans. No keeps the earlier answer. If a sheet says another thickness" if against
                 else "Yes if the yellow box says that thickness on every sheet. If one says another")
         help_ = f'Each sheet is for its own floors. {yes_}, tap "{SPLIT_WORDS}". Not sure leaves it open; nothing is counted until you answer.'
+        shown_ = {p["sheet"] for p in pictures}
+        more_ = sorted({p["sheet"] for p in _pictures(q, unread) if p["part"] == "slab" and p["structural"] and p["floors"]} - shown_, key=_sheet_key)
+        if more_:
+            help_ += f" The app read the same thickness on {_and(more_)}, not pictured here."
     if (cur or {}).get("answer") == PICK:                # a saved answer never reads as an open question
         saved = saved_words(q, r["pick"])
         where, help_, finishes = saved["where"], saved["help"], ""
@@ -4238,8 +4286,11 @@ def find_words(boxes: Sequence[Sequence[Any]], needle: str, context: Sequence[st
     if not toks:
         return None
     ws = [(_norm(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4])) for b in boxes]
-    found = []
-    for first in [w for w in ws if w[0] == toks[0]]:
+    # A DRAWING'S SCALE (1/4" = 1'-0") prints a length that is on no drawing: a figure right of an equals sign is never the one meant
+    equals = [] if "=" in needle else [(float(b[1]), float(b[2]), float(b[3]), float(b[4])) for b in boxes if str(b[0]).strip().endswith("=")]
+    of_scale = lambda w: any(e[1] < (w[2] + w[4]) / 2 < e[3] and -2 <= w[1] - e[2] <= 2 * (w[4] - w[2]) for e in equals)      # noqa: E731
+    found, ends = [], []
+    for first in [w for w in ws if w[0] == toks[0] and not of_scale(w)]:
         chain = [first]
         for t in toks[1:]:
             last = chain[-1]
@@ -4253,8 +4304,13 @@ def find_words(boxes: Sequence[Sequence[Any]], needle: str, context: Sequence[st
         if chain:
             found.append((min(w[1] for w in chain), min(w[2] for w in chain),
                           max(w[3] for w in chain), max(w[4] for w in chain)))
+            ends.append(chain[-1])
     if not found:
         return None
+    # one printed phrase, reached from its own first word and from the same word on the line above: the tightest is the phrase
+    if len(toks) > 1:
+        found = [b for b, e in zip(found, ends)
+                 if not any(e2 == e and (c[3] - c[1], c[2] - c[0]) < (b[3] - b[1], b[2] - b[0]) for c, e2 in zip(found, ends))]
     if len(found) == 1 or not context:
         return found[0]
     want = {_norm(c) for c in context} - set(toks)

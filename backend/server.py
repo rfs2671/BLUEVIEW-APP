@@ -93864,6 +93864,9 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         needle = src.get("needle") or _deck_needle(src["quote"])
         context = src.get("context") or []
         region = src.get("region")
+        if src.get("drawn_at"):               # a floor the section draws: its own dimension, where it stands (its figure is printed elsewhere too)
+            bx = src["drawn_at"]
+            mark, region = bx, [bx[0] - 160, bx[1] - 90, bx[2] + 160, bx[3] + 90]
     else:
         region = None
         t = next((x for x in inp["types"] if x.get("page_id")), None)
