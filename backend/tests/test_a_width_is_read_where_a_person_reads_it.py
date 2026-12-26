@@ -91,7 +91,8 @@ def test_a_width_under_one_of_two_tags_side_by_side_is_that_tags_door(tmp_path):
     for right in (28, 30):
         plan = Hall().put_in("D-3", 34, tag=20, under='28"', at=(300, 300)).put_in("D-1", right, at=(300 + 34 * PPI + 14 * PPI, 300))
         items = _one_type(tmp_path, TEN, "", plan)
-        assert '28" is printed at it and not used' in _words(items, "D-3") and '28"' not in _words(items, "D-1").replace(_words(items, "D-3"), "")
+        assert '28" is printed at it and not used' in _words(items, "D-3") and '28" is printed' not in _words(items, "D-1").replace(_words(items, "D-3"), "")
+        # (that the leaf at D-1 is itself DRAWN about 28" wide is the ledger's own remark, and true)
 
 
 def _opening(mark, *leaves):
