@@ -117,3 +117,75 @@ def test_a_page_with_no_lines_or_none_near_says_nothing():
 def test_a_place_with_a_pipe_says_what_the_architect_shows():
     e = ML.entry(E.row("column", E.rect(0, 0, 24, 12), size=(24, 12)), ML.NONE, reason=ML.NOT_SHOWN)
     assert "A-004 shows no column or wall of that shape there" in X.differ_words(e)
+
+
+@pytest.mark.parametrize("dx, dy, dw, dh", [(3, 0, 0, 0), (-3, 2.5, 0, 0), (0, 20, 0, 0), (24, 0, 0, 0), (0, 0, 6, 6), (3, 0, -6, 0), (6, -6, -12, 12)])
+def test_a_column_he_draws_moved_turned_or_of_another_size_is_not_called_missing(dx, dy, dw, dh):
+    """His plan does show it, only not there. Nothing says it is concrete, so it is not measured; the line says no more than what both plans draw."""
+    x, y, w, h = COLS[5]
+    rest = [d for d in ALL if d[0] != COLS[5]]
+    out = run(rest, more=[outline(x + dx, y + dy, w + dw, h + dh)])
+    if dy == dh == 0 and abs(dx) < 12:
+        assert not told(out)                                         # both its long faces are drawn: it may stand in that wall, and is only named as not compared
+    else:
+        assert told(out)[0]["story"][0] == "S-101 draws a column (C6) where A-101 draws a shape of that kind only a little aside, turned or of another size, and no legend says what it is."
+    assert "shows no column or wall" in told(run(rest))[0]["story"][0]
+    (e,) = [e for e in out["ledger"] if e["tag"] == "C6"]
+    assert e["state"] == ML.UNTOLD and e["reason"] == V.DRAWN_NEAR
+    assert "draws a shape of that kind only in another place, turned or of another size where 1 column of the structural plan stands" in out["not_checked"][0]["why"]
+
+
+def test_a_moved_column_that_grows_out_of_a_wall_has_three_sides_and_is_seen():
+    x, y, w, h = COLS[5]
+    rest = [d for d in ALL if d[0] != COLS[5]]
+    grown = [line(x + 4, y + 3, x + 4, y + 3 + h), line(x + 4 + w, y + 3, x + 4 + w, y + 3 + h), line(x + 4, y + 3, x + 4 + w, y + 3), line(x - 200, y + 3 + h, x + 200, y + 3 + h)]
+    assert "draws a shape of that kind only a little aside" in told(run(rest, more=grown))[0]["story"][0]
+
+
+def test_what_is_missing_and_what_is_only_moved_are_two_sentences_of_one_line():
+    (x, y, w, h), gone = COLS[5], {COLS[5], COLS[7], WALLS[0]}
+    (v,) = told(run([d for d in ALL if d[0] not in gone], more=[outline(x, y + 9, w, h)]))
+    assert v["story"][0] == ("S-101 draws a column (C8) and a concrete wall where A-101 shows no column or wall of that shape. S-101 draws a column (C6) where A-101 draws a shape of that kind "
+                             "only a little aside, turned or of another size, and no legend says what it is.")
+    assert len(v["crop"]["members"]) == 3
+
+
+def test_a_dimension_line_and_the_face_of_a_closet_make_no_column():
+    x, y, w, h = COLS[5]
+    rest = [d for d in ALL if d[0] != COLS[5]]
+    thin = [dict(line(x - 200, y - 3, x + 200, y - 3), width=0.2), dict(line(x, y - 20, x, y - 3), width=0.2)]
+    more = [line(x, y - 12, x + 24, y - 12), line(x, y - 60, x, y - 12)]
+    assert "shows no column or wall" in told(run(rest, more=thin + more))[0]["story"][0]
+
+def test_the_outline_of_the_next_column_a_light_wall_or_a_large_room_is_not_the_missing_one():
+    x, y, w, h = COLS[5]
+    rest = [d for d in ALL if d[0] != COLS[5]]
+    none = lambda out: "shows no column or wall" in told(out)[0]["story"][0]     # noqa: E731
+    assert none(run(rest, more=[line(x - 90, y + 20, x + 90, y + 20), line(x - 90, y + 25, x + 90, y + 25)]))          # a stud wall runs past
+    assert none(run(rest, more=[outline(x - 30, y - 30, 120, 90)]))
+    near = (x + 26, y, w, h)                                                                                                # the next column stands close beside it
+    COLS.append(near)
+    try:
+        assert none(run(rest + [(near, 0.0)]))
+    finally:
+        COLS.pop()
+
+
+def test_a_wall_he_draws_a_little_aside_is_not_called_missing_and_a_light_wall_there_does_not_hide_it():
+    x, y, w, h = WALLS[0]
+    rest = [d for d in ALL if d[0] != WALLS[0]]
+    said = lambda *q: told(run(rest, more=[outline(*q)]))[0]["story"][0]     # noqa: E731
+    assert "only a little aside" in said(x + 6, y, w, h) and "only a little aside" in said(x + 4, y + 20, w + 2, h - 20)
+    assert "shows no column or wall" in said(x + 2, y, 5, h)
+
+
+def test_two_different_columns_of_two_floors_are_two_lines():
+    """One is missing on each floor: another one. "A column" for both would hide one of them, and the picture shows one place."""
+    out = told(run([d for d in ALL if d[0] not in (COLS[5], COLS[7])] + [(COLS[5], 0.0), (COLS[7], 0.0)], ("FLOOR_2", "FLOOR_3"),
+                   missing_there=lambda lv: (COLS[5],) if lv == "FLOOR_2" else (COLS[7],)))
+    assert sorted(v["story"][0] for v in out) == ["S-101 draws a column (C6) where A-101 shows no column or wall of that shape.", "S-102 draws a column (C8) where A-102 shows no column or wall of that shape."]
+
+
+def test_one_column_missing_on_two_sheets_that_lie_differently_is_one_line():
+    (v,) = told(run([d for d in ALL if d[0] != COLS[5]], ("FLOOR_2", "FLOOR_3"), shift=lambda lv: 8.0 if lv == "FLOOR_3" else 0.0))
+    assert "S-101 and S-102 draw a column (C6)" in v["story"][0]
