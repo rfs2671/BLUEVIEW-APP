@@ -271,7 +271,7 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
 
     def test_the_two_paths_that_consume_rows_ask_too(self):
         asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}
-        for path in (("plan_structure_vs_arch", "check"), ("plan_structural", "pair_by_level"), ("plan_stacks", "pair_by_title_level")):
+        for path in (("plan_structure_vs_arch", "_check"), ("plan_structural", "pair_by_level"), ("plan_stacks", "pair_by_title_level")):
             self.assertIn(path, asks)
         self.assertIn(("plan_clash", "_check_gated_core"), asks)
 

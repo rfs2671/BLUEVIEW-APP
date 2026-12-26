@@ -53,7 +53,7 @@ def test_a_line_that_meets_the_pipe_is_said_as_a_turn_and_a_short_piece_is_not()
         assert ("drawn sideways" in _words(i)) is turned, (pieces, _words(i))
 
 
-@pytest.mark.parametrize("note,want", [({"left": "CW UP", "right": ""}, "up"), ({"left": "S DN"}, "down"), ({"left": "S UP & DN"}, "down"), ({"left": "UP", "right": "DN"}, ""),
+@pytest.mark.parametrize("note,want", [({"left": "CW UP", "right": ""}, "up"), ({"left": "S DN"}, "down"), ({"left": "S UP & DN"}, "down"), ({"left": "UP", "right": "DN"}, "unclear"),
                                        ({"left": "UP FROM CELLAR"}, ""), ({"left": "CW RISER"}, ""), ({"left": '4" V.T.R. UP'}, "up"), ({"left": "BT-1", "right": "V UP"}, "up"),
                                        ({}, ""), (None, ""), ({"left": "CUP"}, ""), ({"left": "UP TO ROOF"}, "")])
 def test_what_a_note_read_from_its_picture_shows(note, want):
@@ -195,3 +195,9 @@ def test_a_sheet_refused_whole_takes_its_pipes_of_the_same_reason_into_its_line(
     assert len(said) == 1 and "The pipes of plumbing plan P-104 (3 of them with a round tag) were not compared" in said[0] and "floor 4" in said[0]
     assert [l["line"] for l in lines] == ["1 pipe with a round tag on plumbing plan P-104 (V-9) was not compared with the structural plans and the sleeve drawings: "
                                          "the line from the tag could not be followed to a pipe."]
+
+
+def test_one_pipe_is_not_called_a_group():
+    from lib.plan_clash_rooms import _way_words
+    one, two = _way_words("some", 1, [], ["UP and DN"]), _way_words("some", 2, [], ["UP and DN"])
+    assert "group" not in one and "may be the one that goes down" in one and "at least one pipe of this group" in two

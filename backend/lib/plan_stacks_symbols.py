@@ -70,6 +70,10 @@ TIE_PT = 1.0
 #: a line that leaves the words and ends without an arrowhead is a pointer when it is no longer than this many lettering heights, and means the symbol its end
 #: is in or this near to (points)
 OPEN_POINTER_HEIGHTS, OPEN_END_PT = 40.0, 2.0
+#: a line in another ink, or a longer one, is looked at from this length on
+WEAK_POINTER_HEIGHTS = 2.0
+#: drawn work about as wide as high (a square of four lines, a very large circle) stands as near as a pipe when it is no further off than this much more
+DRAIN_NEAR_HEIGHTS = 0.5
 #: drawn work this large (points) that touches nothing else may be a symbol the app cannot read
 WORK_MAX_PT = 60.0
 #: words of one line stand no further apart than this many lettering heights
@@ -80,7 +84,7 @@ SAME_SIZE = 0.15
 SAME_PEN_PT = 0.05
 SAME_CENTRE_PT = 0.3
 #: a round symbol that is no pipe by its size or its pen is worth a word when its radius is this part of a pipe symbol's: a dot is not
-MAYBE_SIZE = (0.5, 1.5)
+MAYBE_SIZE = 0.5
 #: a pipe end drawn inside a tank's outline is at most this part of the outline's radius
 PORT_SIZE = 0.25
 #: a closed outline that is not round and may be a drain (a square floor drain): its box is about as wide as high
@@ -283,8 +287,13 @@ def _pointers(sheet, lab: dict, inks: Sequence[str] = (), words: Sequence[tuple]
                     u = path[-2]
                     n = math.dist(u, e) or 1.0
                     arrow = {"tip": e, "dir": ((e[0] - u[0]) / n, (e[1] - u[1]) / n), "length": OPEN_END_PT, "bare": True}
+                elif not arrow and not vee and not under[i] and len(path) <= 4 and sum(math.dist(u, v) for u, v in zip(path, path[1:])) >= WEAK_POINTER_HEIGHTS * h and alone(i, a):
+                    # a longer line, or one in another ink (a grey pointer, a line of the plan behind): it tells something only where it ends at a symbol
+                    u = path[-2]
+                    n = math.dist(u, e) or 1.0
+                    arrow = {"tip": e, "dir": ((e[0] - u[0]) / n, (e[1] - u[1]) / n), "length": OPEN_END_PT, "bare": True, "weak": True}
                 if arrow and not any(PS._near(arrow["tip"], o["tip"]) for o in out):
-                    out.append({"tip": arrow["tip"], "dir": arrow["dir"], "arrow_len": arrow["length"], "from": path[0], "bare": arrow.get("bare", False)})
+                    out.append({"tip": arrow["tip"], "dir": arrow["dir"], "arrow_len": arrow["length"], "from": path[0], "bare": arrow.get("bare", False), "weak": arrow.get("weak", False)})
     return out
 
 
@@ -457,7 +466,7 @@ def _loose_work(page, sheet, labels, boxes=()) -> List[dict]:
         if y1 - y0 < 1.0 and _underlines(boxes, (x0, y0), (x1, y1)):
             continue
         ring = PS.ring_of(d)
-        parts.append(((x0, y0, x1, y1), _straight(items) or ring is not None and _round_all_round(d, ring), PS.ink_key(d)))
+        parts.append(((x0, y0, x1, y1), _straight(items) or ring is not None and 2 * ring[2] <= PS.TAG_MAX_DIAMETER_PT and _round_all_round(d, ring), PS.ink_key(d)))
     n = len(parts)
     par = list(range(n))
 
@@ -694,10 +703,6 @@ def _usual(sizes) -> List[float]:
     return [s for s in sizes if 10 * sum(1 for t in sizes if _sized(t, [s])) >= len(sizes)]
 
 
-def _maybe(r, sizes) -> bool:
-    return bool(sizes) and MAYBE_SIZE[0] * min(sizes) <= r <= MAYBE_SIZE[1] * max(sizes)
-
-
 def _one_symbol(a, b) -> bool:
     """Two outlines that lie one in the other are one drawn symbol."""
     big, little = (a, b) if a["r"] >= b["r"] else (b, a)
@@ -725,6 +730,18 @@ def _assign(labels: Sequence[dict], rings: Sequence[dict], others: Sequence[dict
     for i, lb in enumerate(labels):
         # a bare line that starts at a symbol is its pipe run, no pointer of the words beside it
         ways = [p for p in lb.get("pointers") or () if not (p.get("bare") and any(math.dist(p["from"], (r["x"], r["y"])) <= r["r"] + TIE_PT for r in both))]
+        reach = REACH_HEIGHTS * lb["h"]
+        weak = [j for p in ways if p.get("weak") for j in [_pointed_at(p, both)] if j is not None]
+        ways = [p for p in ways if not p.get("weak")]
+        if weak and not ways:
+            # a line nobody is sure of leads from the name to a symbol: that one has the name when no other stands beside the words, else neither has it
+            j = weak[0]
+            others_ = any(k != j and _gap(lb["box"], c["x"], c["y"], c["r"]) <= reach and not _one_symbol(c, both[j]) for k, c in enumerate(rings))
+            if len(set(weak)) == 1 and j < len(rings) and not others_ and j not in taken and (fits is None or fits(lb, rings[j])):
+                taken[j] = i
+            else:
+                why[i] = "a line leads from the name to another symbol than the one beside it, so which one it names is not told"
+            continue
         if ways:
             ends = [_pointed_at(p, both) for p in ways]
             taken.update({j: i for j in ends if j is not None and j < len(rings) and j not in taken and (fits is None or fits(lb, rings[j]))})
@@ -733,10 +750,11 @@ def _assign(labels: Sequence[dict], rings: Sequence[dict], others: Sequence[dict
             elif any(j >= len(rings) for j in ends):
                 why[i] = next(both[j]["why"] for j in ends if j >= len(rings))
             continue
-        reach = REACH_HEIGHTS * lb["h"]
         near[i] = sorted((g, j) for j, c in enumerate(rings) for g in [_gap(lb["box"], c["x"], c["y"], c["r"])]
                          if g <= reach and (fits is None or fits(lb, c)))
-        block[i] = min(((g, o["why"]) for o in others for g in [_box_gap(lb["box"], o["box"]) if "box" in o else _gap(lb["box"], o["x"], o["y"], o["r"])] if g <= reach),
+        # a drain drawn in a way the app cannot read, about as near as the pipe beside it, may as well be what the name means
+        slack = lambda o: DRAIN_NEAR_HEIGHTS * lb["h"] if "box" in o and max(o["box"][2] - o["box"][0], o["box"][3] - o["box"][1]) <= SQUARE_SIDES * min(o["box"][2] - o["box"][0], o["box"][3] - o["box"][1]) else 0.0
+        block[i] = min(((g - slack(o), o["why"]) for o in others for g in [_box_gap(lb["box"], o["box"]) if "box" in o else _gap(lb["box"], o["x"], o["y"], o["r"])] if g <= reach),
                        default=(math.inf, ""))
     todo = set(near)
     while todo:
@@ -833,6 +851,10 @@ UNPROVEN = "nothing on the plans shows whether it is a pipe or a drain"
 LARGER = "drawn larger than the pipes with round tags, and the app could not read a name there"
 
 
+#: a round shape that is counted, not read: where it stands is kept, because it may stand in concrete
+OTHER_ROUND = "drawn with another pen or size than the pipes with round tags"
+
+
 def _alone(c, why) -> List[Dict[str, Any]]:
     return [{"text": c["labels"][i]["text"], "x": round((c["labels"][i]["box"][0] + c["labels"][i]["box"][2]) / 2, 2),
              "y": round((c["labels"][i]["box"][1] + c["labels"][i]["box"][3]) / 2, 2), "why": w} for i, w in sorted(why.items())]
@@ -852,21 +874,23 @@ def _name_flat(c, pens, sizes, pen_from, tag_inks) -> Dict[str, Any]:
     symbols = [_labelled(rings[j], c["labels"][i]) for j, i in sorted(got.items())]
     named = set(got)
     sizes = list(sizes) + [rings[j]["r"] for j in named]
-    unread, other = [], 0
+    unread, other_at = [], []
     for j, r in enumerate(rings):
         if j in named:
             continue
         if _sized(r["r"], sizes):
             unread.append(_left(r, NOT_READ))
-        elif sizes and r["r"] >= MAYBE_SIZE[0] * min(sizes):
-            other += 1
+        elif sizes and r["r"] >= MAYBE_SIZE * min(sizes):
+            other_at.append(r)
     inks, read = {i for i, _w in pens}, [(r["x"], r["y"], r["r"], None, None) for r in rings] + list(c["claimed"])
     # exactly a pipe's size in another colour: perhaps the pipes of another system
-    other += sum(1 for r in _merged([r for r in c["rings"] if r["ink"] not in inks and _sized(r["r"], sizes) and not _pale(r["ink"], inks)])
+    other_at += (r for r in _merged([r for r in c["rings"] if r["ink"] not in inks and _sized(r["r"], sizes) and not _pale(r["ink"], inks)])
                  if not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
-    other += sum(1 for r in _merged([r for r in c["rings"] if r["ink"] in inks and not _of_pen(r, pens)])
-                 if _maybe(r["r"], sizes) and not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
-    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": other, "unproven": [], **base}
+    # every circle in the plumbing ink and another line width: a thin vent, a large drain, a meter. A dot is not worth a word
+    other_at += (r for r in _merged([r for r in c["rings"] + c["large"] if r["ink"] in inks and not _of_pen(r, pens)])
+                 if sizes and r["r"] >= MAYBE_SIZE * min(sizes) and not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
+    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": len(other_at), "other_at": [_left(r, OTHER_ROUND) for r in other_at],
+            "unproven": [], **base}
 
 
 #: a layer that is no pipe layer by its name's form but carries pipes by its words (PLUMB-VENT, P-SAN)
@@ -884,7 +908,7 @@ def _fits(lb, c) -> bool:
 
 
 def _name_layered(c, sizes) -> Dict[str, Any]:
-    symbols, unread, other, unproven = [], [], c.get("tanks") or 0, []
+    symbols, unread, other_at, unproven = [], [], [], []
     drains = [dict(d, systems=[d["system"]]) for d in c["drains"]]
     drawn = drains + c["open_drains"]
     pipes = [dict(r, systems=sorted(r["systems"])) for r in _with_large(_merged(c["rings"]), [o for o in c["large"] if o["on_pipe"]])
@@ -894,7 +918,7 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
     # a pipe that turns down is drawn as a circle with a gap: at a pipe's size it is told, a smaller one is an elbow of a run
     usual = _usual(sizes)
     part = [r for r in _merged([r for r in c["part_rings"] if _sized(r["r"], usual)]) if not _is_claimed(r, c["claimed"]) and not any(_one_symbol(r, s) for s in drawn + pipes)]
-    other += len(part)
+    other_at += part
     rings = drains + pipes + more
     got, why = _assign(c["labels"], rings, _others(c), _fits)
     unread += [_left(d, f"a {d['kind']} drawn without a round outline", kind=d["kind"]) for d in c["open_drains"]]
@@ -909,12 +933,12 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
             if not c["pipe_layers"]:
                 unproven.append(_left(r, UNPROVEN))
             elif _PIPE_WORDS.search(r["layer"]):
-                other += 1
+                other_at.append(r)
         elif sizes and not _sized(r["r"], sizes):
             if r["r"] > max(sizes):
                 unread.append(_left(r, LARGER))
             else:
-                other += 1
+                other_at.append(r)
         elif not sizes:
             unread.append(_left(r, NOT_READ))
         elif not r["systems"]:
@@ -922,8 +946,9 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
         else:
             s = r["systems"]
             symbols.append(dict(_sym(r, PIPE, s[0] if len(s) == 1 else None, None, "layer"), systems=s))
-    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": other, "unproven": unproven, "tags": c["tags"],
-            # those of `other_round` that are pipes drawn with a gap on a pipe layer, each with its place: the layer says what they carry
+    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": (c.get("tanks") or 0) + len(other_at),
+            "other_at": [_left(r, OTHER_ROUND) for r in other_at], "unproven": unproven, "tags": c["tags"],
+            # those of `other_at` that are pipes drawn with a gap on a pipe layer, each with its place: the layer says what they carry
             "turned": [_sym(r, PIPE, sorted(r["systems"])[0] if len(r["systems"]) == 1 else None, None, "layer") for r in part],
             "tags_lost": c["tags_lost"], "read_from": "layers", "pen": None, "pen_from": None}
 
@@ -939,7 +964,7 @@ def row(base: Dict[str, Any], found: Dict[str, Any], place, k: float = 1.0) -> D
             s = dict(s, r=round(float(s["r"]) * k, 2))
         return dict(s, at_arch=None if place is None else [round(v, 2) for v in place(s["x"], s["y"])])
     return {**base, "record_type": RECORD_TYPE, "row_version": ROW_VERSION, **found,
-            **{k: [at(s) for s in found[k]] for k in ("symbols", "unread", "unproven", "turned") if k in found}}
+            **{k: [at(s) for s in found.get(k) or ()] for k in ("symbols", "unread", "unproven", "other_at", *(["turned"] if "turned" in found else []))}}
 
 
 __all__ = ["RECORD_TYPE", "LABELS", "norm", "printed_labels", "candidates", "name_symbols", "row", "VENT", "ROOF_DRAIN", "OVERFLOW", "FLOOR_DRAIN",

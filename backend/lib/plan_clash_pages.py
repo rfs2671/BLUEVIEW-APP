@@ -85,7 +85,10 @@ def plain_reason(reason: Any) -> str:
         lv = re.sub(r"FLOOR_(\w+)", r"floor \1", m.group(1)).strip().lower()
         rest = re.search(r";\s*(\d+ architectural plans? could not be used:.*)$", t)
         more = "; " + rest.group(1) if rest and not _PROGRAM.search(rest.group(1)) else ""
-        return f"no architect's floor plan that could be used is titled {'for ' if lv.startswith('floor') else ''}{lv}" + more
+        lv = lv.replace("_", " ")
+        if not lv.startswith(("floor", "the ")):
+            lv = "the " + lv
+        return f"no usable architect's floor plan names {lv} in its title" + more
     t = re.sub(r"^(?:the (?:sleeve|structural) sheet is not (?:read|paired with an architect plan)|the plumbing sheet's pipes are not placed on an architectural plan|"
                r"the stack has no footprint on an architectural plan|the sleeves are not placed on the plan): ", "", t)
     t = re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", t)
@@ -104,9 +107,14 @@ def refusal_line(n: dict) -> Optional[str]:
     why, what = str(n.get("reason") or n.get("why") or ""), str(n.get("what") or "")
     if what == "sleeve versions":
         return f"{n.get('label')} could not be told: {why}."
+    if what == "sleeve background":
+        return f"The sleeve drawing {n.get('label')}: {why}. Its holes were read."
     if what == "sleeve symbols":
         one = str(n.get("label")).startswith("1 ")
         return f"{n.get('label')} {'was' if one else 'were'} not compared: {'it is' if one else 'they are'} {why}."
+    if what == "plan" and re.search(r"scale could not be read", why):
+        no = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
+        return f"Plan {no} was not used for measuring: its scale could not be read, so no distance on it could be told." if no else None
     if what not in _SUBJECT or not (is_program(why) or "no shear wall or braced frame is placed" in why.lower()):
         return None
     label = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
@@ -280,7 +288,7 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
     for t_, role_, no_, why_ in sheets_named(not_checked):
         told[(t_, role_, no_)].append(why_)
     for n in gaps:
-        if n.get("sheet"):
+        if n.get("sheet") and not n.get("extra"):
             told[(n.get("track"), "architect", _no(n["sheet"]))].append(str(n.get("why") or ""))
     # the architect's plans the check stopped at, and the drawings that were laid on them: those are not compared for the same reason
     stopped = {(n.get("track"), str((n.get("a_sheet") or {}).get("page_id"))): (_no((n.get("a_sheet") or {}).get("sheet_number")), plain_reason(n.get("reason")))

@@ -697,6 +697,20 @@ ok(/^Cannot be made from these drawings\./.test(m4.badge) && !/Not ready yet|yet
   'ux 4: a finished reading with no level marks says it CANNOT be made from these drawings, and the one next step');
 ok(/^Not ready yet/.test(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: BAILY_3D }), finished: false }).badge),
   'ux 4: before the reading finishes it stays "Not ready yet"');
+// The step that failed, and the drawings, when the server names them (plan_sheet_kind.no_structure_why).
+for (const [raw, want, never] of [
+  ["not run: no structural plan with a floor in its title was found: S-1 (FRAMING PLAN A), S-2 (FRAMING PLAN B)", /None of the structural plans says in its title which floor it is: S-1 \(FRAMING PLAN A\), S-2 \(FRAMING PLAN B\)\.$/, /could not be run/],
+  ["not run: no architect's plan with a floor in its title was found: A-1 (PLAN)", /None of the architect's plans says in its title which floor it is: A-1 \(PLAN\)\.$/, /could not be run/],
+  ["not run: no architect's plan was found in this set, so nothing could be placed on one", /No architect's floor plan was found in this set/, /could not be run/],
+  ["not run: no structural plan could be put on its architect's plan: no architectural plan in this track is titled ROOF (S-9 'ROOF')", /None of the structural plans could be laid on the architect's plan of the same floor\.$/, /track/],
+]) {
+  const reason = `the last pass on 2026-12-24 could not compare plumbing with structure: ${raw}`;
+  const got = M.plainReason(reason);
+  ok(want.test(got) && !never.test(got) && M.officeText(reason) === '', `the step that failed is said: ${got}`);
+  const p = M.permanentReason(reason);
+  ok(p && want.test(p.why) && p.next.length > 20, 'and what to do about it');
+}
+
 const BAILY_CLASH2 = 'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with';
 const p4 = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: BAILY_CLASH2 }), set: null, finished: true });
 ok(/^Cannot be made from these drawings\. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them\./.test(p4.badge)
@@ -947,6 +961,32 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(M.firstPlaces(c.items, false).map((i) => i.id).join() === 'a' && M.firstPlaces(c.items, true).length === 2, 'first places, then all');
   ok(M.firstPlaces(c.items.slice(1), false).length === 1, 'a set whose places are all under more still shows them');
   ok(M.comparedFor(c, 'filed').join() === 'holes against beams' && M.comparedFor(M.normalizeClash({ status: 'ready' }), 'filed').length === 0, 'compared, for the chosen set');
+}
+
+// what each colour of a picture is stands under it, and More detail says nothing twice
+{
+  const story = ['The pipe is drawn 2.5 in from the wall.'], detail = [{ label: 'Floors', value: 'Floors 1 and 2.' }, { label: 'Sheets', value: 'P-1, A-1' }];
+  const [it, extra] = M.normalizeClash({ status: 'ready', items: [
+    { id: 'a', title: 'A pipe', place: 'Stair wall.', status: 'flag', story, detail, sheets: ['P-1', 'A-1'], note: `${story[0]} Floors: Floors 1 and 2. Sheets: P-1, A-1`, picture_key: 'Pink ring: the pipe.', crop: { page_id: 'x', sheet: 'A-1', box: [0, 0, 9, 9] } },
+    { id: 'b', title: 'A pipe', status: 'flag', story, detail: [], note: `${story[0]} The other plan draws no hole here at all.` }] }).items;
+  ok(M.pictureWords(it, false) === 'The picture is cut from drawing A-1. Pink ring: the pipe.', 'the colours of a picture are named');
+  ok(M.itemDetails(it).map((r) => r.label).join() === 'Floors,Sheets', 'More detail repeats neither the story nor the sheets');
+  ok(M.itemDetails(extra).some((r) => r.label === 'Note' && r.value === 'The other plan draws no hole here at all.'), 'what only the note says is still said');
+  const [g] = M.groupByFloor([{ id: 'a', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }], [], [{ id: 'a', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }, { id: 'b', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }]);
+  ok(/1 of 2/.test(g.label || g.title || JSON.stringify(g)), 'a heading that shows one of two places says so');
+}
+
+// a picture says which drawing it is cut from, a sketch that it is none
+{
+  const [one, bare, none] = M.normalizeClash({ status: 'ready', items: [
+    { id: 'a', title: 't', status: 'flag', crop: { page_id: 'x', sheet: 'A-103.00', box: [0, 0, 9, 9] } }, { id: 'b', title: 't', status: 'flag', crop: { page_id: 'x', box: [0, 0, 9, 9] } },
+    { id: 'c', title: 't', status: 'flag' }] }).items;
+  ok(M.pictureWords(one, false) === 'The picture is cut from drawing A-103.' && M.pictureWords(bare, false) === '' && M.pictureWords(none, false) === '', 'the picture names its drawing');
+  ok(/^A sketch, not a drawing/.test(M.pictureWords(one, true)) && /A-103/.test(M.pictureWords(one, true)) && /read\.$/.test(M.pictureWords(none, true)), 'a sketch says it is one');
+  const u = M.normalizeClash({ status: 'ready', items: [], not_checked: [{ id: 'u', what: 'x', why: 'y', crop: { page_id: 'p', sheet: 'A-101', box: [0, 0, 1, 1] } }] }).unreadPlaces[0];
+  ok(u.pictureSheet === 'A-101', 'a place that could not be read names its drawing too');
+  const scr = read('app/projects/[id]/plan-tools.jsx');
+  ok((scr.match(/words=\{pictureWords\(item, true\)\}/g) || []).length === 2 && /pictureWords\(item, false\)/.test(scr) && /\{words \?/.test(read('src/components/ClashSpot.jsx')), 'the screen shows the line under both');
 }
 
 // nothing counted or compared: the server's sentence, which names each trade, is what a person reads

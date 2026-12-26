@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_clash_more as M
+from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
 from lib.plan_sleeves import SLEEVE_TITLE
 
@@ -160,21 +161,13 @@ def _between(lo: float, hi: float) -> str:
 
 
 def ordinal(f: str) -> str:
-    if not str(f).isdigit():
-        return str(f).replace("_", " ")
-    n = int(f)
-    return f"{n}" + ("th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")) + " floor"
+    return FO.nth(f) if str(f).isdigit() else str(f).replace("_", " ")
 
 
 # ── the floors of a set ─────────────────────────────────────────────────────────────────────────────────
 
-_LOW = {"subcellar": -4, "sub_cellar": -4, "cellar": -3, "basement": -2, "ground": 0}
-_HIGH = {"mezzanine": 1.5, "attic": 900, "roof": 1000, "main_roof": 1000, "bulkhead": 1001, "upper_roof": 1002, "elevator_bulkhead": 1003}
-
-
 def floor_rank(f: str) -> float:
-    s = str(f).lower().replace(" ", "_").replace("-", "_")
-    return float(s) if s.isdigit() else float(_LOW.get(s, _HIGH.get(s, 2000)))
+    return FO.rank(f)
 
 
 ROOFS = ("roof", "main_roof", "upper_roof")
@@ -480,6 +473,8 @@ class Building:
         g = self.order[i]
         if f.isdigit() and g.isdigit() and abs(int(f) - int(g)) != 1:
             return None
+        if not (FO.placed(f) and FO.placed(g)):
+            return None                                    # LEVEL n on a set that also counts in floors: how the two stand is not known
         if self.mezz is None and any(k in _MEZZ for k in self.order):
             return None                                    # it may stand between any two of the floors, the last one and the roof included
         if self.unplaced and not (f.isdigit() and g.isdigit()):
@@ -488,6 +483,8 @@ class Building:
 
     def gap_why(self, f: str, g: str) -> str:
         """Why these two floors, next to each other in the list, are not taken to be next to each other in the building."""
+        if not (FO.placed(f) and FO.placed(g)):
+            return "the set names some floors as levels and others as floors, and nothing shows how the two stand to each other"
         if self.mezz is None and any(k in _MEZZ for k in self.order) and not (self.unplaced and not (f.isdigit() and g.isdigit())):
             return "the set has a mezzanine, and nothing shows between which two floors it stands"
         if self.unplaced and not (f.isdigit() and g.isdigit()):
@@ -1200,6 +1197,7 @@ def openings_without_shaft(b: Building) -> Tuple[List[dict], List[dict]]:
     lacking, clouds, done, used, not_done, unproven = [], [], [], [], defaultdict(list), []
     limit, lim = _limit(b)
     small: List[dict] = []
+    one_plan: List[dict] = []
     looked: Dict[tuple, Dict[str, Any]] = {}
     for f in sorted(fs, key=lambda f: floor_rank(f.key)):
         i = b.order.index(f.key)
@@ -1230,16 +1228,21 @@ def openings_without_shaft(b: Building) -> Tuple[List[dict], List[dict]]:
                 if k_ is not None and k_ not in looked:
                     looked[k_] = what_is_drawn(plan, fl.pt(poly), fl.ppi)
                 state[g] = None if k_ is None else dict(looked[k_], _poly=poly)
-            bad = []
-            for r in reads:
-                gone = [g for g in r if g and state[g] is not None and not any(v for k_, v in state[g].items() if k_ not in ("_poly", "down", "beside", "pattern", "undecided"))]
-                bad.append(gone)
+            seen_ = [g for g in dict.fromkeys(x for r in reads for x in r if x) if state[g] is not None]
+            empty = [g for g in seen_ if not any(v for k_, v in state[g].items() if k_ not in ("_poly", "down", "beside", "pattern", "undecided"))]
             for g in {x for r in reads for x in r if x and state[x] is None}:
                 not_done[g].append(f.key)
-            here = {"floor": f.key, "system": None, "c": c, "poly": o["poly"], "sides": sides, "gone": bad[0] if bad else []}
-            if all(bad):
-                gone = max(bad, key=len) if shows else [g for g in {x for r in bad for x in r} if g == f.key] or sorted({x for r in bad for x in r}, key=floor_rank)
-                here["gone"] = sorted(set(gone), key=floor_rank)
+            here = {"floor": f.key, "system": None, "c": c, "poly": o["poly"], "sides": sides, "gone": empty}
+            # NO SHAFT IS DRAWN AT IT only when neither of the floors the slab lies between draws one: a shaft that starts at this slab is drawn on
+            # one of the two plans. But a hole in the floor of a storey is seen on that storey: when the floor's OWN plan draws plain floor over the
+            # opening, the two plans of one slab differ, whatever the plan of the floor below says or does not say
+            plain = shows == "own" and f.key in empty
+            if empty and len(empty) < len(seen_) and all(set(r) & set(empty) for r in reads) and not plain:
+                one_plan.append(dict(here, drawn=[g for g in seen_ if g not in empty]))
+            if empty and (len(empty) == len(seen_) or plain):
+                here["ends"] = [g for g in seen_ if g not in empty]
+                here["unread"] = [x for r in reads for x in r if x and state[x] is None]
+                here["gone"] = sorted(empty if shows else [g for g in empty if g == f.key] or empty, key=floor_rank)
                 here["at"] = {g: state[g]["_poly"] for g in here["gone"]}
                 here["beside"] = {g: state[g]["beside"] for g in here["gone"] if state[g].get("beside")}
                 here["pattern"] = any(state[g].get("pattern") for g in here["gone"])
@@ -1270,6 +1273,14 @@ def openings_without_shaft(b: Building) -> Tuple[List[dict], List[dict]]:
     for g, fl in not_done.items():
         lines.append(M.not_compared(kind, track=t, what=f"Openings in the slab of {floors_words(sorted(set(fl), key=floor_rank))} against the plan of the {ordinal(g)}",
                                     why="that plan could not be read or lined up"))
+    if one_plan:
+        rows = []
+        for g in _join_places(one_plan, b):
+            r = g[0]
+            no = lambda x: M._no(b.floors[x].a.get("sheet_number"))
+            rows.append(f"{ft_in(r['sides'][1])} x {ft_in(r['sides'][0])} in the slab of {floors_words([q['floor'] for q in g])}, drawn on {_and([no(x) for x in r['drawn']])} and not on {_and([no(x) for x in r['gone']])}")
+        lines.append(M.not_compared(kind, track=t, what=f"{len(rows)} floor opening{'s' if len(rows) != 1 else ''} with a shaft, stair or opening on one of the two floor plans only",
+                                    why="a shaft that starts or ends at the slab looks the same as one a plan forgets: " + "; ".join(rows[:12]) + (f"; and {len(rows) - 12} more" if len(rows) > 12 else "")))
     cloud_at = {(r["floor"], round(r["c"][0]), round(r["c"][1])) for r in clouds}
 
     def size(r):
@@ -1289,6 +1300,8 @@ def openings_without_shaft(b: Building) -> Tuple[List[dict], List[dict]]:
         beside = sorted(set(top.get("beside", {}).values()))
         pat = any(r.get("pattern") for r in g)
         near = all(r.get("near") for r in g)
+        ends = next((r["ends"] for r in g if r.get("ends")), [])
+        unread = [] if low else sorted({x for r in g for x in r.get("unread") or []}, key=floor_rank)
         odd = top["undecided"] if all(r.get("undecided") for r in g) else None
         if low:
             title = "Stair opening in the lowest floor slab"
@@ -1298,18 +1311,20 @@ def openings_without_shaft(b: Building) -> Tuple[List[dict], List[dict]]:
             others = " and ".join(f"the {ordinal(x)} plan ({M._no(b.floors[x].a.get('sheet_number'))})" for x in top["gone"])
             title = f"Floor opening {size(top)} with no shaft drawn at it"
             story = [f"{M._no(f.s_sheet.get('sheet_number'))} leaves this opening in {slab if shows == 'own' else 'the slab'}. On {others} no shaft, stair, elevator or opening is found "
-                     + (f"at it; the word {' or '.join(beside)} is printed beside it." if beside else "there; the lines round it are tile or paving." if pat else
-                        f"there. Lines are drawn on all its sides, but {odd}." if odd else "there."),
+                     + (f"there; the {_and([ordinal(x) for x in ends])} plan ({_and([M._no(b.floors[x].a.get('sheet_number')) for x in ends])}) draws one." if ends else f"at it; the word {' or '.join(beside)} is printed beside it." if beside else "there; the lines round it are tile or paving." if pat else
+                        f"there. Lines are drawn on all its sides, but {odd}." if odd else f"there; the {_and([ordinal(x) for x in unread])} plan could not be read there." if unread else "there."),
                      "Ask the engineer and the architect whether it stays. " + (SITE_WORDS + "the line-up of the two plans is not proven." if not proven else
+                                                                                SITE_WORDS + "the shaft may end under this slab." if ends else
                                                                                 SITE_WORDS + "what that word names may be this opening." if beside else
                                                                                 SITE_WORDS + "a shaft's walls would be hard to tell from the floor's own lines there." if pat else
                                                                                 SITE_WORDS + "the app could not tell whether those lines are the walls of a shaft." if odd else
-                                                                                SITE_WORDS + f"it is about the {lim:g} in the structural notes leave off ({M._no(limit.get('sheet'))} note {limit.get('note')})." if near else FLAG_WORDS)]
+                                                                                SITE_WORDS + f"it is about the {lim:g} in the structural notes leave off ({M._no(limit.get('sheet'))} note {limit.get('note')})." if near else
+                                                                                SITE_WORDS + f"the plan of the {_and([ordinal(x) for x in unread])} may draw one." if unread and shows != "own" else FLAG_WORDS)]
         cl = any((r["floor"], round(r["c"][0]), round(r["c"][1])) in cloud_at for r in g)
         det = [("Change cloud", f"{M._no(f.s_sheet.get('sheet_number'))} draws a change cloud round this opening: it may not be final.")] if cl else []
         items.append(M.item(kind=kind, key=(f.a.get("page_id"), round(top["c"][0] / 12), round(top["c"][1] / 12), "low" if low else "none"), track=t, floors=fl,
                             sheets=[f.s_sheet.get("sheet_number"), at.a.get("sheet_number")], title=title, place=_place(name),
-                            story=story, status=M.FLAG if proven and not beside and not pat and not odd and not near else M.SITE, rank=M.STRUCTURE,
+                            story=story, status=M.FLAG if proven and not beside and not pat and not odd and not near and not ends and not (unread and shows != "own") else M.SITE, rank=M.STRUCTURE,
                             crop=_shot(at.a, _box(at.pt(poly)), hits=[at.pt(poly)]),
                             detail=det + [("In the picture", f"The structural opening is drawn in magenta on {a_no}.")]))
         used_here = {(r["floor"], round(r["c"][0]), round(r["c"][1])) for r in g}
@@ -1437,7 +1452,7 @@ def _and(ws: Sequence[str]) -> str:
 
 
 def _floor_txt(f: str) -> str:
-    return f"floor {f}" if str(f).isdigit() else "the " + str(f).replace("_", " ")
+    return FO.one(f)
 
 
 def _size(h: dict) -> str:
@@ -1674,11 +1689,15 @@ def _moved_items(b: Building, st: dict) -> List[dict]:
                 else f"No sideways pipe of {their} kind that joins {'it to one' if n == 1 else 'them'} was read on {sh}." if lo.runs or hi.runs
                 else f"The app could not read any sideways pipe on {sh}: look there for one that joins {'the two places' if n == 1 else 'them'}." if sh
                 else f"The {ordinal(lo.key)} plumbing plan was not read, so a sideways pipe there would not be seen.")
-        end = (FLAG_WORDS if sure else SITE_WORDS + ("the line-up of the two sleeve plans is not proven." if not proven else
-                                                     f"the app could not place {lost} hole{'s' if lost != 1 else ''} of the {_sleeve_words(lo)}."))
-        marks = [[*(np.array(h["c"]) * hi.ppi), max(h["sides"][1] / 2, 3.0) * hi.ppi + 3.0] for h in g]
         frm = {h["frm"] for h in g}
         below = [o for o in st["below"] if o["i"] in frm or any(math.dist(o["c"], h["c"]) <= BELOW_IN for h in g)]
+        # nothing under it that moved, and the pipes that could explain it were not read: that is a pipe nobody followed, not yet a mistake
+        blind = pipes and not below and not odd and not (lo.runs or hi.runs) and all(k in PIPE_KINDS for k in kinds)
+        firm = sure and not blind
+        end = (FLAG_WORDS if firm else SITE_WORDS + ("the line-up of the two sleeve plans is not proven." if not proven else
+                                                     f"no hole under {it} was moved, so the pipe may start or turn under this slab." if not lost else
+                                                     f"the app could not place {lost} hole{'s' if lost != 1 else ''} of the {_sleeve_words(lo)}."))
+        marks = [[*(np.array(h["c"]) * hi.ppi), max(h["sides"][1] / 2, 3.0) * hi.ppi + 3.0] for h in g]
         used |= {o["i"] for o in below}
         rings = [np.vstack([o["poly"], o["poly"][:1]]) * hi.ppi for o in below]
         pb = _box(np.vstack([np.array([m[:2] for m in marks])] + rings))
@@ -1693,7 +1712,7 @@ def _moved_items(b: Building, st: dict) -> List[dict]:
         items.append(M.item(kind=kind, key=(hi.a.get("page_id"), lo.key, "rest") if small else (hi.a.get("page_id"), lo.key, round(c[0] / 24), round(c[1] / 24)),
                             track=t, floors=[lo.key, hi.key], sheets=[_sleeve_words(lo), _sleeve_words(hi), hi.a.get("sheet_number")], title=title,
                             place=_place(place_name(plan, (c[0] * hi.ppi, c[1] * hi.ppi), hi.ppi)) if n == 1 or not small else f"{n} places marked on the picture",
-                            story=[say, f"{runs} {end}".strip()], status=M.FLAG if sure else M.SITE,
+                            story=[say, f"{runs} {end}".strip()], status=M.FLAG if firm else M.SITE,
                             # a big opening is a shaft or a chute in the slab; under a roof pipes are often turned to one place: that is asked
                             # after the floors where a fixture depends on it
                             rank=M.STRUCTURE if any(big(h) for h in g) else M.OTHER if hi.key == "roof" or small else M.FIXTURE,
@@ -1816,14 +1835,14 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
             b = Building(ctx, t)
         except Exception as e:                          # one set that cannot be read never takes the others with it
             logger.exception("holes: %r could not be read: %r", t, e)
-            lines += [M.not_compared(kind, track=t, what=words, why=f"the rows of these plans could not be read ({type(e).__name__})") for kind, _c, words in CHECKS]
+            lines += [M.not_compared(kind, track=t, what=words, why="the floors of these plans could not be read together") for kind, _c, words in CHECKS]
             continue
         for kind, check, words in CHECKS:
             try:
                 got, said = check(b)
             except Exception as e:                      # one check that fails never takes the others with it, and is named
                 logger.exception("holes: %s failed: %r", kind, e)
-                got, said = [], [M.not_compared(kind, track=t, what=words, why=f"this check failed ({type(e).__name__})")]
+                got, said = [], [M.not_compared(kind, track=t, what=words, why="the app could not finish this check")]
             items += got
             lines += said
         lines += _left_out(b)

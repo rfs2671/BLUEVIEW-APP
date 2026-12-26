@@ -2266,7 +2266,8 @@ def describe(sheet: dict, page, row: Optional[dict] = None) -> dict:
 DIFFERENT_SCALES = "the two sheets are proven at different scales: a shift cannot line them up"
 
 
-def _checked(old: dict, arch: dict, other: dict, floors: bool = False, traces: bool = False, walls_follow: bool = False) -> Optional[dict]:
+def _checked(old: dict, arch: dict, other: dict, floors: bool = False, traces: bool = False, walls_follow: bool = False,
+             columns_heard: bool = True) -> Optional[dict]:
     """A usable shift-only registration `old`, read against the drawings' evidence; None when the two sheets' proven scales
     differ. The offset itself is never changed."""
     pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
@@ -2281,7 +2282,8 @@ def _checked(old: dict, arch: dict, other: dict, floors: bool = False, traces: b
         ppi = pa or po or DEFAULT_PPI
         if k != 1.0:
             other = _at_size(other, k)
-        verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction"), floors, traces, walls_follow)
+        verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction") if columns_heard else 1.0,
+                                     floors, traces, walls_follow)
         away = dict(away)                           # the verdict is kept for the next stage that asks
         for key, name in (("says", "remarks"), ("against", "against"), ("other_way", "other_way"), ("parts", "parts")):
             got = away.pop(key, None)
@@ -2315,10 +2317,25 @@ def _at_size(sheet: dict, k: float) -> dict:
 
 
 def rechecked(registration: dict, arch: dict, other: dict) -> dict:
-    """A usable placement another proof reached (the walls of the structure), asked what every other is asked: do the drawings say it lies elsewhere?"""
+    """A usable placement another proof reached (the walls of the structure), asked what every other is asked: do the drawings say it lies elsewhere?
+    Columns that stand on nothing of the plan are no evidence against a place the walls hold and hold nowhere else (WALLS_HOLD): the plan leaves them
+    out, as a roof's does."""
     old = dict(registration)
-    got = _checked(old, arch, other)
+    here, there = old.get("walls_here") or 0.0, old.get("walls_there") or 0.0
+    got = _checked(old, arch, other, columns_heard=not (here >= WALLS_HOLD[0] and here >= WALLS_HOLD[1] * there))
     return dict(old, usable=False, refused=DIFFERENT_SCALES) if got is None else got
+
+
+def lot_at(arch: dict, other: dict, rg: dict) -> Optional[Dict[str, Any]]:
+    """The lot both sheets draw, at the offset of `rg`, as register_sheets gives it: whichever way a sheet was placed, the lot can speak for its place."""
+    if not (arch.get("segs") and other.get("segs")) or rg.get("dx") is None or int(rg.get("rotation") or 0):
+        return None
+    k = scale_of(rg)
+    ppi = _lazy(arch.get("pt_per_in")) or (_lazy(other.get("pt_per_in")) or 0) * k or None
+    if not ppi:
+        return None
+    lot = lot_agrees(_features(arch, ppi, 0), _features(other if k == 1.0 else _at_size(other, k), ppi, 0), np.array([rg["dx"], rg["dy"]], dtype=float) / ppi)
+    return dict(lot, ppi=ppi) if lot else None
 
 
 def at_another_scale(arch: dict, other: dict, load: Callable[[Any], dict], *, census: Callable[..., dict]) -> Callable[[Any], dict]:
@@ -2417,6 +2434,11 @@ def not_proven(registration: Optional[dict]) -> Optional[str]:
         return PROOF_NOT_RECORDED
     return NOT_PROVEN + (f" ({rg['confirmation']})" if rg.get("confirmation") else "")
 
+
+#: the walls hold a place by themselves: this share of their faces stands in the architect's, this many times what stands there at the runner-up
+WALLS_HOLD = (0.6, 5.0)
+#: how columns_apart ends: the one refusal by the drawings that the walls may answer
+COLUMNS_APART = "the plan leaves the structure's columns out, and nothing here says which"
 
 #: the proof a structural sheet borrows from the floor next to it (plan_structural.neighbour_position)
 NEIGHBOUR = "neighbouring floor"

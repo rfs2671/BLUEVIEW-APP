@@ -35,7 +35,7 @@ _DOCUMENT = ((r"\bSCHEDULES?\b", "a schedule sheet"), (r"\bDETAILS?\b", "a detai
              (r"\b(SPECIFICATIONS?|CALCULATIONS?)\b", "a text sheet"),
              (r"\b(COVER|INDEX|DRAWING\s+LIST|TITLE\s+SHEET)\b", "a cover or index sheet"))
 #: a plan made for something else: never a floor's plan, whatever floor it names
-_PURPOSE = ((r"\b(DEMOLITION|DEMO)\b", "a demolition plan"),
+_PURPOSE = ((r"\b(DEMOLITION|DEMO|REMOVALS?)\b", "a demolition plan"),
             (r"\b(REFLECTED|RCP)\b|\bCEILINGS?\b(?!\s+(?:FRAMING|JOISTS?|BEAMS?|SLABS?|STRUCTUR))", "a ceiling plan"),
             (r"\bFURNITURE\b", "a furniture plan"), (r"\bFINISH(ES)?\b", "a finish plan"),
             (r"\b(POWER|LIGHTING)\b", "a power or lighting plan"),

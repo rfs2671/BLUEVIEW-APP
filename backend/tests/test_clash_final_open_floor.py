@@ -1,6 +1,7 @@
 """Pipes and concrete where people walk: what looks like a wall and is none, a patterned floor, and a door opening as a passage of its own.
 
 Every plan is drawn by the test (inches) and its truth is known."""
+import math
 import os
 import sys
 
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lib import plan_clash_more as M  # noqa: E402
 from lib import plan_clash_rooms as R  # noqa: E402
-from tests.test_clash_pipes_in_open_floor import CORR, column, label, plan, rows_for, run  # noqa: E402
+from tests.test_clash_pipes_in_open_floor import Page, CORR, column, label, plan, rows_for, run  # noqa: E402
 
 CHECKED = {"floors": [{"floor": "1", "track": "t", "status": "checked"}]}
 
@@ -136,7 +137,7 @@ def test_a_column_whose_passage_nobody_could_measure_is_named():
 
 # ── a door opening is a passage ────────────────────────────────────────────
 
-@pytest.mark.parametrize("x0, x1, left", [(96, 120, "1 ft 4 in"), (116, 140, "1 ft 3 in"), (100, 134, None), (98, 140, None)])
+@pytest.mark.parametrize("x0, x1, left", [(96, 120, "1 ft 4 in"), (116, 140, "1 ft 4 in"), (100, 134, "about 2 in"), (98, 140, None)])
 @pytest.mark.parametrize("turn", [0.0, 90.0])
 def test_a_column_in_a_door_opening_is_listed_with_the_width_left(x0, x1, left, turn):
     p = plan(turn=turn)
@@ -244,3 +245,116 @@ def test_a_door_drawn_half_open_across_a_stair_shuts_along_the_stair_edge(tilt, 
     S = np.array([edge] + walls)
     got = R.door_swings(S, np.array([edge] + walls + arc), 500, 500, ppi)
     assert len(got) == 1 and math.dist(got[0]["open"], at(leaf, 0)) < 1
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0])
+@pytest.mark.parametrize("xs, y, title", [((112, 118, 124), -2.5, "3 pipes drawn in a door opening"), ((112, 118, 124), 6, "3 pipes drawn right in front of a door opening"),
+                                          ((130, 139, 148), 6, "3 pipes drawn right in front of a door opening or beside it"), ((139, 145), 6, "2 pipes drawn right beside a door opening")])
+def test_a_row_of_pipes_that_reaches_past_the_door_is_not_called_all_in_the_opening(xs, y, title, turn):
+    p = plan(turn=turn)                                             # the door's opening runs from 100 to 136, in a wall from -5 to 0
+    found, _unsure = pipes(run(p, rows_for(p, [(x, y) for x in xs]), [CORR(p)]))
+    if y > 0 and "front" in title:
+        assert any(d["label"] == "From the line of the door" and d["value"] == "about 11 in out" for d in found[0]["detail"])
+    assert [i["title"] for i in found] == [title]
+
+
+# ── a pair of doors is one opening, and it is as deep as its wall ──────────
+
+def pair_plan(turn=0.0, scale=1.0, wall=5.0):
+    """The room above the corridor is entered through a pair of 32 in leaves, hinged at x 100 and at x 164."""
+    p = Page(turn=turn)
+    p.wall_x(-wall, 0, 480, gaps=[(100, 164)], t=wall)
+    for y in (60, -160, 220):
+        p.wall_x(y, 0, 480)
+    for x in (-5, 480):
+        p.wall_y(x, -160, 225)
+    for hinge, way in ((100, 1), (164, -1)):
+        p.line((hinge, -wall), (hinge, -wall - 32))
+        arc = [(hinge + way * 32 * math.sin(a), -wall - 32 * math.cos(a)) for a in np.linspace(0, math.pi / 2, 13)]
+        p.line(*arc)
+    return p
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0, 180.0])
+@pytest.mark.parametrize("x0, x1, left", [(98, 110, "4 ft 6 in"), (154, 170, "4 ft 6 in"), (126, 138, "2 ft 2 in")])
+def test_a_pair_of_doors_is_one_opening(x0, x1, left, turn):
+    p = pair_plan(turn)
+    items, _ = width(p, [column(p, x0, -20, x1, 0)], [CORR(p)])
+    it, = items
+    assert it["status"] == M.FLAG and it["title"].endswith("about " + left) and "about 5 ft 4 in wide" in it["story"][0], (it["title"], it["story"])
+
+
+@pytest.mark.parametrize("wall", [4.0, 5.0])
+@pytest.mark.parametrize("pair", [False, True])
+@pytest.mark.parametrize("behind", [2.0, 4.0])
+def test_a_column_just_behind_the_wall_is_not_said_to_stand_in_its_door(wall, pair, behind):
+    """It is listed to be looked at, in words that are true: it is not in the opening, and nobody has to move it before the pour."""
+    p = pair_plan(wall=wall)
+    if not pair:
+        p = plan()
+        wall = 5.0
+    items, _ = width(p, [column(p, 98, -wall - behind - 15, 112, -wall - behind)], [CORR(p)])
+    it, = items
+    assert it["status"] == M.SITE and "behind a door opening" in it["title"] and "in this door opening" not in it["note"], it["title"]
+    assert "Check on site." in it["story"][1] and "has to move" not in it["note"]
+
+
+# ── a door drawn open with a sill in its opening shuts in the wall, not where its leaf stands ──────────
+
+def sill_door(turn, leaf, wall, mirror, gap=0.0):
+    """A door in a long wall, drawn open at a quarter turn: a line at both ends of its swing, the leaf (two lines) and the sill (three)."""
+    ppi, c, s = 1.125, math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    at = lambda u, v: (500 + ppi * (u * c - mirror * v * s), 500 + ppi * (u * s + mirror * v * c))
+    line = lambda a, b: [*at(*a), *at(*b)]
+    S = [line((0, v), (leaf, v)) for v in (0.0, wall / 2, wall)]                                            # the sill, over the wall's thickness
+    S += [line((u, 0), (u, -leaf)) for u in (0.0, 1.5)] + [line((0, -leaf), (1.5, -leaf))]                  # the leaf, standing open
+    for v in (0.0, wall):
+        S += [line((-90, v), (-gap, v)), line((leaf + gap, v), (leaf + 90, v))]
+    S += [line((0, 0), (0, wall)), line((leaf, 0), (leaf, wall))]
+    S += [line((-16, -7), (-16, -62))]                                                                    # a rail beside the leaf is not the wall it shuts in
+    arc = [line((leaf * math.cos(math.radians(d)), -leaf * math.sin(math.radians(d))), (leaf * math.cos(math.radians(d + 4)), -leaf * math.sin(math.radians(d + 4)))) for d in range(0, 88, 4)]
+    return ppi, at, np.array(S), np.array(S + arc)
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0, 180.0, 33.0])
+@pytest.mark.parametrize("leaf, wall", [(28.0, 5.0), (34.0, 8.0), (42.0, 12.0)])
+@pytest.mark.parametrize("mirror", [1, -1])
+def test_a_door_with_a_sill_shuts_in_its_wall(turn, leaf, wall, mirror):
+    ppi, at, S, ink = sill_door(turn, leaf, wall, mirror)
+    box = lambda u0, u1, v0, v1: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)]
+    doors = R.clash_doors(S, ink, *at(leaf / 2, 0), ppi)
+    assert len(doors) == 1 and math.dist(doors[0]["shut"], at(leaf, 0)) < 3 * ppi and math.dist(doors[0]["open"], at(0, -leaf)) < 3 * ppi
+    # a column in the wall beside the hinge, and one before the wall there, take nothing from the opening; one in the opening does
+    for b in (box(-27, -3.6, 0, 12), box(-14, -3.6, -3, 21)):
+        assert R.in_door(R.clash_doors(S, ink, *np.array(b).mean(0), ppi), b, ppi) is None
+    b = box(-10, 8, -1, wall + 1)
+    assert R.in_door(R.clash_doors(S, ink, *np.array(b).mean(0), ppi), b, ppi)["takes_in"] == pytest.approx(8.0, abs=0.6)
+
+
+# ── a passage has two walls, and a column in a door is not also harmless ──────────────────────────────────
+
+@pytest.mark.parametrize("turn", [0.0, 90.0])
+@pytest.mark.parametrize("walls", [True, False])
+def test_a_line_painted_on_a_garage_floor_is_no_side_of_a_passage(walls, turn):
+    """The back wall of the elevators and, 6 ft 3 in off, a wall or the painted edge of a row of parking spaces."""
+    p = Page(turn=turn)
+    p.wall_x(-8, 0, 480, t=8)
+    if walls:
+        p.wall_x(75, 0, 480, t=8)
+    else:
+        p.line((0, 75), (480, 75))
+        for x in range(0, 481, 108):
+            p.line((x, 75), (x, 291))
+    p.wall_x(500, 0, 480, t=8)
+    (i,), _unsure = pipes(run(p, rows_for(p, [(240, 40)]), []))
+    assert ("in a passage 6 ft 3 in wide" in i["title"]) is walls, i["title"]
+    assert walls or i["title"] == "1 pipe drawn in the open" and i["rank"] == M.FIXTURE       # still listed, as what it is
+
+
+@pytest.mark.parametrize("deep", [0, 3])
+def test_a_column_in_a_door_is_not_counted_as_harmless_too(deep):
+    p = plan()
+    items, lines = width(p, [column(p, 96, -20, 120, deep)], [CORR(p)])
+    assert len(items) == 1 and "narrows a door opening" in items[0]["title"]
+    said = " ".join(str(l.get("text") or "") for l in lines)
+    assert "standing in a wide space" not in said and "here)" not in said, said

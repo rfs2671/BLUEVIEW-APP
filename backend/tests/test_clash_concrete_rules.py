@@ -312,7 +312,7 @@ class CombinedBaily(unittest.TestCase):
 
     def test_a_ceiling_run_hits_no_beam_and_the_floor_says_beam_depth_is_not_checked(self):
         pr = {"record_type": "pipe_segments", "track": "t", "plumbing_page_id": "p3", "plumbing_sheet": "P-103", "a_sheet": dict(A3),
-              "segments": [[[90, 110], [130, 110]]], "segments_p": [], "runs": [{"points": [[90, 110], [130, 110]]}],
+              "segments": [[90, 110, 130, 110, None]], "segments_p": [], "runs": [{"points": [[90, 110], [130, 110]]}],
               "systems": {}, "registration": dict(REG)}
         r = run([struct("beam", box(100, 100, 20, 20))], [pr])
         self.assertEqual(r["flags"] + r["within_tolerance"], [])
@@ -341,7 +341,7 @@ class OnePlaceOneItem(unittest.TestCase):
 
     def test_the_headline_counts_places_and_the_engineer_items_come_first(self):
         pl = self._payload()
-        self.assertEqual(pl["summary"]["headline"], "1 place needs an engineer")
+        self.assertEqual(pl["summary"]["headline"], "1 place needs an engineer, 1 other difference between drawings, listed lower down")
         st = [i["status"] for i in pl["items"]]
         self.assertEqual(st, sorted(st, key=lambda s_: 0 if s_ == "flag" else 1))
 
@@ -418,7 +418,7 @@ class RoundThreeWording(unittest.TestCase):
         self.assertEqual(X.pipes_title_words(["cold water", "hot water", "sanitary", "vent"]), "Water, drain and vent pipes")
         base = [{"floor": "1", "_geo": {"n": 2}}] + [{"floor": str(f), "_geo": {"n": 3}} for f in range(2, 8)] + [{"floor": "roof", "_geo": {"n": 5}}]
         words, extra = X._pipe_count_words(base)
-        self.assertEqual(words, "3 pipes (2 on the 1st floor)")
+        self.assertEqual(words, "3 pipes (only 2 on floor 1)")
         self.assertIn("5 circles", extra)
 
     def test_the_ground_floor_does_not_name_the_rooms_of_a_building_high_place(self):
@@ -587,7 +587,7 @@ class FinalFixes(unittest.TestCase):
                [dict(x, record_type="clash_plan_difference") for x in v]
         out = C_.route_payload(rows)
         self.assertFalse(any(i["status"] == "plan_note" for i in out["items"]))
-        self.assertTrue(any("within the drawings' own size limit" in l["note"] for l in out["inconsistencies"]))
+        self.assertTrue(any("less than 4 inches apart" in l["note"] for l in out["inconsistencies"]))
 
 
 class CodexFindings(unittest.TestCase):
@@ -617,7 +617,7 @@ class CodexFindings(unittest.TestCase):
         out = X.merge_places([self._riser("3", "flag"), self._run("3", "flag")], C.floors_words)
         self.assertEqual(len(out), 1)
         d = " ".join(x["value"] for x in out[0]["detail"] if x["label"] == "Pipe under the ceiling")
-        self.assertIn("flagged on its own result", d)
+        self.assertIn("is drawn through the", d)
         self.assertNotIn("does not cross", d)
         out = X.merge_places([self._riser("3", "within_tolerance"), self._run("3", "within_tolerance")], C.floors_words)
         self.assertEqual(len(out), 1)
@@ -999,14 +999,14 @@ class CodexJoinedColumn(unittest.TestCase):
 
     def test_the_joined_note_says_nothing_was_compared_and_two_notes_do_not_share_an_id(self):
         from lib import plan_clash_concrete as X
-        joined = {"sentence": "3rd floor, by KITCHENETTE (22 SF): a 12x24 column that the architect draws joined into a wall strip: its size cannot "
-                              "be told from the wall, so it is not compared. Check on site if its size matters.",
+        joined = {"sentence": "3rd floor, by KITCHENETTE (22 SF): a 12x24 column of which the architect's plan shows only pieces of concrete (another "
+                              "symbol may be drawn over it): it is not compared. Check on site if its size matters.",
                   "floors": ["FLOOR_3"], "picture": None, "detail": []}
         small = dict(joined, sentence="1st floor: 12x24 against 11x24. The two plans differ: ask the engineer and the architect.")
         v = X.plan_difference_views({"applicable": True, "items": [], "minor": [joined, small]}, "filed", None)
         self.assertEqual(len(v), 2)
         self.assertEqual(len({x["id"] for x in v}), 2)
-        self.assertEqual(v[0]["title"], "Column the architect draws joined into a wall: size not compared")
+        self.assertEqual(v[0]["title"], "Column the architect's plan shows only in part: not compared")
         self.assertEqual(v[1]["title"], "Column drawn a little differently on the two plans")
         import datetime as dt
         rows = [{"record_type": "clash_summary", "status": "ready", "emit_version": C.EMIT_VERSION, "computed_at": dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)}] + \
@@ -1014,7 +1014,7 @@ class CodexJoinedColumn(unittest.TestCase):
         out = C.route_payload(rows)
         lines = {l["id"]: l["note"] for l in out["inconsistencies"]}
         self.assertEqual(sum("no size was compared" in n for n in lines.values()), 1)
-        self.assertEqual(sum("within the drawings' own size limit" in n for n in lines.values()), 1)
+        self.assertEqual(sum("less than 4 inches apart" in n for n in lines.values()), 1)
 
 
 class CodexContainment(unittest.TestCase):

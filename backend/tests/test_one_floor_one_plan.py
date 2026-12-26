@@ -89,4 +89,7 @@ def test_the_structural_pairing_uses_the_same_claim():
     assert [x["a"]["sheet_number"] for x in T.pair_by_level(pages)["pairs"]] == ["A-101.00"]      # alone, it stands for its floor
     assert T.pair_by_level(pages[1:])["pairs"] == []                                              # a demolition plan never does
     two = pages[:2] + [dict(P(4, "A-121.00", "1ST FLOOR DIMENSION PLAN"), discipline="AR")]
-    assert T.pair_by_level(two)["pairs"] == []                                                    # and of two, neither is picked
+    # of two work plans the structure step takes the first in the clash check's order (construction, partition, dimension; ruled 2026-12-24)
+    assert [x["a"]["sheet_number"] for x in T.pair_by_level(two)["pairs"]] == ["A-101.00"]
+    same = pages[:2] + [dict(P(5, "A-131.00", "1ST FLOOR PARTITION PLAN"), discipline="AR")]
+    assert T.pair_by_level(same)["pairs"] == []                                                   # and of two of one kind, neither is picked

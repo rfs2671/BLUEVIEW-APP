@@ -130,17 +130,17 @@ def test_a_floor_whose_sheet_prints_two_scales_is_named():
     st = status(pay)
     assert st["3"][0] == "not_checked" and "prints two scales" in st["3"][1]
     wb = load_workbook(io.BytesIO(C.xlsx_bytes(pay, project_name="x", generated="now")))
-    assert any("Floor 3: NOT CHECKED" in str(v) for r in wb.worksheets[0].iter_rows(values_only=True) for v in r)
+    assert any("Floor 3: pipes NOT CHECKED" in str(v) for r in wb.worksheets[0].iter_rows(values_only=True) for v in r)
 
 
 def test_breaking_any_step_still_names_the_floor():
     sheets = [(BASE, L3, A3, None)]
     res, pay = go(sheets, stacks=[stack(514, 514, 3.0)])
-    assert status(pay)["3"][0] == "partial" and "compared with columns" in status(pay)["3"][1], status(pay)["3"]   # no beam, no sleeves: its own gaps
+    assert status(pay)["3"][0] == "partial" and "checked against columns" in status(pay)["3"][1], status(pay)["3"]   # no beam, no sleeves: its own gaps
     for drop in ("reads", "structure", "registration", "pipes_placed", "pipes"):
         res, pay = go(sheets, stacks=[stack(514, 514, 3.0)], drop=drop)
         st = status(pay)
-        assert "3" in st and st["3"][0] == "not_checked" and "NOT CHECKED. " in st["3"][1], (drop, st.get("3"))
+        assert "3" in st and st["3"][0] == "not_checked" and "NOT CHECKED" in st["3"][1], (drop, st.get("3"))
 
 
 def test_an_unread_area_makes_the_floor_partly_checked():

@@ -498,10 +498,12 @@ class FallbackIsLogged(_Chat, unittest.TestCase):
 
     def _answers(self, total, fallbacks):
         now = datetime.now(timezone.utc)
+        # A minute ago, but today: in the first minute of a New York day a minute ago is yesterday, which does not count.
+        said = max(now - timedelta(minutes=1), server.wa_brief_day_range(now)[0])
         for i in range(total):
             self.db[server.DM_ANSWERS].rows.append({
                 "_id": f"ans{i}", "path": "headcount", "fallback": i < fallbacks,
-                "created_at": now - timedelta(minutes=1)})
+                "created_at": said})
         # Yesterday's do not count.
         self.db[server.DM_ANSWERS].rows.append({
             "_id": "old", "fallback": True, "created_at": now - timedelta(days=2)})

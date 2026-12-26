@@ -18,17 +18,31 @@ logger = logging.getLogger(__name__)
 
 #: rows to compare from which a process of its own is worth its start (a few seconds)
 WORTH_A_PROCESS = 300
-#: no comparison measured has taken a quarter of this
+#: the longest comparison measured, of a set of some 90 sheets, took 22 minutes on a slow machine
 CEILING_S = 3600.0
 #: PLAN_CLASH_WORKER=0 keeps the comparison in the web server's process
 SWITCH = "PLAN_CLASH_WORKER"
 
 
+def _one_numbering(job: Dict[str, Any], *more):
+    """The job with one way to count its floors (plan_sheet_kind.one_numbering); each stage gets the same floors by the same names."""
+    from lib import plan_sheet_kind as K
+    out = K.one_numbering([job, *more], [p.get("sheet_title") for p in job.get("pages") or []])
+    return out if more else out[0]
+
+
 def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
     """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read."""
     from lib import plan_clash as C
+    job, skips = _one_numbering(job, skips)
     return C.check_gated(job["structure"], job["plumbing"], job["pages"], sleeves=job["sleeves"], scales=job["scales"], sleeve_sheets=job["sleeve_sheets"],
                          redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"])
+
+
+def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
+    from lib import plan_sleeves as SL
+    used = {str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id")) for k in ("structure", "plumbing", "sleeve_sheets", "skips") for r in job.get(k) or []}
+    return SL.plan_scales(job["by_track"], used, open_page, job.get("scales"))
 
 
 def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
@@ -36,6 +50,15 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     failure of the others is said in the list and in `trouble` [(what, error)] and never sinks it."""
     from lib import plan_clash as C
     trouble: List[Tuple[str, str]] = []
+    given, job = job, _one_numbering(job)
+    in_levels = job is not given
+    # the scale each architect's plan prints, before anything is measured: a plan with pipes or shapes nobody could read on it is measured too, not
+    # only one with concrete, and "its scale could not be read" is said only of a plan that prints none
+    try:
+        job = dict(job, scales=_scales(job, open_page))
+    except Exception as e:
+        logger.exception("plan clash scales failed: %r", e)
+        trouble.append(("scales", repr(e)))
     res = gated(job, job["skips"])
     # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list
     try:
@@ -53,6 +76,11 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
         logger.exception("plan clash coverage failed: %r", e)
         trouble.append(("coverage", repr(e)))
         res["more"] = C.more_failed([t for t, _ps in job["by_track"]])
+    from lib import plan_clash_titles
+    res["more"] = list(res["more"]) + plan_clash_titles.lines(job)
+    if in_levels:
+        from lib import plan_sheet_kind as K
+        res = K.as_printed(res)                          # no sentence carries the internal mark of a set that counts in levels
     return {"result": res, "trouble": trouble}
 
 

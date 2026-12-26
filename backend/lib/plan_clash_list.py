@@ -13,6 +13,8 @@ import re
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from lib import plan_floor_order as FO
+
 FLAG, SITE, DIFF = "flag", "within_tolerance", "plan_difference"
 #: a person sees at most this many lines first
 LINES_FIRST = 12
@@ -37,6 +39,8 @@ SORTS: Dict[str, Tuple[str, str]] = {
     "in_opening": ("{n} places where pipes stand in an opening made for something else", "Find out whether both fit."),
     "line_up": ("{n} places where the holes do not line up from one floor to the next", "Where a hole does not go on, the pipe has to turn or the next hole is missing."),
     "floor_openings": ("{n} places with a floor opening that is not settled", "The structural plan has to show every big opening before the floor is poured."),
+    "moved": ("{n} places where the two plans put a column or a concrete wall in a different place or turn it", "It can only stand in one of them, so this is settled before the forms are set. The biggest difference comes first."),
+    "walls": ("{n} concrete walls drawn differently on the two plans", "The structural plan and the architect's plan have to show the same wall."),
     "columns": ("{n} places where a column is drawn differently on the two plans", "The structural plan and the architect's plan have to show the same column."),
     "steel_wall": ("{n} steel walls or frames with pipes drawn in them", "They keep the building from swaying, and a hole can cut their steel."),
     "steel_member": ("{n} places where pipes are drawn in steel beams, posts or bearing walls", "The hole for a pipe there would cut steel that carries the building."),
@@ -51,6 +55,8 @@ _DO_STEEL = {FLAG: "Flag for engineer review before framing.", SITE: "Check each
 
 def _sort_of(i: dict) -> Optional[str]:
     k, rank, title = i.get("kind"), i.get("rank"), str(i.get("title") or "")
+    if i.get("sort") in SORTS:
+        return i["sort"]
     if k in ("exit_width",) or k == "pipes_in_open_floor" and rank == 0:
         return "way_out"
     if k == "pipes_in_open_floor" and i.get("goes_up"):
@@ -180,10 +186,102 @@ def join_in_openings(items: Sequence[dict]) -> List[dict]:
     return [i for m, i in enumerate(items) if m not in gone]
 
 
+_NO_WALL = re.compile(r"(?:away from the walls, |(on the open floor), )?with no wall (?:or shaft )?found around (it|them)")
+
+
+def _meets_concrete(a: dict, b: dict) -> Tuple[int, int, int]:
+    """Of the pipes the open-floor check lists (`a`, by their places on the architect's plan) and the ones the comparison with the concrete marks in
+    `b`: (how many of `a` are in `b`, how many of `b` are in `a`, how many `a` has on that plan)."""
+    crop = b.get("crop") or {}
+    if not a.get("at_arch") or not (crop.get("member") or crop.get("members")) or a.get("track") != b.get("track") or not _floors(a) & _floors(b):
+        return 0, 0, 0
+    mine, marks = [q for q in a["at_arch"] if str(q[0]) == str(crop.get("page_id"))], crop.get("marks") or []
+    one = lambda p, q: math.dist(p[1:3], q[:2]) <= max(float(p[3]), float(q[2]) if len(q) > 2 else 0.0, 0.5)      # noqa: E731
+    return sum(1 for p in mine if any(one(p, q) for q in marks)), sum(1 for q in marks if any(one(p, q) for p in mine)), len(mine)
+
+
+def _within(a: dict, b: dict) -> bool:
+    """`b` can be said in the line of `a`: it is no more serious, and stands on no floor `a` does not name."""
+    return _ORDER.get(a.get("status"), 0) <= _ORDER.get(b.get("status"), 0) and bool(_floors(b)) and _floors(b) <= _floors(a)
+
+
+def _take_in(a: dict, b: dict, says: str) -> dict:
+    """`a` with `b` said in it: in its lines, not only behind the tap, because `b` had a line of its own."""
+    where = "" if b.get("place") in (None, "", a.get("place")) else f" ({str(b['place']).rstrip('. ')})"
+    words = f"{str(b['title']).rstrip('.')}{where}. {' '.join(b.get('story') or [])}".strip()
+    return dict(a, rank=min(a.get("rank", 1), b.get("rank", 1)), joined=[*(a.get("joined") or []), b.get("id"), *(b.get("joined") or [])], story=[*(a.get("story") or []), f"Also here: {says}"],
+                detail=[*(a.get("detail") or []), {"label": "Also at this place", "value": words}], note=f"{a.get('note') or ''} Also at this place: {words}".strip(),
+                sheets=list(dict.fromkeys([*(a.get("sheets") or []), *(b.get("sheets") or [])])))
+
+
+def one_line_a_member(items: Sequence[dict]) -> List[dict]:
+    """A column or a wall that two checks list has one line: the wall of a core whose doors are listed and whose thickness differs too, the column that
+    is drawn bigger and narrows a corridor. The more serious line stays and says what the other one said."""
+    out: List[Optional[dict]] = list(items)
+
+    def bodies(i):                                             # its columns and walls on the architect's plan
+        c = i.get("crop") or {}
+        if i.get("kind") == "structure_vs_architect":
+            return str(c.get("page_id")), [m for m in c.get("members") or () if len(m) >= 3] if i.get("element") in ("column", "wall", "shear_wall_core") else []
+        m = i.get("member_at") or ()
+        return (str(m[0]), [m[1]]) if len(m) == 2 else ("", [])
+
+    def held(m, others):
+        x, y = sum(p[0] for p in m) / len(m), sum(p[1] for p in m) / len(m)
+        big = lambda v: (max(p[0] for p in v) - min(p[0] for p in v)) * (max(p[1] for p in v) - min(p[1] for p in v))      # noqa: E731
+        return any(_inside((x, y), o) and 0.8 <= big(m) / max(big(o), 1e-9) <= 1.25 for o in others)
+    order = sorted(range(len(items)), key=lambda n: (_ORDER.get(items[n].get("status"), 0), items[n].get("rank", 1), -len(_floors(items[n])), n))
+    for k, n in enumerate(order):
+        for m in order[k + 1:]:
+            a, b = out[n], out[m]
+            if a is None:
+                break
+            if b is None or not a.get("title") or not b.get("title") or a.get("track") != b.get("track") or not _within(a, b) or {a.get("kind"), b.get("kind")} - {"structure_vs_architect", "exit_width"} \
+                    or a.get("kind") == b.get("kind") and (a.get("element"), b.get("element")) != ("shear_wall_core", "wall"):
+                continue
+            (p, ma), (q, mb) = bodies(a), bodies(b)
+            if p and p == q and ma and mb and all(held(v, ma) for v in mb):
+                out[n], out[m] = _take_in(a, b, f"{str(b['title']).rstrip('.')}. {' '.join(_facts(b))}".strip()), None
+    return [i for i in out if i is not None]
+
+
+def _facts(b: dict) -> List[str]:
+    """What a line says of its place, without whom to ask: the line it is said in asks already. A door the column stands in is a fact and stays."""
+    return [s for s in b.get("story") or [] if not re.match(r"(?:The two plans differ: a|A)sk the ", str(s))]
+
+
+def agree_with_concrete(items: Sequence[dict]) -> List[dict]:
+    """"No wall found around this pipe" is not said of a pipe that the same list draws beside or in a column or wall: its line names the concrete. When
+    every pipe of the one line is in the other the two are one line; else they point at each other."""
+    out: List[Optional[dict]] = list(items)
+    for n, a in enumerate(items):
+        if not a.get("at_arch"):
+            continue
+        near = [m for m, b in enumerate(items) if m != n and out[m] is not None and _meets_concrete(a, b)[0]]
+        if not near:
+            continue
+        b = items[near[0]]
+        what = "column" if "column" in str(b.get("title")).lower() else "wall" if "wall" in str(b.get("title")).lower() else "member"
+        say = lambda t: _NO_WALL.sub(lambda m_: f"{m_.group(1) + ', ' if m_.group(1) else ''}close to a concrete {what}, with no shaft found around {m_.group(2)}", str(t))      # noqa: E731
+        words = f"{str(b.get('title')).rstrip('.')}. {(b.get('story') or [''])[0]}".strip()
+        out[n] = dict(a, story=[say(t) for t in a.get("story") or []], note=f"{say(a.get('note') or '')} The same pipe and the concrete: {words}".strip(),
+                      detail=[*(a.get("detail") or []), {"label": "The same pipe and the concrete", "value": words}])
+        whole = next((m for m in near if _meets_concrete(a, items[m])[0] == len(a["at_arch"]) and _within(items[m], a)), None)
+        if whole is not None:
+            open_ = dict(a, story=out[n]["story"])
+            out[whole], out[n] = _take_in(out[whole], open_, f"{str(a.get('title')).rstrip('.')}. {(a.get('story') or [''])[-1]}".strip()), None
+            continue
+        for m in near:
+            c = out[m]
+            told = f"{str(a.get('title')).rstrip('.')} ({str(a.get('place')).rstrip('. ')})"
+            out[m] = dict(c, detail=[*(c.get("detail") or []), {"label": "The same pipe on the open floor", "value": told}], note=f"{c.get('note') or ''} The same pipe on the open floor: {told}.".strip())
+    return [i for i in out if i is not None]
+
+
 def join_same_place(items: Sequence[dict]) -> List[dict]:
     """Two items that show the same thing on the same drawing, on the same floors, are one: the more serious one stays, and says what the other
     said. Items on other floors, on another sheet or of another set are never joined: nothing shows that they are one place."""
-    items = join_in_openings(items)
+    items = one_line_a_member(agree_with_concrete(join_in_openings(items)))
     left = sorted(range(len(items)), key=lambda n: (_ORDER.get(items[n].get("status"), 0), items[n].get("rank", 1), -len(_floors(items[n])), n))
     kept: List[int] = []
     more: Dict[int, List[dict]] = defaultdict(list)
@@ -263,8 +361,8 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
     title, know = SORTS[sort]
     first = places[0]
     floors = list(dict.fromkeys(str(f) for p in places for f in (p.get("floors") or [])))
-    floors.sort(key=lambda f: (0, int(f)) if f.isdigit() else (1, 0))
-    ft = floors_words([f if f.isdigit() else f.lower() for f in floors]) if floors else ""
+    floors.sort(key=FO.rank)
+    ft = floors_words(floors) if floors else ""
     where = (ft[:1].upper() + ft[1:] + ".") if ft else ""
     title = title.format(n=len(places))
     do = _DO_STEEL if sort.startswith("steel_") else _DO
@@ -273,7 +371,27 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
     return {"id": "sort-" + "-".join(str(x) for x in (first.get("track") or "one", first.get("status"), sort)), "kind": first.get("kind"), "track": first.get("track"), "level": None,
             "floors": floors, "floors_text": ft, "title": title, "a": title, "place": where, "b": where, "where": where, "story": story, "detail": [], "note": " ".join(story),
             "status": first.get("status"), "rank": min(p.get("rank", 1) for p in places), "crop": first.get("crop"), "sheets": sheets, "tag": None, "per_floor": [],
-            "less_certain_floors": [], "label": first.get("label"), "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": None, "places": places}
+            "less_certain_floors": [], "label": first.get("label"), "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": None, "places": places,
+            **({"sort": sort} if sort == "moved" else {})}
+
+
+def _one_question(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str]) -> List[dict]:
+    """The columns and walls the two plans put in different places are one question to the engineer and one line of any list, long or short: the
+    places inside it, the biggest difference first. So are the walls they draw of another thickness or length."""
+    out, by = [], defaultdict(list)
+    for i in items:
+        if i.get("sort") in ("moved", "walls"):
+            by[(i["sort"], i.get("status"))].append(i)
+    said = set()
+    for i in items:
+        k = (i.get("sort"), i.get("status"))
+        same = by.get(k)
+        if not same or len(same) < 2:
+            out.append(i)
+        elif k not in said:
+            said.add(k)
+            out.append(_line(i["sort"], sorted(same, key=lambda p: -float(p.get("off_in") or 0.0)), floors_words))
+    return out
 
 
 def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], limit: int = LINES_FIRST) -> List[dict]:
@@ -281,7 +399,7 @@ def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], li
     that holds them. Sorts with FOLD_AT or more first, then those with two if the list is still too long. The order inside a line is the list's."""
     out: List[dict] = []
     for track in dict.fromkeys(i.get("track") for i in items):
-        mine = [i for i in items if i.get("track") == track]
+        mine = _one_question([i for i in items if i.get("track") == track], floors_words)
         for least in (FOLD_AT, 2):
             if len(mine) <= limit:
                 break
@@ -305,4 +423,4 @@ def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], li
     return out
 
 
-__all__ = ["LINES_FIRST", "FOLD_AT", "SORTS", "every_place", "join_in_openings", "join_same_place", "tell_apart", "fold"]
+__all__ = ["LINES_FIRST", "FOLD_AT", "SORTS", "every_place", "join_in_openings", "join_same_place", "agree_with_concrete", "one_line_a_member", "tell_apart", "fold"]

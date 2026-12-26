@@ -343,13 +343,69 @@ def test_a_set_that_does_not_show_which_slab_lists_an_opening_only_when_it_is_on
 
 # ── 2. structural openings with nothing at them ──────────────────────────────────────────────────────────────
 
-def test_an_opening_with_nothing_drawn_on_the_floor_below_is_listed_with_its_size():
+def test_an_opening_with_nothing_drawn_on_the_two_floors_it_joins_is_listed_with_its_size():
     b = house()
     b.openings["2"].append((650, 430, 124, 22))
-    b.drawn["2"].append(("SHAFT", 650, 430))
     items = kind(run(b)[0], "openings_without_shaft")
     assert len(items) == 1
-    assert "10 ft 4 in x 22 in" in items[0]["title"] and items[0]["crop"]["page_id"] == "a1" and "A-100" in items[0]["story"][0]
+    assert "10 ft 4 in x 22 in" in items[0]["title"] and items[0]["crop"]["page_id"] == "a1" and "A-100" in items[0]["story"][0] and "A-101" in items[0]["story"][0]
+
+
+@pytest.mark.parametrize("n", [1, 3])
+@pytest.mark.parametrize("what", ["SHAFT", "STAIR", "OPENING"])
+def test_a_shaft_that_starts_at_the_slab_is_one_plain_line_and_no_place(what, n):
+    b = house()
+    for i in range(n):
+        b.openings["3"].append((560 + 130 * i, 430, 60, 40))
+        b.drawn["3"].append((what, 560 + 130 * i, 430))
+    items, said = run(b)
+    assert kind(items, "openings_without_shaft") == []
+    (line,) = [r for r in said if "one of the two floor plans only" in str(r.get("what"))]
+    assert line["what"].startswith(f"{n} floor opening") and "drawn on A-102 and not on A-101" in line["why"]
+
+
+@pytest.mark.parametrize("what", ["SHAFT", "STAIR", "OPENING"])
+def test_an_opening_where_the_floors_own_plan_draws_plain_floor_is_checked_on_site_though_a_shaft_stands_under_it(what):
+    b = house()
+    b.openings["3"].append((560, 430, 60, 40))
+    b.drawn["2"].append((what, 560, 430))
+    items, said = run(b)
+    (it,) = kind(items, "openings_without_shaft")
+    assert it["status"] == M.SITE and "On the 3rd floor plan (A-102) no shaft" in it["story"][0] and "the 2nd floor plan (A-101) draws one" in it["story"][0]
+    assert "Check on site: the shaft may end under this slab." in it["story"][1]
+    assert not [r for r in said if "one of the two floor plans only" in str(r.get("what"))]
+
+
+def _with_unread(b, page_id):
+    ctx = b.ctx()
+    real = ctx.open_page
+
+    def opener(ref):
+        if ref["page_id"] == page_id:
+            raise ValueError("this sheet does not open")
+        return real(ref)
+    ctx.open_page = opener
+    return [r for r in M.gather(ctx, modules=[H]) if r["record_type"] == "clash_more_item"]
+
+
+def test_an_opening_the_floors_own_plan_does_not_draw_goes_to_the_engineer_though_the_plan_under_it_was_not_read():
+    b = house()
+    b.openings["3"].append((560, 430, 60, 40))
+    (it,) = kind(_with_unread(b, "a2"), "openings_without_shaft")
+    assert it["status"] == M.FLAG and "the 2nd floor plan could not be read there" in it["story"][0] and it["story"][1].endswith(H.FLAG_WORDS)
+    b.drawn["3"].append(("SHAFT", 560, 430))
+    assert kind(_with_unread(b, "a2"), "openings_without_shaft") == []
+
+
+def test_one_hole_alone_is_a_mistake_only_where_the_sideways_pipes_could_be_read():
+    """A drain hole in one slab, with none under it and none that moved: the pipe may start or turn there, and the plan that would show it was not read."""
+    b = house()
+    b.holes["3"].append(("sanitary", 560, 430, 4))
+    (it,) = kind(run(b)[0], "holes_floor_to_floor")
+    assert it["status"] == M.SITE and "could not read any sideways pipe" in it["story"][1] and "the pipe may start or turn under this slab" in it["story"][1]
+    b.runs["2"].append((100, 500, 180, 500, "sanitary"))           # the plan was read, and no pipe of it leads there
+    (it,) = kind(run(b)[0], "holes_floor_to_floor")
+    assert it["status"] == M.FLAG
 
 
 @pytest.mark.parametrize("what", ["SHAFT", "MECH", "CHUTE", "ELEV", "STAIR", "X"])

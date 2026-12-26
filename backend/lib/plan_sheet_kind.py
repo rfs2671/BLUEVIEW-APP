@@ -32,8 +32,8 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from collections import Counter, defaultdict
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_sheet_roles as R
 
@@ -113,7 +113,8 @@ def _plain(title: str) -> Optional[Tuple[Tuple[str, ...], str]]:
     """(the levels, the same title written for one of them) for a title in one of the plain forms above, else None. The second is what the
     title parser is asked everything else of (what the plan is for, whether it is the whole floor)."""
     from lib import plan_title_floors as TF
-    t = re.sub(r"\s+", " ", re.sub("[\u2010-\u2015\u2212]", "-", title.upper())).strip(" .")
+    in_levels = title.endswith(TF.COUNTS_IN_LEVELS)         # LEVEL n is this set's floor n (one_numbering)
+    t = re.sub(r"\s+", " ", re.sub("[\u2010-\u2015\u2212]", "-", title.rstrip(TF.COUNTS_IN_LEVELS).upper())).strip(" .")
     t = re.sub(r"\b(" + "|".join(_ORD_WORD) + r")\b", lambda m: _ordinal(_ORD_WORD[m.group(1)]), t)
     for rx in _PLAIN_FORMS:
         m = rx.match(t)
@@ -124,7 +125,7 @@ def _plain(title: str) -> Optional[Tuple[Tuple[str, ...], str]]:
         also = _numbers(g["sim"]) if g.get("sim") else []
         if not nums or also is None or set(nums) & set(also):
             return None
-        fam = "LEVEL" if str(g.get("word") or "").startswith("LEVEL") else "FLOOR"
+        fam = "LEVEL" if str(g.get("word") or "").startswith("LEVEL") and not in_levels else "FLOOR"
         nums = sorted(nums + also)
         # the form was read whole, so a trade word the parser does not know is left out of what it is asked
         mid = " ".join(w for w in re.findall(r"[A-Z]+", g.get("mid") or "") if w not in ("FLOOR", "CONSTRUCTION", "AND") and w in TF.VOCABULARY)
@@ -211,6 +212,10 @@ _LIST_SEP = re.compile(r"^\s*(?:,|&|AND|,\s*AND|,\s*&)\s*$", re.I)
 TYPICAL_MAX_FLOORS = 20
 
 
+_AN_ORDINAL_LEVEL = re.compile(r"(?:\b\d{1,2}(?:ST|ND|RD|TH)|\b[A-Z]+(?:ST|ND|RD|TH))\s+LEVELS?\b", re.I)
+_A_FLOOR_WORD = re.compile(r"\bFL(?:OO)?R?S?\b", re.I)
+
+
 def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[str]]:
     """(status, levels, why) for a title, from lib.plan_title_floors (the ONE title parser, shared with the slab and deck readers):
     status named | other | typical | unparsed | none. `levels` are level tokens ("FLOOR_4", "ROOF", "BULKHEAD"); `why` says in words why a
@@ -229,8 +234,14 @@ def floors_status(title: Optional[str]) -> Tuple[str, Tuple[str, ...], Optional[
                              "parser does not model: not read")
     if st == "named" and toks == ("BULKHEAD",) and TF.levels_said(title) == ("BULKHEAD_TOP",):
         return st, ("BULKHEAD_TOP",), None                  # "BULKHEAD ROOF PLAN" is the top of the bulkhead, a level beside the bulkhead's own
-    if st == "unparsed" and TF.levels_said(title):
-        return "named", TF.levels_said(title), None         # a word the closed parser has no meaning for hides no clean floor
+    said = TF.levels_said(title) if st == "unparsed" else ()
+    if said and _AN_ORDINAL_LEVEL.search(str(title)) and not str(title).endswith(TF.COUNTS_IN_LEVELS):
+        # "2ND & 3RD LEVEL PLAN": levels, which are floors only in a set that counts in levels (one_numbering); beside a FLOOR nobody can tell
+        if _A_FLOOR_WORD.search(str(title)):
+            return "unparsed", (), "it names a floor together with a level, and a level's number may not be the floor's"
+        said = tuple(re.sub(r"^FLOOR_", "LEVEL_", t) for t in said)
+    if said:
+        return "named", said, None         # a word the closed parser has no meaning for hides no clean floor
     plain = _plain(str(title or "")) if st == "unparsed" and len(str(title or "")) <= TF.MAX_TITLE else None
     if plain and TF.parse(plain[1])["status"] == "named":
         return "named", plain[0], None                      # "LEVELS 4-6 PLAN", "4-6TH FLOOR PLAN", "4TH FLOOR PLAN (5TH SIMILAR)": read whole
@@ -296,6 +307,14 @@ def _of_the_plan(t: str) -> str:
 
 #: a plan turned over: its floors are read and its places are not the floor's
 _OTHER_HAND = re.compile(r"\bOPP(?:OSITE|\.)? HAND(?:ED)?\b|\bMIRROR(?:ED| IMAGE)?\b|\bREVERSED?\b(?= PLAN|\W*$)", re.I)
+
+
+_LEGEND_TITLE = re.compile(r"LEGEND|SYMBOL|PARTITION|WALL TYPE|GENERAL NOTES|ABBREVIATION", re.I)
+
+
+def may_carry_a_legend(title: Optional[str]) -> bool:
+    """Whether a sheet's title says it holds the legend of the set, or its notes."""
+    return bool(_LEGEND_TITLE.search(str(title or "")))
 
 
 def not_whole_why(sheet: Any, title: Any) -> Optional[str]:
@@ -402,6 +421,101 @@ def partial_why(sheet: Any, title: Any) -> Optional[str]:
     return w if w and "no architect plan covers this place" in w else None
 
 
+#: the plans of one floor drawn for one kind of work, in the order they are used when the set has no plain floor plan
+_WORK_PLANS = (("CONSTRUCTION",), ("PARTITION", "PARTITIONS"), ("DIMENSION", "DIMENSIONS", "DIMENSIONED"))
+
+
+def work_rank(title: Any) -> int:
+    """0 a plain floor plan, 1 a construction plan, 2 a partition plan, 3 a dimension plan: the lowest one a floor has is used."""
+    words = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    return next((i for i, ws in enumerate(_WORK_PLANS, 1) if words & set(ws)), 0)
+
+
+def _work_word(title: Any) -> str:
+    r = work_rank(title)
+    return ("", "construction", "partition", "dimension")[r]
+
+
+def preferred(plans: Sequence[dict]) -> List[dict]:
+    """Of several plans of the SAME floor, the ones to use: the floor's own plan (not_the_floor_plan_why), else the construction plan, else the
+    partition plan, else the dimension plan. Two of the same kind both stay, and so does a plan titled with a word nobody ranks beside them
+    ("EXISTING", "AMENDED"): nothing says which one."""
+    plans = list(plans)
+    own = [p for p in plans if not not_the_floor_plan_why(p.get("sheet_number"), p.get("sheet_title"))]
+    if own:                                # (a CONSTRUCTION plan is the floor's own plan too, after the one titled with the floor alone)
+        first = min(work_rank(p.get("sheet_title")) for p in own)
+        return [p for p in own if work_rank(p.get("sheet_title")) == first]
+    left = [p for p in plans if not never_the_floor_plan(p.get("sheet_title"))]
+    ranks = [work_rank(p.get("sheet_title")) for p in left]
+    return [p for p, r in zip(left, ranks) if r == min(ranks)] if left and all(ranks) else plans
+
+
+def numbered_level(level: Any) -> Optional[int]:
+    """2 for "2", "FLOOR_2", "LEVEL_2" and "level_2"; None for a level without a number."""
+    m = re.fullmatch(r"(?:FLOOR_|LEVEL_)?(\d+)", str(level).strip().upper())
+    return int(m.group(1)) if m else None
+
+
+def one_numbering(job: Any, titles: Iterable[Any]) -> Any:
+    """`job` as it is, or, when the set numbers EVERY floor as LEVEL n and none as nTH FLOOR, a copy in which LEVEL n is floor n in every level,
+    floor key and title (the title keeps its printed words). A set that uses both keeps them apart: LEVEL 2 may be the first floor there."""
+    from lib import plan_title_floors as TF
+    fams = {t.split("_")[0] for x in titles for t in floors_of(x) if t.split("_")[0] in ("FLOOR", "LEVEL")}
+    if fams != {"LEVEL"}:
+        return job
+
+    def word(k: Any, v: str) -> str:
+        if k in ("sheet_title", "title"):
+            return v + TF.COUNTS_IN_LEVELS if v and not v.endswith(TF.COUNTS_IN_LEVELS) and any(t.startswith("LEVEL_") for t in floors_of(v)) else v
+        if len(v) > 200 or "EVEL_" not in v and "evel_" not in v:
+            return v
+        return re.sub(r"\blevel_(\d+)\b", r"\1", re.sub(r"\bLEVEL_(\d+)\b", r"FLOOR_\1", v))
+    return _words_changed(job, word)
+
+
+def as_printed(result: Any) -> Any:
+    """A result of a job from `one_numbering`, with the internal mark taken out of every sentence in it. The titles themselves keep it."""
+    from lib import plan_title_floors as TF
+    mark, shown = TF.COUNTS_IN_LEVELS, repr(TF.COUNTS_IN_LEVELS)[1:-1]
+
+    def word(k: Any, v: str) -> str:
+        return v if k in ("sheet_title", "title") and v.count(mark) == 1 and v.endswith(mark) else v.replace(mark, "").replace(shown, "")
+    return _words_changed(result, word)
+
+
+def _words_changed(job: Any, word: Callable[[Any, str], str]) -> Any:
+    """A copy of plain data with every text v under the key k as word(k, v); what was one object stays one."""
+    seen: Dict[int, Any] = {}
+    keep: List[Any] = []                   # the originals stay alive while their ids are used
+
+    def walk(x: Any, k: Any = None) -> Any:
+        if isinstance(x, str):
+            return word(k, x)
+        if not isinstance(x, (dict, list, tuple, set)) or not x:
+            return x
+        if id(x) in seen:
+            return seen[id(x)]
+        keep.append(x)
+        if isinstance(x, dict):
+            out: Any = {}
+            seen[id(x)] = out
+            for a, b in x.items():
+                out[walk(a) if isinstance(a, (str, tuple)) else a] = walk(b, a)
+            return out
+        first = next(iter(x))
+        if isinstance(first, (int, float)) and not any(isinstance(v, (str, dict, list, tuple, set)) for v in x):
+            return x                                        # a point
+        if isinstance(x, list):
+            out = []
+            seen[id(x)] = out
+            out.extend(walk(v, k) for v in x)
+            return out
+        got = type(x)(walk(v, k) for v in x) if type(x) in (tuple, set) else x
+        seen[id(x)] = got
+        return got
+    return walk(job)
+
+
 def plan_for(pages: Sequence[dict], discipline: str, level: Any, *, for_items: bool = True) -> Tuple[Optional[dict], Optional[str]]:
     """(the plan, None) or (None, the reason): THE one function that says which plan of discipline `discipline` stands for `level`
     ("FLOOR_4", "ROOF", "4"). Every plan must be a whole-floor plan (not_whole_why), the plain plan is preferred to one made for another
@@ -436,6 +550,23 @@ def plan_for(pages: Sequence[dict], discipline: str, level: Any, *, for_items: b
     return cands[0], None
 
 
+def no_structure_why(by_track: Sequence[Tuple[Any, Sequence[dict]]], results: Optional[Dict[Any, dict]] = None) -> Optional[str]:
+    """Why no structure could be compared, when the set's own titles or the step that paired its plans say it: the step that failed, with the
+    drawings. None when there is nothing better to say than that no structure was read."""
+    pages = [p for _t, ps in by_track or () for p in ps]
+    said = lambda ps: ", ".join(f"{p.get('sheet_number')} ({p.get('sheet_title')})" for p in ps[:4]) + (f" and {len(ps) - 4} more" if len(ps) > 4 else "")
+    for d, who in (("S", "structural"), ("A", "architect's")):
+        of = [p for p in pages if is_discipline(p, d) and re.search(r"\bPLANS?\b|\bFRAMING\b", str(p.get("sheet_title") or ""), re.I)]
+        if of and not any(floors_of(p.get("sheet_title")) for p in of):
+            return f"not run: no {who} plan with a floor in its title was found: {said(of)}"
+        if d == "S" and not of:
+            return None
+        if not of:
+            return "not run: no architect's plan was found in this set, so nothing could be placed on one"
+    whys = list(dict.fromkeys(str(r.get("reason")) for q in (results or {}).values() for r in ((q or {}).get("summary") or {}).get("refused") or [] if r.get("reason")))
+    return "not run: no structural plan could be put on its architect's plan: " + "; ".join(whys[:3]) + (f"; and {len(whys) - 3} more" if len(whys) > 3 else "") if whys else None
+
+
 # ── one plan for several floors ─────────────────────────────────────────────
 # A TYPICAL PLAN COUNTS FOR EACH FLOOR ITS TITLE NAMES, AND ONLY THOSE. Every step that sets a sheet against another discipline's plan
 # (stacks, structure, clash, sleeves, 3D, takeoff) asks the functions below which plan stands for a floor and which floors two sheets
@@ -452,7 +583,8 @@ def plans_naming(level: str, plans: Iterable[dict]) -> List[dict]:
             ranks[(_standing(p.get("sheet_title")), 0 if len(lv) == 1 else 1 if len(_numbered(lv)) <= 1 else 2)].append(p)
     got = ranks[min(ranks)] if ranks else []
     if len(got) > 1 and all(is_discipline(p, "A") for p in got):      # the floor's own plan before one titled with another subject's word
-        own = [p for p in got if not not_the_floor_plan_why(p.get("sheet_number"), p.get("sheet_title"))]
+        # ... and of the plans of one kind of work the construction plan, then the partition plan, then the dimension plan
+        own = preferred(got)
         return own if len(own) == 1 else got
     return got
 
@@ -491,7 +623,7 @@ def set_aside(pages: Iterable[dict], code: str = "A") -> List[Dict[str, Any]]:
             e["levels"].append(lv)
             e["kept"] += [k for k in (str(kept[0].get("sheet_number")),) if k not in e["kept"]]
     for e in out.values():
-        what = _purpose_words(e["title"]) or ("existing" if EXISTING in _words(e["title"]) else "")
+        what = _purpose_words(e["title"]) or ("existing" if EXISTING in _words(e["title"]) else "") or _work_word(e["title"])
         e["why"] = (f"{e['sheet']} ({e['title']!r}) is not the plan {level_words(e['levels'])} " + ("is" if len(e["levels"]) == 1 else "are")
                     + f" compared on: {', '.join(e['kept'])} is. "
                     + (f"It is set aside as the {what} plan." if what else "Its title is not read plainly, so it is set aside."))
@@ -1473,7 +1605,8 @@ def floor_plans_by_floor(pages: Sequence[dict], code: str = "A") -> Tuple[Dict[s
     picks: List[Dict[str, Any]] = []
     for fl, items in by.items():
         plain = [(p, i) for p, i in items if not i["secondary"]]
-        keep = plain if plain else items
+        used = preferred([p for p, _ in plain or items])
+        keep = [(p, i) for p, i in plain or items if any(p is q for q in used)]
         out[fl] = [p for p, _ in keep]
         aside = [p for p, i in items if (p, i) not in keep]
         lv = "FLOOR_" + fl if fl.isdigit() else fl.upper()
@@ -1486,11 +1619,11 @@ def floor_plans_by_floor(pages: Sequence[dict], code: str = "A") -> Tuple[Dict[s
             out[fl] = [p for p in out[fl] if not is_typical(p.get("sheet_title"))]
         if aside and plain:
             kept = [str(p.get("sheet_number")) for p, _ in keep]
-            what = ", ".join(f"the {_purpose_words(p.get('sheet_title')) or 'other-purpose'} plan {p.get('sheet_number')}" for p in aside)
+            what = ", ".join(f"the {_purpose_words(p.get('sheet_title')) or _work_word(p.get('sheet_title')) or 'other-purpose'} plan {p.get('sheet_number')}" for p in aside)
             floor_w = ("roof" if fl == "roof" else f"{fl}{'st' if fl == '1' else 'nd' if fl == '2' else 'rd' if fl == '3' else 'th'} floor"
                        if fl.isdigit() else fl)
             picks.append({"floor": fl, "kept": kept, "set_aside": [str(p.get("sheet_number")) for p in aside],
-                          "why": f"Compared with {', '.join(kept)}, the plain {floor_w} plan; {what} {'was' if len(aside) == 1 else 'were'} set aside."})
+                          "why": f"Compared with {', '.join(kept)}, the {_work_word(keep[0][0].get('sheet_title')) or 'plain'} {floor_w} plan; {what} {'was' if len(aside) == 1 else 'were'} set aside."})
     return out, picks
 
 

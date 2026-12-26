@@ -57,8 +57,8 @@ def is_steel(r: dict) -> bool:
 
 
 def _floors(fl: Iterable[str]) -> List[str]:
-    order = {"cellar": -2, "basement": -1, "mezzanine": 98, "roof": 99, "bulkhead": 100}
-    return sorted({str(f) for f in fl}, key=lambda f: (int(f) if f.isdigit() else order.get(f, 97), f))
+    from lib import plan_floor_order as FO
+    return FO.ordered(list(fl))
 
 
 def _said(fl: Iterable[str]) -> str:
@@ -90,16 +90,25 @@ def _floor(level: Any) -> str:
     return floor_of_level(level)
 
 
-def _scale(ctx: M.Ctx, a_pid: Any) -> float:
-    """Page points per real inch of an architect's plan: what the pass read, what its door reader read, or the 1/4 in = 1 ft the line-up is counted in."""
-    from lib.plan_structure_vs_arch import REG_PT_PER_IN
+NO_SCALE = "one clear scale could not be read on this plan, so nothing on it is measured in inches"
+
+
+def _scale(ctx: M.Ctx, a_pid: Any) -> Optional[float]:
+    """Page points per real inch of an architect's plan: what the pass read on it, or what its door reader read. None when neither did: nothing is
+    then measured in inches on it, and no width is printed."""
     v = ctx.scales.get(str(a_pid))
     if v:
         return float(v)
     for r in ctx.doors:
         if str(r.get("page_id")) == str(a_pid) and r.get("pt_per_ft"):
             return float(r["pt_per_ft"]) / 12.0
-    return REG_PT_PER_IN
+    return None
+
+
+def _reach(ctx: M.Ctx, a_pid: Any) -> float:
+    """Points per inch to look round a place with, when what is found is not measured: the plan's own scale, or the one the line-up is counted in."""
+    from lib.plan_structure_vs_arch import REG_PT_PER_IN
+    return _scale(ctx, a_pid) or REG_PT_PER_IN
 
 
 def _error_pt(*regs: Optional[dict]) -> Optional[float]:
@@ -111,7 +120,7 @@ def _error_pt(*regs: Optional[dict]) -> Optional[float]:
 
 def _near(ctx: M.Ctx, a_pid: Any, x: float, y: float) -> str:
     from lib.plan_clash_boxes import _near_rooms
-    return _near_rooms((ctx.facts.get("labels") or {}).get(str(a_pid)) or [], x, y, _scale(ctx, a_pid)).lower()
+    return _near_rooms((ctx.facts.get("labels") or {}).get(str(a_pid)) or [], x, y, _reach(ctx, a_pid)).lower()
 
 
 def _kind_of(system: Any) -> str:
@@ -173,7 +182,7 @@ def frame_items(ctx: M.Ctx, track: Any, shifts: Dict[str, Tuple[float, float]]) 
     groups: List[List[dict]] = []
     for f in rows:
         fr, page = f["frame"], str((f.get("a_sheet") or {}).get("page_id"))
-        at, tol = _mid(fr["polygon_a"]), SAME_IN * _scale(ctx, page)
+        at, tol = _mid(fr["polygon_a"]), SAME_IN * _reach(ctx, page)
         for g in groups:
             q = g[0]
             qp = str((q.get("a_sheet") or {}).get("page_id"))
@@ -217,7 +226,8 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     tags = _natural(str(s["tag_id"]) for v in stacks.values() for s in v if s.get("tag_id"))
     kinds = [k for k in dict.fromkeys([_kind_of(f.get("system")) for f in g] + [_kind_of(x) for v in stacks.values() for s in v for x in s.get("pipe_systems") or []]) if k]
     ends = [fl for fl in floors if any((f.get("of_kind") or f["kind"]) == "pipe_in_hold_down_zone" or any(s.get("hold_down_end") for s in f.get("stacks") or []) for f in by[fl])]
-    upright = [fl for fl in floors if stacks[fl]]
+    rounds = {fl: list(dict.fromkeys(_kind_of(f.get("system")) or "" for f in by[fl] for p in f.get("pieces") or [] if p.get("piece") == "upright")) for fl in floors}
+    upright = [fl for fl in floors if stacks[fl] or rounds[fl] and fl in sure]        # a circle under the line-up error is "at" the wall, not in it
     a = g[0].get("a_sheet") or {}
     page = {fl: (by[fl][0].get("a_sheet") or {}) for fl in floors}
     ppi = _scale(ctx, page[pic].get("page_id"))
@@ -250,16 +260,20 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     for fl in floors:
         fs = by[fl]
         t = _natural(str(s["tag_id"]) for s in stacks[fl] if s.get("tag_id"))
-        k = [v for v in dict.fromkeys(_kind_of(f.get("system")) for f in fs) if v]
+        k = [v for v in dict.fromkeys(_kind_of(f.get("system")) for f in fs if not f.get("pieces") or any(p.get("piece") != "upright" for p in f["pieces"])) if v]
+        up = [v for v in rounds[fl] if not t]              # a tagged pipe is named by its tag
         n = _no_list([str((f.get("plumbing") or {}).get("sheet_number") or "") for f in fs])
-        deep = round(max((f.get("overlap_in") or 0.0) for f in fs) * REG_PT_PER_IN / ppi, 1)
-        bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
+        deep = max((f.get("overlap_in") or 0.0) for f in fs) > 0
+        inches = round(max((f.get("overlap_in") or 0.0) for f in fs) * REG_PT_PER_IN / ppi, 1) if ppi else 0.0
+        bits = [f"{_list(t)} stand{'s' if len(t) == 1 else ''} in it" if t else "",
+                (f"an upright {(up[0] + ' ') if up[0] else ''}pipe stands {'in' if fl in sure else 'at'} it" if len(up) == 1 else
+                 f"upright {_list([v for v in up if v])} pipes stand {'in' if fl in sure else 'at'} it") if up else "", f"{_list(k)} lines are drawn {'in' if deep else 'at the face of'} it" if k else "",
                 "some at an end post" if fl in ends else ""]
-        detail.append((_cap(_said([fl])), f"{n}: " + "; ".join(v for v in bits if v) + (f"; up to {deep:.1f} in into it" if deep else "")))
+        detail.append((_cap(_said([fl])), f"{n}: " + "; ".join(v for v in bits if v) + (f"; up to {inches:.1f} in into it" if inches else "")))
     if ends:
         detail.append(("End posts", "The end posts of this wall hold it down: a pipe drawn at one of them is within 2 in of the post"))
     if err is not None:
-        detail.append(("Line-up error", f"up to {err * REG_PT_PER_IN / ppi:.1f} in between the drawings"))
+        detail.append(("Line-up error", f"up to {err * REG_PT_PER_IN / ppi:.1f} in between the drawings") if ppi else ("Inches", NO_SCALE))
     off = list(dict.fromkeys((i.get("stack") or {}).get("tag_id") for i in ctx.result.get("inconsistencies") or []
                              if i.get("track") == track and not i.get("concrete") and i.get("kind") == "drawing_inconsistency" and (i.get("frame") or {}).get("tag") == tag
                              and any(math.dist(_mid(i["frame"]["polygon_a"]), _mid(f["frame"]["polygon_a"])) < 1.0 for f in g)))
@@ -267,7 +281,7 @@ def _frame_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         detail.append(("Drawn in two places", f"{_list([str(v) for v in off if v])}: see the drawing differences"))
     if len(floors) > 1:
         detail.append(("Picture", f"the picture shows {_said([pic])}"))
-    title = f"{'Pipes' if upright or len(kinds) != 1 else kinds[0].capitalize() + ' pipes'} drawn {how} {'a ' if not tag else ''}{name}"
+    title = f"{'Pipes' if tags or len(kinds) != 1 else kinds[0].capitalize() + ' pipes'} drawn {how} {'a ' if not tag else ''}{name}"
     c = _mid(fr0["polygon_a"])
     it = M.item(kind=KIND_FRAME, key=(tag or "", _a_floorless(fr0), round(c[0] / 36), round(c[1] / 36)), track=track, floors=floors,
                 sheets=[*p_sheets, *s_sheets, *(page[fl].get("sheet_number") for fl in floors)], tag=", ".join(tags) or None, title=title,
@@ -347,7 +361,7 @@ def _hits(ctx: M.Ctx, track: Any, pipes: Dict[str, List[dict]], shifts: Dict[str
         fl = _floor(r.get("level"))
         seen[what].add(fl)
         poly = r["polygon_a"]
-        b, ppi = _box(poly), _scale(ctx, page)
+        b, ppi = _box(poly), _reach(ctx, page)
         for p in mine:
             if not (b[0] - p["r"] < p["x"] < b[2] + p["r"] and b[1] - p["r"] < p["y"] < b[3] + p["r"]):
                 continue
@@ -365,7 +379,7 @@ def _hits(ctx: M.Ctx, track: Any, pipes: Dict[str, List[dict]], shifts: Dict[str
                 continue
             m = _moved(shifts, page, (p["x"], p["y"]))
             down = p["down"] or bool(p["tag"] and m and any(n < order[fl] and math.dist(m, q) <= SAME_IN / 2 * ppi for n, q in where[p["tag"]]))
-            out.append({"row": r, "what": what, "pipe": p, "floor": fl, "page": page, "deep_in": deep / ppi, "err_in": None if err is None else err / ppi, "ppi": ppi,
+            out.append({"row": r, "what": what, "pipe": p, "floor": fl, "page": page, "deep_in": deep / ppi, "err_in": None if err is None else err / ppi, "ppi": ppi, "scaled": _scale(ctx, page) is not None,
                         "sure": clear and (what == "post" or what == "beam" and down), "clear": clear, "down": down, "at": m})
     return out, seen, loose
 
@@ -415,9 +429,9 @@ def _member_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
     s_no = _no_list([str((h["row"].get("s_sheet") or {}).get("sheet_number") or "") for h in mine])
     p_no = _no_list([str(h["pipe"]["sheet"] or "") for h in mine])
     word = _WORD[main]
-    said = _pipes_said(tags, kinds) if tags else (f"{n} pipes without a tag" if n > 1 else "a pipe without a tag")
+    said = _pipes_said(tags, kinds) if tags else (f"{n} pipes with no tag that could be read" if n > 1 else "a pipe with no tag that could be read")
     if tags and loose:
-        said += f" and {loose} pipe{'' if loose == 1 else 's'} without a tag"
+        said += f", and {loose} pipe{'' if loose == 1 else 's'} with no tag that could be read,"
     one = n == 1 and len(tags) <= 1
     if main == "beam":
         what = f"{p_no} draw{'' if ' and ' in p_no else 's'} {said} where {s_no} draw{'' if ' and ' in s_no else 's'} a steel beam under this floor. A pipe that goes down through the floor there goes through the beam."
@@ -433,13 +447,18 @@ def _member_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         do = f"The overlap is smaller than the line-up error of the drawings. Check on site that the pipe{'' if one else 's'} clear{'s' if one else ''} the {main}."
     else:
         do = f"The drawings do not say whether {'it goes' if one else 'they go'} down through this floor. Check on site before framing."
-    detail: List[Tuple[str, str]] = [("How far into the " + main, f"up to {max(h['deep_in'] for h in mine):.1f} in")]
+    known = [h for h in mine if h["scaled"]]
+    detail: List[Tuple[str, str]] = [("How far into the " + main, f"up to {max(h['deep_in'] for h in known):.1f} in")] if known else []
     err = [h["err_in"] for h in mine if h["err_in"] is not None]
-    detail.append(("Line-up error", f"up to {max(err):.1f} in between the drawings" if err else "not known"))
+    detail.append(("Line-up error", "not known" if not err else f"up to {max(h['err_in'] for h in known if h['err_in'] is not None):.1f} in between the drawings"
+                   if any(h["err_in"] is not None for h in known) else "smaller than the overlap" if all(h["clear"] for h in mine) else "larger than the overlap"))
+    if len(known) < len(mine):
+        detail.append(("Inches", NO_SCALE + ("" if not known else f" ({_no_list([str((h['row'].get('a_sheet') or {}).get('sheet_number')) for h in mine if not h['scaled']])})")))
     if len(floors) > 1 or len(tags) > 1:
         for fl in floors:
             t = _natural(str(h["pipe"]["tag"]) for h in mine if h["floor"] == fl and h["pipe"]["tag"])
-            detail.append((_cap(_said([fl])), f"{_list(t) or 'no tag'}, up to {max(h['deep_in'] for h in mine if h['floor'] == fl):.1f} in into the {main}"))
+            far = [h["deep_in"] for h in known if h["floor"] == fl]
+            detail.append((_cap(_said([fl])), f"{_list(t) or 'no tag'}" + (f", up to {max(far):.1f} in into the {main}" if far else "")))
     for w in ("beam", "post", "wall"):
         also = _floors(h["floor"] for h in g if h["what"] == w)
         if w != main and also:
@@ -448,7 +467,7 @@ def _member_item(ctx: M.Ctx, track: Any, g: List[dict]) -> dict:
         detail.append(("Picture", f"the picture shows {_said([pic])}"))
     at = min(mine, key=lambda h: (floors.index(h["floor"]), h["pipe"]["x"], h["pipe"]["y"]))
     names = list(dict.fromkeys(str(q["pipe"]["tag"]) for q in g if q["pipe"]["tag"]))
-    where = f"{'Pipe' if one else 'Pipes'} {', '.join(tags)}" if names else ("Pipe" if one else "Pipes") + " without a tag"
+    where = f"{'Pipe' if one else 'Pipes'} {', '.join(tags)}" if names else ("Pipe" if one else "Pipes") + " with no tag that could be read"
     return M.item(kind=KIND_MEMBER, key=(main, tags, round(at["pipe"]["x"] / 24), round(at["pipe"]["y"] / 24)), track=track, floors=floors,
                   sheets=[*(h["pipe"]["sheet"] for h in mine), *((h["row"].get("s_sheet") or {}).get("sheet_number") for h in mine), *((h["row"].get("a_sheet") or {}).get("sheet_number") for h in mine)],
                   tag=", ".join(tags) or None, title=f"{'Pipe' if one else 'Pipes'} drawn in a {word}", place=where + (f", by {near}" if near else ", marked on the picture"),
@@ -516,7 +535,7 @@ def _cover(spans: Sequence[Tuple[float, float]]) -> float:
 
 def _doors_on(plan: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
     """The doors whose shut leaf lies in this piece of wall."""
-    from lib.plan_clash_rooms import door_swings
+    from lib.plan_clash_rooms import clash_doors
     b = _box(poly)
     n = max(1, int(max(b[2] - b[0], b[3] - b[1]) / (36.0 * ppi)))
     out: List[Dict[str, Any]] = []
@@ -527,15 +546,16 @@ def _doors_on(plan: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
             y = (b[1] + b[3]) / 2
         else:
             x = (b[0] + b[2]) / 2
-        for d in door_swings(plan, plan, x, y, ppi):
+        for d in clash_doors(plan, plan, x, y, ppi):
             if all(math.dist(d["hinge"], q["hinge"]) > 8.0 * ppi for q in out):
                 out.append(d)
     return out
 
 
-def openings_at(S: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
+def openings_at(S: np.ndarray, poly, ppi: float, skew: Optional[List[dict]] = None) -> List[Dict[str, Any]]:
     """The windows and doors this post or braced wall stands in: [{"what", "poly", "wide_in", "over_in", "left_in"}]. `over_in`: how much of the opening's
-    width it takes, or how far it stands inside the opening, whichever is less."""
+    width it takes, or how far it stands inside the opening, whichever is less. `skew` collects the doors read here whose opening could not be laid
+    along a wall."""
     b = _box(poly)
     w, h = b[2] - b[0], b[3] - b[1]
     out: List[Dict[str, Any]] = []
@@ -550,7 +570,11 @@ def openings_at(S: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
     for d in _doors_on(S, poly, ppi):
         (x0, y0), (x1, y1) = d["hinge"], d["shut"]
         axis = 0 if abs(x1 - x0) >= abs(y1 - y0) else 1
-        if axis not in axes or abs((y1 - y0) if axis == 0 else (x1 - x0)) > 0.12 * d["leaf_in"] * ppi:
+        if abs((y1 - y0) if axis == 0 else (x1 - x0)) > 0.12 * d["leaf_in"] * ppi:
+            if skew is not None and all(math.dist(d["hinge"], q["hinge"]) > 8.0 * ppi for q in skew):
+                skew.append(d)                                     # its opening does not run along the plan's walls: read, not placed
+            continue
+        if axis not in axes:
             continue
         a0, a1 = sorted((x0, x1) if axis == 0 else (y0, y1))
         c = (y0 + y1) / 2 if axis == 0 else (x0 + x1) / 2
@@ -563,8 +587,9 @@ def openings_at(S: np.ndarray, poly, ppi: float) -> List[Dict[str, Any]]:
     return [o for o in out if o["over_in"] > 0]
 
 
-def opening_hits(ctx: M.Ctx, track: Any) -> Tuple[List[dict], List[str], Dict[str, List[str]], List[str]]:
-    """([a post or braced wall in an opening], [floors looked at], {reason: floors not looked at}, [pages read])."""
+def opening_hits(ctx: M.Ctx, track: Any, doors_aside: Optional[Dict[str, List[str]]] = None) -> Tuple[List[dict], List[str], Dict[str, List[str]], List[str]]:
+    """([a post or braced wall in an opening], [floors looked at], {reason: floors not looked at}, [pages read]). `doors_aside`: the doors read by the
+    steel whose opening could not be laid along a wall, with their floors."""
     from lib import plan_clash as C
     from lib.plan_clash_rooms import segments
     pages = {str(p.get("page_id")): p for p in ctx.pages}
@@ -572,7 +597,7 @@ def opening_hits(ctx: M.Ctx, track: Any) -> Tuple[List[dict], List[str], Dict[st
     for r in ctx.gated.get("structure") or []:
         if r.get("track") == track and is_steel(r) and r.get("element") in ("post", *C.FRAME_ELEMENTS):
             by[_page_of(r)].append(r)
-    out, done, bad, used = [], [], defaultdict(list), []
+    out, done, bad, used, aside = [], [], defaultdict(list), [], defaultdict(list)
     for page, rows in by.items():
         floors = _floors(_floor(r.get("level")) for r in rows)
         if ctx.open_page is None or page not in pages:
@@ -589,17 +614,26 @@ def opening_hits(ctx: M.Ctx, track: Any) -> Tuple[List[dict], List[str], Dict[st
             bad["the architect's plan could not be read"] += floors
             continue
         ppi = _scale(ctx, page)
+        if ppi is None:
+            bad[NO_SCALE] += floors
+            continue
         walls = [r["polygon_a"] for r in rows if r["element"] in C.FRAME_ELEMENTS]
+        skew: List[dict] = []
         for r in rows:
             if r["element"] == "post" and any(C.point_in_poly(_mid(r["polygon_a"]), q) for q in walls):
                 continue                                           # said with its braced wall
             err = _error_pt(r.get("registration"))
-            for o in openings_at(S, r["polygon_a"], ppi):
+            for o in openings_at(S, r["polygon_a"], ppi, skew):
                 if o["over_in"] <= max(JAMB_IN, (err or 0.0) / ppi) or o["part_in"] <= JAMB_IN:
                     continue
                 out.append({"row": r, "o": o, "floor": _floor(r.get("level")), "page": page, "ppi": ppi, "err_in": None if err is None else err / ppi})
         done += floors
         used.append(page)
+        if skew:
+            n, no = len(skew), M._no(pages[page].get("sheet_number")) or "the architect's plan"
+            aside[f"{n} door{'' if n == 1 else 's'} by the steel on {no}"] += floors
+    if doors_aside is not None:
+        doors_aside.update({k: _floors(v) for k, v in aside.items()})
     return out, _floors(done), {k: _floors(v) for k, v in bad.items()}, used
 
 
@@ -668,16 +702,24 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
                     text += f" ({loose} small or untagged pipe{'' if loose == 1 else 's'} in or at bearing walls {'is' if loose == 1 else 'are'} not listed one by one: pipes stand between the studs there)"
                 lines.append(dict(M.compared(KIND_MEMBER, track=track, text=text, page_ids=sorted({_page_of(r) for r in kept})), floors=every))
             left = _floors({_floor(r.get("level")) for r in steel if r.get("track") == track and r.get("element") in _ELEMENT} - set(every))
-            if left:
-                lines.append(M.not_compared(KIND_MEMBER, track=track, what=f"Pipes that go up through the floors against the steel beams, posts and bearing walls, {_said(left)}",
-                                            why="the structural plan or the plumbing plan could not be laid on the architect's plan there"))
+            # a floor whose two plans both lie on the architect's plan, and only the pipes on it could not be read, is said as that
+            laid = {_page_of(r) for r in ctx.gated.get("plumbing") or [] if r.get("track") == track and r.get("level") != C.BELOW_SLAB_LEVEL}
+            both = _floors({_floor(r.get("level")) for r in kept if r.get("element") in _ELEMENT and _page_of(r) in laid}) if laid else []
+            for some, why in (([f for f in left if f in both], "no pipe that goes up through the floor could be read on the plumbing plan there"),
+                              ([f for f in left if f not in both], "the structural plan or the plumbing plan could not be laid on the architect's plan there")):
+                if some:
+                    lines.append(M.not_compared(KIND_MEMBER, track=track, what=f"Pipes that go up through the floors against the steel beams, posts and bearing walls, {_said(some)}", why=why))
         if any(r.get("element") in ("post", *C.FRAME_ELEMENTS) for r in kept):
-            got, done, bad, used = opening_hits(ctx, track)
+            aside: Dict[str, List[str]] = {}
+            got, done, bad, used = opening_hits(ctx, track, aside)
             items += _opening_items(ctx, track, got, shifts)
             if done:
                 lines.append(M.compared(KIND_OPENING, track=track, page_ids=used, text=f"windows and swinging doors of the architect's plans against the steel posts and braced walls, {_said(done)}"))
                 lines.append(M.not_compared(KIND_OPENING, track=track, what=f"Sliding doors, openings without a door and windows drawn without a frame against the steel, {_said(done)}",
                                             why="the app reads only windows drawn with a frame and glass lines, and doors drawn with their swing. Windows and doors in bearing walls are not compared either"))
+            for who, fl in aside.items():
+                lines.append(M.not_compared(KIND_OPENING, track=track, what=f"{who[:1].upper()}{who[1:]}, {_said(fl)}, against the steel posts and braced walls",
+                                            why="the swing was read, but not along which wall the opening runs"))
             for why, fl in bad.items():
                 lines.append(M.not_compared(KIND_OPENING, track=track, what=f"Windows and doors against the steel posts and braced walls, {_said(fl)}", why=why))
     return {"items": items, "lines": lines}

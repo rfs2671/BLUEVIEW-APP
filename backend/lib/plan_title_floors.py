@@ -159,7 +159,7 @@ MAX_TITLE = 200
 def _tokens(title: Any) -> List[tuple]:
     if len(str(title or "")) > MAX_TITLE:
         return [("junk", "TOO_LONG")]
-    t = re.sub(r"\s+", " ", str(title or "").replace("\u00a7", " ").upper()).strip()      # the internal sentinel is never input
+    t = re.sub(r"\s+", " ", _one_level(str(title or "").rstrip(COUNTS_IN_LEVELS)).replace("\u00a7", " ").upper()).strip()      # the internal sentinel is never input
     for rx, rep in _PRE:
         t = rx.sub(rep, t)
     out: List[tuple] = []
@@ -215,6 +215,8 @@ VOCABULARY = frozenset({
     "EDGE", "PT",
     # a trade or discipline names WHICH plan of a level it is; it never relates one level to another
     "PLUMBING", "MECHANICAL", "HVAC", "ELECTRICAL", "SPRINKLER", "STANDPIPE", "FIRE", "ALARM", "DOMESTIC", "WATER", "GAS",
+    # a floor plan by the work it is drawn for: it is that floor's plan (plan_sheet_kind.preferred says which of several is used)
+    "CONSTRUCTION", "PARTITION", "PARTITIONS", "DIMENSION", "DIMENSIONS", "DIMENSIONED",
     "SANITARY", "STORM", "SLEEVES", "SLEEVE", "ALTERNATE", "LIGHTING", "POWER", "PROTECTION", "DEMOLITION", "REINFORCING",
     "REINF", "LAYOUT", "FRMG", "PLN", "SUPPLY", "RETURN", "EXHAUST", "VENTILATION", "TELECOM", "DATA", "SECURITY"}) | PURPOSE_WORDS | _AREA_LONG
 
@@ -652,9 +654,40 @@ _FLOORISH = re.compile(
 TITLE_CUT = "(PART OF THE TITLE NOT READ)"
 
 
+#: at the end of a title: every numbered plan of this set counts in LEVELS, so LEVEL 2 is this set's floor 2 (plan_sheet_kind.one_numbering).
+#: It prints nothing and is never part of the title's words.
+COUNTS_IN_LEVELS = "\u2060"
+_ONE_ORD = re.compile(r"\b(?:\d{1,2}(?:ST|ND|RD|TH)|" + "|".join(_ORD_WORDS) + r")\b")
+_NUM_WORDS = {w: i for i, w in enumerate(("ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN", "TWELVE",
+                                          "THIRTEEN", "FOURTEEN", "FIFTEEN"), 1)}
+_ORD_LEVEL = re.compile(r"\b(?:(\d{1,2})(ST|ND|RD|TH)|(" + "|".join(_ORD_WORDS) + r"))\s+LEVEL\b(?!\s*\d)")
+_LEVEL_WORDED = re.compile(r"\bLEVEL\s+(" + "|".join(sorted(_NUM_WORDS, key=len, reverse=True)) + r")\b")
+_LEVEL_FLOOR = re.compile(r"\b(LEVEL\s+\d{1,2})\s+FLOOR(?=\s+(?:[A-Z]+\s+){0,2}PLANS?\b)")
+
+
+def _one_level(title: str) -> str:
+    """The other ways to print one LEVEL n: LEVEL TWO, 2ND LEVEL, SECOND LEVEL, LEVEL 2 FLOOR PLAN. Only a title that names that one level
+    and no other number of a floor; everything else is left as it is printed."""
+    t = title.upper()
+    if "LEVEL" not in t:
+        return title
+    if len(_ONE_ORD.findall(t)) == 1 and not re.search(r"\bLEVEL\s+\d|\bLEVELS\b", t):
+        t2 = _ORD_LEVEL.sub(lambda m: f"LEVEL {int(m.group(1)) if m.group(1) else _ORD_WORDS[m.group(3)]}", t)
+        if t2 != t and (not (m := _ORD_LEVEL.search(t)).group(1) or _suffix(int(m.group(1))) == m.group(2)):
+            t = t2
+    elif not _ONE_ORD.search(t):
+        t = _LEVEL_WORDED.sub(lambda m: f"LEVEL {_NUM_WORDS[m.group(1)]}", t)
+    t = _LEVEL_FLOOR.sub(r"\1", t) if not _ONE_ORD.search(t) else t
+    return title if t == title.upper() else t
+
+
 def _parse(title: Any) -> Dict[str, Any]:
     """parse(): memoised on the title text (coverage, tokens_of and the callers each parse the same title); a copy is returned."""
-    d = _parse_cached(title if isinstance(title, str) else str(title or ""))
+    title = title if isinstance(title, str) else str(title or "")
+    in_levels = title.endswith(COUNTS_IN_LEVELS)
+    d = _parse_cached(_one_level(title.rstrip(COUNTS_IN_LEVELS)))
+    if in_levels:
+        d = dict(d, tokens=["FLOOR_" + t[6:] if t.startswith("LEVEL_") else t for t in d["tokens"]])
     return {**d, "tokens": list(d["tokens"]), "other_levels": list(d["other_levels"]), "unparsed": list(d["unparsed"]),
             "partial_tokens": list(d["partial_tokens"])}
 
@@ -1186,7 +1219,7 @@ _DELETED_FORMS = {
 
 def undeclared_forms(title: Any) -> List[str]:
     """The deleted forms (no witness in the corpus) a title contains; a title that is read as named must have none."""
-    t = re.sub(r"\s+", " ", str(title or "").upper()).strip()
+    t = re.sub(r"\s+", " ", _one_level(str(title or "").rstrip(COUNTS_IN_LEVELS)).upper()).strip()
     return [name for name, rx in _DELETED_FORMS.items() if re.search(rx, t)]
 
 

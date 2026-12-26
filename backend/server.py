@@ -69975,7 +69975,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> T
         {"project_id": pid},
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
-         "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1,
+         "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1, "floor": 1,
          "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
          # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
          **({"raw_text": 1, "sheet_type": 1, "spaces": 1, "notes": 1, "summary": 1} if text else {})},
@@ -70394,6 +70394,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    "page_number": p.get("page_number"),
                    "sheet_number": p.get("sheet_number"),
                    "sheet_title": p.get("sheet_title"),
+                   # the floor the file list holds: a sheet whose title names none is placed by the one it prints when the two agree (plan_sleeves)
+                   "floor": p.get("floor"),
+                   # the notes it prints: the engineer's own rules on openings are read from them (plan_clash.opening_facts)
+                   "notes": p.get("notes"),
                    "discipline": p.get("discipline")}
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set
@@ -70710,13 +70714,17 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             sleeve_read["sheets"] = [{"record_type": "sleeve_sheet", "status": "refused", "track": None, "floor": None,
                                       "sheet": {"sheet_title": "the sleeve sheets"}, "a_sheet": None,
                                       "reason": f"the sleeve reader failed ({type(e).__name__}); no sleeve was read"}]
-        if not clash_input and not sleeve_read["sleeves"] and not sleeve_read["redraw"]:
-            # A STATED REFUSAL, not a crash: nothing was read from the structure sheets, so there is
-            # nothing to compare plumbing with. It leaves the same marker the route already serves (an
+        # A plumbing plan laid on its architect's plan is worth the run without any structure: a pipe in a doorway or on a
+        # stair is still found, and every sheet is named with the reason it was not compared.
+        pipes_laid = any(r.get("plumbing_page_id") and (r.get("arch_page_id") or r.get("a_sheet")) for r in stacks)
+        if not clash_input and not sleeve_read["sleeves"] and not sleeve_read["redraw"] and (structure_step_failed or not pipes_laid):
+            # A STATED REFUSAL, not a crash: nothing was read from the structure sheets and no pipe was
+            # laid on a plan, so there is nothing to compare. It leaves the same marker the route already serves (an
             # earlier list is said to be out of date, never "ready"), in words the screen already
             # matches, and logs no traceback. A structure step that itself threw was logged above.
+            from lib.plan_sheet_kind import no_structure_why as _sheet_kind_why
             clash_failure = (CLASH_NOT_RUN_STEP_FAILED if structure_step_failed
-                             else CLASH_NOT_RUN_NO_STRUCTURE)
+                             else _sheet_kind_why(by_track, structure_results) or CLASH_NOT_RUN_NO_STRUCTURE)
             clash_company = next((p.get("company_id") for _t, ps in by_track for p in ps
                                   if p.get("company_id")), None)
             logger.warning("plan clash %s not run: %s", pid, clash_failure)
@@ -70728,8 +70736,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 try:
                     clash_scales = await asyncio.to_thread(
                         _sleeves.plan_scales, by_track,
-                        {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input
-                         if (r.get("attrs") or {}).get("material") == "concrete"}, open_page, clash_scales)
+                        {str((r.get("a_sheet") or {}).get("page_id")) for r in [*clash_input, *clash_skips]}, open_page, clash_scales)
                 except Exception as e:
                     logger.exception("plan clash scales %s failed: %r", pid, e)
                 clash_facts = {"dates": {}, "notes": []}

@@ -618,7 +618,7 @@ def walls_prove(elements: Sequence[dict], arch_sheet: dict, rg: dict) -> dict:
         rg = {k: v for k, v in {**rg, **rg["corners_at"]}.items() if k not in ("corners_at", "evidence_refused", "open", "parts", "lot", "remarks", "ratio_from", "drift")}
     m, f, n = rg.get("margin"), rg.get("anchor_fraction") or 0.0, rg.get("anchors") or 0
     said = str(rg.get("refused") or "").replace(rg.get("evidence_refused") or "\0", "")          # what the corners say, not what plan_align adds
-    near_miss = all(re.match(r"registration not confident: |drawn at \d", w.strip()) for w in said.split(";") if w.strip())
+    near_miss = all(re.match(r"registration not confident: |drawn at \d", w.strip()) or w.strip().endswith(AL.COLUMNS_APART) for w in said.split(";") if w.strip())
     if rg.get("usable") or rg.get("turned") or rg.get("dx") is None or m is None or not near_miss or n < 3 * PS.reg.MIN_ANCHORS or m < NEAR_MARGIN or f < NEAR_FRACTION \
             or (m < MIN_MARGIN and f < MIN_ANCHOR_FRACTION):
         return asked
@@ -636,7 +636,7 @@ def walls_prove(elements: Sequence[dict], arch_sheet: dict, rg: dict) -> dict:
     here, there = wall_share(faces, aw, d), wall_share(faces, aw, rg["second_peak"])
     if apart > WALLS_SAME_PT or here < WALLS_PROVE_SHARE or here < WALLS_PROVE_RATIO * there or (away and away[0][0] > WALLS_AWAY_MAX * best[0][0]):
         return asked
-    return dict(rg, usable=True, refused=None, confirmed_by="walls", max_in=float(rg.get("max_in") or 0.0) + PS.inches(apart), walls_apart_pt=round(apart, 1),
+    return dict(rg, usable=True, refused=None, confirmed_by="walls", corners_in=rg.get("max_in"), max_in=float(rg.get("max_in") or 0.0) + PS.inches(apart), walls_apart_pt=round(apart, 1),
                 walls_here=round(here, 4), walls_there=round(there, 4))
 
 
@@ -1106,6 +1106,9 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
         rg["walls_apart"] = wc["walls_apart"]
         rg["remarks"] = list(rg.get("remarks") or ()) + [
             f"the structure has {g['name']} {PARTS.wall_words(g)}" for g in wc["walls_apart"]]
+    if wc["ok"] and wc.get("witness") == AL.LOT and rg.get("corners_in") is not None:
+        # the lot, a third reading, comes to lie where the corners put it: what the walls differ by is their finish, and no error of the line-up
+        rg["max_in"] = max(float(rg["corners_in"]), float(rg["lot"]["off_in"]))
     if wc["ok"] and wc.get("doubt_in"):
         doubt = wc["doubt_in"]
         rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
@@ -1116,6 +1119,26 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
         rg["refused"] = "; ".join(x for x in (rg.get("refused"), f"wall check: {wc['why']}") if x)
         rg["usable"] = False
     return rg
+
+
+#: the columns say to the inch where a sheet lies when at least this many of them, and this share, stand on the architect's own; and this many
+#: times as many stand only here as stand only at the rival
+COLUMNS_SAY, COLUMNS_SAY_SHARE, COLUMNS_SAY_RATIO = 6, 0.6, 3.0
+
+
+def _columns_rule_out(posts: Sequence[tuple], boxes: Sequence[tuple], rival) -> bool:
+    """Whether the columns show that the sheet does not lie at `rival` (inches from the chosen offset), a few inches away. The walls say WHICH plan it
+    is, and one long wall that the architect draws in another place fits the rival better: that is a difference between the two plans and no doubt
+    about the line-up, when the columns stand on his to the inch here and not there. (Asked only about a place the walls have accepted.)"""
+    his = [b for b in boxes if _is_post(b)]
+    if len(posts) < COLUMNS_SAY or not his:
+        return False
+    C, T = np.array([m[0] for m in posts]), np.array([[m[2], m[3]] for m in posts])
+    B, S = np.array([b[0] for b in his]), np.array([[b[2], b[3]] for b in his])
+    alike = np.abs(T[:, None, :] - S[None, :, :]).max(-1) <= BODY_TOL_IN
+    here = ((np.linalg.norm(C[:, None, :] - B[None, :, :], axis=-1) <= BODY_TOL_IN) & alike).any(1)
+    there = ((np.linalg.norm(C[:, None, :] - np.asarray(rival, dtype=float) - B[None, :, :], axis=-1) <= BODY_TOL_IN) & alike).any(1)
+    return bool(here.sum() >= max(COLUMNS_SAY, COLUMNS_SAY_SHARE * len(posts)) and (here & ~there).sum() >= max(COLUMNS_SAY, COLUMNS_SAY_RATIO * (there & ~here).sum()))
 
 
 def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -> dict:
@@ -1193,7 +1216,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     k = scale_of(registration)
     rot = int(registration.get("rotation") or 0)
     lot = None
-    if ("walls" in fit or registration.get("witness") == AL.SISTER) and registration.get("lot"):
+    if registration.get("lot") and ("walls" in fit or ask_lot or registration.get("witness") == AL.SISTER):
         # the walls that gave the offset cannot vouch for it: the lot can, and with it they may be compared with its rivals
         real = float(registration["lot"]["ppi"])
         d_in = np.array([registration["dx"], registration["dy"]], dtype=float) / real
@@ -1335,7 +1358,12 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         out["why"] = (f"{held / 12:.0f} of {wall_in / 12:.0f} ft of the structure's walls stand in the architect's walls at this "
                       "offset" + ("; its columns do, but every floor and a building on the same grid has those" if len(used_kinds) > 1 else ""))
     elif len(bad) and far[bad].max() <= bound + 0.05 and w @ mine >= MIN_WON_IN:
-        out.update(ok=True, doubt_in=round(float(far[bad].max()), 3), doubt_paper_in=round(float(far[bad].max()) * ppi / PS.PT_PER_INCH, 3))
+        open_ = [j for j in bad.tolist() if not _columns_rule_out([m for m in placed if _is_post(m)], boxes, shifts[j + 1])]
+        out.update(ok=True)
+        if open_:
+            out.update(doubt_in=round(float(far[open_].max()), 3), doubt_paper_in=round(float(far[open_].max()) * ppi / PS.PT_PER_INCH, 3))
+        else:
+            out["settled_by"] = "columns"
     elif len(bad):
         j = int(bad[np.argmax(lost[bad] - won[bad])])
         sx, sy = shifts[j + 1]
@@ -1548,7 +1576,7 @@ def plan_extent(page) -> Optional[Tuple[float, float, float, float]]:
         span[o] = (float(np.median([lo for lo, _ in longs])), float(np.median([hi for _, hi in longs])))
     (x0, x1), (y0, y1) = span["h"], span["v"]
     from lib import plan_cells as pc
-    tb = pc.title_block_edge(PS.display_segments(page), page.width, page.height)
+    tb = pc.drawing_edge(PS.display_segments(page), page.width, page.height)      # a long grid line is no edge of the plan
     under = [y for t, x, y, *_r in page.directed_words
              if t.upper() == "FRAMING" and x < tb and y > y0]
     if under:
@@ -1726,6 +1754,70 @@ def _hatch_kind(rect, hatch_segs):
     if across >= 2:
         return "bearing_wall", across
     return None, 0
+
+
+#: a layer whose own name says it is the engineer's
+_ENGINEER_LAYER = re.compile(r"^S[-_ ]|STRUC|CONCRETE|SHEAR|BEARING|BRACE|FRAM|BELOW")
+#: a wall outline whose hatch stops this short of an end (in, and share of the length) is not filled end to end
+HATCH_SHORT_IN, HATCH_SHORT_SHARE = 12.0, 0.1
+
+
+def _architects_layer(layer: Any) -> bool:
+    """Whether a layer is of the architect's plan seen through under the structure: its own name says so, or the drawing it was laid in from does."""
+    b, whole = _bare(layer), str(layer or "").upper()
+    if _ARCH_LAYER.search(b):
+        return True
+    return "|" in whole and bool(_ARCH_LAYER.search(whole.split("|")[0]) or re.search(r"(?:^|[-_ $])ARCH", whole.split("|")[0])) and not _ENGINEER_LAYER.search(b)
+
+
+def _own_hatch(rects: Sequence[tuple], hatch: Sequence[tuple], ppi: float) -> List[dict]:
+    """[{"rect", "layer", "strokes", "from_hatch", "of": its place in `rects`}]: each hatch stroke belongs to the SMALLEST outline that holds it, never to a longer or wider one
+    round it. The architect's outline is not a member: where only it holds the strokes, the member is as long as its hatch, one for each run of
+    strokes, and so is a member of the engineer's own whose hatch stops short of its outline."""
+    size = [(x1 - x0) * (y1 - y0) * (1.1 if _architects_layer(L) else 1.0) for x0, y0, x1, y1, L in rects]
+    mine: Dict[int, List[tuple]] = defaultdict(list)
+    for s in hatch:
+        mx, my = (s[0] + s[2]) / 2, (s[1] + s[3]) / 2
+        held = [k for k, r in enumerate(rects) if _inside(r[:4], mx, my, 0.3)]
+        if held:
+            mine[min(held, key=lambda k: (size[k], k))].append(s)
+    out = []
+    for k, (x0, y0, x1, y1, L) in enumerate(rects):
+        bg, strokes = _architects_layer(L), mine.get(k) or []
+        if bg and not strokes:
+            continue
+        i = 0 if x1 - x0 >= y1 - y0 else 1
+        lo, hi = ((x0, x1), (y0, y1))[i]
+        runs: List[list] = []
+        for s in sorted(strokes, key=lambda s: min(s[i], s[i + 2])):
+            a, b = max(lo, min(s[i], s[i + 2])), min(hi, max(s[i], s[i + 2]))
+            if runs and a <= runs[-1][1] + 24.0 * ppi:
+                runs[-1][1] = max(runs[-1][1], b)
+                runs[-1][2].append(s)
+            else:
+                runs.append([a, b, [s]])
+        short = max(HATCH_SHORT_IN * ppi, HATCH_SHORT_SHARE * (hi - lo))
+        ends = bool(runs) and runs[0][0] - lo <= short and hi - max(r[1] for r in runs) <= short
+        if not runs or (ends and (not bg or len(runs) == 1)):
+            out.append({"rect": (x0, y0, x1, y1), "layer": L, "strokes": strokes, "from_hatch": False, "of": k})
+            continue
+        cut = lambda a, b: (a, y0, b, y1) if i == 0 else (x0, a, x1, b)          # noqa: E731
+        at = lo
+        for a, b, ss in runs:
+            r = cut(a, b)
+            braced = _hatch_kind(r, ss)[0] == "braced_frame"
+            if not braced and not bg:                      # ticks here and there along the engineer's own bearing wall: the outline is the wall
+                out.append({"rect": (x0, y0, x1, y1), "layer": L, "strokes": strokes, "from_hatch": False, "of": k})
+                at = hi
+                break
+            if braced:
+                out.append({"rect": r, "layer": L, "strokes": ss, "from_hatch": True, "of": k})
+            if not bg and a - at > short:
+                out.append({"rect": cut(at, a), "layer": L, "strokes": [], "from_hatch": False, "of": k})
+            at = max(at, b)
+        if not bg and hi - at > short:
+            out.append({"rect": cut(at, hi), "layer": L, "strokes": [], "from_hatch": False, "of": k})
+    return out
 
 
 def _words_near_line(words, rect, orient, reach):
@@ -2156,19 +2248,30 @@ def read_elements(page, ppi: Optional[float] = None) -> Dict[str, Any]:
     words = list(page.directed_words)
     els: List[dict] = []
     hatch = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
-             if _is_hatch_layer(d["layer"]) for it in d["items"] if it[0] == "l"]
+             if _is_hatch_layer(d["layer"]) and not _architects_layer(d["layer"]) for it in d["items"] if it[0] == "l"]
     # ── walls: closed outlines; else dashed (drawn below) bands ─────────
     walls = []
     from lib import plan_structural_concrete as SC
-    for (x0, y0, x1, y1), legs, L in _closed_walls(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext,
-                                                   ppi or SC.sheet_pt_per_in(page) or PS.PT_PER_INCH):
-        # each leg is drawn its own way; the wall they make is braced where one of them is, and bearing only when all are
-        read = [_hatch_kind(q, hatch) for q in legs]
-        kinds = {k for k, _n in read}
-        kind = "braced_frame" if "braced_frame" in kinds else kinds.pop() if len(kinds) == 1 else None
-        walls.append({"rect": (x0, y0, x1, y1), "legs": legs, "kinds": [k for k, _n in read], "layer": L, "kind": kind,
-                      "hatch": sum(n for _k, n in read),
-                      "drawn_as": "below" if "BELOW" in _bare(L) else "at_level"})
+    ppi_ = ppi or SC.sheet_pt_per_in(page) or PS.PT_PER_INCH
+    outlines = _closed_walls(page.drawings, lambda d: _is_wall_layer(d["layer"]), ext, ppi_)
+    of = [k for k, (_box, legs, _L) in enumerate(outlines) for _q in legs]
+    drawn: Dict[int, List[dict]] = defaultdict(list)
+    for w in _own_hatch([(*q, L) for _box, legs, L in outlines for q in legs], hatch, ppi_):
+        kind, n = _hatch_kind(w["rect"], w["strokes"])
+        if kind is None and _architects_layer(w["layer"]):
+            continue
+        drawn[of[w["of"]]].append(dict(w, kind=kind, n=n))
+    for k, got in sorted(drawn.items()):
+        # the pieces of one straight outline are members of their own; the limbs of one L or U are one wall. Each limb is drawn its own way: the
+        # wall they make is braced where one of them is, and bearing only when all are
+        for ws in ([got] if len(outlines[k][1]) > 1 else [[w] for w in got]):
+            kinds = {w["kind"] for w in ws}
+            rs = [w["rect"] for w in ws]
+            walls.append({"rect": (min(q[0] for q in rs), min(q[1] for q in rs), max(q[2] for q in rs), max(q[3] for q in rs)),
+                          "legs": rs, "kinds": [w["kind"] for w in ws], "from_hatch": [w["from_hatch"] for w in ws], "layer": outlines[k][2],
+                          "kind": "braced_frame" if "braced_frame" in kinds else kinds.pop() if len(kinds) == 1 else None,
+                          "hatch": sum(w["n"] for w in ws),
+                          "drawn_as": "below" if "BELOW" in _bare(outlines[k][2]) else "at_level"})
     dashed = [s for s in _axis_segments(page.drawings, lambda d: _is_wall_layer(d["layer"])
                                         and "BELOW" in _bare(d["layer"]))
               if not ext or _inside(ext, (s[2] + s[3]) / 2 if s[0] == "h" else s[1],
@@ -2183,14 +2286,16 @@ def read_elements(page, ppi: Optional[float] = None) -> Dict[str, Any]:
     # roof plan draws the A-line walls below as one dashed run, and SW 4 and
     # SW 6 both sit beside it - where one ends is not drawn)
     tags = sw_tags(words, ext)
+    theirs = {w["layer"] for w in walls if w["kind"]}      # a layer that holds a braced or a bearing wall is the engineer's, whatever its name
     unassigned = []
     claims: Dict[int, list] = defaultdict(list)
     for t, x, y in tags:
         cands = sorted(((min(_dist_to_rect(q, x, y) for q in w.get("legs") or [w["rect"]]), k) for k, w in enumerate(walls)))
         cands = [(d, k) for d, k in cands if d <= TAG_REACH_PT
                  and (walls[k]["kind"] in ("braced_frame", None))]
-        # the architect's plan seen through under the structure is not the structure: a mark goes to it never
-        cands = [(d, k) for d, k in cands if walls[k]["kind"] == "braced_frame" or not _ARCH_LAYER.search(_bare(walls[k]["layer"]))]
+        # the architect's plan seen through under the structure is not the structure: a mark goes to it never. A plain outline takes one only
+        # on a layer shown to be the engineer's
+        cands = [(d, k) for d, k in cands if walls[k]["kind"] == "braced_frame" or walls[k]["layer"] in theirs or _ENGINEER_LAYER.search(_bare(walls[k]["layer"]))]
         # the wall drawn braced is the one a mark beside it means
         cands.sort(key=lambda c: (walls[c[1]]["kind"] != "braced_frame", c[0]))
         if not cands:
@@ -2214,7 +2319,7 @@ def read_elements(page, ppi: Optional[float] = None) -> Dict[str, Any]:
             element = "shear_wall" if w.get("tag") else drawn if drawn in ("braced_frame", "bearing_wall") else "wall"
             els.append({"element": element, "polygon": _rect_poly(*r), "tag": w.get("tag"),
                         "attrs": {"system": "cfs_braced_frame" if drawn == "braced_frame" else drawn,
-                                  "drawn_as": w["drawn_as"],
+                                  "drawn_as": w["drawn_as"], **({"ends": "its hatch"} if (w.get("from_hatch") or [False] * len(legs))[k] else {}),
                                   "length_in": round(inches(max(r[2] - r[0], r[3] - r[1])), 1),
                                   "thickness_in": round(inches(min(r[2] - r[0], r[3] - r[1])), 1),
                                   **({"leg": k + 1, "legs": len(legs)} if len(legs) > 1 else {})},
@@ -2857,6 +2962,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     if near.get("usable"):
                         own[len(staged)] = dict(rg, basis=basis) if basis else rg
                         rg = AL.rechecked(near, asheet, ssheet)
+                if rg.get("usable") and not rg.get("lot"):            # whichever way the sheet was placed, the lot can speak for its place
+                    rg["lot"] = AL.lot_at(asheet, ssheet, rg)
                 if basis:
                     rg["basis"] = basis
                 # the independent check reads the A plan's wall bodies: the wall reader is slow, so only for a placed pair

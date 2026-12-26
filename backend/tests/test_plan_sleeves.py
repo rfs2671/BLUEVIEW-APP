@@ -145,7 +145,7 @@ class Place(unittest.TestCase):
 
 
     def test_a_sheet_that_redraws_the_columns_still_gives_its_sleeves(self):
-        # the background's columns are read beside the sleeves: a column is no hole, so its size is held to no hole's limits
+        # the background's columns are read beside the sleeves, 4 to 60 in a side at the sheet's own scale (1.125 pt an inch here)
         from unittest import mock
         from lib import plan_sheet as PS
         pages = [{"page_id": "x", "sheet_number": None, "sheet_title": "3RD FLOOR SLEEVES"},
@@ -154,7 +154,7 @@ class Place(unittest.TestCase):
         for side, seen in ((13.5, 1), (60.0, 1), (4.0, 0), (120.0, 0)):
             pg = sheet()
             pg.drawings.append(dict(with_col(box(400, 200, side, side, None), None), layer="S-CON-COL"))
-            self.assertEqual(len(SL.read_redraw(pg)["columns"]), seen, side)
+            self.assertEqual(len(SL.read_redraw(pg, SL.symbol_limits([1.125]))["columns"]), seen, side)
             with mock.patch.object(PS, "load_sheet", lambda p: {}), mock.patch("lib.plan_align.describe", lambda *k: None), \
                     mock.patch.object(SL, "page_scale", lambda p: (1.125, "stated")):
                 out = SL.read_sleeve_sheets([("t", pages)], lambda p: pg, register=reg)

@@ -97,16 +97,19 @@ ROW_VERSION = 2
 #: "X-(24X36)-(P-200) Sanitary & Storm Notes|P-TEXT".
 _XREF_LAYER = re.compile(r"\||^XREF\b|^X-", re.I)
 #: The pipe a stack is: a circle on one of these is the pipe seen end-on.
-PIPE_LAYER = re.compile(r"^P-PIPE-", re.I)
+#: Two ways of naming it: the pipe first and what it carries after ("P-PIPE-SSWR"), and the national CAD standard's, what it
+#: carries first and the pipe after ("P-SANR-PIPE", "P-SANR-VENT", "P-DOMW-CPIP", "P-STRM-RISR").
+PIPE_LAYER = re.compile(r"^P-(?:PIPE-|(?!ANNO|PIPE)[A-Z]{3,4}-(?:PIPE|VENT|[CHR]PIP|RISR)(?![A-Z]))", re.I)
 
 #: What the pipe layer says the pipe carries. First match wins.
 _LAYER_SYSTEM = (
     (re.compile(r"SSWR-VENT", re.I), "vent"),
-    (re.compile(r"SSWR", re.I), "sanitary"),
+    (re.compile(r"^P-[A-Z]{3,4}-VENT(?![A-Z])|^P-VENT-", re.I), "vent"),
+    (re.compile(r"SSWR|^P-SAN[RA]?-", re.I), "sanitary"),
     (re.compile(r"STRM", re.I), "storm"),
-    (re.compile(r"DOMH-RCRC", re.I), "hot water return"),
-    (re.compile(r"DOMH", re.I), "hot water"),
-    (re.compile(r"DOMC|-CW-", re.I), "cold water"),
+    (re.compile(r"DOMH-RCRC|-RPIP(?![A-Z])", re.I), "hot water return"),
+    (re.compile(r"DOMH|-HPIP(?![A-Z])", re.I), "hot water"),
+    (re.compile(r"DOMC|-CW-|-CPIP(?![A-Z])", re.I), "cold water"),
     (re.compile(r"NGAS|GAS", re.I), "gas"),
 )
 #: What the tag's letter says the stack is (P-001.00's legend; on the PL
@@ -418,11 +421,11 @@ class Sheet:
     """The plumbing sheet's own drawing, read once: segments with their
     layer, every closed circle (tag candidates), every pipe circle, every
     own-layer stroke as a polyline, every arrowhead - inside the drawing
-    area only (left of the title block's rule, plan_cells.title_block_edge:
+    area only (left of the title block's rule, plan_cells.drawing_edge, which no grid line or match line is taken for:
     the title block's logo is a circle with a line through it)."""
 
     def __init__(self, page):
-        from lib.plan_cells import title_block_edge
+        from lib.plan_cells import drawing_edge
         self.segs: List[Tuple[Tuple[float, float], Tuple[float, float], str]] = []
         self.circles: List[Dict[str, Any]] = []
         self.pipes: List[Dict[str, Any]] = []
@@ -449,7 +452,7 @@ class Sheet:
         self.symbols: List[Dict[str, Any]] = []
         allsegs = [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in page.drawings
                    for it in d["items"] if it[0] == "l"]
-        self.edge = title_block_edge(allsegs, page.width, page.height)
+        self.edge = drawing_edge(allsegs, page.width, page.height)
         arcs = []
         for pid, d in enumerate(page.drawings):
             layer = d.get("layer") or ""
@@ -742,6 +745,36 @@ def _lettering_segs(sheet, t) -> set:
     return got
 
 
+def _rim_starts(sheet, tag, tags, skip, taken) -> List[tuple]:
+    """[(segment, end on the rim, other end, layer)]: the lines that leave the tag's circle at any place of its rim. One end is on the circle to the
+    joining tolerance, the other outside it and outside every other tag. A line that starts where two tags touch is of the tag it points away from."""
+    import numpy as np
+    cx, cy, r = tag["x"], tag["y"], tag["r"]
+    seg = sheet.seg_arrays()
+    if not len(seg):
+        return []
+    out = []
+    J = JOIN_PT + PREFILTER_SLOP_PT
+    near = (np.abs(np.hypot(seg[:, 0] - cx, seg[:, 1] - cy) - r) <= J) | (np.abs(np.hypot(seg[:, 2] - cx, seg[:, 3] - cy) - r) <= J)
+    away = lambda t, a, b: ((b[0] - a[0]) * (a[0] - t["x"]) + (b[1] - a[1]) * (a[1] - t["y"])) / (math.dist(a, b) * math.dist(a, (t["x"], t["y"])) or 1.0)
+    others = [t for t in tags if t is not tag and math.dist((t["x"], t["y"]), (cx, cy)) > JOIN_PT]
+    for i in np.nonzero(near)[0].tolist():
+        if i in skip or i in taken:
+            continue
+        p, q, layer = sheet.segs[i]
+        for a, b in ((p, q), (q, p)):
+            if abs(math.dist(a, (cx, cy)) - r) > JOIN_PT or math.dist(b, (cx, cy)) <= r + JOIN_PT:
+                continue
+            if away(tag, a, b) < 0.25:                      # along the rim: a line that only touches the circle as it goes by
+                continue
+            if any(math.dist(b, (t["x"], t["y"])) <= t["r"] + JOIN_PT for t in others):
+                continue
+            if any(abs(math.dist(a, (t["x"], t["y"])) - t["r"]) <= JOIN_PT and away(t, a, b) >= away(tag, a, b) - 0.1 for t in others):
+                continue
+            out.append((i, a, b, layer))
+    return out
+
+
 def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                   ) -> List[Dict[str, Any]]:
     """[{"path": [points], "end", "tip", "dir", "arrow_len", "layer"}]: every
@@ -776,12 +809,13 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 starts.append((i, a, b, layer))
     out, dead, spent = [], 0, 0
     grid = _seg_grid(sheet)
-
-    def in_turn():
-        yield from starts
-        if not out:                      # none level with the diameter: one from the top or the side of the rim
-            yield from _rim_starts(sheet, tag, skip)
-    for i0, a0, b0, layer in in_turn():
+    # a line may leave the circle at any place of its rim. The walk from there has its own allowance, and counts only when it ends on an
+    # arrowhead that points at one drawn pipe: whatever else touches the circle (a wall, a cloud, a neighbour's line) is no leader of it
+    rim = _rim_starts(sheet, tag, tags, skip, {i for i, *_ in starts})
+    side = len(starts)
+    for n0, (i0, a0, b0, layer) in enumerate(starts + rim):
+        if n0 == side:
+            spent_side, spent, found_side = spent, 0, len(out)
         stack = [([a0, b0], {i0})]
         while stack:
             spent += 1
@@ -808,12 +842,21 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
                 continue
             arrow = arrowhead_at(sheet, e, layer)
             if arrow is None:
-                dead += 1
+                dead += n0 < side
                 continue
-            out.append({"path": path, "end": e, "tip": arrow["tip"], "dir": arrow["dir"],
-                        "arrow_len": arrow["length"], "layer": layer})
+            lead = {"path": path, "end": e, "tip": arrow["tip"], "dir": arrow["dir"],
+                    "arrow_len": arrow["length"], "layer": layer}
+            # (a sheet without layers has no pipe by its layer; there a line that leaves straight out, on a tag with no line level with its middle,
+            # is the leader, and what it points at is asked of the drawn symbols)
+            if n0 >= side and stack_at(lead, sheet.pipes)[0] is None and not (sheet.layerless and not found_side and _straight_out(tag, a0, b0)):
+                continue
+            out.append(lead)
         if spent > LEADER_MAX_EXPANSIONS:
             break
+    if rim and n0 >= side:                                 # a walk from the rim cut short refuses nothing and gives nothing: what the side gave stands
+        if spent > LEADER_MAX_EXPANSIONS:
+            out = out[:found_side]
+        spent = spent_side
     tag["leader_expansions"] = min(spent, LEADER_MAX_EXPANSIONS)
     if spent > LEADER_MAX_EXPANSIONS:
         # refuse the tag whole: a search cut short has seen only the part of
@@ -833,27 +876,14 @@ def trace_leaders(sheet: Sheet, tag: dict, tags: Sequence[dict] = ()
     return uniq
 
 
-def _rim_starts(sheet: Sheet, tag: dict, skip: set) -> List[Tuple[int, Any, Any, str]]:
-    """The segments that leave the tag's rim straight out from its centre, at any height: some offices draw the leader from the top or the bottom of
-    the circle. Looked for only when no leader leaves level with the diameter. The end must stand ON the rim and the line must point at the centre, so a
-    wall or another tag's line that only passes the circle never starts one."""
-    import numpy as np
-    cx, cy, r = tag["x"], tag["y"], tag["r"]
-    seg = sheet.seg_arrays()
-    out = []
-    near = ((np.abs(np.hypot(seg[:, 0] - cx, seg[:, 1] - cy) - r) <= JOIN_PT) | (np.abs(np.hypot(seg[:, 2] - cx, seg[:, 3] - cy) - r) <= JOIN_PT))
-    for i in np.nonzero(near)[0].tolist():
-        if i in skip:
-            continue
-        p, q, layer = sheet.segs[i]
-        for a, b in ((p, q), (q, p)):
-            L = math.dist(a, b)
-            if abs(math.dist(a, (cx, cy)) - r) > JOIN_PT or L <= 3 * JOIN_PT:
-                continue
-            ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
-            if ux * (a[0] - cx) + uy * (a[1] - cy) > 0 and abs((a[0] - cx) * uy - (a[1] - cy) * ux) <= JOIN_PT:
-                out.append((i, a, b, layer))
-    return out
+def _straight_out(tag: dict, a, b) -> bool:
+    """Whether a line leaves the tag's rim straight out from its centre: some offices draw the leader from the top or the bottom of the circle. A wall
+    or another tag's line that only passes the circle never does."""
+    L = math.dist(a, b)
+    if L <= 3 * JOIN_PT:
+        return False
+    ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+    return ux * (a[0] - tag["x"]) + uy * (a[1] - tag["y"]) > 0 and abs((a[0] - tag["x"]) * uy - (a[1] - tag["y"]) * ux) <= JOIN_PT
 
 
 def pipe_circles(sheet: Sheet) -> List[Dict[str, Any]]:
@@ -2515,6 +2545,8 @@ def stack_rows(track: str, p_page: dict, a_page: Optional[dict], tags: Sequence[
                      tag_number=t.get("number"), tag_read=t.get("read_why"),
                      tag_at=(round(t["x"], 2), round(t["y"], 2)),
                      tag_system=TAG_SYSTEM.get(t.get("letter") or ""),
+                     # the words of the tag's own note, drawn as strokes: UP and DN are read from it, NO SIZE is (plan_stacks_notes)
+                     note_ocr=t.get("note"),
                      findings=tag_system_check(t) or None)
         if t.get("note_strokes"):
             tbase["note_strokes"] = t["note_strokes"]
@@ -2882,10 +2914,9 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             read_tags(layered, reader, composed)
         if layerless:
             read_tags(layerless, reader, composed, strict=True)
-    # THE NOTE BESIDE A TAG IS NOT READ: its OCR was stored on the row and read by nothing (no size is stored from it)
     for t in every:
-        # the note's strokes read by their shape, line by line (lib.plan_stroke_text); its OCR is stored nowhere and not made
-        t["note_strokes"] = _note_by_strokes(t.pop("note_polys", None) or {}, t["x"], t["r"])
+        # the note's strokes read by their shape, line by line (lib.plan_stroke_text); sizes are read from this, and only from this
+        t["note_strokes"] = _note_by_strokes(t.get("note_polys") or {}, t["x"], t["r"])
         if t.get("note_beyond"):
             from lib import plan_note_beyond as beyond
             t["note_strokes"] = beyond.joined(t["note_strokes"], t.pop("note_beyond"))
@@ -2896,6 +2927,14 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         plan_riser_groups.name_groups([located[str(p["page_id"])] for p in plans])
     except Exception:                               # the rows then say what they said before
         logger.exception("the riser groups of the set could not be named")
+    # THE NOTE BESIDE A TAG says which way its pipe goes, UP or DN (plan_clash_rooms.ocr_way): one read for each different word (plan_stacks_notes)
+    from lib import plan_stacks_notes as notes_
+    try:
+        notes_.read_notes([t for p in plans for t in located[str(p["page_id"])]["tags"]], reader, workers)
+    except Exception:                               # the way a pipe goes is then not told; the pipes stand as they are
+        logger.exception("the notes beside the pipe tags could not be read")
+    for t in every:
+        t.pop("note_polys", None)
     from lib import plan_stacks_symbols as symbols
     cands = {str(p["page_id"]): located[str(p["page_id"])]["symbol_candidates"] for p in plans
              if located[str(p["page_id"])].get("symbol_candidates")}

@@ -183,6 +183,20 @@ export function normalizeModel(body) {
 
 export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
 
+// the number of the drawing a place's picture is cut from ("A-103"), for the line under it; '' when the list does not say
+function pictureSheet(i) {
+  const s = i && i.crop && typeof i.crop === 'object' ? i.crop.sheet : '';
+  return typeof s === 'string' ? s.trim().replace(/\.00$/, '') : '';
+}
+
+// The line under a picture: which drawing it is. A sketch is made from the numbers of the place and says so.
+export function pictureWords(item, sketch) {
+  const s = item && item.pictureSheet ? item.pictureSheet : '';
+  if (sketch) return `A sketch, not a drawing: it is made from the sizes and places the app read${s ? ` and laid out as on drawing ${s}` : ''}.`;
+  const key = item && item.pictureKey ? item.pictureKey : '';      // what each colour in it is
+  return [s ? `The picture is cut from drawing ${s}.` : '', key].filter(Boolean).join(' ');
+}
+
 /**
  * An item with a status this app does not know is kept as a FLAG: the cautious
  * reading of something unread is that an engineer should look at it.
@@ -222,6 +236,8 @@ export function normalizeClash(body) {
       hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
       // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
       cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
+      pictureSheet: pictureSheet(i),
+      pictureKey: typeof i.picture_key === 'string' ? i.picture_key : '',
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
       // a long list: the server marks the places past the first ones, by consequence
@@ -262,7 +278,7 @@ export function normalizeClash(body) {
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
-        hasCrop: true, cropKey: cropFingerprint(r.crop), spot: null, crosses: r.crosses === true,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), pictureKey: typeof r.picture_key === 'string' ? r.picture_key : '', spot: null, crosses: r.crosses === true,
         count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
@@ -408,13 +424,23 @@ const FINISHED_RULES = [
   [/structure step produced no rows|nothing to compare plumbing with/i,
     'The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
     'If the structural drawings are not in this job, add them and read the drawings again. Otherwise ask the office.'],
+  [/not run: no (structural|architect's) plan with a floor in its title was found: (.+)$/i,
+    (m) => `None of the ${m[1].toLowerCase()} plans says in its title which floor it is: ${m[2].replace(/\.$/, '')}.`,
+    'Ask the office to check the titles of these drawings.'],
+  [/not run: no architect's plan was found in this set/i,
+    "No architect's floor plan was found in this set, so the other drawings could not be laid on one.",
+    "Add the architect's floor plans and read the drawings again."],
+  [/not run: no structural plan could be put on its architect's plan/i,
+    "None of the structural plans could be laid on the architect's plan of the same floor.",
+    'Ask the office to check the floors in the titles of these drawings.'],
 ];
+const said = (text, m) => (typeof text === 'function' ? text(m) : text);
 
 /** { why, next } when a finished reading gave this reason and waiting will not change it; otherwise null. */
 export function permanentReason(reason) {
   const raw = rawReason(reason);
   const hit = FINISHED_RULES.find(([re]) => re.test(raw));
-  return hit ? { why: hit[1], next: hit[2] } : null;
+  return hit ? { why: said(hit[1], raw.match(hit[0])), next: hit[2] } : null;
 }
 
 export const FALLBACK_REASON = 'This part could not be worked out from the drawings. Read the drawings again, or ask the office.';
@@ -432,8 +458,10 @@ const REASON_RULES = [
   // nothing to compare plumbing with"). That is about what the reading got, not about what the drawings hold
   // (a concrete building has shear walls, not steel), so it does not say "no steel".
   [/structure step produced no rows|nothing to compare plumbing with/i, 'The structural drawings could not be read for walls and braces, so there is nothing to check the pipes against yet.'],
+  // The step that failed, with the drawings, when their titles say it (plan_sheet_kind.no_structure_why).
+  ...FINISHED_RULES.filter(([re]) => /not run: no/.test(re.source)).map(([re, why]) => [re, why]),
   // Any other way the check stopped: the drawings were read, the problem check itself did not run.
-  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
+  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with|not run: no (?:structural|architect's) plan))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
   [/no level marks are printed|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
@@ -503,7 +531,10 @@ export function plainReasons(reason) {
   // the engineer's note in brackets at the end is not part of the sentence
   if (ALREADY_PLAIN.test(raw)) return [raw.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)$/, '')];
   const out = [];
-  for (const [re, text] of REASON_RULES) if (re.test(raw) && !out.includes(text)) out.push(text);
+  for (const [re, text] of REASON_RULES) {
+    const m = raw.match(re);
+    if (m && !out.includes(said(text, m))) out.push(said(text, m));
+  }
   return out.length ? out : [FALLBACK_REASON];
 }
 
@@ -830,6 +861,17 @@ export function disagreeLine(item) {
   return `Pipe ${m[1]} is drawn ${far} away from where the other floors show it. See drawing ${m[3]}.`;
 }
 
+// The part of a place's note that its lines and its detail do not say already ('' when they say all of it).
+function noteLeft(i) {
+  let note = plain(i.note);
+  if (!i.title) return note;
+  const said = [...(i.story || []).map(plain), ...(i.detail || []).flatMap((d) => [`${d.label}: ${plain(d.value)}`, plain(d.value)]), i.title, plain(i.place)]
+    .map((t) => String(t || '').trim().replace(/[.]+$/, '')).filter((t) => t.length > 2).sort((a, b) => b.length - a.length);
+  for (const t of said) note = note.split(t).join(' ');
+  note = note.replace(/\s+/g, ' ').replace(/(?:\s*[.;:,])+(?=\s|$)/g, '.').replace(/^[.\s]+/, '').trim();
+  return note.split(/\s+/).filter((w) => /[a-z]{2}/i.test(w)).length >= 3 ? note : '';
+}
+
 /** The lines under an item's "Details" tap. Only what the server sent, and none of the engineers' own working notes. */
 export function itemDetails(item) {
   const rows = [];
@@ -845,11 +887,12 @@ export function itemDetails(item) {
   if (i.where && !i.title) rows.push({ label: 'Where', value: whereWords(i) });
   if (pipes && !i.title) rows.push({ label: 'Pipes here', value: pipes });
   if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
-  if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
+  if (i.sheets && i.sheets.length && !rows.some((r) => r.label === 'Sheets')) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
   if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
   if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
-  if (i.note && !/^flag for engineer|\bmargins?\b|->/i.test(i.note)) rows.push({ label: 'Note', value: plain(i.note) });
+  const note = noteLeft(i);
+  if (note && !/^flag for engineer|\bmargins?\b|->/i.test(i.note)) rows.push({ label: 'Note', value: note });
   return rows;
 }
 
@@ -868,17 +911,23 @@ export function floorCount(g) {
 /**
  * Items grouped by floor, lowest floor first; inside a floor the ones to check
  * come first. [{ level, label, flags, fine, items }]. `building`: the floors of the 3D building from the bottom up, when it is there: it
- * knows where a mezzanine really is.
+ * knows where a mezzanine really is. `every`: the whole list when `items` are only its first places, so that a heading says of how many.
  */
-export function groupByFloor(items, building = []) {
+export function groupByFloor(items, building = [], every) {
   if ((items || []).length && items.every((i) => i.title)) {
     // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
     const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
     const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
     const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
-    return [eng.length ? { level: null, label: `Needs an engineer (${everyPlace(eng).length})`, items: eng } : null,
-            site.length ? { level: null, label: `Check on site (${everyPlace(site).length})`, items: site } : null,
-            diff.length ? { level: null, label: `Where the plans differ (${everyPlace(diff).length})`, items: diff } : null].filter(Boolean);
+    // a heading over the first few says of how many: the rest are under "More places"
+    const count = (shown, status) => {
+      const n = everyPlace(shown).length;
+      const of = everyPlace((every || items).filter((i) => i.status === status)).length;
+      return of > n ? `${n} of ${of}` : `${n}`;
+    };
+    return [eng.length ? { level: null, label: `Needs an engineer (${count(eng, CLASH_STATUS.flag)})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${count(site, CLASH_STATUS.withinTolerance)})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${count(diff, CLASH_STATUS.planDifference)})`, items: diff } : null].filter(Boolean);
   }
   const by = new Map();
   for (const it of items || []) {

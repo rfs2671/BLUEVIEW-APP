@@ -414,8 +414,10 @@ class _Set:
             self.looked[f].add(str(r.get("plumbing_page_id")))
         enter = lambda x, y, what, tag=None: self.book.enter(f, r.get("plumbing_page_id"), r.get("plumbing_sheet"), None if x is None else (x, y), what, tag)
         turned = r.get("turned") or ()                 # a pipe that turns down is drawn open: a ring with a gap, on its line, at a pipe's size
-        self.round_marks[f] += max(int(r.get("other_round") or 0) - len(r.get("other_at") or ()) - len(turned), 0)
-        self.others[f] += [enter(u["x"], u["y"], "round mark") for u in r.get("other_at") or ()]
+        bent = {(round(s["x"], 1), round(s["y"], 1)) for s in turned}        # they are among `other_at` too: each is one mark, a pipe
+        rest = [u for u in r.get("other_at") or () if (round(u["x"], 1), round(u["y"], 1)) not in bent]
+        self.round_marks[f] += max(int(r.get("other_round") or 0) - len(rest) - len(turned), 0)
+        self.others[f] += [enter(u["x"], u["y"], "round mark") for u in rest]
         lost = r.get("tags_lost")
         for kind, say in (("unread", "a pipe is drawn here and {why}"), ("unproven", "a round mark is drawn here, and {why}"), ("labels_alone", "the plan letters {text} here, and {why}"),
                           ("tags_lost", "a riser tag is drawn here, and {why}")):

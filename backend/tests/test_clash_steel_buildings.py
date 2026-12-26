@@ -108,7 +108,8 @@ def payload(structure, plumbing, plans=None, floors="123", labels=None, fail=Fal
         return plans.get(ref["page_id"]) or Page()
     res = C.check_gated(structure, plumbing, pages, page_tracks=tracks)
     facts = {"labels": {f"a{f}": labels or [] for f in floors}, "dates": {}, "notes": []}
-    res["more"] = C.more_checks(res, structure=structure, plumbing=plumbing, pages=pages, page_tracks=tracks, facts=facts, open_page=open_page)
+    res["more"] = C.more_checks(res, structure=structure, plumbing=plumbing, pages=pages, page_tracks=tracks, facts=facts, open_page=open_page,
+                               scales={f"a{f}": 1.5 for f in floors})            # 1/4 in = 1 ft, as every plan here is drawn
     rows = json.loads(json.dumps(C.pass_rows(res, project_id="p", company_id="c", now=datetime(2026, 12, 23, tzinfo=timezone.utc)), default=str))
     return C.route_payload(rows), res
 
