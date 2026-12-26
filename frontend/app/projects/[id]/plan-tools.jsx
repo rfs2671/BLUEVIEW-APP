@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {
-  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, CloudOff, Download, RefreshCw, X,
+  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, CloudOff, Download, PencilRuler, RefreshCw, X,
 } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
@@ -28,6 +28,7 @@ import BetaLine from '../../../src/components/BetaLine';
 import ScanNotice from '../../../src/components/ScanNotice';
 import { LABELS, downloadName } from '../../../src/utils/planWords';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
+import SleeveDrawing from '../../../src/components/SleeveDrawing';
 import ClashSpot from '../../../src/components/ClashSpot';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -59,6 +60,8 @@ import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 import { useCover } from '../../../src/hooks/useCover';
 import Only from '../../../src/components/Only';
 import { useTapFirst } from '../../../src/hooks/useTapFirst';
+import { fileNameOf, sleeveCard, wantedSet } from '../../../src/utils/sleeveDrawing';
+import { easternToday } from '../../../src/utils/dates';
 
 // Project -> Takeoff & Model, for somebody who has never used an app. The job's name
 // comes first. Then ONE next step in a big box (read the drawings / how far the
@@ -199,19 +202,21 @@ function useFollow(part, goingOn, look) {
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
 async function deliverWorkbook(projectId, name, projectName) {
+  // the sleeve drawing's files carry DRAFT in their name
+  const own = name.startsWith('sleeve-drawings/') ? fileNameOf(name, easternToday()) : null;
   if (Platform.OS === 'web') {
     const { blob } = await planToolsAPI.workbook(projectId, name);
     const url = window.URL.createObjectURL(blob);
     const a = window.document.createElement('a');
     a.href = url;
-    a.download = downloadName(projectName, name);
+    a.download = own || downloadName(projectName, name);
     a.click();
     window.setTimeout(() => window.URL.revokeObjectURL(url), 4000);
     return;
   }
   const token = await getToken();
   const base = apiClient.defaults.baseURL || '';
-  const target = `${FileSystem.cacheDirectory}${encodeURIComponent(downloadName(projectName, name))}`;
+  const target = `${FileSystem.cacheDirectory}${encodeURIComponent(own || downloadName(projectName, name))}`;
   const { uri, status } = await FileSystem.downloadAsync(
     `${base}/api/projects/${projectId}/${name}`, target, { headers: { Authorization: `Bearer ${token}` } });
   if (status !== 200) {
@@ -220,9 +225,11 @@ async function deliverWorkbook(projectId, name, projectName) {
     throw e;
   }
   if (!(await Sharing.isAvailableAsync())) throw new Error('sharing unavailable');
-  const pdf = name.endsWith('.pdf');
+  const file = name.split('?')[0];
+  const pdf = file.endsWith('.pdf');
   await Sharing.shareAsync(uri, pdf
-    ? { mimeType: 'application/pdf', UTI: 'com.adobe.pdf', dialogTitle: 'Save the PDF list' }
+    ? { mimeType: 'application/pdf', UTI: 'com.adobe.pdf', dialogTitle: own ? 'Save the PDF drawing' : 'Save the PDF list' }
+    : file.endsWith('.dxf') ? { mimeType: 'application/dxf', UTI: 'public.data', dialogTitle: 'Save the CAD file' }
     : { mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         UTI: 'org.openxmlformats.spreadsheetml.sheet', dialogTitle: 'Save the Excel list' });
 }
@@ -858,6 +865,10 @@ export default function ProjectPlanToolsScreen() {
   const [summaryPart, reloadSummary] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.takeoffSummary(projectId) : NOT_YET), [projectId, allowed]), isOnline,
     { key: kept('takeoff') });
+  // The sleeve drawing for the set picked below (its own first set until one is picked that it has).
+  const [sleeveSet, setSleeveSet] = useState(null);
+  const [sleevePart, reloadSleeves] = usePart(
+    useCallback(async () => (allowed ? planToolsAPI.sleeves(projectId, sleeveSet) : NOT_YET), [projectId, allowed, sleeveSet]), isOnline);
   // The questions box needs its list too: asked for now, beside the rest, not after the reading's answer has come.
   // Not while the drawings are being read: those questions would be about the old ones.
   useEffect(() => { if (who && !readingRunning(projectId)) spotAhead(who, projectId).catch(() => {}); }, [who, projectId]);
@@ -868,7 +879,7 @@ export default function ProjectPlanToolsScreen() {
   const [filesPart, reloadFiles] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.drawingFiles(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   // Every part of the page: after an outage the warnings must come back with the numbers.
-  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadFiles(); setLooks((n) => n + 1); };
+  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadSleeves(); reloadFiles(); setLooks((n) => n + 1); };
   const [looks, setLooks] = useState(0);      // the two parts that load by themselves load again when this changes
   // Coming back to this screen (after answering the questions) asks for the counts again: the new lengths show at once.
   const seenBefore = useRef(false);
@@ -913,9 +924,9 @@ export default function ProjectPlanToolsScreen() {
   useEffect(() => {
     if (!ends) return;
     const after = answersIn();
-    reloadModel({ after }); reloadClash({ after }); reloadSummary({ after }); reloadFiles();
+    reloadModel({ after }); reloadClash({ after }); reloadSummary({ after }); reloadSleeves({ after }); reloadFiles();
     setLooks((n) => n + 1);
-  }, [ends, reloadModel, reloadClash, reloadSummary, reloadFiles]);
+  }, [ends, reloadModel, reloadClash, reloadSummary, reloadSleeves, reloadFiles]);
 
   // Back from the questions, and something was answered there: the results and the questions box are asked for again, once
   // the last answer is in. If that one was not saved, it is said here: its own screen is gone.
@@ -939,10 +950,14 @@ export default function ProjectPlanToolsScreen() {
   const known = new Set();
   if (model && model.status === 'ready') model.tracks.forEach((t) => known.add(t.track));
   if (clash && clash.status === 'ready') clashTracks(clash.items).forEach((t) => known.add(t));
+  const sleeves = sleevePart.data;
+  ((sleeves && sleeves.sets) || []).forEach((s) => known.add(s.track));
   const sets = [...known];
   const [setKey, setSetKey] = useState(null);
   const activeSet = sets.includes(setKey) ? setKey : defaultSet(sets);
   const choices = setOptions(sets);
+  const sleeveWant = wantedSet(sleeves, activeSet);
+  useEffect(() => { if (sleeveWant && sleeves.set !== sleeveWant) setSleeveSet(sleeveWant); }, [sleeveWant, sleeves]);
 
   // ── the three cards ──────────────────────────────────────────────────────
   const reading = describePlanReading(readingPart.data);
@@ -952,6 +967,7 @@ export default function ProjectPlanToolsScreen() {
   const finished = readingPart.loadState === 'ok' && !!reading.hasData && !reading.running;
   const cardM = modelCard({ load: modelPart.loadState, model, finished });
   const cardP = problemsCard({ load: clashPart.loadState, clash, set: activeSet, finished });
+  const cardS = sleeveCard({ load: sleevePart.loadState, data: sleeves, running });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
   // Not from what was kept on this device: megabytes of a building that has changed since would come down for nothing.
   useWarmBuilding(cardM.canOpen && !modelPart.asOf ? track : null);
@@ -1022,6 +1038,11 @@ export default function ProjectPlanToolsScreen() {
   const tapProblems = () => {
     if (clashPart.loadState === 'failed' || clashPart.loadState === 'offline') { reloadClash(); return; }
     if (cardP.canOpen) toggle('problems');
+  };
+
+  const tapSleeves = () => {
+    if (sleevePart.loadState === 'failed' || sleevePart.loadState === 'offline') { reloadSleeves(); return; }
+    if (cardS.canOpen) toggle('sleeves');
   };
 
   // ── reading the drawings: the one next step ──────────────────────────────
@@ -1165,6 +1186,17 @@ export default function ProjectPlanToolsScreen() {
         <ProblemsPanel clash={clash} set={panelSet} colors={colors}
                        onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} onShow={showInView}
                        floors3d={floors3d} onSee={see3d} />
+      </OpenPanel>
+    </View>
+  ) : null;
+
+  const panelSleeves = drawn && openPanel === 'sleeves' && cardS.canOpen && sleeves ? (
+    <View style={[styles.fullWidth, isDesktop && styles.last]}>
+      <OpenPanel title="Sleeve drawing" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+                 icon={<PencilRuler size={26} color={colors.primary} />}>
+        <SleeveDrawing key={String(sleeves.set)} projectId={projectId} data={sleeves} set={sleeves.set} online={isOnline}
+                       from={choices.length > 1 ? trackLabel(sleeves.set) : ''}
+                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} />
       </OpenPanel>
     </View>
   ) : null;
@@ -1325,7 +1357,22 @@ export default function ProjectPlanToolsScreen() {
                 ) : null}
               </ResultTile> : null}
               {panelProblems}
+
+              {drawn || isDesktop ? <ResultTile
+                icon={(c) => <PencilRuler size={26} color={c} />}
+                title="Sleeve drawing"
+                meaning="Where the holes for the pipes go, floor by floor. A draft for the engineer."
+                card={cardS}
+                note={dateNote(cardS, sleevePart)}
+                open={cardS.canOpen && sleevePart.loadState === 'ok' ? openCard === 'sleeves' : undefined}
+                openWord="See the drawing"
+                closeWord="Close the drawing"
+                onPress={cardS.canOpen || ['failed', 'offline'].includes(sleevePart.loadState) ? tapSleeves : undefined}
+                colors={colors}
+              /> : null}
+              {panelSleeves}
             </View>
+
 
             {/* places where the drawings contradict themselves, each with its picture */}
             {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}

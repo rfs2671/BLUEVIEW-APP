@@ -33,6 +33,8 @@ from bson import ObjectId
 import httpx
 import asyncio
 import contextvars
+import weakref
+from contextlib import asynccontextmanager
 import difflib
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -18744,6 +18746,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_reading_files",
     "plan_file_summaries",
     "plan_page_tries",
+    # The sleeve drawing: what a reading keeps for it, and a person's hole rule and answers (lib/plan_sleeve_store.py).
+    "plan_sleeve_drawings", "plan_sleeve_answers",
 ]
 
 
@@ -70774,6 +70778,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 logger.exception("plan clash %s failed: %r", pid, e)
                 clash_rows, clash_flags, clash_company = [], [], None
                 clash_failure = f"{type(e).__name__}: {str(e)[:200] or 'no detail'}"
+        # THE SLEEVE DRAWING (lib.plan_sleeve_store), while the PDFs are still here: what a floor's sleeve sheet is made from, kept so that no
+        # drawing is opened when one is looked at. Read in a process of its own. The job's own sleeve sheet goes along apart from the rest and is
+        # only laid beside a finished floor. Own collection; a failure leaves the marker and the earlier drawing, and never sinks the pass.
+        from lib import plan_sleeve_store as _slv
+        sleeve_docs, sleeve_failure = [], None
+        try:
+            _t_slv = _time.monotonic()
+            sleeve_docs = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp)
+            logger.info("plan sleeve drawing %s: %d rows in %.1fs", pid, len(sleeve_docs), _time.monotonic() - _t_slv)
+        except Exception as e:
+            logger.exception("plan sleeve drawing %s failed: %r", pid, e)
+            sleeve_failure = type(e).__name__
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):
@@ -70822,6 +70838,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["clash_written"] = await _write_clash_rows(pid, clash_rows, failure=clash_failure,
                                                         company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
+    try:
+        summary["sleeve_drawing_written"] = await _write_sleeve_drawing(pid, sleeve_docs, sleeve_failure, cid3)
+    except Exception as e:                  # the other rows stand on their own
+        logger.exception("plan sleeve drawing %s not stored: %r", pid, e)
     try:
         summary["set_questions"] = await _store_set_questions(
             pid, set_questions, opening_rows, actor or "system:glyph_pass", health)
@@ -71576,6 +71596,24 @@ async def _write_model3d_rows(project_id: str, rows: List[dict]) -> int:
     now = datetime.now(timezone.utc)
     await db[COLLECTION].insert_many([dict(r, project_id=pid, created_at=now) for r in rows])
     return len(rows)
+
+
+async def _write_sleeve_drawing(project_id: str, docs: List[dict], failure: Optional[str], company_id: Any = None) -> int:
+    """Replace what the sleeve drawing is made from with one pass's (lib.plan_sleeve_store.COLLECTION). A pass whose step failed leaves the earlier
+    rows and one marker. A person's rule and answers are in another collection and are never touched here."""
+    from lib import plan_sleeve_store as _slv
+    from bson.binary import Binary
+    pid = str(project_id)
+    now = datetime.now(timezone.utc)
+    if failure:
+        await db[_slv.COLLECTION].delete_many({"project_id": pid, "record_type": _slv.R_FAILED})
+        await db[_slv.COLLECTION].insert_one({"project_id": pid, "company_id": company_id, "record_type": _slv.R_FAILED, "reason": failure, "created_at": now})
+        return 0
+    run = uuid.uuid4().hex
+    if docs:                                # the new rows are in before the old ones go: a screen that reads meanwhile finds one whole set
+        await db[_slv.COLLECTION].insert_many([dict(d, data=Binary(d["data"]), project_id=pid, company_id=company_id, run=run, created_at=now) for d in docs])
+    await db[_slv.COLLECTION].delete_many({"project_id": pid, "run": {"$ne": run}})
+    return len(docs)
 
 
 async def _write_clash_rows(project_id: str, rows: List[dict], failure: Optional[str] = None,
@@ -95649,6 +95687,297 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
         headers={"Content-Disposition":
                  _plan_words.attachment(name, "Problems to check", now.strftime("%Y-%m-%d"), "xlsx")},
     )
+
+
+# ── THE SLEEVE DRAWING (lib.plan_sleeve_store): per floor a sheet for the engineer to review, a schedule and a drawing file. Made from what the
+# reading kept; no drawing is opened here, and the work is done in threads. Same access rule as the takeoff, the 3D model and the clash list.
+
+_SLEEVE_FLOORS: "OrderedDict[tuple, dict]" = OrderedDict()
+_SLEEVE_SHEETS: "OrderedDict[tuple, dict]" = OrderedDict()
+_SLEEVE_PICTURES: "OrderedDict[tuple, dict]" = OrderedDict()
+_SLEEVE_ONE_AT_A_TIME = asyncio.Semaphore(2)          # two drawings at most are laid out at once, whoever asks
+_SLEEVE_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _sleeve_turn(project_id: str, done):
+    """One job's drawing is made once, however many screens ask for it; another job does not wait for it. `done()`: it is there already, nothing to wait for."""
+    if done():
+        yield
+        return
+    lock = _SLEEVE_LOCKS.get(project_id)
+    if lock is None:
+        lock = _SLEEVE_LOCKS[project_id] = asyncio.Lock()
+    async with lock:
+        if done():
+            yield
+            return
+        async with _SLEEVE_ONE_AT_A_TIME:
+            yield
+
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class SleeveRuleBody(BaseModel):
+    """add_in: how many inches the hole is larger than the pipe; null goes back to the drawings' own rule. Who and when are the server's."""
+    add_in: Optional[float] = None
+
+
+class SleeveAnswerBody(BaseModel):
+    """id: the question's. value: "yes" / "no", "all" / "none", a list of the picked places' ids, or null to ask again."""
+    id: str = Field(max_length=80)
+    value: Union[None, str, List[str]] = None
+
+
+async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
+    """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    pid = str(project_id)
+    rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
+                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1}).to_list(50)
+    held = sorted((r for r in rows if r.get("record_type") == _slv.R_INPUT), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    held = [r for r in held if r.get("run") == held[0].get("run")]
+    if not held:
+        return {"status": "failed" if rows else "not_ready"}
+    names = sorted((str(r.get("track") or "filed") for r in held), key=lambda t: (t != "filed", t))
+    if track is not None and track not in names:
+        raise HTTPException(status_code=404, detail="That set of drawings has no sleeve drawing")
+    track = track or names[0]
+    run, made = held[0].get("run"), held[0].get("created_at")
+    person = await db[_slv.ANSWERS].find_one({"project_id": pid}) or {}
+    proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
+    made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
+    meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
+    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
+    out = {"status": "ready", "person": person, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+           "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
+    async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
+        if key not in _SLEEVE_FLOORS:
+            row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track, "run": run})
+            if row is None:                 # a new reading came in between
+                raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
+            beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
+
+            def _build():
+                held = _slv.unpack(row["data"])
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, project_id=pid, track=track, made_at=made_at)
+                return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
+            _lru_put(_SLEEVE_FLOORS, key, await asyncio.to_thread(_build), 6)
+        _SLEEVE_FLOORS.move_to_end(key)
+        out.update(_SLEEVE_FLOORS[key])
+    return out
+
+
+async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tuple[dict, dict]:
+    got = await _sleeve_floors(project_id, track)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    doc = next((d for d in got["docs"] if str(d["floor"]["key"]) == floor), None)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="That floor is not in the plumbing drawings")
+    return got, doc
+
+
+async def _sleeve_under(got: dict, doc: dict) -> Dict[str, bytes]:
+    from lib import plan_sleeve_store as _slv
+    ids = _slv.under_ids(doc)
+    rows = await db[_slv.COLLECTION].find({"project_id": got["key"][0], "record_type": _slv.R_UNDER, "track": got["track"], "run": got["run"], "page_id": {"$in": ids}}).to_list(60)
+    return {r["page_id"]: bytes(r["data"]) for r in rows}
+
+
+async def _sleeve_sheet(got: dict, doc: dict) -> dict:
+    """One floor's file with the box of its plan, made once for each reading, rule and answer."""
+    from lib import plan_sleeve_store as _slv
+    key = got["key"] + (str(doc["floor"]["key"]),)
+    async with _sleeve_turn(got["key"][0], lambda: key in _SLEEVE_SHEETS):
+        if key not in _SLEEVE_SHEETS:
+            under = await _sleeve_under(got, doc)
+            _lru_put(_SLEEVE_SHEETS, key, await asyncio.to_thread(_slv.drawn, doc, under, got["meta"]), 40)
+        _SLEEVE_SHEETS.move_to_end(key)
+        return _SLEEVE_SHEETS[key]
+
+
+def _sleeve_file(content: bytes, kind: str, got: dict, what: str, ext: str) -> Response:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{got['meta']['project']}_{what}").strip("_") or "project"
+    return Response(content=content, media_type=kind, headers={"Content-Disposition": f'attachment; filename="Levelog_sleeves_DRAFT_{safe}.{ext}"'})
+
+
+def _sleeve_xlsx(docs: List[dict], meta: dict) -> bytes:
+    import io as _io
+    from lib import plan_sleeve_xlsx as _x
+    buf = _io.BytesIO()
+    _x.workbook(docs, meta).save(buf)
+    return buf.getvalue()
+
+
+def _signed_name(user: Any) -> str:
+    who = str((user or {}).get("full_name") or (user or {}).get("name") or (user or {}).get("email") or "")
+    if not who:
+        raise HTTPException(status_code=422, detail="the signed-in account has no name to answer under")
+    return who
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floors that have a sleeve drawing, the rule for the size of the holes, and what needs a decision. `status` is "not_ready" until a reading has
+    kept what the drawing is made from. A DRAFT FOR ENGINEER REVIEW, never more."""
+    from lib import plan_sleeve_store as _slv
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        return {"status": got["status"], "floors": [], "sets": []}
+    out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
+    out["last_reading_failed"] = got["failed_since"]
+    return out
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/rule",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=Depends(get_project_admin_user)):
+    """How much larger than the pipe the hole is, for the whole project; null goes back to the drawings' own rule. The one it replaces stays on `history`."""
+    from lib import plan_sleeve_store as _slv
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_rule(d, body.add_in, by, at), current_user)
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """One question of one floor answered, or asked again (null)."""
+    from lib import plan_sleeve_store as _slv
+    _got, doc = await _sleeve_floor(project_id, floor, set)
+    q = next((q for q in doc["questions"] if q["id"] == body.id and q["id"] != "hole_rule"), None)
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer(d, q, body.id, body.value, by, at, floor), current_user)
+
+
+async def _sleeve_person(project_id: str, change, user) -> dict:
+    """A person's rule or answer stored with who and when. Two people at once: the second is told, nothing is lost."""
+    from lib import plan_sleeve_store as _slv
+    from pymongo.errors import DuplicateKeyError
+    pid, who = str(project_id), _signed_name(user)
+    old = await db[_slv.ANSWERS].find_one({"project_id": pid})
+    try:
+        new = change({k: v for k, v in (old or {}).items() if k != "_id"}, who, datetime.now(timezone.utc).isoformat())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    new["project_id"] = pid
+    try:
+        if old is None:
+            await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
+            lost = False
+        else:
+            lost = not (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count
+    except DuplicateKeyError:
+        lost = True
+    if lost:
+        raise HTTPException(status_code=409, detail="Somebody else just changed this. Look again and answer once more.")
+    return {"ok": True, "changed_at": new["changed_at"]}
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/all/sheets.pdf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_sheets_pdf(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """Every floor's sheets in one file, the list of the floors without one last. Floor by floor, so that other people's screens get their turn in between."""
+    from lib import plan_sleeve_store as _slv
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    empty = [d for d in got["docs"] if _slv.nothing_to_draw(d)]
+    files = [(await _sleeve_sheet(got, d))["pdf"] for d in got["docs"] if d not in empty]
+    if empty or got["unnamed"] or not files:
+        files.append(await asyncio.to_thread(_slv.cover, empty, dict(got["meta"], unnamed_sheets=got["unnamed"])))
+    return _sleeve_file(await asyncio.to_thread(_slv.joined, files), "application/pdf", got, "all_floors", "pdf")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/all/schedule.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """Every floor's sleeves in one workbook."""
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, got["docs"], got["meta"]), _XLSX, got, "all_floors", "xlsx")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """One floor in words: what the engineer must decide, what is not placed and why, the questions, the schedule."""
+    from lib import plan_sleeve_store as _slv
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _slv.floor_payload(doc, got["person"])
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|beside)$"), page: int = Query(1, ge=1, le=40),
+                             large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
+    `yes_no`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    from lib.plan_sleeve_pdf import write as _write
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large)
+    if ck in _SLEEVE_PICTURES:
+        _SLEEVE_PICTURES.move_to_end(ck)
+        return _SLEEVE_PICTURES[ck]
+    wide = 4200 if large else 1600
+    if view in ("ends", "yes_no"):
+        places = _slv.places_of(doc, view)
+        if not places:
+            raise HTTPException(status_code=404, detail="There is nothing to show for this question")
+        under = await _sleeve_under(got, doc)
+
+        def _render():
+            pg = _sheet.ends_page(doc, under, places)
+            return (*_sheet.picture(_write([pg], "Question", _sheet.DRAFT), 0, wide), 1, "Question") if pg else None
+    elif view == "beside":
+        under = await _sleeve_under(got, doc)
+
+        def _render():
+            pg = _sheet.beside_page(doc, under, got["meta"])
+            return (*_sheet.picture(_write([pg], "Beside the job's sleeve sheet", _sheet.DRAFT), 0, wide), 1, "Beside the job's sleeve sheet") if pg else None
+    else:
+        made = await _sleeve_sheet(got, doc)
+        n = len(made["titles"])
+        if page > n:
+            raise HTTPException(status_code=404, detail="There is no such sheet")
+
+        def _render():
+            box = made["plan"] if view == "plan" else None
+            return (*_sheet.picture(made["pdf"], page - 1 if view == "sheet" else 0, wide, box), n, made["titles"][page - 1 if view == "sheet" else 0])
+    done = await asyncio.to_thread(_render)
+    if done is None:
+        raise HTTPException(status_code=404, detail="There is no plan of this floor to show")
+    png, w, h, n, title = done
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "pages": n, "title": title, "draft": _sheet.DRAFT}
+    _lru_put(_SLEEVE_PICTURES, ck, out, 48)
+    return out
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/sheet.pdf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_sheet_pdf(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor's sheets at the plan's own scale."""
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _sleeve_file((await _sleeve_sheet(got, doc))["pdf"], "application/pdf", got, doc["floor"]["label"], "pdf")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/schedule.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_schedule(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor's sleeves as a workbook."""
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, [doc], got["meta"]), _XLSX, got, doc["floor"]["label"], "xlsx")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/drawing.dxf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_dxf(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor for a CAD program: grid lines, sleeves, tags and dimensions on their own layers, one unit to the inch."""
+    from lib import plan_sleeve_dxf as _dxf
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _sleeve_file(await asyncio.to_thread(_dxf.dxf, doc, got["meta"]), "application/dxf", got, doc["floor"]["label"], "dxf")
 
 
 class PlanSettingsBody(BaseModel):

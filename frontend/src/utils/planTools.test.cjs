@@ -521,7 +521,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   const page = read('app/projects/[id]/plan-tools.jsx');
   const parts = [...page.matchAll(/const \[\w+, (reload\w+)\] = usePart\(/g)].map((m) => m[1]);
   const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
-  ok(parts.length === 6 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
+  ok(parts.length === 7 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
   ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
   ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
     && /\[(projectId, allowed(, who, key)?|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');

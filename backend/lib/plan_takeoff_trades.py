@@ -1580,8 +1580,9 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
             continue
         # rows an earlier pass stored twice (one tag circle drawn as two identical paths, Baily's plumbing
         # plans) are one stack: the same sheet, tag position, leader and status
+        # (the same tag on ANOTHER architect's plan is the same pipe on another floor: a sheet titled for floors 2-3 is laid on both)
         k = (r.get("track"), r.get("plumbing_page_id"), tuple(r.get("tag_at") or ()), tuple(r.get("stack_at") or ()),
-             tuple(r.get("leader_tip") or ()), r.get("status"), r.get("level"), tuple(r.get("floors") or ()))
+             tuple(r.get("leader_tip") or ()), r.get("status"), r.get("level"), tuple(r.get("floors") or ()), r.get("arch_sheet"))
         if r.get("tag_at") and k in seen:
             continue
         seen.add(k)
@@ -1621,7 +1622,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
                                  label, None, "ea", "split-circle tag voted OCR + leader to pipe circle",
                                  source, f"registration: {_reg_text(r.get('registration'))}", REFUSED, "", why))
             continue
-        k = (label, track, psheet, tag, tuple(r.get("floors") or ()))
+        k = (label, track, psheet, tag, tuple(r.get("floors") or ()), str(r.get("arch_sheet") or ""))
         a = agg.setdefault(k, {"n": 0, "level": level, "on": r.get("typical_plan"), "source": source, "reg": r.get("registration"),
                                "arch": r.get("arch_sheet"), "sys": r.get("tag_system"),
                                "drawn": set(), "aim": 0.0})
@@ -1629,7 +1630,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
         a["apart"] = a.get("apart") or r.get("drawn_elsewhere")
         a["drawn"].add(r.get("pipe_drawn") or "?")
         a["aim"] = max(a["aim"], r.get("aim_off_pt") or 0.0)
-    for (label, track, psheet, tag, on), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]), kv[0][4])):
+    for (label, track, psheet, tag, on, _arch), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]), kv[0][4:])):
         many = tuple(f.replace("FLOOR_", "") for f in on) if len(on) > 1 else ()         # one drawing, a location on each floor it names
         riser = cross_ids.get(tag, {}).get("risers") or []
         rtxt = ("on riser diagram " + ", ".join(f"{s} x{n}" for s, n in riser)) if riser else "no riser diagram entry"
