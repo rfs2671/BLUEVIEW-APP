@@ -106,6 +106,7 @@ class TheLayersOfAWall(unittest.TestCase):
         self.assertEqual(asked(rows), [])
         self.assertEqual(feet(rows), {"3": 36.0})
         self.assertEqual([(l.held_lf, "drawn against a wall that is counted" in l.held_why) for l in held(rows)], [(24.0, True)])
+        self.assertTrue(all(len(l.held_why) < 75 for l in held(rows)))         # (the sheet of what is not counted has short reasons)
         # an answer stored before this rule adds nothing, and is not lost without a word
         old = say({}, next(u for u in raised(rows) if u["kind"] == lq.THICK), "yes", choice="3", who="Ann")
         self.assertEqual(feet(rows, old), {"3": 36.0})

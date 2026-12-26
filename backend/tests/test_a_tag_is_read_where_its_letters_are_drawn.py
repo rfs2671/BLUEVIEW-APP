@@ -88,3 +88,21 @@ def test_a_round_ended_tag_is_one_shape_however_its_ends_are_cut_into_curves():
     ws, dr = [t[0] for t in tags], [d for t in tags for d in t[1]]
     got = pts.tag_symbols(SimpleNamespace(drawings=dr, width=2000.0, height=2000.0), boxes=ws)["symbols"]
     assert [(s["text"], s["shape"]) for s in got] == [("W-8", "rect")] * 4, [(s["text"], s["shape"]) for s in got]
+
+
+def _square(mark, cx, cy, r=3.0, w=5.5, h=6.0):
+    """A mark in a box with small round corners, each side and each corner a piece of its own."""
+    k, dr = 0.4477 * r, []
+    for a, b in (((w - r, h), (r - w, h)), ((w, h - r), (w, r - h))):
+        dr += [_d([("l", *[(cx + z * p, cy + z * q) for p, q in (a, b)])]) for z in (1, -1)]
+    dr += [_d([("c", *[(cx + u * p, cy + v * q) for p, q in ((w - r, h), (w - k, h), (w, h - k), (w, h - r))])]) for u in (1, -1) for v in (1, -1)]
+    return (mark, cx - 1.9, cy - 3.0, cx + 1.9, cy + 3.0, "ltr"), dr
+
+
+def test_a_box_with_rounded_corners_is_not_made_one_with_a_round_ended_tag():
+    """The two are told apart by their shape: a number in a box unlike the sheet's door tags may be a note's."""
+    word, dr = _square("3", 300, 300)
+    oval, od = tag("W-15", 600, 300, over=1.0)
+    got = pts.tag_symbols(SimpleNamespace(drawings=dr + od, width=2000.0, height=2000.0), boxes=[word, oval])["symbols"]
+    shapes = {s["text"]: s["shape"] for s in got}
+    assert set(shapes) == {"3", "W-15"} and shapes["3"] != shapes["W-15"], shapes

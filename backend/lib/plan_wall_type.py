@@ -177,7 +177,7 @@ class Read:
         else:
             why = (f"{mine}It is drawn against a wall {there}: its layers, or two walls side by side, the drawing does not say which. "
                    "The stretch is counted once, there")
-            say = "drawn against a wall that is " + ("asked about" if how == "asked" else "counted") + ": one wall's layers or two walls, the drawing does not say"
+            say = "drawn against a wall that is " + ("asked about" if how == "asked" else "counted") + ", maybe its layer"
         if t.whole:
             return s._replace(why=why, held={"key": "once", "say": say, "open": how == "asked"})
         return s._replace(less=(t.lf, t.open_lf), less_why=why, less_say=say)

@@ -531,6 +531,23 @@ def _inked(drawings) -> Dict[Tuple[int, int], List[Tuple[float, float, float, fl
     return out
 
 
+CORNER_PT = 12.0     # a curve wider than this is no tag's rounded corner: the narrowest door's swing at 1/8" is half as wide again
+
+
+def _followed(items) -> bool:
+    """Is this piece's outline taken along its curves? Yes for the round end of a tag (nothing but curves, and it leaves
+    the way it came: a half turn), and for a curve too wide to be the rounded corner of one (a door's swing). A small
+    corner turns a quarter and is told from its ends: a box with rounded corners is not made one with a round-ended tag."""
+    if any(it[0] == "c" and max(abs(it[4][0] - it[1][0]), abs(it[4][1] - it[1][1])) > CORNER_PT for it in items):
+        return True
+    if not items or any(it[0] != "c" for it in items):
+        return False
+    a, b = items[0], items[-1]
+    u, v = (a[2][0] - a[1][0], a[2][1] - a[1][1]), (b[4][0] - b[3][0], b[4][1] - b[3][1])
+    m = math.hypot(*u) * math.hypot(*v)
+    return m > 0 and (u[0] * v[0] + u[1] * v[1]) / m < -0.9
+
+
 def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
     """Symbols drawn as several dark pieces whose ends meet: the connected
     pieces around a label word, when together they enclose the word's whole
@@ -559,9 +576,10 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
                 pts += [it[1], it[2]]
             elif it[0] == "c":
                 ends += [it[1], it[4]]
-                # (along the curve too: from its two ends alone the round cap of one tag passes for corners and that of the next for a circle)
-                pts += [tuple(sum(k * p[j] for k, p in zip(((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3), it[1:5])) for j in (0, 1))
-                        for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
+                pts += [it[1], it[4]]
+        if _followed(d["items"]):       # (along the curve too: from the ends of its curves alone the round end of one tag passes for corners and that of the next for a circle)
+            pts += [tuple(sum(k * p[j] for k, p in zip(((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3), it[1:5])) for j in (0, 1))
+                    for it in d["items"] if it[0] == "c" for t in (0.25, 0.5, 0.75)]
         if not ends:
             continue
         k = len(pieces)

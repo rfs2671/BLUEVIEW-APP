@@ -89,7 +89,7 @@ def test_a_window_inside_one_run_is_deducted_by_position():
 def test_a_wall_no_tag_reaches_is_a_type_not_shown_line_of_the_total():
     # 2026-12-23 (walls on any set, step 4): a wall no tag reaches is never typed by its look; its length is stated under
     # "Walls, type not shown", a line of the floor's total - no longer a refusal outside it
-    r = T.build(wall_rows=[wall("w1", "P2", 10.0), wall("w2", None, 7.5, status="untyped")])
+    r = T.build(wall_rows=[wall("w1", "P2", 10.0), wall("w2", None, 7.5, status="untyped", pieces=[[100.0, 400.0, 235.0, 416.0]])])   # (a wall of its own place)
     assert sorted((l.item, l.qty) for l in by(r.lines, "Gross")) == [("Wall type P2", 10.0), ("Walls, type not shown", 7.5)]
     assert not [l for l in r.refused if l.item == "Wall, no type"]
     tot = {(t.item, t.qty) for t in r.totals if t.basis.startswith("Gross")}
@@ -256,8 +256,8 @@ def test_a_structure_row_per_the_filed_set_is_marked_and_never_added_to_it():
 def test_the_workbook_has_the_trade_sheets_and_the_refusals_and_no_formula_errors():
     from openpyxl import load_workbook
     pieces = [[100.0, 100.0, 244.0, 116.0], [298.0, 100.0, 514.0, 116.0]]
-    walls = [wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), wall("w2", None, 4.0, status="untyped"),
-             wall("w3", None, 4.0, status="ambiguous")]
+    walls = [wall("w1", "P2", 27.0, opening=3.0, pieces=pieces), wall("w2", None, 4.0, status="untyped", pieces=[[100.0, 400.0, 172.0, 416.0]]),
+             wall("w3", None, 4.0, status="ambiguous", pieces=[[100.0, 600.0, 172.0, 616.0]])]
     records = [opening("B", [244.0, 100.0, 298.0, 160.0])]
     tk = X.build(records, wall_rows=walls, stack_rows=[stack("S-2"), stack("V-1", findings=["x"])],
                  structure_rows=[member("post", attrs={"size": "(2) 6J18"})])
