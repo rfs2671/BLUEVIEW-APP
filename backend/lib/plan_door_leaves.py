@@ -2790,6 +2790,58 @@ def led(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], p
     return out
 
 
+#: a leader to a wall is no longer than this (inches), and ends this near the wall's face (points)
+TO_WALL_IN, ON_WALL_PT = 72.0, 1.5
+
+
+def led_to_a_wall(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float) -> List[int]:
+    """A LEADER THAT ENDS IN A WALL SAYS THE TAG IS THE WALL'S (its type), not a door's: the places in `tags` of those that stand in
+    no doorway and have one line, and one only, that leaves them: it points at the tag's middle, runs from its outline across to a
+    wall's face, and ends at no door."""
+    lines, _grid, walls, weight = _leader_lines(page, ppi)
+    out = []
+    for j, t in enumerate(tags):
+        c, off = (t["x"], t["y"]), _leaves_tag(page, t, ppi)
+        if len(off) != 1 or any(_at_door(o, c, ppi) <= POINTS_AT_IN * ppi for o in found):
+            continue
+        for k, f in off:
+            e = max(lines[k][:2], key=lambda p: math.dist(p, f))
+            n = math.dist(e, f)
+            u = ((f[0] - e[0]) / n, (f[1] - e[1]) / n)
+            if n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0 or any(_at_door(o, f, ppi) <= POINTS_AT_IN * ppi for o in found):
+                continue
+            faces = [(a, b) for a, b, w, m in walls.near(f, WALL_THICK_IN * ppi) if w >= weight and m >= 18.0 * ppi
+                     and abs((b[0] - a[0]) * u[0] + (b[1] - a[1]) * u[1]) <= 0.5 * m]
+            at = [w for w in faces if _seg_dist(f, *w) <= ON_WALL_PT]
+            if any(WALL_LEAST_IN * ppi <= abs(_along(f, *w)[1]) <= WALL_THICK_IN * ppi and _seg_dist(f, *w) <= (WALL_THICK_IN + 1) * ppi
+                   and abs((w[1][0] - w[0][0]) * (v[1][1] - v[0][1]) - (w[1][1] - w[0][1]) * (v[1][0] - v[0][0])) <= 0.07 * math.dist(*w) * math.dist(*v)
+                   for v in at for w in faces):
+                out.append(j)
+                break
+    return out
+
+
+def on_the_door(o: Dict[str, Any], p: Point, ppi: float) -> bool:
+    """`p` stands ON the door: on a leaf, in its swing, or in the square its leaf and its doorway make; for a door that has no swing,
+    beside its leaf, no further than a part of its width."""
+    if any(_in_the_swing(p, h, r + 3 * ppi, *ends) for h, r, ends in o.get("arcs") or []):
+        return True
+    for lf in o["leaves"]:
+        if _seg_dist(p, lf["a"], lf["b"]) <= (3.0 * ppi if lf.get("hinge") else 0.4 * lf["len"]):
+            return True
+        shut = _closed_line(lf)
+        if shut:
+            h = shut[0]
+            tip = max((lf["a"], lf["b"]), key=lambda e: math.dist(e, h))
+            v, w = ((q[0] - h[0], q[1] - h[1]) for q in (tip, shut[1]))
+            x = v[0] * w[1] - v[1] * w[0]
+            if abs(x) > 0.1 * math.hypot(*v) * math.hypot(*w):
+                s, t = ((p[0] - h[0]) * w[1] - (p[1] - h[1]) * w[0]) / x, (v[0] * (p[1] - h[1]) - v[1] * (p[0] - h[0])) / x
+                if -0.05 <= s <= 1.05 and -0.05 <= t <= 1.05:
+                    return True
+    return False
+
+
 def follow_leaders(page, found: Sequence[Dict[str, Any]], missed: Sequence[Dict[str, Any]], ppi: float
                    ) -> List[Dict[str, Any]]:
     """The tags of `missed` no leader ties to a door with no tag. A leader is one to three lines end to end, straight

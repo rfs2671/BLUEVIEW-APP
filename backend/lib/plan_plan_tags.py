@@ -616,6 +616,8 @@ def _printed_marks(page, marks: Sequence[str], tags: Sequence[Dict[str, Any]]) -
         for x, y in places:
             own = [w for w in boxes if abs((w[1] + w[3]) / 2 - x) <= 1 and abs((w[2] + w[4]) / 2 - y) <= 1]
             seen = next((t for t in tags if t["text"] == text and math.hypot(t["x"] - x, t["y"] - y) < 12), None)
+            if any(t.get("walled") and math.hypot(t["x"] - x, t["y"] - y) < pdl.SAME_TAG_PT for t in tags):
+                continue                                    # a wall's type, at the end of its leader
             if seen and seen.get("layer_kind") == "window" or _is_table_place(page, x, y) or popen._on_another_kind_of_tag_layer(page, x, y):
                 continue
             if own and psm.is_numeric(text) and pds.named_there(boxes, own[0][1:5]):
@@ -702,6 +704,84 @@ def _tags_not_read(page, found: Sequence[Dict[str, Any]], open_: Sequence[Dict[s
             at_[i].append((d, p))
     for i, got in at_.items():
         open_[i]["text_marks"] = list(dict.fromkeys(p["text"] for _d, p in got))
+
+
+def _walls_tags(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float) -> None:
+    """THE SAME LETTERS NAME THE WALLS: the tags drawn in an outline are the walls' ("walled") when most of the tags in that very
+    outline, named in the same form (a letter, a number, a letter and a number), have a leader that ends in a wall. They are no
+    door's marks, whatever door stands near them. One such line in an outline the doors' tags have as well says nothing: it may run
+    to a door that could not be read."""
+    mine = [t for t in tags if t.get("shape") and width_of(t["text"]) is None and t.get("layer_kind") != "door"]
+    led = {id(mine[j]) for j in dl.led_to_a_wall(page, found, mine, ppi)}
+    if not led:
+        return
+    looks: List[Tuple[Dict[str, Any], str, List[Dict[str, Any]]]] = []
+    for t in mine:
+        z = popen.outline_round(page, t["x"], t["y"], str(t["text"]))
+        form = re.sub(r"\d+", "9", re.sub(r"[A-Z]+", "A", str(t["text"]).upper()))
+        g = z and next((g for s, f, g in looks if f == form and popen.same_shape(z["shape"], s)), None)
+        if z and g is None:
+            looks.append((z["shape"], form, [t]))
+        elif z:
+            g.append(t)
+    for _s, _f, its in looks:
+        if 2 * sum(id(t) in led for t in its) >= len(its):
+            for t in its:
+                t["walled"] = True
+
+
+def _marks_within(page, found: Sequence[Dict[str, Any]], marks: Sequence[str], tags: Sequence[Dict[str, Any]],
+                  counted: Sequence[Tuple[str, Sequence[float]]], ppi: float) -> None:
+    """TWO TAGS THAT TOUCH ARE READ AS ONE, or as the words they share: a door whose tag is no listed mark may be of every listed mark
+    among the tag's words or printed at the tag or at the door, and in no other tag that was read ("marks_at")."""
+    odd = [o for o in found if o["tags"] and not o.get("removal") and str(o["tags"][0]["text"]) not in marks
+           and width_of(o["tags"][0]["text"]) is None and not psm.is_numeric(str(o["tags"][0]["text"]))]
+    if not odd or not marks:
+        return
+    walls = dl._walls_of(page, ppi)
+    used = [(t["text"], t["x"], t["y"]) for o in found for t in pdl._tag_of(o)] + [(m, p[0], p[1]) for m, p in counted]
+    free = [p for p in _printed_marks(page, marks, tags)
+            if not any(m == p["text"] and math.hypot(x - p["x"], y - p["y"]) < pdl.SAME_TAG_PT for m, x, y in used)]
+    for o in odd:
+        t = o["tags"][0]
+        b = t.get("box") or (t["x"], t["y"], t["x"], t["y"])
+        its = pdl.words_of(str(t["text"]), marks)
+        for p in free:
+            at = (p["x"], p["y"])
+            if b[0] - 2 <= at[0] <= b[2] + 2 and b[1] - 2 <= at[1] <= b[3] + 2 or dl.on_the_door(o, at, ppi) \
+                    or math.dist(at, (t["x"], t["y"])) <= ONE_TAG_PT and not dl.wall_between(at, o, walls):
+                its.append(p["text"])
+        o["marks_at"] = list(dict.fromkeys(its))
+
+
+def _last_look(page, doors_: Sequence[Dict[str, Any]], found: Sequence[Dict[str, Any]], marks: Sequence[str],
+               tags: Sequence[Dict[str, Any]], counted: Sequence[Tuple[str, Sequence[float]]], ppi: float) -> None:
+    """THE LAST GATE OF THE DOORS SAID TO HAVE NO TAG, whichever step let a word go: a door that has the words of a listed mark
+    standing ON it (on its leaf, in its swing, in its own square) has a tag that was not read ("text_marks"), unless they are
+    another door's tag. A plain number in an outline (a diamond) is a wall's, a window's or a note's, but in the outline a door's
+    tag has, or in one that stands on doors: on two or more, and as often as elsewhere."""
+    rest = [o for o in doors_ if not (o["tags"] or o.get("text_marks"))]
+    if not rest or not marks:
+        return
+    used = [(t["x"], t["y"]) for o in found for t in pdl._tag_of(o)] + [(p[0], p[1]) for _m, p in counted]
+    places = _printed_marks(page, marks, tags)
+    theirs = {p["look"] for p in places if any(math.dist((p["x"], p["y"]), u) < pdl.SAME_TAG_PT for u in used)}
+    for look in {p["look"] for p in places} - theirs:
+        its = [p for p in places if p["look"] == look]
+        on = sum(any(dl.on_the_door(o, (p["x"], p["y"]), ppi) for o in found) for p in its)
+        if on >= 2 and 2 * on >= len(its):
+            theirs.add(look)
+    for p in places:
+        at = (p["x"], p["y"])
+        if any(math.dist(at, u) < pdl.SAME_TAG_PT for u in used):
+            continue
+        if psm.is_numeric(p["text"]) and p["look"].startswith("look") and p["look"] not in theirs:
+            continue
+        near = min(((dl._reach(o, at, ppi), i) for i, o in enumerate(rest) if dl.on_the_door(o, at, ppi)), default=None)
+        if near:
+            o = rest[near[1]]
+            o["text_marks"] = list(dict.fromkeys([*(o.get("text_marks") or ()), p["text"]]))
+            o["mark_on_it"] = True
 
 
 def _frames_not_read(page, found: Sequence[Dict[str, Any]], open_: Sequence[Dict[str, Any]], marks: set, known: Sequence[Dict[str, Any]],
@@ -1676,8 +1756,13 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         if other_looks:
             named = [t for t in named if width_of(t["text"]) is not None or t.get("shape") not in other_looks]
             doors = read()
+    if not layered and doors["found"] and doors["ppi"]:
+        _walls_tags(page, doors["found"], tags, doors["ppi"])
+        if any(t.get("walled") for t in named):
+            named = [t for t in named if not t.get("walled")]
+            doors = read()
     if numbers and doors["found"] is not None:
-        counted, loose = _numbers_at_doors(page, doors["found"], numbers, tags, layered)
+        counted, loose = _numbers_at_doors(page, doors["found"], numbers, [t for t in tags if not t.get("walled")], layered)
         out += counted
         # a number no door is proven to be marked with takes no door, and stands at none
         if not layered:
@@ -1864,10 +1949,16 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
                     if popen._touch(found[i]["box"], r["symbol_bbox"], 1.0)}
         open_ = [o for o in [*unlisted, *(found[i] for i in sorted(there - named_by))]
                  if not (o["tags"] or o.get("removal") or o.get("elevator")) and (clear or o.get("unread") or o.get("on_layer") or drawn_whole(o))]
-        ours = [(str(r["tag"]), r["label_at"]) for r in counted_tags if r.get("tag") and r.get("label_at")]
+        walled = [(t["x"], t["y"]) for t in tags if t.get("walled")]
+        ours = [(str(r["tag"]), r["label_at"]) for r in counted_tags if r.get("tag") and r.get("label_at")
+                and not any(math.dist(r["label_at"][:2], w) < pdl.SAME_TAG_PT for w in walled)]
         _tags_not_read(page, found, open_, sorted({*door_marks, *numbers}), tags, ours, _one_size(rows), doors["ppi"])
         _frames_not_read(page, found, open_, {*door_marks, *numbers}, [*tags, *({"x": at[0], "y": at[1]} for _m, at in ours)], doors["ppi"])
         _marks_beside(page, found, missed, doors["ppi"])
+        rest = [o for o in [*unlisted, *(found[i] for i in sorted(there - named_by))] if not (o.get("removal") or o.get("elevator"))]
+        _last_look(page, rest, found, sorted({*door_marks, *numbers}), tags, ours, doors["ppi"])
+        _marks_within(page, found, sorted({*door_marks, *numbers} - {*unlisted_marks}), tags, ours, doors["ppi"])
+        open_ += [o for o in rest if o.get("mark_on_it") and not any(o is p for p in open_)]
         named_ = _unread_tag_items(out, [o for o in open_ if o.get("text_marks") or o.get("tag_frame")], records)
         unlisted = [o for o in unlisted if not any(o is p for p in named_)]
     if found is not None and not clear:
@@ -1947,6 +2038,8 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     for e in entries:
         if (title := again(e["at"])):
             e["view"] = title
+        if e["row"][0] == "mark" and any(t.get("walled") and math.dist(e["at"], (t["x"], t["y"])) < pdl.SAME_TAG_PT for t in tags):
+            e["walled"] = True
         if hasattr(page, "beyond") and page.beyond(*e["at"][:2]):
             e["off"] = True                 # (drawn off both plans of a sheet that has one for each floor)
     ledger = pdl.of_sheet(found, entries, read=clear, ppi=doors.get("ppi"),
@@ -1981,7 +2074,7 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     unsure = {(it["subject"], tuple(p)) for it in out for p in it.get("places") or [] if it["class"] == "number" and not it["counted"]}
     out = [it for it in out if it["class"] != "tag_no_door" or not it.get("places")
            or not all((it["subject"], tuple(p)) in unsure for p in it["places"])]
-    pdl.unsettled(ledger, out, lambda mark: width_of(mark) is None)
+    pdl.unsettled(ledger, out, lambda mark: width_of(mark) is None, listed_marks)
     return with_places(out, page), ledger
 
 

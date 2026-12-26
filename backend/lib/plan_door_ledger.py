@@ -224,6 +224,21 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([entries[k]["at"] for k in ks], words,
              f"{words} ({n}): {_s(n, 'this one stands', 'these stand')} outside the plans of this sheet's floors, and which floor "
              f"{_s(n, 'it is', 'they are')} on is not shown, so {_s(n, 'it is', 'they are')} in no sure number")
+    # ── a mark at the end of a leader that runs to a wall: the wall's type, in the letters of the doors ──
+    walls_: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        if e.get("walled") and k not in doubt:
+            doubt[k] = "walled"
+            walls_[e["words"]].append(k)
+            if door[k] is not None and door[k] >= 0:        # (it holds no door against its own tag)
+                taken[door[k]].remove(k)
+                if not taken[door[k]]:
+                    del taken[door[k]]
+    for words, ks in sorted(walls_.items()):
+        n = len(ks)
+        name([entries[k]["at"] for k in ks], words,
+             f"{words} ({n}): {_s(n, 'this mark is', 'these marks are')} drawn as the wall types of this sheet are, with a line to a wall, so "
+             f"{_s(n, 'it is', 'they are')} not in the count of the doors")
     # ── two entries at one drawn door ──
     twice: Dict[Tuple[Any, ...], List[int]] = defaultdict(list)
     mixed: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
@@ -523,11 +538,11 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
     for i, o in enumerate(found):
         for mark in ([o["tags"][0]["text"]] if o["tags"] else o.get("text_marks") or ()) if i not in taken and not o.get("removal") else ():
             row = marks_.get(mark)
-            if row is not None and door_of_mark(o, row[1], sizes, ppi):
+            if row is not None and (o.get("mark_on_it") or door_of_mark(o, row[1], sizes, ppi)):
                 held[row].append("unread tag")
                 unread_at[row].append(list(o["box"]))
                 loose += [i]
-            elif row is None and not o["tags"] and door_of_mark(o, mark, sizes, ppi):
+            elif row is None and not o["tags"] and (o.get("mark_on_it") or door_of_mark(o, mark, sizes, ppi)):
                 absent[mark] += 1
         # (no word in it can be read: it may be any of the sheet's own that it is not drawn unlike)
         if o.get("tag_frame") and i not in taken:
@@ -538,6 +553,14 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         ks = [k for k, e in enumerate(entries) if e["row"] == row and door[k] is None and k not in doubt]
         if "unread tag" in why and row not in own and ks:
             _outlines(entries, ks, doubt, name, "another thing's")
+    # ── a tag that is no listed mark, with listed marks in it or at it: two tags read as one, and the door may be of each ──
+    within: Counter = Counter()
+    for i, o in enumerate(found):
+        for mark in o.get("marks_at") or () if i not in taken else ():
+            if mark in marks_:
+                held[marks_[mark]].append("within")
+            else:
+                within[mark] += 1
     # ── a listed number run together with another ──
     rows_ = {e["row"][1]: e["row"] for e in entries if e["row"][0] == "mark" and str(e["row"][1]).isdigit()}
     for i, o in enumerate(found if read else ()):
@@ -577,6 +600,8 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
                      "why": why, **({"unread_at": [[round(v, 1) for v in b] for b in unread_at[row]]} if unread_at.get(row) else {})})
     rows += [{"row": ["mark", mark], "tags": 0, "proven": 0, "drop": [], "doubt": True, "why": [_why("unread tag", n)]}
              for mark, n in sorted(absent.items())]
+    rows += [{"row": ["mark", mark], "tags": 0, "proven": 0, "drop": [], "doubt": True, "why": [_why("within", n)]}
+             for mark, n in sorted(within.items())]
     return {"read": bool(read), "rows": rows, "items": items, "doors": sorted(taken), "loose": loose}
 
 
@@ -627,9 +652,15 @@ def answered(records: Sequence[Dict[str, Any]], *, page_id: Any, sheet: str, tra
     return out
 
 
-def unsettled(ledger: Dict[str, Any], items: Sequence[Dict[str, Any]], is_mark: Callable[[str], bool]) -> None:
+def words_of(text: str, marks: Sequence[str]) -> List[str]:
+    """The listed marks among the words of a tag that is no listed mark itself: "1/A3/4/A3" holds 1 and 4."""
+    return [] if text in marks else [m for m in dict.fromkeys(re.split(r"[\s/,;|&+()\[\]]+", text)) if m and m in marks]
+
+
+def unsettled(ledger: Dict[str, Any], items: Sequence[Dict[str, Any]], is_mark: Callable[[str], bool], marks: Sequence[str] = ()) -> None:
     """A MARK THAT A LINE OF THE SHEET LEAVES IN DOUBT IS SURE NOWHERE: the ledger gets a row (`doubt`) that takes nothing
-    away and makes every number of that mark a minimum, on this sheet and for the building."""
+    away and makes every number of that mark a minimum, on this sheet and for the building. Two tags that touch are read as one:
+    a door at such a text may be of every listed mark (`marks`) among its words."""
     rows = {r["row"][1]: r for r in ledger["rows"] if r["row"][0] == "mark"}
     open_: Dict[str, int] = defaultdict(int)
     for it in items:
@@ -642,6 +673,14 @@ def unsettled(ledger: Dict[str, Any], items: Sequence[Dict[str, Any]], is_mark: 
             continue                                        # (its reasons are the row's own)
         gone = (row or {}).get("drop") or []
         open_[mark] += sum(not any(math.dist(p[:2], g[:2]) <= 2.0 for g in gone) for p in it.get("places") or [[0, 0]] * it["count"])
+    within: Dict[str, int] = defaultdict(int)
+    told = {str(r["row"][1]) for r in ledger["rows"] if r["row"][0] == "mark" and r["why"]}
+    for it in items:
+        if it.get("class") == "other_kind" and not it.get("counted") and " or " not in str(it.get("subject")):
+            for mark in words_of(str(it.get("subject") or ""), marks):
+                within[mark] += it["count"] if mark not in told else 0
+    ledger["rows"] += [{"row": ["mark", mark], "tags": 0, "proven": 0, "drop": [], "doubt": True, "why": [_why("within", n)]}
+                       for mark, n in sorted(within.items()) if n]
     for mark, n in sorted(open_.items()):
         if n:
             ledger["rows"].append({"row": ["mark", mark], "tags": 0, "proven": 0, "drop": [], "doubt": True,
@@ -674,6 +713,8 @@ def _why(kind: str, n: int) -> str:
             "marked": f"{n} more door{_s(n, '', 's')} of this width {_s(n, 'has', 'have')} a mark that is not settled",
             "pocket": f"{n} more door{_s(n, '', 's')} of this width may be {_s(n, 'a pocket door', 'pocket doors')}",
             "joined": f"{n} more tag{_s(n, ' holds', 's hold')} this number with another figure",
+            "within": f"{n} more door{_s(n, ' has', 's have')} a tag with this mark and other words, read as one",
+            "walled": f"{n} more {_s(n, 'is a wall type', 'are wall types')} in the same letters",
             "outline": f"{n} more {_s(n, 'is', 'are')} in an outline that may not be a door's",
             "nowhere": f"{n} more tag{_s(n, ' stands', 's stand')} where nothing is drawn like a door",
             "crowded": f"{n} more {_s(n, 'stands', 'stand')} in one doorway with another tag"}[kind]
