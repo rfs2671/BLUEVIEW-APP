@@ -218,6 +218,23 @@ def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: 
     return d
 
 
+def of_set(person: Optional[dict], track: str) -> Dict[str, Any]:
+    """What people said of ONE set of drawings, with the rule for the holes, which is the job's. The filed set and the post-CO set are two drawings: a pipe
+    of the one is not a pipe that a person saw on the other. An answer that does not say its set holds for none, and is asked for again."""
+    d = dict(person or {})
+    d["answers"] = [a for a in d.get("answers") or () if a.get("set") == track]
+    return d
+
+
+def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None) -> Dict[str, Any]:
+    """`with_answer` for one set of drawings; what was said of the others stays as it is."""
+    others = [a for a in (doc or {}).get("answers") or () if a.get("set") != track]
+    d = with_answer(of_set(doc, track), question, qid, value, by, at, floor)
+    d["answers"] = others + [dict(a, set=track) for a in d["answers"]]
+    d["history"][-1]["set"] = track
+    return d
+
+
 # ── the floors ─────────────────────────────────────────────────────────────
 
 def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[Sequence[dict]] = None, given: Optional[Sequence[dict]] = None, **base) -> List[Dict[str, Any]]:
@@ -377,5 +394,5 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
         out.close()
 
 
-__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "list_payload", "floor_payload",
+__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "list_payload", "floor_payload",
            "drawn", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

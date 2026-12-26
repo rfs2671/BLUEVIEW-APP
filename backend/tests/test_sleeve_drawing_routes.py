@@ -188,3 +188,27 @@ def test_the_work_stands_off_the_servers_own_thread():
         t.cancel()
     asyncio.run(go())
     assert len(ticks) > 10 and max(b - a for a, b in zip(ticks, ticks[1:])) < 0.6
+
+
+def test_an_answer_is_about_the_set_of_drawings_it_was_given_on():
+    """The filed set and the post-CO set show the same place on paper: what a person said of the one was never said of the other. The hole rule is the job's."""
+    db = db_with(held(), held(track="post_co"))
+    look = lambda r: (len(r.json()["sleeves"]), [q["id"] for q in r.json()["questions"] if q["id"].startswith("ends:")], [a["value"] for a in r.json()["answered"]])      # noqa: E731
+    filed, rule, a, b, co, a2, b2, again, a3, b3 = ask(
+        db, "admin", ("PUT", "/2/answer", {"id": "ends:2", "value": "all"}), ("PUT", "/rule", {"add_in": 2}), ("GET", "/2", None), ("GET", "/2?set=post_co", None),
+        ("PUT", "/2/answer?set=post_co", {"id": "ends:2", "value": "none"}), ("GET", "/2", None), ("GET", "/2?set=post_co", None),
+        ("PUT", "/2/answer?set=post_co", {"id": "ends:2", "value": None}), ("GET", "/2", None), ("GET", "/2?set=post_co", None))
+    assert {r.status_code for r in (filed, rule, co, again)} == {200}
+    assert look(a) == look(a2) == look(a3) == (4, [], ["all"]), "the other set's answer changes nothing here"
+    assert look(b) == look(b3) == (2, ["ends:2"], []), "nobody was asked about this set"
+    assert look(b2) == (2, [], ["none"])
+    assert all(s["hole"] == '6"' for r in (a, b) for s in r.json()["sleeves"] if s["riser"] in ("S-1", "V-1"))
+    doc, = db[S.ANSWERS].docs
+    assert [x["set"] for x in doc["answers"]] == ["filed"] and [h.get("set") for h in doc["history"]] == ["filed", None, "post_co", "post_co"]
+
+
+def test_an_answer_that_does_not_say_its_set_holds_for_none():
+    old = S.with_answer(None, {"id": "row_order", "text": "?"}, "row_order", "yes", "a person", "2026-12-24")
+    assert [S.of_set(old, t)["answers"] for t in ("filed", "post_co")] == [[], []] and old["answers"]
+    new = S.with_answer_of_set(old, "filed", {"id": "row_order", "text": "?"}, "row_order", "no", "a person", "2026-12-25")
+    assert [a["value"] for a in S.of_set(new, "filed")["answers"]] == ["no"] and len(new["answers"]) == 2

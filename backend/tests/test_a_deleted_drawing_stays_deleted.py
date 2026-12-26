@@ -45,7 +45,7 @@ class DeletedIsDeleted(unittest.TestCase):
     def check(self, seen):
         notes = " ".join(n["words"] for n in seen[-1]["notes"])
         self.assertIn("deleted", notes)
-        self.assertNotIn("added", notes)
+        self.assertNotRegex(notes, r"\badded\b")
         for a, b in zip(seen, seen[1:]):
             self.assertGreaterEqual(b["bar"], a["bar"] - 0.005, f"{a['words']} -> {b['words']}")
         self.assertEqual(seen[-1]["words"], "Your drawings are ready")

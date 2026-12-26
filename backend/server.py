@@ -97121,7 +97121,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
         raise HTTPException(status_code=404, detail="That set of drawings has no sleeve drawing")
     track = track or names[0]
     run, made = held[0].get("run"), held[0].get("created_at")
-    person = await db[_slv.ANSWERS].find_one({"project_id": pid}) or {}
+    person = _slv.of_set(await db[_slv.ANSWERS].find_one({"project_id": pid}), track)      # an answer is about the set it was given on
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
@@ -97244,11 +97244,11 @@ async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody,
     """One question of one floor answered, or asked again (null). An answer is about the places the screen showed: one from before the drawings were
     read again is not taken for the places of today."""
     from lib import plan_sleeve_said as _said, plan_sleeve_store as _slv
-    _got, doc = await _sleeve_floor(project_id, floor, set)
+    got, doc = await _sleeve_floor(project_id, floor, set)
     q = next((q for q in doc["questions"] if q["id"] == body.id and q["id"] != "hole_rule"), None)
     if body.value is not None and body.shown and (q is None or _said.shown(q) != body.shown):
         raise HTTPException(status_code=409, detail="This question has changed since your screen showed it. Look again and answer once more.")
-    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer(d, q, body.id, body.value, by, at, floor), current_user)
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, floor), current_user)
 
 
 async def _sleeve_person(project_id: str, change, user) -> dict:

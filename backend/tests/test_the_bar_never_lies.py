@@ -228,7 +228,7 @@ class OnlyWhatIsSo(unittest.TestCase):
             await asyncio.sleep(30)
             notes = " ".join(n["words"] for n in (await d.bar("co-a", a))["notes"])
             self.assertIn("PL.pdf was deleted", notes)
-            self.assertNotIn("added", notes)
+            self.assertNotRegex(notes, r"\badded\b")
             await d.send("co-a", a, [("MH.pdf", 6)], tag="2")
             await asyncio.sleep(30)
             self.assertIn("1 more drawing file was added", " ".join(n["words"] for n in (await d.bar("co-a", a))["notes"]))
