@@ -21,12 +21,14 @@ a form XObject with no mark of its own takes the form's.
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import math
 import os
 import pickle
 import threading
-from typing import List, Optional, Tuple
+from types import SimpleNamespace
+from typing import Dict, List, Optional, Tuple
 
 from lib.pdfium_lock import PDFIUM_LOCK
 
@@ -40,6 +42,29 @@ def _u16(fn, *args) -> Optional[str]:
     if not fn(*args, buf, ctypes.sizeof(buf), ctypes.byref(ln)):
         return None
     return bytes(buf)[:ln.value].decode("utf-16-le").rstrip("\x00")
+
+
+@functools.lru_cache(maxsize=1)
+def _pdfium() -> SimpleNamespace:
+    """The few pdfium calls a sheet's paths are read with, hundreds of thousands a sheet: the same functions of the same
+    library, with an object's handle passed as a plain number, and without handing the interpreter over at each call (a
+    call takes less than a microsecond; the wait to get the interpreter back from a busy thread is thousands of them)."""
+    import pypdfium2.raw as R
+    P, I, U, F = ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_float)
+
+    def of(name, res, *takes):
+        return ctypes.PYFUNCTYPE(res, *takes)(ctypes.cast(getattr(R, name), P).value)
+    ints = ctypes.POINTER(I)
+    return SimpleNamespace(
+        page_count=of("FPDFPage_CountObjects", I, P), page_at=of("FPDFPage_GetObject", P, P, I),
+        form_count=of("FPDFFormObj_CountObjects", I, P), form_at=of("FPDFFormObj_GetObject", P, P, ctypes.c_ulong),
+        kind=of("FPDFPageObj_GetType", I, P), matrix=of("FPDFPageObj_GetMatrix", I, P, ctypes.POINTER(R.FS_MATRIX)),
+        marks=of("FPDFPageObj_CountMarks", I, P), mark_at=of("FPDFPageObj_GetMark", P, P, ctypes.c_ulong),
+        mode=of("FPDFPath_GetDrawMode", I, P, ints, ints), width=of("FPDFPageObj_GetStrokeWidth", I, P, F),
+        pen=of("FPDFPageObj_GetStrokeColor", I, P, U, U, U, U), fill=of("FPDFPageObj_GetFillColor", I, P, U, U, U, U),
+        segments=of("FPDFPath_CountSegments", I, P), segment=of("FPDFPath_GetPathSegment", P, P, I),
+        point=of("FPDFPathSegment_GetPoint", I, P, F, F), op=of("FPDFPathSegment_GetType", I, P),
+        close=of("FPDFPathSegment_GetClose", I, P), FORM=R.FPDF_PAGEOBJ_FORM, PATH=R.FPDF_PAGEOBJ_PATH)
 
 
 def _mul(m, n):
@@ -190,106 +215,112 @@ class PlanPage:
             except OSError:
                 pass
 
-    def _layer_of(self, obj) -> Optional[str]:
-        import pypdfium2.raw as R
-        for i in range(R.FPDFPageObj_CountMarks(obj)):
-            m = R.FPDFPageObj_GetMark(obj, i)
-            if _u16(R.FPDFPageObjMark_GetName, m) == "OC":
-                return _u16(R.FPDFPageObjMark_GetParamStringValue, m,
-                            b"Name") or ""
-        return None
-
     def _read_drawings(self) -> List[dict]:
+        """Every painted path of the page. Hundreds of thousands of calls into pdfium a sheet, so the few numbers it writes
+        its answers into are made once, and a layer's name is asked once per mark: every object drawn under one mark carries
+        the same mark, which stays where it is while the page is open."""
         import pypdfium2.raw as R
         out: List[dict] = []
+        L = _pdfium()
+        fm, fill, stroke, pen = R.FS_MATRIX(), ctypes.c_int(), ctypes.c_int(), ctypes.c_float()
+        fm_, fill_, stroke_, pen_ = (ctypes.byref(v) for v in (fm, fill, stroke, pen))
+        rgba = [ctypes.c_uint() for _ in range(4)]
+        rgba_ = [ctypes.byref(v) for v in rgba]
+        point = (ctypes.c_float(), ctypes.c_float())
+        layers: Dict[Optional[int], Optional[str]] = {}         # a mark -> the layer it names, None when it is no layer's
+
+        def layer_of(obj) -> Optional[str]:
+            for i in range(L.marks(obj)):
+                k = L.mark_at(obj, i)
+                if k not in layers:
+                    m = ctypes.cast(k, R.FPDFPageObj_GetMark.restype)
+                    layers[k] = ((_u16(R.FPDFPageObjMark_GetParamStringValue, m, b"Name") or "")
+                                 if _u16(R.FPDFPageObjMark_GetName, m) == "OC" else None)
+                if layers[k] is not None:
+                    return layers[k]
+            return None
 
         def matrix(obj):
-            fm = R.FS_MATRIX()
-            if not R.FPDFPageObj_GetMatrix(obj, ctypes.byref(fm)):
+            if not L.matrix(obj, fm_):
                 return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
             return (fm.a, fm.b, fm.c, fm.d, fm.e, fm.f)
 
+        def colour(obj, stroked) -> Optional[Tuple[int, int, int]]:
+            """(r, g, b) the path is drawn in - its stroke, or its fill when it is
+            only filled. Its drawing pass: the M sheets carry no layers, and the
+            architectural background under the mechanical work is drawn in
+            another colour (plan_symbols.symbol_at_label, same_pass)."""
+            return (rgba[0].value, rgba[1].value, rgba[2].value) if (L.pen if stroked else L.fill)(obj, *rgba_) else None
+
+        def stroke_width(obj, stroked, m) -> Optional[float]:
+            """The pen width in page points (the path's own width times the
+            scale of its matrix), or None when the path is not stroked."""
+            if not stroked or not L.width(obj, pen_):
+                return None
+            a, b, c, d = m[0], m[1], m[2], m[3]
+            return round(float(pen.value) * math.sqrt(abs(a * d - b * c)), 3)
+
         def walk(obj, parent_m, parent_layer, depth):
-            kind = R.FPDFPageObj_GetType(obj)
-            own = self._layer_of(obj)
+            kind = L.kind(obj)
+            own = layer_of(obj)
             layer = own if own is not None else parent_layer
-            if kind == R.FPDF_PAGEOBJ_FORM:
+            if kind == L.FORM:
                 if depth >= 15:
                     return
                 m = _mul(matrix(obj), parent_m)
-                for i in range(R.FPDFFormObj_CountObjects(obj)):
-                    walk(R.FPDFFormObj_GetObject(obj, i), m, layer, depth + 1)
+                for i in range(L.form_count(obj)):
+                    walk(L.form_at(obj, i), m, layer, depth + 1)
                 return
-            if kind != R.FPDF_PAGEOBJ_PATH:
+            if kind != L.PATH:
                 return
-            fill, stroke = ctypes.c_int(), ctypes.c_int()
-            R.FPDFPath_GetDrawMode(obj, ctypes.byref(fill), ctypes.byref(stroke))
-            if not fill.value and not stroke.value:
+            fill.value = stroke.value = 0
+            L.mode(obj, fill_, stroke_)
+            filled, stroked = fill.value, stroke.value
+            if not filled and not stroked:
                 return                            # an unpainted path draws nothing
             m = _mul(matrix(obj), parent_m)
-            d = self._path_items(obj, m)
+            d = self._path_items(obj, m, point)
             if d:
                 d["layer"] = layer or ""
-                d["filled"] = bool(fill.value)
-                d["colour"] = self._colour(obj, stroke.value)
-                if fill.value and stroke.value:                 # "colour" is then its pen: what it is filled with is said too
-                    d["fill_colour"] = self._colour(obj, 0)
-                d["width"] = self._stroke_width(obj, stroke.value, m)
+                d["filled"] = bool(filled)
+                d["colour"] = colour(obj, stroked)
+                if filled and stroked:                          # "colour" is then its pen: what it is filled with is said too
+                    d["fill_colour"] = colour(obj, 0)
+                d["width"] = stroke_width(obj, stroked, m)
                 out.append(d)
 
-        pg = self._pg.raw
-        for i in range(R.FPDFPage_CountObjects(pg)):
-            walk(R.FPDFPage_GetObject(pg, i), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+        pg = ctypes.cast(self._pg.raw, ctypes.c_void_p).value
+        for i in range(L.page_count(pg)):
+            walk(L.page_at(pg, i), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                  None, 0)
         return out
 
-    @staticmethod
-    def _stroke_width(obj, stroked, m) -> Optional[float]:
-        """The pen width in page points (the path's own width times the
-        scale of its matrix), or None when the path is not stroked."""
-        import pypdfium2.raw as R
-        if not stroked:
-            return None
-        w = ctypes.c_float()
-        if not R.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(w)):
-            return None
-        a, b, c, d = m[0], m[1], m[2], m[3]
-        return round(float(w.value) * math.sqrt(abs(a * d - b * c)), 3)
-
-    @staticmethod
-    def _colour(obj, stroked) -> Optional[Tuple[int, int, int]]:
-        """(r, g, b) the path is drawn in - its stroke, or its fill when it is
-        only filled. Its drawing pass: the M sheets carry no layers, and the
-        architectural background under the mechanical work is drawn in
-        another colour (plan_symbols.symbol_at_label, same_pass)."""
-        import pypdfium2.raw as R
-        get = (R.FPDFPageObj_GetStrokeColor if stroked
-               else R.FPDFPageObj_GetFillColor)
-        vals = [ctypes.c_uint() for _ in range(4)]
-        if not get(obj, *(ctypes.byref(v) for v in vals)):
-            return None
-        return tuple(int(v.value) for v in vals[:3])
-
-    def _path_items(self, obj, m) -> Optional[dict]:
-        import pypdfium2.raw as R
+    def _path_items(self, obj, m, point=None) -> Optional[dict]:
+        """One path's lines and curves in display space (_to_display). `point`: the two numbers pdfium writes a point into."""
         a, b, c, d, e, f = m
+        L = _pdfium()
+        get_segment, get_point, type_of, is_close = L.segment, L.point, L.op, L.close
+        x, y = point or (ctypes.c_float(), ctypes.c_float())
+        x_, y_ = ctypes.byref(x), ctypes.byref(y)
+        l, _b, _r, t = self._box
+        W, H, turned = _r - l, t - _b, self.rotation
 
         def pt(i):
-            seg = R.FPDFPath_GetPathSegment(obj, i)
-            x, y = ctypes.c_float(), ctypes.c_float()
-            R.FPDFPathSegment_GetPoint(seg, ctypes.byref(x), ctypes.byref(y))
-            raw = (x.value, y.value)
-            X, Y = a * raw[0] + c * raw[1] + e, b * raw[0] + d * raw[1] + f
-            return seg, raw, self._to_display(X, Y)
+            seg = get_segment(obj, i)
+            get_point(seg, x_, y_)
+            rx, ry = x.value, y.value
+            u, v = a * rx + c * ry + e - l, t - (b * rx + d * ry + f)       # _to_display, once per point of the sheet
+            return seg, (rx, ry), ((H - v, u) if turned == 90 else (W - u, H - v) if turned == 180
+                                   else (v, W - u) if turned == 270 else (u, v))
 
-        n = R.FPDFPath_CountSegments(obj)
+        n = L.segments(obj)
         items, pts = [], []
         start = cur = cur_raw = None
         last = None                               # previous op kind
         i = 0
         while i < n:
             seg, raw, p = pt(i)
-            kind = R.FPDFPathSegment_GetType(seg)
+            kind = type_of(seg)
             if kind == _MOVETO:
                 start, cur, cur_raw = p, p, raw
                 pts.append(p)
@@ -310,7 +341,7 @@ class PlanPage:
                 pts += [p1, p2, p3]
                 i += 2
             last = kind
-            if (R.FPDFPathSegment_GetClose(seg) and start is not None
+            if (is_close(seg) and start is not None
                     and cur is not None and math.dist(cur, start) > 1e-3):
                 items.append(("l", cur, start))
                 cur = start

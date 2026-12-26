@@ -40,7 +40,9 @@ search finds. `render_records` reads `quote`; it has never read `label`.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
 import logging
 import re
 from fractions import Fraction
@@ -1267,6 +1269,36 @@ def _quantity_columns(payload: Dict[str, Any]) -> List[int]:
     return out
 
 
+#: (records, what was read of them) while many answers are checked against one list of records (held_records)
+_HELD: "contextvars.ContextVar[Optional[Tuple[Any, Dict[str, Any]]]]" = contextvars.ContextVar("held_records", default=None)
+
+
+@contextlib.contextmanager
+def held_records(records: Sequence[Dict[str, Any]], held: Dict[str, Any]):
+    """answer_is_grounded for many sentences against ONE list of records that does not change meanwhile (a takeoff puts
+    thousands of lines to the gate): what the gate reads of the list alone - its books, its citations, what each mark is
+    worth - is kept in `held` and read once. Any other list is read as always."""
+    mark = _HELD.set((records, held))
+    try:
+        yield
+    finally:
+        _HELD.reset(mark)
+
+
+def _of_records(read):
+    """`read(records)`, once per list while it is held (held_records). Its answer is never changed by a caller."""
+    @functools.wraps(read)
+    def once(records):
+        now = _HELD.get()
+        if now is None or now[0] is not records:
+            return read(records)
+        if read.__name__ not in now[1]:
+            now[1][read.__name__] = read(records)
+        return now[1][read.__name__]
+    return once
+
+
+@_of_records
 def _citation_texts(records: Sequence[Dict[str, Any]]) -> List[str]:
     """The citation strings an answer may carry - longest first, so a full
     date is removed before any shorter string inside it.
@@ -1297,6 +1329,7 @@ def _strip_citations(clause: str, citations: Sequence[str]) -> str:
     return clause
 
 
+@_of_records
 def _values_by_ident(records: Sequence[Dict[str, Any]]) -> Dict[str, set]:
     """What each named thing - a mark, a schedule - can vouch for AS A COUNT.
 
@@ -1727,6 +1760,7 @@ def opening_families_for(subject: str, families: Dict[str, Sequence[str]]
     return out
 
 
+@_of_records
 def _mark_sources(records: Sequence[Dict[str, Any]]) -> Dict[str, set]:
     """mark -> the schedules whose rows print it (by schedule name, as
     plan_glyph_pass.families keys them). A mark printed only by a schedule
@@ -2240,11 +2274,9 @@ def _file_name_forms(name: Any) -> List[str]:
     return [whole]
 
 
-def source_citations(records: Sequence[Dict[str, Any]],
-                     sources: Iterable[Dict[str, Any]] = ()) -> Tuple[List[str], List[Tuple[str, str]]]:
-    """(file-name forms, [(set label, its track)]), longest first. From each
-    record's own file_name and arch set label, and from `sources`
-    (plan_sources.source_of rows: file_name, track, label)."""
+@_of_records
+def _record_names(records: Sequence[Dict[str, Any]]) -> Tuple[set, Dict[str, str]]:
+    """source_citations' file names and set labels, of the records alone."""
     names: set = set()
     labels: Dict[str, str] = {}
     for r in records or []:
@@ -2253,6 +2285,16 @@ def source_citations(records: Sequence[Dict[str, Any]],
         lab, tr = _cited_name(a.get("drawing_track_label")), a.get("drawing_track")
         if lab and tr in _SET_PLAIN and re.search(r"\d", lab) and not _SCOPE_WORD.search(lab):
             labels.setdefault(lab, tr)
+    return names, labels
+
+
+def source_citations(records: Sequence[Dict[str, Any]],
+                     sources: Iterable[Dict[str, Any]] = ()) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """(file-name forms, [(set label, its track)]), longest first. From each
+    record's own file_name and arch set label, and from `sources`
+    (plan_sources.source_of rows: file_name, track, label)."""
+    of_records, labels_of_records = _record_names(records)
+    names, labels = set(of_records), dict(labels_of_records)
     for src in sources or []:
         if not isinstance(src, dict):
             continue
@@ -2347,6 +2389,7 @@ def _track_label(t: Optional[str], rows: Sequence[Dict[str, Any]]) -> str:
     return f"the {t} set"
 
 
+@_of_records
 def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
     """The totals book, a book per drawing track, and their labels. Rows
     of one track - or of none, before EMIT_VERSION 7 - give one book that is
@@ -3383,6 +3426,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
 # family's figures there and building-wide (`GlyphBook.opening`), and a plan
 # the pass could not read blocks its track's building figures.
 
+@_of_records
 def opening_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
     """A book per drawing track of the door and window rows (payload.kind
     OPENING) and their censuses (scope OPENING). `totals` is unused: None."""
@@ -5163,6 +5207,11 @@ def _blank(text: str, spans: Iterable[Tuple[int, int]]) -> str:
     return "".join(chars)
 
 
+@_of_records
+def _has_level_evidence(records: Sequence[Dict[str, Any]]) -> bool:
+    return any(_f2f.is_level_evidence(r) for r in records or [])
+
+
 def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
                        intent: str = "",
                        aliases: Optional[Dict[str, Dict[str, List[str]]]] = None,
@@ -5192,7 +5241,7 @@ def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
     #
     # Without level evidence, or without such a clause, nothing changes.
     """
-    if not any(_f2f.is_level_evidence(r) for r in records or []):
+    if not _has_level_evidence(records):
         return _answer_is_grounded(text, records, intent, aliases, sources, families, families_unread)
     kinds = _level_kinds(text, _citation_texts(records))
     if all(k == _NO_LEVEL_KIND for _a, _b, k in kinds):

@@ -44,6 +44,21 @@ def _points(segs: np.ndarray, step: float) -> Tuple[np.ndarray, np.ndarray]:
     return segs[line, :2] + d[line] * t[:, None], way[line]
 
 
+def _tally(ink: np.ndarray, key: np.ndarray, step: int, many: int, start: np.ndarray) -> np.ndarray:
+    """For each group of keys (from `start` on to the next) and each k under `many`: how many of ink[key + k * step] are True."""
+    rows = np.lib.stride_tricks.as_strided(ink, (len(ink) - (many - 1) * step, many), (1, step), writeable=False)
+    return np.add.reduceat(rows[key].view(np.uint8), start, axis=0, dtype=np.int32)
+
+
+def _tally_within(ink: np.ndarray, row: np.ndarray, to: np.ndarray, step: int, many: int, start: np.ndarray, deep: int) -> np.ndarray:
+    """_tally of ink[row + to + k * step], where a place before 0 or from `deep` on in a row is off the plan and counts nothing."""
+    if to.min() >= 0 and to.max() + (many - 1) * step < deep:
+        return _tally(ink, row + to, step, many, start)
+    at = to[:, None] + np.arange(many) * step
+    ok = (at >= 0) & (at < deep)
+    return np.add.reduceat((ok & ink[row[:, None] + np.where(ok, at, 0)]).view(np.uint8), start, axis=0, dtype=np.int32)
+
+
 #: a direction seen in a mirror: level and upright stay, the two slants change places
 _SEEN = np.array([0, 3, 2, 1])
 
@@ -87,31 +102,58 @@ class Laid:
     def _key(self, way, i, j):
         return (way * self.size[0] + i) * self.size[1] + j
 
-    def _count(self, mask, of) -> np.ndarray:
-        return np.bincount(of[mask], minlength=self.cells[0] * self.cells[1]).astype(np.float32) * 2
+    def _by_cell(self, pick: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(keys of the picked ink cell after cell, where each cell's start, those cells)."""
+        at = np.flatnonzero(pick)
+        at = at[np.argsort(self.of[at], kind="stable")]
+        of = self.of[at]
+        start = np.flatnonzero(np.r_[True, of[1:] != of[:-1]]) if len(of) else np.zeros(0, dtype=np.int64)
+        return self.key[at], start, of[start]
+
+    def _moved(self, ink: Tuple[np.ndarray, np.ndarray, np.ndarray], x: int, first: int, step: int, many: int) -> np.ndarray:
+        """How much of the ink (_by_cell) stands on the plan moved x inches and `first` + k * `step` inches, for every k under `many`: a row
+        per move, a column per cell. The moves that differ in the second inch only lie beside each other in the plan's ink, and are read together."""
+        key, start, cells = ink
+        out = np.zeros((many, self.cells[0] * self.cells[1]), dtype=np.int32)
+        if len(key):
+            out[:, cells] = _tally(self.ink, key + int(x / PIXEL_IN) * self.size[1] + int(first / PIXEL_IN), int(step / PIXEL_IN), many, start).T
+        return out
 
     def weigh(self) -> Tuple[np.ndarray, np.ndarray]:
         """(inches that stand on the plan only as laid, only so moved), for every move and cell."""
         if "moved" not in self._sums:
+            tries = np.unique(self.moves[:, 1])
+            on, off = self._by_cell(self.here), self._by_cell(~self.here)
+            all_ = np.bincount(self.of[self.here], minlength=self.cells[0] * self.cells[1])
             out = np.zeros((2, len(self.moves), self.cells[0] * self.cells[1]), dtype=np.float32)
-            for n, (x, y) in enumerate(self.moves):
-                so = self.ink[self.key + int(x / PIXEL_IN) * self.size[1] + int(y / PIXEL_IN)]
-                out[0, n], out[1, n] = self._count(self.here & ~so, self.of), self._count(so & ~self.here, self.of)
+            for n in range(0, len(self.moves), len(tries)):              # moves(): every first inch with every second one
+                x = int(self.moves[n, 0])
+                kept, so = (self._moved(k, x, int(tries[0]), 1, int(tries[-1] - tries[0]) + 1)[tries - tries[0]] for k in (on, off))
+                out[0, n:n + len(tries)], out[1, n:n + len(tries)] = (all_ - kept) * 2, so * 2
             self._sums["moved"] = out.reshape(2, -1, *self.cells)
         return self._sums["moved"]
 
     def heard_far(self) -> np.ndarray:
         """The cells round which so much ink stands on the plan only as moved by one step of REACH_IN to FAR_IN that it has a voice (HEARD_IN, HEARD)."""
         v = np.arange(-FAR_IN, FAR_IN + 1, 2)
-        far = np.stack(np.meshgrid(v, v, indexing="ij"), -1).reshape(-1, 2)
-        far = far[np.abs(far).max(1) > REACH_IN]
-        n, out = self.cells[0] * self.cells[1], np.zeros(self.cells, dtype=bool)
-        steps = ((far / PIXEL_IN).astype(int) * [self.size[1], 1]).sum(1)
-        for k in range(0, len(steps), 64):
-            so = self.ink[self.key[None] + steps[k:k + 64, None]]
-            at = self.of[None] + np.arange(len(so))[:, None] * n
-            S, W = (window((np.bincount(at[m], minlength=len(so) * n) * 2.0).reshape(-1, *self.cells), WIDES[0]) for m in (so & ~self.here, self.here & ~so))
-            out |= ((S >= HEARD_IN) & (S >= HEARD * W)).any(0)
+        out = np.zeros(self.cells, dtype=bool)
+        layers = lambda c: c.reshape(-1, *self.cells)                    # noqa: E731
+        n = self.cells[0] * self.cells[1]
+        all_on, all_off = (np.bincount(self.of[m], minlength=n) for m in (self.here, ~self.here))
+        could = window(layers(all_off) * 2.0, WIDES[0])[0] >= HEARD_IN   # moved off as it likes, the ink there is enough to be heard
+        asked = None
+        for x in v[np.argsort(np.abs(v), kind="stable")]:
+            open_ = could & ~out
+            if not open_.any():
+                break
+            if asked is None or open_.sum() <= 0.8 * asked:              # only the ink round the cells still asked about
+                asked = open_.sum()
+                round_ = (window(open_[None] * 1.0, WIDES[0])[0] > 0).ravel()[self.of]
+                on, off = self._by_cell(self.here & round_), self._by_cell(~self.here & round_)
+            far = np.ones(len(v), dtype=bool) if abs(x) > REACH_IN else np.abs(v) > REACH_IN
+            kept, so = (layers(self._moved(k, int(x), int(v[0]), 2, len(v))[far]) for k in (on, off))
+            S, W = window(so * 2.0, WIDES[0]), window((layers(all_on) - kept) * 2.0, WIDES[0])
+            out |= ((S >= HEARD_IN) & (S >= HEARD * W)).any(0) & open_
         return out
 
     def _in(self, box) -> np.ndarray:
@@ -153,28 +195,35 @@ class Laid:
             n, m = self.cells[ax], self.cells[1 - ax]
             got = np.zeros((len(wides), 3, n, m), dtype=np.float32)
             best = np.full((len(wides), n, m), -np.inf)
-            order = np.argsort(self.at[:, ax], kind="stable")
-            pos, other = self.at[order], self.at[order, 1 - ax]
-            across = (other * PIXEL_IN - self.pad) // self.cell
-            mine, here, seen = (pos[:, ax] * PIXEL_IN - self.pad) // self.cell, self.here[order], _SEEN[self.way[order]]
-            first = np.searchsorted(mine, np.arange(n + 1))
+            across, mine = ((self.at[:, k] * PIXEL_IN - self.pad) // self.cell for k in (1 - ax, ax))
+            wide, deep = self.size[1 - ax], self.size[ax]
+            ink = self.ink if ax else self.ink.reshape(4, *self.size).transpose(0, 2, 1).ravel()    # the places a mirror moves a point to lie in a row
+            # the ink that stands on the plan as laid, and that does not: where its row starts, its own place in a row, cell after cell
+            laid = []
+            for q in (self.here, ~self.here):
+                k = np.flatnonzero(q)
+                k = k[np.lexsort((across[k], mine[k]))]
+                laid.append((((_SEEN[self.way[k]] * wide + self.at[k, 1 - ax]) * deep), self.at[k, ax], (mine[k] * m + across[k]).astype(int),
+                             np.searchsorted(mine[k], np.arange(n + 1))))
             for half in range(2 * n):                            # the mirrors that stand in one half of a cell, at every half inch: the two cells next to it
                 C = half * self.cell / 2 + np.arange(0, self.cell / 2, PIXEL_IN)
                 k0, k1 = max((half - 1) // 2, 0), min((half - 1) // 2 + 2, n)
                 g0, g1 = max(k0 - most, 0), min(k1 + most, n)
-                k = slice(first[g0], first[g1])
-                if k.start == k.stop:
+                if all(first[g0] == first[g1] for *_q, first in laid):
                     continue
-                to = np.round(2 * (C + self.pad) / PIXEL_IN).astype(int)[:, None] - 1 - pos[k, ax][None]
-                ok = (to >= 0) & (to < self.size[ax])
-                to = np.where(ok, to, 0)
-                on = ok & self.ink[self._key(seen[k][None], *((to, other[k][None]) if ax == 0 else (other[k][None], to)))]
-                size = (g1 - g0) * m
-                cell = ((mine[k] - g0) * m + across[k]).astype(int)[None] + np.arange(len(C))[:, None] * size
-                sums = [np.pad(np.bincount(cell[q], minlength=len(C) * size).reshape(len(C), g1 - g0, m) * 2.0,
-                               ((0, 0), (g0 - k0 + most, k1 + most - g1), (most, most))) for q in (here[k][None] & ~on, on & ~here[k][None])]
-                for w, wide in enumerate(wides):
-                    a, b = (window(Z, wide)[:, most:-most, most:-most] for Z in sums)
+                to = np.round(2 * (C + self.pad) / PIXEL_IN).astype(int) - 1        # every other place of a row
+                sums = []
+                for as_laid, (row, pos, cell, first) in zip((True, False), laid):
+                    k = slice(first[g0], first[g1])
+                    got_ = np.zeros((len(C), (g1 - g0) * m), dtype=np.int64)
+                    if k.stop > k.start:
+                        c = cell[k] - g0 * m
+                        start = np.flatnonzero(np.r_[True, c[1:] != c[:-1]])
+                        on = _tally_within(ink, row[k], to[0] - pos[k], 2, len(C), start, deep).T
+                        got_[:, c[start]] = np.diff(start, append=len(c))[None] - on if as_laid else on
+                    sums.append(np.pad(got_.reshape(len(C), g1 - g0, m) * 2.0, ((0, 0), (g0 - k0 + most, k1 + most - g1), (most, most))))
+                for w, wide_ in enumerate(wides):
+                    a, b = (window(Z, wide_)[:, most:-most, most:-most] for Z in sums)
                     pick = (b - a).argmax(0)
                     a, b = (np.take_along_axis(v, pick[None], 0)[0] for v in (a, b))
                     more = b - a > best[w, k0:k1]

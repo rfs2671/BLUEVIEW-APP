@@ -163,11 +163,16 @@ _THEIR_FILE = re.compile(r"\.pdf\b", re.I)
 def clean_workbook(wb: Any, build: str = "", keep: Sequence[str] = ()) -> None:
     """Every text cell in plain words; the build id only in the file's hidden properties. The customer's own names are
     left as they are: a cell with a drawing file name, and `keep` (the project's name) wherever it stands."""
+    plain: dict = {}                    # the same words stand in thousands of cells: each is put in plain words once
     for ws in wb:
         for row in ws.iter_rows():
             for cell in row:
-                if isinstance(cell.value, str) and not _THEIR_FILE.search(cell.value):
-                    cell.value = plain_keeping(cell.value, keep)
+                was = cell.value
+                if isinstance(was, str):
+                    if was not in plain:
+                        plain[was] = None if _THEIR_FILE.search(was) else plain_keeping(was, keep)
+                    if plain[was] is not None:
+                        cell.value = plain[was]
     if build:
         wb.properties.keywords = f"build {build[:12]}"
 

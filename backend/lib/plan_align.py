@@ -44,6 +44,7 @@ on a sheet plotted off scale or askew (drift).
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import logging
 import math
@@ -127,12 +128,16 @@ KEEP_EACH = 8
 #: the map the candidates are ranked on: inches a cell across a line and along it, and the most cells of one (bytes)
 MAP_CELLS, MAP_MOST = np.array([0.25, 1.0]), 6.0e7
 KEEP_SHARE = 0.4
+#: the most cells of the ground looked at before a search for the nearest line or corner (bytes)
+GROUND_MOST = 8.0e6
 #: after one standard ratio passes, another is read in full when its candidates explain this share of as much
 RIVAL_RATIO_SHARE = 0.6
 #: a vote lattice up to this many cells is counted in place; a larger one is sorted (the same peaks either way)
 DENSE_CELLS = 40_000_000
-#: the vote cells looked at first for the best peaks
-PEAKS_READ = 2000
+#: the vote cells looked at first for the best peaks, and then
+PEAKS_READ = (128, 2000)
+#: so many votes are worked through at a time
+VOTES_AT_ONCE = 1 << 15
 #: threads for the nearest-line searches (the same answers as one)
 WORKERS = 1
 #: the scale assumed to read the census' own offset when neither sheet's is proven (1/4" = 1'-0")
@@ -255,7 +260,7 @@ def lines_of(S: np.ndarray, gap: float, min_len: float) -> np.ndarray:
     out: List[Tuple[float, float, float]] = []
     order = np.lexsort((S[:, 1], np.round(S[:, 0] / 0.2)))
     cur = None
-    for pos, lo, hi in S[order]:
+    for pos, lo, hi in S[order].tolist():
         if cur is not None and abs(pos - cur[0]) <= 0.2 and lo <= cur[2] + gap:
             cur[2] = max(cur[2], hi)
             continue
@@ -269,12 +274,13 @@ def lines_of(S: np.ndarray, gap: float, min_len: float) -> np.ndarray:
 
 def samples_of(lines: np.ndarray) -> np.ndarray:
     """[(pos, along, line number)] every SAMPLE_IN along each line."""
-    out = []
-    for i, (pos, lo, hi) in enumerate(lines):
-        n = max(int((hi - lo) / SAMPLE_IN), 1)
-        t = lo + (np.arange(n) + 0.5) * (hi - lo) / n
-        out.append(np.stack([np.full(n, pos), t, np.full(n, i)], 1))
-    return np.vstack(out) if out else np.zeros((0, 3))
+    if not len(lines):
+        return np.zeros((0, 3))
+    pos, lo, hi = np.asarray(lines, dtype=float).T
+    n = np.maximum(((hi - lo) / SAMPLE_IN).astype(np.int64), 1)
+    line = np.repeat(np.arange(len(n)), n)
+    k = np.arange(len(line)) - np.repeat(np.cumsum(n) - n, n)
+    return np.stack([pos[line], lo[line] + (k + 0.5) * (hi - lo)[line] / n[line], line.astype(float)], 1)
 
 
 def dashed(lines: np.ndarray) -> np.ndarray:
@@ -284,7 +290,7 @@ def dashed(lines: np.ndarray) -> np.ndarray:
     if not len(lines):
         return lines
     out: List[Tuple[float, float, float]] = []
-    chain: List[np.ndarray] = []
+    chain: List[List[float]] = []
 
     def close():
         if len(chain) >= DASH_COUNT:
@@ -293,7 +299,7 @@ def dashed(lines: np.ndarray) -> np.ndarray:
             out.extend(tuple(c) for c in chain)
         chain.clear()
 
-    for row in lines[np.lexsort((lines[:, 1], np.round(lines[:, 0] / 0.5)))]:
+    for row in lines[np.lexsort((lines[:, 1], np.round(lines[:, 0] / 0.5)))].tolist():
         short = row[2] - row[1] <= DASH_MAX_IN
         if chain and not (short and abs(row[0] - chain[-1][0]) <= 0.5 and 0 <= row[1] - chain[-1][2] <= DASH_GAP_IN):
             close()
@@ -399,15 +405,15 @@ def rectangles(H: np.ndarray, V: np.ndarray, lo: float, hi: float, snap: float) 
     H = H[(H[:, 2] - H[:, 1] >= lo - snap) & (H[:, 2] - H[:, 1] <= hi + snap)]
     V = V[(V[:, 2] - V[:, 1] >= lo - snap) & (V[:, 2] - V[:, 1] <= hi + snap)]
     vx = np.argsort(V[:, 0])
-    Vs = V[vx]
+    Vx, V0, V1 = (v.tolist() for v in V[vx, :3].T)
     groups: Dict[Tuple[int, int], List[Tuple[float, float, float]]] = {}
-    for y, x0, x1 in H:
+    for y, x0, x1 in H.tolist():
         groups.setdefault((int(round(x0 / snap)), int(round(x1 / snap))), []).append((y, x0, x1))
 
     def side(x, y0, y1) -> bool:
-        i = np.searchsorted(Vs[:, 0], x - snap)
-        while i < len(Vs) and Vs[i, 0] <= x + snap:
-            if Vs[i, 1] <= y0 + snap and Vs[i, 2] >= y1 - snap:
+        i = bisect.bisect_left(Vx, x - snap)
+        while i < len(Vx) and Vx[i] <= x + snap:
+            if V0[i] <= y0 + snap and V1[i] >= y1 - snap:
                 return True
             i += 1
         return False
@@ -564,6 +570,33 @@ class Features:
             self._line_trees[ax] = cKDTree(P * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0])) if len(P) else None
         return self._line_trees[ax]
 
+    def strokes(self, ax: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """The samples column by column: (pos, along, the line each is of), and how many samples each line has."""
+        kept = self.__dict__.setdefault("_strokes", {})
+        if ax not in kept:
+            pos, along, line = (np.ascontiguousarray(v) for v in self.samples[ax].T)
+            line = line.astype(int)
+            kept[ax] = pos, along, line, np.bincount(line, minlength=len(self.pieces[ax]))
+        return kept[ax]
+
+    def coarse(self, ax: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(pos, along, line) of every COARSE_STEP-th sample."""
+        kept = self.__dict__.setdefault("_coarse", {})
+        if ax not in kept:
+            kept[ax] = tuple(np.ascontiguousarray(v[::COARSE_STEP]) for v in self.strokes(ax)[:3])
+        return kept[ax]
+
+    def near(self, what: str, x: np.ndarray, y: np.ndarray, t: Sequence[float]) -> np.ndarray:
+        """The points (x, y) - t that have a sample of the lines `what` ("x", "y": pos and along) or a corner ("corners") near enough for its
+        search to find one, with a few that have none: most points of a sheet laid at a wrong place have none, and need no search."""
+        kept = self.__dict__.setdefault("_grounds", {})
+        if what not in kept:
+            kept[what] = (_ground(self.corners, np.full(2, reg.ANCHOR_MATCH_RADIUS_IN)) if what == "corners" else
+                          _ground(self.samples[what][:, :2], np.array([LINE_MATCH_IN, SAMPLE_IN])))
+        lo, per, cells = kept[what]
+        c = [np.clip((v * p - (l + d) * p).astype(np.int32), 0, n - 1) for v, l, d, p, n in zip((x, y), lo, t, per, cells.shape)]
+        return np.flatnonzero(cells.ravel()[c[0] * cells.shape[1] + c[1]])      # the cells of the rim are never held
+
     @property
     def column_sides(self) -> Dict[str, np.ndarray]:
         """Which samples run along the sides of the sheet's columns."""
@@ -584,6 +617,21 @@ class Features:
         return self._tree
 
 
+def _ground(P: np.ndarray, reach: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(corner, cells an inch, cells) of the ground round the points P, in cells a little over `reach` (or larger, GROUND_MOST of them at
+    most): every place within `reach` of a point is in one that is True, which is the cell of the point or one beside it."""
+    lo = P.min(0) - 3 * reach
+    size = 1.001 * reach
+    while float(np.prod((P.max(0) + 3 * reach - lo) / size + 2)) > GROUND_MOST:
+        size = 2 * size
+    cells = np.zeros(np.ceil((P.max(0) + 3 * reach - lo) / size).astype(int) + 2, dtype=bool)
+    c = np.floor((P - lo) * (1.0 / size)).astype(np.int64)
+    for u in (-1, 0, 1):
+        for v in (-1, 0, 1):
+            cells[np.maximum(c[:, 0] + u, 0), np.maximum(c[:, 1] + v, 0)] = True
+    return lo, 1.0 / size, cells
+
+
 def _features(sheet: dict, ppi: float, rotation: int) -> Features:
     """Features(), read once per sheet, scale and turn (the standard scales are
     tried one after another on the same two sheets)."""
@@ -596,23 +644,72 @@ def _features(sheet: dict, ppi: float, rotation: int) -> Features:
 
 # ── candidate placements: t with  other = arch + t  (inches) ───────────────
 
+class _Apart:
+    """The votes b - a of every b with every a, row by row of b, without writing the millions of them out."""
+
+    def __init__(self, b: np.ndarray, a: np.ndarray):
+        self.b, self.a = np.ascontiguousarray(b), np.ascontiguousarray(a)
+
+    def __len__(self):
+        return len(self.b) * len(self.a)
+
+    def ends(self) -> Tuple[float, float]:              # subtracting keeps the order, rounded or not
+        return float(self.b.min() - self.a.max()), float(self.b.max() - self.a.min())
+
+    def parts(self):
+        step = max(1, VOTES_AT_ONCE // len(self.a))
+        for k in range(0, len(self.b), step):
+            yield k * len(self.a), (self.b[k:k + step, None] - self.a[None]).ravel()
+
+    def at(self, k: np.ndarray) -> np.ndarray:
+        return self.b[k // len(self.a)] - self.a[k % len(self.a)]
+
+
+class _Listed:
+    """The votes of a list."""
+
+    def __init__(self, v: np.ndarray):
+        self.v = np.ascontiguousarray(v)
+
+    def __len__(self):
+        return len(self.v)
+
+    def ends(self) -> Tuple[float, float]:
+        return float(self.v.min()), float(self.v.max())
+
+    def parts(self):
+        for k in range(0, len(self.v), VOTES_AT_ONCE):
+            yield k, self.v[k:k + VOTES_AT_ONCE]
+
+    def at(self, k: np.ndarray) -> np.ndarray:
+        return self.v[k]
+
+
 def _peaks(T, W: Optional[np.ndarray] = None, cell: float = 2.0,
            n: int = CANDIDATES_PER_SOURCE, sep: float = DISTINCT_IN) -> List[np.ndarray]:
     """The n best separated peaks of a cloud of shift votes: [(x, y)], or its columns one by one (millions are read faster so)."""
-    V = [np.ascontiguousarray(T[:, i]) for i in range(T.shape[1])] if isinstance(T, np.ndarray) else list(T)
+    V = [_Listed(T[:, i]) for i in range(T.shape[1])] if isinstance(T, np.ndarray) else [v if isinstance(v, _Apart) else _Listed(v) for v in T]
     if not len(V[0]):
         return []
     out: List[np.ndarray] = []
     # two half-offset lattices, so no peak is split by a cell edge: (each vote's cell, the held cells, what each holds)
     lattices, vals = [], []
-    low = [math.floor(float(v.min()) / cell) * cell for v in V]          # from here every vote is positive, and cutting off is rounding down
+    ends = [v.ends() for v in V]
+    low = [math.floor(lo / cell) * cell for lo, _hi in ends]             # from here every vote is positive, and cutting off is rounding down
     for off in (0.0, cell / 2):
-        # one integer per cell: sorting 2-D rows is many times slower
-        key, size = None, 1
-        for v, lo in zip(V, low):
-            k = ((v - (lo - off)) * (1.0 / cell)).astype(np.int64)
-            n_i = int(k.max()) + 1
-            key = k if key is None else key * n_i + k
+        # one integer per cell: sorting 2-D rows is many times slower. Written a stretch of votes at a time, which stays in the processor's cache
+        key, size = np.empty(len(V[0]), dtype=np.int64), 1
+        for i, (v, lo) in enumerate(zip(V, low)):
+            base, per = lo - off, 1.0 / cell
+            n_i = int((ends[i][1] - base) * per) + 1    # the cell of the farthest vote
+            for k0, part in v.parts():
+                k = ((part - base) * per).astype(np.int64)
+                here = key[k0:k0 + len(k)]
+                if i:
+                    here *= n_i
+                    here += k
+                else:
+                    here[:] = k
             size *= n_i
         if size <= min(DENSE_CELLS, 8 * len(key)):     # number the held cells in place: no sort of millions of votes
             count = np.bincount(key)
@@ -636,25 +733,31 @@ def _peaks(T, W: Optional[np.ndarray] = None, cell: float = 2.0,
             if not here.any():
                 continue
             mine = cells[pick[here] - (0 if n_l == 0 else first)]
-            at = np.full(int(cells[-1]) + 1, -1, dtype=np.int32)
-            at[mine] = np.arange(len(mine), dtype=np.int32)
-            slot = at[key]
-            at_v = np.flatnonzero(slot >= 0)
-            slot, w = slot[at_v], np.ones(len(at_v)) if W is None else W[at_v]
+            held = np.zeros(int(cells[-1]) + 1, dtype=bool)
+            held[mine] = True
+            at_v = np.concatenate([np.flatnonzero(held[key[k:k + VOTES_AT_ONCE]]) + k for k in range(0, len(key), VOTES_AT_ONCE)])
+            slot = np.searchsorted(mine, key[at_v])
+            w = np.ones(len(at_v)) if W is None else W[at_v]
             total = np.bincount(slot, weights=w, minlength=len(mine))
-            C[here] = np.stack([np.bincount(slot, weights=w * v[at_v], minlength=len(mine)) / total for v in V], 1)
+            C[here] = np.stack([np.bincount(slot, weights=w * v.at(at_v), minlength=len(mine)) / total for v in V], 1)
         return C
     # the best first, ties in cell order; the few best cells are nearly always enough, so the rest are sorted only if not
-    for most in (PEAKS_READ, len(S)):
-        out = []
-        pick = np.arange(len(S)) if most >= len(S) else np.flatnonzero(S >= np.partition(S, len(S) - most)[len(S) - most])
+    for most in (*PEAKS_READ, len(S)):
+        if most >= len(S):
+            pick = np.arange(len(S))
+        else:
+            pick = np.flatnonzero(S >= np.partition(S, len(S) - most)[len(S) - most])
         C = centres(pick)
-        for i in np.argsort(-S[pick], kind="stable"):
-            if all(np.abs(C[i] - p).max() > sep for p in out):
-                out.append(C[i])
-                if len(out) >= n:
-                    return out
-        if len(pick) == len(S):
+        order = np.argsort(-S[pick], kind="stable")
+        C, out = C[order], []
+        apart = np.ones(len(C), dtype=bool)              # farther than `sep` from every one taken
+        while len(out) < n:
+            i = int(apart.argmax())
+            if not apart[i]:
+                break
+            out.append(C[i])
+            apart &= np.abs(C - C[i]).max(1) > sep
+        if len(out) >= n or len(pick) == len(S):
             break
     return out
 
@@ -675,15 +778,14 @@ def candidates(a: Features, o: Features) -> List[np.ndarray]:
         if not len(A) or not len(B):
             axis_peaks[ax] = []
             continue
-        T = (B[:, None, 0] - A[None, :, 0]).reshape(-1, 1)
         W = np.minimum(B[:, None, 2] - B[:, None, 1], (A[:, 2] - A[:, 1])[None, :]).reshape(-1)
-        axis_peaks[ax] = [p[0] for p in _peaks(T, W, cell=1.0, n=8)]
+        axis_peaks[ax] = [p[0] for p in _peaks([_Apart(B[:, 0], A[:, 0])], W, cell=1.0, n=8)]
     out += [np.array([x, y]) for x in axis_peaks["x"] for y in axis_peaks["y"]]
     # drawn corners
     if len(a.corners) and len(o.corners):
         step = max(1, len(o.corners) // 1500)
         step_a = max(1, len(a.corners) // 4000)
-        out += _peaks([(o.corners[::step, None, i] - a.corners[None, ::step_a, i]).ravel() for i in (0, 1)])
+        out += _peaks([_Apart(o.corners[::step, i], a.corners[::step_a, i]) for i in (0, 1)])
     # grid names: each shared name fixes one axis
     gx = [o_p - a_p for n, ax, o_p in o.grids for m, bx, a_p in a.grids if n == m and ax == bx == "x"]
     gy = [o_p - a_p for n, ax, o_p in o.grids for m, bx, a_p in a.grids if n == m and ax == bx == "y"]
@@ -701,13 +803,14 @@ def match_columns(a: Features, o: Features, t, mask: Optional[list] = None) -> T
         mask.append(np.zeros(len(o.columns), dtype=bool))
     if not len(a.columns) or not len(o.columns):
         return np.zeros((0, 2)), np.zeros((0, 2))
-    tree = cKDTree(a.columns[:, :2])
+    tree = a.column_tree
     used, res, at = set(), [], []
     d, j = tree.query(o.columns[:, :2] - t, k=min(4, len(a.columns)), distance_upper_bound=COLUMN_MATCH_IN)
     d, j = d.reshape(len(o.columns), -1), j.reshape(len(o.columns), -1)
-    for i in np.argsort(d[:, 0], kind="stable"):
-        for dist, jj in zip(d[i], j[i]):
-            if not np.isfinite(dist) or jj in used:
+    order = np.argsort(d[:, 0], kind="stable")
+    for i in order[np.isfinite(d[order, 0])]:           # the nearest first: a column with none near has no other either
+        for dist, jj in zip(d[i].tolist(), j[i].tolist()):
+            if not math.isfinite(dist) or jj in used:
                 continue
             if np.abs(a.columns[jj, 2:] - o.columns[i, 2:]).max() > COLUMN_SIZE_IN:
                 continue
@@ -724,10 +827,17 @@ def runs(ok: np.ndarray, line: np.ndarray, least: int) -> np.ndarray:
     """`ok` kept only where at least `least` samples in a row of one line are ok."""
     if not len(ok):
         return ok
+    at, long = _stretches(ok, line)
+    return np.repeat(ok[at] & (long >= least), long)
+
+
+def _stretches(ok: np.ndarray, line: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """(where each stretch of samples in a row of one line that are alike starts, how many it has)."""
     start = np.ones(len(ok), dtype=bool)
-    start[1:] = (ok[1:] != ok[:-1]) | (line[1:] != line[:-1])
-    group = np.cumsum(start) - 1
-    return ok & (np.bincount(group)[group] >= least)
+    np.not_equal(ok[1:], ok[:-1], out=start[1:])
+    start[1:] |= line[1:] != line[:-1]
+    at = np.flatnonzero(start)
+    return at, np.diff(at, append=len(ok))
 
 
 def _medians(v: np.ndarray, line: np.ndarray, start: np.ndarray, n: np.ndarray) -> np.ndarray:
@@ -770,22 +880,24 @@ def screen(a: Features, o: Features, t, maps: Optional[Dict[str, Any]] = None) -
         cols = int(len(np.unique(j[ok][np.abs(a.columns[j[ok], 2:] - o.columns[ok, 2:]).max(1) <= COLUMN_SIZE_IN])))
     length = 0
     for i, ax in enumerate(("x", "y")):
-        B, tree = o.samples[ax][::COARSE_STEP], a.line_tree(ax)
+        B, tree = o.samples[ax], a.line_tree(ax)
         if tree is None or not len(B):
             continue
-        q = np.stack([B[:, 0] - t[i], B[:, 1] - t[1 - i]], 1)
+        pos, along, line = o.coarse(ax)
         near = (maps or {}).get(ax)
         if near is not None:
             lo, cells = near
-            c = np.floor((q - lo) / MAP_CELLS).astype(np.int64)
-            on = ((c >= 0) & (c < cells.shape)).all(1)
-            on[on] = cells[c[on, 0], c[on, 1]]
+            c, r = (np.floor(((v - d) - l) / m) for v, d, l, m in zip((pos, along), (t[i], t[1 - i]), lo, MAP_CELLS))
+            at = np.flatnonzero((c >= 0) & (c < cells.shape[0]) & (r >= 0) & (r < cells.shape[1]))
+            on = np.zeros(len(pos), dtype=bool)
+            on[at] = cells.ravel()[c[at].astype(np.int64) * cells.shape[1] + r[at].astype(np.int64)]
         else:
+            q = np.stack([pos - t[i], along - t[1 - i]], 1)
             d, _j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf, distance_upper_bound=SAMPLE_IN,
                                workers=WORKERS)
             on = np.isfinite(d)
-        ok = runs(on, B[:, 2].astype(int), math.ceil(RUN_MIN_IN / SAMPLE_IN / COARSE_STEP))
-        length += int(ok.sum())
+        at, long = _stretches(on, line)
+        length += int(long[on[at] & (long >= math.ceil(RUN_MIN_IN / SAMPLE_IN / COARSE_STEP))].sum())
     return cols, length * SAMPLE_IN * COARSE_STEP, corner_count(a, o, t)[0]
 
 
@@ -833,24 +945,31 @@ def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
         out[ax] = empty
         if tree is None or not len(B):
             continue
-        q = np.stack([B[:, 0] - t[i], B[:, 1] - t[1 - i]], 1)
+        pos_o, along_o, line_of, whole = o.strokes(ax)
+        at = a.near(ax, pos_o, along_o, (t[i], t[1 - i]))
+        q = np.stack([pos_o[at] - t[i], along_o[at] - t[1 - i]], 1)
         d, j = tree.query(q * np.array([SAMPLE_IN / LINE_MATCH_IN, 1.0]), p=np.inf,
                           distance_upper_bound=SAMPLE_IN, workers=WORKERS)
-        ok = np.isfinite(d)
-        if not ok.any():
+        found = np.isfinite(d)
+        at, q, j = at[found], q[found], j[found]        # the samples that lie on one of the plan's, and which
+        if not len(at):
             continue
+        ok = np.zeros(len(B), dtype=bool)
+        ok[at] = True
         A = a.samples[ax]
-        line = B[ok, 2].astype(int)
-        r = q[ok, 0] - A[j[ok], 0]
+        line = line_of[at]
+        r = q[:, 0] - A[j, 0]
         per = np.bincount(line, minlength=len(o.pieces[ax]))
-        whole = np.bincount(B[:, 2].astype(int), minlength=len(o.pieces[ax]))
         pick = np.nonzero((per >= whole / 2) & (per * SAMPLE_IN >= RUN_MIN_IN))[0]
-        starts = np.concatenate([[0], np.cumsum(per)])
-        res, pos, mid = (_medians(v, line, starts[pick], per[pick]) for v in (r, A[j[ok], 0], q[ok, 1]))
+        whole_there = np.zeros(len(per), dtype=bool)
+        whole_there[pick] = True
+        k = whole_there[line]                           # only the lines that lie there whole are asked for their middle
+        starts = np.cumsum(per[pick]) - per[pick]
+        res, pos, mid = (_medians(v[k], line[k], starts, per[pick]) for v in (r, A[j, 0], q[:, 1]))
         # only an unbroken stretch counts: a crossing or a hatch stroke that happens to lie there does not
-        hit = runs(ok, B[:, 2].astype(int), int(RUN_MIN_IN / SAMPLE_IN))
+        hit = runs(ok, line_of, int(RUN_MIN_IN / SAMPLE_IN))
         frame = np.zeros(len(B), dtype=bool)
-        frame[ok] = ~a.own[ax][j[ok]]
+        frame[at] = ~a.own[ax][j]
         out[ax] = {"res": res, "pos": pos, "mid": mid, "mask": hit, "frame": frame,
                    "share": float(hit.mean()), "length": float(hit.sum() * SAMPLE_IN), "n": len(res)}
     return out
@@ -859,9 +978,13 @@ def match_lines(a: Features, o: Features, t) -> Dict[str, Any]:
 def corner_count(a: Features, o: Features, t) -> Tuple[int, np.ndarray, np.ndarray]:
     if a.tree is None or not len(o.corners):
         return 0, np.zeros((0, 2)), np.zeros(len(o.corners), dtype=bool)
-    d, j = a.tree.query(o.corners - t, distance_upper_bound=reg.ANCHOR_MATCH_RADIUS_IN)
-    ok = np.isfinite(d)
-    return int(ok.sum()), o.corners[ok] - t - a.corners[j[ok]], ok
+    at = a.near("corners", o.corners[:, 0], o.corners[:, 1], t)
+    q = o.corners[at] - t
+    d, j = a.tree.query(q, distance_upper_bound=reg.ANCHOR_MATCH_RADIUS_IN)
+    found = np.isfinite(d)
+    ok = np.zeros(len(o.corners), dtype=bool)
+    ok[at[found]] = True
+    return int(found.sum()), q[found] - a.corners[j[found]], ok
 
 
 def grid_match(a: Features, o: Features, t) -> Tuple[int, int, List[float]]:

@@ -642,6 +642,7 @@ class _Ctx(NamedTuple):
     out: List[Line]
     refused: List[Line]
     readings: Dict[str, Dict[str, List[str]]] = {}
+    held: Optional[Dict[str, Any]] = None       # what the gate read of `records`, which no line changes (plan_search.held_records)
 
 
 def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
@@ -657,8 +658,9 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
         mc = _pdl.held_words(rows, "held_any" if whole else "held") or mc      # (the sheet's own ledger says why)
         check = f"{check}; {mc}" if check else mc
     if why is None:
-        ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
-                                       sources=ctx.src_list)
+        with S.held_records(ctx.records, {} if ctx.held is None else ctx.held):
+            ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
+                                           sources=ctx.src_list)
         if ok:
             ctx.out.append(Line(trade, item, tag, scope, level, n, unit, set_label,
                                 sheets, src, check, sentence, "", minimum))
@@ -1623,7 +1625,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     """
     records = list(records or [])
     sources = dict(sources or {})
-    ctx = _Ctx(records, sources, list(sources.values()), [], [], _qty_readings(records))
+    ctx = _Ctx(records, sources, list(sources.values()), [], [], _qty_readings(records), {})
     gb = S.glyph_books(records)
     if gb.totals is not None and len(gb.tracks) > 1:
         # ONE LINE PER SET (ruling 72), as the door and window lines are.
