@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
+  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, isStale, noFloorSheets, outletLine, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -98,6 +98,8 @@ function RuleBox({ rule, busy, onPick, onCancel }) {
 function Question({ q, picture, busy, onAnswer }) {
   const { colors } = useTheme();
   const [picked, setPicked] = useState(() => new Set());
+  useEffect(() => { setPicked(new Set()); }, [q.shown]);      // other places: nothing of them is picked yet
+  const say = (value) => onAnswer(q.id, value, q.shown);
   const flip = (id) => setPicked((s) => { const t = new Set(s); if (t.has(id)) t.delete(id); else t.add(id); return t; });
   return (
     <View style={styles.gap}>
@@ -114,16 +116,16 @@ function Question({ q, picture, busy, onAnswer }) {
             ))}
           </View>
           <View style={styles.wrap}>
-            <PlanButton big variant="primary" title={picked.size ? `Draw these ${picked.size}` : 'Draw the picked ones'} disabled={!picked.size} busy={busy} onPress={() => onAnswer(q.id, endsAnswer(q.choices, picked))} />
-            <PlanButton big title="All of them" disabled={busy} onPress={() => onAnswer(q.id, 'all')} />
-            <PlanButton big title="None of them" disabled={busy} onPress={() => onAnswer(q.id, 'none')} />
+            <PlanButton big variant="primary" title={picked.size ? `Draw these ${picked.size}` : 'Draw the picked ones'} disabled={!picked.size} busy={busy} onPress={() => say(endsAnswer(q.choices, picked))} />
+            <PlanButton big title="All of them" disabled={busy} onPress={() => say('all')} />
+            <PlanButton big title="None of them" disabled={busy} onPress={() => say('none')} />
           </View>
         </>
       ) : (
         <View style={styles.wrap}>
-          <PlanButton big title="Yes" disabled={busy} onPress={() => onAnswer(q.id, 'yes')} style={styles.yes} hint={`Yes. ${q.text}`} />
-          <PlanButton big title="No" disabled={busy} onPress={() => onAnswer(q.id, 'no')} style={styles.yes} hint={`No. ${q.text}`} />
-          <PlanButton big title="Not sure" disabled={busy} onPress={() => onAnswer(q.id, 'not_sure')} style={styles.yes} hint={`Not sure, leave it to confirm. ${q.text}`} />
+          <PlanButton big title="Yes" disabled={busy} onPress={() => say('yes')} style={styles.yes} hint={`Yes. ${q.text}`} />
+          <PlanButton big title="No" disabled={busy} onPress={() => say('no')} style={styles.yes} hint={`No. ${q.text}`} />
+          <PlanButton big title="Not sure" disabled={busy} onPress={() => say('not_sure')} style={styles.yes} hint={`Not sure, leave it to confirm. ${q.text}`} />
         </View>
       )}
     </View>
@@ -157,7 +159,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const [view, setView] = useState('plan');
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
-  const [rev, setRev] = useState(0);
+  const [saved, setSaved] = useState(0);
+  const rev = revisionOf(data, saved);      // a new reading, or something saved here: the floor and its pictures are fetched again
   const [one, setOne] = useState({ state: 'loading', doc: null });
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
@@ -165,7 +168,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const [all, setAll] = useState(false);
   const [tries, setTries] = useState(0);
 
-  useEffect(() => { setPage(1); setPages(1); setAll(false); setError(''); }, [floor, set]);
+  useEffect(() => { setPage(1); setPages(1); setAll(false); setError(''); }, [floor, set, data.made_at]);
   useEffect(() => {
     let live = true;
     setOne((o) => (o.doc && o.doc.key === floor ? o : { state: 'loading', doc: null }));
@@ -183,13 +186,16 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
     try {
       await call();
       setChange(false);
-      setRev((r) => r + 1);
+      setSaved((r) => r + 1);
       if (onChanged) await onChanged();
-    } catch (e) { setError(saveErrorText(e)); }
+    } catch (e) {
+      setError(saveErrorText(e));
+      if (isStale(e)) { setSaved((r) => r + 1); if (onChanged) await onChanged(); }      // the screen was older than the drawing: show what is there now
+    }
     setBusy(null);
   };
   const pickRule = (v) => save(ruleKey(v), () => planToolsAPI.sleeveRule(projectId, v));
-  const answer = (id, value) => save(id, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set));
+  const answer = (id, value, shown) => save(id, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown));
 
   const text = { color: colors.text.primary };
   const quiet = { color: colors.text.secondary };

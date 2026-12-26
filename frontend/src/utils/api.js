@@ -2262,8 +2262,9 @@ export const planToolsAPI = {
     return response.data;
   },
   // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
-  sleeveAnswer: async (projectId, floor, id, value, set) => {
-    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value }, { params: set ? { set } : {} });
+  // `shown`: the question's own mark of what it showed; the server refuses an answer to a question that has changed since (409)
+  sleeveAnswer: async (projectId, floor, id, value, set, shown) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value, ...(value != null && shown ? { shown } : {}) }, { params: set ? { set } : {} });
     return response.data;
   },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.

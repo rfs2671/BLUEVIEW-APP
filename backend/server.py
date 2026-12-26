@@ -95868,6 +95868,7 @@ class SleeveAnswerBody(BaseModel):
     """id: the question's. value: "yes" / "no", "all" / "none", a list of the picked places' ids, or null to ask again."""
     id: str = Field(max_length=80)
     value: Union[None, str, List[str]] = None
+    shown: Optional[str] = Field(None, max_length=40)      # what the question showed when it was answered (lib.plan_sleeve_said.shown)
 
 
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
@@ -96005,10 +96006,13 @@ async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=De
 @api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
-    """One question of one floor answered, or asked again (null)."""
-    from lib import plan_sleeve_store as _slv
+    """One question of one floor answered, or asked again (null). An answer is about the places the screen showed: one from before the drawings were
+    read again is not taken for the places of today."""
+    from lib import plan_sleeve_said as _said, plan_sleeve_store as _slv
     _got, doc = await _sleeve_floor(project_id, floor, set)
     q = next((q for q in doc["questions"] if q["id"] == body.id and q["id"] != "hole_rule"), None)
+    if body.value is not None and body.shown and (q is None or _said.shown(q) != body.shown):
+        raise HTTPException(status_code=409, detail="This question has changed since your screen showed it. Look again and answer once more.")
     return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer(d, q, body.id, body.value, by, at, floor), current_user)
 
 

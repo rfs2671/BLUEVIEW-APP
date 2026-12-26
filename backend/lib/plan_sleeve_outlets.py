@@ -24,6 +24,7 @@ import numpy as np
 from lib import plan_clash_holes as H
 from lib import plan_grid_lines as G
 from lib import plan_sleeve_numbers as NO
+from lib import plan_sleeve_said as SD
 from lib import plan_sleeve_sizes as Z
 from lib.plan_stacks import to_arch
 
@@ -127,10 +128,11 @@ def wanted(S, scales: Dict[str, float]) -> List[Tuple[str, float, bool]]:
 # ── one floor's fixtures ────────────────────────────────────────────────────
 
 class _Fixture:
-    __slots__ = ("kind", "seen", "tag", "end", "at", "sheet", "basis", "how", "doubt", "why", "ask", "settled")
+    __slots__ = ("kind", "seen", "tag", "end", "at", "sheet", "basis", "how", "doubt", "why", "ask", "asked", "settled")
 
     def __init__(self, kind: str):
         self.kind, self.seen, self.tag, self.end, self.at, self.sheet, self.basis, self.how, self.doubt, self.why, self.ask = kind, [], None, None, None, None, None, None, [], None, None
+        self.asked: Optional[str] = None                              # the question a person looked at and could not tell
         self.settled = False
 
     @property
@@ -318,7 +320,10 @@ def on_ground(S, floor: str) -> Optional[bool]:
 
 def _place(f: _Fixture, F: _Floor) -> None:
     """Sets the outlet's place with how it is known, or why there is none."""
-    ppi, hung = F.ppi, str((F.S.answers or {}).get("hung:" + F.floor) or "").lower()
+    ppi = F.ppi
+    said_ = SD.of(F.S.answers, "hung:" + F.floor, [_spot(f, F.floor)], ppi)[0] if f.kind == "toilet" and f.end is None else None
+    hung = said_[0] if said_ else ""
+    f.asked = said_[1] if hung == SD.NOT_SURE else None
     walls = [(x, x["wall_in"]) for x in f.seen if f.kind == "toilet" and x["wall_in"] is not None]
     rough = [(x["sheet"], tuple(np.add(x["at"], np.array(x["back"]) * (w - ROUGH_IN) * ppi))) for x, w in walls]
     drains = [(x["sheet"], x["drain"]) for x in f.seen if x.get("drain")]
@@ -518,19 +523,23 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
     _compared(F)
     drains, lost, bare = _floor_drains(F, sleeves)
     if bare:                                                        # a mark without a tag: a person says once, for the whole set, what it is
-        said = str((S.answers or {}).get("fd_mark") or "").lower()
-        for f in bare:
+        said_of = SD.of(S.answers, "fd_mark", [_spot(f, floor) for f in bare], ppi)
+        open_: Dict[Optional[str], List[_Fixture]] = defaultdict(list)
+        for f, a in zip(bare, said_of):
+            said = a[0] if a else ""
+            if said not in ("yes", "no"):
+                open_[a[1] if a else None].append(f)
             if said == "yes":
                 f.how += ", and a person said that it is one"
             else:
                 f.why = f"{f.sheet} draws a square with a circle in it here, the usual mark of a floor drain, and no tag beside it could be read" + ("; a person said that it is none" if said == "no" else ". A question asks")
                 f.settled = said == "no"
-        if said not in ("yes", "no"):
-            ask.append({"id": "fd_mark", "text": f"{bare[0].sheet} draws {'a square' if len(bare) == 1 else f'{len(bare)} squares'} with a circle in {'it' if len(bare) == 1 else 'them'} and no tag that could be read. "
-                        f"{'Is it a floor drain' if len(bare) == 1 else 'Are they floor drains'}?", "why": "a floor drain needs a hole through the slab; the answer holds for this mark on every floor", "sleeve_nos": [], "choices": None,
-                        "at_pt": [round(v, 2) for v in bare[0].at], "answer": None})
-        if said != "yes":
-            for f in bare:
+        for k, fs in open_.items():
+            ask.append({"id": k or SD.next_id(S.answers, "fd_mark"), "text": f"{fs[0].sheet} draws {'a square' if len(fs) == 1 else f'{len(fs)} squares'} with a circle in {'it' if len(fs) == 1 else 'them'} and no tag that could be read. "
+                        f"{'Is it a floor drain' if len(fs) == 1 else 'Are they floor drains'}?", "why": "a floor drain needs a hole through the slab; the answer holds for this mark on every floor" + ("" if k else SD.again(S.answers, "fd_mark", len(fs))),
+                        "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in fs[0].at], "at_pts": [[round(v, 2) for v in f.at] for f in fs], "places": [_spot(f, floor) for f in fs], "answer": None})
+        for f, a in zip(bare, said_of):
+            if not a or a[0] != "yes":
                 f.at = None
         drains = drains + bare
     outline = P._outline(members)
@@ -574,11 +583,14 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
     listed += [_listed(t["kind"], _tag_text(t), t["sheet"], t["at"], f"{t['sheet']} tags a {t['kind']} here ({_tag_text(t)}), and no {t['kind']} could be read beside the tag") for t in F.lone]
     listed += [_listed("floor drain", _tag_text(t), t["sheet"], t["at"], t["reason"]) for t in lost]
     tankless = [f for f in F.fixtures if f.why and f.ask]
-    if tankless:
+    groups: Dict[Optional[str], List[_Fixture]] = defaultdict(list)
+    for f in tankless:
+        groups[f.asked].append(f)
+    for k, fs in groups.items():
         quote = next((q for v in F.views for q in v["hung"]), None)
-        ask.append({"id": "hung:" + floor, "text": f"{_many('toilet', len(tankless))[0].upper() + _many('toilet', len(tankless))[1:]} of this floor {'is' if len(tankless) == 1 else 'are'} drawn without a tank. Do they hang on the wall?",
-                    "why": "a toilet that hangs on the wall has no hole in the slab; one that stands on the floor has" + (f". The sheets say: {quote}" if quote else ""), "sleeve_nos": [], "choices": None,
-                    "at_pt": [round(v, 2) for v in tankless[0].mid], "answer": None})
+        ask.append({"id": k or SD.next_id(S.answers, "hung:" + floor), "text": f"{_many('toilet', len(fs))} of this floor {'is' if len(fs) == 1 else 'are'} drawn without a tank. Do{'es it' if len(fs) == 1 else ' they'} hang on the wall?",
+                    "why": "a toilet that hangs on the wall has no hole in the slab; one that stands on the floor has" + (f". The sheets say: {quote}" if quote else "") + ("" if k else SD.again(S.answers, "hung:" + floor, len(fs))), "sleeve_nos": [], "choices": None,
+                    "at_pt": [round(v, 2) for v in fs[0].mid], "at_pts": [[round(v, 2) for v in f.mid] for f in fs], "places": [_spot(f, floor) for f in fs], "answer": None})
     if any(o["basis"] == "rough_in" for o in out):
         notes.append("A toilet placed by the rough-in is on the middle of the bowl as the plan draws it. Check it against the distance to the side wall the job asks for, above all in an accessible bathroom.")
     if F.fixtures or any(v["tags"] for v in F.views):
@@ -588,6 +600,11 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
     listed.sort(key=lambda n: (_ORDER.get(n["kind"], 9), n["reason"], n["at_pt"] or [0, 0]))
     return {"outlets": out, "outlets_not_placed": listed, "outlet_notes": notes, "questions": ask,
             "outlet_counts": {"looked": True, "placed": len(out), "not_placed": sum(1 for n in listed if not n["settled"]), "by_kind": dict(Counter(o["kind"] for o in out)), "listed_by_kind": dict(Counter(n["kind"] for n in listed if not n["settled"]))}}
+
+
+def _spot(f: _Fixture, floor: str) -> dict:
+    """The place an answer about this fixture is kept with."""
+    return {"floor": str(floor), "service": f.kind, "at_pt": [round(float(v), 2) for v in f.mid]}
 
 
 def _tag_text(t: Optional[dict]) -> Optional[str]:

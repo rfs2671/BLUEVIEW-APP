@@ -34,6 +34,7 @@ from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_outlets as O
 from lib import plan_sleeve_rows as R
 from lib import plan_sleeve_rule_words as W
+from lib import plan_sleeve_said as SD
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_tails as T
 from lib import plan_sleeve_titles as N
@@ -1081,7 +1082,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         if near and near[0][0] <= TAG_END_IN and (len(near) == 1 or near[1][0] > 2 * near[0][0]):
             end_of[j] = (left[near[0][1]], near[0][0])
     left = [m for m in left if not any(m is e for e, _d in end_of.values())]
-    _ends(left, answers, floor, add, stays, ask, "on a roof most often a vent, a gas pipe or a water pipe to equipment" if "roof" in floor or floor == "bulkhead" else "sinks, branches in walls" if len(left) + len(noted) < len(ends) else "toilet outlets, branches in walls")
+    _ends(left, answers, floor, add, stays, ask, "on a roof most often a vent, a gas pipe or a water pipe to equipment" if "roof" in floor or floor == "bulkhead" else "sinks, branches in walls" if len(left) + len(noted) < len(ends) else "toilet outlets, branches in walls", ppi)
     for i, j in pair.items():                                  # the pipe below is the pipe of this floor it stands under: one end for both
         for e in [book.end.get(k) for k in here[i].ids[:1]]:
             book.give(lows[j].ids, *(e or (L.NAMED, L.NO_END)))
@@ -1386,24 +1387,27 @@ def _loose_rows(S: _Set, floor: str, told: Sequence[dict] = ()) -> List[dict]:
     return out
 
 
-def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask, what: str = "toilet outlets, branches in walls") -> None:
+def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask, what: str = "toilet outlets, branches in walls", ppi: Optional[float] = None) -> None:
     """The pipe ends a plan draws without a tag: a toilet's outlet, a branch that turns up in a wall. The drawing does not say which go through the slab,
     so one question holds them all, each with its place; the answer is "all", "none" or the ids of those that do."""
     if not ends:
         return
     ends = sorted(ends, key=lambda m: (str(m.service), m.at))
-    a = answers.get("ends:" + floor)
-    ids = [_id(floor, m, m.at) for m in ends]
-    said = None if a is None else set(ids) if str(a).lower() in ("all", "yes") else set() if str(a).lower() in ("none", "no") else set(a) if isinstance(a, (list, tuple, set)) else None
-    if said is None:
-        ask.append({"id": "ends:" + floor, "text": f"The plan marks {len(ends)} pipe end{'s' if len(ends) > 1 else ''} without a tag ({what}). Which of them go through the {_slab(floor)}?",
-                    "why": "no tag stands at them, and no note that the app could tie to them says UP or DN. Where the plan prints one beside a pipe end, it counts", "sleeve_nos": [], "answer": None,
-                    "choices": [{"id": i, "service": m.service, "at_pt": [round(v, 2) for v in m.at]} for i, m in zip(ids, ends)]})
-    for i, m in zip(ids, ends):
-        if said is not None and i in said:
+    spots = [{"id": _id(floor, m, m.at), "floor": floor, "service": m.service, "at_pt": [round(v, 2) for v in m.at]} for m in ends]
+    said = SD.of(answers, "ends:" + floor, spots, ppi)               # an answer holds for the places it was given for, and for no other
+    left = [(s, m) for s, m, a in zip(spots, ends, said) if a is None]
+    qid = SD.next_id(answers, "ends:" + floor)
+    if left:
+        ask.append({"id": qid, "text": f"The plan marks {len(left)} {'more ' if len(left) < len(ends) else ''}pipe end{'s' if len(left) > 1 else ''} without a tag ({what}). Which of them go through the {_slab(floor)}?",
+                    "why": "no tag stands at them, and no note that the app could tie to them says UP or DN. Where the plan prints one beside a pipe end, it counts" + SD.again(answers, "ends:" + floor, len(left)),
+                    "sleeve_nos": [], "answer": None, "choices": [{"id": s["id"], "service": s["service"], "at_pt": s["at_pt"]} for s, _m in left]})
+    for m, a in zip(ends, said):
+        if a is None:
+            stays(m, "the plan draws a pipe end here without a tag, and no note the app could tie to it says UP or DN", asked=qid)
+        elif a[0] == "yes":
             add(m, None, "person", "the plan draws a pipe end here without a tag; a person said it goes through this floor's slab", m.at)
         else:
-            stays(m, "the plan draws a pipe end here without a tag, and no note the app could tie to it says UP or DN" if said is None else "a person said it does not go through this floor's slab", settled=said is not None, asked="ends:" + floor if said is None else None)
+            stays(m, "a person said it does not go through this floor's slab", settled=True)
 
 
 def _slab(floor: str) -> str:
