@@ -2322,30 +2322,40 @@ def _drawn_near(drawings: Sequence[dict], rows: Sequence[dict], every: Sequence[
         E = np.roll(P, -1, axis=0) - P
         n = np.hypot(E[:, 0], E[:, 1])
         u = E[int(n.argmax())] / max(float(n.max()), 1e-9)
-        R = np.array([u, (-u[1], u[0])])                               # the member's own directions: along its longer side, and across
-        Q, wall = P @ R.T, r["element"] != "column"
-        (a, b), c = np.ptp(Q, axis=0) / ppi, (Q.min(0) + Q.max(0)) / 2
-        reach = (max(a, b) + LIKE_COLUMN_IN) * ppi
+        R, wall = np.array([u, (-u[1], u[0])]), r["element"] != "column"          # the member's own directions: along its longer side, and across
+        size, mid = np.ptp(P @ R.T, axis=0) / ppi, (P.min(0) + P.max(0)) / 2
+        reach = (max(size) + LIKE_COLUMN_IN) * ppi
         by = ((lo <= P.max(0) + reach) & (hi >= P.min(0) - reach)).all(1)
-        T, pen_ = np.concatenate([S[by, :2] @ R.T, S[by, 2:] @ R.T], axis=1), pens[by]
-        d = np.abs(T[:, 2:] - T[:, :2])
-        lines = {k: np.unique(np.round(np.column_stack([(T[m, 1 - k] + T[m, 3 - k]) / 2, np.minimum(T[m, k], T[m, 2 + k]), np.maximum(T[m, k], T[m, 2 + k]), pen_[m]]), 2), axis=0)
-                 for k in (0, 1) for m in [(d[:, 1 - k] <= 0.05 * d[:, k]) & (d[:, k] >= 3.0 * ppi)]}          # (where it lies, from, to, its kind of line) of the lines along k
-        if wall:
-            f = lines[0][np.minimum(lines[0][:, 2], c[0] + a * ppi / 2) - np.maximum(lines[0][:, 1], c[0] - a * ppi / 2) >= 0.5 * a * ppi]
-            gap, mid = np.abs(f[:, None, 0] - f[None, :, 0]) / ppi, (f[:, None, 0] + f[None, :, 0]) / 2
-            if ((f[:, None, 3] == f[None, :, 3]) & (gap >= LIKE_THICK * b) & (gap <= b / LIKE_THICK) & (np.abs(mid - c[1]) <= LIKE_WALL_IN * ppi)).any():
-                out.append(r)
-            continue
-        own = [m @ R.T for k, m in mids.items() if k != json.dumps(r["polygon_a"])]
-        if any(_closed_like(lines[k], lines[1 - k], (a, b), ppi, k, c, own) for k in (0, 1)):
+        own, ways = [m for k, m in mids.items() if k != json.dumps(r["polygon_a"])], [(R, False)]
+        if not wall:                                                   # a column may be drawn in its place turned by any angle: so are the lines he draws over it
+            on = ((lo <= P.max(0)) & (hi >= P.min(0))).all(1)
+            v = S[on, 2:] - S[on, :2]
+            v, base = v[np.hypot(v[:, 0], v[:, 1]) >= LIKE_SIZE * min(size) * ppi], math.atan2(u[1], u[0])
+            t = np.unique(np.round((np.degrees(np.arctan2(v[:, 1], v[:, 0]) - base) % 90.0) * 2) / 2)
+            for w in np.radians(t[(t > 3.0) & (t < 87.0)][:24]) + base:
+                ways.append((np.array([(math.cos(w), math.sin(w)), (-math.sin(w), math.cos(w))]), True))
+        if any(_drawn_along(np.concatenate([S[by, :2] @ W.T, S[by, 2:] @ W.T], axis=1), pens[by], tuple(size), W @ mid, [W @ m for m in own], ppi, wall, turned) for W, turned in ways):
             out.append(r)
     return out
 
 
-def _closed_like(faces: np.ndarray, ends: np.ndarray, size: Tuple[float, float], ppi: float, k: int, c: np.ndarray, own: Sequence[np.ndarray]) -> bool:
+def _drawn_along(T: np.ndarray, pen: np.ndarray, size: Tuple[float, float], c: np.ndarray, own: Sequence[np.ndarray], ppi: float, wall: bool, turned: bool) -> bool:
+    """_drawn_near for one member and one pair of directions; `T`: the architect's lines, in those directions."""
+    a, b = size
+    d = np.abs(T[:, 2:] - T[:, :2])
+    lines = {k: np.unique(np.round(np.column_stack([(T[m, 1 - k] + T[m, 3 - k]) / 2, np.minimum(T[m, k], T[m, 2 + k]), np.maximum(T[m, k], T[m, 2 + k]), pen[m]]), 2), axis=0)
+             for k in (0, 1) for m in [(d[:, 1 - k] <= 0.05 * d[:, k]) & (d[:, k] >= 3.0 * ppi)]}              # (where it lies, from, to, its kind of line) of the lines along k
+    if wall:
+        f = lines[0][np.minimum(lines[0][:, 2], c[0] + a * ppi / 2) - np.maximum(lines[0][:, 1], c[0] - a * ppi / 2) >= 0.5 * a * ppi]
+        gap, mid = np.abs(f[:, None, 0] - f[None, :, 0]) / ppi, (f[:, None, 0] + f[None, :, 0]) / 2
+        return bool(((f[:, None, 3] == f[None, :, 3]) & (gap >= LIKE_THICK * b) & (gap <= b / LIKE_THICK) & (np.abs(mid - c[1]) <= LIKE_WALL_IN * ppi)).any())
+    return any(_closed_like(lines[k], lines[1 - k], size, ppi, k, c, own, turned) for k in (0, 1))
+
+
+def _closed_like(faces: np.ndarray, ends: np.ndarray, size: Tuple[float, float], ppi: float, k: int, c: np.ndarray, own: Sequence[np.ndarray],
+                 turned: bool = False) -> bool:
     """Whether two faces and an end between them draw a shape of about this size, either way round, near `c`, that stands on no other member's place:
-    one of its very sizes, or one that covers part of the member's own place."""
+    one of its very sizes, or one that covers part of the member's own place; turned at an angle, only one that stands about in that place."""
     like = lambda x, y, by: any(by * p <= x <= p / by and by * q <= y <= q / by for p, q in (size, size[::-1]))     # noqa: E731
     near, least = 1.5 * ppi, LIKE_SIZE * min(size) * ppi
     faces = faces[faces[:, 2] - faces[:, 1] >= least]
@@ -2367,7 +2377,8 @@ def _closed_like(faces: np.ndarray, ends: np.ndarray, size: Tuple[float, float],
                         continue
                     at = np.array([end[0] + way * long_ * ppi / 2, (f[0] + g[0]) / 2][::1 if k == 0 else -1])
                     over = np.array([long_, wide][::1 if k == 0 else -1]) / 2 + np.array(size) / 2 - np.abs(at - c) / ppi
-                    if (over.min() > 2.0 or like(long_, wide, SAME_SIZE) and math.dist(at, c) <= LIKE_COLUMN_IN * ppi) and all(math.dist(at, o) > math.dist(at, c) for o in own):
+                    there = math.dist(at, c) <= max(size) * ppi / 2 if turned else over.min() > 2.0
+                    if (there or not turned and like(long_, wide, SAME_SIZE) and math.dist(at, c) <= LIKE_COLUMN_IN * ppi) and all(math.dist(at, o) > math.dist(at, c) for o in own):
                         return True
     return False
 

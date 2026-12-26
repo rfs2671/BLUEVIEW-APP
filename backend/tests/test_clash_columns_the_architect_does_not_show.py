@@ -189,3 +189,20 @@ def test_two_different_columns_of_two_floors_are_two_lines():
 def test_one_column_missing_on_two_sheets_that_lie_differently_is_one_line():
     (v,) = told(run([d for d in ALL if d[0] != COLS[5]], ("FLOOR_2", "FLOOR_3"), shift=lambda lv: 8.0 if lv == "FLOOR_3" else 0.0))
     assert "S-101 and S-102 draw a column (C6)" in v["story"][0]
+
+
+@pytest.mark.parametrize("angle", [10, 30, 45, 60, 80])
+def test_a_column_he_draws_in_its_place_at_an_angle_is_not_called_missing(angle):
+    import math
+    x, y, w, h = COLS[5]
+    t = math.radians(angle)
+    p = [(x + w / 2 + a * math.cos(t) - b * math.sin(t), y + h / 2 + a * math.sin(t) + b * math.cos(t)) for a, b in ((-12, -6), (12, -6), (12, 6), (-12, 6))]
+    out = run([d for d in ALL if d[0] != COLS[5]], more=[line(*p[k], *p[(k + 1) % 4]) for k in range(4)])
+    assert [e["reason"] for e in out["ledger"] if e["tag"] == "C6"] in ([V.DRAWN_NEAR], [out["ledger"][0]["reason"]])
+    assert all("shows no column" not in v["story"][0] for v in told(out))
+
+
+def test_lines_that_only_cross_at_an_angle_make_no_column():
+    x, y, w, h = COLS[5]
+    out = run([d for d in ALL if d[0] != COLS[5]], more=[line(x - 40, y - 40, x + 60, y + 60), line(x - 20, y - 40, x + 80, y + 60)])
+    assert "shows no column or wall" in told(out)[0]["story"][0]
