@@ -73,17 +73,17 @@ WEIGHTS: Dict[str, Weight] = {
     "call": Weight("call", 45.0, 0.50),         # one call to the reading service with the storing around it
     # the floor plans, in the order they run: once a set of drawings
     "door": Weight("tracks", 3.0, 0.5),
-    "sheet_scope": Weight("sheet", 12.0, 0.5),
-    "floors": Weight("sheet", 19.0, 0.45),
-    "openings": Weight("sheet", 20.0, 0.6, 2),
+    "sheet_scope": Weight("sheet", 12.0, 0.9),  # nothing on three sets, 94 on the fourth
+    "floors": Weight("sheet", 15.0, 0.7),       # 6 to 27
+    "openings": Weight("sheet", 25.0, 0.6, 2),
     "takeoff": Weight("sheet", 8.0, 0.5),
     "plan_only": Weight("sheet", 6.0, 0.6),
     "seeding": Weight("a", 0.05, 0.8),
     "areas": Weight("a", 1.75, 0.45),
-    "wall_legend": Weight("all", 0.4, 0.8),     # the set's wall legend is read from EVERY sheet
-    "walls": Weight("a", 22.0, 0.45, 2),
-    "stairs": Weight("a", 1.5, 0.6),
-    "voids": Weight("a", 9.0, 0.6, 2),
+    "wall_legend": Weight("all", 2.0, 0.6),     # 0.9 to 3.4: the set's wall legend is read from EVERY sheet
+    "walls": Weight("a", 7.0, 0.8, 2),          # 2.4 to 15
+    "stairs": Weight("a", 0.8, 0.8),
+    "voids": Weight("a", 3.0, 1.0, 2),          # 0.1 to 13
     "set_questions": Weight("tracks", 1.0, 0.8),
     # ...and once, after every set
     "set_health": Weight("mb", 0.75, 0.45),
@@ -100,7 +100,7 @@ WEIGHTS: Dict[str, Weight] = {
 #: A SET OF MORE SHEETS IS A BIGGER BUILDING, AND EACH OF ITS SHEETS TAKES LONGER TOO in these steps: a page of pipes took
 #: 27 to 30 s on the sets of 49 and 59 pages, 44 on that of 110 and 96 on that of 173. Their figure is that of a set of
 #: SET_PAGES, and a page counts for (pages of the set / SET_PAGES) ** GROWS of one.
-GROW, SET_PAGES, GROWS = ("walls", "voids", "stacks", "structure", "sleeves"), 90.0, 0.5
+GROW, SET_PAGES, GROWS = ("stacks", "structure", "sleeves"), 90.0, 0.5
 #: a step that has no row
 UNLISTED = Weight("all", 0.5, 1.0)
 
@@ -116,7 +116,10 @@ STAGE_UNIT = {s: WEIGHTS[s].unit for s in ALL_STAGES if s not in SHEET_STAGES}
 BASELINE: Dict[str, Tuple[float, float]] = {s: (WEIGHTS[s].seconds, WEIGHTS[s].spread) for s in ALL_STAGES}
 #: how many drawings a step opens for each unit it counts: the model step lines each floor plan up and then looks at its
 #: doors; the sleeve drawing opens the plan of the pipes and what lies under it
-LOOKS_AT_EACH = {"model3d": 2, "sleeves": 2}
+LOOKS_AT_EACH = {"wall_legend": 1, "model3d": 2, "sleeves": 3}
+#: ...and the steps that take as long as they open them. The sleeve drawing opens most of its own in the first fifth of
+#: its time: how far it is does not follow from them
+PACE_BY_LOOKS = ("wall_legend", "model3d")
 
 KEEP_RUNS = 5
 #: LEARNED WITHIN THE JOB, so that a figure that is wrong for this set, this server or this week's code corrects itself:
@@ -130,6 +133,8 @@ TAUGHT_LEAST = 0.15
 STRAY_MOST, STRAY_SURE = 2.5, 1.5
 #: a step that only tells the drawings it opened: how far off the number it will open may be
 LOOKS_SPREAD = 0.45
+#: a step that took less than this part of its figure had nothing to do
+NOTHING_TO_DO = 0.05
 #: ...and before any step has finished, how far all of them may be off together: a set with more on each sheet
 DRAWN_OFF = 0.30
 #: how much of that is in the steps still to come beside what each strays by itself
@@ -553,11 +558,13 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
     loose, lean = TAUGHT[weakest]
     # how fast this server and this set go against what was expected: the steps finished, and the opening
     ratio, r_spread = cpu if cpu[1] > 0 else (1.0, 0.0)
-    exp_done = sum(m * sh for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)
-    act_done = sum(float(spent[s]) for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)
+    # (a step that was over at once had nothing to do on this set: that says nothing of the others)
+    did = [(s, m, sp, sh) for s, n, m, sp, b, sh in rows if sh > 0 and s in spent and float(spent[s]) >= NOTHING_TO_DO * m * sh]
+    exp_done = sum(m * sh for s, m, sp, sh in did)
+    act_done = sum(float(spent[s]) for s, m, sp, sh in did)
     if exp_done >= 30 and act_done > 0:
         # one step far from its figure may be that step alone; several of them are this set and this server
-        alone = math.sqrt(sum((m * sh * sp) ** 2 for s, n, m, sp, b, sh in rows if sh > 0 and s in spent)) / exp_done
+        alone = math.sqrt(sum((m * sh * sp) ** 2 for s, m, sp, sh in did)) / exp_done
         ratio, r_spread = pull(ratio, max(r_spread, loose), act_done / exp_done,
                                max(TAUGHT_LEAST, alone) + 3.0 / math.sqrt(exp_done))
     else:
@@ -566,7 +573,7 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
     f, f_spread = ratio ** lean, max(0.05, r_spread * TOGETHER)
     # ...each its own way: how many of its own spreads a finished step lies from that, by the weight it has in the time
     seen = [(m * sh, math.log(max(float(spent[s]), 0.1) / (m * sh * f)) / max(sp, 0.1))
-            for s, n, m, sp, b, sh in rows if sh > 0 and s in spent and m * sh >= 10]
+            for s, m, sp, sh in did if m * sh >= 10]
     big = max((w for w, _z in seen), default=1.0)
     counts = [(min(1.0, 3 * w / big), z) for w, z in seen]
     stray = min(STRAY_MOST, max(1.0, math.sqrt((STRAY_SURE + sum(w * z * z for w, z in counts)) /
@@ -603,7 +610,7 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
                 slow = steps_past(once, spread, cur_s) > OVERRUN_Z and cur_s > OVERRUN_MIN_S
                 pieces.append(Piece(s, whole * min(d / k, 1.0) * 0.95, whole, once / whole, rest, slow))
             else:
-                looks = _pages_of(s, units) * LOOKS_AT_EACH.get(s, 0)
+                looks = _pages_of(s, units) * LOOKS_AT_EACH[s] if s in PACE_BY_LOOKS else 0
                 if sub.get("stage") == s and looks and d >= 2 and float(sub.get("elapsed_s") or 0) > 0:
                     once, spread = pull(max(once, 1.0), spread, float(sub["elapsed_s"]) / min(0.95, d / max(looks, d + 1)),
                                         math.hypot(LOOKS_SPREAD, 0.6 / math.sqrt(d)))

@@ -13,19 +13,20 @@ import random
 LETTERS = ("a", "a", "s", "p", "m", "p", "a", "s")
 #: seconds one unit of a reading step took, by sheet, page or megabyte: the middle of the four sets, each set the middle
 #: of its runs (pipes 96, 44, 30 and 27 s a page; structure 29, 19, 16 and 12; sleeves 46, 37, 28 and 18; clash 15, 5.7, 4.6 and 0.7)
-LIVE = {"door": 3, "sheet_scope": 13, "floors": 21, "openings": 21, "takeoff": 9, "plan_only": 6,
-        "areas": 1.9, "wall_legend": .4, "walls": 20, "stairs": 1.5, "voids": 9.5, "set_questions": 1.0,
+LIVE = {"door": 3, "sheet_scope": 13, "floors": 15, "openings": 25, "takeoff": 9, "plan_only": 6,
+        "areas": 1.9, "wall_legend": 2.1, "walls": 6.5, "stairs": .8, "voids": 3, "set_questions": 1.0,
         "set_health": 0.8, "stacks": 44, "plumbing": .4, "structure": 18.8, "model3d": 8, "clash": 4.1, "sleeves": 31,
         "writing": 0.03}
 #: the steps that take longer the more is drawn on a sheet, all of them on the same sets; and how far one set's step
 #: lies from the others beside that (of the logarithm): what there is to compare is a set's own
 DRAWN = ("floors", "openings", "walls", "voids", "stacks", "structure", "model3d", "clash", "sleeves")
-DENSE, MOOD = .25, {"clash": .8, "model3d": .45, "plumbing": .6}
+DENSE, MOOD = .25, {"clash": .8, "model3d": .45, "plumbing": .6, "sheet_scope": .8, "floors": .6, "wall_legend": .55, "walls": .75,
+                    "stairs": .8, "voids": 1.0}
 
 
 def bigger(s, pages):
     """on the sets of 49 and 59 pages these steps took .7 of the middle for each sheet, on those of 110 and 173 1.3 and 1.6"""
-    return (pages / 90) ** .5 if s in ("walls", "voids", "stacks", "structure", "sleeves") else 1.0
+    return (pages / 90) ** .5 if s in ("stacks", "structure", "sleeves") else 1.0
 PER_SHEET = {"sheet_scope": .1, "floors": .25, "openings": .25, "takeoff": .22, "plan_only": .04}
 ORDER = ("door", "sheet_scope", "floors", "openings", "takeoff", "plan_only", "areas", "wall_legend", "walls",
          "stairs", "voids", "set_questions", "set_health", "stacks", "plumbing", "structure", "model3d", "clash", "sleeves",
