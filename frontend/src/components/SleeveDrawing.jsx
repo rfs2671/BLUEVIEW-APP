@@ -123,6 +123,7 @@ function Question({ q, picture, busy, onAnswer }) {
         <View style={styles.wrap}>
           <PlanButton big title="Yes" disabled={busy} onPress={() => onAnswer(q.id, 'yes')} style={styles.yes} hint={`Yes. ${q.text}`} />
           <PlanButton big title="No" disabled={busy} onPress={() => onAnswer(q.id, 'no')} style={styles.yes} hint={`No. ${q.text}`} />
+          <PlanButton big title="Not sure" disabled={busy} onPress={() => onAnswer(q.id, 'not_sure')} style={styles.yes} hint={`Not sure, leave it to confirm. ${q.text}`} />
         </View>
       )}
     </View>

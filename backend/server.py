@@ -71619,7 +71619,7 @@ async def _write_sleeve_drawing(project_id: str, docs: List[dict], failure: Opti
     run = uuid.uuid4().hex
     if docs:                                # the new rows are in before the old ones go: a screen that reads meanwhile finds one whole set
         await db[_slv.COLLECTION].insert_many([dict(d, data=Binary(d["data"]), project_id=pid, company_id=company_id, run=run, created_at=now) for d in docs])
-    await db[_slv.COLLECTION].delete_many({"project_id": pid, "run": {"$ne": run}})
+    await db[_slv.COLLECTION].delete_many({"project_id": pid, "run": {"$ne": run}, "record_type": {"$ne": _slv.R_NUMBERS}})
     return len(docs)
 
 
@@ -95895,15 +95895,35 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
             if row is None:                 # a new reading came in between
                 raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
             beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
+            numbers = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_NUMBERS, "track": track})
 
             def _build():
                 held = _slv.unpack(row["data"])
-                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, project_id=pid, track=track, made_at=made_at)
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
                 return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
-            _lru_put(_SLEEVE_FLOORS, key, await asyncio.to_thread(_build), 6)
+            made_ = await asyncio.to_thread(_build)
+            await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
+            _lru_put(_SLEEVE_FLOORS, key, made_, 6)
         _SLEEVE_FLOORS.move_to_end(key)
         out.update(_SLEEVE_FLOORS[key])
     return out
+
+
+async def _sleeve_keep_numbers(pid: str, track: str, had: Optional[dict], docs: List[dict], company_id: Any) -> None:
+    """A number that is about to be shown is remembered first, so that no later answer or reading gives it to another hole (lib.plan_sleeve_numbers)."""
+    from lib import plan_sleeve_numbers as _no, plan_sleeve_store as _slv
+    from pymongo.errors import DuplicateKeyError
+    new = _no.given_by(docs, (had or {}).get("given"))
+    if not new:
+        return
+    if had is None:
+        try:
+            await db[_slv.COLLECTION].insert_one({"_id": f"sleeve_numbers:{pid}:{track}", "project_id": pid, "company_id": company_id,
+                                                  "record_type": _slv.R_NUMBERS, "track": track, "given": new})
+            return
+        except DuplicateKeyError:               # somebody else's screen was first
+            pass
+    await db[_slv.COLLECTION].update_one({"_id": f"sleeve_numbers:{pid}:{track}", "project_id": pid}, {"$push": {"given": {"$each": new}}})
 
 
 async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tuple[dict, dict]:

@@ -30,6 +30,7 @@ from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_ledger as L
 from lib import plan_sleeve_notes as NT
 from lib import plan_sleeve_open as OF
+from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_outlets as O
 from lib import plan_sleeve_rows as R
 from lib import plan_sleeve_rule_words as W
@@ -1773,6 +1774,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                                                   "from_above": floor, "from_below": below if q is not None else None},
                         "dims": dims, "dims_why": why, "tolerance_in": tol, "source": {"sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "below_sheet": q.sheet if q else None},
                         "in_opening": bool(inside), "trouble": [], "confirm": confirm, "doubt": [c for c in ([apart] if apart else []) + doubt]})
+    sleeves = NO.keep(sleeves, answers, floor, ppi)
     _probably(no, sleeves, ppi)
     ask = _questions(ask, sleeves, rule, S, floor)
     outlets = O.rows(S, floor, frame, ppi, rule, grid, _up_eighth(math.sqrt((3 * max((_lineup_in(s["reg"], ppi)[0] or 1.0 for s in S.sheets[floor].values() if not s["why_not"]), default=1.0)) ** 2 + (3 * (g_rms or 0.0)) ** 2 + (3 * DRAWN_PT / ppi) ** 2)),

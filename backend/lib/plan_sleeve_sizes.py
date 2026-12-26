@@ -479,6 +479,22 @@ def rules_in(text: str, sheet: Optional[str] = None) -> List[Dict[str, Any]]:
     return out
 
 
+#: a hole a pipe goes through is spoken of as such: a sleeve, a core or a penetration, or a hole with the pipe named
+_A_PIPES_HOLE = re.compile(r"\bSLEEVE[SD]?\b|\bCOR(?:E[SD]?|ING)\b|\bPENETRATIONS?\b|\bPIP(?:ES?|ING)\b|\bPLUMBING\b|\bCONDUITS?\b|\bRISERS?\b")
+#: the hole of a screw, a bolt or an anchor, and the sleeve that joins two pipes, are no hole of a slab
+_FASTENER = re.compile(r"\b(?:SCREWS?|BOLTS?|ANCHORS?|DOWELS?|RIVETS?|NAILS?)\b")
+_COUPLING = re.compile(r"\bJOINTS?\b|\bCOUPLINGS?\b|\bBANDS?\b|\bGASKETS?\b|\bSHIELDS?\b")
+_GOES_THROUGH = re.compile(r"\bTHR(?:OUGH|U)\b|\bPASS|\bPENETRAT|\bFLOORS?\b|\bSLABS?\b|\bDECKS?\b")
+
+
+def of_a_pipes_hole(r: Dict[str, Any]) -> bool:
+    """Whether a note no rule could be read from speaks of the hole of a pipe at all: only such a note is shown as what the set says of the holes."""
+    if r.get("says") != "unread":
+        return True
+    q = str(r.get("quote") or "").upper()
+    return bool(_A_PIPES_HOLE.search(q)) and not _FASTENER.search(q) and (not _COUPLING.search(q) or bool(_GOES_THROUGH.search(q)))
+
+
 def _quoted(r: Dict[str, Any]) -> str:
     return f"{r.get('sheet') or 'a note'}: \"{str(r.get('quote') or '')[:220]}\""
 
@@ -486,7 +502,7 @@ def _quoted(r: Dict[str, Any]) -> str:
 def rule_for(found: Iterable[Dict[str, Any]], picked: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The one rule of the project as the drawing states it. Notes that give two different rules, a rule for some pipes or only a most give none: a person
     picks, with the notes quoted."""
-    found = list({(r.get("sheet"), r.get("quote")): r for r in found}.values())
+    found = list({(r.get("sheet"), r.get("quote")): r for r in found if of_a_pipes_hole(r)}.values())
     ok = [r for r in found if r.get("says", "rule") == "rule"]
     part = [r for r in found if r.get("says") in ("some", "most")]
     kinds = {(r.get("steps"), r["add_in"], r["over"]) for r in ok}

@@ -27,6 +27,7 @@ from lib import plan_duct_marks as D
 from lib import plan_grid_lines as G
 from lib import plan_sheet_kind as K
 from lib import plan_sleeve_engineer as E
+from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_places as P
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_titles as N
@@ -474,7 +475,29 @@ def add(docs: Sequence[dict], held: Dict[str, Any], answers: Optional[Dict[str, 
         return [dict(d, ducts=d.get("ducts") or [], duct_info=d.get("duct_info")) for d in docs]
     S = _set_of(held)
     T = _Trades(S, trades["sheets"])
-    return [_add(d, S, T, dict(answers or {})) for d in docs]
+    return _one_look([_add(d, S, T, dict(answers or {})) for d in docs])
+
+
+def _one_look(docs: List[dict]) -> List[dict]:
+    """A row that is drawn without a word on floor after floor is one look: it is asked about once, its floors named, and the answer is kept for each of them.
+    A person may still change it for one floor."""
+    rows: Dict[tuple, List[Tuple[dict, dict]]] = defaultdict(list)
+    for d in docs:
+        for q in d["questions"]:
+            if q.get("look"):
+                rows[q["look"]].append((d, q))
+    for got in rows.values():
+        if len({d["floor"]["key"] for d, _q in got}) == len(got) > 1:
+            names = [P.the_floor(d["floor"]["key"]) for d, _q in got]
+            q0, slab = got[0][1], got[0][0]["floor"]["slab"]
+            text = q0["text"].replace(f"the {slab}", f"the slabs of {', '.join(names[:-1])} and {names[-1]}", 1)
+            same = [{"id": q["id"], "floor": d["floor"]["key"], "text": q["text"]} for d, q in got]
+            for _d, q in got:
+                q.update(text=text, same=same, why=f"{q['why']}. The plans of these {len(got)} floors draw it the same way: one answer counts for each of them")
+    for d in docs:
+        for q in d["questions"]:
+            q.pop("look", None)
+    return docs
 
 
 def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
@@ -488,8 +511,7 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
         go.sort(key=lambda g: (math.floor(g["at"][1] / (60.0 * ppi)), round(g["at"][0], 1), round(g["at"][1], 1)))
         made = [(g, _row(doc, S, g, ppi, no, answers)) for g in go]
         rows = [r for _g, r in made if r]
-        for i, r in enumerate(rows, 1):
-            r["no"] = f"D-{i}"
+        rows = NO.keep(rows, answers, f, ppi, "D-")
         number = {id(g): r["no"] if r else None for g, r in made}
         for n in no:                                     # an entry whose hole is already drawn names it
             held_ = [number.get(x) for x in n.pop("holes", ())]
@@ -933,7 +955,8 @@ def _bare(doc, T, f, b, sh, go, ask, answers, out) -> None:
             end = "" if many == 1 else ", at the end marked here" + (f" ({len(at)} of them drawn at two ends)" if n > 1 else "")
             ask.append({"id": ident, "text": f"Do {'the ' + str(n) + ' ducts' if n > 1 else 'the duct'} in the row go through the {doc['floor']['slab']}{end}, {'each ' if n > 1 else ''}{_say(size)}?" if n > 1 else f"Does the {_say(size)} duct go through the {doc['floor']['slab']} here{end}?",
                         "why": f"{both}, and neither says there whether {'they go' if n > 1 else 'it goes'} up or down" + (f"; a line joins two marks of each, so {'they' if n > 1 else 'it'} may come up at either end" if many > 1 else ""), "sleeve_nos": [], "choices": None,
-                        "at_pt": [round(v, 2) for v in at[len(at) // 2]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None})
+                        "at_pt": [round(v, 2) for v in at[len(at) // 2]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None,
+                        "look": ("row", root.sheet, root.note, tuple(round(v, 1) for v in root.at), str(size), n, len(at), k, many)})
             out(None, "duct", one, None, at[len(at) // 2], f"{both}, and neither says there whether {'they go' if n > 1 else 'it goes'} up or down: asked", False, n)
             done = True
             break

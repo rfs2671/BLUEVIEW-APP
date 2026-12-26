@@ -23,6 +23,7 @@ import numpy as np
 
 from lib import plan_clash_holes as H
 from lib import plan_grid_lines as G
+from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_sizes as Z
 from lib.plan_stacks import to_arch
 
@@ -568,6 +569,7 @@ def rows(S, floor: str, frame: str, ppi: float, rule: dict, grid: dict, toleranc
         out.append({"no": f"F-{k}", "id": "f:" + hashlib.md5(f"{floor}|{f.kind}|{f.at[0]:.0f}|{f.at[1]:.0f}".encode()).hexdigest()[:10], "kind": f.kind, "service": "sanitary",
                     "tag": _tag_text(f.tag), "at_pt": [round(f.at[0], 2), round(f.at[1], 2)], "shape": "round", "size": size, "place_basis": f.how, "basis": f.basis, "doubt": list(f.doubt), "confirm": confirm, "trouble": [], "marks": _marks_of(f, floor, P),
                     "dims": dims, "dims_why": why, "tolerance_in": tolerance, "source": {"sheet": f.sheet}, "in_opening": inside})
+    out = NO.keep(out, S.answers, floor, ppi, "F-")
     listed = [_listed(f.kind, _tag_text(f.tag), f.seen[0]["sheet"], f.mid, f.why, settled=f.settled, marks=_marks_of(f, floor, P)) for f in all_ if f.at is None]
     listed += [_listed(t["kind"], _tag_text(t), t["sheet"], t["at"], f"{t['sheet']} tags a {t['kind']} here ({_tag_text(t)}), and no {t['kind']} could be read beside the tag") for t in F.lone]
     listed += [_listed("floor drain", _tag_text(t), t["sheet"], t["at"], t["reason"]) for t in lost]

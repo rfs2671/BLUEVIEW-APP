@@ -131,7 +131,7 @@ export function endsAnswer(choices, picked) {
 }
 export function answeredLine(a) {
   const v = a.value;
-  const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them' }[v] || String(v);
+  const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
   return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.`;
 }
 
