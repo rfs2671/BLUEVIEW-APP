@@ -319,14 +319,19 @@ def _coarse_scan(tree, A, seed, grid, r):
 _COARSE_SLOP_PT = 1e-6
 
 
-def _within(x: np.ndarray, y: np.ndarray, r: float) -> np.ndarray:
-    """np.hypot(x, y) <= r, the slow function asked only where the squares are too near each other to say."""
-    q = x * x + y * y
-    ok = q <= r * r
-    close = np.flatnonzero(np.abs(q - r * r) <= 1e-9 * r * r)
-    if len(close):
-        ok[close] = np.hypot(x[close], y[close]) <= r
-    return ok
+def _within(xs: Sequence[np.ndarray], ys: Sequence[np.ndarray], r: float):
+    """(i, j, where np.hypot(xs[i], ys[j]) <= r) for every pair of the two lists: the squares are made once, and the slow
+    function is asked only where they are too near each other to say."""
+    xx, yy = [x * x for x in xs], [y * y for y in ys]
+    sure, may = r * r * (1.0 - 1e-9), r * r * (1.0 + 1e-9)
+    for i, x2 in enumerate(xx):
+        for j, y2 in enumerate(yy):
+            q = x2 + y2
+            at = np.flatnonzero(q <= may)
+            close = np.flatnonzero(q[at] > sure)
+            if len(close):
+                at = np.delete(at, close[np.hypot(xs[i][at[close]], ys[j][at[close]]) > r])
+            yield i, j, at
 
 
 def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: int = 256):
@@ -387,10 +392,10 @@ def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: i
                 of.append((g, (g - centre <= hi) & (g >= 0) & (g < G), grid[np.clip(g, 0, G - 1)] - d))
             ways.append(of)
         key = []
-        for gx, in_x, vx in ways[0]:
-            for gy, in_y, vy in ways[1]:
-                ok = in_x & in_y & _within(vx, vy, reach)
-                key.append((who[ok] * G + gx[ok]) * G + gy[ok])
+        for i, j, at in _within([v for _g, _in, v in ways[0]], [v for _g, _in, v in ways[1]], reach):
+            (gx, in_x, _v), (gy, in_y, _w) = ways[0][i], ways[1][j]
+            at = at[in_x[at] & in_y[at]]
+            key.append((who[at] * G + gx[at]) * G + gy[at])
         # each A corner counts once per offset: sort the (corner, offset) keys
         key = np.concatenate(key).astype(np.int32 if chunk * G * G < 2 ** 31 else np.int64)
         if len(key):
@@ -398,7 +403,7 @@ def _coarse_peak(tree, A, B, seed, grid, r, step, pairs: int = 250_000, batch: i
             first = np.empty(len(key), dtype=bool)
             first[0] = True
             np.not_equal(key[1:], key[:-1], out=first[1:])
-            votes += np.bincount(key[first] % (G * G), minlength=G * G)
+            np.add.at(votes, key[first] % (G * G), 1)
     bound = _tally_chunks(range(0, nA, chunk), tally, G * G)
     if int(bound.max()) == 0:
         return _coarse_scan(tree, A, seed, grid, r)
@@ -728,10 +733,9 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
         ex, ey = ([(c + i) - d for i in k] for c, d in ((cx, dx), (cy, dy)))
         in_x, in_y = ([np.abs(c + i) <= S for i in k] for c in (cx, cy))
         key = []
-        for i, u in enumerate(k):
-            for j, v in enumerate(k):
-                ok = _within(ex[i], ey[j], r) & in_x[i] & in_y[j]
-                key.append(base[ok] + (u * n + v))
+        for i, j, at in _within(ex, ey, r):
+            at = at[in_x[i][at] & in_y[j][at]]
+            key.append(base[at] + (k[i] * n + k[j]))
         # one vote per (corner, cell): the distinct (corner, cell) pairs, found
         # by sorting the keys once in the narrowest integer that holds them
         # (np.unique sorts 64-bit keys and returns more than is asked: 86 s of
@@ -742,7 +746,7 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
             first = np.empty(len(key), dtype=bool)
             first[0] = True
             np.not_equal(key[1:], key[:-1], out=first[1:])
-            votes += np.bincount(key[first] % (n * n), minlength=n * n)
+            np.add.at(votes, key[first] % (n * n), 1)
     votes = _tally_chunks(range(0, len(A), chunk), tally, n * n)
     g = votes.reshape(n, n)
     bi, bj = np.unravel_index(int(np.argmax(g)), g.shape)
