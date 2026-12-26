@@ -316,14 +316,22 @@ def test_a_sheet_out_of_the_buildings_order_is_still_refused():
     assert "P-202" not in {p["sheet_number"] for p, _a, _o in got["pairs"]} and [p["sheet_number"] for p, _w in got["refused"]] == ["P-202"]
 
 
-def test_property_the_building_order_keeps_no_two_sheets_that_cross():
+def test_property_the_sheets_that_are_paired_never_cross():
+    """The title names the floor and the number only contradicts it (one rule since the sheets are lined up by their titles), and what the older
+    order rule promised still holds: of the sheets that are paired, no two climb the building against each other."""
     rng = random.Random(6)
+    names = ["1ST FLOOR", "2ND FLOOR", "3RD FLOOR", "4TH FLOOR", "5TH FLOOR", "6TH FLOOR", "7TH FLOOR", "ROOF"]
     for _ in range(300):
-        rows = [(i, i, (rng.randrange(8),)) for i in range(rng.randint(1, 8))]
-        got = sorted(ST.in_building_order(rows, ()))
-        heights = [rows[i][2] for i in got]
-        assert heights == sorted(set(heights)) or heights == sorted(set(heights), reverse=True)
-        assert not got or (len(got) >= 3 and 2 * len(got) > len(rows))
+        # a right set with one title wrong: a set whose titles are all over the place has no order for a number to stand against
+        mine = list(names)
+        i, j = rng.sample(range(8), 2)
+        if rng.random() < 0.5:
+            mine[i], mine[j] = mine[j], mine[i]
+        else:
+            mine[i] = mine[j]
+        got = arch_and_plumbing(names, mine)
+        at = [int(a["sheet_number"][2:]) for _p, a, _o in sorted(got["pairs"], key=lambda r: r[0]["sheet_number"])]
+        assert at == sorted(set(at)) and len(at) >= 4, (mine, at)
 
 
 # ── a second drawing set is lent the mechanical plans of its own floors ───

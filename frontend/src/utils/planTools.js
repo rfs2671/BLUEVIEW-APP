@@ -209,7 +209,7 @@ export function normalizeClash(body) {
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
-      basis: basisWords(i.pair_basis),        // newer servers send the drawings' own data there: not words
+      basis: basisWords(i.pair_basis),        // a sentence; an older server's record gives its sheet names
       counts: i.counts && typeof i.counts === 'object' ? i.counts : null,
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
       floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
@@ -465,6 +465,8 @@ const REASON_RULES = [
   [/could not tell[^.]*made of/i, 'The app could not tell from the drawings what the columns and walls are made of.'],
   [/building of steel studs/i, 'In a building of steel studs, pipes are checked only against its braced walls, posts, beams and bearing walls. Pipe sleeves through concrete are not looked at.'],
   [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel. Only plumbing is.'],
+  [/no pipe is compared with them/i, 'The other walls and columns on the structural drawing are not checked against the pipes.'],
+  [/standing in one of them/i, 'At least one pipe stack is drawn inside one of them. Look at that by eye.'],
   [/plan-view comparison|height is proven/i, 'This compares the drawings from above. A pipe drawn through a wall may go above or below it, so every flag is for an engineer to look at.'],
   [/re-index is in progress|reindex/i, 'The drawings are still being sorted. Try again in a little while.'],
   [/already running/i, 'A reading is already running.'],

@@ -123,8 +123,8 @@ class TheWrongPairMustRefuse(unittest.TestCase):
         self.assertIn("not in the track's index", [n for n in res["not_checked"]
                                                   if n["what"] == "plumbing pair"][0]["reason"])
 
-    def test_a_pair_that_breaks_the_tracks_series_offset_is_refused(self):
-        """Titles agree (FLOOR_2 both) but the sheets sit at another offset than the others."""
+    def test_a_pair_whose_number_contradicts_its_title_is_refused(self):
+        """Titles agree (FLOOR_2 both) but the sheet stands after the third and the fourth floor of its series."""
         rows = srows() + srows(a="a101", a_title="SECOND FLOOR PLAN", a_sheet="A-101.00", s_title="2ND FLOOR FRAMING PLAN", level="FLOOR_2")
         for r in rows[3:]:
             r["s_sheet"] = dict(r["s_sheet"], page_id="s106", sheet_number="S-106.00")    # S-106 on A-101: +5
@@ -138,7 +138,8 @@ class TheWrongPairMustRefuse(unittest.TestCase):
         g = C.pair_gate(rows, [], pages() + extra)
         why = [n["reason"] for n in g["refused"]]
         self.assertEqual(len(why), 1, why)
-        self.assertIn("S-106.00 pairs with A-101.00 at +5", why[0])
+        self.assertIn("S-106.00 prints", why[0])
+        self.assertIn("its number contradicts its title", why[0])
         self.assertEqual(len(g["structure"]), 6)
 
 

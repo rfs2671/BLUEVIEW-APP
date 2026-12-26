@@ -101,14 +101,16 @@ def test_one_circle_of_a_five_kind_tag_is_not_called_all_five():
     assert which and "does not say which of these this one is" in which[0]
 
 
-def test_the_second_level_of_a_two_level_plan_passes_one_step_and_no_more():
-    two = {"page_id": "a5", "sheet_number": "A-105", "sheet_title": "ROOF AND BULKHEAD PLAN"}
-    title = lambda ref: ref["sheet_title"]
-    first = (1, {"off": 0, "a": two})
-    assert C.second_level({"off": 1, "a": two}, [first], 0, title)
-    assert not C.second_level({"off": 2, "a": two}, [first], 0, title)
-    assert not C.second_level({"off": 1, "a": two}, [], 0, title)                       # nothing one below on this plan
-    assert not C.second_level({"off": 1, "a": dict(A3)}, [(1, {"off": 0, "a": dict(A3)})], 0, title)
+def test_each_level_of_a_two_level_plan_takes_its_own_sheet_and_no_other():
+    """The number no longer allows or forbids "one step on" (the printed title names the floor; a number only contradicts one): the plan of the
+    roof and the bulkhead takes the sheet of each, and a sheet of another floor never."""
+    from lib import plan_stacks as PS
+    page = lambda n, t: {"page_id": n, "sheet_number": n, "sheet_title": t}
+    arch = [page("A-103", "THIRD FLOOR PLAN"), page("A-104", "FOURTH FLOOR PLAN"), page("A-105", "ROOF AND BULKHEAD PLAN")]
+    got = PS.pair_by_title_level([page("P-103", "THIRD FLOOR PLUMBING PLAN"), page("P-105", "ROOF PLUMBING PLAN"), page("P-106", "BULKHEAD PLUMBING PLAN"),
+                                  page("P-107", "SEVENTH FLOOR PLUMBING PLAN")], arch)
+    assert {p["sheet_number"]: a["sheet_number"] for p, a, _o in got["pairs"]} == {"P-103": "A-103", "P-105": "A-105", "P-106": "A-105"}
+    assert [p["sheet_number"] for p, _w in got["refused"]] == ["P-107"]
 
 
 def test_a_caption_that_is_only_floor_names_is_that_floors_drawing(monkeypatch):

@@ -74,7 +74,7 @@ class FramingPlansPairByFloorTitle(unittest.TestCase):
         got = T.pair_by_level(ELSEWHERE)
         self.assertEqual(sorted((p["s"]["sheet_number"], p["a"]["sheet_number"]) for p in got["pairs"]),
                          [("S-101.00", "A-002.00"), ("S-102.00", "A-003.00")])
-        self.assertIsNone(got["offset"])
+        self.assertEqual(got["offset"], -1)         # said for the record: since 2026-12-25 it decides nothing (the title names the floor)
 
 
 if __name__ == "__main__":

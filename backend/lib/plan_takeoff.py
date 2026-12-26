@@ -35,6 +35,7 @@ from PIL import Image
 from lib import plan_align as PA
 from lib import plan_cells as pc
 from lib import plan_ocr
+from lib import plan_parts as PARTS
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
 from lib.plan_sheet import (PT_PER_INCH, _pts, load_sheet, plan_unit_tags,
@@ -571,7 +572,7 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
         if "registration" not in shared:
             if "bubbles" not in mech:
                 PA.describe(mech, mech_page)
-            shared["registration"] = PA.proven_shift(arch, mech, census=register_offset)
+            shared["registration"] = PA.proven_shift(arch, mech, census=register_offset, traces=True)
         reg_ = shared["registration"]
     dx, dy = reg_["dx"], reg_["dy"]
     unit_labels = plan_unit_tags(arch["corners"], arch["words"], unit_tags) \
@@ -620,7 +621,8 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                          "at_arch": None})
             continue
         back = (pos[0] - dx, pos[1] - dy)
-        unit, how = units.unit_of_normal(*back) if units else (
+        apart = PARTS.elsewhere_why(reg_, *back, str(mech.get("name") or "the sheet")) if units else None
+        unit, how = (None, apart) if apart else units.unit_of_normal(*back) if units else (
             None, unplaced_reason or "refused: registration not usable"
             + (f" ({reg_['refused']})" if reg_.get("refused") else ""))
         recs.append({"tag": tag, "unit": unit, "glyph_status": ptal.RESOLVED,

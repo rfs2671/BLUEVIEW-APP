@@ -241,12 +241,12 @@ def registration_ok(reg: Optional[dict]) -> Tuple[bool, str]:
         if isinstance(why, (list, tuple)):
             why = "; ".join(str(w) for w in why)
         return False, f"registration not usable: {why or 'refused by the pass'}"
-    from lib.plan_align import PROOF_NOT_RECORDED, enough_kinds, not_proven
+    from lib.plan_align import PROOF_NOT_RECORDED, enough_kinds, not_proven, settled_by_sisters
     why = not_proven(reg)
     if why and why != PROOF_NOT_RECORDED:           # a row from before the proof is judged by the legacy floors below
         return False, why
     if reg.get("proven_by") == "evidence":          # placed by the drawings' evidence: it has no census peaks to compare
-        ok = reg.get("frame_only") is True or enough_kinds((reg.get("evidence") or {}).get("kinds"))      # not_proven asked for its walls
+        ok = reg.get("frame_only") is True or settled_by_sisters(reg) or enough_kinds((reg.get("evidence") or {}).get("kinds"))      # not_proven asked for its walls
         return ok, "" if ok else "the kinds of evidence that placed the sheet are not on the row: run the pass again"
     anchors = reg.get("best_peak_anchors") or reg.get("anchors") or 0
     if anchors < MIN_ANCHORS:
@@ -1551,10 +1551,22 @@ def tag_vote_ok(read: Any) -> Tuple[bool, str]:
     return True, ""
 
 
+def _ordinal_floor(level: str) -> str:
+    n = str(level).replace("FLOOR_", "")
+    if not n.isdigit():
+        return n
+    end = "TH" if n[-2:] in ("11", "12", "13") else {"1": "ST", "2": "ND", "3": "RD"}.get(n[-1], "TH")
+    return f"{n}{end} FLOOR"
+
+
 def _stack_level(r: dict) -> str:
+    from lib import plan_sheet_kind as K
     t = (r.get("a_sheet") or {}).get("sheet_title") or ""
     if r.get("level") == "BELOW_SLAB":
         return f"under-slab plan, paired to {t or r.get('arch_sheet')}".strip()
+    fl = r.get("floors") or ()
+    if fl and set(fl) != set(K.floors_of(t)):          # floor 5's pipe sheet on the plan of floors 4 to 6: floor 5's stacks
+        return ", ".join(_ordinal_floor(f) for f in fl)
     if str(r.get("level") or "").startswith("FLOOR_"):
         return f"FLOOR {r['level'][6:]}"
     return str(t or r.get("arch_sheet") or "")
@@ -1569,7 +1581,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
         # rows an earlier pass stored twice (one tag circle drawn as two identical paths, Baily's plumbing
         # plans) are one stack: the same sheet, tag position, leader and status
         k = (r.get("track"), r.get("plumbing_page_id"), tuple(r.get("tag_at") or ()), tuple(r.get("stack_at") or ()),
-             tuple(r.get("leader_tip") or ()), r.get("status"), r.get("level"))
+             tuple(r.get("leader_tip") or ()), r.get("status"), r.get("level"), tuple(r.get("floors") or ()))
         if r.get("tag_at") and k in seen:
             continue
         seen.add(k)
@@ -1609,23 +1621,25 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
                                  label, None, "ea", "split-circle tag voted OCR + leader to pipe circle",
                                  source, f"registration: {_reg_text(r.get('registration'))}", REFUSED, "", why))
             continue
-        k = (label, track, psheet, tag)
-        a = agg.setdefault(k, {"n": 0, "level": level, "source": source, "reg": r.get("registration"),
+        k = (label, track, psheet, tag, tuple(r.get("floors") or ()))
+        a = agg.setdefault(k, {"n": 0, "level": level, "on": r.get("typical_plan"), "source": source, "reg": r.get("registration"),
                                "arch": r.get("arch_sheet"), "sys": r.get("tag_system"),
                                "drawn": set(), "aim": 0.0})
-        a["n"] += len(r.get("typical_floors") or ()) or 1
+        a["n"] += 1
+        a["apart"] = a.get("apart") or r.get("drawn_elsewhere")
         a["drawn"].add(r.get("pipe_drawn") or "?")
         a["aim"] = max(a["aim"], r.get("aim_off_pt") or 0.0)
-    for (label, track, psheet, tag), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]))):
+    for (label, track, psheet, tag, on), a in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][2], _tagkey(kv[0][3]), kv[0][4])):
+        many = tuple(f.replace("FLOOR_", "") for f in on) if len(on) > 1 else ()         # one drawing, a location on each floor it names
         riser = cross_ids.get(tag, {}).get("risers") or []
         rtxt = ("on riser diagram " + ", ".join(f"{s} x{n}" for s, n in riser)) if riser else "no riser diagram entry"
         lines.append(TLine(STACKS, f"Stack {tag}", f"{a['sys']} stack, one per leader end",
                            "Located on this floor", a["level"], psheet, label, float(a["n"]), "ea",
                            "split-circle tag voted OCR + leader to pipe circle; placed on "
-                           f"{a['arch']} by title-level pairing and registration",
+                           f"{a['arch']}{', the ' + a['on'] + ',' if a['on'] and on else ''} by title-level pairing and registration",
                            a["source"], f"{rtxt}; registration: {_reg_text(a['reg'])}; "
-                           f"pipe circle {'/'.join(sorted(a['drawn']))}; leader tip {a['aim']}pt from circle",
-                           VERIFIED, "one riser passes every floor: do not add floors to get a stack count"))
+                           f"pipe circle {'/'.join(sorted(a['drawn']))}; leader tip {a['aim']}pt from circle" + (f"; {a['apart']}" if a.get("apart") else ""),
+                           VERIFIED, "one riser passes every floor: do not add floors to get a stack count", typical=many))
     totals = []
     by: Dict[str, List[TLine]] = defaultdict(list)
     for ln in lines:
@@ -1637,7 +1651,7 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
         totals.append(Total(STACKS, "Distinct stack IDs located", "IDs", track, float(len(ids)), "ids", len(ls),
                             ("not located or not placed: " + new) if new else ""))
         totals.append(Total(STACKS, "Stack-floor locations (a riser counted once per floor)", "Floor locations",
-                            track, float(sum(l.qty or 0 for l in ls)), "ea", len(ls),
+                            track, float(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)), "ea", len(ls),
                             ("not located or not placed: " + miss) if miss else ""))
     return Result(lines, refused, totals, [])
 

@@ -70745,7 +70745,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 # the comparison itself, in a process of its own on a real set (lib.plan_clash_run): minutes of work
                 from lib import plan_clash_run as _clash_run
                 clash_job = {
-                    "structure": clash_input, "plumbing": stacks, "pages": [p for _t, ps in by_track for p in ps],
+                    "structure": clash_input, "plumbing": stacks,
+                    "pages": [dict(p, track=p.get("track") or t) for t, ps in by_track for p in ps],
                     "sleeves": sleeve_read["sleeves"], "redraw": sleeve_read["redraw"], "sleeve_sheets": sleeve_read["sheets"],
                     "scales": clash_scales, "facts": clash_facts, "skips": clash_skips, "walls": walls, "areas": areas,
                     "doors": [r for r in model3d if r.get("record_type") == _model3d.RECORD_DOORS],

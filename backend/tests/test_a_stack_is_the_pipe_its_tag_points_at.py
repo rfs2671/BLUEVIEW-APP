@@ -329,28 +329,31 @@ class PairByTitleLevel(unittest.TestCase):
         self.assertEqual(got["series"]["P-2"]["offset"], 1)
         self.assertEqual(len(pairs), 5)
 
-    def test_a_sheet_that_breaks_the_series_offset_refuses(self):
+    def test_a_sheet_that_repeats_a_floor_at_the_number_of_another_refuses(self):
         PS = _ps("pair_by_title_level")
         odd = P2[:3] + [_pg("P-204.00", "THIRD FLOOR SANITARY & STORM PLAN")] + P2[4:]
         got = PS.pair_by_title_level(odd[:3] + odd[4:] + [odd[3]], ARCH)
         refused = dict((p["sheet_number"], w) for p, w in got["refused"])
-        # P-203 and P-204 both claim the third floor: P-203 holds +1, P-204 is +2
+        # P-203 and P-204 both claim the third floor: P-204 has the number of the fourth, which no sheet draws
         self.assertIn("P-204.00", refused)
-        self.assertIn("+2", refused["P-204.00"])
+        self.assertIn("its number contradicts its title", refused["P-204.00"])
         self.assertNotIn("P-204.00", [p["sheet_number"] for p, _a, _o in got["pairs"]])
 
-    def test_a_title_naming_no_level_or_two_refuses(self):
+    def test_a_title_naming_no_level_refuses_and_one_naming_two_floors_is_read_for_the_floor_no_other_sheet_draws(self):
         PS = _ps("pair_by_title_level")
-        # P-202 titled for two floors: the level table alone reads it as the
-        # SECOND floor, and the series offset (+1 to A-101) would hold
+        # P-202 titled for two floors, the first of them with a sheet of its own: it is the second floor's, and says why not the first's
         two = [p if p["sheet_number"] != "P-202.00"
                else _pg("P-202.00", "FIRST & SECOND FLOOR SANITARY & STORM PLAN") for p in P2]
         got = PS.pair_by_title_level(
             [_pg("P-209.00", "SANITARY & STORM PLAN")] + two, ARCH)
         refused = dict((p["sheet_number"], w) for p, w in got["refused"])
         self.assertIn("names no level", refused["P-209.00"])
-        self.assertIn("does not name one floor", refused["P-202.00"])
-        self.assertEqual(len(got["pairs"]), 4)
+        self.assertNotIn("P-202.00", refused)
+        mine = [(a["sheet_number"], got["floors"][(id(p), id(a))]) for p, a, _o in got["pairs"] if p["sheet_number"] == "P-202.00"]
+        self.assertEqual(mine, [("A-101.00", ["FLOOR_2"])])
+        self.assertEqual([(p["sheet_number"], lv) for p, lv, _w in got["floors_refused"]], [("P-202.00", "FLOOR_1")])
+        self.assertIn("floor 1 has a sheet of its own (P-201.00)", got["floors_refused"][0][2])
+        self.assertEqual(len(got["pairs"]), 5)
 
     def test_a_level_no_architectural_plan_is_titled_at_refuses(self):
         PS = _ps("pair_by_title_level")
@@ -365,12 +368,12 @@ class PairByTitleLevel(unittest.TestCase):
         got = PS.pair_by_title_level(P2 + [_pg("P-206.00", "BULKHEAD SANITARY & STORM PLAN")], ARCH)
         self.assertIn(("P-206.00", "A-105.01"), [(p["sheet_number"], a["sheet_number"]) for p, a, *_ in got["pairs"]])
 
-    def test_a_series_with_no_majority_offset_refuses_every_sheet(self):
+    def test_a_series_that_skips_a_number_is_paired_by_its_titles(self):
         PS = _ps("pair_by_title_level")
         two = [_pg("P-201.00", "FIRST FLOOR SANITARY PLAN"), _pg("P-203.00", "SECOND FLOOR SANITARY PLAN")]
         got = PS.pair_by_title_level(two, ARCH)
-        self.assertEqual(got["pairs"], [])
-        self.assertEqual(len(got["refused"]), 2)
+        self.assertEqual([(p["sheet_number"], a["sheet_number"]) for p, a, _o in got["pairs"]], [("P-201.00", "A-100.01"), ("P-203.00", "A-101.00")])
+        self.assertEqual(got["refused"], [])
 
     def test_registration_fit_never_enters_the_pairing(self):
         PS = _ps("pair_by_title_level")

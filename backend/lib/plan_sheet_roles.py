@@ -313,6 +313,21 @@ _DISC_WORD = {"A": "an architectural", "M": "a mechanical", "S": "a structural",
               "FA": "a fire alarm", "SP": "a sprinkler", "G": "a general", "L": "a landscape", "C": "a civil", "Z": "a zoning"}
 
 
+def _no_partner_by_number(label: str, pages: Sequence[dict]) -> str:
+    """Why a mechanical plan read by its title has no architectural partner by its number, as it is."""
+    m = re.match(r"M-(1\d\d)\.\d+$", label.upper())
+    if not m:
+        return (f"{label} is numbered outside the M-1xx.yy plan series, so it is read by its "
+                "printed floor title and has no architectural partner by number")
+    same = [p for p in pages if re.match(rf"A-{m.group(1)}\.\d+$", str(p.get("sheet_number") or "").strip().upper())]
+    no_plan = [p for p in same if not classify_sheet(p)["plan"]]
+    if len(same) == 1 and no_plan:
+        return (f"{label} has no architectural partner: {same[0]['sheet_number']} carries its number and is no plan of a floor "
+                f"(its title is {same[0].get('sheet_title')!r}), so {label} is read by its printed floor title")
+    return (f"the numbers of this set do not say which plans go together, so {label} is read by its printed floor title "
+            "and no architectural plan of its floor was found for it")
+
+
 def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTURAL,
                  role_m: str = ROLE_MECHANICAL, partner_by_floor: bool = False) -> Dict[str, Any]:
     """The pairing's answer for a set not numbered A-1xx.yy:
@@ -389,8 +404,7 @@ def pair_generic(pages: Iterable[Dict[str, Any]], role_a: str = ROLE_ARCHITECTUR
             continue
         q = _with(p, label, i, level=i["levels"][0] if len(i["levels"]) == 1 else None)
         q["generic_numbering"] = True
-        q["sheet_scope_why"] = (f"{label} is numbered outside the M-1xx.yy plan series, so it is read by its "
-                                "printed floor title and has no architectural partner by number; placing its "
+        q["sheet_scope_why"] = (_no_partner_by_number(label, pages) + "; placing its "
                                 "symbols in an apartment needs this sheet's verified scale and a proven "
                                 "registration, which are not assumed")
         unpaired.append(q)

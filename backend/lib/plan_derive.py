@@ -86,6 +86,14 @@ def _reads_as_a_mechanical_plan(page: dict) -> bool:
     return bool(info["plan"] and info["discipline"] == "M")
 
 
+def _may_be_an_architects_plan(page: dict) -> bool:
+    """A sheet of the A-1xx.yy numbers that can be a floor's plan: its title says so, or it prints none. A set whose floor plans are
+    numbered A-0xx puts its schedules and legends on A-1xx, and those are no mechanical plan's partner."""
+    from lib import plan_sheet_roles as _roles
+    title = str(page.get("sheet_title") or "")
+    return not title.strip() or bool(PLAN_TITLE.search(title)) or bool(_roles.classify_sheet(page)["plan"])
+
+
 #: The sheets whose stored schedules the pass reads, by number: the equipment's (server._schedules_and_notes), and where the
 #: doors' and windows' usually are (server._opening_schedules takes them from any sheet that is not another trade's, and says
 #: which pages those were).
@@ -291,8 +299,13 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
         # sheet of several floors that names none ("FLOOR PLANS & ELEVATIONS") is not the one floor its number would say
         info = (reading.get(id(a[0])) or _sr.classify_sheet(a[0])) if a else {}
         several_floors = bool(a) and not info["levels"] and re.search(r"\bFLOOR\s+PLANS\b", _readable(a[0].get("sheet_title")), re.I)
-        if a and m and not info.get("serves") and not several_floors:
+        not_a = bool(a and m) and not _may_be_an_architects_plan(a[0])
+        if a and m and not not_a and not info.get("serves") and not several_floors:
             pairs.append((a[0], m[0]))
+        elif not_a:
+            why = f"{a[0]['sheet_number']} carries its number and is no plan of a floor (its title is {a[0].get('sheet_title')!r})"
+            refused.append((a[0], f"{why}: it is not paired with {m[0]['sheet_number']}", ROLE_ARCHITECTURAL))
+            unpaired_mech.append(dict(m[0], sheet_scope_why=f"{m[0]['sheet_number']} has no architectural partner: {why}"))
         elif a:
             unpaired_mech += m
             # A PARTNER ONLY PLACES MECHANICAL SYMBOLS. A floor plan without

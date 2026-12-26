@@ -169,7 +169,6 @@ class OneFunctionPicksThePlan(unittest.TestCase):
                         re.I)
         allow = {  # (file, a fragment of the line): why it is allowed
             ("plan_sleeves.py", "SLEEVE_TITLE = re.compile"): "recognises a sleeve sheet by its own word: no floor or role grammar",
-            ("plan_stacks.py", "_BELOW_SLAB_WORDS = re.compile"): "a plumbing plan drawn below the first-floor slab: no storey is named",
             ("plan_structural.py", 're.match(r"^FLOOR_(\\d+)$"'): "parses a LEVEL TOKEN the title parser already produced, not a title",
             ("plan_structure_vs_arch.py", 're.match(r"^FLOOR_(\\d+)$"'): "parses a LEVEL TOKEN the title parser already produced, not a title",
             ("plan_structural_concrete.py", "_NO_MEMBER_LAYER = re.compile"): "reads the name of a drawing layer, never a sheet title",
@@ -230,11 +229,12 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
     MODULES = ("plan_clash", "plan_clash_concrete", "plan_sleeves", "plan_stacks", "plan_structural", "plan_structural_concrete",
                "plan_structure_vs_arch")
     PICKS = {"floors_of", "floor_plans_by_floor", "_K_floor_plans", "pair_by_level", "pair_by_title_level"}
-    RULE = {"not_whole_why", "other_purpose_why", "coverage_of", "plan_for", "_gw", "_pw", "_K_whole"}
+    RULE = {"not_whole_why", "other_purpose_why", "coverage_of", "plan_for", "_gw", "_pw", "_K_whole",
+            "_may_stand"}      # (plan_structural's own name for asking it: not_whole_why, coverage_of and other_purpose_why of one plan)
     #: calls a picker's helpers make, listed with the reason they are not themselves a pick
     NOT_PATHS = {
         ("plan_clash", "gate_level"): "reads one title's level for pair_gate, which asks the rule",
-        ("plan_clash", "second_level"): "counts the levels of a plan both gates already held to the rule",
+        ("plan_clash", "_riser_readings"): "reads the floors of a plan that a stored row was already placed on",
         ("plan_clash_concrete", "floors_of"): "the concrete reader of a title's floors, used by gate (which asks the rule)",
         ("plan_clash_concrete", "check_concrete"): "consumes rows `gate` already held to the rule",
         ("plan_sleeves", "floors_of_title"): "reads the floor a SLEEVE sheet names; the sleeve sheet itself is held to coverage_of in read_sleeve_sheets",
@@ -242,6 +242,8 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
         ("plan_sleeves", "_K_floor_plans"): "wrapper of floor_plans_by_floor",
         ("plan_sleeves", "a_plan_picks"): "wrapper of floor_plans_by_floor",
         ("plan_stacks", "run_stacks"): "calls pair_by_title_level, which asks the rule",
+        ("plan_stacks", "_no_plan"): "words of a refusal: names the plans pair_by_title_level already set aside",
+        ("plan_stacks", "floor_marks"): "says which floors a pair that is already made is for",
         ("plan_structural", "title_level"): "reads one title's level",
         ("plan_structural", "title_levels"): "reads one title's levels",
         ("plan_structural", "run_track"): "calls pairing_of, whose pair_by_level asks the rule",
@@ -263,7 +265,8 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
         paths = picked - set(self.NOT_PATHS)
         asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}
         self.assertEqual(paths - asks, set(), "paths that pick a sheet by title without asking plan_sheet_kind's rule")
-        self.assertEqual(paths, {("plan_clash", "pair_gate"), ("plan_clash_concrete", "gate"), ("plan_sleeves", "read_sleeve_sheets")})
+        self.assertEqual(paths, {("plan_clash", "pair_gate"), ("plan_clash_concrete", "gate"), ("plan_sleeves", "read_sleeve_sheets"),
+                                 ("plan_stacks", "pair_by_title_level")})      # (it reads the floors itself since the title alone names them)
 
     def test_the_two_paths_that_consume_rows_ask_too(self):
         asks = {(m, n) for m, n, calls in self._functions() if calls & self.RULE}

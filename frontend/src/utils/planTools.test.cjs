@@ -154,6 +154,8 @@ const det = M.itemDetails(itm);
 ok(det.map((r) => r.label).join() === 'Where,How far they overlap,Drawings,Based on,Note' && det[1].value === '3 1/2 in' && det[2].value === 'M-102.00, S-201.00',
   'the numbers and sheets live under Details, in feet and inches');
 ok(!JSON.stringify(det).includes('0.4'), 'the leftover-gap number is not shown');
+const rec = M.normalizeClash({ status: 'ready', items: [{ id: 'a', status: 'flag', a: 'x', b: 'y', pair_basis: { s_basis: 'one', p: [] } }] }).items[0];
+ok(!JSON.stringify(M.itemDetails(rec)).includes('object Object'), 'a record of an older server is not printed as [object Object]');
 ok(M.itemDetails({}).length === 0, 'an item with nothing to say has no Details');
 const grp = M.groupByFloor([
   { id: '1', level: 'FLOOR_10', status: 'flag' }, { id: '2', level: 'FLOOR_2', status: 'within_tolerance' },
@@ -418,8 +420,9 @@ const CENSUS = [
   'drawn below: the walls of the storey under this plan',
   'the pair is not shown to be one floor: S-101\'s printed title \'X\' does not name one level',
   'the track\'s S/A pairs state no one series offset',
-  'roof stacks and pipes (P-105, P-206) are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
-  'only plumbing against cold-formed steel shear walls and braced frames is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'roof stacks and pipes are placed on no plan where the registration to the roof plan is refused, and a roof\'s walls are drawn below; nothing on the roof is checked, and no absence of a flag there means clear',
+  'only plumbing against the shear walls and braced frames of the structural plans is read; a pipe sleeve through a concrete wall or slab is not looked for',
+  'S-101 also draws 20 walls and 2 columns there, and no pipe is compared with them: only shear walls and braced frames are; standing in one of them: V-1 of P-101 in a column',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the frames',
   'in a building of steel studs only its braced walls, posts, beams and bearing walls are compared; a pipe sleeve through a concrete wall or slab is not looked for',
   'mechanical duct runs are not read: only plumbing stacks and pipes are compared with the steel',

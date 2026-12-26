@@ -1474,6 +1474,17 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
             key_ = (r["a_sheet"]["page_id"], r["a_sheet"].get("sheet_number"))
             round_by_page[key_].append(r)
             by_page.setdefault(key_, [])
+    # A TYPICAL PLAN WITH A FRAMING SHEET PER FLOOR: each sheet is compared by itself, for its own floors
+    for key_ in list(by_page):
+        by_s: Dict[str, Tuple[List[dict], List[dict]]] = defaultdict(lambda: ([], []))
+        for kind_, group in enumerate((by_page[key_], round_by_page.get(key_, []))):
+            for r in group:
+                by_s[str((r.get("s_sheet") or {}).get("page_id") or (r.get("s_sheet") or {}).get("sheet_number"))][kind_].append(r)
+        floors_ = [{r["level"] for r in rs_ + ro_} for rs_, ro_ in by_s.values()]
+        if len(by_s) > 1 and sum(map(len, floors_)) == len(set().union(*floors_)):
+            for n_, (rs_, ro_) in by_s.items():
+                by_page[key_ + (n_,)], round_by_page[key_ + (n_,)] = rs_, ro_
+            by_page.pop(key_)
     arch_cache = arch_cache if arch_cache is not None else {}
     findings: List[dict] = []
     titles = {str(p.get("page_id")): p.get("sheet_title") for p in index_rows}
@@ -1481,13 +1492,14 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
     def _title(ref):
         return (ref or {}).get("sheet_title") or titles.get(str((ref or {}).get("page_id")))
     # a sheet with no wall legend of its own waits until the others are read: their legends may prove the paint it uses
-    work = [(k, v, False) for k, v in sorted(by_page.items(), key=lambda kv: str(kv[0][1]))]
-    for (pid, sheet), rs, again in work:
+    work = [(k, v, False) for k, v in sorted(by_page.items(), key=lambda kv: str(kv[0][1:]))]
+    for key_, rs, again in work:
+        pid, sheet = key_[:2]
         # THE ONE PLAN RULE (plan_sheet_kind): only a whole-floor plan made for the floor is compared; a partial, demolition or
         # other-purpose sheet says nothing about the places it does not show, so no "the architect draws no concrete body here" item
         from lib import plan_sheet_kind as _K
         bad = None
-        rounds = round_by_page.get((pid, sheet), [])
+        rounds = round_by_page.get(key_, [])
         every = rs + rounds
         for ref in (every[0]["a_sheet"], every[0].get("s_sheet")):
             n, t = (ref or {}).get("sheet_number"), _title(ref)
@@ -1507,7 +1519,7 @@ def check(result: dict, open_page: Callable[[dict], Any], *, arch_cache: Optiona
                     pass
         arch = arch_cache[ck]
         if arch.get("refused") and not again and arch.get("ppi") is not None:
-            work.append(((pid, sheet), rs, True))
+            work.append((key_, rs, True))
             continue
         if arch.get("refused") and again:
             lent = shared_paint(list(arch_cache.values()))
