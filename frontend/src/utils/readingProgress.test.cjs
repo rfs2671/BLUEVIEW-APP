@@ -28,6 +28,7 @@ ok(W(3600, 5400) === 'about 1 hour to 1 hour 30' && W(4200, 6000) === 'about 1 h
 ok(W(7200, 10800) === 'about 2 to 3 hours' && W(3600, 7200) === 'about 1 to 2 hours' && W(7200, 7200) === 'about 2 hours', 'whole hours');
 ok(W(3000, 3600) === 'about 50 minutes to 1 hour' && W(60, 7200) === 'about 1 minute to 2 hours', 'the hour itself; one minute is singular');
 ok(W(30000, 40000) === 'about 8 hours to 11 hours 30', 'many hours: to the half hour');
+ok(W(86500, 87600) === 'about 24 to 25 hours', 'a day away: to the hour');
 ok(W(null, 100) === '' && W(100, 50) === '' && W(NaN, NaN) === '' && W(-1, 5) === '', 'no range, no words');
 let never = true;
 for (let i = 0; i < 20000; i += 1) {
