@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -2178,7 +2178,12 @@ def _group_first(it: dict) -> str:
             for f in m["floors"][:1]:
                 per[f] += 1
         fl = ", ".join(f"{c} on the {_floor_name(f)}" for f, c in sorted(per.items(), key=lambda kv: _lv_key(kv[0])))
-        return f"{n} more columns are bigger on the structural plan ({fl}). {ASK}"
+        sizes = Counter((tuple(m["struct_in"] or ()), tuple(m["arch_in"] or ())) for m in it["members"])
+        said = [f"{c} of them {_fmt(s_)} in against the architect's {_fmt(a_)} in" for (s_, a_), c in sorted(sizes.items(), key=lambda kv: -kv[1]) if s_ and a_]
+        if len(said) == 1 and sum(sizes.values()) == next(iter(sizes.values())):
+            said = [re.sub(r"^\d+ of them ", "", said[0])]
+        more = f"; {len(said) - 3} more sizes are in the details" if len(said) > 3 else ""
+        return f"{n} more columns are bigger on the structural plan ({fl})" + (": " + ", ".join(said[:3]) + more if said else "") + f". {ASK}"
     shifts = sorted({round(m["shift_in"]) for m in it["members"] if m.get("shift_in")})
     sh = " and ".join(str(x) for x in shifts)
     return f"{n} columns stand {sh} inches from where the architect draws them ({_floors_text(it['floors'])}). {ASK}"

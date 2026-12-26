@@ -297,6 +297,11 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
             a_ = str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id"))
             if (r.get("track"), a_) in stopped and a_ not in laid_on[(r.get("track"), str(key(r)))]:
                 laid_on[(r.get("track"), str(key(r)))].append(a_)
+    lined: Dict[Tuple[Any, str], List[str]] = defaultdict(list)     # a structural plan -> the architect's plans it was lined up with
+    for r in structure:
+        a_, s_ = _no((r.get("a_sheet") or {}).get("sheet_number")), (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")))
+        if r.get("placement") == "placed" and r.get("polygon_a") and a_ and a_ not in lined[s_]:
+            lined[s_].append(a_)
     out: List[dict] = []
     for p, t in _by_set(pages, page_tracks or {}, sleeve_ids):
         pid = str(p.get("page_id"))
@@ -342,7 +347,13 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
             m = re.search(r"made for another purpose \((.+?)\)", K.other_purpose_why(None, title) or "")
             why = f"it is a plan made for another purpose ({m.group(1)})" if m else ""
         if not why:
-            if not title:
+            met = lined.get((t, pid)) or [] if role == "structural" else []
+            if met:                                                # it WAS lined up: what stopped the comparison is on the other plan
+                no_ = " and ".join(met)
+                its = next((plain_reason(w) for a_ in met for w in told.get((t, "architect", a_)) or [] if w), "")
+                why = f"it was lined up with the architect's plan {no_}, " + (f"but the two could not be compared: {its}" if its else
+                                                                             "but nothing else that could be compared with it was lined up there")
+            elif not title:
                 why = "it has no title that could be read, so its floor is not known"
             elif not K.floors_of(title):
                 why = _title_why(title)

@@ -326,7 +326,7 @@ class _Sheet:
             except Exception:                               # no lines: no room is named
                 pass
         names = R.names_seen(self._lines, x, y, _rooms(self.ctx, self.a_pid), self.ppi) if self._lines is not False and len(self._lines) else []
-        return f"Near {names[0].lower()}, {part[0].lower()}{part[1:]}" if len(names) == 1 else f"{part}, where no room name could be read"
+        return f"Near {names[0].lower()}, {part[0].lower()}{part[1:]}" if len(names) == 1 else f"{part}, where the app could not tell the room"
 
     def picture(self, symbols, holes=(), words=()):
         pts = [tuple(s["at_arch"]) for s in symbols] + [(h["footprint_arch"]["x"], h["footprint_arch"]["y"]) for h in holes] + list(words)
