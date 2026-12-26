@@ -45,6 +45,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import OfflineNotice from '../../../src/components/OfflineNotice';
 import { readCachedProject } from '../../../src/utils/projectCache';
 import { settleFetch } from '../../../src/utils/offlineState';
+import { backOr } from '../../../src/utils/goBack';
 
 const WHATSAPP_GREEN = '#25D366';
 const COUNTDOWN_SECONDS = 300; // 5 minutes
@@ -296,7 +297,7 @@ export default function WhatsAppGroupsScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
             />
             <HeaderBrand />
           </View>

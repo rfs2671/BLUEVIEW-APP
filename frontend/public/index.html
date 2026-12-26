@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>%WEB_TITLE%</title>
+    <!-- Expo's own template (@expo/cli/static/template/index.html) with one addition: #boot, below. -->
+    <style id="expo-reset">
+      html, body { height: 100%; }
+      body { overflow: hidden; }
+      #root { display: flex; height: 100%; flex: 1; }
+    </style>
+    <style>
+      #boot { flex: 1; box-sizing: border-box; padding: 20px 20px 0; max-width: 1180px; margin: 0 auto; font: 16px/24px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #0a1929; }
+      #boot .job { font-size: 28px; line-height: 34px; font-weight: 800; letter-spacing: -0.6px; margin: 56px 0 4px; overflow-wrap: anywhere; }
+      #boot .page { font-size: 18px; font-weight: 600; opacity: 0.8; }
+      #boot .say { margin: 8px 0 20px; opacity: 0.8; }
+      #boot .b { border-radius: 18px; margin-bottom: 16px; background: rgba(10, 25, 41, 0.07); }
+      #boot .c { border-radius: 18px; margin-bottom: 14px; padding: 16px 18px; background: rgba(10, 25, 41, 0.07); overflow-wrap: anywhere; }
+      #boot .c b { display: block; font-size: 19px; line-height: 25px; }
+      #boot .c span { display: block; margin-top: 4px; opacity: 0.85; }
+      #boot img { display: block; width: 100%; max-height: 46vh; object-fit: contain; border-radius: 12px; margin: 0 0 14px; background: #fff; }
+      .dark-boot { background: #1c2b38; }
+      .light-boot { background: #ecede9; }
+      .dark-boot #boot { color: #f2f6fa; }
+      .dark-boot #boot .b, .dark-boot #boot .c { background: rgba(255, 255, 255, 0.07); }
+    </style>
+  </head>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root">
+      <!-- WHAT IS ON THE SCREEN WHILE THE APP ITSELF DOWNLOADS AND STARTS: which job and which page this is, in the
+           theme's own colour, and what the page said on the last visit (src/hooks/useCover.js), with a line that says it
+           is from then. Nothing on it can be tapped. Only for the person whose session is on this device and has not run
+           out; for anybody else, and on a first visit, only the shape of what is coming. Everything is put in as text.
+           React clears it with the app's first screen. -->
+      <div id="boot" role="status">
+        <div class="job" id="boot-job"></div>
+        <div class="page" id="boot-page"></div>
+        <div class="say" id="boot-say">Opening...</div>
+        <div id="boot-cards">
+          <div class="b" style="height:120px"></div>
+          <div class="b" style="height:92px"></div>
+          <div class="b" style="height:92px"></div>
+        </div>
+      </div>
+      <script>
+        (function () {
+          var dark = true, get = function () { return null; };
+          try { get = function (k) { return window.localStorage.getItem(k); }; get('x'); } catch (e) { get = function () { return null; }; }
+          var put = function (id, t) { document.getElementById(id).textContent = t; };
+          try {
+            var user = JSON.parse(get('blueview_user') || 'null');
+            dark = get('blueview_theme') !== 'light' && !(user && (user.site_mode || user.role === 'site_device'));
+            // whose session this is, read as the app reads it (sessionSurvival, keptPages); none, or over: nothing kept is shown
+            var part = String(get('blueview_token') || '').split('.')[1], me = null;
+            if (part) me = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+            if (user && me && me.sub && !(typeof me.exp === 'number' && me.exp * 1000 <= Date.now())) {
+              var path = window.location.pathname.replace(/\/+$/, '');
+              var m = /^\/projects?\/([^\/]+)(?:\/([^\/]+))?$/.exec(path);
+              var id = m ? decodeURIComponent(m[1]) : 'all';
+              var name = m ? m[2] || 'project' : { '': 'home', '/projects': 'projects', '/logbooks': 'logbooks' }[path];
+              if (m && get('bv_pages_owner') === me.sub + '|' + (me.company_id || '')) {
+                var job = JSON.parse(get('bv_project:' + id) || 'null');
+                if (job && job.name) put('boot-job', String(job.name));
+              }
+              put('boot-page', { 'plan-tools': 'Takeoff & Model', 'plan-questions': 'Quick questions', files: 'Files' }[name] || '');
+              var mine = 'bv_last:' + me.sub + ':' + id + ':';
+              var kept = name && JSON.parse(get(mine + (name === 'plan-questions' ? 'questions' : 'cover-' + name)) || 'null');
+              var d = kept && kept.at > 0 && kept.data;
+              if (d && d.q) d = d.picture ? { cards: [{ h: d.q.question }], picture: d.picture.image } : null;
+              if (d && d.cards && d.cards.length) {
+                if (d.title) put('boot-job', String(d.title));
+                if (d.page) put('boot-page', String(d.page));
+                var at = new Date(kept.at), now = new Date();
+                var on = at.toDateString() === now.toDateString() ? 'earlier today'
+                  : 'on ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()] + ' ' + at.getDate()
+                    + (at.getFullYear() === now.getFullYear() ? '' : ', ' + at.getFullYear());
+                put('boot-say', 'This is what you saw ' + on + '. Opening...');
+                var box = document.getElementById('boot-cards'), add = function (to, tag, t) { var n = document.createElement(tag); if (t) n.textContent = String(t); to.appendChild(n); return n; };
+                box.textContent = '';
+                d.cards.forEach(function (c) {
+                  var card = add(box, 'div'); card.className = 'c';
+                  if (c.h) add(card, 'b', c.h);
+                  (c.lines || []).forEach(function (l) { add(card, 'span', l); });
+                });
+                if (/^data:image\/(png|jpeg|webp);base64,/.test(d.picture || '')) { var pic = add(box, 'img'); pic.alt = ''; pic.src = d.picture; }
+              }
+            }
+          } catch (e) { /* the app says what is wrong when it is here */ }
+          document.documentElement.className = dark ? 'dark-boot' : 'light-boot';
+          setTimeout(function () {
+            var s = document.getElementById('boot-say');
+            if (s) s.textContent = 'Still opening. If nothing happens, check the internet and open this page again.';
+          }, 15000);
+        })();
+      </script>
+    </div>
+  </body>
+</html>

@@ -92,6 +92,12 @@ function makeDevice() {
     }
     wire.push({ via: 'axios', method: c.method, url, who: whoIs(auth) });
     if (!net.online) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+    if (url === '/api/auth/me' && net.wait) {
+      const { p, outcome } = net.wait;
+      await p;
+      if (outcome === 401) throw httpError(401);
+      return { data: { id: 'me' }, headers: { 'x-refreshed-token': outcome }, status: 200, config: c };
+    }
     if (url === '/api/auth/me') {
       if (net.revoke) throw httpError(401);
       return { data: { id: 'me' }, headers: {}, status: 200 };
@@ -311,6 +317,31 @@ function makeDevice() {
     await d.login('b@x.com', 'user_B');
     await d.runStartupDrains();
     ok(d.writes().filter((w) => w.who === 'B').length === 0, 'B\'s drains sent nothing of A\'s');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  section('3b. A\'s late answers after B has signed in leave B alone');
+  {
+    const d = makeDevice();
+    const live = (sub, days) => [{ alg: 'HS256' }, { sub, exp: Math.floor(Date.now() / 1000) + days * 86400 }]
+      .map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).concat('sig').join('.');
+    const [a, aLonger, b] = [live('user_A', 5), live('user_A', 30), live('user_B', 30)];
+    // A request is on its way as A; the token on the device changes; then the answer comes.
+    const late = async (began, now, outcome) => {
+      d.store.set('blueview_token', began);
+      let go; d.net.wait = { p: new Promise((r) => { go = r; }), outcome };
+      const asked = d.api.authAPI.getMe().catch(() => null);
+      await new Promise((r) => setTimeout(r, 5));
+      if (now) d.store.set('blueview_token', now); else d.store.delete('blueview_token');
+      go(); await asked; await new Promise((r) => setTimeout(r, 5));
+      d.net.wait = null;
+      return d.store.get('blueview_token') || null;
+    };
+    ok(await late(a, b, 401) === b, 'a refusal of A\'s token does not end B\'s session');
+    ok(await late(a, b, aLonger) === b, 'a renewed token for A is not put in the place of B\'s');
+    ok(await late(a, null, aLonger) === null, 'nor on a device where A has signed out');
+    ok(await late(a, a, aLonger) === aLonger, 'A, still signed in, gets the renewed one');
+    ok(await late(a, a, 401) === null, 'and a refusal of the token in use still signs out');
   }
 
   // ══════════════════════════════════════════════════════════════════════════

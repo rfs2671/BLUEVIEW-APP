@@ -19,6 +19,7 @@ import {
 import { useT } from '../../../src/i18n';
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { useTheme } from '../../../src/context/ThemeContext';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project → Schedule: import a schedule file, review what was read, confirm.
 // The progress report uses a schedule only after an admin confirms it. Every
@@ -160,7 +161,7 @@ export default function ProjectScheduleScreen() {
 
   const header = (
     <View style={styles.header}>
-      <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button"
+      <Pressable onPress={() => backOr(router, `/projects/${projectId}/reports`)} hitSlop={12} accessibilityRole="button"
         accessibilityLabel={t('back')}>
         <ArrowLeft size={22} color={text.color} />
       </Pressable>

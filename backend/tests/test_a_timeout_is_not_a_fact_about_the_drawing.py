@@ -139,7 +139,16 @@ def _index(layout, *, outcomes, meter=None):
     return row, len(attempts)
 
 
-class AFailureWorthAskingAgainIsAskedAgain(unittest.TestCase):
+class _TheOthersAreAnswered(unittest.TestCase):
+    """While nobody is answered a silent call is no fact at all: it waits (test_a_service_failure_is_not_a_bad_sheet)."""
+
+    def setUp(self):
+        p = mock.patch.object(server.page_clock.Away, "answered_since", lambda *_: True)
+        p.start()
+        self.addCleanup(p.stop)
+
+
+class AFailureWorthAskingAgainIsAskedAgain(_TheOthersAreAnswered):
 
     def test_a_timeout_is_retried_and_the_second_answer_is_kept(self):
         """Asserted on a field only the MODEL supplies. That the call happened
@@ -236,7 +245,7 @@ class AFailureWorthAskingAgainIsAskedAgain(unittest.TestCase):
         self.assertEqual(len(meter), attempts)
 
 
-class WhatTheRowSaysItLost(unittest.TestCase):
+class WhatTheRowSaysItLost(_TheOthersAreAnswered):
 
     def test_a_section_that_never_answered_is_named(self):
         row, _a = _index(UNNUMBERED, outcomes=[_Resp(status=400)])

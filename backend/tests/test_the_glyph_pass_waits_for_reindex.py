@@ -100,7 +100,7 @@ class APassDuringAReindexWritesNothing(unittest.TestCase):
         db.document_page_index.docs.append(page)
         db.project_files.docs.append({"_id": "file-ar328", "project_id": PID})
 
-        async def pages(pid):
+        async def pages(pid, **_kw):
             if job_during:     # a re-index arrives while the pass reads
                 db[server.PLAN_INDEX_JOBS].docs.append(job_during())
             return [("filed", [page])], {}

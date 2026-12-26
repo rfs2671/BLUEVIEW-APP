@@ -32,8 +32,10 @@ from typing import Dict, Optional, Sequence
 import numpy as np
 from PIL import Image
 
+from lib import plan_align as PA
 from lib import plan_cells as pc
 from lib import plan_ocr
+from lib import plan_parts as PARTS
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
 from lib.plan_sheet import (PT_PER_INCH, _pts, load_sheet, plan_unit_tags,
@@ -176,6 +178,14 @@ FRAME_PAD_PT = 12.0
 FRAME_MIN_WORDS = 3
 
 
+class SheetNotCounted(ValueError):
+    """One sheet whose labels cannot be placed for certain: that sheet is not counted, and `plain` says why in a reader's words."""
+
+    def __init__(self, message: str, plain: str):
+        super().__init__(message)
+        self.plain = plain
+
+
 def frame_check(page, reads, crop=None):
     """(ok, why): do the sweep's reads sit where the page's own text layer
     prints the same words? On a rotated page this is the evidence that the
@@ -226,7 +236,8 @@ def ink_only(img, ink_below: int):
     return _Image.merge("RGB", [g.point(lut)] * 3)
 
 
-def sweep(page, segs, ink_below: Optional[int] = None, region=None):
+def sweep(page, segs, ink_below: Optional[int] = None, region=None, *,
+          past_title_block: bool = False):
     """[(text, x, y, box)] over the drawing, in display points.
 
     THE CROP IS THE SHEET'S OWN: everything left of the title block's
@@ -250,7 +261,7 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     W, H = page.width, page.height
     edge = pc.title_block_edge(segs, W, H)
     rx0, ry0, rx1, ry1 = region if region is not None else (0, 0, edge, H)
-    rx1, ry1 = min(rx1, edge), min(ry1, H)
+    rx1, ry1 = min(rx1, W if past_title_block else edge), min(ry1, H)
     log.info(f"SWEEP CROP  x {rx0:.0f}..{rx1:.0f} of {W:.0f}   y {ry0:.0f}..{ry1:.0f}"
              f"   rotation {page.rotation}")
     workers = sweep_workers()
@@ -295,9 +306,20 @@ def sweep(page, segs, ink_below: Optional[int] = None, region=None):
     # are the same tiles, placed by the same arithmetic.
     if page.rotation and region is None and ink_below is None:
         ok, why = frame_check(page, out, (0, 0, edge, H))
+        if not ok and edge < page.width:
+            # AN OUTLINED DRAWING HAS NO WORDS OF ITS OWN TO CHECK AGAINST: the
+            # title block's do, on the same page, placed by the same tiles. Its
+            # reads are the check's only and are never counted as the drawing's.
+            beside = sweep(page, segs, region=(edge, 0, page.width, H), past_title_block=True)
+            ok, why = frame_check(page, out + beside, (0, 0, page.width, H))
+        if not ok and why.endswith(", 0 read only elsewhere"):
+            # nothing is out of place: the sheet prints too few words of its own to tell by (its lettering is drawn as lines)
+            raise SheetNotCounted(f"sweep: page rotation {page.rotation} - too few of the sheet's own words to check the reads against ({why})",
+                                  "the sheet is turned and prints too few words that a program can read to be sure where its labels stand")
         if not ok:
-            raise ValueError(f"sweep: page rotation {page.rotation} - the reads do not "
-                             f"land on the page's own words ({why})")
+            raise SheetNotCounted(f"sweep: page rotation {page.rotation} - the reads do not "
+                                  f"land on the page's own words ({why})",
+                                  "the sheet is turned and the labels read on its picture do not land where its own words stand")
     return out
 
 
@@ -502,7 +524,9 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
     `shared`, a dict a caller keeps for one mechanical sheet, holds what
     does not depend on the equipment family: the sheet (plan_sheet.load_sheet,
     "mech") and its symbol objects ("objects"). The first family reads them
-    into it, the others find them there (plan_glyph_pass.sheet_scope).
+    into it, the others find them there (plan_glyph_pass.sheet_scope). For a
+    sheet laid over its plan it also holds the plan ("arch") and the
+    "registration" of the two; a dict serves one pair of pages only.
 
     `reads` is the mechanical sheet's sweep, when the caller already has it:
     the sweep is most of the cost, and every equipment family on one sheet
@@ -532,14 +556,24 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
         arch = None
         reg_ = {"dx": 0.0, "dy": 0.0, "usable": False, "sheet_scope": True}
     else:
-        arch = load_sheet(arch_page)
+        if "arch" not in shared:
+            shared["arch"] = PA.describe(load_sheet(arch_page), arch_page)
+        arch = shared["arch"]
         # ONE OFFSET RULE FOR EVERY PAIR (ruling 63, 2026-10-28; moved here by
         # ruling 107): the offset is the exact census' single best peak with
         # >= MIN_ANCHORS anchors, the margin recorded on the row, no ratio
         # threshold. register() refused an offset holding under HALF the best
         # peak and judged spread against the wall layer - a different rule
         # from the one S->A and P->A pairs use.
-        reg_ = register_offset(arch, mech)
+        # - and its answer is checked against the drawings' own evidence
+        # (plan_align.checked_shift). A position no second reading proves is
+        # used for no apartment: the items are still found, named and counted,
+        # and each says why it is in no apartment
+        if "registration" not in shared:
+            if "bubbles" not in mech:
+                PA.describe(mech, mech_page)
+            shared["registration"] = PA.proven_shift(arch, mech, census=register_offset, traces=True)
+        reg_ = shared["registration"]
     dx, dy = reg_["dx"], reg_["dy"]
     unit_labels = plan_unit_tags(arch["corners"], arch["words"], unit_tags) \
         if reg_["usable"] else {}
@@ -587,7 +621,8 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                          "at_arch": None})
             continue
         back = (pos[0] - dx, pos[1] - dy)
-        unit, how = units.unit_of_normal(*back) if units else (
+        apart = PARTS.elsewhere_why(reg_, *back, str(mech.get("name") or "the sheet")) if units else None
+        unit, how = (None, apart) if apart else units.unit_of_normal(*back) if units else (
             None, unplaced_reason or "refused: registration not usable"
             + (f" ({reg_['refused']})" if reg_.get("refused") else ""))
         recs.append({"tag": tag, "unit": unit, "glyph_status": ptal.RESOLVED,

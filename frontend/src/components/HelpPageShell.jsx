@@ -34,6 +34,7 @@ import { GlassCard } from './GlassCard';
 import HeaderBrand from './HeaderBrand';
 import { useTheme } from '../context/ThemeContext';
 import { spacing, borderRadius, typography } from '../styles/theme';
+import { backOr } from '../utils/goBack';
 
 export default function HelpPageShell({ title, children }) {
   const router = useRouter();
@@ -46,14 +47,7 @@ export default function HelpPageShell({ title, children }) {
         <View style={styles.headerBar}>
           <Pressable
             onPress={() => {
-              // back() is no-op when there's no history (deep-linked
-              // to /help/foo). Fall through to /help in that case so
-              // the user always lands somewhere sane.
-              if (router.canGoBack && router.canGoBack()) {
-                router.back();
-              } else {
-                router.replace('/help');
-              }
+              backOr(router, '/help');
             }}
             style={({ pressed }) => [
               styles.backBtn,

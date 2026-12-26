@@ -58,8 +58,10 @@ class AnA400OwnColumnNeedsACountingSource(unittest.TestCase):
 
     def test_an_untagged_claim_through_the_grid_refuses_too(self):
         same = _sched(COLS, [["frame 4'-0\"", "", "frame 4'-0\"", ""]], "A-400.00")
-        self.assertFalse(_ok("Window frame 4'-0\".", same))
-        self.assertTrue(_ok("Window frame 4'-0\".", _sched(COLS, [["frame 4'-0\"", "", "frame 4'-0\"", ""]], "A-401.00")))
+        # one dimension to a cell is a table, whatever its sheet is numbered: the family rule (every cell prints it) decides
+        self.assertTrue(_ok("Window frame 4'-0\".", same))
+        # drawn panels (a cell gathering several dimensions) still need a counting source for a claim naming no tag
+        self.assertFalse(_ok("Window rough opening: 4'-0\".", _sched(COLS, ROWS, "A-401.00")))
 
     def test_the_wrong_door_binding_refuses(self):
         # the real finding: F's size sits in the grid under column D, with F's own label above it
@@ -100,9 +102,8 @@ class AnA400OwnColumnNeedsACountingSource(unittest.TestCase):
             self.assertFalse(_ok("W2: 9.", rec))
 
     def test_the_unmapped_sheets_are_named(self):
-        self.assertIn("A-400.00", S._PANEL_SHEETS)
-        self.assertTrue(S._is_panel_sheet({"sheet_number": " a-400.00 "}))
-        self.assertFalse(S._is_panel_sheet({"sheet_number": "A-500.00"}))
+        # panels are told by the grid's own cells, never by a sheet number
+        self.assertFalse(S._is_panel_sheet({"sheet_number": "A-400.00"}))
 
     def test_a_grid_printing_one_tag_or_with_an_identifier_is_unchanged(self):
         pump = _sched([("SYMBOL WBP-1", None), ("PUMP GPM 47", None), ("HP 2", None)],

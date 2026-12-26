@@ -24,6 +24,7 @@ import { useTheme } from '../../../src/context/ThemeContext';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import DateInput from '../../../src/components/DateInput';
 import SourceSheet from '../../../src/components/whatsapp/SourceSheet';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project → Upcoming: hearings and permit expirations from the city's
 // records, and the dated events said in the job's WhatsApp group ("from
@@ -90,7 +91,7 @@ export default function ProjectUpcomingScreen() {
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="Back">
+          <Pressable onPress={() => backOr(router, `/project/${projectId}`)} hitSlop={12} accessibilityLabel="Back">
             <ArrowLeft size={22} color={text.color} />
           </Pressable>
           <HeaderBrand />

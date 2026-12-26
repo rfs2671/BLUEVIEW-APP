@@ -66,6 +66,8 @@ function loadApi() {
         getItem: async () => null, setItem: async () => {}, removeItem: async () => {},
       },
       'expo-constants': { expoConfig: { version: '1.2.3' }, manifest: null },
+      'react-native': { Platform: { OS: 'web' } },
+      'expo-file-system/legacy': { documentDirectory: null },
     },
     globals: { console: QUIET },
   });

@@ -1,11 +1,8 @@
-import React, { useEffect, useRef } from 'react';
-import { View, StyleSheet, Animated, Dimensions } from 'react-native';
+import React from 'react';
+import { View, StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, outdoor } from '../styles/theme';
 import { useTheme } from '../context/ThemeContext';
-import { withAlpha } from '../styles/semanticColors';
-
-const { height } = Dimensions.get('window');
 
 /**
  * `pinned` PAINTS THE OUTDOOR CANVAS INSTEAD OF THE LIVE THEME.
@@ -21,12 +18,15 @@ const { height } = Dimensions.get('window');
  * canvas. `outdoor.backgroundStart/Middle/End` were defined FOR this, commented
  * "the three stops AnimatedBackground paints", and consumed by nothing.
  *
- * PINNING MEANS ALL THREE THINGS `isDark` DRIVES, not just the stops: the
- * gradient, the scanline tint, AND the two light-only radial overlays. Pinning
- * the stops alone would leave a light canvas with a dark-mode scanline and no
- * tint - a third look, matching neither theme. So `pinned` forces the whole
+ * PINNING MEANS EVERYTHING `isDark` DRIVES, not just the stops: the gradient
+ * AND the two light-only radial overlays. So `pinned` forces the whole
  * component to behave exactly as it does in light mode, which is what makes a
  * pinned screen pixel-equivalent to its light-mode self.
+ *
+ * NOTHING MOVES HERE. A line used to travel down the page for ever, drawn in a
+ * fully transparent colour: nobody could see it, and on the web it redrew part
+ * of every page on every frame, which took most of a phone's time and made each
+ * tap wait for it.
  *
  * DEFAULT IS UNCHANGED. `pinned` is false everywhere it is not passed, so every
  * correctly-themed screen renders byte-identically to before.
@@ -40,29 +40,6 @@ const AnimatedBackground = ({ children, pinned = false }) => {
   const stops = pinned
     ? [outdoor.backgroundStart, outdoor.backgroundMiddle, outdoor.backgroundEnd]
     : [colors.background.start, colors.background.middle, colors.background.end];
-  const scanlineAnim = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    Animated.loop(
-      Animated.timing(scanlineAnim, {
-        toValue: 1,
-        duration: 8000,
-        useNativeDriver: true,
-      })
-    ).start();
-  }, []);
-
-  const scanlineTranslateY = scanlineAnim.interpolate({
-    inputRange:  [0, 1],
-    outputRange: [-100, height + 100],
-  });
-
-  // Dark: subtle white scanline.
-  // Light: subtle primary-blue scanline mimicking the CSS radial-gradient accents
-  //   radial-gradient(ellipse at top, rgba(21,101,192,0.08) …)
-  const scanlineColor = isDark
-    ? withAlpha('#ffffff', 0)
-    : 'rgba(36, 55, 70, 0)';
 
   return (
     <View style={[styles.container, { backgroundColor: stops[0] }]}>
@@ -95,14 +72,6 @@ const AnimatedBackground = ({ children, pinned = false }) => {
       )}
 
       <View style={styles.gridOverlay} />
-      <Animated.View
-        style={[styles.scanline, { transform: [{ translateY: scanlineTranslateY }] }]}
-      >
-        <LinearGradient
-          colors={['transparent', scanlineColor, 'transparent']}
-          style={styles.scanlineGradient}
-        />
-      </Animated.View>
       <View style={styles.content}>{children}</View>
     </View>
   );
@@ -114,8 +83,6 @@ const styles = StyleSheet.create({
   radialTop:        { ...StyleSheet.absoluteFillObject },
   radialBottom:     { ...StyleSheet.absoluteFillObject },
   gridOverlay:      { ...StyleSheet.absoluteFillObject, opacity: 0.02 },
-  scanline:         { position: 'absolute', left: 0, right: 0, height: 100 },
-  scanlineGradient: { flex: 1 },
   content:          { flex: 1 },
 });
 

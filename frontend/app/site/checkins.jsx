@@ -3,7 +3,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Users,
   Building2,
@@ -26,6 +25,7 @@ import { useAuth } from '../../src/context/AuthContext';
 import { useLogoutConfirm } from '../../src/hooks/useLogoutConfirm';
 import { checkinsAPI } from '../../src/utils/api';
 import { settleFetch, isOfflineError, failureDetail } from '../../src/utils/offlineState';
+import { asking, keepPage, readPage } from '../../src/utils/keptPages';
 import { checkinCompany, checkinProject, checkinWorker } from '../../src/utils/checkinFields';
 import { sstFlagCopy } from '../../src/utils/sstFlagCopy';
 import {
@@ -57,27 +57,15 @@ const todayKey = () => {
   }
 };
 
-async function cacheTodayCheckins(projectId, list) {
-  if (!projectId || !Array.isArray(list)) return;
-  try {
-    await AsyncStorage.setItem(
-      `${CHECKINS_CACHE_PREFIX}${projectId}`,
-      JSON.stringify({ date: todayKey(), items: list }),
-    );
-  } catch (_e) { /* non-fatal — the read that produced this still succeeded */ }
-}
+// One person's, or one tablet's (keptPages): kept only for whoever asked, read only by them.
+const cacheTodayCheckins = (projectId, list, from) => keepPage(`${CHECKINS_CACHE_PREFIX}${projectId}`, { date: todayKey(), items: list }, from);
 
 async function readCachedTodayCheckins(projectId) {
   if (!projectId) return [];
-  try {
-    const raw = await AsyncStorage.getItem(`${CHECKINS_CACHE_PREFIX}${projectId}`);
-    const parsed = raw ? JSON.parse(raw) : null;
-    // Yesterday's roster is NOT today's roster — never present it as one.
-    if (!parsed || parsed.date !== todayKey()) return [];
-    return Array.isArray(parsed.items) ? parsed.items : [];
-  } catch (_e) {
-    return [];
-  }
+  const kept = await readPage(`${CHECKINS_CACHE_PREFIX}${projectId}`);
+  // Yesterday's roster is NOT today's roster — never present it as one.
+  if (!kept || kept.date !== todayKey()) return [];
+  return Array.isArray(kept.items) ? kept.items : [];
 }
 
 /**
@@ -124,6 +112,7 @@ export default function SiteCheckInsScreen() {
   // True when what's on screen came from the device cache, not the server.
   const [fromCache, setFromCache] = useState(false);
   const wasOfflineRef = useRef(false);
+  const askedBy = useRef(null);         // whose session the roster on screen was asked for in
 
   useEffect(() => {
     if (authLoading) return;
@@ -146,7 +135,7 @@ export default function SiteCheckInsScreen() {
   useEffect(() => {
     if (loading || !siteProject?.id) return;
     if (fetchState !== 'ok' && checkins.length === 0) return; // don't clobber a good cache
-    cacheTodayCheckins(siteProject.id, checkins);
+    cacheTodayCheckins(siteProject.id, checkins, askedBy.current || undefined);
   }, [checkins, loading, fetchState, siteProject]);
 
   const applyList = (list) => {
@@ -163,6 +152,7 @@ export default function SiteCheckInsScreen() {
 
     if (showSkeleton) setLoading(true);
     try {
+      askedBy.current = asking();
       const pending = await getQueuedCheckInReviews();
       const result = await settleFetch(() => checkinsAPI.getTodayByProject(siteProject.id));
 

@@ -479,7 +479,8 @@ class ARestartResumesInsteadOfSkipping(unittest.TestCase):
     def test_the_file_indexes_only_the_pages_left(self):
         src = inspect.getsource(server._index_pdf_file)
         self.assertIn("todo = [p for p in todo if p not in done]", src)
-        self.assertIn("for n in batch", src)
+        self.assertIn("waiting_pages = list(todo)", src)
+        self.assertIn("n = waiting_pages.pop(0)", src)
 
     def test_the_endpoints_can_resume_without_deleting(self):
         for fn in (server.reindex_project_document, server.reindex_all_project_files):
@@ -668,7 +669,7 @@ class ACombinedSetIsNotSentToVision(unittest.TestCase):
 
     def test_the_gate_runs_before_any_page_is_indexed(self):
         src = inspect.getsource(server._index_pdf_file)
-        self.assertLess(src.index("_combined_set_gate("), src.index("_index_page_or_mark(_process_page, n"))
+        self.assertLess(src.index("_combined_set_gate("), src.index("_index_page_or_mark(_timed_page, n"))
 
 
 class TheSkipThresholdDidNotMove(unittest.TestCase):

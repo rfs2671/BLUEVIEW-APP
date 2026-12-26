@@ -235,6 +235,7 @@ function loadDraftSync({ keys }) {
         }),
         setDraftBackendId: async () => {},
         clearPending: async (k) => { cleared.push(k); },
+        markPending: async () => {},
         writeDraft: async () => {},
         uploadPendingActivityPhotos: async (_p, acts) => ({
           uploaded: 0, remaining: 0, activities: acts,
@@ -293,6 +294,7 @@ function phase5() {
         }),
         setDraftBackendId: async () => {},
         clearPending: async () => {},
+        markPending: async () => {},
         writeDraft: async () => {},
         uploadPendingActivityPhotos: async (_p, acts) => ({
           uploaded: 0, remaining: 0, activities: acts,

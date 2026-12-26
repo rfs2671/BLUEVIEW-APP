@@ -58,6 +58,7 @@ import {
   tierToLabel,
   formatTimeAgo,
 } from '../../../src/utils/defconHelpers';
+import { backOr } from '../../../src/utils/goBack';
 
 function _tierIcon(tier) {
   if (tier === 'IMMEDIATE') return AlertTriangle;
@@ -130,7 +131,7 @@ export default function DefconScreen() {
         {/* ── 6. Back nav header ── */}
         <View style={styles.headerBar}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={() => backOr(router, `/project/${projectId}`)}
             style={({ pressed }) => [
               styles.backBtn,
               pressed && { opacity: 0.65 },

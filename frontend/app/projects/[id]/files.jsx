@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -12,11 +12,17 @@ import {
   Image,
   Modal,
   Alert,
+  Switch,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { readSiteReadiness, readinessForFilesScreen } from '../../../src/utils/siteDeviceReadiness';
 import { uploadEach, errorDetail, batchSummary } from '../../../src/utils/multiUpload';
+import { createSending } from '../../../src/utils/setSending';
+import { sameIdFor } from '../../../src/utils/uploadIdentity';
+import { justEnded, readAfterChoice } from '../../../src/utils/readingProgress';
+import useSetRun from '../../../src/hooks/useSetRun';
+import ReadingProgress from '../../../src/components/ReadingProgress';
 import SiteReadinessNotice from '../../../src/components/SiteReadinessNotice';
 import SiteVisibilityPanel from '../../../src/components/SiteVisibilityPanel';
 import { noteProjectOpened } from '../../../src/utils/adminPlanPrefetch';
@@ -58,9 +64,9 @@ import { GlassSkeleton } from '../../../src/components/GlassSkeleton';
 import OfflineNotice from '../../../src/components/OfflineNotice';
 import { useToast } from '../../../src/components/Toast';
 import { useAuth, isCompanyAdmin } from '../../../src/context/AuthContext';
-import { dropboxAPI, projectsAPI, planToolsAPI } from '../../../src/utils/api';
-import { canUsePlanTools } from '../../../src/utils/planTools';
-import { filesById, anyReading } from '../../../src/utils/drawingFiles';
+import { dropboxAPI, projectsAPI, planToolsAPI, isRefusal } from '../../../src/utils/api';
+import { canUsePlanTools, canRunPlanReading } from '../../../src/utils/planTools';
+import { filesById, anyReading, namesSaid } from '../../../src/utils/drawingFiles';
 import { DrawingFileState } from '../../../src/components/DrawingFiles';
 import { settleFetch } from '../../../src/utils/offlineState';
 import { mayCacheList } from '../../../src/utils/dropboxSyncState';
@@ -77,9 +83,12 @@ import {
   READY_UNCHECKED, READY_ALL, READY_PARTIAL, READY_NONE,
 } from '../../../src/utils/offlineReadiness';
 import { cacheProject, readCachedProject } from '../../../src/utils/projectCache';
+import { useCover } from '../../../src/hooks/useCover';
 import {
   cacheDocList,
   readCachedDocList,
+  peekCachedDocList,
+  dropCachedDocList,
   ensureCachedDocFile,
   warmDocCache,
 } from '../../../src/utils/docCache';
@@ -97,7 +106,9 @@ import {
   downloadSource, downloadFraction, signedUrlErrorKey,
 } from '../../../src/utils/fileDownloadPlan';
 import HeaderBrand from '../../../src/components/HeaderBrand';
+import ScanNotice from '../../../src/components/ScanNotice';
 import ConfirmDialog from '../../../src/components/ConfirmDialog';
+import { backOr } from '../../../src/utils/goBack';
 
 const DROPBOX_BLUE = '#0061FF';
 // The same brand blue, lifted just enough to clear the 3:1 icon floor on the dark theme's navy surfaces (#0061FF is 2.4:1 there).
@@ -155,6 +166,9 @@ function PlanThumb({ projectId, fileId, cacheVersion, fallback, style }) {
         if (cancelled) return;
         if (local) { setSource({ uri: local }); return; }
       } catch (_e) { /* fall through to the network */ }
+
+      // ON THE WEB AN <Image> CANNOT CARRY THE HEADER: every row asked, was refused, and showed the icon anyway.
+      if (Platform.OS === 'web') return;
 
       let token = null;
       try { token = await AsyncStorage.getItem('blueview_token'); } catch (_e) { token = null; }
@@ -225,12 +239,14 @@ export default function ProjectFilesScreen() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const toast = useToast();
 
-  const [loading, setLoading] = useState(true);
+  // The saved list, from the first drawing on where it can be read at once: no empty page first.
+  const [saved0] = useState(() => peekCachedDocList(`plans:${projectId}`));
+  const [loading, setLoading] = useState(!saved0.length);
   const [syncing, setSyncing] = useState(false);
   // Folder link + site-device visibility live in a sheet, not on the page.
   const [showSettings, setShowSettings] = useState(false);
   const [project, setProject] = useState(null);
-  const [files, setFiles] = useState([]);
+  const [files, setFiles] = useState(saved0);
   // WHAT IS ACTUALLY ON THE DISK. Re-read rather than remembered: a stored
   // "saved" flag goes stale the moment a drawing changes in Dropbox and bumps
   // its cache_version, and the strip would then promise something untrue at the
@@ -238,6 +254,10 @@ export default function ProjectFilesScreen() {
   const [cachedNames, setCachedNames] = useState(new Set());
   const [savingAll, setSavingAll] = useState(false);
   const [saveProgress, setSaveProgress] = useState({ done: 0, total: 0, failed: 0 });
+  const [answered, setAnswered] = useState(null);      // true: the files on show are the server's; false: it refused
+  useCover(user && (user.id || user._id), projectId, 'files', !answered ? answered : !files.length ? false : {
+    title: project?.name, page: 'Files', cards: files.slice(0, 8).map((f) => ({ h: f?.name })),
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState('all'); // all, pdf, image, document
   const [lastSynced, setLastSynced] = useState(null);
@@ -322,6 +342,32 @@ export default function ProjectFilesScreen() {
     return () => clearTimeout(t);
   }, [drawings]);
   const drawingOf = filesById(drawings);
+
+  // THE PROGRESS OF THE WHOLE SET, the same bar as on Takeoff & Model. And the choice beside Upload: read the drawings
+  // (lists, 3D building, problems, questions) by itself when every file is in. On by default only for a job that was
+  // never read; a job with results is read again only when a person says so.
+  const setRun = useSetRun(projectId, seesDrawings);
+  // it ended: which drawings the numbers come from may be others now, so each one is asked for its words again
+  const wasLive = useRef(false);
+  useEffect(() => {
+    if (wasLive.current && !setRun.live) setDrawingsAsk((n) => n + 1);
+    wasLive.current = setRun.live;
+  }, [setRun.live]);
+  const [readChoice, setReadChoice] = useState(null);        // null = nobody touched the switch
+  const mayRead = canRunPlanReading(user);
+  // files added to a run that reads its drawings are read with them: nothing to choose until it ends
+  const readsAlready = setRun.live && !!setRun.run.reads_after;
+  const readAfter = mayRead && (readsAlready || (readChoice ?? setRun.readBefore === false));
+  const readWords = readAfterChoice({ on: readAfter, choice: readChoice, readBefore: setRun.readBefore, asked: setRun.asked });
+
+  // the list did not load (the phone was locked, or without a signal) and the server answers again: it is asked for
+  // once more. And a file that came or went on another phone is seen here too.
+  const reached = fetchState !== 'ok' && !uploading ? setRun.answers : 0;
+  const filesHere = (setRun.run && setRun.run.files_here) ?? null;
+  useEffect(() => { if (reached || (filesHere != null && !uploading)) fetchFiles({ quiet: true }); }, [reached, filesHere]);  // eslint-disable-line react-hooks/exhaustive-deps
+  // sent from another phone: the list here follows
+  const noneYet = setRun.live && !uploading && fetchState === 'ok' && files.length === 0 ? setRun.run.computed_at : null;
+  useEffect(() => { if (noneYet) fetchFiles({ quiet: true }); }, [noneYet]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const scopeKey = `plans:${projectId}`;
 
@@ -486,7 +532,7 @@ export default function ProjectFilesScreen() {
   };
 
   const fetchData = async () => {
-    setLoading(true);
+    if (!saved0.length) setLoading(true);
 
     // Cache-FIRST so the plan list is on screen before the network is tried.
     //
@@ -506,6 +552,9 @@ export default function ProjectFilesScreen() {
       settleFetch(() => projectsAPI.getById(projectId)),
       settleFetch(() => dropboxAPI.getProjectFiles(projectId)),
     ]);
+    // Refused, or the job is gone: the saved list is not this person's to see any more.
+    const refused = isRefusal(projRes.error);
+    if (refused) { setFiles([]); setProject(null); dropCachedDocList(scopeKey); setAnswered(false); }
 
     // The project document carries the sync summary, so whichever copy we end
     // up using is the one that decides whether the list may be cached.
@@ -526,7 +575,8 @@ export default function ProjectFilesScreen() {
       }
     }
 
-    if (filesRes.status === 'ok') {
+    if (filesRes.status === 'ok' && !refused) {
+      setAnswered(true);
       adoptFiles(filesRes.data, {
         mayCache: mayCacheList(effectiveProject?.dropbox_sync),
       });
@@ -659,11 +709,11 @@ export default function ProjectFilesScreen() {
     }
   };
 
-  const fetchFiles = async () => {
+  const fetchFiles = async ({ quiet = false } = {}) => {
     const r = await settleFetch(() => dropboxAPI.getProjectFiles(projectId));
     if (r.status === 'ok') {
       adoptFiles(r.data);
-    } else {
+    } else if (!quiet) {
       // Keep the list that is already on screen; a refresh that fails must not
       // erase the plans the user can still see.
       console.error('Failed to refresh files:', r.error);
@@ -725,10 +775,28 @@ export default function ProjectFilesScreen() {
       }
       // A file that is stored but cannot be read is not "uploaded successfully".
       const unreadable = [];
-      const res = await uploadEach(files, async (file) => {
-        const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file);
-        if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
-      });
+      // The server is told what is coming, so the bar counts from here and nothing is read before all files are in.
+      const sending = createSending(seesDrawings ? files : [], (body) => planToolsAPI.setRunSending(projectId, body),
+        { readAfter, idOf: (f) => sameIdFor(projectId, f) });
+      await sending.begin();
+      setRun.again();
+      const alive = setInterval(sending.alive, 20000);
+      let res;
+      try {
+        res = await uploadEach(files, async (file) => {
+          try {
+            const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file, (bytes) => sending.sent(file, bytes));
+            fetchFiles({ quiet: true });                     // in the list as soon as it is there, not after the last one
+            if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
+          } catch (error) {
+            await sending.failed(file);
+            throw error;
+          }
+        });
+      } finally {
+        clearInterval(alive);
+        setRun.again();
+      }
       if (files.length === 1) {
         if (res.failed.length) {
           const error = res.failed[0].error;
@@ -1003,7 +1071,7 @@ export default function ProjectFilesScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
             />
             <HeaderBrand />
           </View>
@@ -1068,6 +1136,8 @@ export default function ProjectFilesScreen() {
             </View>
           </View>
 
+          <ScanNotice projectId={projectId} version={files.length} listed={namesSaid(drawings)} />
+
           {loading ? (
             <View style={s.loadingContainer}>
               <GlassSkeleton width="100%" height={60} style={s.mb12} />
@@ -1087,9 +1157,32 @@ export default function ProjectFilesScreen() {
                 />
               )}
 
+              {setRun.live || justEnded(setRun.run) ? (
+                <ReadingProgress run={setRun.run} job={project?.name} sending={uploading} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
+              ) : null}
+              {mayRead && isAdmin ? (
+                <View style={s.readAfterRow}>
+                  {readWords.known ? (
+                    <Switch
+                      value={readAfter}
+                      onValueChange={setReadChoice}
+                      disabled={uploading || readsAlready}
+                      trackColor={{ false: colors.glass.border, true: colors.switchOn }}
+                      thumbColor={colors.switchThumb}
+                      activeThumbColor={colors.switchThumb}
+                      accessibilityLabel="Read the drawings when all files are uploaded"
+                    />
+                  ) : <ActivityIndicator color={colors.primary} />}
+                  <View style={s.readAfterText}>
+                    <Text style={s.readAfterTitle}>Read the drawings when all files are uploaded</Text>
+                    <Text style={s.readAfterHint}>{readWords.hint}</Text>
+                  </View>
+                </View>
+              ) : null}
+
               {/* File list or empty state — the "No Files" cards render ONLY
                   when the server actually answered with none. */}
-              {fetchState !== 'ok' ? null : files.length === 0 && !project?.dropbox_folder_path ? (
+              {fetchState !== 'ok' || (files.length === 0 && (uploading || setRun.live)) ? null : files.length === 0 && !project?.dropbox_folder_path ? (
                 <GlassCard style={s.notLinkedCard}>
                   <Cloud size={48} strokeWidth={1} color={colors.text.muted} />
                   <Text style={s.notLinkedTitle}>No Files Yet</Text>
@@ -2032,6 +2125,10 @@ function buildStyles(colors, isDark) {
     fontSize: 12,
     color: colors.text.muted,
   },
+  readAfterRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, marginBottom: spacing.md },
+  readAfterText: { flex: 1, minWidth: 0 },
+  readAfterTitle: { fontSize: 17, lineHeight: 23, fontWeight: '700', color: colors.text.primary },
+  readAfterHint: { fontSize: 16, lineHeight: 22, color: colors.text.secondary },
   searchRow: {
     marginBottom: spacing.md,
   },

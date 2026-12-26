@@ -29,3 +29,14 @@ export function useBrandRoom() {
   if (!navChrome || isDesktop) return null;
   return { maxWidth: Math.max(96, width - (24 + 44 + 16 + 16 + 44 + 56 + 24)) };
 }
+
+/**
+ * Style for HeaderBrand beside the word "Back": `left` is where the name starts. The name gets what is left up to the corner gear, or to
+ * the edge where there is none, and is made smaller to fit; it never runs under the gear.
+ */
+export function useWordBackRoom(left) {
+  const navChrome = useNavChromeVisible();
+  const isDesktop = useIsDesktop();
+  const { width } = useWindowDimensions();
+  return { maxWidth: Math.max(80, width - left - (navChrome && !isDesktop ? CORNER_BUTTON_SPACE : 0) - 24) };
+}

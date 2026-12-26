@@ -161,6 +161,7 @@ function loadDraftSync() {
         readDraft: async () => null,
         setDraftBackendId: async () => {},
         clearPending: async () => {},
+        markPending: async () => {},
         writeDraft: async () => {
           throw new Error('writeDraft reached: this file tests the refusal record, not the drain');
         },
@@ -219,9 +220,11 @@ function loadDrafts() {
     const AsyncStorage = __env.AsyncStorage;
     const Platform = __env.Platform;
     const FileSystem = __env.FileSystem;
+    const inTurn = __env.inTurn;
     ${body}
     return { draftKey, readDraft, writeDraft, markFinalized, persistActivityPhotos };
   `)({
+    inTurn: loadEsm('src/utils/inTurn.js').inTurn,
     AsyncStorage: {
       getItem: async (k) => (k in store ? store[k] : null),
       setItem: async (k, v) => { store[k] = v; },
@@ -301,7 +304,8 @@ async function run({ pushError, savedId = 'log123', saveFailed = false, locale =
     // test, the outer catch swallows it into a generic toast, and every
     // assertion below then measures the harness instead of the screen.
     setAutosaveFailed: (v) => { calls.autosaveFailed.push(v); },
-    router: { back: () => { calls.back += 1; } },
+    router: {},
+    backOr: (_r, home) => { calls.back += 1; calls.home = home; },
     // .error too: handleSubmitAndSign's outer catch uses it, and a console
     // stub missing a method turns a real assertion into a TypeError.
     console: {
@@ -770,7 +774,7 @@ const CODES = ['FINALIZE_EMPTY_LOG', 'FINALIZE_MISSING_CP_SIGNATURE'];
       '3-way: persistAndPush does not re-derive "offline" from the response object');
 
     // isOfflineError's own contract, so the branch above cannot be read wrong.
-    ok(/if \(error\.response\) return false;/.test(offlineSrc),
+    ok([400, 500, 502, 503].every((status) => !isOfflineError({ response: { status }, request: {} })),
       '3-way: isOfflineError is false whenever a server answered — a 5xx can never take the offline branch');
   }
 

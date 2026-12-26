@@ -28,6 +28,7 @@ import { semantic, withAlpha } from '../../../src/styles/semanticColors';
 import { useTheme } from '../../../src/context/ThemeContext';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { chrome } from '../../../src/styles/semanticColors';
+import { backOr } from '../../../src/utils/goBack';
 
 const CATEGORY_COLORS = {
   get safety() { return semantic.neutral; },
@@ -193,7 +194,7 @@ export default function WhatsAppChecklistsScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
             />
             <HeaderBrand />
           </View>

@@ -102,13 +102,20 @@ function strictStub(specifier, obj, importer) {
   });
 }
 
+const transformed = new Map();
+
 function transformToCjs(file) {
-  return babel.transformSync(fs.readFileSync(file, 'utf8'), {
+  const source = fs.readFileSync(file, 'utf8');
+  const had = transformed.get(file);
+  if (had && had.source === source) return had.code;
+  const { code } = babel.transformSync(source, {
     filename: file,
     plugins: [require.resolve('@babel/plugin-transform-modules-commonjs')],
     configFile: false,
     babelrc: false,
-  }).code;
+  });
+  transformed.set(file, { source, code });
+  return code;
 }
 
 /**

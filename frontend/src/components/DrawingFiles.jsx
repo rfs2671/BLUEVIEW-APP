@@ -44,7 +44,7 @@ export function StaleNotice({ projectId, allowed, mayRun, onUpdate }) {
 }
 
 // What one file says about itself: "Reading", "Read, 42 pages" or "Could not be read: ..." with what to do next,
-// and "... is not used: ..." when another file stands in for it.
+// and "... is not used: ..." when another file stands in for it, or "This one is used, not ..." when it is that other file.
 export function DrawingFileState({ file }) {
   const { colors } = useTheme();
   if (!file) return null;
@@ -53,6 +53,7 @@ export function DrawingFileState({ file }) {
     <View style={styles.state}>
       <Text style={[styles.label, { color: bad ? colors.status.error : colors.text.primary }]}>{file.label}</Text>
       {file.next_step ? <Text style={[styles.text, { color: colors.text.secondary }]}>{file.next_step}</Text> : null}
+      {file.in_use ? <Text style={[styles.text, { color: colors.text.primary }]}>{file.in_use}</Text> : null}
       {file.not_used ? (
         <Text style={[styles.text, styles.notUsed, { color: colors.text.primary, backgroundColor: colors.status.warningBg }]}>
           {file.not_used}

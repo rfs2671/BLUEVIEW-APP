@@ -24,6 +24,7 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import FloatingNav from '../../../src/components/FloatingNav';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { spacing } from '../../../src/styles/theme';
+import { backOr } from '../../../src/utils/goBack';
 
 export default function NotificationsScreen() {
   const router = useRouter();
@@ -48,7 +49,7 @@ export default function NotificationsScreen() {
       <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
         <View style={styles.headerBar}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={() => backOr(router, `/project/${projectId}`)}
             style={({ pressed }) => [
               styles.backBtn,
               pressed && { opacity: 0.65 },

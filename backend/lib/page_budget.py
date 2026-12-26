@@ -90,16 +90,29 @@ async def lift(db, company_id: str, *, limit: Optional[int], days: int, by: str)
         upsert=True)
 
 
+def new_york():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo("America/New_York")
+
+
 def next_day_start(now: Optional[datetime] = None) -> datetime:
     """Just after the next midnight in New York, as UTC."""
     now = now or datetime.now(timezone.utc)
     try:
-        from zoneinfo import ZoneInfo
-        ny = ZoneInfo("America/New_York")
-        local = now.astimezone(ny) + timedelta(days=1)
+        local = now.astimezone(new_york()) + timedelta(days=1)
         return local.replace(hour=0, minute=1, second=0, microsecond=0).astimezone(timezone.utc)
     except Exception:
         return now + timedelta(days=1)
+
+
+def wait_for(need: int, room: Optional[int], limit: Optional[int], now: datetime) -> Optional[datetime]:
+    """From when on the last of `need` pages may be read, with `room` left today and `limit` each day after it; None: today."""
+    if room is None or not limit or need <= room:
+        return None
+    at = next_day_start(now)
+    for _ in range(-(-(need - room) // limit) - 1):
+        at = next_day_start(at)
+    return at
 
 
 def waiting_words(limit: int, done: int, total: Optional[int], *, rereading: bool = False) -> str:

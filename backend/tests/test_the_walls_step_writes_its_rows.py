@@ -170,7 +170,10 @@ class TheStepReadsEveryPlanOnce(unittest.TestCase):
         self.assertEqual(opened, ["A-101.00", "A-102.00", "A.1.2"])
         self.assertEqual([(p, s is not None, d) for p, s, d in spaces],
                          [("A-101.00", True, 56.0), ("A-102.00", False, 56.0), ("A.1.2", False, 56.0)])
-        self.assertEqual({r["sheet_number"] for r in rows}, {"A-101.00", "A.1.2"})
+        # the plan that failed is written as a refused sheet, never silently left out
+        bad = [r for r in rows if r["sheet_number"] == "A-102.00"]
+        self.assertEqual([r["payload"]["kind"] for r in bad], ["refused_sheet"])
+        self.assertEqual({r["sheet_number"] for r in rows if r not in bad}, {"A-101.00", "A.1.2"})
         self.assertTrue(all(r["payload"]["track"] == "post_co" for r in rows))
         self.assertTrue(any(n.startswith("A-102.00: walls failed (RuntimeError)") for n in notes), notes)
         self.assertEqual({r["payload"]["floor"] for r in rows if r["sheet_number"] == "A.1.2"}, {None})
@@ -232,8 +235,16 @@ class OnBoyland(unittest.TestCase):
         for r in rows:
             k = (r["payload"]["kind"], r["status"])
             kinds[k] = kinds.get(k, 0) + 1
-        self.assertEqual(kinds, {("wall", "typed"): 26, ("wall", "untyped"): 10,
-                                 ("unattached_tag", "unattached"): 1})
+        # the hatch is listed as one not-counted row that holds no length (ruled 2026-12-23); the walls are as before
+        # (26 typed until 2026-12-24: each bedroom wall is now one row with the stretch past its doors, 4 fewer rows)
+        # 2026-12-24: the ten windows in the W walls are named one by one; the one tag "of no wall" was a W2 whose leader
+        # runs at a slant: read, it ends in the W2 wall
+        self.assertEqual(kinds, {("wall", "typed"): 22, ("wall", "untyped"): 10,
+                                 ("not_counted", "not_counted"): 10, ("fill", "not_counted"): 1})
+        self.assertEqual(sorted(r["payload"]["lf"] for r in rows if r["payload"]["kind"] == "not_counted"
+                                and r["payload"]["why"].startswith("window")), [4.0] * 2 + [5.0] * 8)
+        self.assertTrue(any("W2" in (r["payload"].get("tags") or []) and r["payload"]["rect"][1] > 1090 for r in rows
+                            if r["payload"].get("wall_type") == "W2"))
         p2 = sorted(r["payload"]["lf"] for r in rows if r["payload"].get("wall_type") == "P2"
                     and r["payload"]["axis"] == "h")
         self.assertEqual(p2, [28.0, 28.33])

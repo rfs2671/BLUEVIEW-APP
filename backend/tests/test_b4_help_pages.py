@@ -239,7 +239,8 @@ class TestHelpPageShell(unittest.TestCase):
         # Each shell instance has a back button so deep-linked
         # help pages can return somewhere sane.
         self.assertIn("ArrowLeft", self.text)
-        self.assertIn("router.back()", self.text)
+        # (backOr goes back, or to the help index when the page was opened from a link)
+        self.assertIn("backOr(router, '/help')", self.text)
 
 
 # ──────────────────────────────────────────────────────────────────

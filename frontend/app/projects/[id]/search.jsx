@@ -23,6 +23,7 @@ import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { useTheme } from '../../../src/context/ThemeContext';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import SourceSheet from '../../../src/components/whatsapp/SourceSheet';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project → Search: the project's WhatsApp messages and filed daily reports.
 // Every result carries its source (who · group · when); tap one to see it
@@ -82,7 +83,7 @@ export default function ProjectSearchScreen() {
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="Back">
+          <Pressable onPress={() => backOr(router, `/project/${projectId}`)} hitSlop={12} accessibilityLabel="Back">
             <ArrowLeft size={22} color={text.color} />
           </Pressable>
           <HeaderBrand />

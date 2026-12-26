@@ -543,6 +543,8 @@ class OnTheRealFirstFloor(unittest.TestCase):
                     "file_name": fname, "page_id": f"{fname}#{n}", "page_number": n,
                     "sheet_number": sheet, "sheet_title": title, "discipline": "AR",
                     "drawing_track": track, "drawing_track_label": label}
+        for name in ("MH - 7.2.26.pdf", "AR - 8.18.26.pdf", "Owners set - 6.9.26.pdf", "AR - 3.28.25.pdf"):
+            require_pdf(name)          # skip here: inside the pass, a missing drawing is a refused sheet
         m100 = page("MH - 7.2.26.pdf", 2, "M-100.00", "FIRST FLOOR HVAC PLANS")
         filed = [page("AR - 8.18.26.pdf", 6, "A-100.01", "FIRST FLOOR PLAN"), m100]
         owner = [page("Owners set - 6.9.26.pdf", 1, "A-100.00", "FIRST FLOOR PLAN",

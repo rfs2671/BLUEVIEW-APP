@@ -260,21 +260,34 @@ const ROUTES = [
   // A reading that finished and found nothing usable (the 3846 Bailey shape): every takeoff line refused, no level marks,
   // no steel walls. Every sentence on the screen must be TRUE of that: nothing says Ready, nothing blames the drawings.
   '/projects/p1/plan-tools?pt=baily',
+  // A long list of concrete places: the places of one sort are one line that opens, the rest is under "More places".
+  '/projects/p1/plan-tools?pt=problems',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
   '/projects/p1/plan-tools?pt=noslab_walls',
   '/projects/p1/plan-tools?pt=noslab_retry',
+  // THE SLEEVE DRAWING: the picture of a floor first, the hole size picked once, what an engineer must decide, the numbered pipe ends, the files.
+  '/projects/p1/plan-tools?pt=sleeves',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
   '/projects/p1/plan-questions?pt=visit',   // one round of every question, then the end, on a slow line too
   '/projects/p1/plan-questions?pt=ends',    // the end says only what is true: new questions, a change that was lost, a list that did not come
+  '/projects/p1/plan-questions?pt=floors',  // slab questions that get another name: refused for somebody else's answer, left Not sure
   // A SET THAT CHANGED AFTER THE READING, with a file that could not be read and one that is not used: said on
   // Files, on Takeoff & Model and on the questions.
   '/projects/p1/files?pt=changed',
+  '/projects/p1/files?pt=reading',
+  '/projects/p1/files?pt=setdone',
   '/projects/p1/plan-tools?pt=changed',
   '/projects/p1/plan-questions?pt=changed',
+  // while the drawings are read, and after a reading that is not all of the set
+  '/projects/p1/plan-questions?pt=making',
+  '/projects/p1/files?pt=setgaps',
+  // The walls with no tag: the pictured walls, the legend's types as buttons, "They are different types".
+  '/projects/p1/plan-questions?pt=walltype',
+  '/projects/p1/plan-questions?pt=layerpick',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
   // optional bookkeeping: a route whose file is gone mounts the unmatched
@@ -517,6 +530,9 @@ const DOB_FRESHNESS = DOB_546.freshness;
 const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Complaints checked on DOB BIS'];
 
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
+// An INVENTED building through the real backend code (fixtures/make_sleeve_drawing.py): the floors before and after the hole size is picked.
+const SLEEVES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_drawing.json'), 'utf8'));
+const SLEEVE_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_plan.png')).toString('base64');
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
 // The newer shape of the model (windows, doors with an open leaf, openings, lighter walls, room names, a stair run): INVENTED, made by
 // fixtures/make_model_v3.py. The "latest drawings" set (the one the screen opens) is this; the "city-filed" set stays the OLD shape, so
@@ -529,22 +545,18 @@ function glbParts(buf) {
 }
 const V3_PARTS = glbParts(PLAN_TOOLS_GLB_V3);
 const v3Count = (level, f) => V3_PARTS.filter((x) => x.level === level && f(x)).length;
-const V3_WALLS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status !== 'window');
 const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'unproven');
-const V3_DOORS = (level) => v3Count(level, (x) => x.kind === 'door');
-const V3_COLUMNS = (level) => v3Count(level, (x) => x.kind === 'column');
-const V3_WINDOWS = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status === 'window');
 // a 2x2 grey PNG for the picture of a question: what matters is that the screen mounts and shows it
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['3 quick questions would finish the D36 counts for the whole building', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what to order.', '3D building',
-  'See the building floor by floor.', 'Problems to check', 'Places where pipes run through a steel brace or wall.',
+const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
+  'See the building floor by floor.', 'Problems to check', 'Places where the drawings do not fit together, to check before the work is built.',
   'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
 // "Drawings that disagree": the section's words, and the picture a tap on "See it on the drawing" brings up.
-const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
+const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (7)', 'Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
   'A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.',
   'APT 5K, 6K, 7K BEDROOM #2', 'See it on the drawing', 'the table itself shows less light or air than it requires in 10 rooms',
   'We compared 554 door and window sizes'];
@@ -552,36 +564,59 @@ const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (3)',
 const PLAN_TOOLS_STATES = {
   unread: ['Smoke Site', 'Start here: read the drawings', 'Read the drawings', 'It can take up to an hour and a half', 'Waiting for the drawings to be read',
     'Ready after the drawings are read'],
-  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', '12 of 35 sheets done', 'You can leave this screen. We will keep going.'],
+  reading: ['Reading the drawings for Smoke Site', 'Reading the floor plans', 'Counting doors and windows: 12 of 35 sheets', 'About 50 minutes to 1 hour 10 left', 'Everything should be ready', '42%',
+    'Looking for clashes and sleeves', 'Ready. You can open it now.', 'so there is more to read', 'You can leave this screen. We will keep going'],
   failed: ['The last reading did not finish', 'Try again', 'tell the LeveLog office'],
+};
+// THE ONE PROGRESS BAR (GET plan-set-run, backend lib/plan_set_run.py): as the server says it, on both screens. The times are
+// taken from now, as the server's are.
+const setRun = (state) => {
+  const now = Date.now();
+  const iso = (minutes) => new Date(now + minutes * 60000).toISOString();
+  const live = state === 'working';
+  const words = [['send', 'Sending the files'], ['open', 'Opening the drawings'], ['sheets', 'Reading every sheet'], ['plans', 'Reading the floor plans'],
+    ['agree', 'Checking that the drawings agree with each other'], ['pipes', 'Finding pipes that run through floors'], ['structure', 'Reading the structure'],
+    ['model', 'Building the 3D model'], ['clash', 'Looking for clashes and sleeves'], ['sleeves', 'Drawing the sleeves of each floor'], ['saving', 'Saving the results'], ['questions', 'Getting the picture questions ready']];
+  return { read_before: !live, run: {
+    run_id: 'r1', state, bar: live ? 0.4231 : 1, step: 'plans', words: live ? 'Reading the floor plans' : 'Your drawings are ready', detail: live ? 'Counting doors and windows: 12 of 35 sheets' : 'The lists, the 3D building, the problems to check and the picture questions are ready.',
+    server_time: iso(0), computed_at: iso(0), opened_at: iso(-60), ended_at: live ? null : iso(-5), ready_from: live ? iso(51) : null, ready_to: live ? iso(69) : null, rough: false, asleep: false, asleep_words: '',
+    reads_after: true, missing: [], notes: [{ words: '1 more drawing file was added, so there is more to read.', at: iso(-20) }],
+    steps: words.map(([key, w], i) => ({ key, words: w, state: !live || i < 3 ? 'done' : i === 3 ? 'now' : 'next' })),
+    parts: [{ key: 'sheets', words: 'Every sheet, to look at and search', ready: true, ready_from: null, ready_to: null },
+      { key: 'results', words: 'The lists, the 3D building and the problems to check', ready: !live, ready_from: live ? iso(40) : null, ready_to: live ? iso(55) : null },
+      { key: 'questions', words: 'The picture questions', ready: !live, ready_from: live ? iso(51) : null, ready_to: live ? iso(69) : null }] } };
 };
 // The drawing files of the changed set (GET drawing-files-status), and the folder listing the Files screen shows.
 const CHANGED_SENTENCE = 'The drawings changed on Dec 22, after these numbers were read.';
 const DRAWING_FILES = {
   files: [
-    { file_id: 'f1', name: 'Architectural.pdf', state: 'read', label: 'Read, 42 pages', next_step: '', pages: 42, not_used: null },
+    { file_id: 'f1', name: 'Architectural.pdf', state: 'read', label: 'Read, 42 pages', next_step: '', pages: 42, not_used: null, in_use: 'This one is used, not "Architectural old.pdf".' },
     { file_id: 'f2', name: 'Structural.pdf', state: 'failed', label: 'Could not be read: it is locked with a password',
       next_step: 'Ask whoever sent it for a copy without a password. Add the new copy, then delete this one.', pages: 0, not_used: null },
-    { file_id: 'f3', name: 'Plumbing.pdf', state: 'reading', label: 'Reading', next_step: 'This can take a while. You can leave this screen.', pages: 0, not_used: null },
+    { file_id: 'f3', name: 'Plumbing.pdf', state: 'reading', label: 'Reading', next_step: 'This can take a while.', pages: 0, not_used: null },
     { file_id: 'f4', name: 'Building B.pdf', state: 'partial', label: 'Read 6 of 8 pages. 2 pages could not be opened.', next_step: 'Press Sync to try them again.', pages: 6,
       not_used: '"Building B.pdf" is not used: "Architectural.pdf" has the same sheet numbers, and "Architectural.pdf" is used instead. If they are two different buildings, keep only this job\'s drawings here.' },
   ],
   failed_count: 1,
-  missing_pages: '2 pages of Building B.pdf could not be read. They are not in these numbers.',
+  not_in_numbers: { gaps: true, words: 'Structural.pdf could not be read. It is not in these numbers. 2 pages of Building B.pdf could not be read. They are not in these numbers.' },
   drawings_changed: { sentence: CHANGED_SENTENCE, on: '2026-12-22T15:00:00+00:00' },
 };
 const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
 const CHANGED_MUST_SHOW = {
-  '/projects/p1/files?pt=changed': ['Read, 42 pages', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
-  '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', '1 file could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3', '2 pages of Building B.pdf could not be read. They are not in these numbers.'],
+  '/projects/p1/files?pt=changed': ['Read, 42 pages', 'This one is used, not "Architectural old.pdf".', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
+  '/projects/p1/files?pt=reading': ['Reading the drawings for Smoke Site', '42%', 'About 50 minutes to 1 hour 10 left', 'Read the drawings when all files are uploaded', 'Open Takeoff & Model'],
+  '/projects/p1/files?pt=setdone': ['The drawings for Smoke Site are ready', 'Open Takeoff & Model'],
+  '/projects/p1/files?pt=setgaps': ['Ready, but ST.pdf could not be read', 'It is not in these numbers.', 'Open Takeoff & Model'],
+  '/projects/p1/plan-questions?pt=making': ['Reading the floor plans', '42%', 'The picture questions'],
+  '/projects/p1/plan-tools?pt=changed': [CHANGED_SENTENCE, 'Update from drawings', 'Structural.pdf could not be read. It is not in these numbers.', 'Could not be read: it is locked with a password', 'Read, 42 pages', '"Building B.pdf" is not used', 'Drawings read on Dec 3', '2 pages of Building B.pdf could not be read. They are not in these numbers.'],
   '/projects/p1/plan-questions?pt=changed': [CHANGED_SENTENCE, 'Go to Update from drawings'],
 };
 
 // The Bailey state: said, and never said.
 const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
-  'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
+  'Cannot be made from these drawings. The app could not read the elevation of two floors from them, so the floors cannot be stacked into a building.',
   'Cannot be made from these drawings. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
-  'Drawings read on Dec 3'];
+  'Drawings read on Dec 3', 'The app could not read 1 file: Owners set.pdf. If it is a drawing, upload the original PDF.'];
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;
 const PLAN_TOOLS_NEVER = /\b(rows?|stored|clash list|computed|glyph|registration|track|post_co|basis)\b/i;
 
@@ -600,6 +635,77 @@ async function zoomOnOneLine(page, errors, tag) {
   if (z && z.vw < 768 && !(z.words === 'Bigger' && z.h >= 44 && z.h <= 56)) errors.push(`${tag}: the zoom button is not one line "Bigger", 44 px or more (${JSON.stringify(z)})`);
 }
 // WORDS NO SLAB SCREEN SAYS: engineer's wording, and a bare height on a button
+// (in the page) the part of an element that is not scrolled away: what is under the foot of the screen is in nobody's way
+const SEEN_PART = () => {
+  window.seenPart = (e) => {
+    const r = e.getBoundingClientRect(); let [l, t, x, b] = [r.left, r.top, r.right, r.bottom];
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      if (getComputedStyle(p).overflowY === 'visible') continue;
+      const c = p.getBoundingClientRect(); l = Math.max(l, c.left); t = Math.max(t, c.top); x = Math.min(x, c.right); b = Math.min(b, c.bottom);
+    }
+    return { left: l, top: t, right: x, bottom: b, width: x - l, height: b - t };
+  };
+};
+// The answers can be pressed a moment after a question came up, when its pictures are there: a second quick tap is not an answer to it.
+const answersReady = (page) => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes\b|It is a tag)/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
+// NOT COUNTED, AND WHY: one plain row under the question, closed. Opened: a card a place, the picture left of the words on a
+// laptop and above them on a phone, one outlined button (48 high or more, 320 wide or less on a laptop). Tapping it says the
+// place was counted, and Undo takes that back.
+async function notCountedList(page, errors, viewW, theme) {
+  const shot = async (name) => {
+    if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${viewW}-${theme}.png`), fullPage: false });
+  };
+  const words = () => page.evaluate(() => document.body.innerText || '');
+  const row = page.getByText('Not counted, and why (2)', { exact: true }).first();
+  const count = 'Count it: this is a real door';
+  const why = ["It's a line in a table on the sheet, not a real door.", "It's in the drawing's legend, not a real window."];
+  const shut = await words();
+  if (why.some((w) => shut.includes(w)) || shut.includes(count)) errors.push('not counted: the list is open before anybody opened it');
+  await row.scrollIntoViewIfNeeded().catch(() => errors.push('not counted: no row on the question screen'));
+  const order = await page.evaluate(() => {
+    const at = (t) => { const e = [...document.querySelectorAll('div, span')].filter((x) => x.textContent === t).pop(); return e ? e.getBoundingClientRect().top : null; };
+    return { q: at('Is this a D36 door?'), row: at('Not counted, and why (2)') };
+  });
+  if (!(order.q !== null && order.row > order.q)) errors.push(`not counted: the row is not under the question (${JSON.stringify(order)})`);
+  await shot('not-counted-closed');
+  await row.click().catch(() => null);
+  await page.waitForTimeout(900);
+  const open = await words();
+  for (const w of [...why, '2nd floor, D1', '3rd floor, W1', 'Sheet A-101', count, 'Count it: this is a real window']) {
+    if (!open.includes(w)) errors.push(`not counted did not show: ${w}`);
+  }
+  await bannedWords(page, errors, 'not counted list');
+  const box = await page.evaluate((c) => {
+    const btn = [...document.querySelectorAll('[role="button"]')].find((e) => (e.textContent || '').trim() === c);
+    const pic = document.querySelector('[aria-label^="2nd floor, D1: the place on the drawing"]');
+    const head = [...document.querySelectorAll('div, span')].filter((x) => x.textContent === '2nd floor, D1').pop();
+    if (!btn || !pic || !head) return null;
+    const [b, p, h] = [btn, pic, head].map((e) => e.getBoundingClientRect());
+    return { w: b.width, h: b.height, rim: parseFloat(getComputedStyle(btn).borderTopWidth), left: p.right <= h.left, above: p.bottom <= h.top, off: b.right > window.innerWidth };
+  }, count);
+  if (!box) errors.push('not counted: no picture, name or button on the card');
+  else {
+    if (box.h < 48 || box.rim < 1 || box.off) errors.push(`not counted: the button is not a full-size outlined button (${JSON.stringify(box)})`);
+    if (viewW >= 768 ? !(box.left && box.w <= 320) : !box.above) errors.push(`not counted: the card is not laid out for this screen (${JSON.stringify(box)})`);
+  }
+  const btn = page.getByText(count, { exact: true }).first();
+  await btn.scrollIntoViewIfNeeded().catch(() => null);
+  await shot('not-counted');
+  await btn.click().catch(() => errors.push('not counted: the button could not be tapped'));
+  await page.waitForTimeout(900);
+  const after = await words();
+  for (const w of ['Counted. A person said this is a real door.', 'Undo', 'Not counted, and why (1). Counted by a person (1)']) {
+    if (!after.includes(w)) errors.push(`not counted: after counting it did not say: ${w}`);
+  }
+  await page.getByText('Undo', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+  await shot('not-counted-done');
+  await page.getByText('Undo', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(900);
+  const back = await words();
+  if (!back.includes(count) || !back.includes('Not counted, and why (2)')) errors.push('not counted: Undo did not take it back');
+  await row.click().catch(() => null);
+  await page.waitForTimeout(400);
+}
 async function bannedWords(page, errors, tag) {
   const bad = await page.evaluate(() => {
     const body = document.body.innerText || '';
@@ -652,7 +758,7 @@ async function slabAskChecks(page, errors, tag, whyText) {
     return { body, vh: window.innerHeight, first: first && first.getBoundingClientRect().bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight,
              lead: lead ? lead.textContent.trim() : null, pic: pic || null };
   });
-  if (!/: how thick is the slab\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
+  if (!/: how thick is the slab over (?:it|each)\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
   if (/full-height walls there/.test(g.body)) errors.push(`${tag}: the title still asks the wall height`);
   if (!g.lead) errors.push(`${tag}: the two short lines are missing`);
   else if (g.lead.length > 220) errors.push(`${tag}: the reasons on the screen are too long: ${g.lead}`);
@@ -735,7 +841,7 @@ async function modelLookChecks(page, errors, phone, theme) {
   const L1 = 'FLOOR_1';
   const first = await page.evaluate(() => {
     const body = document.body.innerText || '';
-    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim());
+    const on = [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.getAttribute('aria-label') || '').trim());
     const rooms = [...document.querySelectorAll('[data-testid="room-name"]')].filter((e) => getComputedStyle(e).display !== 'none')
       .map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, l: r.left, t0: r.top, r: r.right, b: r.bottom }; });
     const info = window.__mvInfo ? window.__mvInfo() : null;
@@ -753,6 +859,11 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (first.info.calls > 24) errors.push(`${tag}: ${first.info.calls} draw calls for one floor of ${V3_PARTS.length} parts (want 24 or fewer: parts are merged per floor and look)`);
     if (first.info.drawnMeshes >= first.info.parts) errors.push(`${tag}: ${first.info.drawnMeshes} meshes for ${first.info.parts} parts: nothing was merged`);
   }
+  // THE PLAN UNDER THE FLOOR: printed only on the floor the server named one for, and the page says whose drawing it is.
+  const prints = await page.waitForFunction(() => { const i = window.__mvInfo && window.__mvInfo(); return i && i.prints && i.prints.length ? i.prints : null; }, null, { timeout: 8000 }).then((h) => h.jsonValue()).catch(() => []);
+  if (prints.join() !== 'FLOOR_1') errors.push(`${tag}: the server named a plan drawing for the 1st floor only; the viewer printed one on "${prints.join() || 'nothing'}"`);
+  if (!/architect's own floor plan, drawing A-101\.00/.test(first.body)) errors.push(`${tag}: the page does not say which drawing lies under the floor`);
+  if (!first.body.includes('It is not the floor slab.')) errors.push(`${tag}: the page does not say the board is only a stand`);
   // THE NAMES ARE ON THEIR PLACES: each name's dot is within 2px of a fresh projection of the place it names, and no name sits under the
   // floor's name or the note. (Names used to be placed with the PREVIOUS frame's camera: on a phone's first open they were 74px off.)
   const checkNames = async (when) => {
@@ -764,23 +875,43 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (worst.err > 2) errors.push(`${tag}: the name "${worst.text}" is ${worst.err.toFixed(1)}px from the place it names (${when}; want 2px or less)`);
     for (const x of n) {
       if (x.underChip) errors.push(`${tag}: the name "${x.text}" sits under the floor's name (${when})`);
+      if (x.overOther) errors.push(`${tag}: the name "${x.text}" sits on another name or its dot (${when})`);
       if (x.underNote) errors.push(`${tag}: the name "${x.text}" sits under the apartments note (${when})`);
     }
   };
   await checkNames('first open');
+  // THE FLOOR BUTTONS DO NOT MOVE when "All" is tapped, and a floor picked from the stack has its names again.
+  const allAt = () => page.evaluate(() => { const e = [...document.querySelectorAll('[role="radio"]')][0]; const c = document.querySelector('[data-testid="model-canvas"]'); return e && c ? e.getBoundingClientRect().top - c.getBoundingClientRect().top : NaN; });
+  const before = await allAt();
+  const chips = page.locator('[role="radio"]');
+  await chips.nth(0).click({ timeout: 4000 }).catch(() => null);
+  await page.waitForTimeout(700);
+  const after = await allAt();
+  if (!(Math.abs(after - before) < 1)) errors.push(`${tag}: the floor buttons moved ${Math.round(after - before)}px when "All" was tapped`);
+  await chips.nth(1).click({ timeout: 4000 }).catch(() => null);
+  await checkNames('a floor picked after "All"');
   // 1. THE NAMES ARE THE APARTMENTS, once each. A room word printed all over the floor ("Bathroom") is not shown by default.
   const shown = first.rooms.map((r) => r.t);
   for (const apt of ['1A', '1B', '1C']) if (!shown.includes(apt)) errors.push(`${tag}: the apartment name ${apt} is not on the floor (shows: ${shown.join(', ') || 'nothing'})`);
   const said = new Set();
   for (const t of shown) { if (said.has(t)) errors.push(`${tag}: the name "${t}" is shown more than once on the floor`); said.add(t); }
   if (shown.some((t) => /bathroom|kitchenette/i.test(t))) errors.push(`${tag}: a room name printed over and over is shown by default (${shown.join(', ')})`);
-  // 2. A PHONE'S PICTURE IS THE FLOOR'S SHAPE: the floor covers most of its width and height, with no empty dark bands.
+  // 2. THE FLOOR FILLS A PHONE'S PICTURE one way or the other (the picture keeps one height for every floor, so the buttons never move),
+  // and no part of it runs off the picture.
   if (phone && first.info && !first.info.fill) errors.push(`${tag}: the viewer does not measure how much of the picture the floor covers`);
-  if (phone && first.info && first.info.fill && (first.info.fill.w < 0.85 || first.info.fill.h < 0.7)) {
-    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% and 70%)`);
+  if (phone && first.info && first.info.fill && ((first.info.fill.w < 0.85 && first.info.fill.h < 0.7) || !first.info.fill.inside)) {
+    errors.push(`${tag}: the floor covers ${Math.round(first.info.fill.w * 100)}% of the picture's width and ${Math.round(first.info.fill.h * 100)}% of its height (want 85% or 70%, and nothing cut off)`);
   }
   // 5. THE STRUCTURE (framing, beams) is muted until asked for, and there is a button to ask.
-  if (!first.body.includes('Show the structure in colour')) errors.push(`${tag}: no button to show the structure in colour`);
+  await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
+  const ways = await page.waitForFunction(() => (document.body.innerText || '').includes('Show the structure in colour'), null, { timeout: 4000 }).then(() => true).catch(() => false);
+  if (!ways) errors.push(`${tag}: no button to show the structure in colour under "More ways to look"`);
+  await page.getByText('More ways to look', { exact: true }).first().click().catch(() => null);
+  // THE LINES UNDER THE PICTURE name what is drawn, with no figure a person could take for the floor's own count, and say what may be missing.
+  const under = first.body.split('Drawings that disagree')[0];      // (that list, further down, quotes the door schedule's own counts)
+  if (/\d+ (walls|doors|windows)\b/.test(under)) errors.push(`${tag}: a number of walls, doors or windows stands under the picture (${(under.match(/.{0,60}\d+ (walls|doors|windows)\b.{0,60}/) || [])[0]}): what is drawn is not the floor's own count`);
+  if (!first.body.includes('Some doors and windows may be missing or wrong.')) errors.push(`${tag}: nothing under the picture says that doors and windows may be missing or wrong`);
+  if (!/Drawing A-101\.00/.test(first.body)) errors.push(`${tag}: no tag on the picture says which drawing the floor was read from`);
   // 4. COLUMNS have their own look: a legend line, a tap sentence, a count in the caption, and are never counted as walls.
   if (!first.body.includes('Columns (concrete)')) errors.push(`${tag}: the legend has no line for columns`);
   for (let i = 0; i < first.rooms.length; i++) for (let j = i + 1; j < first.rooms.length; j++) {
@@ -789,6 +920,8 @@ async function modelLookChecks(page, errors, phone, theme) {
   }
   // A TAP says what it is and which drawing it is on. A door: only from the part of kind "door".
   const tapSays = async (kind) => {
+    // the answer to the last tap stands on the picture until it is closed (or another part is tapped beside it)
+    await page.evaluate(() => { const b = document.querySelector('[aria-label="Close this answer"]'); if (b) b.click(); });
     await page.evaluate(() => document.querySelector('[data-testid="model-canvas"]').scrollIntoView({ block: 'center' }));
     await page.waitForTimeout(150);
     const at = await page.evaluate((k) => (window.__mvPartAt ? window.__mvPartAt(k) : null), kind);
@@ -796,25 +929,39 @@ async function modelLookChecks(page, errors, phone, theme) {
     if (!at) return null;
     await page.mouse.click(at.x, at.y);
     await page.waitForTimeout(250);
-    // the tapped part's card, not the standing lighter-walls note that shares the live-region marking
-    return page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText)
-      .filter((t) => !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).join(' | '));
+    // The answer takes a third of the picture at most and never lies over what was tapped; the rest of a long one is behind "More".
+    const lies = await page.evaluate(([x, y]) => {
+      const c = document.querySelector('[aria-label="Close this answer"]'); const p = document.querySelector('[data-testid="model-canvas"]').getBoundingClientRect();
+      const r = c && c.parentElement.getBoundingClientRect();
+      return r && { share: r.height / p.height, over: x > r.left && x < r.right && y > r.top && y < r.bottom };
+    }, [at.x, at.y]);
+    if (lies && (lies.share > 0.34 || lies.over)) errors.push(`${tag}: the answer to a tap (${kind}) takes ${Math.round(lies.share * 100)}% of the picture${lies.over ? ' and covers what was tapped' : ''}`);
+    await page.evaluate(() => { const b = document.querySelector('[aria-label="Show all of this answer"]'); if (b) b.click(); });
+    await page.waitForTimeout(120);
+    // the tapped part's card and the whole answer under it, not the standing lighter-walls note that shares the live-region marking
+    return page.evaluate(() => [...[...document.querySelectorAll('[aria-label="Show less of this answer"]')].map((e) => e.parentElement), ...document.querySelectorAll('[aria-live]')].map((e) => e.innerText.replace(/\s+/g, ' ').trim())
+      .filter((t) => t.length > 6 && !/^Lighter walls: read from the drawing, length not confirmed\. \d+ (on this floor|in the building)\.$/.test(t)).sort((a, b) => b.length - a.length).join(' | '));
   };
   const door = await tapSays('door');
-  if (!door || !/^Door, (3 ft|2 ft 10 in) wide, 1st floor\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
-      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, <width> wide, 1st floor ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
+  if (!door || !/^Door, 1st floor\. Its size was not read\. The open door is shown the way the drawing draws it\./.test(door.split(' | ').find((t) => /^Door/.test(t)) || '')
+      || !/Drawing A-101\.00\./.test(door)) errors.push(`${tag}: tapping a door did not say "Door, 1st floor. Its size was not read. ... Drawing A-101.00." (got: ${String(door).slice(0, 160)})`);
   const gap = await tapSays('opening');
-  if (!gap || !/Opening in a wall, 4 ft wide, 1st floor\. No door is drawn here\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
+  if (!gap || !/Opening in a wall, 1st floor\. No door is drawn here\. Its size was not read\./.test(gap) || /^Door/.test(gap)) errors.push(`${tag}: tapping a gap did not say it is an opening with no door (got: ${String(gap).slice(0, 160)})`);
   const col = await tapSays('column');
-  if (!col || !/Column, 1st floor\. Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
+  if (!col || !/Column, 1st floor\.( Its height is not confirmed\.)? Drawing A-101\.00\./.test(col)) errors.push(`${tag}: tapping a column did not say "Column, 1st floor. Drawing A-101.00." (got: ${String(col).slice(0, 160)})`);
   const lw = await tapSays('lighter wall');
   if (!lw || !/Lighter wall: read from the drawing, length not confirmed\./.test(lw) || !/Drawing A-101\.00\./.test(lw)) errors.push(`${tag}: tapping a lighter wall did not say why it is lighter and which drawing (got: ${String(lw).slice(0, 160)})`);
-  // THE TOUR counts what is in the file, floor by floor, and never makes a door of a gap.
+  // The answer stands on the picture and can be closed.
+  await page.locator('[aria-label="Close this answer"]').first().click({ timeout: 3000 }).catch(() => null);
+  await page.waitForTimeout(150);
+  if (await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].some((e) => /^Wall, 1st floor/.test(e.innerText)))) errors.push(`${tag}: the answer to a tap could not be closed`);
+  // THE TOUR names what is in the file, floor by floor, without figures.
+  await page.waitForTimeout(400);                 // (right after an answer is closed the tour button lets the second half of a double tap pass)
   await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForFunction(() => (document.body.innerText || '').includes('1st floor:'), null, { timeout: 8000 }).catch(() => null);
+  await page.waitForFunction(() => (document.body.innerText || '').includes('We start here.'), null, { timeout: 8000 }).catch(() => null);
   const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = `1st floor: ${V3_WALLS(L1)} walls, ${V3_DOORS(L1)} doors, ${V3_WINDOWS(L1)} windows, ${V3_COLUMNS(L1)} columns`;
-  if (!cap.includes(want)) errors.push(`${tag}: the tour's first caption should say "${want}" (the file's own counts); it said "${cap.slice(0, 160)}"`);
+  const want = 'You can see walls, doors, windows, columns';
+  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the kinds in the file); it said "${cap.slice(0, 160)}"`);
   await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
   await page.waitForTimeout(300);
   // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
@@ -831,12 +978,79 @@ async function modelLookChecks(page, errors, phone, theme) {
     && [...document.querySelectorAll('[role="radio"]')].some((e) => e.getAttribute('aria-checked') === 'true'), null, { timeout: 20000 }).catch(() => null);
   await page.waitForTimeout(600);
   const old = await page.evaluate(() => ({
-    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.textContent || '').trim()),
+    on: [...document.querySelectorAll('[role="radio"]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => (e.getAttribute('aria-label') || '').trim()),
     body: document.body.innerText || '',
     canvas: !!document.querySelector('[data-testid="model-canvas"]'),
   }));
-  if (!old.canvas || old.on.join() !== '1st floor') errors.push(`${tag}: the older-shaped model did not open on the 1st floor (opened on "${old.on.join()}")`);
+  // Changing the set of drawings keeps the floor the person is on (the 3rd, from the check above).
+  if (!old.canvas || old.on.join() !== '3rd floor') errors.push(`${tag}: the older-shaped model did not keep the 3rd floor (opened on "${old.on.join()}")`);
   if (/(^|\n)(Doors|Windows)(\n|$)|Lighter walls: read from/.test(old.body)) errors.push(`${tag}: the older-shaped model (no doors, no windows) is shown with doors, windows or lighter walls`);
+}
+
+// THE SLEEVE DRAWING: picture first, the hole size once, what the engineer decides, the numbered ends, the files, and never a word that says "build it".
+async function sleeveChecks(page, errors, theme, phone) {
+  const tag = 'the sleeve drawing';
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
+  const text = () => page.evaluate(() => document.body.innerText || '');
+  const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const tap = (name) => page.getByRole('button', { name }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
+  await waits('Draft of 2 floors. Pick the hole size.');
+  await tap(/^Sleeve drawing\./);
+  await waits('How big should the holes be?');
+  await waits(SLEEVES.no_rule.floors['2'].checked.text);                      // the floor with most of its pipes placed opens first
+  await page.waitForFunction(() => !!document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"] img'), null, { timeout: 20000 }).catch(() => null);
+  const before = await page.evaluate(() => {
+    const pic = document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"]');
+    const ask = [...document.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent === 'How big should the holes be?');
+    return { pic: pic && pic.getBoundingClientRect(), img: !!(pic && pic.querySelector('img')), ask: ask && ask.getBoundingClientRect().top };
+  });
+  if (!before.pic || !before.img) errors.push(`${tag}: no picture of the floor`);
+  else if (before.pic.top > before.ask) errors.push(`${tag}: the picture comes after the question about the holes`);
+  await shot('ask');
+  await tap(/The hole is 2 inches bigger than the pipe/);
+  await waits('Hole size: the pipe size plus 2 inches');
+  if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
+  await waits('Draft of 2 floors for the engineer');
+  if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
+  await tap(/^1st floor\./);
+  await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
+  await tap(/^2nd floor\./);
+  await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
+  await waits(SLEEVES.ready.floors['2'].decide[0].text);
+  await shot('ready');
+  await tap(/^Make it bigger$/);
+  await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
+  // The big view slides sideways under a finger, and opens on the middle of the drawing, not on its corner.
+  const slide = await page.waitForFunction(() => {
+    const box = [...document.querySelectorAll('[aria-modal="true"] div')].find((e) => ['auto', 'scroll'].includes(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 5);
+    return box && box.scrollLeft > 0 ? { left: box.scrollLeft, room: box.scrollWidth - box.clientWidth } : false;
+  }, null, { timeout: 8000 }).then((h) => h.jsonValue()).catch(() => null);
+  if (!slide) errors.push(`${tag}: the big picture does not slide sideways, or opens on its corner`);
+  else if (Math.abs(slide.left - slide.room / 2) > 5) errors.push(`${tag}: the big picture opens at ${slide.left} of ${slide.room}, not on its middle`);
+  for (let i = 0; i < 40 && !seen.sleevePictures.some((q) => /large=true/.test(q)); i++) await page.waitForTimeout(200);
+  if (!seen.sleevePictures.some((q) => /large=true/.test(q))) errors.push(`${tag}: the sharp picture was not fetched for the big view`);
+  await page.getByText('Close', { exact: true }).last().click();
+  await page.waitForTimeout(500);
+  await page.getByText(/^You can help: /).first().click().catch(() => errors.push(`${tag}: no questions to open`));
+  await tap(/^Number 1, /);
+  await tap(/^Number 3, /);
+  await shot('questions');
+  await tap(/^Draw these 2$/);
+  await page.waitForTimeout(700);
+  const ends = SLEEVES.ready.floors['2'].questions.find((q) => q.kind === 'ends');
+  const sent = seen.sleevePuts[seen.sleevePuts.length - 1];
+  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: ends.id, value: [ends.choices[0].id, ends.choices[2].id] }])) errors.push(`${tag}: the picked numbers sent ${JSON.stringify(sent)}`);
+  seen.sleeveNames = [];
+  page.on('download', (d) => seen.sleeveNames.push(d.suggestedFilename()));
+  for (const [b, f] of [[/^PDF drawing$/, '/2/sheet.pdf'], [/^Excel list$/, '/2/schedule.xlsx'], [/^CAD file \(DXF\)$/, '/2/drawing.dxf'], [/^All floors, PDF$/, '/all/sheets.pdf']]) {
+    await tap(b);
+    await page.waitForTimeout(400);
+    if (!seen.sleeveFiles.includes(f)) errors.push(`${tag}: ${b} did not fetch ${f}`);
+  }
+  if (!seen.sleeveNames.length || !seen.sleeveNames.every((x) => /^Levelog_sleeves_DRAFT_/.test(x))) errors.push(`${tag}: a file came without DRAFT in its name: ${seen.sleeveNames}`);
+  const t = await text();
+  const bad = t.match(/\bapproved\b|\bfinal\b|for construction|\bNaN\b|undefined|\[object/i);
+  if (bad) errors.push(`${tag}: the screen says "${bad[0]}"`);
 }
 
 const PENDING_DELETION = {
@@ -940,6 +1154,11 @@ function apiHandler(req, res) {
   // That mounts green while executing none of the retention branches.
   else if (url.includes('/api/projects/pending-deletion')) body = PENDING_DELETION;
   // The Takeoff & Model reads, BEFORE the generic /api/projects match below.
+  // A floor's plan drawing, printed under it (backend lib/plan_floor_picture.py): an invented line on white. (SPOT_PNG will not do: it does not decode).
+  else if (/\/plan-model3d\/floor\//.test(url)) {
+    res.writeHead(200, { ...cors, 'Content-Type': 'image/png' });
+    return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAAFklEQVR4nGP8zwABTFAaCwMOGHErBgBixAIL9nRkCgAAAABJRU5ErkJggg==', 'base64'));
+  }
   else if (/\/plan-model3d\/(filed|post_co)\.glb(\?|$)/.test(url)) {
     res.writeHead(200, { ...cors, 'Content-Type': 'model/gltf-binary' });
     return res.end(/post_co\.glb/.test(url) ? PLAN_TOOLS_GLB_V3 : PLAN_TOOLS_GLB);
@@ -981,24 +1200,167 @@ function apiHandler(req, res) {
       if (v.slowList) { const late = JSON.stringify(body); setTimeout(() => { res.writeHead(200, cors); res.end(late); }, v.slowList); return undefined; }
     }
   }
+  // SLAB QUESTIONS THAT GET ANOTHER NAME (?pt=floors): floors 3 and 8 are one question until somebody else answers them, then one each;
+  // the 5th floor is asked together with the 6th once it was left "Not sure".
+  else if (seen.floors && /-questions(\?|$|\/.*\/(crop|answer)(\?|$))/.test(url)) {
+    const f = seen.floors;
+    if (/\/crop/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
+    else if (/\/answer/.test(url)) {
+      const id = url.match(/\/([a-z0-9]+)\/answer/)[1]; let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        f.sent.push(`${id}=${JSON.parse(raw).choice}`);
+        const no = id === 's38' && !f.taken;
+        if (no) f.taken = true; else f.unsure = true;
+        res.writeHead(no ? 409 : 200, cors);
+        res.end(JSON.stringify(no ? { code: 'answered_by_other', detail: 'Someone else just answered this, so your answer was not saved. Look at the question again.' }
+          : { id, answer: 'not_sure', saved: null, floor_revs: { FLOOR_5: 1 }, picked: null, provenance: '' }));
+      });
+      return undefined;
+    } else if (!/deck-height/.test(url)) body = { state: 'none', questions: [], summary: {} };
+    else {
+      const q = PLAN_TOOLS.deck_height.questions.find((x) => x.id === 'dk1');
+      const one = (id, floor, keys, more) => ({ ...q, id, spot_id: id, floor, question: `${floor}: how thick is the slab over ${keys.length > 1 ? 'each' : 'it'}?`, floor_keys: keys, evidence: id, split: null, floor_revs: Object.fromEntries(keys.map((k) => [k, 0])), ...more });
+      const bo = { answer: 'yes', picked_option: 'o2', where: 'Saved: 8.5" slab (Bo, Dec 22, 2026).', help: 'This is saved. To change it, tap another answer.', finishes: '' };
+      body = { state: 'ready', no_slab: [], questions: [
+        ...(f.taken ? [one('s3', 'The 3rd floor', ['FLOOR_3'], bo), one('s8', 'The 8th floor', ['FLOOR_8'], bo)] : [one('s38', 'Floors 3 and 8', ['FLOOR_3', 'FLOOR_8'])]),
+        f.unsure ? one('s5again', 'The 5th floor again', ['FLOOR_5'], { answer: 'not_sure', tapped: 'not_sure' }) : one('s5', 'The 5th floor', ['FLOOR_5'])] };
+    }
+  }
+  // WHICH SIZE WILL YOU ORDER (backend lib/plan_size_questions.py): the button that was tapped is what is stored.
+  else if (/\/spot-questions\/sq-[^/]+\/[^/]+\/answer(\?|$)/.test(url) && seen.size) {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      try { seen.size.posts.push(JSON.parse(raw)); } catch (e) { /* not json */ }
+      const v = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
+      res.writeHead(200, cors);
+      res.end(JSON.stringify({ answer: v === 'not_sure' || v === 'architect' ? 'not_sure' : 'yes', picked: v, seen: `v${seen.size.posts.length}`, reset_completeness: false }));
+    });
+    return undefined;
+  }
+  else if (seen.size && seen.size.alone && /\/(deck-height|column|layer|wall)-questions(\?|$)/.test(url)) body = { state: 'none', questions: [], no_slab: [], summary: {} };
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.size) {
+    const last = (seen.size.posts[seen.size.posts.length - 1] || {}).verdict;
+    const other = { ...PLAN_TOOLS.spot_questions.questions[0], number: 2, of: 2 };
+    const open = !last || last === 'not_sure' || last === 'architect';
+    const mine = { ...seen.size.q, answer: last ? (open ? 'not_sure' : 'yes') : null, picked: last || null, waiting: last === 'architect', mine: !!last, seen: `v${seen.size.posts.length}` };
+    const qs = [...(open ? [mine] : []), ...(seen.size.alone ? [] : [other])];
+    body = { ...PLAN_TOOLS.spot_questions, state: qs.length ? 'ready' : 'done', questions: qs,
+      answered_sizes: open ? [] : [{ ...mine, chosen: 'Door type D-2: 36", 4 doors', chosen_by: 'Ann A, admin' }],
+      summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length, ...(seen.size.alone ? { groups: 0 } : {}) } };
+  }
   // THE QUICK QUESTIONS (backend lib/plan_spot_questions.py): the list, one picture, and an answer.
+  else if (/\/spot-questions\/answer-many(\?|$)/.test(url)) {
+    // ASK ONCE: one answer for places that look the same. "Not sure" is stored on every place, so the list read again
+    // gives the group back as NOT SURE (seen.grp); a yes or a no takes it off the list. SMOKE_OLD_SERVER=1 plays the
+    // server before that was fixed (the group comes back with no answer): the control that shows this step can fail.
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw);
+        const verdict = (b.members && b.members[0] && b.members[0].verdict) || '';
+        if (seen.grp) seen.grp.answered = verdict === 'tag' ? 'yes' : verdict;
+        if (seen.aside) { seen.aside.answered = verdict; seen.aside.shown = b.shown; seen.aside.members = (b.members || []).filter((m) => m.verdict === verdict).length; }
+      } catch (e) { /* not json */ }
+    });
+    body = { answered: 2, answer: 'not_sure', groups: {} };
+  }
   else if (/\/spot-questions\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) {
-    body = { image: SPOT_PNG, width: 900 };
+    // (local look only: SMOKE_SPOT_IMAGE=<a png>, or a folder with <spot id>.png, shows a real picture instead of the stub)
+    let real = process.env.SMOKE_SPOT_IMAGE || '';
+    if (real && fs.statSync(real).isDirectory()) {
+      real = path.join(real, `${url.match(/spot-questions\/[^/]+\/([^/]+)\/crop/)[1]}.png`);
+      if (!fs.existsSync(real)) real = '';
+    }
+    const png = real ? fs.readFileSync(real) : null;
+    body = png
+      ? { image: 'data:image/png;base64,' + png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
+      : { image: SPOT_PNG, width: 900 };
     // SMOKE_CROP_DELAY_MS: the picture arrives late, as on a slow line. The checks must wait for it, not for the words.
     const late = Number(process.env.SMOKE_CROP_DELAY_MS) || 0;
     if (late) return setTimeout(() => { res.writeHead(200, cors); res.end(JSON.stringify(body)); }, late);
   }
-  else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) body = { state: 'open', answer: 'yes' };
+  else if (/\/spot-questions\/[^/]+\/[^/]+\/answer(\?|$)/.test(url)) {
+    if (seen.flow) {
+      const m = url.match(/spot-questions\/([^/]+)\/([^/]+)\/answer/);
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      // "Not sure" leaves the question open on the real server: only a yes or a no takes it off the list
+      req.on('end', () => { try { if (JSON.parse(raw).verdict !== 'not_sure') seen.flow.spot.add(`${m[1]}/${m[2]}`); } catch (e) { /* not json */ } });
+    }
+    // a place of "Not counted, and why": counted by a person, or taken back
+    const left = url.match(/spot-questions\/sc-a\/([^/]+)\/answer/);
+    if (left) {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        try { seen.leftOut = { ...(seen.leftOut || {}), [left[1]]: JSON.parse(raw).verdict === 'tag' }; } catch (e) { /* not json */ }
+        res.writeHead(200, cors); res.end(JSON.stringify({ answer: 'yes' }));
+      });
+      return undefined;
+    }
+    body = { state: 'open', answer: 'yes' };
+  }
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
+  else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
-  else if (/\/spot-questions(\?|$)/.test(url)) body = /^noslab/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
+  else if (current.pt === 'layerpick' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/layer-questions/.test(url) ? PLAN_TOOLS.layer_pick_questions : { state: 'none', questions: [], summary: {} };
+  else if (current.pt === 'walltype' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_type_questions : { state: 'none', questions: [], summary: {} };
+  // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.aside) {
+    const members = Array.from({ length: 41 }, (_, i) => ({ group_id: `am${i}`, spot_id: `as${i}`, floor: `floor ${1 + (i % 6)}`,
+      sheet: `A-10${i % 6}.00`, label: `W${1 + (i % 2)} ${i + 1}` }));
+    const group = { kind: 'spot_group', group_id: 'aside-1', spot_id: 'aside-1', tag: 'W1, W2', sheet: null, floor: 'floors 1 to 6',
+      set_aside: 'other_kind', question: 'These 41 look like wall-type marks, not window tags. Right?', where: '41 places: floors 1 to 6',
+      help: 'Each yellow box marks what the app set aside. Look at every picture. Answer Yes only if NONE of them is a real tag.',
+      callout: '', hidden: false, not_sure_opens_singles: true, answer: null, members, singles: [], finishes: 'One answer settles 41 places.',
+      buttons: { yes: 'Yes, none of them is a tag', no: 'No, let me look one by one', not_sure: 'Not sure: show me one at a time' },
+      verdicts: { yes: 'not_a_tag', no: 'open_one_by_one', not_sure: 'open_one_by_one' }, shown: 'stub-aside',
+      building_blocked_by: [] };
+    body = { ...PLAN_TOOLS.spot_questions, questions: seen.aside.answered ? [] : [group],
+      summary: { ...PLAN_TOOLS.spot_questions.summary, open: seen.aside.answered ? 0 : 1 } };
+  }
+  // ONE PLACE WHOSE MARK THE APP COULD NOT READ, on a set whose schedules list 36 marks; then the whole floor, to tap on
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.marks) {
+    const marks = Array.from({ length: 36 }, (_, i) => (i < 20 ? `D${i + 1}` : `W${i - 19}`));
+    const one = { ...PLAN_TOOLS.spot_questions.questions[0], kind: 'spot', group_id: 'sc-m', spot_id: 'm1', question: 'Is this a door or window tag?',
+      marks, answer: null, buttons: { yes: 'It is a tag', no: 'Not a tag', not_sure: 'Not sure' }, verdicts: { yes: 'tag', no: 'not_a_tag', not_sure: 'not_sure' } };
+    const floor = { ...one, kind: 'complete', group_id: 'sc-f', spot_id: 'complete', question: 'Are all the door and window tags on this floor circled?', marks: undefined, tap: true,
+      buttons: { yes: 'Yes, all circled', no: 'No, one has no circle', not_sure: 'Not sure' }, verdicts: { yes: 'all_marked', no: 'some_missing', not_sure: 'not_sure' } };
+    body = { ...PLAN_TOOLS.spot_questions, questions: [seen.marks === 'floor' ? floor : one], not_counted: [], summary: { ...PLAN_TOOLS.spot_questions.summary, open: 1 } };
+  }
+  else if (/\/spot-questions(\?|$)/.test(url) && seen.grp) {
+    const mem = (n) => ({ group_id: `gm${n}`, spot_id: `sm${n}`, floor: `${n}nd floor`, sheet: `A-10${n}.00`, label: `${n}nd floor` });
+    const group = { kind: 'spot_group', group_id: 'many-1', spot_id: 'many-1', tag: 'D36', sheet: null, floor: '2nd floor, 3rd floor',
+      question: 'Are all 2 of these D36 doors?', where: '2 places that look the same: 2nd floor, 3rd floor', help: 'Each picture is a different place.',
+      callout: '', hidden: false, buttons: { yes: 'Yes, all of them', no: 'No, let me look one by one', not_sure: 'Not sure' },
+      answer: seen.grp.answered === 'not_sure' && !process.env.SMOKE_OLD_SERVER ? 'not_sure' : null, members: [mem(2), mem(3)], singles: [],
+      finishes: 'One answer settles 2 places of D36.', building_blocked_by: [],
+      verdicts: { yes: 'tag', no: 'open_one_by_one', not_sure: 'not_sure' }, shown: 'stub-group' };
+    const other = { ...PLAN_TOOLS.spot_questions.questions[0], tag: 'G2', question: 'Is this a G2 door?', group_id: 'g2', spot_id: 'sg2', number: 2, of: 2 };
+    const qs = seen.grp.answered === 'yes' ? [other] : [group, other];
+    body = { ...PLAN_TOOLS.spot_questions, questions: qs, summary: { ...PLAN_TOOLS.spot_questions.summary, open: qs.length } };
+  }
+  else if (/\/spot-questions(\?|$)/.test(url)) {
+    body = /^noslab|^making$/.test(current.pt || '') ? { state: 'none', questions: [], summary: {} } : PLAN_TOOLS.spot_questions;
+    if (seen.leftOut && body.not_counted) body = { ...body, not_counted: body.not_counted.map((r) => ({ ...r, counted: !!seen.leftOut[r.spot_id] })) };
+    // the counting walk (seen.flow): the server stops listing what was answered, and says "done" when nothing is left
+    if (seen.flow) {
+      const left = body.questions.filter((q) => !seen.flow.spot.has(`${q.group_id}/${q.spot_id}`));
+      body = left.length ? { ...body, questions: left } : { state: 'done', questions: [], summary: { ...body.summary, open: 0 } };
+    }
+  }
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
   else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
     body = process.env.SMOKE_WALL_IMAGE
-      ? { image: 'data:image/png;base64,' + fs.readFileSync(process.env.SMOKE_WALL_IMAGE).toString('base64'), width: 1093, height: 1322, geometry_hash: 'abc123' }
+      // the size the server would say: the picture's own, read from the PNG's header
+      ? (() => { const png = fs.readFileSync(process.env.SMOKE_WALL_IMAGE);
+        return { image: 'data:image/png;base64,' + png.toString('base64'), width: png.readUInt32BE(16), height: png.readUInt32BE(20), geometry_hash: 'abc123' }; })()
       : { image: WALL_PNG, width: 800, height: 960, geometry_hash: 'abc123' };
   }
   else if (/\/wall-questions\/[^/]+\/answer(\?|$)/.test(url)) {
@@ -1007,9 +1369,29 @@ function apiHandler(req, res) {
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => { try { (seen.wallPosts = seen.wallPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    if (seen.flow) { const m = url.match(/wall-questions\/([^/]+)\/answer/); if (m) seen.flow.wall.add(decodeURIComponent(m[1])); }
     body = { id: 'w1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 18, 2026', reason: '' };
   }
-  else if (/\/wall-questions(\?|$)/.test(url)) body = current.pt === 'noslab' ? { questions: [] } : PLAN_TOOLS.wall_questions;
+  else if (/\/wall-questions(\?|$)/.test(url)) {
+    body = /^(noslab|making)$/.test(current.pt || '') ? { questions: [] } : PLAN_TOOLS.wall_questions;
+    if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.wall.has(q.id)); body = left.length ? { ...body, questions: left } : { state: 'none', questions: [], summary: body.summary }; }
+  }
+  // IS THIS A COLUMN (backend lib/plan_column_questions.py): one question per place the structural reader could not measure.
+  else if (/\/column-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'c1h' };
+  else if (/\/column-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    if (seen.flow) seen.flow.columns = true;
+    body = { id: 'col_1', answer: 'yes', provenance: 'answered by Roy, Admin, Dec 22, 2026' };
+  }
+  else if (/\/column-questions(\?|$)/.test(url)) body = (/^noslab|^making$/.test(current.pt || '') || (seen.flow && seen.flow.columns) ? null : PLAN_TOOLS.column_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  // ARE THESE WALLS (backend lib/plan_layer_questions.py): one question per layer per set; none on the fixture projects
+  else if (/\/layer-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 450, geometry_hash: 'l1h' };
+  else if (/\/layer-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => { try { (seen.layerPosts = seen.layerPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
+    body = { id: 'layer_1', answer: 'no', provenance: 'answered by Roy, Admin, Dec 23, 2026' };
+  }
+  else if (/\/layer-questions(\?|$)/.test(url)) body = (!/^noslab|^making$/.test(current.pt || '') && PLAN_TOOLS.layer_questions) || { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
   // LOCAL LOOK ONLY (SMOKE_REAL_DECK=<json outside the repo>): the questions, crops and answers captured from the real routes on a real
   // project, so the screenshots show the real printed notes. Never committed: they are a customer's drawings.
   else if (REAL_DECK && /\/deck-height-questions\/([^/?]+)\/crop/.test(url)) {
@@ -1039,6 +1421,7 @@ function apiHandler(req, res) {
     res.writeHead(409, cors); return res.end(JSON.stringify({ detail: 'stub', code: 'drawings_changed' }));
   }
   else if (/\/deck-height-questions\/[^/]+\/answer(\?|$)/.test(url)) {
+    if (seen.flow) { const m = url.match(/deck-height-questions\/([^/]+)\/answer/); if (m) seen.flow.deck.add(decodeURIComponent(m[1])); }
     let raw = '';
     req.on('data', (d) => { raw += d; });
     req.on('end', () => { try { (seen.deckPosts = seen.deckPosts || []).push(JSON.parse(raw)); } catch (e) { /* not json */ } });
@@ -1049,17 +1432,47 @@ function apiHandler(req, res) {
     res.writeHead(503, cors); return res.end(JSON.stringify({ detail: 'The drawings could not be read just now. Try again in a few minutes.' }));
   }
   else if (/\/deck-height-questions(\?|$)/.test(url)) {
-    body = !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
+    body = current.pt === 'making' ? { state: 'none', questions: [] } : !/^noslab/.test(current.pt || '') ? PLAN_TOOLS.deck_height
       : { state: seen.floorRefused ? 'ready' : 'none', questions: seen.floorRefused ? [PLAN_TOOLS.deck_height.questions.find((q) => !q.answer)] : [], no_slab: PLAN_TOOLS.deck_height.no_slab, why_none: 'stub' };
+    if (seen.flow) { const left = body.questions.filter((q) => !seen.flow.deck.has(q.id)); body = left.some((q) => q.answer !== 'yes') ? { ...body, questions: left } : { ...body, state: 'none', questions: [] }; body = { ...body, no_slab: [] }; }  // (the floors with no slab question end the run on their own list: checked on ?pt=noslab)
+  }
+  else if (/\/plan-scan-check(\?|$)/.test(url)) body = { unread_files: current.pt === 'baily' ? ['Owners set.pdf'] : [], partial: [], ocr: 0, where_ocr: [] };
+  // THE SLEEVE DRAWING (backend lib/plan_sleeve_store.py)
+  else if (/\/sleeve-drawings(\/|\?|$)/.test(url)) {
+    const u = new URL(url, 'http://x');
+    const rest = u.pathname.split('/sleeve-drawings')[1];
+    const has = seen.sleeveRule ? SLEEVES.ready : SLEEVES.no_rule;
+    if (req.method === 'PUT') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const said = JSON.parse(raw || '{}');
+        (seen.sleevePuts = seen.sleevePuts || []).push([rest, said]);
+        if (rest === '/rule') seen.sleeveRule = said.add_in;
+        res.writeHead(200, cors); res.end(JSON.stringify({ ok: true, changed_at: 'x' }));
+      });
+      return undefined;
+    }
+    if (/\/picture$/.test(rest)) {
+      (seen.sleevePictures = seen.sleevePictures || []).push(u.search);
+      body = { ...SLEEVES.picture, image: SLEEVE_PNG };
+    } else if (/\.(pdf|xlsx|dxf)$/.test(rest)) {
+      (seen.sleeveFiles = seen.sleeveFiles || []).push(rest);
+      res.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream' });
+      return res.end('stub');
+    } else if (rest) body = has.floors[decodeURIComponent(rest.slice(1))];
+    else body = current.pt === 'sleeves' ? has.list : { status: 'not_ready', floors: [], sets: [] };
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   else if (/\/plan-clash(\?|$)/.test(url)) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
-      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : PLAN_TOOLS.clash;
+      : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : current.pt === 'problems' ? PLAN_TOOLS.clash_long : PLAN_TOOLS.clash;
   }
   else if (/\/drawing-files-status(\?|$)/.test(url)) body = current.pt === 'changed' ? DRAWING_FILES : { files: [], failed_count: 0, drawings_changed: null };
   else if (current.pt === 'changed' && /\/dropbox-files(\?|$)/.test(url)) body = DRAWING_LIST;
+  else if (/\/plan-set-run(\?|$)/.test(url)) body = /^(reading|making)$/.test(current.pt || '') ? setRun('working') : current.pt === 'setdone' ? setRun('done')
+    : current.pt === 'setgaps' ? { ...setRun('done'), run: { ...setRun('done').run, gaps: true, words: 'Ready, but ST.pdf could not be read', detail: 'ST.pdf could not be read. It is not in these numbers.' } } : { run: null, read_before: current.pt !== 'unread' };
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
     body = { unread: PLAN_TOOLS.reading_unread, reading: PLAN_TOOLS.reading_running, failed: PLAN_TOOLS.reading_failed }[current.pt] || PLAN_TOOLS.reading;
   }
@@ -1083,7 +1496,8 @@ function apiHandler(req, res) {
     const open = body.questions.filter((q) => !q.answer);
     body = { ...body, no_slab: [], questions: /wall-questions/.test(url) ? open : open.slice(0, 1) };
   }
-  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall)-questions(\?|$)/.test(url)) {
+  // every list of questions reads back answered, the column and layer questions too (the server's do after "Not sure")
+  if (seen.stored && body && Array.isArray(body.questions) && /\/(spot|deck-height|wall|column|layer)-questions(\?|$)/.test(url)) {
     body = { ...body, questions: body.questions.map((q) => ({ ...q, answer: q.answer || 'not_sure' })) };
   }
   res.end(JSON.stringify(body));
@@ -1144,6 +1558,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
     for (const route of (process.env.SMOKE_ONLY_ROUTE ? [process.env.SMOKE_ONLY_ROUTE] : ROUTES)) {
       if (ONLY_ROUTE && !route.includes(ONLY_ROUTE)) continue;
       const page = await ctx.newPage();
+      await page.addInitScript(SEEN_PART);
       // a plan screen shows sheet numbers with a non-breaking hyphen (U+2011) so they never split across lines: the text
       // checks read it as a hyphen; sheetsOnOneLine() reads the raw text
       await page.addInitScript(() => {
@@ -1161,23 +1576,34 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       current.me = me;
       seen.floorRefused = false;
       seen.listFails = false;
+      seen.sleeveRule = null; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
       seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
+      seen.floors = /pt=floors/.test(route) ? { taken: false, unsure: false, sent: [] } : null;
       seen.deckNo = false;   // a fresh mount of the questions screen starts from the list before any No
       current.pt = (route.match(/[?&]pt=([a-z_]+)/) || [])[1] || null;
+      // A FIRST VISIT. The routes share one browser, and this screen opens on the question the last visit left open: one that
+      // a plan-tools route above had looked at came up instead of question 1, when the machine was slow enough to keep it.
+      if (route.startsWith('/projects/p1/plan-questions')) {
+        await page.addInitScript(() => Object.keys(localStorage).filter((k) => k.startsWith('bv_last:')).forEach((k) => localStorage.removeItem(k)));
+      }
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
-        if ((seen.stuck || seen.visit) && /Failed to load resource/.test(t)) return;   // the failures this route is about
+        if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
 
       try {
+        // The no-slab-question checks are a phone's: LOAD at phone width. Resizing a loaded desktop page across 1024 swaps
+        // the app's shell, which mounts the screen again and reads everything again, so a check made right after the
+        // resize saw the old page go and the new one not there yet.
+        if (/plan-tools\?pt=noslab/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
         await page.waitForTimeout(1800);
         const boundary = await page.evaluate(() => {
@@ -1238,7 +1664,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await bannedWords(page, errors, `real conflict notes open (${theme})`);
           }
           // the first slab question also lists the notes of the sheets that cover every floor
-          if (await until(/how thick is the slab\?[\s\S]*general slab notes? for every floor/)) {
+          if (await until(/how thick is the slab over (?:it|each)\?[\s\S]*general slab notes? for every floor/)) {
             await page.waitForTimeout(1500);
             await firstVisible('real first slab question');
             await grab('real-first-closed');
@@ -1255,12 +1681,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await grab('real-first-also');
           }
           // floor 1 and floors 4 to 6 are two questions, each opening on its own structural sheet
-          for (const [name, re, sheet] of [['real-floor-1', /^The 1st floor: how thick is the slab\?$/, 'S-201.00'], ['real-floors-4-to-6', /^Floors 4 to 6: how thick is the slab\?$/, 'S-204.00']]) {
+          for (const [name, re, sheet] of [['real-floor-1', /^The 1st floor: how thick is the slab over it\?$/, 'S-201.00'], ['real-floors-4-to-6', /^Floors 4 to 6: how thick is the slab over each\?$/, 'S-204.00']]) {
             const mine = REAL_DECK.before.questions.find((q) => re.test(q.question));
             if (!mine) continue;                                        // another variant of the captured data
             if ((mine.pictures[0] || {}).sheet !== sheet) errors.push(`${name}: opens on ${(mine.pictures[0] || {}).sheet}, not ${sheet}`);
             if (name === 'real-floors-4-to-6') {
-              if (!(await until(/Floors 4 to 6: how thick is the slab\?/))) { errors.push('real: floors 4 to 6 never showed'); continue; }
+              if (!(await until(/Floors 4 to 6: how thick is the slab over each\?/))) { errors.push('real: floors 4 to 6 never showed'); continue; }
               await page.waitForTimeout(1500);
               if (!(await page.evaluate(() => document.body.innerText || '')).includes('These floors are different')) errors.push('real floors 4 to 6: no way to take the floors apart');
               await grab(name);
@@ -1326,7 +1752,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1500);
           // the very next screen is the ask for those floors (no clicking through): "then how thick is it?"
           const nowNo = await page.evaluate(() => document.body.innerText || '');
-          if (!/Floors 2 and 3: how thick is the slab\?/.test(nowNo) || !nowNo.includes('You said 8" was not right.')) errors.push('real: after a No the next screen is not the ask for those floors');
+          if (!/Floors 2 and 3: how thick is the slab over each\?/.test(nowNo) || !nowNo.includes('said 8" was not right.') || /You said/.test(nowNo)) errors.push('real: after a No the next screen is not the ask for those floors');
           await grab('real-after-no-first-screen');
           await page.waitForTimeout(1500);
           await grab('real-after-no-ask');
@@ -1336,6 +1762,74 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await firstVisible('real 7th floor');
           await grab('real-confirm-7th-floor');
           }
+        } else if (route === '/projects/p1/plan-questions?pt=layerpick') {
+          // layered walls with no tag (lib/plan_layer_questions.py): the type is picked; what is sent is a Yes with that type
+          const ASKED = '4" walls with no tag: 212 ft on 2 floor plans. What type are they?';
+          await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
+            && [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40),
+            ASKED, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(700);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of [ASKED, 'All of them are type 2: one-hour partition, one layer of board each side', 'All of them are type 3: same with moisture resistant board',
+            'On A-103 a wall at the same place is tagged 3.', 'None of these, or not all one type', 'Not sure', 'Skip this one']) {
+            if (!t.includes(w)) errors.push(`layer pick question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`layer pick question shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          if (wide > 1) errors.push(`layer pick question: the page scrolls sideways by ${wide}`);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `layer-pick-${theme}.png`), fullPage: false });
+          seen.layerPosts = [];
+          await page.getByText('All of them are type 3: same with moisture resistant board', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const p = (seen.layerPosts || [])[0];
+          if (!(p && p.answer === 'yes' && p.choice === '3')) errors.push(`layer pick question: the pick was not sent: ${JSON.stringify(p)}`);
+        } else if (route === '/projects/p1/plan-questions?pt=walltype') {
+          const ASKED = '4 in walls with no tag: 1,059 ft on 3 floor plans. What type are they?';
+          await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
+            && [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40),
+            ASKED, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(700);
+          const t = await page.evaluate(() => document.body.innerText || '');
+          for (const w of [ASKED, 'All of them are P2: PROPOSED 4" UNRATED', 'All of them are P3: PROPOSED 4" UNRATED - MOLD RESIST.', 'Plan 1 of 3: A-102, 2nd floor', 'They are different types', 'Not sure']) {
+            if (!t.includes(w)) errors.push(`wall type question did not show: ${w}`);
+          }
+          if (PLAN_TOOLS_NEVER.test(t)) errors.push(`wall type question shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          const m = await page.evaluate(() => {
+            const vw = window.innerWidth; const vh = window.innerHeight;
+            const img = [...document.querySelectorAll('img')].find((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40);
+            const r = img ? img.getBoundingClientRect() : null;
+            const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(All of them are|They are different|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim()))
+              .map((b) => b.getBoundingClientRect());
+            // the box the picture sits in (its button), and the picture's own shape: a box taller than the picture is a grey band
+            const holder = img && img.closest('[role="button"]');
+            const h = holder ? holder.getBoundingClientRect() : null;
+            const nat = img && img.naturalWidth ? img.naturalWidth / img.naturalHeight : 0;
+            return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: r ? r.width : 0, picH: r ? r.height : 0,
+                     top: h ? h.top : -1, bottom: h ? h.bottom : -1, boxRatio: h && h.height ? h.width / h.height : 0, nat,
+                     answersTop: btns.length ? Math.min(...btns.map((b) => b.top)) : 0,
+                     bigger: !!document.querySelector('[aria-label="Make the picture bigger"]'),
+                     buttons: btns.length, onScreen: btns.filter((b) => b.top >= 0 && b.bottom <= vh && b.height >= 44).length };
+          });
+          if (m.scrollW > m.vw + 1) errors.push(`wall type question: the page scrolls sideways (${m.scrollW} > ${m.vw})`);
+          if (m.vw < 768) {
+            // the WHOLE plan is on screen above the answers, as big as that space allows, with no band around it
+            if (!(m.top >= 0 && m.bottom <= m.answersTop)) errors.push(`wall type question: part of the picture is behind the answers (${JSON.stringify(m)})`);
+            if (!(m.nat && Math.abs(m.boxRatio / m.nat - 1) < 0.03)) errors.push(`wall type question: a band beside or above the picture (${JSON.stringify(m)})`);
+            if (!(m.picW >= 0.9 * m.vw || m.answersTop - m.bottom <= 48)) errors.push(`wall type question: the picture does not use the height left (${JSON.stringify(m)})`);
+            if (!m.bigger) errors.push('wall type question: no Bigger button');
+            if (!(m.buttons === 4 && m.onScreen === 4)) errors.push(`wall type question: the four answers are not all on the phone screen (${JSON.stringify(m)})`);
+            if (!(m.picH >= 0.3 * m.vh)) errors.push(`wall type question: the picture is under three tenths of the phone screen (${JSON.stringify(m)})`);
+          }
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-type-${theme}.png`), fullPage: false });
+          // the pictures of the other plans turn under the same question
+          await page.getByText('Next plan', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('Plan 2 of 3: A-103')) errors.push('wall type question: Next plan did not turn the picture');
+          seen.wallPosts = [];
+          await page.getByText('All of them are P3: PROPOSED 4" UNRATED - MOLD RESIST.', { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const p = (seen.wallPosts || [])[0];
+          if (!(p && p.answer === 'yes' && p.choice === 'P3')) errors.push(`wall type question: the pick was not sent: ${JSON.stringify(p)}`);
         } else if (route === '/projects/p1/plan-questions') {
           // wait for the PICTURE too: the question's words are on screen before its picture arrives, and "Make the picture bigger"
           // is drawn only once it has (waiting for the words alone failed now and then on a loaded machine)
@@ -1344,26 +1838,26 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!(await hasZoom(page))) errors.push('spot question: no button to make the picture bigger');
-          for (const w of ['Question 1 of 7', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
+          for (const w of ['10 questions left', 'Is this a D36 door?', '2nd floor (sheet A-102.00)', 'Yes, it is a D36 door', 'No, it is not', 'Not sure']) {
             if (!t.includes(w)) errors.push(`quick questions did not show: ${w}`);
           }
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`quick questions show jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-questions-${theme}.png`), fullPage: true });
           }
-          // (the answers can be pressed a moment after a question came up: a second quick tap is not an answer to it)
-          const ready = () => page.waitForFunction(() => { const b = [...document.querySelectorAll('[role="button"]')].filter((e) => /^(Not sure|Yes, )/.test((e.getAttribute('aria-label') || e.textContent || '').trim())); return !b.length || b.every((e) => e.getAttribute('aria-disabled') !== 'true'); }, null, { timeout: 8000 }).catch(() => null);
+          await notCountedList(page, errors, VIEW_W, theme);
+          const ready = () => answersReady(page);
           // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
-            if (now.includes('Floors 3 and 8: how thick is the slab?')) break;
+            if (now.includes('Floors 3 and 8: how thick is the slab over each?')) break;
             await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
           await bannedWords(page, errors, 'wall height question');
-          for (const w of ['Floors 3 and 8: how thick is the slab?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00']) {
+          for (const w of ['Floors 3 and 8: how thick is the slab over each?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1372,7 +1866,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(500);
           const back = await page.evaluate(() => document.body.innerText || '');
-          if (!back.includes('The 2nd floor: how thick is the slab?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
+          if (!back.includes('The 2nd floor: how thick is the slab over it?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
           }
@@ -1404,7 +1898,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the ask for the thickness (what is asked when the app could not be sure, or after a No)
           for (let i = 0; i < 4; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
-            if (/: how thick is the slab\?/.test(now)) break;
+            if (/: how thick is the slab over (?:it|each)\?/.test(now)) break;
             await page.waitForTimeout(500);
           }
           await page.waitForTimeout(1200);
@@ -1415,6 +1909,24 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await pickThickness(page, errors, 'picker', { inches: 10, part: '1/4', use: true });
           const sent = (seen.deckPosts || []).map((p) => p.choice);
           if (!sent.includes('slab:10.25')) errors.push(`picker: the answer sent was ${JSON.stringify(sent)}, not slab:10.25`);
+          // "Is this a column?" comes after the floor heights: "Not sure" through what is left to reach it
+          for (let i = 0; i < 8; i += 1) {
+            const now = await page.evaluate(() => document.body.innerText || '');
+            if (now.includes('Is this a column?')) break;
+            await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(500);
+          }
+          const ct = await page.evaluate(() => document.body.innerText || '');
+          for (const w of ['Is this a column?', 'The same place on 2 floors: A-102, A-103', 'Yes, it is a column', 'No, it is not a column', 'Not sure']) {
+            if (!ct.includes(w)) errors.push(`column question did not show: ${w}`);
+          }
+          if (!(await hasZoom(page))) errors.push('the column question has no way to make the picture bigger');
+          const under = await page.evaluate(() => { const b = document.querySelector('[role="button"][aria-label^="Yes,"]'); return b ? Math.round(b.getBoundingClientRect().bottom - window.innerHeight) : null; });
+          if (under === null || under > 0) errors.push(`column question: "Yes" is not on the first screen (${under})`);
+          if (PLAN_TOOLS_NEVER.test(ct)) errors.push(`column question shows jargon: ${(ct.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `column-question-${theme}.png`), fullPage: true });
+          }
           // the wall questions come last (biggest first): "Not sure" through what is left to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
@@ -1423,11 +1935,13 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
+          // (the stub answers every height "yes", so the one height asked is answered by the "Not sure" click; what was left as Not sure in this visit is not counted: 3 walls)
           // the "Saved" line takes the count's place in the top bar for a moment after an answer: wait for the count
-          await page.waitForFunction(() => /0 of 3 answered/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
+          await page.waitForFunction(() => /3 questions left/.test(document.body.innerText || ''), null, { timeout: 5000 }).catch(() => null);
           const wt = await page.evaluate(() => document.body.innerText || '');
-          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '0 of 3 answered', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
-            if (!wt.includes(w)) errors.push(`wall question did not show: ${w}`);
+          if (!(await hasZoom(page))) errors.push('wall question: no button to make the picture bigger');
+          for (const w of ['Do the blue lines cover every wall inside apartment 3M?', '3 questions left', 'Yes, all walls are there', 'No, some are missing or wrong', 'Not sure']) {
+            if (!wt.includes(w)) errors.push(`wall question did not show: ${w} (the screen says: ${(wt.match(/\d+ questions? left/) || ['no count'])[0]})`);
           }
           if (PLAN_TOOLS_NEVER.test(wt)) errors.push(`wall question shows jargon: ${(wt.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           // THE FIRST SCREEN (no scrolling): the picture is on it, big, and the question's words start on it.
@@ -1461,14 +1975,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
               const taps = [...document.querySelectorAll('[role="button"]')].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < vh && r.bottom > 0);
               const small = [...document.querySelectorAll('div,span')].filter((e) => e.children.length === 0 && (e.textContent || '').trim() && e.getBoundingClientRect().height > 0 && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => `${e.textContent.trim().slice(0, 24)}@${getComputedStyle(e).fontSize}`);
               return { vw, vh, scrollW: document.documentElement.scrollWidth, picW: ir ? ir.width : 0, picInside: !!ir && ir.left >= -1 && ir.right <= vw + 1,
-                       step: (body.match(/Question \d+ of \d+/) || [null])[0],
+                       step: (body.match(/\d+ questions? left/) || [null])[0],
                        yes: y && { l: y.left, r: y.right, w: y.width, h: y.height, t: y.top, b: y.bottom }, no: n && { l: n.left, r: n.right, w: n.width, h: n.height, t: n.top, b: n.bottom },
                        tooSmallTaps: taps.filter((r) => r.height < 44 || r.width < 44).length, small };
             });
             // 90% of the width at 390x844 and wider; a 375x812 phone is shorter, so 85% there
             if (!(ph.picW >= (ph.vw >= 390 ? 0.9 : 0.85) * ph.vw && ph.picInside)) errors.push(`phone: the picture is under 90% (85% on a 375 phone) of the width (${JSON.stringify({ picW: ph.picW, vw: ph.vw })})`);
             if (ph.scrollW > ph.vw + 1) errors.push(`phone: the page scrolls sideways (${ph.scrollW} > ${ph.vw})`);
-            if (!ph.step) errors.push('phone: no "Question N of M" on the screen');
+            if (!ph.step) errors.push('phone: no "N questions left" on the screen');
             if (!(ph.yes && ph.no && ph.yes.l >= 0 && ph.no.r <= ph.vw && ph.yes.t >= 0 && ph.no.t >= 0 && ph.yes.b <= ph.vh && ph.no.b <= ph.vh)) errors.push(`phone: Yes and No are not both fully on the screen (${JSON.stringify({ yes: ph.yes, no: ph.no, vh: ph.vh })})`);
             if (ph.yes && ph.no && !(Math.abs(ph.yes.w - ph.no.w) <= 1 && Math.abs(ph.yes.h - ph.no.h) <= 1 && Math.abs(ph.yes.t - ph.no.t) <= 1)) errors.push(`phone: Yes and No are not the same size, side by side (${JSON.stringify({ yes: ph.yes, no: ph.no })})`);
             if (ph.yes && ph.no && !(ph.yes.h >= 56 && ph.yes.w >= 120)) errors.push('phone: the Yes/No buttons are small');
@@ -1499,7 +2013,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
           }
-          if (!/Question \d+ of \d+/.test(tt)) errors.push('the follow-up after No lost the "Question N of M" place');
+          if (!/2 questions left/.test(tt)) errors.push(`the follow-up after No lost the count (it must say 2 questions left: the No is already saved): ${(tt.match(/\d+ questions? left/) || ['no count'])[0]}`);
           for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
@@ -1522,12 +2036,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
                   && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5)) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
             // it moved on by itself to question 2, and says so
             const nx = await page.evaluate(() => document.body.innerText || '');
-            if (!/Question 2 of 3/.test(nx)) errors.push('the next question did not open by itself after the places were sent ("Question 2 of 3")');
+            if (!/2 questions left/.test(nx)) errors.push('after the places were sent the number did not stay at 2 questions left (the No was counted once, when it was given)');
             // a 409 (the walls changed since the picture) is SAID, inside the screen, and the question stays
             seen.wallFail = 409;
             await ready();
             await page.getByText('Yes, all walls are there', { exact: false }).first().click();
-            await page.waitForTimeout(500);
+            // until it is said, not for a fixed time: on a busy machine the answer is sent later than half a second
+            await page.waitForFunction(() => /walls of .* changed/.test(document.body.innerText || ''), null, { timeout: 15000 }).catch(() => null);
+            await page.waitForTimeout(300);   // let the notice settle before it is measured
             seen.wallFail = 0;
             const er = await page.evaluate(() => {
               const e = [...document.querySelectorAll('div,span')].find((x) => x.children.length === 0 && /walls of .* changed/.test(x.textContent || ''));
@@ -1536,14 +2052,15 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             });
             if (!er.text) errors.push('a 409 on an answer was not said on the screen');
             else if (!er.onScreen) errors.push('a 409 on an answer is said below the first screen');
-            if (!/Question 2 of 3/.test(er.body)) errors.push('after a 409 the question did not stay');
+            if (!/\d+ questions? left/.test(er.body) || !er.body.includes('Do the blue lines cover every wall')) errors.push('after a 409 the question did not stay on screen with its count');
             // the notice never sits on the picture or on any button, and the top bar still says which question this is
             const ov = await page.evaluate(() => {
               const al = [...document.querySelectorAll('[role="alert"]')].find((x) => /walls of .* changed/.test(x.textContent || '')); if (!al) return { none: true };
               const a = al.getBoundingClientRect();
               const hit = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top;
+              // what is scrolled away under the foot of the screen is not in sight (the row "Not counted, and why" is below the question)
               const imgs = [...document.querySelectorAll('img')].filter((i) => i.getBoundingClientRect().width > 150 && hit(i.getBoundingClientRect())).length;   // the drawing itself (not a sliver of the app shell)
-              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(b.getBoundingClientRect())).length;
+              const btns = [...document.querySelectorAll('[role="button"]')].filter((b) => !al.contains(b) && hit(window.seenPart(b))).length;
               const R = (r) => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
               return { imgs, btns, alert: R(a), pics: [...document.querySelectorAll('img')].filter((i) => hit(i.getBoundingClientRect())).map((i) => R(i.getBoundingClientRect())) };
             });
@@ -1566,7 +2083,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             'S-001.00: "ALL SLABS 10" THK. U.O.N."', 'S-002.00: "SLAB: SEE SCHEDULE"', 'S-203.00: "10" FLAT PLATE"', 'See sheet S-203.00']) {
             if (!ns.includes(w)) errors.push(`floors with no slab question did not show: ${w}`);
           }
-          for (const w of ['Another thickness', 'Question 1 of', 'Yes, all walls are there', 'No, some are missing', 'Go back one question']) {
+          for (const w of ['Another thickness', 'questions left', 'Yes, all walls are there', 'No, some are missing', 'Go back one question']) {
             if (ns.includes(w)) errors.push(`the finished screen still shows: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1613,7 +2130,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
               const a = al.getBoundingClientRect();
               const over = (r) => r.width > 0 && r.height > 0 && a.left < r.right && a.right > r.left && a.top < r.bottom - 1 && a.bottom > r.top + 1;
               const btn = [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Yes|No|Not sure|Skip this one)/.test(b.getAttribute('aria-label') || '')).map((b) => b.getBoundingClientRect());
-              return { text: al.textContent, seen: a.top >= 0 && a.bottom <= window.innerHeight, over: [...document.querySelectorAll('[role="button"]')].some((b) => over(b.getBoundingClientRect())),
+              return { text: al.textContent, seen: a.top >= 0 && a.bottom <= window.innerHeight, over: [...document.querySelectorAll('[role="button"]')].some((b) => over(window.seenPart(b))),
                        gap: Math.round(Math.min(...btn.map((r) => r.top)) - a.bottom) };
             });
             if (!g || !g.seen || g.over || g.gap < 0 || g.gap > 60) errors.push(`stuck, ${what}: the refusal is not beside the buttons (${JSON.stringify(g)})`);
@@ -1623,7 +2140,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await noPicture('tag', /^(Yes|No),/);
           await bannedWords(page, errors, 'stuck: no picture');
           await grab('stuck-1-no-picture');
-          s.noPicture = /deck-height|wall-questions.*3M/;
+          s.noPicture = /deck-height|column-questions|wall-questions.*3M/;
           await tap('Try again');
           await page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 8000 }).catch(() => errors.push('stuck: Try again did not bring the picture'));
           await page.waitForTimeout(1000);
@@ -1639,6 +2156,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await grab('stuck-4-slab-no-picture');
           const sentBefore = s.sent;
           await tap('Skip this one');
+          // a column question: no Yes or No without its picture
+          await until('Is this a column?');
+          await noPicture('column', /^(Yes|No),/);
+          await grab('stuck-4-column-no-picture');
+          await tap('Skip this one');
           // 3. a wall question with no picture: Not sure is allowed, and is refused too
           await until('Do the blue lines cover every wall');
           await noPicture('wall', /^(Yes|No),/);
@@ -1649,20 +2171,20 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await grab('stuck-6-wall-refused');
           await tap('Skip this one');
           // 4. the line is lost
-          await until('Question 2 of 3');
+          await until('2 questions left');
           s.lost = true;
           await tap('Not sure');
           await notTaken('line lost', 'The internet may be off.');
           await grab('stuck-7-line-lost');
           await tap('Skip this one');
           // 5. the answer never comes back: skipping does not wait for it
-          await until('Question 3 of 3');
+          await until('1 question left');
           s.lost = false; s.hang = true;
           await tap('Not sure');
           await page.waitForTimeout(400);
           await tap('Skip this one');
           // the end: every one is still open, and that is what it says
-          await until('You skipped 5 questions.');
+          await until('You skipped 6 questions.');
           await until('one of your answers was saved. The others are still open.');   // the one still on its way is not called open
           const end = await body();
           for (const w of [ 'Answer them now', 'Back to Takeoff & Model']) if (!end.includes(w)) errors.push(`stuck: the end screen did not show ${w}`);
@@ -1753,13 +2275,267 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (v.sent.join() !== 'w1=yes,w2=yes,w2=no,w3=not_sure') errors.push(`visit: sent ${v.sent.join()}`);
           }
         }
+        if (seen.floors) {
+          const f = seen.floors; const leave = theme === 'light';     // light: "Leave it as it is"; dark: "Skip this one"
+          const body = () => page.evaluate(() => document.body.innerText || '');
+          const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 12000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`floors: the screen never showed ${w}`));
+          const tap = (w) => page.getByRole('button', { name: w, exact: true }).first().click({ timeout: 6000 }).catch(() => errors.push(`floors: could not tap ${w}`));
+          const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
+          await until('Floors 3 and 8: how thick is the slab over each?');
+          await tap('8" slab');
+          // refused: what is saved for these floors is shown, though that question has another name now, with the way on that keeps it
+          await until('The 3rd floor: how thick is the slab over it?');
+          const no = await body();
+          for (const w of ['Someone else just answered this, so your answer was not saved.', 'Saved: 8.5" slab (Bo, Dec 22, 2026).', 'Leave it as it is']) if (!no.includes(w)) errors.push(`floors: after a refusal the screen did not show ${w}`);
+          if (/All done|no longer open/.test(no)) errors.push('floors: a refused tap is told as done, or as a question that is gone');
+          if ((no.match(/Someone else just answered this/g) || []).length !== 1) errors.push('floors: the refusal is said more than once');
+          const at = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].filter((e) => /^(8" slab|8\.5" slab|Leave it as it is)$/.test((e.getAttribute('aria-label') || e.textContent || '').trim()))
+            .map((e) => ({ w: (e.getAttribute('aria-label') || e.textContent).trim(), y: e.getBoundingClientRect().top, on: e.getAttribute('aria-selected') === 'true' || /"selected":true/.test(JSON.stringify(e.dataset)) || !!e.querySelector('svg') })));
+          if (!(at.length === 3 && at[0].w === 'Leave it as it is')) errors.push(`floors: "Leave it as it is" is not above the answers (${JSON.stringify(at)})`);
+          if (!at.some((b) => b.w === '8.5" slab' && b.on) || at.some((b) => b.w === '8" slab' && b.on)) errors.push(`floors: the tick is not on the saved answer (${JSON.stringify(at)})`);
+          await bannedWords(page, errors, 'floors: refused');
+          await grab('floors-1-refused');
+          await tap(leave ? 'Leave it as it is' : 'Skip this one');
+          await until('The 5th floor: how thick is the slab over it?');
+          if (/Someone else just answered/.test(await body())) errors.push('floors: the refusal is still said over the next question');
+          // left "Not sure": it comes back under another name, and is not asked a second time
+          await tap('Not sure');
+          await until(leave ? 'All done. Thank you.' : 'Your change to 1 question was not saved.');
+          const end = await body();
+          // (the list of answers under it repeats what was asked: only what stands above that list is asked now)
+          if (!/1 left as Not sure/.test(end) || /how thick is the slab/.test(end.split('See or change your answers')[0])) errors.push(`floors: the end is not the end (${end.slice(0, 200)})`);
+          if (!leave && /All done/.test(end)) errors.push('floors: says All done over a change that was lost');
+          await grab('floors-2-end');
+          if (!leave) { await tap('Change it now'); await until('The 3rd floor: how thick is the slab over it?'); }
+          if (f.sent.join() !== 's38=o1,s5=not_sure') errors.push(`floors: sent ${f.sent.join()}`);
+        }
+        // ONE NUMBER, WALKED TO THE DONE SCREEN. The fixture asks 2 tag questions, 1 floor question, 3 slab questions (the 2nd floor's
+        // is already answered and is not shown again) and 3 wall questions and 1 column question in ONE flow: 10. Every answer takes exactly one off, "Not
+        // sure" too (it is not shown again in this visit); it never goes up. The stub stops listing what was answered yes or no; the last
+        // answer reaches the done screen, which says that one was left as Not sure.
+        if (route === '/projects/p1/plan-questions') {
+          seen.stored = false;   // the slab checks above read the lists back answered; the walk starts open again
+          seen.flow = { spot: new Set(), deck: new Set(), wall: new Set() };
+          const ready = () => answersReady(page);
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => /\d+ questions? left/.test(document.body.innerText || ''), null, { timeout: 20000 }).catch(() => null);
+          const readN = async () => {
+            const t = await page.evaluate(() => document.body.innerText || '');
+            const m = t.match(/(\d+) questions? left/);
+            if (m) return { n: Number(m[1]), body: t };
+            return { n: /All done/.test(t) ? 0 : -1, body: t };
+          };
+          const walk = [];
+          let cur = await readN();
+          walk.push(cur.n);
+          if (cur.n !== 10) errors.push(`the first screen says ${cur.n} questions left; the fixture asks 10 (2 tags, 1 floor, 3 slabs, 1 column, 3 walls)`);
+          if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push('a second number ("Question N of M") is on the first screen');
+          // "Not sure" on the first question: each question is shown once in a visit, so it is not counted again; the end screen says it
+          await ready();
+          await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(800);
+          let after = await readN();
+          walk.push(after.n);
+          if (after.n !== cur.n - 1) errors.push(`"Not sure" moved the number from ${cur.n} to ${after.n}; the question is not shown again in this visit, so it takes one off`);
+          cur = after;
+          for (let step = 0; step < 14 && cur.n > 0; step += 1) {
+            if (/Question \d+ of \d+|\d+ of \d+ answered/.test(cur.body)) errors.push(`a second number is on the screen at ${cur.n} left: ${(cur.body.match(/Question \d+ of \d+|\d+ of \d+ answered/) || [''])[0]}`);
+            await ready();
+            const yes = page.getByText(/^(Yes|Same as the)/).first();
+            await page.waitForTimeout(800);
+            if (await yes.count()) await yes.click().catch(() => null);
+            else if (/how thick is the slab over (?:it|each)\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
+            else await page.getByText('9\'-8"', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(1000);
+            after = await readN();
+            walk.push(after.n);
+            if (after.n !== cur.n - 1) { errors.push(`an answer moved the number from ${cur.n} to ${after.n} (walk ${walk.join(' > ')}; answered: ${JSON.stringify([...seen.flow.spot])} ${JSON.stringify([...seen.flow.deck])} ${JSON.stringify([...seen.flow.wall])}; screen: ${after.body.slice(0, 160).replace(/\n/g, ' ')})`); break; }
+            cur = after;
+          }
+          if (cur.n !== 0 || !/All done/.test(cur.body)) errors.push(`the walk did not end on the done screen (walk ${walk.join(' > ')})`);
+          if (!/1 left as Not sure/.test(cur.body)) errors.push('the done screen does not say that one question was left as Not sure');
+          if (process.env.SMOKE_SHOT_DIR) fs.writeFileSync(path.join(process.env.SMOKE_SHOT_DIR, `count-walk-${theme}.txt`), walk.join(' > '));
+          seen.flow = null;
+          // NOT SURE ON A GROUP, READ BACK: the group comes back as not sure and the screen goes on to a DIFFERENT question;
+          // pressing it again must not keep the person on the same group.
+          seen.grp = { answered: null };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Are all 2 of these D36 doors?'), null, { timeout: 20000 }).catch(() => null);
+          const g0 = await page.evaluate(() => document.body.innerText || '');
+          if (!g0.includes('Are all 2 of these D36 doors?')) errors.push('the group question did not show first');
+          await ready();
+          await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Is this a G2 door?'), null, { timeout: 8000 }).catch(() => null);
+          const g1 = await page.evaluate(() => document.body.innerText || '');
+          if (!g1.includes('Is this a G2 door?') || g1.includes('Are all 2 of these D36 doors?')) errors.push('after "Not sure" on the group the next question was not a different one');
+          seen.grp = null;
+          // MANY PLACES SET ASIDE: every picture is there by scrolling, several across, the answers stay on the screen.
+          seen.aside = { answered: '' };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('These 41 look like'), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(2500);
+          const layout = () => page.evaluate(() => {
+            const imgs = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).filter((r) => r.width > 40);
+            const top = imgs.length ? Math.min(...imgs.map((r) => Math.round(r.top))) : 0;
+            const btn = (re) => { const b = [...document.querySelectorAll('[role="button"]')].find((e) => re.test(e.getAttribute('aria-label') || e.innerText || '')); const r = b && b.getBoundingClientRect(); return r ? { t: r.top, b: r.bottom, h: r.height } : null; };
+            return { vh: window.innerHeight, scrollW: document.documentElement.scrollWidth, vw: window.innerWidth, pictures: imgs.length,
+                     across: imgs.filter((r) => Math.abs(Math.round(r.top) - top) <= 2).length, yes: btn(/^Yes, none of them/), no: btn(/^No, let me look/),
+                     last: (document.body.innerText || '').includes('W1 41') };
+          });
+          const a = await layout();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-top-${theme}.png`), fullPage: false });
+          if (!a.last) errors.push('set aside: not all 41 places are on the page');
+          if (a.vw < 768 && a.across !== 3) errors.push(`set aside: ${a.across} pictures across on a phone, 3 expected (${a.pictures} pictures)`);
+          if (a.vw < 768 && !(a.yes && a.no && a.yes.t >= 0 && a.yes.b <= a.vh && a.no.b <= a.vh)) errors.push(`set aside: Yes and No are not on the screen (${JSON.stringify({ yes: a.yes, no: a.no, vh: a.vh })})`);
+          if (a.scrollW > a.vw + 1) errors.push('set aside: the page scrolls sideways');
+          await page.getByText('W1 41', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+          await page.waitForTimeout(600);
+          const b = await layout();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-end-${theme}.png`), fullPage: false });
+          if (a.vw < 768 && !(a.yes && b.yes && Math.abs(a.yes.t - b.yes.t) <= 1)) errors.push('set aside: the answers move when the pictures scroll');
+          const big = () => page.evaluate(() => [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).filter((r) => r.width > 0.7 * window.innerWidth).length);
+          const tile = page.getByLabel(/Tap to make it bigger/).last();
+          await tile.click().catch(() => null);
+          await page.waitForTimeout(1500);
+          const opened = await big();
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `set-aside-big-${theme}.png`), fullPage: false });
+          if (!opened) errors.push('set aside: tapping a picture did not make it big');
+          await page.getByText('Close', { exact: true }).last().click().catch(() => null);
+          await page.waitForTimeout(800);
+          if (await big()) errors.push('set aside: the big picture did not close');
+          await ready();
+          await page.getByText('Yes, none of them is a tag', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(1200);
+          if (!(seen.aside.answered === 'not_a_tag' && seen.aside.shown === 'stub-aside' && seen.aside.members === 41)) errors.push(`set aside: Yes did not save "not a tag" on all 41 places (${JSON.stringify(seen.aside)})`);
+          seen.aside = null;
+          // WHICH MARK IS IT? Every mark of a long list has a button a finger can hit, nothing is off the side, and there is a way back.
+          seen.marks = 'one';
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText(/It is a tag/).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await ready();
+          await page.getByLabel('It is a tag', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(700);
+          const grid = await page.evaluate(() => ({ vw: window.innerWidth, vh: window.innerHeight, scrollW: document.documentElement.scrollWidth,
+            btns: [...document.querySelectorAll('[role="button"]')].filter((e) => /^It is [DW]\d+$/.test(e.getAttribute('aria-label') || '')).map((e) => { const r = e.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), l: r.left, r: r.right }; }) }));
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `which-mark-${theme}.png`), fullPage: false });
+          if (grid.btns.length !== 36) errors.push(`which mark: ${grid.btns.length} buttons, 36 expected`);
+          const thin = grid.btns.filter((r) => r.w < 60 || r.h < 44 || r.l < 0 || r.r > grid.vw);
+          if (thin.length) errors.push(`which mark: ${thin.length} buttons are too small for a finger or off the screen (${JSON.stringify(thin[0])})`);
+          if (grid.scrollW > grid.vw + 1) errors.push('which mark: the page scrolls sideways');
+          await page.getByText('Go back: it is not one of these', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(400);
+          if (!(await page.evaluate(() => (document.body.innerText || '').includes('Not a tag')))) errors.push('which mark: no way back to "Not a tag"');
+          // A TAG WITH NO CIRCLE: the whole floor, zoomed in to tap
+          seen.marks = 'floor';
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText(/one has no circle/).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await ready();
+          await page.getByLabel(/^No, one has no circle/).first().click().catch(() => null);
+          await page.waitForTimeout(1500);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tap-${theme}.png`), fullPage: false });
+          const pic = page.getByLabel('The floor. Tap each tag with no circle.').first();
+          const wide = await pic.boundingBox().catch(() => null);
+          if (!wide || wide.width < 2 * grid.vw) errors.push('floor tap: the floor is not shown big enough to read its tags');
+          if (wide && Math.abs(wide.x + wide.width / 2 - grid.vw / 2) > 0.25 * grid.vw && grid.vw < 768) errors.push('floor tap: the picture does not open on the middle of the floor');
+          await page.mouse.click(Math.round(grid.vw < 768 ? grid.vw / 2 : wide ? wide.x + wide.width / 2 : 0), Math.round(wide ? wide.y + wide.height / 2 : 0));
+          await page.waitForTimeout(500);
+          if (!(await page.evaluate(() => /1 place marked/.test(document.body.innerText || '')))) errors.push('floor tap: a tap on the picture marked no place');
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `floor-tapped-${theme}.png`), fullPage: false });
+          seen.marks = null;
+          // WHICH SIZE WILL YOU ORDER: both places in one picture, both sizes as buttons, the suggested one named; on a phone the
+          // picture and every answer are on the first screen, and the tapped button is what is sent.
+          // (local look only: SMOKE_SIZE_JSON=<a question outside the repo> with SMOKE_SPOT_IMAGE=<its picture>)
+          seen.size = { posts: [], q: process.env.SMOKE_SIZE_JSON ? { ...PLAN_TOOLS.size_question, ...JSON.parse(fs.readFileSync(process.env.SMOKE_SIZE_JSON, 'utf8')) } : PLAN_TOOLS.size_question };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Which size will you order?')
+            && (!!document.querySelector('[aria-label="Make the picture bigger"]') || (document.body.innerText || '').includes('Make the picture bigger')), null, { timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(600);
+          const sizeTexts = seen.size.q.choices.map((c) => c.text);
+          const sz = await page.evaluate((want) => {
+            const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, h: r.height }; };
+            const btns = [...document.querySelectorAll('[role="button"]')];
+            const img = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map(box).filter((r) => r.r - r.l > 40)[0] || null;
+            return { t: document.body.innerText || '', vw: window.innerWidth, vh: window.innerHeight, scrollW: document.documentElement.scrollWidth, img,
+                     found: want.map((w) => { const b = btns.find((e) => (e.innerText || '').includes(w)); return b ? { w, ...box(b), label: b.getAttribute('aria-label') } : { w, missing: true }; }) };
+          }, sizeTexts);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-question-${VIEW_W}-${theme}.png`), fullPage: false });
+          if (!sz.t.includes(seen.size.q.question)) errors.push('size question: its words are not on the screen');
+          if (!/Suggested: the schedule's size/.test(sz.t)) errors.push('size question: the suggested size is not named');
+          for (const f of sz.found) {
+            if (f.missing) { errors.push(`size question: no button "${f.w}"`); continue; }
+            if (f.h < 48) errors.push(`size question: the button "${f.w}" is ${Math.round(f.h)} tall`);
+            if (PHONE && (f.t < 0 || f.b > sz.vh || f.r > sz.vw)) errors.push(`size question: "${f.w}" is not on the first screen (${JSON.stringify(f)})`);
+          }
+          if (!sz.img) errors.push('size question: no picture');
+          if (sz.scrollW > sz.vw + 1) errors.push('size question: the page scrolls sideways');
+          if (PLAN_TOOLS_NEVER.test(sz.t)) errors.push(`size question: jargon: ${(sz.t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (seen.size.q.also_line) {
+            await page.getByText(seen.size.q.also_line, { exact: true }).first().click().catch(() => errors.push('size question: no list of the other places'));
+            await page.waitForTimeout(400);
+            const more = await page.evaluate(() => document.body.innerText || '');
+            const placeSaid = `${seen.size.q.also_notes[0].sheet}: ${seen.size.q.also_notes[0].quote}`;
+            if (!more.includes(placeSaid)) errors.push('size question: the other places are not named');
+            if (!more.includes('Hide the places')) errors.push('size question: the button of the open list does not say "Hide the places"');
+            await page.waitForTimeout(500);
+            const readable = await page.evaluate((said) => [...document.querySelectorAll('[dir="auto"]')].filter((e) => (e.innerText || '').trim() === said).some((e) => {
+              const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + 5, r.top + r.height / 2);
+              return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && !!at && (at === e || e.contains(at) || at.contains(e));
+            }), placeSaid);
+            if (!readable) errors.push('size question: the list of other places opened out of sight');
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-question-places-${VIEW_W}-${theme}.png`), fullPage: false });
+          }
+          // a size is shown with a hyphen that never breaks (sheetText)
+          await page.getByText(new RegExp(`^${sizeTexts[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\\u2011]')}$`)).last().click().catch(() => null);
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(`Saved: ${w}.`), sizeTexts[0], { timeout: 8000 }).catch(() => null);
+          const done = await page.evaluate(() => document.body.innerText || '');
+          if (!done.includes(`Saved: ${sizeTexts[0]}.`)) errors.push('size question: the saved size was not said');
+          if (!done.includes('Is this a D36 door?')) errors.push('size question: the next question did not follow');
+          const sent = seen.size.posts[0] || {};
+          if (sent.verdict !== 'schedule' || sent.shown !== seen.size.q.shown) errors.push(`size question: the answer sent was ${JSON.stringify(sent)}`);
+          if (PHONE) {
+            await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
+            await page.waitForTimeout(800);
+            const back = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((e) => e.getAttribute('aria-label') || '').filter((l) => /saved answer/.test(l)));
+            if (!(back.length === 1 && back[0].startsWith(sizeTexts[0]))) errors.push(`size question: going back does not mark the saved size (${JSON.stringify(back)})`);
+          }
+          // THE ARCHITECT, AND A CHANGED MIND: the words to send come up at once, the question waits on the list, and the size that
+          // is then given can be seen and changed from the closing screen.
+          const says = async (what, words) => {
+            await page.waitForFunction((x) => (document.body.innerText || '').replace(/\u2011/g, '-').includes(x), words, { timeout: 8000 }).catch(() => errors.push(`size question: ${what}: "${words}" is not on the screen`));
+            if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `size-${what.replace(/\W+/g, '-')}-${VIEW_W}-${theme}.png`), fullPage: false });
+          };
+          // (a tap in the first 700 ms of a new screen is the second half of a double tap, and does nothing)
+          const press = (name) => page.waitForTimeout(800).then(() => page.getByRole('button', { name }).last().click({ timeout: 8000 })).catch(() => errors.push(`size question: no button ${name}`));
+          seen.size = { posts: [], q: PLAN_TOOLS.size_question, alone: true };
+          await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
+          await page.getByText('Which size will you order?').first().waitFor({ timeout: 20000 }).catch(() => null);
+          await press(/^Ask the architect/);
+          await says('asked the architect', 'Door type D-2: the door schedule on sheet A-900 says');
+          await press(/^Go on/);
+          await says('waiting', 'One size is waiting for the architect.');
+          await press(/^Say what the architect said/);
+          await says('architect answered', 'You asked the architect. What did the architect say?');
+          if (/No questions left/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('size question: "No questions left" stands over a question');
+          await press(/^36"/);
+          await says('chosen', 'Door type D-2: 36", 4 doors');
+          const end = await page.evaluate(() => document.body.innerText || '');
+          if (/Nothing to ask|confirmed by a person from the drawing|Nothing is counted/.test(end)) errors.push('size question: the closing words are about counts');
+          await press(/^Change my answer/);
+          await says('change', 'Keep this answer');
+          const marked = await page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((e) => e.getAttribute('aria-label') || '').filter((l) => /saved answer/.test(l)));
+          if (!(marked.length === 1 && marked[0].startsWith('36"'))) errors.push(`size question: the saved size is not marked when it is changed (${JSON.stringify(marked)})`);
+          await press(/^Keep this answer/);
+          await says('kept', 'Sizes that were chosen');
+          seen.size = null;
+        }
         if (route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`stale clash: jargon on the screen: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
-          if (t.includes('floor height') || t.includes('Floor height') || t.includes('square feet')) errors.push('the screen must not offer a floor height or square feet');
+          // (that they can NOT be worked out for a floor is said, with the way to see why)
+          if (/floor height|square feet/i.test(t.replace(/Wall square feet can't be worked out for \d+ floors?/, ''))) errors.push('the screen must not offer a floor height or square feet');
         }
         if (route === '/projects/p1/plan-tools?pt=baily') {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);
@@ -1776,9 +2552,39 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
           }
         }
+        if (route === '/projects/p1/plan-tools?pt=problems') {
+          const long = PLAN_TOOLS.clash_long;
+          // the list is of the city-filed set; on the other set the card must not say that nothing was found
+          await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+          await page.waitForTimeout(1500);
+          if (/None found/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the long problem list: a set that was never compared says "None found"');
+          await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
+          await page.waitForTimeout(700);
+          await page.getByText('See the list', { exact: true }).first().click().catch(() => null);
+          const text = () => page.evaluate(() => document.body.innerText || '');
+          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), long.summary.headline, { timeout: 20000 }).catch(() => null);
+          const t = await text();
+          if (!t.includes(long.summary.headline)) errors.push('the long problem list: the headline was not shown');
+          const open_ = long.items.filter((i) => !i.more);
+          if (open_.length > 12) errors.push('the long problem list: the fixture itself opens with more than 12 lines');
+          const lacking = open_.filter((i) => !t.includes(i.title)).map((i) => i.title);
+          if (lacking.length) errors.push(`the long problem list did not show: ${lacking.join(' | ')}`);
+          const many = long.items.find((i) => i.places && !i.more);
+          if (t.includes(many.places[1].title)) errors.push('the long problem list: the places of a line were open before anybody tapped it');
+          await page.getByText(`See the ${many.places.length} places`, { exact: true }).first().click();
+          await page.waitForTimeout(700);
+          const t2 = await text();
+          const gone = many.places.filter((p) => !t2.includes(p.title) || !t2.includes(p.place)).map((p) => p.title);
+          if (gone.length) errors.push(`the long problem list: opening a line did not show its places: ${gone.join(' | ')}`);
+          if (!t2.includes('Hide the places')) errors.push('the long problem list: an open line has no way to close it');
+          if (PLAN_TOOLS_NEVER.test(t2)) errors.push(`the long problem list shows jargon: ${(t2.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+          if (process.env.SMOKE_SHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-problems-${PHONE ? 'phone-' : ''}${theme}.png`), fullPage: true });
+          }
+        }
         if (route === '/projects/p1/plan-tools?pt=noslab') {
-          await page.setViewportSize({ width: 390, height: 844 });   // a phone
           const want = 'Wall square feet can\'t be worked out for 2 floors';
+          await page.waitForTimeout(1500);   // the page is drawn anew when the laptop layout gives way to the phone's: the words are gone for a moment
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), want, { timeout: 20000 }).catch(() => null);
           if (!(await page.evaluate(() => document.body.innerText || '')).includes(want)) errors.push('no questions: Takeoff & Model has no way to the floors with no slab question');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-banner-${theme}.png`), fullPage: false });
@@ -1789,7 +2595,6 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `no-questions-no-slab-${theme}.png`), fullPage: false });
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_walls') {
-          await page.setViewportSize({ width: 390, height: 844 });
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('walls open: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Go to the questions'), null, { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
@@ -1804,10 +2609,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `refused-floor-new-question-${theme}.png`), fullPage: false });
           await page.getByText('Answer it', { exact: true }).first().click().catch(() => errors.push('refused floor: could not tap Answer it'));
           await page.waitForTimeout(800);
-          if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab over')) errors.push('refused floor: Answer it did not open the new question');
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_retry') {
-          await page.setViewportSize({ width: 390, height: 844 });
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
           await page.waitForFunction(() => (document.body.innerText || '').includes('Enter the slab thickness'), null, { timeout: 20000 }).catch(() => null);
           await pickThickness(page, errors, 'retry', { inches: 10, use: true });
@@ -1818,7 +2622,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1500);
           const r = await page.evaluate(() => document.body.innerText || '');
           if (/All done/.test(r)) errors.push('retry: says All done over an open question');
-          if (!/how thick is the slab\?|Answer it|Go to the questions/.test(r)) errors.push('retry: the open question cannot be reached');
+          if (!/how thick is the slab over (?:it|each)\?|Answer it|Go to the questions/.test(r)) errors.push('retry: the open question cannot be reached');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `retry-after-failed-read-${theme}.png`), fullPage: false });
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
@@ -1833,7 +2637,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools') {
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Drawings read on'), null, { timeout: 20000 }).catch(() => null);
+          // The questions line comes from its own request and can arrive after the drawings' date: wait for every
+          // line that is asserted, not for one of them.
+          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), [...PLAN_TOOLS_MUST_SHOW, ...PLAN_TOOLS_DISAGREE_MUST_SHOW], { timeout: 20000 }).catch(() => null);
           const seenText = await page.evaluate((want) => {
             const body = document.body.innerText || '';
             return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
@@ -1844,9 +2650,17 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
           const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          const walls = await page.evaluate(() => ['Walls, floor by floor', 'Confirmed by Ann Rivera', 'no wall length yet'].filter((x) => !(document.body.innerText || '').includes(x)));
+          if (walls.length) errors.push(`Takeoff & Model did not show the walls floor by floor: ${walls.join(' | ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.getByText('Drawings that disagree (3)', { exact: true }).scrollIntoViewIfNeeded();
+            await page.getByText('Walls, floor by floor', { exact: true }).evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-walls-${theme}.png`) });
+            await page.getByText('Drawings that disagree (7)', { exact: true }).scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
+            await page.getByText(/^Doors F1, F2 and F3: the door schedule shows/).first().scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-schedule-${theme}.png`) });
+            await page.getByText(/^Doors D30 and F4 are in the door schedule/).first().scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-unplanned-${theme}.png`) });
           }
           await page.getByText('See it on the drawing', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
@@ -1867,7 +2681,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const body = document.body.innerText || '';
             const c = document.querySelector('[data-testid="model-canvas"]');
             return { canvas: !!c, nonBlank: !!(c && c.width > 0 && c.height > 0),
-                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s)) };
+                     buttons: ['All floors', 'Start over'].filter((s) => !body.includes(s) && !document.querySelector(`[aria-label="${s}"]`)) };      // a phone's button is short: its full name is read out
           });
           if (!after.canvas) errors.push('Takeoff & Model: the 3D viewer drew no canvas after the 3D card was tapped (is WebGL available to this Chromium?)');
           if (after.buttons.length) errors.push(`Takeoff & Model 3D did not show: ${after.buttons.join(', ')}`);
@@ -1889,13 +2703,25 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
         }
         if (CHANGED_MUST_SHOW[route]) {
-          await page.waitForFunction((w) => (document.body.innerText || '').includes(w), CHANGED_MUST_SHOW[route][0], { timeout: 20000 }).catch(() => null);
+          await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
           const t = await page.evaluate(() => document.body.innerText || '');
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
+          if (route === '/projects/p1/plan-questions?pt=making' && /Nothing to ask/.test(t)) errors.push('the questions screen says there is nothing to ask while the drawings are read');
+          if (PHONE && /plan-questions/.test(route)) {
+            // the notice does not push the picture off the first screen: nobody answers about a drawing he has to look for
+            await page.waitForTimeout(1500);
+            const g = await page.evaluate(() => {
+              const pic = [...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => i.getBoundingClientRect()).find((b) => b.height > 40);
+              const yes = [...document.querySelectorAll('[role="button"]')].find((e) => /^Yes,/.test(e.getAttribute('aria-label') || ''));
+              return { top: pic && pic.top, foot: pic && pic.bottom, yes: yes && yes.getBoundingClientRect().top };
+            });
+            if (!g.foot || !g.yes || (page.viewportSize().height >= 700 && g.foot > g.yes + 1)) errors.push(`changed drawings: the picture is not whole over the answers (${JSON.stringify(g)})`);
+          }
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
           }
         }
+        if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {

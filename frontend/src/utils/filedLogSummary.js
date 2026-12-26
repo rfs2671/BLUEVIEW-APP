@@ -155,7 +155,8 @@ export function photographsSection(log) {
  * internal address.
  */
 const NEVER_A_FIELD = /^(activities|photos|cp_signature|signature|signatures|worker_signature|worker_signatures)$/;
-const NEVER_A_FIELD_SUFFIX = /(_base64|_r2_key|_uri)$/;
+// `_deferred` is a light read saying a picture was left out; it is not content.
+const NEVER_A_FIELD_SUFFIX = /(_base64|_r2_key|_uri|_deferred)$/;
 
 const skippableKey = (key) => (
   NEVER_A_FIELD.test(key) || NEVER_A_FIELD_SUFFIX.test(key)

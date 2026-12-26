@@ -46,6 +46,7 @@ import FilingHistorySection from '../../../src/components/permit-renewal/FilingH
 import { chrome, withAlpha } from '../../../src/styles/semanticColors';
 
 import SheenView from '../../../src/components/SheenView';
+import { backOr } from '../../../src/utils/goBack';
 // ══════════════════════════════════════════════════════════════════════════════
 // INLINE API (mirrors permitRenewalAPI.js)
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1044,7 +1045,7 @@ export default function PermitRenewalScreen() {
         <View style={s.header}>
           <View style={s.headerLeft}>
             <Pressable
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
               style={s.backBtn}
             >
               <ArrowLeft

@@ -58,6 +58,7 @@ import DotCompliancePanel from '../../../src/components/DotCompliancePanel';
 import { daysUntil } from '../../../src/utils/expiry';
 import { isValidBin } from '../../../src/utils/bin';
 import { parseRecordDate, formatRecordDate } from '../../../src/utils/dates';
+import { backOr } from '../../../src/utils/goBack';
 
 // Severity: Action (red) vs Good (green)
 const getSevConfig = (severity) => {
@@ -1007,7 +1008,7 @@ export default function DOBLogsScreen() {
         {/* Header */}
         <View style={s.header}>
           <View style={s.headerLeft}>
-            <GlassButton variant="icon" icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />} onPress={() => router.back()} />
+            <GlassButton variant="icon" icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />} onPress={() => backOr(router, `/project/${projectId}`)} />
             <HeaderBrand style={brandRoom} />
           </View>
           <View style={[s.headerRight, cornerInset]}>

@@ -87,11 +87,16 @@ def _lower(beneath=("4A",)):
             "units": {"tags": list(beneath), "multi_level": {}}}
 
 
-def _assign(upper, lower=None, usable=True):
+def _drawings_say(proven=True):
+    """What the two plans' own evidence says of the offset (lib.plan_align); these floors carry no linework."""
+    return patch("lib.plan_align._checked", lambda old, a, b, *_floors: dict(old, independently_confirmed=proven))
+
+
+def _assign(upper, lower=None, usable=True, proven=True):
     lower = lower or _lower()
     with patch("lib.plan_sheet.register",
                lambda a, b: {"dx": 0.0, "dy": 0.0, "usable": usable,
-                             "refused": None if usable else "under half the best peak"}):
+                             "refused": None if usable else "under half the best peak"}), _drawings_say(proven):
         notes = G.assign_voids([lower, upper])
     void = upper["space"]["closed_lab"] == 2
     joined = bool(upper["space"]["units"].get("4A", np.zeros_like(void))[void].all())
@@ -172,6 +177,12 @@ class TheFloorBelow(unittest.TestCase):
         self.assertFalse(joined, notes)
         self.assertTrue(any("does not register" in n for n in notes), notes)
 
+    def test_a_position_no_second_reading_proves(self):
+        _present()
+        joined, notes = _assign(_upper(), proven=False)
+        self.assertFalse(joined, notes)
+        self.assertTrue(any("not proven by a second, independent reading" in n for n in notes), notes)
+
     def test_two_units_beneath(self):
         _present()
         joined, notes = _assign(_upper(), _lower(("4A", "4B")))
@@ -188,7 +199,7 @@ class TheFloorBelow(unittest.TestCase):
         _present()
         up = _upper(tags=("4B",))
         up["space"]["units"] = {"4B": up["space"]["closed_lab"] == 1}
-        with patch("lib.plan_sheet.register", lambda a, b: {"dx": 0.0, "dy": 0.0, "usable": True}):
+        with patch("lib.plan_sheet.register", lambda a, b: {"dx": 0.0, "dy": 0.0, "usable": True}), _drawings_say():
             notes = G.assign_voids([_lower(), up])
         self.assertNotIn("voids", up["units"])
         self.assertTrue(any("names no 4A" in n for n in notes), notes)

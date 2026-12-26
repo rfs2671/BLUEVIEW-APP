@@ -24,7 +24,8 @@ import plan_run_harness as H  # noqa: E402
 from plan_run_harness import server  # noqa: E402
 import test_a_reading_ends_and_new_drawings_never_mix as W  # noqa: E402
 
-from lib import drawing_files, plan_extract  # noqa: E402
+from lib import drawing_files, page_clock, plan_extract  # noqa: E402
+from quick_away import quick_away  # noqa: E402
 
 V1, V2, V3, B1 = b"v1", b"v2", b"v3", b"b1"
 PAGES = {V1: 3, V2: 4, V3: 2, B1: 2}
@@ -127,7 +128,9 @@ def play(body, pages=PAGES, env=None):
     async def quick(*a, **k):
         return None
     with W.world(pages, env) as w, patch.object(plan_extract, "extract_page", reader), \
-            patch.object(plan_extract, "sleep", quick, create=True):
+            patch.object(plan_extract, "sleep", quick, create=True), \
+            patch.object(page_clock, "SERVICE", quick_away(give_up=120.0)):
+        # an outage of a few asks, not of an hour of them: each is a few writes, and a life is lived once for every write
         w.reader = reader
 
         async def main():

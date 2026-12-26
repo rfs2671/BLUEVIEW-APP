@@ -34,6 +34,7 @@ import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { useTheme } from '../../../src/context/ThemeContext';
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { useT } from '../../../src/i18n';
+import { backOr } from '../../../src/utils/goBack';
 
 // Project → Reports: the job's progress reports (lib/progress_report.py --
 // the same report the WhatsApp one is).
@@ -323,7 +324,7 @@ export default function ProjectReportsScreen() {
     <AnimatedBackground>
       <SafeAreaView style={styles.flex} edges={['top']}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="Back">
+          <Pressable onPress={() => backOr(router, `/project/${projectId}`)} hitSlop={12} accessibilityLabel="Back">
             <ArrowLeft size={22} color={text.color} />
           </Pressable>
           <HeaderBrand />

@@ -68,7 +68,7 @@ def _call(role: str):
     async def go():
         with patch.object(server, "db", db), patch.object(server, "_spot_current_items", items), \
                 patch.object(server, "_spot_pdf", pdf), patch("lib.plan_page.open_page", lambda *a, **k: _Page()), \
-                patch.object(psq, "render_crop", lambda pg, g, spot: _png()):
+                patch.object(psq, "render_crop", lambda pg, g, spot, **kw: _png()):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
                 return await c.get(f"/api/projects/{PROJ}/spot-questions/g1/s1/crop",
                                    headers={"Authorization": f"Bearer {tok}"})

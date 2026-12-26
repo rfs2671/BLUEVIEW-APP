@@ -70,8 +70,8 @@ def test_the_notes_with_no_thickness_stay_reachable_in_their_own_list():
 
 def test_a_general_sheet_is_counted_on_every_slab_question():
     from tests.test_deck_review_1133g import iv
-    ivs = [iv(1, 2), iv(2, 3, 130)]
-    recs = [note("S-202", 2, 8), note("S-203", 3, 8), general('THICKEN SLAB TO 12" AT PITS'), general(LEGEND, rt="schedule")]
+    ivs = [iv(1, 2), iv(2, 3)]
+    recs = [note("S-202", 2, 8), note("S-203", 3, 10), general('THICKEN SLAB TO 12" AT PITS'), general(LEGEND, rt="schedule")]
     j = Job().build(recs, ivs)
     first, second = [dh.person_question(q, {}, i, 2) for i, q in enumerate(j.plan()["asks"], 1)]
     assert first["general_line"] == "1 general slab note for every floor" and first["notes"] == []

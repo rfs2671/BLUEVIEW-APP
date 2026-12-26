@@ -12,6 +12,7 @@ import { prefetchSoftAssets } from '../utils/prefetchSoftAssets';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { applyTheme, getActiveMode, colors as themeColors } from '../styles/theme';
 import { effectiveIsDark } from '../utils/themeMode';
+import { canReadNow, readNow, readNowJson } from '../utils/readNow';
 
 const THEME_KEY = 'blueview_theme';
 const ThemeContext = createContext(null);
@@ -21,8 +22,10 @@ export const ThemeProvider = ({ children }) => {
   // account is held to the light theme on every page (see `forceTheme` below): its tablet is wall-mounted or handed
   // to an inspector, and the person using it never chose a theme. Their stored choice is left alone, so the same
   // browser or phone goes back to it the moment a normal account signs in.
-  const [userIsDark, setUserIsDark] = useState(true);
-  const [forced, setForced]         = useState(null);   // null | 'light' | 'dark'
+  // READ BEFORE THE FIRST DRAWING where that is possible (the web). Everybody who chose light had every screen built
+  // twice on every opening: once dark, then thrown away and built again in light when the stored choice had been read.
+  const [userIsDark, setUserIsDark] = useState(() => readNow(THEME_KEY) !== 'light');
+  const [forced, setForced]         = useState(() => (readNowJson('blueview_user')?.site_mode ? 'light' : null));   // null | 'light' | 'dark'
   const isDark = effectiveIsDark(userIsDark, forced);
   // The palette `colors` currently holds (it starts dark) and how many times it has changed. The palette is switched
   // DURING RENDER, before any child reads it, so a frame can never be drawn with isDark and `colors` disagreeing;
@@ -37,19 +40,28 @@ export const ThemeProvider = ({ children }) => {
   }
   const themeKey = keyRef.current;
 
+  // NO SCREEN IS DRAWN BEFORE THE THEME IS KNOWN. The app is keyed on themeKey, so finding "light" after the first
+  // screen was up threw that screen away and built it again: everyone on the light theme had every list read twice
+  // on each open. In a browser it is known already (above) and nothing is waited for: the first drawing is the page.
+  // On the phone the read takes a few milliseconds; a store that does not answer is waited for one second.
+  const [ready, setReady] = useState(canReadNow);
+
   useEffect(() => {
-    AsyncStorage.getItem(THEME_KEY)
+    const theme = AsyncStorage.getItem(THEME_KEY)
       .then(val => {
         if (val !== null) setUserIsDark(val === 'dark');
       })
       .catch(() => {});
     // A site device is recognised from the stored principal as well, as early as it can be read, so a tablet that
     // restarts goes light before the session has been validated rather than after.
-    AsyncStorage.getItem('blueview_user')
+    const principal = AsyncStorage.getItem('blueview_user')
       .then(raw => {
         try { if (raw && JSON.parse(raw)?.site_mode) setForced(f => f || 'light'); } catch (_) {}
       })
       .catch(() => {});
+    const cap = setTimeout(() => setReady(true), 1000);
+    Promise.all([theme, principal]).then(() => { clearTimeout(cap); setReady(true); });
+    return () => clearTimeout(cap);
   }, []);
 
   const toggleTheme = async () => {
@@ -145,7 +157,7 @@ export const ThemeProvider = ({ children }) => {
 
   return (
     <ThemeContext.Provider value={{ isDark, themeKey, colors, toggleTheme, toggleThemeAnimated, forceTheme: setForced, themeForced: !!forced }}>
-      {children}
+      {ready ? children : null}
       {flood && <ThemeFlood flood={flood} expand={expand} fade={fade} />}
     </ThemeContext.Provider>
   );

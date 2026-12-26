@@ -41,6 +41,7 @@ import { useFeatureFlag } from '../../../src/hooks/useFeatureFlag';
 import apiClient from '../../../src/utils/api';
 import { spacing, borderRadius, typography } from '../../../src/styles/theme';
 import { withAlpha } from '../../../src/styles/semanticColors';
+import { backOr } from '../../../src/utils/goBack';
 
 const COLOR_MAP = {
   green:  { bg: 'rgba(34, 197, 94, 0.18)',  border: 'rgba(34, 197, 94, 0.7)',  label: 'OK' },
@@ -177,7 +178,7 @@ export default function ComplianceAuditScreen() {
         {/* Header */}
         <View style={styles.headerBar}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={() => backOr(router, `/project/${projectId}`)}
             style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.65 }]}
             accessibilityLabel="Go back"
           >

@@ -173,12 +173,15 @@ def detect(project_id: Any, track: str,
 
 # ── what each reading changes, from the rows the pass wrote ───────────────
 
-def figures(rows: Sequence[Dict[str, Any]], qid: str, track: str
+def figures(rows: Sequence[Dict[str, Any]], qid: str, track: str, health: Sequence[Dict[str, Any]] = ()
             ) -> List[Dict[str, Any]]:
     """[{"family", "tag", "without", "with"}] for every tag whose count on the
     track differs between the two readings of `qid` - the tags read, with
     every OTHER open question's rows left out. "with" is None when a page of
-    the question could not be read."""
+    the question could not be read. `health`: the pass's items; the tags its ledgers do not prove are in no figure, and
+    a mark one of them holds is said to be "at least" so many ("least")."""
+    from lib import plan_door_ledger as pdl
+    rows, least = pdl.held_rows(rows, health)
     mine = [r for r in rows if (r.get("payload") or {}).get("track") == track]
     unknown = any((r.get("payload") or {}).get(ROW_KEY) == qid and _is_refusal(r) for r in mine)
     base: Dict[Tuple[str, str], int] = {}
@@ -198,7 +201,8 @@ def figures(rows: Sequence[Dict[str, Any]], qid: str, track: str
         if add.get(k, 0) == 0 and not unknown:
             continue
         out.append({"family": k[0], "tag": k[1], "without": base.get(k, 0),
-                    "with": None if unknown else base.get(k, 0) + add.get(k, 0)})
+                    "with": None if unknown else base.get(k, 0) + add.get(k, 0),
+                    **({"least": True} if (track, k[1]) in least else {})})
     return [f for f in out if f["with"] != f["without"]]
 
 
@@ -228,8 +232,9 @@ def change_lines(q: Dict[str, Any], limit: int = 0) -> List[str]:
     figs = sorted(q.get("figures") or [], key=lambda f: (-(f["without"] or 0), f["tag"]))
     for f in figs:
         w = "not known (the page could not be read)" if f["with"] is None else str(f["with"])
-        out.append(f"{type_name(f['tag'])} {_noun(f['family'], 2)}: {f['without']} without {them}, "
-                   f"{w} with {them}")
+        n = "at least " if f.get("least") else ""
+        out.append(f"{type_name(f['tag'])} {_noun(f['family'], 2)}: {n}{f['without']} without {them}, "
+                   f"{n if f['with'] is not None else ''}{w} with {them}")
     return out[:limit] if limit else out
 
 
@@ -567,6 +572,13 @@ def validate_replacements(question: Dict[str, Any], items: Any,
         return [], ["after the replacement two architectural plans would share a sequence - "
                     + "; ".join(clash)]
     return out, []
+
+
+def included(pages: Iterable[Dict[str, Any]], questions: Iterable[Dict[str, Any]]) -> set:
+    """The ids of the pages an answered question put IN the set: the pass reads them as ordinary rows, so nothing asks again."""
+    asked = {(_file_key(q), int(x.get("page_number") or 0), str(x.get("sheet_number") or "").strip().upper())
+             for q in questions if q.get("answer") == INCLUDE for x in q.get("pages") or []}
+    return {str(p.get("_id") or p.get("page_id")) for p in pages if (_file_key(p), int(p.get("page_number") or 0), _num(p)) in asked}
 
 
 def _replaced(pages: Sequence[Dict[str, Any]], replacements: Sequence[Dict[str, Any]],

@@ -81,8 +81,9 @@ def test_the_takeoff_line_says_the_same_reason():
     assert mine == {f"Square feet not given: the slab above the 2nd floor is not known. {why}"}, mine
     assert {r.reason for r in refused if r.item == "Wall type XX9"} == {tt.SF_REFUSED}
     from lib import plan_wall_confirm as wc
-    t = {"apartments": 0, "floors": [{"name": "floor 2", "floors": [2], "typical": False, "state": "complete",
-                                      "lf_by_type": {WT: 10.0}, "lf_total": 10.0, "sheet": "A-100", "sheet_title": "2ND FLOOR PLAN"}]}
+    floor = {**wc._floor_record({"sheet": "A-100", "sheet_title": "2ND FLOOR PLAN"}, drawing="f.pdf", track="filed", viewport="", floors=[2], floor=2),
+             "state": "complete", "status": wc.FROM_DRAWINGS, "lf_by_type": {WT: 10.0}, "lf_total": 10.0}
+    t = {"apartments": 0, "floors": [floor]}
     out = wc.takeoff_text(t, deck)
     assert any(why in x and "square feet" in x.lower() for x in out), out
 

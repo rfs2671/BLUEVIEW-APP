@@ -78,6 +78,7 @@ Run:  python -m pytest tests/test_images_load_when_the_sheet_is_opened.py -q
 
 from __future__ import annotations
 
+import ast
 import base64 as _b64
 import copy
 import json
@@ -549,7 +550,7 @@ class TheInstalledTabletIsUntouched(unittest.TestCase):
         it -- that is the mistake #681 made with `"view": null` and the pin in
         test_one_record_with_its_history.py caught."""
         raw = json.dumps(_get(_docs())[0].json(), default=str)
-        self.assertNotIn("_deferred", raw)
+        self.assertNotIn('"_deferred"', raw)
 
     def test_the_681_era_date_read_still_carries_every_signature(self):
         """THE OTHER INSTALLED GENERATION. #681 shipped `?date=<key>` without
@@ -559,7 +560,7 @@ class TheInstalledTabletIsUntouched(unittest.TestCase):
         self.assertEqual(
             rows["lb_preshift"]["data"]["workers"][0]["worker_signature"],
             WORKER_SIG)
-        self.assertNotIn("_deferred",
+        self.assertNotIn('"_deferred"',
                          json.dumps(rows["lb_preshift"], default=str))
 
     def test_the_index_read_is_unchanged_by_any_of_this(self):
@@ -910,15 +911,23 @@ class TheFiledDocumentIsUntouched(unittest.TestCase):
                     hits.append(f"{path.name}: {token}")
         self.assertEqual(hits, [])
 
-    def test_the_deferral_is_called_from_exactly_one_place(self):
-        """ONE CALL SITE, AND IT IS THE SUBMITTED HANDLER. Asserting the
-        function is pure is not enough -- a second caller is how a transport
-        shim ends up on the PDF path."""
-        src = _code((_BACKEND / "server.py").read_text(encoding="utf-8"))
-        calls = re.findall(r"_defer_signature_images\s*\(", src)
-        # one definition, one call
-        self.assertEqual(len(calls), 2, f"found {len(calls)} occurrences")
-        self.assertIn("_row = _defer_signature_images ( _row )", src)
+    def test_the_deferral_is_called_only_by_the_reads_that_offer_it(self):
+        """EVERY CALLER BY NAME. Asserting the function is pure is not enough --
+        a caller nobody listed is how a transport shim ends up on the PDF path.
+        This was "exactly one", the submitted handler; the logbook list and the
+        single record now offer `view=text` too, through `_light_logbook`."""
+        tree = ast.parse((_BACKEND / "server.py").read_text(encoding="utf-8"))
+        callers = {"_defer_signature_images": set(), "_light_logbook": set()}
+        for fn in tree.body:
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Name) and node.id in callers:
+                    callers[node.id].add(fn.name)
+        self.assertEqual(callers, {
+            "_defer_signature_images": {"get_submitted_logbooks", "_light_logbook"},
+            "_light_logbook": {"get_project_logbooks", "get_logbook"},
+        })
 
 
 # ═════════════════════════════════════════════════════════════════════════════

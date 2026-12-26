@@ -31,7 +31,7 @@ NOW = datetime(2026, 12, 14, tzinfo=timezone.utc)
 #: carries the numbers the gate re-reads
 GOOD = {"anchors": 209, "best_peak_anchors": 209, "second_peak_anchors": 80, "margin": 2.6,
         "corners_arch": 900, "corners_other": 800, "anchor_fraction": 0.26, "usable": True,
-        "wall_share_best": 0.71, "wall_share_second": 0.22, "wall_check": True}
+        "wall_share_best": 0.71, "wall_share_second": 0.22, "wall_check": True, "independently_confirmed": True}
 
 S_TITLE = "4TH FLOOR FRAMING PLAN"
 P_TITLE = "FOURTH FLOOR SANITARY & STORM PLAN"
@@ -76,8 +76,8 @@ class TheGateKeepsAGoodPair(unittest.TestCase):
         self.assertEqual(res["summary"]["pairs_refused"], 0)
         it = (res["flags"] + res["within_tolerance"])[0]
         self.assertEqual(it["pair_basis"]["level"], "FLOOR_4")
-        self.assertIn("independent wall check", it["pair_basis"]["s_basis"])
-        self.assertIn("no independent drawing check", it["pair_basis"]["p_basis"])
+        self.assertIn("walls standing in the architect's", it["pair_basis"]["s_basis"])
+        self.assertIn("a second reading of both drawings", it["pair_basis"]["p_basis"])
 
 
 class TheWrongPairMustRefuse(unittest.TestCase):
@@ -114,7 +114,7 @@ class TheWrongPairMustRefuse(unittest.TestCase):
     def test_a_title_that_names_no_level_is_refused_not_guessed(self):
         res = C.check_gated(srows(s_title="FRAMING PLAN"), plumbing(), pages(s_title="FRAMING PLAN"))
         self.assertEqual(res["flags"] + res["within_tolerance"], [])
-        self.assertIn("does not name one level", [n for n in res["not_checked"]
+        self.assertIn("does not say plainly which floor it is", [n for n in res["not_checked"]
                                                   if n["what"] == "structure pair"][0]["reason"])
 
     def test_a_plumbing_sheet_absent_from_the_index_cannot_be_shown_to_belong(self):
@@ -123,8 +123,8 @@ class TheWrongPairMustRefuse(unittest.TestCase):
         self.assertIn("not in the track's index", [n for n in res["not_checked"]
                                                   if n["what"] == "plumbing pair"][0]["reason"])
 
-    def test_a_pair_that_breaks_the_tracks_series_offset_is_refused(self):
-        """Titles agree (FLOOR_2 both) but the sheets sit at another offset than the others."""
+    def test_a_pair_whose_number_contradicts_its_title_is_refused(self):
+        """Titles agree (FLOOR_2 both) but the sheet stands after the third and the fourth floor of its series."""
         rows = srows() + srows(a="a101", a_title="SECOND FLOOR PLAN", a_sheet="A-101.00", s_title="2ND FLOOR FRAMING PLAN", level="FLOOR_2")
         for r in rows[3:]:
             r["s_sheet"] = dict(r["s_sheet"], page_id="s106", sheet_number="S-106.00")    # S-106 on A-101: +5
@@ -138,7 +138,8 @@ class TheWrongPairMustRefuse(unittest.TestCase):
         g = C.pair_gate(rows, [], pages() + extra)
         why = [n["reason"] for n in g["refused"]]
         self.assertEqual(len(why), 1, why)
-        self.assertIn("S-106.00 pairs with A-101.00 at +5", why[0])
+        self.assertIn("S-106.00 prints", why[0])
+        self.assertIn("its number contradicts its title", why[0])
         self.assertEqual(len(g["structure"]), 6)
 
 

@@ -270,6 +270,7 @@ class TheScheduleQuantityIsReadAtQuestionTime(unittest.TestCase):
         _present()
         from tests.test_a_located_count_is_complete_or_refused import _search, _schedule
         sched = _schedule(PTAC, ["PTAC-1", "PTAC-2"])
+        sched["tier"] = "schedule_cell"     # the page's own text: only such a schedule's QTY is used
         sched["payload"]["columns"] = [{"header": "UNIT NO.", "role": "identifier"},
                                        {"header": "QTY", "role": "quantity"}]
         sched["payload"]["rows"] = [["PTAC-1", "21"], ["PTAC-2", "9"]]

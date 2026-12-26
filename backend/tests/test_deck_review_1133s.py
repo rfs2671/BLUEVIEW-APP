@@ -129,7 +129,7 @@ def test_a_figure_seen_but_not_read_is_an_it_could_be_choice_on_the_open_questio
     for text in ('CONCRETE COVER: 1 1/2"', 'WALLS 12" THK. U.O.N.', '10" AT CORE ONLY'):
         j = J().build([head(), at(text, 100, 116, 150)])
         pq = j.screen()[0]
-        assert not pq["one_figure"] and pq["question"] == "The 2nd floor: how thick is the slab?", pq["question"]
+        assert not pq["one_figure"] and pq["question"] == "The 2nd floor: how thick is the slab over it?", pq["question"]
         assert [o["label"].startswith("It could be ") and o["label"].endswith('" (seen near the note)') for o in pq["options"]] == [True]
 
 

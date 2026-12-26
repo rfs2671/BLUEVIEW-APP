@@ -65,6 +65,7 @@ import {
   insuranceExpiryState,
   formatInsuranceExpiryLong,
 } from '../src/utils/insuranceExpiry';
+import { backOr } from '../src/utils/goBack';
 
 const INSURANCE_LABELS = {
   general_liability: 'General Liability',
@@ -633,7 +634,7 @@ export default function SettingsScreen() {
 
         {/* Header — no logout here; sign out lives at the bottom of the page */}
         <View style={s.header}>
-          <Pressable onPress={() => router.back()} style={s.backBtn}>
+          <Pressable onPress={() => backOr(router, '/')} style={s.backBtn}>
             <ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />
           </Pressable>
           <Text style={s.headerTitle}>Settings</Text>

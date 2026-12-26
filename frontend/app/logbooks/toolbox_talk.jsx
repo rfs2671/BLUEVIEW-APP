@@ -43,6 +43,7 @@ import { spacing, borderRadius, outdoor, touchTarget } from '../../src/styles/th
 import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatureAffirmed';
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * TOOL BOX TALK — NYC DOB §3301.12.3 / OSHA 29 CFR 1926.21 — on the shared
@@ -310,7 +311,7 @@ export default function ToolboxTalkLog() {
         //
         // The fetch is unconditional now; what differs is what to do with it.
         const [fresh, notif] = await Promise.all([
-          logbooksAPI.getCheckinsForDate(projectId, date).catch(() => null),
+          logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => null),
           logbooksAPI.getNotifications(projectId).catch(() => null),
         ]);
         setWeeklyMissing(notif?.missing_toolbox_talk || []);
@@ -335,7 +336,7 @@ export default function ToolboxTalkLog() {
 
       const [projectData, checkins, existingLogs, notif] = await Promise.all([
         projectsAPI.getById(projectId).catch(() => null),
-        logbooksAPI.getCheckinsForDate(projectId, date).catch(() => []),
+        logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => []),
         logbooksAPI.getByProject(projectId, LOG_TYPE, date).catch(() => []),
         logbooksAPI.getNotifications(projectId).catch(() => null),
       ]);
@@ -654,7 +655,7 @@ export default function ToolboxTalkLog() {
         t('submittedTitle'),
         savedId ? t('submittedBody') : t('submittedOfflineBody'),
       );
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

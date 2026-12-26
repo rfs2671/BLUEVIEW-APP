@@ -442,3 +442,15 @@ def test_a_failed_or_short_wall_read_hides_no_floor(read, mode):
             got = [x["floor"] for x in s.listed()["no_slab"]]
         assert f.hits, read[0]
     assert got == everyone, (got, everyone)
+
+
+def test_wall_rows_read_again_have_the_slab_questions_made_again():
+    """A wall type drawn to the slab may be told by the wall rows alone (server._deck_build): what was built before them
+    is not served after them."""
+    s = _answered()
+    with patch.object(server, "db", s.db):
+        before = asyncio.run(server._deck_fingerprint(s.pid))
+        assert asyncio.run(server._deck_fingerprint(s.pid)) == before
+        s.db[plan_walls.COLLECTION].docs.append({"_id": ObjectId(), "project_id": s.pid, "created_at": "2027-01-02",
+                                                 "payload": {"kind": "wall_type"}})
+        assert asyncio.run(server._deck_fingerprint(s.pid)) != before

@@ -63,6 +63,11 @@ AFFIRMED = {"paths": [[{"x": 1, "y": 1}]], "affirmed": True,
             "affirmedAt": "2026-08-25T18:43:00Z", "signerName": "Michael Cespedes"}
 
 
+def _signed_again(n):
+    """Another tap: the same credential, affirmed at another moment."""
+    return {**AFFIRMED, "affirmedAt": f"2026-08-25T18:{43 + n}:00Z"}
+
+
 class FakeLogbooks:
     """A tiny store that answers find_one by evaluating the dedupe filter.
 
@@ -189,7 +194,7 @@ class TheLoopIsClosed(unittest.TestCase):
         with self.assertRaises(HTTPException) as c:
             _create(store, log_type="subcontractor_orientation", project_id="projA",
                     date="2026-08-25", worker_id=WORKER, status="submitted",
-                    signature=AFFIRMED)
+                    signature=_signed_again(1))
         self.assertEqual(c.exception.status_code, 423)
         self.assertEqual(len(_orientations(store, WORKER)), 1,
                          "a second orientation was inserted for the same worker")
@@ -206,7 +211,7 @@ class TheLoopIsClosed(unittest.TestCase):
             try:
                 _create(store, log_type="subcontractor_orientation", project_id="projA",
                         date="2026-08-25", worker_id=WORKER, status="submitted",
-                        signature=AFFIRMED)
+                        signature=_signed_again(_ + 1))
             except HTTPException as e:
                 self.assertEqual(e.status_code, 423)
                 refused += 1
@@ -224,9 +229,19 @@ class TheLoopIsClosed(unittest.TestCase):
         with self.assertRaises(HTTPException) as c:
             _create(store, log_type="subcontractor_orientation", project_id="projA",
                     date="2026-08-26", worker_id=WORKER, status="submitted",
-                    signature=AFFIRMED)
+                    signature=_signed_again(1))
         self.assertEqual(c.exception.status_code, 423)
         self.assertEqual(len(_orientations(store, WORKER)), 1)
+
+    def test_ONE_tap_sent_again_is_the_same_record(self):
+        """Its answer was lost, so the phone sends it once more: the same
+        signing act and the same content. Not a second one, and no refusal."""
+        store = FakeLogbooks()
+        for _ in range(3):
+            _create(store, log_type="subcontractor_orientation", project_id="projA",
+                    date="2026-08-25", worker_id=WORKER, status="submitted",
+                    signature=AFFIRMED)
+        self.assertEqual(len(store.docs), 1)
 
     def test_an_unlocked_draft_still_UPSERTS_rather_than_duplicating(self):
         """Unchanged behaviour, and the ordinary path: a draft edited twice is

@@ -37,8 +37,8 @@ export default function ModelViewer({ url, fileName }) {
     try {
       const token = await getToken();
       const base = apiClient.defaults.baseURL || '';
-      const name = (fileName || 'model.glb').replace(/[^A-Za-z0-9._-]+/g, '_');
-      const target = `${FileSystem.cacheDirectory}${name}`;
+      const name = fileName || 'model.glb';              // already a safe file name (planWords.downloadName)
+      const target = `${FileSystem.cacheDirectory}${encodeURIComponent(name)}`;
       const { uri, status } = await FileSystem.downloadAsync(`${base}${url}`, target,
         { headers: { Authorization: `Bearer ${token}` } });
       if (status === 404) { setState('unavailable'); return; }

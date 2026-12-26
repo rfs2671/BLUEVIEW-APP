@@ -7,6 +7,7 @@ import ZoomPicture from './ZoomPicture';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
+import { wordColumn } from '../styles/wordWidth';
 import {
   orderedFindings, sectionTitle, sectionIntro, comparedLine, pictureButton, placeCaption, isGroup,
 } from '../utils/drawingsDisagree';
@@ -68,8 +69,8 @@ function Finding({ projectId, f }) {
   );
 }
 
-// `again`: loads once more when it changes, and keeps what it shows until the answer comes.
-export default function DrawingsDisagree({ projectId, allowed, again }) {
+// `again` goes up when the drawings were read again, or something was answered: the list is asked for once more.
+function DrawingsDisagree({ projectId, allowed, again = 0 }) {
   const { colors } = useTheme();
   const [data, setData] = useState(null);
   const [unread, setUnread] = useState('');       // the server could not compare just now: said, never shown as nothing
@@ -109,8 +110,8 @@ export default function DrawingsDisagree({ projectId, allowed, again }) {
 const styles = StyleSheet.create({
   gap: { marginBottom: spacing.md },
   pad: { padding: spacing.md, gap: spacing.md },
-  head: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  intro: { flex: 1, fontSize: 18, lineHeight: 26, fontWeight: '600' },
+  head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
+  intro: { ...wordColumn(150), fontSize: 18, lineHeight: 26, fontWeight: '600' },
   finding: { borderRadius: 14, padding: spacing.md, gap: spacing.md },
   sentence: { fontSize: 18, lineHeight: 27 },
   pics: { gap: spacing.md },
@@ -118,3 +119,6 @@ const styles = StyleSheet.create({
   caption: { fontSize: 16, lineHeight: 24, fontWeight: '700' },
   small: { fontSize: 16, lineHeight: 24 },
 });
+
+// Drawn again when it is given something else, not with every tap on the page around it.
+export default React.memo(DrawingsDisagree);

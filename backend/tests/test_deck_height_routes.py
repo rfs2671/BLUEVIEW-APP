@@ -210,7 +210,7 @@ class WhenTheDrawingsChange(unittest.TestCase):
         for q in qs[:2]:                                                                   # floors 1 and 7: one question each
             run(h.send("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": "o1"}))
         again = run(h.again("admin", "GET", "deck-height-questions")).json()["questions"]
-        self.assertEqual([q["answer"] for q in again], [None, "yes", "yes"])             # the proposal waits
+        self.assertEqual([q["answer"] for q in again], ["yes", "yes", None])             # what is saved, then the proposal that waits
         # the drawings change: the architect's slab now prints 9" - and the plan_records of the project change with it
         h.slabs = [dict(r, quote=r["quote"].replace('8.5"', '9"')) if r["record_type"] == "schedule" else r for r in U.SLABS]
         h.db["plan_records"].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "quote": "y", "created_at": "2026-12-18"})
@@ -569,7 +569,7 @@ class AKeptHeightTheDrawingsNoLongerOfferIsShownAndConfirmable(unittest.TestCase
         self.assertEqual(q["answer"], "yes")
         picked = next(o for o in q["options"] if o["id"] == q["picked_option"])
         self.assertEqual(picked["label"], '7" slab')
-        self.assertTrue(picked["detail"].startswith("Your earlier answer. Walls would be "), picked["detail"])
+        self.assertTrue(picked["detail"].startswith("Walls would be "), picked["detail"])
         r = run(h.again("admin", "POST", f"deck-height-questions/{q['id']}/answer", json={"choice": picked["id"]}))
         self.assertEqual(r.status_code, 200, r.text[:200])
         self.assertEqual(r.json()["picked"], "9'-9\"")

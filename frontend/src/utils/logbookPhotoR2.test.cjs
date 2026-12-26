@@ -107,6 +107,7 @@ function loadDrafts({ copyFails = false, upload = null, store = {} } = {}) {
   env.stampDraftOwner = loadEsm('src/utils/accountQueues.js', {
     stubs: { '@react-native-async-storage/async-storage': env.AsyncStorage },
   }).stampDraftOwner;
+  env.inTurn = loadEsm('src/utils/inTurn.js').inTurn;
   // eslint-disable-next-line no-new-func
   const mod = new Function('__env', `
     const AsyncStorage = __env.AsyncStorage;
@@ -117,6 +118,7 @@ function loadDrafts({ copyFails = false, upload = null, store = {} } = {}) {
     const FormData = __env.FormData;
     const fetch = __env.fetch;
     const stampDraftOwner = __env.stampDraftOwner;
+    const inTurn = __env.inTurn;
     ${strip(draftsSrc)}
     return {
       persistPhoto, persistActivityPhotos, hasDurableCopy, photoPersistError,
@@ -444,7 +446,7 @@ section('persistPhoto NO LONGER FAILS SILENTLY');
     const posted = [];
     const uploads = [];
     let pendingCleared = 0;
-    const draft = {
+    let draft = {
       data: { activities: [{ activity_id: 'act_1', photos: [
         { id: 'cap_1', uri: 'file:///docs/1.jpg' },
       ] }] },
@@ -473,7 +475,8 @@ section('persistPhoto NO LONGER FAILS SILENTLY');
           readDraft: async () => draft,
           setDraftBackendId: async () => {},
           clearPending: async () => { pendingCleared += 1; },
-          writeDraft: async () => true,
+          markPending: async () => {},
+          writeDraft: async (_k, patch) => { draft = { ...draft, ...patch }; return true; },
           uploadPendingActivityPhotos: async (projectId, activities) => {
             uploads.push(projectId);
             return {
@@ -518,6 +521,7 @@ section('persistPhoto NO LONGER FAILS SILENTLY');
           readDraft: async () => draft,
           setDraftBackendId: async () => {},
           clearPending: async () => { pendingCleared += 1; },
+          markPending: async () => {},
           writeDraft: async () => true,
           uploadPendingActivityPhotos: async (p, acts) => ({
             activities: acts, uploaded: 0, remaining: 1, offline: true,

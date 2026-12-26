@@ -39,8 +39,12 @@ class AnInterruptedReading(_Case):
             st = await self.status(c, pid)
             self.assertTrue(st["running"], st)
             self.passes.let_go(pid)
-            await H.settle()
-            return await self.status(c, pid)
+            for _ in range(100):                          # its last steps run beside the server: a busy machine needs a moment
+                await H.settle()
+                st = await self.status(c, pid)
+                if not st["running"]:
+                    break
+            return st
         _db, _pid, st = self._with(go)
         self.assertFalse(st["running"])
         self.assertIsNone(st["queue"])

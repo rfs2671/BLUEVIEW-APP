@@ -11,15 +11,33 @@
  *   • OFFLINE / unreachable  -> say so, or serve cache. NEVER an empty state.
  *   • a real server response -> the empty state is honest.
  *
- * How we tell them apart: axios rejects with NO `error.response` when the
- * request never reached a server (DNS/socket/timeout/airplane mode). If a
- * response object exists, the server answered — that is not an offline error.
+ * How we tell them apart: AN ANSWER HAS A STATUS. A timeout is rejected with no
+ * `error.response`. A dead radio (airplane mode, DNS, a dropped socket) is
+ * rejected with one: axios 0.27 hands over the request itself in its place
+ * (lib/adapters/xhr.js, handleError), and its status is 0. That is nobody's
+ * answer, and reading it as one told a man with no signal that the server had
+ * failed.
  */
+
+const answerOf = (error) => (error?.response && error.response.status !== 0 ? error.response : null);
+
+/**
+ * NOT NOW, which is not no: the session ended (401), it took too long (408),
+ * too many at once (429). The server did not look at what was sent.
+ */
+const NOT_NOW = new Set([401, 408, 429]);
+export const isNotNow = (error) => NOT_NOW.has(answerOf(error)?.status);
+
+/** The server looked at it and said no. The same again gets the same answer. */
+export function isRefusal(error) {
+  const status = answerOf(error)?.status;
+  return typeof status === 'number' && status >= 400 && status < 500 && !NOT_NOW.has(status);
+}
 
 export function isOfflineError(error) {
   if (!error) return false;
   // A server answered (4xx/5xx) — not an offline failure.
-  if (error.response) return false;
+  if (answerOf(error)) return false;
   const code = error.code || '';
   if (code === 'ERR_NETWORK' || code === 'ECONNABORTED' || code === 'ETIMEDOUT') return true;
   const msg = String(error.message || '').toLowerCase();

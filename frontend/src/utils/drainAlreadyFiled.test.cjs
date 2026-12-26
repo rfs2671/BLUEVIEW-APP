@@ -66,6 +66,7 @@ function makeEnv({ backendId = null, rejection } = {}) {
       }),
       setDraftBackendId: async () => {},
       clearPending: async (k) => { calls.cleared.push(k); },
+      markPending: async () => {},
       logbooksAPI: {
         create: async (body) => {
           calls.created.push(body);
@@ -97,6 +98,7 @@ function loadDraftSync(env) {
         readDraft: env.readDraft,
         setDraftBackendId: env.setDraftBackendId,
         clearPending: env.clearPending,
+        markPending: async () => {},
         writeDraft: async () => true,
         uploadPendingActivityPhotos: async (_p, acts) => ({
           uploaded: 0, remaining: 0, activities: acts,

@@ -76,7 +76,9 @@ class ThePassWritesWhatTheStepReturns(G._Route):
             # plus the rows with their S->A residuals for the clash step); this stands in for it
             from lib import plan_clash as _clash
 
-            def structure_pass(tracks, open_page, *, project_id, company_id=None):
+            def structure_pass(tracks, open_page, *, project_id, company_id=None, tick=None):
+                self.assertTrue(callable(tick), "the step must be able to say how far it is: it takes minutes")
+                tick(0, 3)
                 return dict(pass_rows(tracks, open_page, project_id=project_id, company_id=company_id),
                             clash_input=[])
             st.enter_context(patch.object(_clash, "structure_pass", structure_pass))

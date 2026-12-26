@@ -360,6 +360,9 @@ class RunPassCallsTheReader(unittest.TestCase):
         self.assertTrue(hasattr(gp, "mech_scale"), "the glyph pass reads no mechanical scale")
         tree = ast.parse(textwrap.dedent(inspect.getsource(gp.run_pass)))
         found = False
+        # the result of the call, or the name it was put in: the call stands in a step that a failure of one sheet does not leave
+        named = {t.id for a in ast.walk(tree) if isinstance(a, ast.Assign) and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                 and c.func.id == "mech_scale" for c in ast.walk(a.value)) for t in a.targets if isinstance(t, ast.Name)}
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "append" and node.args):
@@ -367,8 +370,8 @@ class RunPassCallsTheReader(unittest.TestCase):
             tgt, arg = node.func.value, node.args[0]
             if (isinstance(tgt, ast.Subscript) and isinstance(tgt.slice, ast.Constant)
                     and tgt.slice.value == "mech_scales"
-                    and isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
-                    and arg.func.id == "mech_scale"):
+                    and (isinstance(arg, ast.Name) and arg.id in named
+                         or isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id == "mech_scale")):
                 found = True
         self.assertTrue(found, 'run_pass never appends mech_scale(...) to summary["mech_scales"]')
 

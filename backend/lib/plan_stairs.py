@@ -821,12 +821,13 @@ def evidence_of(s: dict) -> List[str]:
     return ev
 
 
-def stair_rows(result: Dict[str, Any], page: Dict[str, Any], *, track: Optional[str] = None) -> List[Dict[str, Any]]:
+def stair_rows(result: Dict[str, Any], page: Dict[str, Any], *, track: Optional[str] = None,
+               beside: Sequence[Optional[str]] = ()) -> List[Dict[str, Any]]:
     """The rows one plan writes: `stair` (status read: outline and treads drawn; label_only: a printed name, no
     outline), `stair_refused` (a label with no flight, a name that names two stairs, a viewport whose scale did not
     verify) and `stair_refused_sheet` (the whole sheet). Every row says its track and cites its page."""
     from lib import plan_walls
-    floor = plan_walls.floor_of(page.get("sheet_title"))
+    floor = plan_walls.floor_of(page.get("sheet_title"), beside)
     base = {k: page.get(k) for k in CITE}
 
     def row(kind, status, **payload):
@@ -890,7 +891,8 @@ def floor_stair_rows(floors: Sequence[Dict[str, Any]], open_page, *, track: str 
     rows: List[Dict[str, Any]] = []
     notes: List[str] = []
     seen = set()
-    for page in [f["arch_p"] for f in floors] + list(others):
+    todo = [f["arch_p"] for f in floors] + list(others)
+    for page in todo:
         key = page.get("page_id") or (page.get("file_id"), page.get("page_number"))
         if key in seen:
             continue
@@ -910,7 +912,7 @@ def floor_stair_rows(floors: Sequence[Dict[str, Any]], open_page, *, track: str 
                     pg.close()
                 except Exception:
                     pass
-        got = stair_rows(res, page, track=track)
+        got = stair_rows(res, page, track=track, beside=[p.get("sheet_title") for p in todo])
         rows += got
         n_read = sum(1 for r in got if r["status"] == PROVEN)
         notes.append(f"{sheet}: {n_read} stair(s) read, {sum(1 for r in got if r['status'] == LABEL_ONLY)} label only, "

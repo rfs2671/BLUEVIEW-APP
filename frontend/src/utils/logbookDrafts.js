@@ -4,6 +4,22 @@ import * as FileSystem from 'expo-file-system/legacy';
 import apiClient from './api';
 import { isOfflineError } from './offlineState';
 import { stampDraftOwner } from './accountQueues';
+import { inTurn } from './inTurn';
+
+/** Change a stored list, and get it back as it then is. Throws if it cannot be kept. */
+export const changeStoredList = (key, change) => inTurn(key, async () => {
+  const raw = await AsyncStorage.getItem(key); // could not be read: thrown, never taken for an empty list
+  let list = null;
+  try { list = JSON.parse(raw); } catch (_e) { /* not a list any more: start again */ }
+  if (!Array.isArray(list)) list = [];
+  const next = change(list);
+  if (next !== list) await AsyncStorage.setItem(key, JSON.stringify(next));
+  return next;
+});
+
+/** A number for "when", never the same twice: later is always larger. */
+let _stamp = 0;
+export const nextStamp = () => { _stamp = Math.max(_stamp + 1, Date.now()); return _stamp; };
 
 // ── Persistent photos for offline drafts ────────────────────────────────────
 // Captured photos land in the OS cache dir (ImageManipulator / picker), which
@@ -189,7 +205,7 @@ export async function readDraft(key) {
  * The RETURN VALUE is still the contract (the submit paths branch on it); this
  * is so the failure can be recognised in a log, not inferred from its effects.
  */
-export async function writeDraft(key, patch) {
+export const writeDraft = (key, patch) => inTurn(key, async () => {
   try {
     const prev = await readDraft(key);
     // Tier 1 (1): a FINALIZED (locked) log is immutable — the offline draft store
@@ -239,7 +255,7 @@ export async function writeDraft(key, patch) {
     console.warn('[logbookDrafts] writeDraft FAILED for', key, '—', e?.message || e);
     return false;
   }
-}
+});
 
 /** Bind the server document id onto the local draft after a successful push. */
 export async function setDraftBackendId(key, backendId) {
@@ -276,27 +292,46 @@ export async function discardFinalizedDraft(key) {
   }
 }
 
+/**
+ * Delete a draft nobody signed. One that carries a signature is left where it
+ * is and returned: only the draft itself knows, a card on a screen may be old.
+ */
+export const discardUnsignedDraft = (key) => inTurn(key, async () => {
+  const draft = await readDraft(key);
+  if (draft?.cp_signature) return draft;
+  await discardFinalizedDraft(key);
+  return null;
+});
+
+/**
+ * One man can have two records in one day: the first was filed, the office
+ * deleted it, and he registered again. Both use this key. The signed draft of
+ * the first is kept under its own record's id, out of the way of `id`. Not
+ * while it waits to be sent.
+ */
+export const setAsideOtherRecord = (key, id) => inTurn(key, async () => {
+  try {
+    const draft = await readDraft(key);
+    if (!id || !draft?.cp_signature || !draft.backend_id || draft.backend_id === id) return;
+    if ((JSON.parse(await AsyncStorage.getItem(PENDING_KEY)) || []).includes(key)) return;
+    await AsyncStorage.setItem(`${key}:${draft.backend_id}`, await AsyncStorage.getItem(key));
+    await AsyncStorage.removeItem(key);
+  } catch (_e) { /* it stays where it is */ }
+});
+
 // ── pending-push index (Phase B drains this; Phase A only records) ──────────
 
 export async function markPending(key) {
   try {
-    const raw = await AsyncStorage.getItem(PENDING_KEY);
-    const list = raw ? JSON.parse(raw) : [];
-    if (!list.includes(key)) {
-      list.push(key);
-      await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(list));
-    }
+    await changeStoredList(PENDING_KEY, (list) => (list.includes(key) ? list : [...list, key]));
   } catch (_e) { /* non-fatal — the draft itself is already safe locally */ }
   // WHO queued this push. The reconnect drain sends it under nobody else.
-  await stampDraftOwner(key);
+  await inTurn('draft owner', () => stampDraftOwner(key));
 }
 
 export async function clearPending(key) {
   try {
-    const raw = await AsyncStorage.getItem(PENDING_KEY);
-    if (!raw) return;
-    const list = JSON.parse(raw).filter((k) => k !== key);
-    await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(list));
+    await changeStoredList(PENDING_KEY, (list) => (list.includes(key) ? list.filter((k) => k !== key) : list));
   } catch (_e) { /* non-fatal */ }
 }
 

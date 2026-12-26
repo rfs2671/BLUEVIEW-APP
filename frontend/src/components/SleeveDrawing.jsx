@@ -1,0 +1,454 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
+import { ChevronDown, ChevronUp, Download, FileSpreadsheet, FileText, PencilRuler } from 'lucide-react-native';
+import Text from './PlanText';
+import { PlanButton, StatusPill, Segmented, useWash } from './PlanUI';
+import ZoomPicture from './ZoomPicture';
+import { planToolsAPI } from '../utils/api';
+import { useTheme } from '../context/ThemeContext';
+import { spacing } from '../styles/theme';
+import {
+  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, isStale, noFloorSheets, outletLine, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
+} from '../utils/sleeveDrawing';
+
+// Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
+// what an engineer must decide, what the plans do not say, and the files. The server makes the drawing (backend lib/plan_sleeve_sheet.py) from what the
+// reading kept; this only shows it. For somebody who has never used an app: every word 16 points or more, every tap 48 or more.
+
+const FEW = 6;
+const EMPTY = { state: 'loading', uri: '', width: 0, height: 0, pages: 1, title: '' };
+
+function Fold({ title, children, start = false }) {
+  const { colors } = useTheme();
+  const wash = useWash();
+  const [open, setOpen] = useState(start);
+  return (
+    <View style={[styles.fold, { backgroundColor: wash }]}>
+      <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.foldHead}>
+        <Text style={[styles.label, styles.grow, { color: colors.text.primary }]}>{title}</Text>
+        {open ? <ChevronUp size={22} color={colors.text.secondary} /> : <ChevronDown size={22} color={colors.text.secondary} />}
+      </Pressable>
+      {open ? <View style={styles.foldBody}>{children}</View> : null}
+    </View>
+  );
+}
+
+// One picture of the floor. The sharp one is fetched only when somebody opens it.
+function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, onPages, maxHeight }) {
+  const { colors } = useTheme();
+  const [img, setImg] = useState(EMPTY);
+  const [sharp, setSharp] = useState('');
+  const [tries, setTries] = useState(0);
+  const live = useRef(0);
+  useEffect(() => {
+    const mine = (live.current += 1);
+    setImg(EMPTY);
+    setSharp('');
+    planToolsAPI.sleevePicture(projectId, floor, { set, view, page })
+      .then((r) => { if (mine === live.current) { setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height, title: r.title }); if (onPages) onPages(r.pages || 1); } })
+      .catch(() => { if (mine === live.current) setImg({ ...EMPTY, state: 'failed' }); });
+    return () => { live.current += 1; };
+  }, [projectId, floor, set, view, page, rev, tries, onPages]);
+  const wanted = useRef('');
+  const getSharp = () => {
+    const mine = live.current;
+    if (sharp || wanted.current === img.uri) return;
+    wanted.current = img.uri;
+    planToolsAPI.sleevePicture(projectId, floor, { set, view, page, large: true })
+      .then((r) => { if (mine === live.current) setSharp(r.image); }).catch(() => { wanted.current = ''; });
+  };
+  if (img.state === 'failed') {
+    return (
+      <View style={styles.gap}>
+        <Text style={[styles.body, { color: colors.text.primary }]}>The picture did not come.</Text>
+        <PlanButton title="Try again" onPress={() => setTries((t) => t + 1)} style={styles.left} />
+      </View>
+    );
+  }
+  return (
+    <ZoomPicture uri={img.uri} bigUri={sharp} onOpen={getSharp} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} startZoom={2} startMiddle
+                 label={label} bigName={bigName} waiting="Drawing the sheet..." title={label} />
+  );
+}
+
+const ruleKey = (v) => `rule:${v == null ? 'own' : v}`;
+
+function RuleBox({ rule, busy, onPick, onCancel }) {
+  const { colors } = useTheme();
+  const wash = useWash();
+  return (
+    <View style={[styles.ask, { backgroundColor: wash }]}>
+      <Text style={[styles.askTitle, { color: colors.text.primary }]}>{RULE_TITLE}</Text>
+      <Text style={[styles.body, { color: colors.text.primary }]}>{ruleWhy(rule)}</Text>
+      <View style={styles.wrap}>
+        {ruleChoices(rule).map((c) => (
+          <View key={ruleKey(c.add_in)} style={styles.choice}>
+            <PlanButton big variant={c.suggested && rule.needed ? 'primary' : 'tonal'} selected={!rule.needed && ruleIs(rule, c.add_in)} title={c.label} hint={c.hint}
+                        busy={busy === ruleKey(c.add_in)} disabled={busy != null && busy !== ruleKey(c.add_in)} onPress={() => onPick(c.add_in)} />
+            {c.suggested ? <Text style={[styles.small, { color: colors.text.secondary }]}>{"The app's suggestion, not the engineer's"}</Text> : null}
+          </View>
+        ))}
+      </View>
+      {onCancel ? <PlanButton title="Keep it as it is" variant="plain" onPress={onCancel} style={styles.left} /> : null}
+    </View>
+  );
+}
+
+// "Which of these pipe ends go through the slab?" with the numbered picture, or one yes / no about one numbered place.
+function Question({ q, picture, busy, onAnswer }) {
+  const { colors } = useTheme();
+  const [picked, setPicked] = useState(() => new Set());
+  useEffect(() => { setPicked(new Set()); }, [q.shown]);      // other places: nothing of them is picked yet
+  const say = (value) => onAnswer(q.id, value, q.shown);
+  const flip = (id) => setPicked((s) => { const t = new Set(s); if (t.has(id)) t.delete(id); else t.add(id); return t; });
+  return (
+    <View style={styles.gap}>
+      <Text style={[styles.strong, { color: colors.text.primary }]}>{q.n ? `Place ${q.n} on the picture: ${q.text}` : q.text}</Text>
+      {q.why ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`Why we ask: ${q.why}.`}</Text> : null}
+      {picture}
+      {q.kind === 'ends' ? (
+        <>
+          <Text style={[styles.body, { color: colors.text.primary }]}>Tap the numbers that go through the slab.</Text>
+          <View style={styles.chips}>
+            {q.choices.map((c) => (
+              <PlanButton key={c.id} title={String(c.n)} hint={`Number ${c.n}, ${c.service}${picked.has(c.id) ? ', picked' : ''}`} selected={picked.has(c.id)}
+                          variant={picked.has(c.id) ? 'primary' : 'tonal'} onPress={() => flip(c.id)} style={styles.chip} disabled={busy} />
+            ))}
+          </View>
+          <View style={styles.wrap}>
+            <PlanButton big variant="primary" title={picked.size ? `Draw these ${picked.size}` : 'Draw the picked ones'} disabled={!picked.size} busy={busy} onPress={() => say(endsAnswer(q.choices, picked))} />
+            <PlanButton big title="All of them" disabled={busy} onPress={() => say('all')} />
+            <PlanButton big title="None of them" disabled={busy} onPress={() => say('none')} />
+          </View>
+        </>
+      ) : (
+        <View style={styles.wrap}>
+          <PlanButton big title="Yes" disabled={busy} onPress={() => say('yes')} style={styles.yes} hint={`Yes. ${q.text}`} />
+          <PlanButton big title="No" disabled={busy} onPress={() => say('no')} style={styles.yes} hint={`No. ${q.text}`} />
+          <PlanButton big title="Not sure" disabled={busy} onPress={() => say('not_sure')} style={styles.yes} hint={`Not sure, leave it to confirm. ${q.text}`} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function FileButton({ title, path, deliver, icon, variant, disabled, big = true }) {
+  const { colors } = useTheme();
+  const [s, setS] = useState({ busy: false, error: '' });
+  const go = async () => {
+    setS({ busy: true, error: '' });
+    try { await deliver(path); setS({ busy: false, error: '' }); } catch (e) { setS({ busy: false, error: fileErrorText(e) }); }
+  };
+  return (
+    <View style={styles.file}>
+      <PlanButton big={big} title={title} variant={variant} busy={s.busy} disabled={disabled} onPress={go} icon={icon} />
+      {s.error ? <Text style={[styles.small, { color: colors.status.error }]}>{s.error}</Text> : null}
+    </View>
+  );
+}
+
+/** `data`: the floors (list_payload); `set`: which drawings, or null for the server's first; `deliver(path)`: saves or shares a file;
+ *  `onChanged()`: a rule or an answer was saved, the floors are to be fetched again. */
+export default function SleeveDrawing({ projectId, data, set, from, online, deliver, onChanged }) {
+  const { colors } = useTheme();
+  const win = useWindowDimensions();
+  const [picked, setPicked] = useState(null);
+  const floors = data.floors || [];
+  const floor = floors.some((f) => f.key === picked) ? picked : firstFloor(floors);
+  const at = floors.find((f) => f.key === floor);
+  const [view, setView] = useState('plan');
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [saved, setSaved] = useState(0);
+  const rev = revisionOf(data, saved);      // a new reading, or something saved here: the floor and its pictures are fetched again
+  const [one, setOne] = useState({ state: 'loading', doc: null });
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState('');
+  const [change, setChange] = useState(false);
+  const [all, setAll] = useState(false);
+  const [tries, setTries] = useState(0);
+
+  useEffect(() => { setPage(1); setPages(1); setAll(false); setError(''); }, [floor, set, data.made_at]);
+  useEffect(() => {
+    let live = true;
+    setOne((o) => (o.doc && o.doc.key === floor ? o : { state: 'loading', doc: null }));
+    if (floor != null) {
+      planToolsAPI.sleeveFloor(projectId, floor, set).then((doc) => { if (live) setOne({ state: 'ok', doc }); })
+        .catch(() => { if (live) setOne({ state: 'failed', doc: null }); });
+    }
+    return () => { live = false; };
+  }, [projectId, floor, set, rev, tries]);
+  const gotPages = useCallback((k) => setPages(k), []);
+
+  const save = async (what, call) => {
+    setBusy(what);
+    setError('');
+    try {
+      await call();
+      setChange(false);
+      setSaved((r) => r + 1);
+      if (onChanged) await onChanged();
+    } catch (e) {
+      setError(saveErrorText(e));
+      if (isStale(e)) { setSaved((r) => r + 1); if (onChanged) await onChanged(); }      // the screen was older than the drawing: show what is there now
+    }
+    setBusy(null);
+  };
+  const pickRule = (v) => save(ruleKey(v), () => planToolsAPI.sleeveRule(projectId, v));
+  const answer = (id, value, shown) => save(id, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown));
+
+  const text = { color: colors.text.primary };
+  const quiet = { color: colors.text.secondary };
+  const rule = data.rule || {};
+  const doc = one.doc;
+  const drawn = !!(at && at.drawn);
+  const tall = Math.max(260, Math.min(720, Math.round(win.height * 0.72)));
+  const asks = doc ? doc.questions : [];
+  const placed = asks.some((q) => q.kind !== 'ends' && q.n);
+  const shown = doc ? (all ? doc.decide : doc.decide.slice(0, FEW)) : [];
+  const name = at ? cap(at.label) : '';
+
+  return (
+    <View style={styles.gapBig}>
+      <StatusPill tone="warn">{DRAFT_LINE}</StatusPill>
+      {from ? <Text style={[styles.body, text]}>{`From: ${from}`}</Text> : null}
+      {data.last_reading_failed ? <Text style={[styles.body, text]}>The last reading could not make this drawing. This one is from the reading before it.</Text> : null}
+      {noFloorSheets(data) ? <Text style={[styles.body, text]}>{noFloorSheets(data)}</Text> : null}
+      {floors.length ? <View style={styles.gap}>
+        <Text style={[styles.label, text]}>Which floor?</Text>
+        <Segmented label="Which floor?" value={floor} onChange={setPicked} options={floorOptions(floors)} minWidth={104} />
+        <Text style={[styles.body, text]}>{`${name}: ${floorLine(at)}`}</Text>
+      </View> : null}
+
+      {drawn ? (
+        <View style={styles.gap}>
+          <Segmented label="What to look at" value={view} onChange={(v) => { setView(v); setPage(1); }} minWidth={130} style={styles.views}
+                     options={[{ key: 'plan', label: 'The plan' }, { key: 'sheet', label: 'The whole sheet' }]} />
+          <FloorPicture projectId={projectId} floor={floor} set={set} view={view} page={view === 'sheet' ? page : 1} rev={rev} onPages={gotPages} maxHeight={tall}
+                        label={`${name}, sleeve drawing${view === 'sheet' && pages > 1 ? `, sheet ${page} of ${pages}` : ''}`} bigName="Make it bigger" />
+          {view === 'sheet' && pages > 1 ? (
+            <View style={styles.wrap}>
+              <PlanButton title="Sheet before" disabled={page <= 1} onPress={() => setPage(page - 1)} />
+              <Text style={[styles.label, styles.pageWord, text]}>{`Sheet ${page} of ${pages}`}</Text>
+              <PlanButton title="Next sheet" disabled={page >= pages} onPress={() => setPage(page + 1)} />
+            </View>
+          ) : null}
+        </View>
+      ) : doc && doc.reason ? (
+        <Text style={[styles.body, text]}>{`No plan of this floor could be drawn. ${cap(doc.reason)}.`}</Text>
+      ) : null}
+      {doc && drawn && doc.dims_why ? <Text style={[styles.body, text]}>{`No dimensions on this floor: ${doc.dims_why}. The sleeves are drawn, but cannot be measured from grid lines.`}</Text> : null}
+
+      {rule.needed || change ? <RuleBox rule={rule} busy={String(busy || '').startsWith('rule:') ? busy : null} onPick={pickRule} onCancel={change ? () => setChange(false) : null} />
+        : ruleLine(rule) ? (
+          <View style={styles.ruleRow}>
+            <Text style={[styles.body, styles.grow, text]}>{ruleLine(rule)}</Text>
+            <PlanButton title="Change" hint="Change the hole size" onPress={() => setChange(true)} />
+          </View>
+        ) : null}
+      {error ? <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.status.error }]}>{error}</Text> : null}
+
+      {floors.length ? <View style={styles.gap}>
+        <Text style={[styles.label, text]}>{`Download ${name}`}</Text>
+        <View style={styles.wrap}>
+          <FileButton title="PDF drawing" variant={rule.needed ? 'tonal' : 'primary'} path={filePath(floor, 'sheet.pdf', set)} deliver={deliver} disabled={!online} icon={(c) => <FileText size={20} color={c} />} />
+          <FileButton title="Excel list" path={filePath(floor, 'schedule.xlsx', set)} deliver={deliver} disabled={!online} icon={(c) => <FileSpreadsheet size={20} color={c} />} />
+          <FileButton title="CAD file (DXF)" path={filePath(floor, 'drawing.dxf', set)} deliver={deliver} disabled={!online || !drawn} icon={(c) => <PencilRuler size={20} color={c} />} />
+        </View>
+        {floors.length > 1 ? (
+          <View style={styles.wrap}>
+            <FileButton big={false} title="All floors, PDF" path={filePath(null, 'sheet.pdf', set)} deliver={deliver} disabled={!online} icon={(c) => <Download size={20} color={c} />} />
+            <FileButton big={false} title="All floors, Excel" path={filePath(null, 'schedule.xlsx', set)} deliver={deliver} disabled={!online} icon={(c) => <Download size={20} color={c} />} />
+          </View>
+        ) : null}
+        {!online ? <Text style={[styles.small, quiet]}>You are offline. Connect to the internet to download.</Text> : null}
+      </View> : null}
+
+      {one.state === 'failed' ? (
+        <View style={styles.gap}>
+          <Text style={[styles.body, text]}>The list for this floor did not come.</Text>
+          <PlanButton title="Try again" onPress={() => setTries((t) => t + 1)} style={styles.left} />
+        </View>
+      ) : floors.length && one.state === 'loading' ? <StatusPill tone="wait">{LIST_COMING}</StatusPill> : null}
+
+      {doc ? (
+        <>
+          {doc.decide.length ? (
+            <View style={styles.gap}>
+              <Text style={[styles.askTitle, text]}>{`An engineer must decide (${doc.decide.length})`}</Text>
+              <Text style={[styles.small, quiet]}>The numbers are the red triangles on the drawing.</Text>
+              {shown.map((t) => (
+                <View key={t.no} style={styles.decide}>
+                  <View style={[styles.no, { borderColor: colors.status.error }]}><Text style={[styles.noText, { color: colors.status.error }]}>{t.no}</Text></View>
+                  <Text selectable style={[styles.body, styles.grow, text]}>{t.text}</Text>
+                </View>
+              ))}
+              {doc.decide.length > FEW ? <PlanButton title={all ? 'Show fewer' : `Show all ${doc.decide.length}`} onPress={() => setAll((a) => !a)} style={styles.left} /> : null}
+            </View>
+          ) : null}
+          {drawn && doc.checked ? (
+            doc.checked.framing ? <Text style={[styles.body, text]}>{`${doc.checked.text} The engineer still has to check the whole drawing.`}</Text>
+              : <StatusPill tone="stop">{doc.checked.text}</StatusPill>
+          ) : null}
+          {doc.opening_notes && doc.opening_notes.length ? (
+            <View style={styles.gap}>
+              <Text style={[styles.label, text]}>What the structural plan says about openings</Text>
+              {doc.opening_notes.map((o) => <Text key={o.sheet + o.text} selectable style={[styles.body, text]}>{`${o.sheet}: "${o.text}"`}</Text>)}
+            </View>
+          ) : null}
+          {doc.confirm && doc.confirm.length ? (
+            <Fold title={`To confirm (${at ? at.confirm : doc.confirm.length})`} start>
+              <Text style={[styles.small, quiet]}>These sleeves have (?) on the drawing.</Text>
+              {doc.confirm.map((c) => (
+                <Text key={c.sleeves.join('-') + c.text} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${c.sleeves.length > 1 ? 'Sleeves' : 'Sleeve'} ${c.sleeves.join(', ')}: `}</Text>{`${cap(c.text)}.`}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+
+          {asks.length ? (
+            <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`}>
+              {placed ? <FloorPicture projectId={projectId} floor={floor} set={set} view="yes_no" page={1} rev={rev} label={`${name}, the places we ask about`} bigName="Make it bigger" maxHeight={tall} /> : null}
+              {asks.map((q) => (
+                <Question key={`${floor}:${q.id}`} q={q} busy={busy === q.id} onAnswer={answer}
+                          picture={q.kind === 'ends' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="ends" page={1} rev={rev} label={`${name}, the numbered pipe ends`} bigName="Make it bigger" maxHeight={tall} /> : null} />
+              ))}
+            </Fold>
+          ) : null}
+          {doc.answered.length ? (
+            <Fold title={`Answered (${doc.answered.length})`}>
+              {doc.answered.map((a) => (
+                <View key={a.id} style={styles.ruleRow}>
+                  <Text style={[styles.small, styles.grow, text]}>{answeredLine(a)}</Text>
+                  <PlanButton title="Ask me again" busy={busy === a.id} onPress={() => answer(a.id, null)} />
+                </View>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.not_placed.length ? (
+            <Fold title={`Not placed, and why (${at ? at.not_placed : doc.not_placed.length})`}>
+              {doc.not_placed.map((g, i) => (
+                <Text key={`${g.sheet}-${i}`} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${g.count > 1 ? `${g.count} pipes, ` : ''}${g.names.join(', ')}: `}</Text>{`${cap(g.reason)}.`}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.settled && doc.settled.length ? (
+            <Fold title={`Not through this slab (${doc.settled.reduce((k, g) => k + g.count, 0)})`}>
+              <Text style={[styles.small, quiet]}>Other ends of pipes, and pipes that start on this floor. They need no hole here.</Text>
+              {doc.settled.map((g, i) => (
+                <Text key={`${g.sheet}-${i}`} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${g.names.join(', ') || 'Pipe'}: `}</Text>{`${cap(g.reason)}.`}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.not_in && doc.not_in.length ? (
+            <Fold title="What is not in this drawing">
+              {doc.not_in.map((t) => <Text key={t} selectable style={[styles.small, text]}>{t}</Text>)}
+            </Fold>
+          ) : null}
+          {doc.sleeves.length ? (
+            <Fold title={`The list of sleeves (${doc.sleeves.length})`}>
+              {doc.tolerance ? <Text style={[styles.small, quiet]}>{doc.tolerance}</Text> : null}
+              {doc.sleeves.map((s) => (
+                <Text key={s.no} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${s.no}. ${s.riser ? `${s.riser}, ` : ''}${s.service}. `}</Text>
+                  {[`Pipe ${s.pipe}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.outlets && doc.outlets.length ? (
+            <Fold title={`Toilets, tubs and drains (${doc.outlets.length})`}>
+              <Text style={[styles.small, quiet]}>{OUTLETS_LINE}</Text>
+              {doc.outlet_groups.map((g) => <Text key={g.text} selectable style={[styles.small, text]}>{g.text}</Text>)}
+              {doc.outlets.map((o) => (
+                <Text key={o.no} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${o.no}. ${cap(o.kind)}${o.tag ? `, ${o.tag}` : ''}. `}</Text>{outletLine(o)}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.outlets_not_placed && doc.outlets_not_placed.length ? (
+            <Fold title={`Fixtures with no place for the outlet (${doc.outlets_not_placed_count})`}>
+              {doc.outlets_not_placed.map((t) => <Text key={t} selectable style={[styles.small, text]}>{t}</Text>)}
+            </Fold>
+          ) : null}
+          {doc.outlet_notes && doc.outlet_notes.length ? (
+            <Fold title="About the fixtures of this floor">
+              {doc.outlet_notes.map((t) => <Text key={t} selectable style={[styles.small, text]}>{t}</Text>)}
+            </Fold>
+          ) : null}
+          {doc.ducts ? <Ducts d={doc.ducts} /> : null}
+          {doc.comparison ? (
+            <Fold title="Next to the job's own sleeve sheet">
+              <Text style={[styles.body, text]}>{comparisonLine(doc.comparison)}</Text>
+              <Text style={[styles.small, quiet]}>This draft was made without looking at that sheet. The comparison stays on this screen: it is in none of the files.</Text>
+              <FloorPicture projectId={projectId} floor={floor} set={set} view="beside" page={1} rev={rev} label={`${name}, this draft over the job's own sleeve sheet`} bigName="Make it bigger" maxHeight={tall} />
+            </Fold>
+          ) : null}
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+/** The holes of ducts, sprinkler and standpipe risers: their own list and count, and what is not placed with its reason. */
+function Ducts({ d }) {
+  const { colors } = useTheme();
+  const text = { color: colors.text.primary };
+  const quiet = { color: colors.text.secondary };
+  return (
+    <Fold title={`Ducts and sprinkler risers (${ductLine(d.counts) || 'none'})`}>
+      <Text style={[styles.small, quiet]}>They are numbered D-1, D-2 and are not counted with the sleeves.</Text>
+      {d.sheets.map((s) => <Text key={s.text} selectable style={[styles.small, s.used ? text : { color: colors.status.error }]}>{`${s.text}.`}</Text>)}
+      {d.rows.map((r) => (
+        <Text key={r.no} selectable style={[styles.small, text]}>
+          <Text style={styles.strong}>{`${r.no}. ${r.riser ? `${r.riser}, ` : ''}${r.service}. `}</Text>
+          {[`Size ${r.size}`, `hole ${r.hole}`, r.x, r.y].filter(Boolean).join(', ')}{`. ${cap(r.how)}.`}
+        </Text>
+      ))}
+      {d.confirm.length ? <Text style={[styles.label, text]}>To confirm</Text> : null}
+      {d.confirm.map((c) => <Text key={c.rows + c.text} selectable style={[styles.small, text]}><Text style={styles.strong}>{`${c.rows}: `}</Text>{`${cap(c.text)}.`}</Text>)}
+      {d.not_placed.length ? <Text style={[styles.label, text]}>Not placed, and why</Text> : null}
+      {d.not_placed.map((g, i) => (
+        <Text key={`${g.sheet}-${i}`} selectable style={[styles.small, text]}><Text style={styles.strong}>{`${g.count > 1 ? `${g.count} of them, ` : ''}${g.names.join(', ')}: `}</Text>{`${cap(g.reason)}.`}</Text>
+      ))}
+      {d.settled.length ? <Text style={[styles.label, text]}>Not through this slab</Text> : null}
+      {d.settled.map((g, i) => (
+        <Text key={`${g.sheet}-s${i}`} selectable style={[styles.small, quiet]}>{`${g.names.join(', ')}: ${g.reason}.`}</Text>
+      ))}
+    </Fold>
+  );
+}
+
+const styles = StyleSheet.create({
+  grow: { flex: 1 },
+  left: { alignSelf: 'flex-start' },
+  gap: { gap: spacing.sm },
+  gapBig: { gap: spacing.lg },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'flex-start' },
+  body: { fontSize: 18, lineHeight: 26 },
+  small: { fontSize: 16, lineHeight: 24 },
+  strong: { fontSize: 18, lineHeight: 26, fontWeight: '700' },
+  label: { fontSize: 18, lineHeight: 26, fontWeight: '700' },
+  views: { alignSelf: 'flex-start', maxWidth: '100%' },
+  pageWord: { alignSelf: 'center' },
+  ask: { borderRadius: 16, padding: spacing.md, gap: spacing.sm },
+  askTitle: { fontSize: 21, lineHeight: 28, fontWeight: '800' },
+  choice: { gap: 4, flexGrow: 1, flexBasis: 200, maxWidth: 320 },
+  ruleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  chip: { minWidth: 56, paddingHorizontal: 8 },
+  yes: { minWidth: 120 },
+  file: { gap: 4, flexGrow: 1, flexBasis: 200, maxWidth: 340 },
+  decide: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
+  no: { minWidth: 36, height: 36, borderRadius: 18, borderWidth: 2, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
+  noText: { fontSize: 17, fontWeight: '800' },
+  fold: { borderRadius: 14 },
+  foldHead: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md },
+  foldBody: { gap: spacing.md, paddingHorizontal: spacing.md, paddingBottom: spacing.md },
+});

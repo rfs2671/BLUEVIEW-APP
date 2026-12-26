@@ -55,6 +55,7 @@ import os
 import sys
 from pathlib import Path
 
+import pypdf  # noqa: F401  first of all: it asks shutil.which for a helper when it is imported, and a test that stands in for `which` would leave every later file unreadable
 import pytest
 
 # conftest is imported before the individual test modules run their own
@@ -70,6 +71,8 @@ os.environ.setdefault("QWEN_API_KEY", "")
 
 from lib import rate_limits  # noqa: E402
 from lib import feature_flags  # noqa: E402
+from lib import page_clock  # noqa: E402
+from tests.quick_away import quick_away  # noqa: E402
 
 
 def _reset_server_ip_limiters():
@@ -106,6 +109,8 @@ def _reset_shared_state():
     """Reset the process-global rate-limit counters and null the feature-flag
     cache before every test. Function-scoped + autouse → runs for all tests."""
     rate_limits.reset_counter()
+    # The wait for a reading service that turned the test before away: none on the wall clock.
+    page_clock.SERVICE = quick_away()
     _reset_server_ip_limiters()
     feature_flags.cache_invalidate(None)
     # The morning brief's 3 s between one person's messages: no wall-clock

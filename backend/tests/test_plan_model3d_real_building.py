@@ -130,6 +130,25 @@ class DoorsWhereSwingsAreDrawn(unittest.TestCase):
         self.assertAlmostEqual(d["width_in"], 36.0, delta=0.5)
         self.assertEqual(r["openings"], [])
 
+    def test_a_core_wall_filled_as_one_shape_keeps_its_doorway(self):
+        # the concrete left and right of a stair door drawn as ONE filled shape of two outlines: the box round both runs through the door
+        from lib import plan_doors as PD
+        ring = lambda a, b, c, d: [("l", p, q) for p, q in zip([(a, b), (c, b), (c, d), (a, d)], [(c, b), (c, d), (a, d), (a, b)])]      # noqa: E731
+        core = {"items": ring(40, 97, 100, 109) + ring(140.5, 97, 200, 109), "colour": (192, 192, 192), "width": None, "filled": True, "rect": (40, 97, 200, 109)}
+        dots = [self._line((x, 102 + k), (x + 1, 103 + k)) for x in list(range(44, 98, 6)) + list(range(145, 198, 6)) for k in (0, 3)]
+        r = PD.find_doors(self._leaf((100, 103), 60, 40.5) + [core] + dots, [], self.PPI)
+        self.assertEqual([(round(d["a0"], 1), round(d["a1"], 1)) for d in r["doors"]], [(100, 140.5)])
+        whole = dict(core, items=ring(40, 97, 200, 109))
+        self.assertEqual(PD.find_doors(self._leaf((100, 103), 60, 40.5) + [whole] + dots, [], self.PPI)["doors"], [])
+
+    def test_a_scrap_of_the_frame_off_the_wall_line_does_not_hide_the_wall_behind_it(self):
+        # a door stop, one point thick, stands just before the far jamb and off the line of the hinge: the jamb itself closes the door
+        from lib import plan_doors as PD
+        scrap = {"items": [("l", p, q) for p, q in zip([(138.9, 98.5), (140, 98.5), (140, 100.1), (138.9, 100.1)], [(140, 98.5), (140, 100.1), (138.9, 100.1), (138.9, 98.5)])],
+                 "colour": (90, 90, 90), "width": None, "filled": True, "rect": (138.9, 98.5, 140, 100.1)}
+        r = PD.find_doors(self._leaf((100, 103), 60, 40.5) + [scrap], self._walls(), self.PPI)
+        self.assertEqual([(d["a0"], d["a1"]) for d in r["doors"]], [(100, 140.5)])
+
     def test_the_other_hinge_and_the_other_side_are_read_as_drawn(self):
         from lib import plan_doors as PD
         r = PD.find_doors(self._leaf((140.5, 103), 120, 40.5), self._walls(), self.PPI)
@@ -180,7 +199,7 @@ class DoorsWhereSwingsAreDrawn(unittest.TestCase):
         self.assertEqual(len(doors), 1)
         e = doors[0]
         self.assertEqual(e["swing"], "drawn")
-        self.assertEqual(e["width_in"], 36.0)
+        self.assertEqual(e["gap_in"], 36.0)                          # measured: kept as what it is, never as the size
         self.assertEqual((e["sheet"], e["level"]), ("A-2", "FLOOR_2"))
         self.assertIn("not confirmed", e["height_status"])          # no printed height: one nominal, said so
         heads = [x for x in _walls_of(m) if x.get("above_opening")]
@@ -209,7 +228,7 @@ class DoorsWhereSwingsAreDrawn(unittest.TestCase):
 
 class VersionAndReading(unittest.TestCase):
     def test_the_model_version_moved(self):
-        self.assertEqual(M.MODEL_VERSION, 4)
+        self.assertEqual(M.MODEL_VERSION, 5)
 
     def test_the_door_step_only_reads_wall_rows(self):
         src = open(M.__file__, encoding="utf8").read()
@@ -334,7 +353,7 @@ class TypicalPlanOnEveryNamedFloor(unittest.TestCase):
         top = {e["level"]: e["z_bottom_ft"] for e in m["elements"] if e["sheet"] == "A-2" and e["kind"] == "wall"
                and e["status"] == "untyped"}
         self.assertGreater(top["FLOOR_3"], top["FLOOR_2"])
-        self.assertTrue(all("typical floor" in e["typical_note"] for e in m["elements"]
+        self.assertTrue(all("share one drawing" in e["typical_note"] for e in m["elements"]
                             if e["sheet"] == "A-2" and (e["kind"] == "apartment label" or e["status"] in ("window", "untyped")
                                                         and e.get("label") != "untyped wall" or e["id"].endswith(("@FLOOR_2", "@FLOOR_3")))))
 
@@ -348,6 +367,56 @@ class TypicalPlanOnEveryNamedFloor(unittest.TestCase):
         m, _w = self._m(None)
         self.assertEqual([e["level"] for e in m["elements"] if e["kind"] == "apartment label"], ["FLOOR_2"])
         self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_3" and e["sheet"] == "A-2"])
+
+
+class ADoorwayThroughAStrongWall(unittest.TestCase):
+    """The structural drawing shows a shear wall as one long outline; the plan draws a door swinging in it. A wall does not run through a
+    doorway: it is opened there, with the piece over the door kept."""
+
+    def _m(self, shear, door=None):
+        W, S, K, A = T.rows()
+        s = T.post(7, "FLOOR_2", shear)
+        s.update(element="shear_wall", label="S-2 shear_wall", _id="sw7")
+        pid, sn, title = T.PAGES["FLOOR_2"]
+        d = dict({"kind": "door", "axis": "h", "c": 409.0, "t": 18.0, "a0": 400.0, "a1": 454.0, "frame_deg": 0.0, "hinge": "a0", "swing_side": 1,
+                  "open_deg": 80.0, "width_in": 36.0, "leaves": 1, "swing": "drawn"}, **(door or {}))
+        row = {"record_type": M.RECORD_DOORS, "track": "filed", "page_id": pid, "sheet_number": sn, "sheet_title": title, "level": "FLOOR_2",
+               "doors": [d], "openings": []}
+        m = M.build_track("filed", wall_rows=W, structure_rows=list(S) + [s], stack_rows=K, area_rows=A, level_record=T.LEVELS,
+                          registrations=T.REGS, door_rows=[row])
+        self.assertEqual(m["status"], "ready", m["reason"])
+        js, _b = M.read_glb(m["glb"])
+        return m, [n for n in M.element_nodes(js) if n["extras"]["kind"] == "shear wall"], js
+
+    LONG = [[300, 400], [600, 400], [600, 418], [300, 418]]
+
+    def test_the_wall_is_open_at_the_door_and_closed_above_it(self):
+        m, nodes, js = self._m(self.LONG)
+        low = [n for n in nodes if not n["extras"].get("above_opening")]
+        high = [n for n in nodes if n["extras"].get("above_opening")]
+        self.assertEqual((len(low), len(high)), (1, 1))
+        lo, hi = M.node_bounds(js, high[0])
+        self.assertAlmostEqual(hi[0] - lo[0], 3.0, places=2)                       # the piece over the door is as wide as the door
+        door = next(e for e in m["elements"] if e["kind"] == "door")
+        self.assertAlmostEqual(float(lo[1]), door["z_top_ft"], places=3)
+        # the wall itself still runs its whole length, in two pieces: twice the corners of one
+        prim = lambda n: js["accessors"][js["meshes"][n["mesh"]]["primitives"][0]["attributes"]["POSITION"]]["count"]      # noqa: E731
+        _m2, whole, js2 = self._m(self.LONG, {"a0": 900.0, "a1": 954.0})
+        self.assertEqual(len(whole), 1)
+        self.assertEqual(prim(low[0]), 2 * js2["accessors"][js2["meshes"][whole[0]["mesh"]]["primitives"][0]["attributes"]["POSITION"]]["count"])
+        self.assertEqual(m["rows"]["structure"], _m2["rows"]["structure"])
+
+    def test_a_door_read_on_the_face_of_a_thick_wall_opens_it_right_through(self):
+        _m, nodes, js = self._m(self.LONG, {"c": 418.2, "t": 6.0})
+        high = [n for n in nodes if n["extras"].get("above_opening")]
+        self.assertEqual(len(high), 1)
+        lo, hi = M.node_bounds(js, high[0])
+        self.assertAlmostEqual(hi[2] - lo[2], 1.0, places=2)                       # the wall's own thickness, not the frame's
+
+    def test_a_door_beside_the_wall_or_past_its_end_or_across_it_opens_nothing(self):
+        for door in ({"c": 428.0}, {"a0": 580.0, "a1": 634.0}, {"axis": "v", "c": 450.0, "a0": 382.0, "a1": 436.0}, {"frame_deg": 30.0}):
+            _m, nodes, _js = self._m(self.LONG, door)
+            self.assertEqual([bool(n["extras"].get("above_opening")) for n in nodes], [False], door)
 
 
 class SymbolWindowsAndArcDoors(unittest.TestCase):
@@ -376,6 +445,41 @@ class SymbolWindowsAndArcDoors(unittest.TestCase):
                "rect": (100, 100, 167.5, 114)}
         got = PD.find_doors(self._frame(100, 167.5) + [tan], walls, self.PPI, [(130.0, 140.0, 60.0, 60.0)])["windows"]
         self.assertEqual(got, [])
+
+    def test_lines_in_front_of_a_wall_that_runs_on_behind_them_are_not_a_window(self):
+        # A wheel stop, a bench, a radiator: four lines as long as a window, between two wall ends, and the wall is whole behind them.
+        from lib import plan_doors as PD
+        ends = [(86, 90, 100, 118), (167.5, 60, 181, 118)]             # a pier at one end, a cross wall at the other
+        draw = self._frame(100, 167.5, 96, 110)
+        self.assertEqual(len(PD.find_doors(draw, ends, self.PPI)["windows"]), 1)              # the same lines in a gap: a window
+        whole = ends + [(100, 101.2, 167.5, 114.8)]
+        for label in ([], [(130.0, 80.0, 60.0, 60.0)]):
+            self.assertEqual(PD.find_doors(draw, whole, self.PPI, label)["windows"], [])
+
+    def test_the_faces_of_partitions_between_a_wall_and_a_column_are_not_a_window(self):
+        from lib import plan_doors as PD
+        ends = [(87, 40, 100, 200), (128.9, 100, 155.9, 113.5)]        # an outside wall end on, and a concrete column
+        thin = [[(100, 103.4, 128.9, 110.2)], [(100, 101.9, 128.9, 108.7), (100, 109.7, 128.9, 116)]]      # one partition, or two side by side
+        for walls in thin:
+            faces = [_L((100, y), (128.9, y), 0.3) for w in walls for y in (w[1], w[1] + 1, w[3] - 1, w[3])]
+            self.assertEqual(PD.find_doors(faces, ends + walls, self.PPI)["windows"], [])
+
+    def test_a_window_with_a_thin_lining_along_it_and_its_printed_size_beside_it_is_kept(self):
+        from lib import plan_doors as PD
+        walls = [(0, 100, 100, 114), (167.5, 100, 300, 114), (100, 110.8, 167.5, 114.2)]
+        got = PD.find_doors(self._frame(100, 167.5), walls, self.PPI, [(130.0, 80.0, 60.0, 60.0)])["windows"]
+        self.assertEqual(len(got), 1)
+
+    def test_a_heating_unit_under_a_window_is_not_a_second_window(self):
+        from lib import plan_doors as PD
+        unit = [_L((100, y), (147.25, y), 0.3) for y in (119.0, 120.6, 122.2, 123.8)]      # as long as the 42 in window it stands under
+        label = [(123.0, 88.0, 42.0, 60.0)]
+        column, corner = (60, 86, 100, 127), (147.25, 86, 161, 127)                            # deep enough to end the unit as well
+        for walls in ([(0, 100, 100, 114), (147.25, 100, 300, 114), column, corner], [column, corner]):
+            got = PD.find_doors(self._frame(100, 147.25) + unit, walls, self.PPI, label)["windows"]
+            self.assertEqual(len(got), 1, got)
+        got = PD.find_doors(self._frame(100, 147.25) + unit, [(0, 100, 100, 114), (147.25, 100, 300, 114), column, corner], self.PPI, label)["windows"]
+        self.assertAlmostEqual(got[0]["c"], 107.0, delta=2.0)                                   # the one in the wall, not the one in the room
 
     def test_a_door_drawn_only_by_its_arc_is_read_with_its_label_and_jambs(self):
         from lib import plan_doors as PD

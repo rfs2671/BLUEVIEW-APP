@@ -188,6 +188,7 @@ function loadDraftSync(env) {
         readDraft: env.readDraft,
         setDraftBackendId: env.setDraftBackendId,
         clearPending: env.clearPending,
+        markPending: async () => {},
         writeDraft: async () => {
           throw new Error('writeDraft reached: this file does not exercise the photo branch');
         },
@@ -250,6 +251,7 @@ function makeEnv({
       }),
       setDraftBackendId: async (k, id) => { calls.boundIds.push(id); },
       clearPending: async (k) => { calls.cleared.push(k); },
+      markPending: async () => {},
       logbooksAPI: {
         update: async (id, body) => { calls.updated.push(id); return { id }; },
         create: async (body) => { calls.created.push(body); return createResult; },
@@ -484,7 +486,7 @@ const gateRejection = (code) => ({
   // check. The claim is that the refusal guard returns BEFORE the pending key
   // is cleared; the bounded gap keeps the update path distinguishable from the
   // create path's identical clearPending without pinning what sits in between.
-  const clearAt = pushOneSrc.search(/await clearPending\(key\);[\s\S]{0,200}?return \{ key, ok: true, mode: 'update'/);
+  const clearAt = pushOneSrc.search(/if \(!\(await finished\([\w.]*\)\)\) return CHANGED;[\s\S]{0,200}?return \{ key, ok: true, mode: 'update'/);
   ok(guardAt > 0, 'draftSync: located the finalize-refusal guard');
   ok(clearAt > 0, 'draftSync: located clearPending on the update path');
   ok(clearAt > guardAt,

@@ -236,6 +236,8 @@ class TheRealPassCarriesTheTrack(unittest.TestCase):
         from lib.plan_page import PlanPage
         from lib import plan_glyph_pass as G
         from tests.fixture_pdfs import require as require_pdf
+        for name in ("Owners set - 6.9.26.pdf", "MH - 7.2.26.pdf", "AR - 3.28.25.pdf"):
+            require_pdf(name)          # skip here: inside the pass, a missing drawing is a refused sheet
         pid = "6a5f63bc147407d3261df2c7"
 
         def page(fname, n, sheet, title, disc, track=None, label=None):

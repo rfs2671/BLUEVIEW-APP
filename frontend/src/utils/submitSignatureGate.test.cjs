@@ -388,6 +388,7 @@ function loadDraftSync(env) {
         readDraft: env.readDraft,
         setDraftBackendId: env.setDraftBackendId,
         clearPending: env.clearPending,
+        markPending: async () => {},
         // DECLARED NOW, AND THIS IS THE POINT. draftSync imports both. The old
         // harness did not name them, so reaching either would have thrown a
         // ReferenceError from inside generated source. Here they are stubs that
@@ -435,6 +436,7 @@ function makeEnv({ signature, status = 'submitted', backendId = null, createErro
       }),
       setDraftBackendId: async () => {},
       clearPending: async (k) => { calls.cleared.push(k); },
+      markPending: async () => {},
       logbooksAPI: {
         update: async (id) => { calls.updated.push(id); return { id }; },
         create: async (b) => {
@@ -549,6 +551,7 @@ const refusal = (code, status = 400) => ({
         }),
         setDraftBackendId: async () => {},
         clearPending: async (kk) => { calls.cleared.push(kk); },
+        markPending: async () => {},
         logbooksAPI: {
           update: async (id) => ({ id }),
           create: async (b) => { calls.created.push(b); return { id: 'ps1' }; },

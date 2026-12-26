@@ -116,8 +116,10 @@ def _reg(usable=True, dx=0.0, dy=0.0):
     return {"dx": dx, "dy": dy, "usable": usable, "refused": None if usable else "under half"}
 
 
-def _seed(floors, reg=None):
-    with patch("lib.plan_sheet.register", lambda a, b: reg or _reg()):
+def _seed(floors, reg=None, proven=True):
+    """`proven`: what the two plans' own evidence says of the offset (lib.plan_align); these floors carry no linework."""
+    with patch("lib.plan_sheet.register", lambda a, b: reg or _reg()), \
+            patch("lib.plan_align._checked", lambda old, a, b, *_floors: dict(old, independently_confirmed=proven)):
         return G.seed_from_stairs(floors, lambda p: None, 56.0)
 
 
@@ -191,6 +193,13 @@ class AnyConditionFailingRefuses(unittest.TestCase):
         self._refused(src, tgt, "prints 4A in more than one unit (4A, 4B)")
 
     # 3 - registration usable on both sheets
+    def test_3_a_position_no_second_reading_proves_links_nothing(self):
+        _present()
+        src, tgt = _pair()
+        notes = _seed([src, tgt], proven=False)
+        self.assertEqual((_linked(src), _linked(tgt)), ([], []), notes)
+        self.assertTrue(any("not proven by a second, independent reading" in n for n in notes), notes)
+
     def test_3_source_to_target_does_not_register(self):
         _present()
         src, tgt = _pair()

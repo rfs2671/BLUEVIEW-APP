@@ -97,7 +97,7 @@ export default function FiledLogView({
     let alive = true;
     setLoading(true);
     setReadFailed(false);
-    logbooksAPI.getById(logId)
+    logbooksAPI.getById(logId, { light: true })
       .then((doc) => {
         if (!alive) return;
         // The by-project read is paginated elsewhere in this app and returns an

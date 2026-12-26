@@ -134,6 +134,27 @@ def title_block_edge(segments: Sequence[Tuple[float, float, float, float]],
     return best if best is not None else page_width
 
 
+def drawing_edge(segments: Sequence[Tuple[float, float, float, float]], page_width: float, page_height: float,
+                 min_height_frac: float = 0.80, search_from_frac: float = 0.55) -> float:
+    """`title_block_edge`, for a reader that must not lose a piece of the plan: a column grid line or a match line can be as long as
+    the title block's rule. The rows of a title block start on its rule, and nothing of the plan runs through it; a grid line has the
+    plan on both sides. Without a line like that nothing but the outermost one is cut off."""
+    lines = sorted({round((x1 + x2) / 2, 1) for x1, y1, x2, y2 in segments
+                    if abs(x2 - x1) < 1.0 and abs(y2 - y1) >= min_height_frac * page_height and x1 >= search_from_frac * page_width})
+    if not lines:
+        return page_width
+    flat = [(min(x1, x2), max(x1, x2), (y1 + y2) / 2) for x1, y1, x2, y2 in segments
+            if abs(y2 - y1) < 0.5 and abs(x2 - x1) >= 0.02 * page_width and 0.06 * page_height < (y1 + y2) / 2 < 0.94 * page_height]
+    free = []
+    for x in lines:
+        if sum(a < x - 3.0 and b > x + 3.0 for a, b, _y in flat) >= 2:
+            continue
+        free.append(x)
+        if len({round(y) for a, b, y in flat if abs(a - x) <= 1.5}) >= 2:
+            return x
+    return max(free) if free else page_width
+
+
 def cell_of(px: float, py: float, verticals, horizontals) -> Cell:
     """(left, right, below, above): the nearest bounding wall on each side
     that actually spans the point's other coordinate. None where unbounded."""
@@ -241,7 +262,7 @@ def containing_label(px: float, py: float,
 __all__ = [
     "WALL_MERGE_GAP_IN", "WALL_COLLINEAR_TOL_PT",
     "UNIT_SWEEP_FT", "ROOM_SWEEP_FT",
-    "merge_runs", "long_walls", "title_block_edge",
+    "merge_runs", "long_walls", "title_block_edge", "drawing_edge",
     "cell_of", "bounded", "contains",
     "risky_edge_distance_pt", "unit_of", "containing_label",
 ]

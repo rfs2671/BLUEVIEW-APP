@@ -156,15 +156,15 @@ class _Walls:
         self.r = [tuple(float(z) for z in r) for r in rects if r and r[2] > r[0] and r[3] > r[1]]
         # most thick-and-long enough to be a wall piece, as the reader stores them
         self.ax = [_axis_of(r) for r in self.r]
+        R = np.array(self.r, dtype=float).reshape(-1, 4)
+        self._x0, self._y0, self._x1, self._y1 = R.T
+        self._mx, self._my = (self._x0 + self._x1) / 2, (self._y0 + self._y1) / 2
 
     def hit(self, p, tol: float = 0.8) -> Optional[int]:
-        best, bd = None, 1e9
-        for i, r in enumerate(self.r):
-            if _inside(p, r, tol):
-                d = abs((r[0] + r[2]) / 2 - p[0]) + abs((r[1] + r[3]) / 2 - p[1])
-                if d < bd:
-                    best, bd = i, d
-        return best
+        at = np.nonzero((self._x0 - tol <= p[0]) & (p[0] <= self._x1 + tol) & (self._y0 - tol <= p[1]) & (p[1] <= self._y1 + tol))[0]
+        if not len(at):
+            return None
+        return int(at[np.argmin(np.abs(self._mx[at] - p[0]) + np.abs(self._my[at] - p[1]))])          # of two as near, the first
 
     def thickness(self, i: int) -> float:
         r = self.r[i]
@@ -173,26 +173,15 @@ class _Walls:
     def cast(self, axis: str, start: float, c: float, t: float, sign: int, limit: float, skip: Sequence[int] = ()):
         """First wall piece the centre line (`axis`, cross coordinate `c`) meets going from `start` in
         `sign` direction within `limit` points: (distance, index) or None."""
-        best = None
-        for i, r in enumerate(self.r):
-            if i in skip:
-                continue
-            if axis == "h":
-                if not (r[1] <= c + t * 0.25 and r[3] >= c - t * 0.25):
-                    continue
-                a0, a1 = r[0], r[2]
-            else:
-                if not (r[0] <= c + t * 0.25 and r[2] >= c - t * 0.25):
-                    continue
-                a0, a1 = r[1], r[3]
-            d = (a0 - start) if sign > 0 else (start - a1)
-            if d < -0.4:       # behind the start, or already inside the piece
-                if (a0 - 0.4 <= start <= a1 + 0.4):
-                    continue
-                continue
-            if d <= limit and (best is None or d < best[0]):
-                best = (max(d, 0.0), i)
-        return best
+        c0, c1, a0, a1 = (self._y0, self._y1, self._x0, self._x1) if axis == "h" else (self._x0, self._x1, self._y0, self._y1)
+        d = (a0 - start) if sign > 0 else (start - a1)
+        at = np.nonzero((c0 <= c + t * 0.25) & (c1 >= c - t * 0.25) & (d >= -0.4) & (d <= limit))[0]          # not behind the start
+        at = at[~np.isin(at, list(skip))] if len(skip) else at
+        if not len(at):
+            return None
+        touching = at[d[at] < 0.0]                          # a piece that begins a hair behind the start is met at once
+        i = int(touching[-1]) if len(touching) else int(at[np.argmin(d[at])])
+        return max(float(d[i]), 0.0), i
 
 
 # ── the finder ─────────────────────────────────────────────────────────────
@@ -262,9 +251,34 @@ def body_rects(drawings: Sequence[dict], max_pt: float, theta: float = 0.0) -> L
     return out
 
 
-def _concrete_bodies(drawings: Sequence[dict], min_marks: int = 12) -> List[Tuple[float, float, float, float]]:
+def _separate_parts(d: dict) -> List[Tuple[float, float, float, float]]:
+    """One filled shape can hold several closed outlines: a core wall above its doorway and the same wall below it, filled in one stroke.
+    The box round all of them runs straight through the doorway. The box of each part that stands clear of the others."""
+    loops: List[List[Tuple[float, float]]] = []
+    for it in d["items"]:
+        pts = [(float(p[0]), float(p[1])) for p in it[1:] if hasattr(p, "__len__") and len(p) == 2]
+        if len(pts) != len(it) - 1 or len(pts) < 2:
+            return [tuple(float(v) for v in d["rect"])]            # a rectangle or anything else: as it always was
+        if loops and math.dist(loops[-1][-1], pts[0]) <= 0.05:
+            loops[-1] += pts[1:]
+        else:
+            loops.append(pts)
+    parts = [(min(x for x, _ in q), min(y for _, y in q), max(x for x, _ in q), max(y for _, y in q)) for q in loops]
+    out: List[Tuple[float, float, float, float]] = []
+    touch = lambda r, q: r[0] <= q[2] + 0.5 and q[0] <= r[2] + 0.5 and r[1] <= q[3] + 0.5 and q[1] <= r[3] + 0.5      # noqa: E731
+    for r in parts:                                                # outlines that touch, or one inside another, are one part
+        q = next((q for q in out if touch(r, q)), None)
+        while q is not None:
+            out.remove(q)
+            r = (min(r[0], q[0]), min(r[1], q[1]), max(r[2], q[2]), max(r[3], q[3]))
+            q = next((q for q in out if touch(r, q)), None)
+        out.append(r)
+    return out if len(out) > 1 else [tuple(float(v) for v in d["rect"])]
+
+
+def _concrete_bodies(drawings: Sequence[dict], min_marks: int = 12, whole: bool = False) -> List[Tuple[float, float, float, float]]:
     """Concrete drawn as a grey filled body with black stipple marks inside it (a pier, a core wall): the same
-    reading the wall reader makes (CONCRETE_MARKS). A door may hang on one."""
+    reading the wall reader makes (CONCRETE_MARKS). A door may hang on one. `whole`: a shape of several parts as one box, as a column is asked for."""
     marks = np.array([((d["rect"][0] + d["rect"][2]) / 2, (d["rect"][1] + d["rect"][3]) / 2)
                       for d in drawings
                       if d.get("colour") == (0, 0, 0) and not d.get("filled") and len(d["items"]) <= 3
@@ -281,7 +295,7 @@ def _concrete_bodies(drawings: Sequence[dict], min_marks: int = 12) -> List[Tupl
             continue
         n = int(((marks[:, 0] >= a) & (marks[:, 0] <= c2) & (marks[:, 1] >= b) & (marks[:, 1] <= e)).sum())
         if n >= min_marks:
-            out.append((float(a), float(b), float(c2), float(e)))
+            out += [r for r in ([(float(a), float(b), float(c2), float(e))] if whole else _separate_parts(d)) if r[2] - r[0] >= 6 and r[3] - r[1] >= 6]
     return out
 
 
@@ -296,14 +310,12 @@ def _partner(rects: Sequence[Sequence[float]], ax: str, sign: int, h_a: float, h
         if ax == "h":
             if h > 1.4 * w and h > 2.5 * ppi * 12:     # a long upright piece is not a piece of a horizontal wall
                 continue
-            t = h
             c0, c1, a_lo, a_hi = r[1], r[3], r[0], r[2]
         else:
             if w > 1.4 * h and w > 2.5 * ppi * 12:
                 continue
-            t = w
             c0, c1, a_lo, a_hi = r[0], r[2], r[1], r[3]
-        if abs(h_c - (c0 + c1) / 2) > t / 2 + 3.0:         # the hinge sits ON this wall's line (its jamb face)
+        if abs(h_c - (c0 + c1) / 2) > min(w, h) / 2 + 3.0:         # the hinge sits ON this wall's line (its jamb face): a scrap beside it is passed over
             continue
         near = a_lo if sign > 0 else a_hi
         g = (near - h_a) * sign
@@ -394,14 +406,15 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines, labels=()) -> Dict[s
     doors: List[Dict[str, Any]] = []
     unplaced: List[Dict[str, Any]] = []
 
+    at = np.array([r[:4] for r in bodies], dtype=float).reshape(-1, 4)
+
     def body_hit(p, tol=2.0):
-        best, bd = None, 1e9
-        for r in bodies:
-            if _inside(p, r, tol):
-                d = abs((r[0] + r[2]) / 2 - p[0]) + abs((r[1] + r[3]) / 2 - p[1])
-                if d < bd:
-                    best, bd = r, d
-        return best
+        """The body the point stands in, the one with the nearest middle."""
+        k = np.flatnonzero((at[:, 0] - tol <= p[0]) & (p[0] <= at[:, 2] + tol) & (at[:, 1] - tol <= p[1]) & (p[1] <= at[:, 3] + tol))
+        if not len(k):
+            return None
+        q = at[k]
+        return bodies[k[(np.abs((q[:, 0] + q[:, 2]) / 2 - p[0]) + np.abs((q[:, 1] + q[:, 3]) / 2 - p[1])).argmin()]]
 
     for q, sq in [(q, False) for q in leaves] + [(q, True) for q in square_leaves]:
         A, B = q["a"], q["b"]
@@ -522,7 +535,7 @@ def _find_in_frame(drawings, wall_rects, ppi, theta, lines, labels=()) -> Dict[s
     if lines is not None:
         # the gap-forming reading stays for a window whose own drawing the symbol reading did not take
         for g in _windows(wb, ppi, drawings, doors, lines):
-            if not any(w["axis"] == g["axis"] and abs(w["c"] - g["c"]) <= 9.0
+            if not any(w["axis"] == g["axis"] and abs(w["c"] - g["c"]) <= ONE_WINDOW_IN * ppi
                        and min(w["a1"], g["a1"]) - max(w["a0"], g["a0"]) > 0.3 * (g["a1"] - g["a0"]) for w in windows):
                 windows.append(g)
     return {"doors": doors, "openings": openings, "windows": windows, "leaves": len(leaves), "leaves_unplaced": unplaced}
@@ -773,6 +786,7 @@ def _openings(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequen
     or a filled body drawn through it, is a wall or a space nobody read - left alone."""
     lines = lines or _Lines(drawings)
     out, seen = [], set()
+    filled = [d for d in drawings if d.get("filled")]
     for ji in range(len(walls.r)):
         for sign in (1, -1):
             op = _opening_from_end(walls, ji, sign, ppi)
@@ -806,7 +820,7 @@ def _openings(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequen
             if lines.along(op["axis"], c0 - 1.0, c1 + 1.0, op["a0"] + 0.5, op["a1"] - 0.5) > 0.25:
                 continue
             mid = ((op["a0"] + op["a1"]) / 2, op["c"]) if op["axis"] == "h" else (op["c"], (op["a0"] + op["a1"]) / 2)
-            if _wall_fill_at(drawings, mid, ppi):
+            if _wall_fill_at(filled, mid, ppi):
                 continue
             ends = [((op["a0"], op["c"]) if op["axis"] == "h" else (op["c"], op["a0"])),
                     ((op["a1"], op["c"]) if op["axis"] == "h" else (op["c"], op["a1"]))]
@@ -857,6 +871,9 @@ WINDOW_GAP_IN = (20.0, 150.0)
 
 
 WINDOW_BUNDLE_IN = (24.0, 110.0)
+# Two frames side by side in one wall, one behind the other within this many inches, are one window: the second set of lines is a heating
+# unit, a sill or a bench under it.
+ONE_WINDOW_IN = 18.0
 
 
 def _merged_rows(L, gap: float = 2.6):
@@ -910,6 +927,31 @@ def _window_bundles(lines: "_Lines", ppi: float) -> List[dict]:
                         "cspan": max(distinct) - min(distinct)})
     return out
 
+
+
+def _wall_behind(walls: "_Walls", fills: Sequence[Sequence[float]], bd: dict, ppi: float, t: float, printed: bool) -> bool:
+    """Does the wall run on where the frame `bd` would stand? A window is a gap in its wall. Lines drawn in FRONT of a whole wall (a
+    wheel stop, a bench, a radiator) and the faces of a thin partition between a wall and a column are as long and as many as a window's,
+    and end at the same places; what tells them apart is the wall itself, there over half of their length. With the window's size printed
+    beside it a thin lining along the frame does not count, only a body half as thick as the wall."""
+    k = 1 if bd["axis"] == "h" else 0
+    reach = max(bd.get("cspan", 0.0) / 2, 3.0)
+    thin = 0.5 * t if printed else 2.5
+    segs = []
+    for r in list(walls.r) + list(fills):
+        c0, c1, e0, e1 = r[k], r[k + 2], r[1 - k], r[3 - k]
+        if c1 - c0 < thin or e1 - e0 < c1 - c0 or c1 < bd["c"] - reach or c0 > bd["c"] + reach:
+            continue
+        lo, hi = max(e0, bd["a0"]), min(e1, bd["a1"])
+        if hi > lo:
+            segs.append((lo, hi))
+    segs.sort()
+    cov, cur = 0.0, bd["a0"]
+    for lo, hi in segs:
+        if hi > cur:
+            cov += hi - max(lo, cur)
+            cur = hi
+    return cov >= 0.5 * (bd["a1"] - bd["a0"])
 
 
 def _fill_share(fills: Sequence[Sequence[float]], bd: dict) -> float:
@@ -1096,15 +1138,18 @@ def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines
     """Windows found by their own drawing (a frame's edges, sash and sill lines: `_window_bundles`), then
     accepted only where the wall stops on BOTH sides of the frame (an outside wall piece, a foot thick, ends
     at each edge: a pier, a frame, a cross wall), or where a printed window size label beside it agrees with its
-    width AND the wall stops on one side. Never over a wall's tan fill. Display only."""
+    width AND the wall stops on one side. Never over a wall's tan fill, never where the wall runs on behind the
+    lines (`_wall_behind`), and one window for one place in the wall. Display only."""
     out = []
     bundles = _window_bundles(lines, ppi)
     wlabels = [lb for lb in labels if lb[3] <= 72.0]
     fr, back = _frame_fns(theta)
 
     def stops(bd, end):
+        """(thickness, does that wall run the frame's own way) of what ends at this end of the frame, or None."""
+        got = None
         pos = bd["a0"] if end == 0 else bd["a1"]
-        for r_ in walls.r:
+        for i_, r_ in enumerate(walls.r):
             t = min(r_[2] - r_[0], r_[3] - r_[1])
             if t < 11.5:
                 continue
@@ -1117,8 +1162,10 @@ def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines
                     continue
                 e0, e1 = r_[1], r_[3]
             if (end == 0 and abs(e1 - pos) <= 9.0) or (end == 1 and abs(e0 - pos) <= 9.0):
-                return t
-        return None
+                same = walls.ax[i_] == bd["axis"]
+                if got is None or (same and not got[1]):
+                    got = (t, same)
+        return got
 
     for bd in bundles:
         if bd["cspan"] > 15.0:
@@ -1135,14 +1182,21 @@ def _symbol_windows(walls: "_Walls", ppi: float, drawings: Sequence[dict], lines
         span = bd["a1"] - bd["a0"]
         if _fill_share(fills, bd) >= 0.5:
             continue
-        out.append({"kind": "window", "axis": bd["axis"], "c": bd["c"], "t": float(s0 or s1 or 13.5),
+        t = float((s0 or s1)[0])
+        if _wall_behind(walls, fills, bd, ppi, t, lab):
+            continue
+        ends = [s for s in (s0, s1) if s]
+        out.append({"_rank": (sum(1 for s in ends if s[1]), len(ends), span),
+                    "kind": "window", "axis": bd["axis"], "c": bd["c"], "t": t,
                     "a0": bd["a0"], "a1": bd["a1"], "width_in": round(w_in, 1), "sash_lines": bd["n"],
                     "frame_deg": theta})
-    # one window per frame: the widest of overlapping ones on one wall line
-    out.sort(key=lambda x: -(x["a1"] - x["a0"]))
+    # one window per place in the wall: of two that lie side by side, the one whose wall runs on in its own line, then the one closed at
+    # both ends (a heating unit stands in the room, past the end of the wall), then the widest
+    out.sort(key=lambda x: x["_rank"], reverse=True)
     keep: List[dict] = []
     for x in out:
-        if any(k["axis"] == x["axis"] and abs(k["c"] - x["c"]) <= 9.0
+        del x["_rank"]
+        if any(k["axis"] == x["axis"] and abs(k["c"] - x["c"]) <= ONE_WINDOW_IN * ppi
                and min(k["a1"], x["a1"]) - max(k["a0"], x["a0"]) > 0.5 * min(k["a1"] - k["a0"], x["a1"] - x["a0"])
                for k in keep):
             continue
@@ -1157,6 +1211,7 @@ def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequenc
     through it - four or more strokes along the wall, each running over nearly the whole gap - and no wall fill, no
     door. A gap with no sash line is a doorway or a space nobody read, never a window."""
     out, seen = [], set()
+    filled = [d for d in drawings if d.get("filled")]
     for ji in range(len(walls.r)):
         for sign in (1, -1):
             op = _opening_from_end(walls, ji, sign, ppi)
@@ -1193,7 +1248,7 @@ def _windows(walls: _Walls, ppi: float, drawings: Sequence[dict], doors: Sequenc
             mid = ((op["a0"] + op["a1"]) / 2, op["c"]) if op["axis"] == "h" else (op["c"], (op["a0"] + op["a1"]) / 2)
             pts = [(op["a0"] + f * (op["a1"] - op["a0"]), op["c"]) for f in (0.2, 0.35, 0.5, 0.65, 0.8)]
             pts = pts if op["axis"] == "h" else [(y, x) for x, y in pts]
-            if sum(1 for q in pts if _wall_fill_at(drawings, q, ppi, tan_only=True)) >= 1:
+            if sum(1 for q in pts if _wall_fill_at(filled, q, ppi, tan_only=True)) >= 1:
                 continue
             # the sash lines: distinct strokes along the wall, each over more than half of the gap (the frame is narrower than the gap between the wall ends)
             L = lines._of(op["axis"])
@@ -1251,7 +1306,7 @@ def free_columns(wall_pieces: Sequence[Tuple[Any, Sequence[Tuple[float, float, f
     """The ids of wall rows that are free-standing concrete columns: a row of ONE small rectangle (no side over
     5 ft) that lies inside a closed concrete body drawn with its stipple (CONCRETE hatch), with no other wall piece
     touching it. A piece that does not meet all of that stays a wall. [(row id, [rect, ...])] -> [row id, ...]"""
-    bodies = [b for b in _concrete_bodies(drawings) if max(b[2] - b[0], b[3] - b[1]) <= COLUMN_MAX_IN * ppi]
+    bodies = [b for b in _concrete_bodies(drawings, whole=True) if max(b[2] - b[0], b[3] - b[1]) <= COLUMN_MAX_IN * ppi]
     if not bodies:
         return []
     out = []

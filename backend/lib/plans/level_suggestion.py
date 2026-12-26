@@ -56,6 +56,9 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_title_floors import TITLE_CUT, TOP_OF_BULKHEAD
+from lib.plan_title_floors import parse as title_floors
+
 # ── The closed token set ────────────────────────────────────────────────────
 SUB_CELLAR = "SUB_CELLAR"
 CELLAR = "CELLAR"
@@ -130,6 +133,8 @@ _NUMBERED = re.compile(
     + r"))\s+(?:fl|flr|floor)\b"
 )
 
+_ANY_ORDINAL = re.compile(r"\b(?:\d{1,2}(?:st|nd|rd|th)|" + "|".join(_ORDINAL_WORDS) + r")\b")
+
 #: The highest storey this will believe from a drawing without a human. Beyond
 #: it the suggestion reports the value and refuses to pre-fill, because a
 #: two-digit misread on a title block should not silently make a project Major.
@@ -183,15 +188,22 @@ def tokens_in(text, *, field_is_a_level: bool = False) -> Tuple[List[str], List[
     one string that MATTERS ("first underground") gets missed.
     """
     raw = _norm(text)
-    if not raw:
+    if not raw or TITLE_CUT.lower() in raw:
         return [], []
     found: List[str] = []
     leftovers: List[str] = []
+    # "4TH-6TH FLOOR PLAN", "4TH, 5TH & 6TH FLOOR PLAN" name every one of those floors, not the one beside the word FLOOR. Read
+    # from the whole string, before the comma split, and only when the title parser reads all of it.
+    if len(_ANY_ORDINAL.findall(raw)) > 1:
+        many = [t for t in title_floors(raw)["tokens"] if t.startswith(FLOOR_PREFIX)]
+        if len(many) > 1:
+            found.extend(many)
     # The extractor writes comma-separated lists on elevations and sections
     # ("BASE PLANE, SECOND FLOOR, THIRD FLOOR, ..."), so each part is read on
     # its own. A part is also read whole, because a title like "ROOF AND
     # BULKHEAD PLAN" is one part naming two levels.
     for part in [p.strip() for p in raw.split(",")] or [raw]:
+        part = TOP_OF_BULKHEAD.sub(" ", part).strip()      # the top of the bulkhead is not the bulkhead floor
         if not part:
             continue
         if part in NOT_A_LEVEL:

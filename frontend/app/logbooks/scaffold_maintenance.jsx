@@ -45,6 +45,7 @@ import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatu
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
 import { chooseEditableLog } from '../../src/utils/logbookEditable';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * SCAFFOLD MAINTENANCE LOG — the NYC DOB sidewalk-shed daily inspection, on the
@@ -496,7 +497,7 @@ export default function ScaffoldMaintenanceLog() {
         t('submittedTitle'),
         savedId ? t('submittedBody') : t('submittedOfflineBody'),
       );
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

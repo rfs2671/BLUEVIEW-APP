@@ -488,7 +488,7 @@ class TwoProcessesCannotBothTakeTheLastOne(unittest.TestCase):
                     raise httpx.ConnectError("no route")
             with patch.object(server, "ServerHttpClient", Down):
                 await server._index_page_or_mark(
-                    lambda n: one_page_call(w, pid, "co-a", fid), 1,
+                    lambda n: one_page_call(w, pid, "co-a", fid), 1, None,
                     {"project_id": pid, "file_id": fid, "file_hash": "h", "page_number": 1})
             self.assertEqual(sum(d["pages"] for d in w.db["plan_page_usage"].docs), 0)
         play(body, {b"a": 1}, {"PLAN_DAILY_PAGE_LIMIT": "5"})

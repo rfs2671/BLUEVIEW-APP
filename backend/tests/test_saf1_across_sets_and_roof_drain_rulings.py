@@ -227,7 +227,7 @@ class TheServerSaysWhatEachTrackReads(unittest.TestCase):
             return asyncio.run(server._glyph_evidence(PID, "SAF-1"))
 
     @staticmethod
-    async def _pages(_pid):
+    async def _pages(_pid, **_kw):
         return ([("filed", [{"_id": p, "sheet_number": s} for p, s in
                             zip(FILED_READS["pages"], FILED_READS["sheets"])]),
                  ("post_co", [{"_id": p, "sheet_number": s} for p, s in
@@ -246,7 +246,7 @@ class TheServerSaysWhatEachTrackReads(unittest.TestCase):
         self.assertTrue(_ok("The bulkhead has 1 SAF-1.", self._evidence(self._pages)),
                         "with what each track reads, the bulkhead figure binds")
 
-        async def boom(_pid):
+        async def boom(_pid, **_kw):
             raise RuntimeError("index unreadable")
         got = self._evidence(boom)
         self.assertTrue(all("reads" not in c for c in got if c.get("record_type") == S.GLYPH_CENSUS))

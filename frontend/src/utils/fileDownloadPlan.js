@@ -101,6 +101,6 @@ export function signedUrlErrorKey(error) {
   const status = error?.response?.status;
   if (status === 403) return 'noAccess';
   if (status === 404) return 'notStored';
-  if (!error?.response) return 'network';
+  if (!status) return 'network'; // 0 is no answer: see offlineState.js
   return 'failBody';
 }

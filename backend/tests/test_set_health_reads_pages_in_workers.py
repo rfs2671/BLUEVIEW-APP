@@ -71,7 +71,9 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         self.PP._WORDS.clear()
         parallel = self._run(3)
         self.assertEqual(parallel, serial)
-        subjects = {(r["sheet"], r["subject"]) for r in serial}
+        # the page that opens in neither is read by its text, and named
+        self.assertEqual([(r["sheet"], r["can_hold"]) for r in serial if r["kind"] == "sheet_not_read"], [("S-199", False)])
+        subjects = {(r["sheet"], r["subject"]) for r in serial if r["kind"] != "sheet_not_read"}
         self.assertEqual(subjects, {(f"S-10{i}", f"A-9{i}1") for i in range(6)} | {("S-199", "A-777")})
 
     def test_the_words_are_parsed_in_workers_not_here(self):
@@ -106,6 +108,22 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
         self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
         got = self._run(2)
         self.assertEqual(got, serial)
+
+    def test_a_worker_that_dies_while_the_pages_are_handed_out_changes_nothing(self):
+        import concurrent.futures as cf
+        serial = self._run(0)
+        self.PP._WORDS.clear()
+        real, sent = cf.ProcessPoolExecutor.submit, []
+
+        def broken_after_the_first(pool, fn, *a, **k):
+            sent.append(fn)
+            if len(sent) > 1:
+                raise cf.process.BrokenProcessPool("a child process terminated abruptly")
+            return real(pool, fn, *a, **k)
+        cf.ProcessPoolExecutor.submit = broken_after_the_first
+        self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
+        self.assertEqual(self._run(2), serial)
+        self.assertGreater(len(sent), 1)
 
     def test_a_pool_that_cannot_start_falls_back_to_the_serial_loop(self):
         import concurrent.futures as cf
@@ -165,26 +183,32 @@ class SetHealthReadsPagesInWorkers(unittest.TestCase):
 
     def test_a_fallback_keeps_the_pages_that_finished(self):
         import concurrent.futures as cf
-        from lib import plan_set_health as H
         serial = self._run(0)
         self.PP._WORDS.clear()
         stuck_path = self.paths[3]
         real = cf.ProcessPoolExecutor.submit
+        others = []
 
         def one_stuck(pool, fn, *a, **k):
+            """The stuck page runs out of time only once every other page is done, however slowly this machine starts a
+            worker: with a fixed 3 s the start-up alone could use it up and every page was then read again."""
             if a and a[0] == stuck_path:
-                return real(pool, time.sleep, 30)
-            return real(pool, fn, *a, **k)
+                f = real(pool, time.sleep, 600)
+
+                def out_of_time(timeout=None):
+                    cf.wait(others, timeout=300)
+                    raise cf.TimeoutError()
+                f.result = out_of_time
+                return f
+            others.append(real(pool, fn, *a, **k))
+            return others[-1]
         cf.ProcessPoolExecutor.submit = one_stuck
         self.addCleanup(setattr, cf.ProcessPoolExecutor, "submit", real)
-        old = H._PAGE_TIMEOUT_S
-        H._PAGE_TIMEOUT_S = 3
-        self.addCleanup(setattr, H, "_PAGE_TIMEOUT_S", old)
         parses = self._count_parent_parses()
         got = self._run(2)
         self.assertEqual(got, serial)
         self.assertGreaterEqual(len(parses), 1)
-        self.assertLess(len(parses), 6, "the pages the workers finished were read again")
+        self.assertLessEqual(len(parses), 2, "the pages the workers finished were read again")
 
     def test_workers_are_bounded_by_the_memory_the_container_has_left(self):
         from lib import plan_set_health as H

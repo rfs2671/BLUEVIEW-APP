@@ -33,6 +33,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import OfflineNotice from '../../../src/components/OfflineNotice';
 import { readCachedProject } from '../../../src/utils/projectCache';
 import { isOfflineError, settleFetch } from '../../../src/utils/offlineState';
+import { backOr } from '../../../src/utils/goBack';
 
 /**
  * Per-project subcontractor roster editor.
@@ -308,7 +309,7 @@ export default function ProjectTradesScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
             />
             <HeaderBrand />
           </View>
@@ -332,7 +333,7 @@ export default function ProjectTradesScreen() {
             <GlassButton
               variant="icon"
               icon={<ArrowLeft size={20} strokeWidth={1.5} color={colors.text.primary} />}
-              onPress={() => router.back()}
+              onPress={() => backOr(router, `/project/${projectId}`)}
             />
             <HeaderBrand />
           </View>

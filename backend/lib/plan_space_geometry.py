@@ -555,7 +555,7 @@ def build(page, sheet: dict, unit_tags: Sequence[str]) -> dict:
     # PINHOLES ARE WALL: a free component bordered ONLY by wall-body cells and
     # narrower than the legend's thickest wall is inside a wall (a CAD-trimmed
     # junction square), not a room.
-    thick_in = thickest_legend_wall_in(words)
+    thick_in = sheet.get("legend_wall_in") or thickest_legend_wall_in(words)
     lab_f, _nf = ndimage.label(~grid)
     cross = ndimage.generate_binary_structure(2, 1)
     for L, sl in enumerate(ndimage.find_objects(lab_f), 1):

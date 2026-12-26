@@ -82,7 +82,7 @@ def test_the_figure_beside_the_head_is_read_whatever_stands_under_it(under):
 
 def test_two_figures_where_one_is_read_are_both_offered():
     j = job([head(), at('10"'), at('WALLS 12" THK. U.O.N.', 100, 116, 200)])
-    assert buttons(j) == {"10", "12"} and j.screen()[0]["question"] == "The 2nd floor: how thick is the slab?"
+    assert buttons(j) == {"10", "12"} and j.screen()[0]["question"] == "The 2nd floor: how thick is the slab over it?"
 
 
 def test_one_figure_that_is_not_a_plain_note_is_offered_and_never_proposed():

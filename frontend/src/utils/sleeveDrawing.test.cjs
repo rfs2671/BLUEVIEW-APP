@@ -1,0 +1,82 @@
+// Run: node src/utils/sleeveDrawing.test.cjs
+// "Sleeve drawing" on Takeoff & Model: the card's words, the floor that opens first, the hole size, the answers, the files, and that the screen is wired.
+const fs = require('fs');
+const path = require('path');
+const { loadEsm } = require('./esmHarness.cjs');
+const S = loadEsm('src/utils/sleeveDrawing.js');
+const ROOT = path.join(__dirname, '..', '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const FIX = JSON.parse(read('scripts/fixtures/sleeve_drawing.json'));
+
+let pass = 0, fail = 0;
+function ok(cond, label) {
+  if (cond) { pass++; console.log(`  PASS  ${label}`); } else { fail++; console.log(`  FAIL  ${label}`); }
+}
+const NOW = new Date('2026-12-24T12:00:00Z');
+const card = (data, load = 'ok', running = false) => S.sleeveCard({ load, data, running, now: NOW });
+
+ok(card(null, 'loading').badge === 'Checking...' && !card(null, 'loading').canOpen, 'loading: says so and does not open');
+ok(!card({ status: 'not_ready' }).canOpen && /after the drawings are read/.test(card({ status: 'not_ready' }).badge), 'before a reading: says what is needed');
+ok(card({ status: 'not_ready' }, 'ok', true).tone === 'wait', 'while reading: being made now');
+ok(card({ status: 'failed' }).tone === 'stop' && !card({ status: 'failed' }).canOpen, 'a failed step is said');
+ok(card(FIX.no_rule.list).tone === 'warn' && /Pick the hole size/.test(card(FIX.no_rule.list).badge), 'no rule yet: the card asks for the hole size');
+ok(/^Draft of \d floors? for the engineer$/.test(card(FIX.ready.list).badge) && /an engineer must decide/.test(card(FIX.ready.list).note), 'with a rule: a draft for the engineer, and how much he must decide');
+ok(card({ status: 'ready', floors: [{ key: '1', drawn: false }], rule: {} }).tone === 'warn', 'no floor drawn: opens and warns, never "ready"');
+
+ok(S.firstFloor([{ key: 'cellar', drawn: true, dimensions: false }, { key: '1', drawn: false }, { key: '2', drawn: true, dimensions: true }]) === '2', 'the first floor with a measured drawing opens');
+ok(S.firstFloor([{ key: '1', drawn: false }]) === '1' && S.firstFloor([]) === null, 'none drawn: the first floor; no floors: none');
+const FLS = [{ key: '1', drawn: true, dimensions: true, checked: true, placed: 6, not_placed: 45 }, { key: '3', drawn: true, dimensions: true, checked: true, placed: 95, not_placed: 3 }, { key: '4', drawn: true, dimensions: true, checked: false, placed: 97, not_placed: 0 }];
+ok(S.firstFloor(FLS) === '3', 'the drawing opens on a floor that was checked and has most of its pipes placed, not on the weakest one');
+ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheets_without_a_floor: ['P-109 (PLUMBING PENTHOUSE PLAN)'] })) && !S.noFloorSheets({}), 'a plan whose title names no floor is named');
+ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
+ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
+const BATH = FIX.ready.floors['2'];
+ok(BATH.outlets.length === 3 && BATH.outlets.every((o) => /^F-\d+$/.test(o.no)) && !BATH.sleeves.some((s) => /^F-/.test(String(s.no))), 'toilets and tubs are on a list of their own, not among the pipes');
+ok(/^\d+ sleeves?, 3 fixture outlets, 1 fixture with no place for the outlet/.test(S.floorLine(FIX.ready.list.floors.find((f) => f.key === '2'))), 'the floor line counts them apart');
+ok(BATH.outlets.some((o) => /12 in rough-in/.test(S.outletLine(o))) && /size to confirm/.test(S.outletLine(BATH.outlets[0])) && /plumber confirms/.test(S.OUTLETS_LINE), 'an outlet says how its place is known, and that the plumber confirms');
+ok(/doc\.outlets_not_placed\.map/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.outlet_notes\.map/.test(read('src/components/SleeveDrawing.jsx')), 'the screen lists what has no place and the notes');
+ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');
+ok(/^97 sleeves, 95 without a size, 90 not known which pipe/.test(S.floorLine({ drawn: true, placed: 97, no_size: 95, no_service: 90 })) && !/without a size|which pipe/.test(S.floorLine({ drawn: true, placed: 5 })), 'the count of a floor never stands without what is missing from it');
+ok(/^Pipes, 3 fixture outlets, and 2 holes for ducts and sprinkler risers\./.test(card(FIX.ready.list).note), 'the card names the outlets and the ducts beside the pipes');
+ok(S.wantedSet({ sets: [{ track: 'filed' }] }, 'post_co') === null && S.wantedSet({ sets: [{ track: 'filed' }] }, 'filed') === 'filed', 'a set the drawing does not have is never asked for');
+
+ok(S.inchWords(2) === '2 inches' && S.inchWords(1) === '1 inch' && S.inchWords(1.5) === '1 1/2 inches' && S.inchWords(0.5) === '1/2 inch' && S.inchWords(0) === '', 'inches in words');
+const ch = S.ruleChoices({ suggested_add_in: 2 });
+ok(ch.filter((c) => c.suggested).length === 1 && ch.find((c) => c.suggested).add_in === 2 && /not the engineer/.test(ch.find((c) => c.suggested).hint), 'one choice is the app\'s suggestion, and is called the app\'s');
+const NOTE = { suggested_add_in: 2, source: 'user_choice', add_in: 3, project_note: { sheet: 'P-001', quote: 'SLEEVES 1" LARGER', text: 'hole = the pipe size + 1"' } };
+ok(S.ruleChoices(NOTE)[0].add_in === null && /drawings say/.test(S.ruleChoices(NOTE)[0].label) && S.ruleChoices({}).every((c) => c.add_in !== null), 'the way back to the drawings\' own rule is a choice when there is one');
+ok(/P-001/.test(S.ruleWhy(NOTE)) && !/No note/.test(S.ruleWhy(NOTE)) && /No note that could be read/.test(S.ruleWhy({})) && /TWICE/.test(S.ruleWhy({ notes: [{ sheet: 'S-001', quote: 'TWICE' }] })), 'why we ask: what the drawings say, or that no note could be read');
+ok(S.ruleIs(NOTE, 3) && !S.ruleIs(NOTE, null) && S.ruleIs({ source: 'project_note', add_in: 1 }, null) && !S.ruleIs({ source: 'project_note', add_in: 1 }, 1), 'the choice in use is marked');
+ok(S.ruleLine({ source: 'none' }) === '' && /Picked by Pat Smith/.test(S.ruleLine(FIX.ready.list.rule)) && /next standard hole/.test(S.ruleLine(FIX.ready.list.rule)), 'the rule says who picked it and that it goes up to a standard hole');
+ok(S.ruleLine({ source: 'project_note', words: 'Hole = pipe size + 1"' }) === 'Hole size: pipe size + 1"', 'the drawings\' own rule is said once');
+ok(!/app's suggestion/.test(S.ruleLine({ source: 'user_choice', add_in: 3, suggested_add_in: 2 })), 'another size is not called the app\'s');
+
+const c3 = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+ok(S.endsAnswer(c3, new Set(['b'])).join() === 'b' && S.endsAnswer(c3, new Set(['a', 'b', 'c'])) === 'all' && S.endsAnswer(c3, new Set()) === 'none', 'picked numbers become ids, all or none');
+ok(S.answeredLine({ text: 'Which?', value: ['a', 'b'], of: 5, by: 'Pat' }) === 'Which? 2 of 5 picked, said Pat.', 'an answer is shown with who gave it');
+ok(S.comparisonLine({ same: 16, moved: 51, missing: 179, extra: 28, wrong_size: 0 }) === "16 sleeves are in the same place, 51 moved, 179 only on the job's sheet, 28 only on this draft.", 'the comparison in one line');
+ok(/7 at a place where we could not tell/.test(S.comparisonLine({ same: 1, place_only: 7, moved: 0, missing: 0, extra: 0 })), 'a match by place alone is not called the same');
+ok(/53/.test(S.comparisonLine({ same: 0, moved: 0, missing: 200, extra: 16, not_compared: 53 })) && /24/.test(S.comparisonLine({ same: 0, moved: 0, missing: 0, extra: 0, other_trades: 24 })), 'what could not be compared, and the holes of other trades, are said');
+ok(!/last sheet of the PDF|Nothing in the way/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.checked\.framing/.test(read('src/components/SleeveDrawing.jsx')), 'the screen gives no all-clear of its own and sends nobody to the PDF for the comparison');
+
+ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=filed' && S.filePath(null, 'sheet.pdf') === 'sleeve-drawings/all/sheets.pdf' && S.filePath(null, 'schedule.xlsx') === 'sleeve-drawings/all/schedule.xlsx', 'the files\' addresses');
+ok(S.fileNameOf('sleeve-drawings/2/drawing.dxf?set=filed', '2026-12-24') === 'Levelog_sleeves_DRAFT_floor_2_2026-12-24.dxf' && S.fileNameOf('sleeve-drawings/all/sheets.pdf', 'd') === 'Levelog_sleeves_DRAFT_all_floors_d.pdf', 'DRAFT is in every file name');
+ok(S.saveErrorText({ response: { status: 409, data: { detail: 'Somebody else just changed this.' } } }) === 'Somebody else just changed this.' && S.saveErrorText({ response: { status: 500 } }) === 'It was not saved. Try again.', 'a refused save says why');
+
+// the holes of ducts and sprinkler risers: a list and a count of their own
+const D = { placed: 24, not_placed: 1 };
+ok(S.ductNote([{ placed: 5 }]) === 'Plumbing only: no ducts, no sprinkler.' && S.ductNote([]) === S.ductNote(null), 'a reading without them still says plumbing only');
+ok(S.ductNote([{ ducts: D }, { ducts: { placed: 1 } }, {}]) === 'Pipes, and 25 holes for ducts and sprinkler risers.' && /No hole for a duct/.test(S.ductNote([{ ducts: { placed: 0 } }])), 'the card names them apart, and says when none could be placed');
+ok(S.ductLine(D) === '24 duct and riser holes, 1 duct or riser not placed' && S.ductLine({ placed: 0, not_placed: 0 }) === '' && S.ductLine(null) === '', 'their count in words');
+ok(S.floorLine({ drawn: true, placed: 7, ducts: D }) === '7 sleeves, 24 duct and riser holes, 1 duct or riser not placed.' && S.floorLine({ drawn: true, placed: 7 }) === '7 sleeves.' && /^No sleeve, 24 duct/.test(S.floorLine({ drawn: true, placed: 0, ducts: D })), 'the floor counts the sleeves as before, and the ducts beside them');
+ok(/doc\.ducts \? <Ducts/.test(read('src/components/SleeveDrawing.jsx')), 'the screen shows their list');
+
+const own = [S.DRAFT_LINE, S.RULE_TITLE, S.ruleWhy({}), card(FIX.ready.list).badge, S.ruleLine(FIX.ready.list.rule), read('src/components/SleeveDrawing.jsx').replace(/\/\/.*$/gm, '')].join(' ');
+ok(!/\bapproved\b|\bfinal\b|for construction/i.test(own), 'never "approved", "final" or "for construction"');
+const screen = read('app/projects/[id]/plan-tools.jsx');
+ok(/title="Sleeve drawing"/.test(screen) && /<SleeveDrawing /.test(screen) && /reloadSleeves\(\{ after \}\);/.test(screen), 'Takeoff & Model has the card and fetches it again after a reading');
+const api = read('src/utils/api.js');
+for (const m of ['sleeves:', 'sleeveFloor:', 'sleevePicture:', 'sleeveRule:', 'sleeveAnswer:']) ok(api.includes(m), `api has ${m}`);
+
+console.log(`${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
