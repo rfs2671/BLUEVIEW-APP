@@ -352,7 +352,7 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
     seen: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     wide: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     floors: Dict[Tuple[str, str], int] = {}
-    # (a door whose tag could not be read has a line of its own: lib.plan_plan_tags._marks_as_text)
+    # (a door whose tag could not be read has a line of its own: lib.plan_plan_tags._unread_tag_items)
     theirs = {(str(r.get("track") or S._FILED), str(r.get("sheet")), *at) for r in records
               if r.get("record_type") == "set_health" for at in r.get("symbols") or []}
     for r in records:

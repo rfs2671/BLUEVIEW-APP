@@ -106,7 +106,7 @@ def _swings(o: Dict[str, Any]) -> bool:
 def _open(o: Dict[str, Any]) -> bool:
     """A drawn door that has no line of its own and could be one of a mark: it closes a doorway, and nothing says what
     it is."""
-    return not (o["tags"] or o.get("removal") or o.get("elevator") or o.get("window") or o.get("either")
+    return not (o["tags"] or o.get("text_marks") or o.get("removal") or o.get("elevator") or o.get("window") or o.get("either")
                 or o.get("by_text") or o["width_in"] is not None or o.get("elsewhere")) \
         and bool(o.get("in_wall") if o.get("unread") else o["gaps"] or o["on_layer"])
 
@@ -358,6 +358,18 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([found[door[k]]["box"] for k in ks], words,
              f"{words} ({n}): {_s(n, 'this door is', 'these doors are')} drawn with two leaves that stand apart when they are shut, so "
              f"the two may be two doors and they are in no sure number")
+    # ── a door counted by its width with a mark beside it that no door was read at: it may be that mark's door ──
+    lone: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        if e["row"][0] == "untagged" and k not in doubt and door[k] is not None and door[k] >= 0 and found[door[k]].get("beside_mark"):
+            doubt[k] = "swap"
+            lone[e["words"]].append(k)
+    for words, ks in sorted(lone.items()):
+        n = len(ks)
+        marks = ", ".join(sorted({str(found[door[k]]["beside_mark"]) for k in ks}))
+        name([found[door[k]]["box"] for k in ks], words,
+             f"{words} ({n}): a mark that no door was read at ({marks}) stands beside {_s(n, 'this door', 'each of these doors')}, so "
+             f"{_s(n, 'it may be the door of that mark and is', 'they may be the doors of those marks and are')} in no sure number")
     # ── two leaves of one doorway read as two doors, with nothing but a line between them ──
     split: Dict[str, List[int]] = defaultdict(list)
     halves = [i for i, o in enumerate(found) if o.get("half")]
@@ -507,12 +519,21 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
     unread_at: Dict[Tuple[Any, ...], List[List[float]]] = defaultdict(list)
     marks_ = {e["row"][1]: e["row"] for e in entries if e["row"][0] == "mark"}
     own = {entries[k]["row"] for i, ks in taken.items() for k in ks if k not in doubt}
+    absent: Counter = Counter()                             # (of the marks that are in no number of this sheet)
     for i, o in enumerate(found):
-        row = marks_.get(o["tags"][0]["text"] if o["tags"] else o.get("text_mark")) if i not in taken and not o.get("removal") else None
-        if row is not None and door_of_mark(o, row[1], sizes, ppi):
-            held[row].append("unread tag")
-            unread_at[row].append(list(o["box"]))
-            loose += [i]
+        for mark in ([o["tags"][0]["text"]] if o["tags"] else o.get("text_marks") or ()) if i not in taken and not o.get("removal") else ():
+            row = marks_.get(mark)
+            if row is not None and door_of_mark(o, row[1], sizes, ppi):
+                held[row].append("unread tag")
+                unread_at[row].append(list(o["box"]))
+                loose += [i]
+            elif row is None and not o["tags"] and door_of_mark(o, mark, sizes, ppi):
+                absent[mark] += 1
+        # (no word in it can be read: it may be any of the sheet's own that it is not drawn unlike)
+        if o.get("tag_frame") and i not in taken:
+            for row in {e["row"] for e in entries}:
+                if row[0] == "mark" and door_of_mark(o, row[1], sizes, ppi) or row[0] == "width" and row[1] == o["n"] and dl.drawn_as(o, row[2]):
+                    held[row].append("frame")
     for row, why in list(held.items()):
         ks = [k for k, e in enumerate(entries) if e["row"] == row and door[k] is None and k not in doubt]
         if "unread tag" in why and row not in own and ks:
@@ -554,6 +575,8 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         rows.append({"row": list(row), "tags": counted[row], "proven": max(0, counted[row] - sum(bad.values()) - also[row]),
                      "drop": [[round(v, 1) for v in e["at"]] for k, e in enumerate(entries) if e["row"] == row and k in doubt],
                      "why": why, **({"unread_at": [[round(v, 1) for v in b] for b in unread_at[row]]} if unread_at.get(row) else {})})
+    rows += [{"row": ["mark", mark], "tags": 0, "proven": 0, "drop": [], "doubt": True, "why": [_why("unread tag", n)]}
+             for mark, n in sorted(absent.items())]
     return {"read": bool(read), "rows": rows, "items": items, "doors": sorted(taken), "loose": loose}
 
 
@@ -615,7 +638,7 @@ def unsettled(ledger: Dict[str, Any], items: Sequence[Dict[str, Any]], is_mark: 
                 or it.get("class") not in ("number", "tag_no_door", "tag_unread_door", "other_kind"):
             continue
         row = rows.get(mark)
-        if row is not None and it["class"] == "other_kind":
+        if row is not None and (it["class"] == "other_kind" or row.get("doubt")):
             continue                                        # (its reasons are the row's own)
         gone = (row or {}).get("drop") or []
         open_[mark] += sum(not any(math.dist(p[:2], g[:2]) <= 2.0 for g in gone) for p in it.get("places") or [[0, 0]] * it["count"])
@@ -633,6 +656,7 @@ def _why(kind: str, n: int) -> str:
             "twice": f"{n} more of the marks may be the second at one door",
             "shared": f"{n} more {_s(n, 'is', 'are')} at a door with another mark too",
             "unread tag": f"{n} more {_s(n, 'door has', 'doors have')} this mark printed in a way that is not read as a tag",
+            "frame": f"{n} more {_s(n, 'door has a tag', 'doors have tags')} that could not be read",
             "also": f"{n} of them may be counted by the width printed at the door too",
             "beside": f"{n} more door{_s(n, ' is', 's are')} drawn beside these tags with no tag",
             "kind": f"{n} more {_s(n, 'is', 'are')} at a door drawn another way",
