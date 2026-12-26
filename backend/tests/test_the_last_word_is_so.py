@@ -64,7 +64,8 @@ class SheetsThatNeverGetAnAnswer(unittest.TestCase):
             self.assertIn(f"1 page of {name} could not be read.", view["detail"])
         waited = [s for s in seen if "gives no answer for" in s]
         self.assertTrue(waited, "it is not the service that is busy")
-        self.assertIn("The reading service gives no answer for 2 sheets. We keep trying.", waited[-1])
+        self.assertRegex(waited[-1], r"The reading service gives no answer for 2 sheets\. We keep trying until \d+:\d\d [AP]M( tomorrow)?, "
+                                     r"then we go on without them\.")
 
     def test_the_last_sheets_of_all(self):
         end, view, _seen = self._day(refused("PL.pdf/1|4", "PL.pdf/1|5", code=503))
