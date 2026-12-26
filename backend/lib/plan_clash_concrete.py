@@ -3523,7 +3523,7 @@ def plan_ledger(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
     # what could not be told, one line for each reason (those told sheet by sheet already are not said twice)
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for e in es:
-        if e["state"] == ML.UNTOLD and e["reason"] not in (ML.INSIDE, ML.HIDDEN_WALL, ML.LEFT_OUT):
+        if e["state"] == ML.UNTOLD and e["reason"] not in (ML.INSIDE, ML.HIDDEN_WALL, ML.DOTTED, ML.LEFT_OUT):
             by[(e["reason"], e["do"])].append(e)
     gaps = [_plain_json({"status": "plan_not_checked", "track": track, "kind": V.KIND, "sheet": None, "levels": sorted({e["level"] for e in g}, key=V._lv_key),
                          "what": "structural columns and walls that were not compared with the architect's plan", "why": why,
@@ -3540,7 +3540,7 @@ def plans_differ(ledger: Sequence[dict]) -> Dict[Tuple[str, str], List[dict]]:
     out: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for e in ledger or ():
         # a wall that only ends sooner on one plan says nothing about the pipe in it: that is a line of its own
-        if e.get("state") in (ML.OFF, ML.TURNED, ML.NONE, ML.SIZE) and e.get("polygon_a") and (e["state"] != ML.SIZE or e.get("arch_in")):
+        if (e.get("state") in (ML.OFF, ML.TURNED, ML.NONE, ML.SIZE) or e.get("reason") == ML.DOTTED) and e.get("polygon_a") and (e["state"] != ML.SIZE or e.get("arch_in")):
             out[(str(e.get("a_page_id")), str(e.get("level") or "").replace("FLOOR_", "").lower())].append(e)
     return out
 
@@ -3568,6 +3568,8 @@ def differ_words(e: dict) -> str:
         said = f"{s_} draws it {off} {way} where {a_} draws it"
     elif e["state"] == ML.TURNED:
         said = f"{s_} draws it turned another way than {a_}" + (f", {off} away" if off else "")
+    elif e.get("reason") == ML.DOTTED:
+        return f"{a_} draws concrete there with a dotted pattern the app cannot measure, so look first whether both plans draw this {what} alike."
     elif e["state"] == ML.NONE:
         return f"Only {s_} draws this {what}; {a_} draws no concrete there. The engineer has to say first whether it stands there."
     else:
@@ -3657,8 +3659,10 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                              if note else _ASK_BOTH)
             else:
                 title = "Concrete walls drawn where the architect's concrete stops"
-                story = ["The structural plan draws concrete walls over a stretch where the architect draws none.", _ASK_BOTH]
-            core_where = "Core wall"
+                bare = [f"{round(x['long_in']) // 12} ft {round(x['long_in']) % 12} in" if x["long_in"] >= 36 else f"{round(x['long_in'])} in" for x in st if x.get("long_in")]
+                over = f"over about {_list_words(list(dict.fromkeys(bare)))} " if bare else ""
+                story = [f"The structural plan draws concrete walls {over}where the architect draws none.", _ASK_BOTH]
+            core_where = "Core wall" if it.get("marks") or len((it.get("polygons") or {}).get("structural_a") or [0, 0]) > 1 else "Concrete wall"
         elif el == "column":
             core_where = "Column"
             door = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)

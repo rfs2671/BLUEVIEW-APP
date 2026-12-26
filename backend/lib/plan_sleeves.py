@@ -847,7 +847,7 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                 parts = [str(t).upper()]
                 cx, on_ = x, True
                 for t2, x2, y2 in words:
-                    if on_ and abs(y2 - y) <= 3 and 0 < x2 - cx <= 70 and re.fullmatch(r"[A-Z][A-Z/&.-]{2,}|RM|\d+\s?SF", str(t2).upper()) and len(parts) < 3:
+                    if on_ and abs(y2 - y) <= 3 and 0 < x2 - cx <= 70 and re.fullmatch(r"[A-Z][A-Z/&.-]{2,}|RM|\d+\s?SF", str(t2).upper()) and len([w for w in parts if w != "RM"]) < 3:
                         on_ = str(t2).upper().strip(".,") in NAME_WORDS or str(t2)[0].isdigit()
                         if on_:
                             parts.append(str(t2).upper()); cx = x2
@@ -856,6 +856,8 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                     continue
                 if with_ and len(parts) == 1:                    # the word that makes it a room stands on the next line
                     parts.append(next(w.strip(".,") for w, dy in beside if w.strip(".,") in with_ and dy > 0))
+                # "WATER RM" is the water room; "LIVING RM / KITCHEN" and "REFUSE RM" are named by their own words
+                parts = [w if w != "RM" else "ROOM" for w in parts if w != "RM" or with_]
                 labs.append({"text": " ".join(parts), "x": round(float(x), 1), "y": round(float(y), 1)})
             out[pid] = labs
     return out

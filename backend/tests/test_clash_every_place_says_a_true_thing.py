@@ -53,6 +53,8 @@ def test_water_sprinkler_and_egress_name_a_room_only_with_the_word_that_makes_th
 
 
 def test_a_note_beside_a_room_name_is_not_taken_into_the_name():
+    assert _labels(("LIVING", 100, 100), ("RM", 135, 100), ("KITCHEN", 180, 100))[0] == "LIVING KITCHEN" and _labels(("REFUSE", 100, 100), ("RM", 140, 100)) == ["REFUSE"]
+    assert _labels(("WATER", 100, 100), ("RM", 140, 100)) == ["WATER ROOM"]
     assert _labels(("KITCHEN", 100, 100), ("PEEP", 150, 100), ("HOLE", 185, 100)) == ["KITCHEN"]
 
 
@@ -113,6 +115,8 @@ def test_a_column_that_narrows_a_corridor_and_is_drawn_bigger_is_one_line():
               "story": ["a", "b"], "note": "", "detail": [], "sheets": ["P-1"], "crop": {"page_id": "p", "box": [0, 0, 900, 900], "member": SQ(140, 150, 24, 24), "marks": []}, "member_at": ["a", col]}
     out = L.join_same_place([narrow, _differ("big", "column", [col], "Column drawn bigger than the architect shows")])
     assert [i["id"] for i in out] == ["narrow"] and "drawn bigger" in " ".join(out[0]["story"])
+    door = dict(_differ("door", "column", [col], "Column drawn bigger than the architect shows, at exit door E1"), story=["It is drawn 24x24.", "The bigger column would stand about 5 inches into the exit door E1 opening."])
+    assert "5 inches into the exit door" in " ".join(L.join_same_place([narrow, door])[0]["story"])
     parking = _differ("cars", "parking", [col], "Parking: bigger columns take room from 5 spaces")
     assert len(L.join_same_place([narrow, parking])) == 2
 
@@ -355,3 +359,83 @@ def test_the_biggest_difference_stands_first():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ── a wall the architect draws dotted, and one he does not draw ──────────────
+
+def _mark(x, y):
+    return T.shape(x - 0.2, y - 0.2, x + 0.2, y + 0.2, (0, 0, 0), filled=False)
+
+
+def _dots(x0, y0, w_in, h_in, each=0.25):
+    """Sand and stone: `each` marks to a square inch, lying anyhow."""
+    at = np.random.default_rng(7).random((int(w_in * h_in * each), 2))
+    return [_mark(x0 + a * w_in * T.PPI, y0 + b * h_in * T.PPI) for a, b in at]
+
+
+def _filling(x0, y0, w_in, h_in):
+    """The filling of a light wall: small marks at one and the same step."""
+    return [_mark(x0 + (0.5 + 2 * i) * T.PPI, y0 + (0.5 + 2 * k) * T.PPI) for i in range(int(w_in / 2)) for k in range(int(h_in / 2))]
+
+
+def _wall_there(*extra, w_in=12):
+    wall = T.wall_row("FLOOR_1", 400, 700, w_in, 120)
+    page = T.page_for(T.body(400, 600, 12, 24))
+    page.drawings = page.drawings + [d for x in extra for d in (x if isinstance(x, list) else [x])]
+    led = {}
+    out = V.check({"rows": T.four() + [wall], "summary": {"pairs": [{"level": "FLOOR_1", "registration": {"rms_in": 0.4, "max_in": 1.0}}]}}, lambda ref: page)
+    e = [x for x in out["ledger"] if x["element"] == "wall"]
+    assert len(e) == 1
+    return out, e[0]
+
+
+@pytest.mark.parametrize("w_in", [7, 8, 9])
+def test_a_dotted_wall_that_ends_inside_the_structural_one_is_a_measured_difference(w_in):
+    out, e = _wall_there(_dots(400, 700, w_in, 120))
+    assert e["state"] == ML.SIZE and abs(e["arch_in"][0] - w_in) <= 1
+    (v,) = [v for v in X.plan_difference_views(out, "t") if v["element"] in ("wall", "shear_wall_core")]
+    said = " ".join(v["story"])
+    assert "12 in thick" in said and f"about {e['arch_in'][0]} in" in said and "draws none" not in said and "no concrete" not in v["note"]
+
+
+def test_a_wall_the_architect_draws_dotted_is_never_said_to_be_missing():
+    out, e = _wall_there(_dots(400, 700, 12, 120))
+    assert e["state"] == ML.UNTOLD and "dotted" in e["reason"]
+    assert not [i for i in out["items"] if i["element"] in ("wall", "shear_wall_core")]
+
+
+def test_a_wall_he_draws_half_in_his_fill_and_half_dotted_is_not_missing_a_half():
+    out, e = _wall_there(T.body(400, 700, 12, 60), _dots(400, 700 + 60 * T.PPI, 12, 60))
+    assert e["state"] != ML.SIZE and "no concrete" not in e["reason"]
+    assert not [i for i in out["items"] if i["element"] in ("wall", "shear_wall_core")]
+
+
+@pytest.mark.parametrize("extra", [[], _dots(400, 700, 1, 120), _dots(400, 700, 12, 40), _dots(400, 700, 12, 120, each=0.01), _filling(400, 700, 12, 120), _filling(400, 700, 6, 120)],
+                         ids=["nothing there", "a dotted line", "dots over a third of it", "a few marks", "the filling of a light wall", "a thinner light wall"])
+def test_a_wall_he_does_not_draw_is_still_a_difference(extra):
+    out, e = _wall_there(extra)
+    assert e["state"] == ML.NONE
+    assert [i for i in out["items"] if i["element"] in ("wall", "shear_wall_core")]
+
+
+def test_concrete_he_leaves_out_is_said_with_its_length():
+    out, e = _wall_there(T.body(400, 700, 12, 60))
+    core = [i for i in out["items"] if i["element"] == "shear_wall_core"]
+    assert core and core[0]["stretches"][0]["long_in"] == pytest.approx(60, abs=3)
+    v = next(v for v in X.plan_difference_views(out, "t") if v["element"] == "shear_wall_core")
+    assert re.search(r"over about (4 ft 1\d|5 ft [0-3]) in", v["story"][0]) and v["place"].startswith("Concrete wall") and "S-200" in X.picture_key(v)
+
+
+def test_a_pipe_in_a_wall_drawn_dotted_is_not_told_that_only_one_plan_draws_the_wall():
+    out, e = _wall_there(_dots(400, 700, 12, 120))
+    where = X.plans_differ(out["ledger"])
+    hit = X.differs_here(where, "A14", "1", [e["polygon_a"]], T.PPI)
+    assert hit and "dotted" in X.differ_words(hit) and "Only" not in X.differ_words(hit)
+
+
+def test_a_tag_read_at_one_pipe_is_not_given_to_the_pipe_beside_it():
+    rows = [{"tag_id": t, "note": "UP", "notes": ["UP"], "_xy": (100.0, y), "stack_radius_pt": 3.0, "arch_page_id": "a", "at_arch": [100.0, y]} for t, y in (("S-1", 100.0), (None, 111.0))]
+    g = {"kind": "room", "open_rows": rows, "rows": rows, "names": [], "room": None, "centre": (100.0, 105.0), "clear_in": 9.0, "floor": None}
+    said = lambda g_: " ".join(R.pipe_item([{"g": g_, "sheet": {"page": {"page_id": "p", "sheet_number": "P-2"}, "floors": ["2"], "size": (900, 900)}}], "t")["story"])      # noqa: E731
+    assert "(S-1, and a tag that could not be read)" in said(g)
+    assert "(S-1)" in said(dict(g, open_rows=rows[:1], rows=rows[:1]))

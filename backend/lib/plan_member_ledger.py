@@ -29,6 +29,7 @@ ON_SITE = "Measure on site from the dimensions of the structural plan before the
 INSIDE = "the architect draws them inside a longer piece of concrete that hides where they end"
 PART_SHOWN = "another symbol is drawn over the architect's column, and only pieces of it show"
 HIDDEN_WALL = "the architect draws them inside a wider piece of concrete that hides both of their faces"
+DOTTED = "the architect draws concrete there with a dotted pattern and not with the fill of his other concrete, and the app cannot measure it"
 LEFT_OUT = "the comparison left it out"
 
 
@@ -78,7 +79,7 @@ def of_member(row: dict, c: dict) -> dict:
     if off is not None and st not in (SAME, UNTOLD, NONE):
         more["off_in"] = off
     if st == UNTOLD:
-        why = PART_SHOWN if c.get("part_drawn") else INSIDE if row.get("element") in COLUMNS else HIDDEN_WALL
+        why = DOTTED if c.get("dotted") else PART_SHOWN if c.get("part_drawn") else INSIDE if row.get("element") in COLUMNS else HIDDEN_WALL
         return entry(row, st, reason=why, do=ON_SITE, **more)
     said = {SAME: "", OFF: "the architect draws it in another place", SIZE: "the architect draws it another size", TURNED: "the architect draws it turned",
             NONE: "the architect draws no concrete there"}[st]

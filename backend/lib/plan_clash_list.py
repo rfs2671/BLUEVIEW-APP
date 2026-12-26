@@ -241,8 +241,13 @@ def one_line_a_member(items: Sequence[dict]) -> List[dict]:
                 continue
             (p, ma), (q, mb) = bodies(a), bodies(b)
             if p and p == q and ma and mb and all(held(v, ma) for v in mb):
-                out[n], out[m] = _take_in(a, b, f"{str(b['title']).rstrip('.')}. {(b.get('story') or [''])[0]}".strip()), None
+                out[n], out[m] = _take_in(a, b, f"{str(b['title']).rstrip('.')}. {' '.join(_facts(b))}".strip()), None
     return [i for i in out if i is not None]
+
+
+def _facts(b: dict) -> List[str]:
+    """What a line says of its place, without whom to ask: the line it is said in asks already. A door the column stands in is a fact and stays."""
+    return [s for s in b.get("story") or [] if not re.match(r"(?:The two plans differ: a|A)sk the ", str(s))]
 
 
 def agree_with_concrete(items: Sequence[dict]) -> List[dict]:

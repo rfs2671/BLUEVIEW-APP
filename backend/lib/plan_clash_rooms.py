@@ -1975,14 +1975,17 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     if g["kind"] in ("door", "passage", "stair", "room") and not g.get("names"):
         detail.append(("Room name", "could not be read here: check whether this is the way out"))
     detail.append(("What the pipe note says", " / ".join(notes) or (_names(picture) + " (read from the picture of the drawing)" if picture else "not read")))
+    named = tags
     if not tags:
         detail.append(("Pipe tag", "could not be read"))
     elif any(not r.get("tag_id") for q in grp for r in q["g"]["open_rows"]):
         k = max(sum(1 for r in q["g"]["open_rows"] if not r.get("tag_id")) for q in grp)
         detail.append(("Pipe tag", f"of {_n(k)} here could not be read" if k else "could not be read on one of the floors"))
+        if k:                                                      # "these pipes (S-1)" of two pipes would call the other one S-1 too
+            named = f"{tags}, and {'a tag' if k == 1 else f'{k} tags'} that could not be read"
     if len(grp) > 1:
         detail.append(("Picture", _sheet_of(page)))
-    story = [f"{_names(sheets)} draw{'s' if len(sheets) == 1 else ''} {'this pipe' if n == 1 else 'these pipes'}{' (' + tags + ')' if tags else ''} {spot}.",
+    story = [f"{_names(sheets)} draw{'s' if len(sheets) == 1 else ''} {'this pipe' if n == 1 else 'these pipes'}{' (' + named + ')' if tags else ''} {spot}.",
              _way_words(going, n, notes, picture, turned)]
     it = M.item(kind=KIND_PIPES, key=(page.get("page_id"), round(g["centre"][0] / 12), round(g["centre"][1] / 12)), track=track, floors=_floors_of(grp),
                   sheets=sheets, tag=tags or None, title=title, place=place, story=story,

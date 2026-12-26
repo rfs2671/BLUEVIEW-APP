@@ -42,7 +42,7 @@ import json
 import math
 import re
 from collections import defaultdict
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -506,6 +506,7 @@ def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: O
     out["stall_cells"] = _stall_cells(page, out["stalls"], boxes, ppi, out["stall_numbers"])
     out["lines"] = _text_lines(boxes)
     out["rooms"] = room_labels(boxes)
+    out["dots"] = _small_marks(page.drawings)
     if doors:
         from lib import plan_doors as PD
         rects = []
@@ -526,6 +527,90 @@ def read_arch(page, ppi: Optional[float] = None, *, doors: bool = True, paint: O
             out["door_labels"].append({"cx": cx, "cy": cy, "w_in": w_, "h_in": h_, "tag": str(t[0][0]) if t else None})
         out["apartments"] = PD.apartment_boxes(boxes)
     return out
+
+
+def _small_marks(drawings: Iterable[dict]) -> np.ndarray:
+    """The middle of every mark of a dotted pattern (the sand and stone of drawn concrete) on a sheet."""
+    got = [((x0 + x1) / 2, (y0 + y1) / 2) for d in drawings or () for x0, y0, x1, y1 in [d["rect"]] if max(x1 - x0, y1 - y0) <= SC.SPECKLE_MAX_PT]
+    return np.array(got, dtype=float).reshape(-1, 2)
+
+
+#: a dotted pattern fills a stretch: at least this many marks, no gap along it longer than a reader of the structural plans allows, over half its width
+DOTS_MIN, DOTS_WIDE = 6, 0.4
+#: a pattern whose marks stand to their neighbours always the same way (the filling of a light wall) is no concrete: the sand and stone of concrete lie anyhow
+DOTS_ALIKE = 0.3
+#: a dotted wall is measured by where its marks end across it: at least this many marks, and this much of the structural wall (inches) without one
+BAND_MARKS, BAND_BARE_IN, BAND_GAP_IN = 40, 3.0, 2.0
+
+
+def dotted(poly: Sequence[Sequence[float]], dots: Optional[np.ndarray], ppi: float) -> bool:
+    """Whether the architect fills this stretch from end to end with a dotted pattern: concrete drawn in another way than the fill his legend shows
+    (a curb, a retaining wall). Nothing then says that he draws no concrete there. A dashed line has no width, and lettering does not reach from end to end."""
+    if dots is None or not len(dots):
+        return False
+    P = [tuple(p) for p in poly]
+    r = min_rect(P)
+    a = math.radians(r["angle"])
+    u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    d = dots - np.array(r["centre"])
+    L, T = r["long"], r["short"]
+    along, across = d @ u, d @ v
+    ok = (np.abs(along) <= L / 2) & (np.abs(across) <= T / 2)
+    if int(ok.sum()) < DOTS_MIN:
+        return False
+    s = np.sort(np.concatenate([[-L / 2], along[ok], [L / 2]]))
+    return float(np.diff(s).max()) <= SC.SPECKLE_LINK_IN * ppi and float(np.ptp(across[ok])) >= DOTS_WIDE * T and not _regular(np.stack([along[ok], across[ok]], 1))
+
+
+def _regular(at: np.ndarray) -> bool:
+    """Whether marks stand to their nearest neighbour in one and the same way again and again."""
+    from scipy.spatial import cKDTree
+    at = np.unique(np.round(at, 2), axis=0)
+    if len(at) < DOTS_MIN:
+        return True
+    _d, i = cKDTree(at).query(at, k=2)
+    v = np.round((at[i[:, 1]] - at) * 4).astype(int)
+    v[(v[:, 0] < 0) | ((v[:, 0] == 0) & (v[:, 1] < 0))] *= -1
+    return int(np.unique(v, axis=0, return_counts=True)[1].max()) >= max(4, DOTS_ALIKE * len(at))
+
+
+def _dotted_band(poly: Sequence[Sequence[float]], dots: np.ndarray, ppi: float) -> Optional[Tuple[float, float, list]]:
+    """Across a structural wall the architect draws dotted: from where to where his marks reach (inches from its middle), and that band as an outline.
+    The marks may go on beyond the structural wall; a gap ends them."""
+    r = min_rect([tuple(p) for p in poly])
+    a = math.radians(r["angle"])
+    u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    d = dots - np.array(r["centre"])
+    T = r["short"]
+    s = np.sort((d @ v)[(np.abs(d @ u) <= r["long"] / 2) & (np.abs(d @ v) <= 1.5 * T)])
+    parts = [p for p in np.split(s, np.where(np.diff(s) > BAND_GAP_IN * ppi)[0] + 1) if len(p) >= BAND_MARKS and p[0] < T / 2 and p[-1] > -T / 2]
+    if len(parts) != 1:
+        return None
+    lo, hi = float(parts[0][0]), float(parts[0][-1])
+    c, h = np.array(r["centre"]), r["long"] / 2
+    return lo / ppi, hi / ppi, [[round(float(x), 2) for x in c + u * p + v * q] for p, q in ((-h, lo), (h, lo), (h, hi), (-h, hi))]
+
+
+def _not_bare(c: dict, member: dict, dots: Optional[np.ndarray], ppi: float, lim: dict) -> dict:
+    """`c` (compare_member, compare_wall) without the claim that the architect draws no concrete where he draws it dotted. A wall whose dotted part ends
+    well inside the structural one is drawn thinner there, and by how much is said; for the rest nothing is claimed."""
+    d = c.get("differences") or []
+    if "not_drawn" in d and dotted(member["polygon_a"], dots, ppi):
+        T = min_rect([tuple(p) for p in member["polygon_a"]])["short"] / ppi
+        band = _dotted_band(member["polygon_a"], dots, ppi) if member.get("element") == "shear_wall" else None
+        if band and max(T / 2 - band[1], band[0] + T / 2) >= BAND_BARE_IN and T - (band[1] - band[0]) > max(BAND_BARE_IN, lim["size_in"] + 0.5):
+            return dict(c, differences=["thickness"], arch_in=[int(round(band[1] - band[0])), None], bare_in=0.0, covered=1.0, near_polygons=[band[2]])
+        return dict(c, differences=["inside"], dotted=True, hits=[])
+    if "partly" in d:
+        ms = min_rect([tuple(p) for p in member["polygon_a"]])
+        a = math.radians(ms["angle"])
+        u = (math.cos(a), math.sin(a))
+        spans = [(p, q) for p, q in c.get("_bare") or () if (q - p) >= 3.0]
+        at = lambda p, q: dict(ms, centre=(ms["centre"][0] + u[0] * (p + q) / 2 * ppi, ms["centre"][1] + u[1] * (p + q) / 2 * ppi), long=(q - p) * ppi)      # noqa: E731
+        if spans and all(dotted(_expanded(at(p, q), 0.0), dots, ppi) for p, q in spans):
+            left = [x for x in d if x not in ("partly", "same", "inside")]
+            return dict(c, differences=left or ["inside"], dotted=True)
+    return c
 
 
 def room_labels(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
@@ -1226,7 +1311,7 @@ def compare_wall(member: dict, bodies: Sequence[dict], lim: dict, ppi: float) ->
             hidden += n
     least = max(min(T, 0.5 * L), 6.0)
     m_, t_ = sum(n for n, _v in moved), sum(n for n, _v in thick)
-    out["bare_in"], out["covered"] = round(bare_in, 1), round(1.0 - bare_in / L, 2)
+    out["bare_in"], out["covered"], out["_bare"] = round(bare_in, 1), round(1.0 - bare_in / L, 2), f["bare"]
     diffs = out["differences"]
     if bare_in >= 0.85 * L:
         diffs.append("not_drawn")
@@ -1432,7 +1517,7 @@ def _give_labels(stretches: List[dict], near: List[List[dict]]) -> None:
             {"tag": l["tag"], "size_in": [int(l["w_in"]), int(l["h_in"])]})
 
 
-def compare_core(walls: Sequence[dict], bodies: Sequence[dict], lim: dict, ppi: float, labels: Sequence[dict] = ()) -> Dict[str, Any]:
+def compare_core(walls: Sequence[dict], bodies: Sequence[dict], lim: dict, ppi: float, labels: Sequence[dict] = (), dots: Optional[np.ndarray] = None) -> Dict[str, Any]:
     """One connected set of structural walls (a stair or elevator core) against the architect's concrete there.
     A difference is reported only where real concrete on one plan is absent from the other over more than the
     thickness of a wall (and more than the registration sliver): the union of the limbs against the union of
@@ -1464,6 +1549,8 @@ def compare_core(walls: Sequence[dict], bodies: Sequence[dict], lim: dict, ppi: 
             long_in, short_in = mr["long"] / ppi, mr["short"] / ppi
             if long_in <= thick or short_in <= lim["shift_in"]:
                 continue
+            if side == "structural_only" and dotted(_expanded(mr, 0.0), dots, ppi):
+                continue                                             # he draws it dotted: his concrete there is named as not compared (_not_bare)
             doors_in = [l for l in labels if _in_poly(_expanded(mr, 30.0), (l["cx"], l["cy"]))]
             near_labels.append(doors_in)
             out["stretches"].append({"side": side, "long_in": round(long_in, 1), "short_in": round(short_in, 1),
@@ -2144,7 +2231,7 @@ def close_ledger(out: Dict[str, Any], rows: Sequence[dict], ledger: Dict[int, di
         out["not_checked"].append({"sheet": sheet, "count": n, "why": ML.LEFT_OUT, "levels": sorted({e["level"] for e in out["ledger"] if e["reason"] == ML.LEFT_OUT}, key=_lv_key)})
     groups: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for e in out["ledger"]:
-        if e["state"] == ML.UNTOLD and e["reason"] in (ML.INSIDE, ML.HIDDEN_WALL):
+        if e["state"] == ML.UNTOLD and e["reason"] in (ML.INSIDE, ML.HIDDEN_WALL, ML.DOTTED):
             groups[(e["a_sheet"], e["reason"])].append(e)
     for (sheet, why), es in sorted(groups.items()):
         out["not_checked"].append({"sheet": sheet, "count": len(es), "why": why, "do": es[0]["do"], "levels": sorted({e["level"] for e in es}, key=_lv_key),
@@ -2353,7 +2440,8 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
         if fine is not lim:
             lim = out["limits"][sheet] = fine
             first_ = [compare_member(m, arch["bodies"], lim, ppi, theirs[n_], beside[n_]) for n_, m in enumerate(columns)]
-        done = [(w, compare_wall(w, arch["bodies"], lim, ppi)) for w in walls]
+        first_ = [_not_bare(c, m, arch.get("dots"), ppi, lim) for m, c in zip(columns, first_)]
+        done = [(w, _not_bare(compare_wall(w, arch["bodies"], lim, ppi), w, arch.get("dots"), ppi, lim)) for w in walls]
         for w, c in done:
             for r in w["_rows"]:
                 ledger[ML.key(r)] = ML.of_member(r, c)
@@ -2375,7 +2463,7 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
             by_levels[tuple(sorted(w["levels"]))].append(w)
         for lv, ws in by_levels.items():
             for core in _clusters_of_walls(ws, 6.0 * ppi):
-                c = compare_core(core, arch["bodies"], lim, ppi, arch.get("door_labels", []))
+                c = compare_core(core, arch["bodies"], lim, ppi, arch.get("door_labels", []), arch.get("dots"))
                 c["hits"] = hits_of(c, arch, ppi) if "same" not in c["differences"] else []
                 cen = tuple(np.mean([_centre(w["polygon_a"]) for w in core], axis=0))
                 findings.append({"kind": "core", "members": core, "cmp": c, "sheet": sheet, "ppi": ppi, "lim": lim, "arch": arch,
@@ -2723,6 +2811,9 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
         else:
             st = [s_ for f in bad for s_ in f["cmp"].get("stretches", [])]
             core = top["members"]
+            by_ = {str((w.get("s_sheet") or {}).get("sheet_number") or "") for f in bad for w in f["members"]} - {""}
+            if len(by_) == 1:
+                sheets["structural"] = min(by_)
             mk = core_marks(core, sections, top["ppi"]) if sections else None
             doors_found = any(x.get("door_labels") for x in st if x["side"] == "structural_only")
             item = {"kind": KIND, "element": "shear_wall_core", "floors": floors, "differences": diffs, "sheets": sheets,
