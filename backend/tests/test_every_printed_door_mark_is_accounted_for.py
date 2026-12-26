@@ -519,3 +519,394 @@ def test_a_wall_types_outline_is_the_walls_but_where_its_line_runs_to_a_door(to_
     got = Read(s.read(tmp_path), [_marks(A=36, B=30)])
     assert _sure(got, "Type B door") == 4, (got.order, got.left)
     assert (_sure(got, "Type A door") == 4) == sure and (sure or _least(got, "Type A door") == 4), (got.order, got.left)
+
+
+# ── 6. one mark, one door ────────────────────────────────────────────────────
+
+def _tab(s, x, y, mark, turn=0):
+    """A mark in a square with one side drawn to a point, turned `turn` degrees."""
+    c, a = s.at(x, y), math.radians(turn)
+    pts = [(-9, 0), (-5, -6), (9, -6), (9, 6), (-5, 6)]
+    s.page.draw_polyline([(c.x + p * math.cos(a) - q * math.sin(a), c.y + p * math.sin(a) + q * math.cos(a)) for p, q in pts],
+                         color=(0, 0, 0), width=0.5, closePath=True)
+    s.page.insert_text((c.x - fitz.get_text_length(mark, fontsize=6) / 2, c.y + 2), mark, fontsize=6)
+
+
+def _closet(s, mark, w=48, walls=True):
+    """A closet of two folding doors, one at each end of its doorway, and one tag between them."""
+    if walls:
+        s.walls(w)
+    a = math.radians(65)
+    for x, z in ((0, 1), (w, -1)):
+        s.leaf((x, -2), 90 - z * 25, 14, 1)
+        s.leaf((x + z * 28 * math.cos(a), -2), 90 + z * 25, 14, -1)
+    _tab(s, w / 2, -2, mark)
+
+
+@pytest.mark.parametrize("ends", ["wall", "doorway", "nothing"])
+def test_a_wall_types_mark_in_the_outline_of_the_doors_tags_adds_no_door(ends, tmp_path):
+    """The wall types are drawn as the door tags are, turned a quarter, with a line to the wall. One stands beside a closet door that has
+    its tag; its line ends in the wall, or in the doorway beside it, which has its own tag too."""
+    s = Sheet("")
+
+    def tagged(w, mark):
+        s.door(w)
+        _tab(s, w / 2, -2.5, mark)
+
+    def with_a_wall_type():
+        tagged(28, "C")
+        x = {"wall": 36, "doorway": 21, "nothing": None}[ends]
+        if x:
+            _tab(s, x, 16, "C", 270)
+            s.line((x, 16 - 9 / s.ppi), (x, 0), "note", 0.25)
+    _place(s, [lambda: tagged(36, "D")] * 4 + [lambda: tagged(28, "C")] + [with_a_wall_type] * 2)
+    got = Read(s.read(tmp_path), [_marks(C=28, D=36)])
+    assert _sure(got, "Type D door") == 4, (got.order, got.left)
+    if ends == "nothing":
+        assert _sure(got, "Type C door") == 3, (got.order, got.left)
+    else:
+        assert _sure(got, "Type C door") in (None, 3) and (_least(got, "Type C door") or 0) <= 3, (got.order, got.at_least, got.left)
+        assert not [x for x in got.left if x.startswith("it could not be confirmed")], got.left
+
+
+@pytest.mark.parametrize("post, x, y", [(8, -4, 14), (8, -8, 20), (8, 2, 20), (8, 2, 28), (14, -4, 20), (14, -4, 28), (20, -8, 14), (8, 14, 20), (20, 2, 28)])
+def test_a_wall_types_mark_beside_a_closet_is_not_the_tag_of_its_second_folding_door(post, x, y, tmp_path):
+    """The closet's two folding doors have one tag between them; past a post `post` wide hangs a door with its own tag. A wall type stands
+    there too, and its line ends in the post or in the doorway: a mark was given the folding door that had no tag of its own."""
+    s = Sheet("")
+
+    def beside():
+        s.wall(-30, 0), s.wall(48, 48 + post)
+        _closet(s, "B", walls=False)
+        s.cell(s.origin[0] + (48 + post) * s.ppi, s.origin[1])
+        s.door(28, walls=False)
+        s.wall(28, 58)
+        _tab(s, 14, -2.5, "C")
+        _tab(s, x, y, "C", 270)
+        s.line((x, y - 9 / s.ppi), (x, 0), "note", 0.25)
+
+    def tagged(w, mark):
+        s.door(w)
+        _tab(s, w / 2, -2.5, mark)
+    for k, draw in enumerate([beside] * 2 + [lambda: tagged(36, "D")] * 3 + [lambda: tagged(28, "C")] + [lambda: _closet(s, "B")] * 2):
+        s.cell(300 + 500 * (k % 4), 300 + 400 * (k // 4))
+        draw()
+    got = Read(s.read(tmp_path), [_marks(B=56, C=28, D=36)])
+    assert _sure(got, "Type D door") == 3, (got.order, got.left)
+    assert _sure(got, "Type C door") in (None, 3) and (_least(got, "Type C door") or 0) <= 3, (got.order, got.at_least, got.left)
+
+
+def _drawn(at, w=36.0, ppi=1.5, **more):
+    """A read door `w` inches wide, hinged at `at`, its leaf square to its wall."""
+    h, r = at, w * ppi
+    leaf = {"a": h, "b": (h[0], h[1] + r), "len": r, "hinge": h, "sweep": (1.0, 0.0)}
+    return dict({"leaves": [leaf], "n": 1, "centre": (h[0], h[1] + r / 2), "box": (h[0], h[1], h[0] + r, h[1] + r), "drawn_in": w, "width_in": None, "why": None,
+                 "gaps": [w], "doorways": [(h, (h[0] + r, h[1]))], "arcs": [], "tags": [], "sliding": False, "kind": None, "on_layer": False,
+                 "elevator": False, "strips": []}, **more)
+
+
+def _held(found, marks, given):
+    """{mark: (counted, sure)} of a ledger of `marks` [(mark, place, flags)], the k-th given the door `given[k]`."""
+    from lib import plan_door_ledger as pdl
+    entries = []
+    for (mark, at, *flags), i in zip(marks, given):
+        box = (at[0] - 8, at[1] - 6, at[0] + 8, at[1] + 6)
+        entries.append(dict(pdl.entry(("mark", mark), at, box), **{f: {i} if f == "led" else True for f in flags}))
+        found[i]["tags"].append({"text": mark, "x": at[0], "y": at[1], "box": box})
+    led = pdl.of_sheet(found, entries, read=True, ppi=1.5)
+    rows = {r["row"][1]: r["proven"] for r in led["rows"]}
+    return {m: (rows.get(m, sum(x[0] == m for x in marks)), m not in rows) for m, *_r in marks}
+
+
+@pytest.mark.parametrize("other, want", [("C", {"C": (1, False)}), ("A", {"A": (0, False), "C": (0, False)})])
+def test_a_mark_in_the_doorway_of_a_door_that_has_another_tag_is_given_no_other_door(other, want):
+    """A line ends at the door, from another mark; the tag in its doorway is given the next door along: one of the two is no door's."""
+    found = [_drawn((300, 300)), _drawn((390, 300))]
+    assert _held(found, [(other, (320, 250), "led"), ("C", (327, 298))], [0, 1]) == want
+
+
+def test_a_mark_whose_line_ends_in_a_wall_holds_no_door_against_its_own_tag():
+    """The door it was given is the other mark's, which stands in its doorway."""
+    found = [_drawn((300, 300)), _drawn((390, 300))]
+    assert _held(found, [("A", (320, 250), "to_wall"), ("C", (327, 298))], [0, 1]) == {"A": (0, False), "C": (1, True)}
+
+
+def test_two_tags_and_two_doors_that_each_reach_are_two_doors():
+    """The tag of one door stands nearer to the other, and each has a door of its own all the same."""
+    found = [_drawn((300, 300)), _drawn((372, 300))]
+    assert _held(found, [("A", (330, 280)), ("C", (345, 280))], [0, 1]) == {"A": (1, True), "C": (1, True)}
+
+
+# ── 7. the doors that are counted by the width printed at them ───────────────
+
+@pytest.mark.parametrize("deg", [90, 85, 80, 95])
+@pytest.mark.parametrize("hand", [1, -1])
+def test_a_leaf_a_few_degrees_from_square_with_no_swing_is_read(deg, hand, tmp_path):
+    """The leaf's own line runs near the way of the wall, and is not it."""
+    s = Sheet("")
+    _place(s, [lambda: s.door(36, "3068", hand=hand, swing=False, deg=deg)] * 4 + [lambda: s.door(30, "2668", hand=-hand, swing=False, deg=deg)] * 3)
+    got = Read(s.read(tmp_path), [])
+    for w, n in ((36, 4), (30, 3)):
+        assert _sure(got, f'Doors with no tag, by width {w}" doors') == n, (w, got.order, got.at_least_widths, got.left)
+
+
+def _not_read(s, how):
+    """A doorway 36 inches wide with something in it that no reader measures, or with nothing to say it is a door."""
+    if how == "printed":
+        s.walls(36)
+        s.line((0, 0), (22, 14))
+        s.text(18, 21, "3068")
+    elif how == "elsewhere":                                # (no doorway at all: a note on a cabinet)
+        s.wall(-60, 60)
+        s.text(18, 21, "3068")
+    elif how == "another size":
+        s.walls(30)
+        s.line((0, 0), (22, 14))
+        s.text(18, 21, "2668")
+
+
+@pytest.mark.parametrize("how, sure", [("printed", False), ("elsewhere", True), ("another size", True), ("nothing", True)])
+def test_a_width_is_sure_only_where_every_doorway_it_is_printed_at_is_in_a_line(how, sure, tmp_path):
+    s = Sheet("")
+    _place(s, [lambda: s.door(36, "3068")] * 4 + [lambda: s.door(28, "2468")] * 3 + [lambda: _not_read(s, how)])
+    got = Read(s.read(tmp_path), [])
+    what = 'Doors with no tag, by width 36" doors'
+    assert (_sure(got, what) if sure else got.at_least_widths.get(what)) == 4, (got.order, got.at_least_widths, got.left)
+    assert _sure(got, 'Doors with no tag, by width 28" doors') == 3, (got.order, got.at_least_widths, got.left)
+    assert sure or _said(got, '1 door has no tag and is not in this count: a door 36" wide is printed or drawn'), got.left
+
+
+def test_the_two_swings_of_a_leaf_that_swings_both_ways_are_one_door_that_was_not_read(tmp_path):
+    """They hang on one hinge and shut in one doorway; one ends at the wall's face, the other at the leaf's."""
+    s = Sheet("")
+
+    def both_ways():
+        s.walls(36)
+        s.arc((0, 0), 36, 0, 85)
+        s.arc((0, -5), 36, 0, -85)
+    _place(s, [both_ways] * 4 + [lambda: (s.walls(36), s.arc((0, 0), 36, 0, 85), s.arc((36, -5), 36, 180, 265))])
+    from lib import plan_door_leaves as dl
+    page = s.read(tmp_path)
+    out = [o for o in dl.unread_doors(page, [], 1.5) if o["in_wall"]]
+    assert [o["n"] for o in out[:4]] == [1] * 4 and len(out) in (5, 6), [(o["centre"], o["n"]) for o in out]
+
+
+@pytest.mark.parametrize("lost, sure", [(True, False), (False, True)])
+def test_a_width_tag_where_no_door_could_be_read_leaves_that_width_at_least(lost, sure, tmp_path):
+    """The doors' tags say their width. One such tag stands at a doorway with no leaf drawn in it, or the doorway has none at all."""
+    s = Sheet("ncs")
+
+    def tagged(w, mark):
+        s.door(w)
+        s.oval(w / 2, 24, mark)
+
+    def no_leaf():
+        s.walls(36)
+        if lost:
+            s.oval(18, 24, '36"')
+    _place(s, [lambda: tagged(36, '36"')] * 4 + [lambda: tagged(28, '28"')] * 3 + [no_leaf])
+    got = Read(s.read(tmp_path), [])
+    what = 'Door tags by width 36" doors'
+    assert (_sure(got, what) if sure else got.at_least_widths.get(what)) == 4, (got.order, got.at_least_widths, got.left)
+    assert _sure(got, 'Door tags by width 28" doors') == 3, (got.order, got.left)
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_fixtures_line_at_a_tag_in_its_doors_swing_is_no_leader(own, tmp_path):
+    """A basin stands in the corner of the room, and one side of it runs from the tag to the wall: the tag is in its own door's swing. A
+    second mark there, with the same line, is not that door's."""
+    s = Sheet("")
+
+    def tagged(w, mark):
+        s.door(w)
+        _tab(s, w / 2, 10, mark)
+
+    def with_a_line():
+        s.door(30, x=0.0)
+        if not own:
+            _tab(s, 8, 20, "B")
+        _tab(s, 18, 12, "A")
+        s.wall(-30, 0), s.line((26, 12), (44, 12), "note", 0.25), s.wall(44, 49, -5, 40)
+    _place(s, [lambda: tagged(36, "B")] * 4 + [lambda: tagged(30, "A")] * 3 + [with_a_line])
+    got = Read(s.read(tmp_path), [_marks(A=30, B=36)])
+    if own:
+        assert _sure(got, "Type A door") == 4 and _sure(got, "Type B door") == 4, (got.order, got.left)
+    else:
+        assert _sure(got, "Type A door") in (None, 4) and _sure(got, "Type B door") in (None, 4), (got.order, got.left)
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_the_size_at_a_pair_that_is_named_is_not_a_single_door_that_was_missed(outside, tmp_path):
+    """"PR 2668" stands at a drawn pair whose width was not settled, in its swing or on the wall's other side: the pair has its line, and the
+    single doors of 30 inches are sure."""
+    s = Sheet("")
+    _place(s, [lambda: s.door(30, "2668")] * 4 + [lambda: s.door(36, "3068")] * 3 + [lambda: (s.pair(30), s.text(30, -20, "PR 2668")) if outside else s.pair(30, "PR 2668")] * 2)
+    got = Read(s.read(tmp_path), [])
+    assert _sure(got, 'Doors with no tag, by width 30" doors') == 4, (got.order, got.at_least_widths, got.left)
+    assert _sure(got, 'Doors with no tag, by width 36" doors') == 3, (got.order, got.at_least_widths, got.left)
+
+
+@pytest.mark.parametrize("off, sure", [(20, True), (38, False)])
+def test_a_tag_in_a_neighbours_swing_is_its_own_doors_where_the_sheet_sets_its_tags_so(off, sure):
+    """Four doors have their tags 20 inches off. A fifth door's tag stands in its neighbour's swing: at 20 inches from its own door it is that
+    door's; further off, which of the two doors it has is not shown."""
+    found = [_drawn((300 + 300 * k, 900)) for k in range(4)] + [_drawn((300, 300)), _drawn((300 + (36 + off) * 1.5, 300))]
+    found[4]["leaves"][0]["hinge"] = found[4]["leaves"][0]["a"]
+    marks = [("A", (300 + 300 * k + 27, 900 - 30)) for k in range(4)] + [("C", (320, 270)), ("A", (300 + 36 * 1.5, 300))]
+    assert _held(found, marks, range(6))["A"] == ((5, True) if sure else (4, False))
+
+
+@pytest.mark.parametrize("ends, on_the_door", [(-4.2, True), (-5.0, False)])
+def test_a_line_that_ends_on_a_door_drawn_inside_the_wall_is_that_doors(ends, on_the_door, tmp_path):
+    """Two sliding panels stand in the wall itself, whose faces are drawn through. The tag's line crosses a face and ends on the panel; a line
+    that runs in at one face and out at the other, away from the door, is the wall's."""
+    from lib import plan_door_leaves as dl
+    s = Sheet("")
+    s.cell(600, 600)
+    s.wall(-60, 130)
+    s.leaf((0, -4.5), 0, 36, 1)
+    s.leaf((35, -2.4), 0, 36, 1)
+    x = 50 if on_the_door else 110
+    s.line((x, 24), (x, ends), "note", 0.25)
+    page = s.read(tmp_path)
+    a, b, tag, end = s.at(0, -3.75), s.at(36, -3.75), s.at(x, 32), s.at(x, ends)
+    c, d = s.at(35, -1.7), s.at(71, -1.7)
+    door = {"leaves": [{"a": (a.x, a.y), "b": (b.x, b.y), "len": 54.0}, {"a": (c.x, c.y), "b": (d.x, d.y), "len": 54.0}], "n": 2, "centre": (a.x + 53, a.y),
+            "box": (a.x, a.y - 3, d.x, d.y + 3), "arcs": [], "doorways": [], "tags": [], "sliding": True, "kind": None, "gaps": []}
+    walls = dl._walls_of(page, 1.5)
+    start = s.at(x, 24)
+    assert dl._runs_through((start.x, start.y), (end.x, end.y), (tag.x, tag.y), [door], walls, 0.0, 1.5) == (not on_the_door)
+
+
+def test_two_marks_each_given_the_others_door_are_two_doors():
+    """Each stands at a door of its own, and the two were given crosswise: which is whose changes no number."""
+    found = [_drawn((300, 300)), _drawn((390, 300))]
+    assert _held(found, [("C", (417, 298)), ("A", (330, 290))], [0, 1]) == {"C": (1, True), "A": (1, True)}
+
+
+@pytest.mark.parametrize("ring", [2, 3, 4])
+def test_marks_given_one_anothers_doors_in_a_ring_each_have_their_own(ring):
+    found = [_drawn((300 + 150 * k, 300)) for k in range(ring)]
+    marks = [(m, (327 + 150 * k, 298)) for k, m in enumerate("ABCD"[:ring])]
+    assert _held(found, marks, [(k + 1) % ring for k in range(ring)]) == {m: (1, True) for m, _at in marks}
+
+
+def test_a_size_printed_twice_over_itself_at_a_door_is_one_print(tmp_path):
+    s = Sheet("")
+    _place(s, [lambda: s.door(36, '36"')] * 4 + [lambda: (s.door(36, '36"'), s.text(21, 36 * 0.45 + 5.5, '36"'))])
+    got = Read(s.read(tmp_path), [])
+    assert _sure(got, 'Doors with no tag, by width 36" doors') == 5, (got.order, got.at_least_widths, got.left)
+
+
+@pytest.mark.parametrize("draw, sure", [(None, True), ("line", False), ("leaf", False), ("arc", False)])
+def test_an_opening_with_a_size_and_nothing_drawn_in_it_is_no_door(draw, sure, tmp_path):
+    """A cased opening has a size printed at it as well. A line in it, a lone leaf or a lone swing may be a door."""
+    s = Sheet("")
+
+    def it():
+        s.walls(36)
+        s.text(18, 21, "3068")
+        if draw == "line":
+            s.line((3, -2), (20, -2))
+        elif draw == "leaf":
+            s.line((0, 0), (3, 34))
+        elif draw == "arc":
+            s.arc((0, 0), 36, 20, 60)
+    _place(s, [lambda: s.door(36, "3068")] * 4 + [it])
+    got = Read(s.read(tmp_path), [])
+    assert (_sure(got, 'Doors with no tag, by width 36" doors') in (4, 5)) is sure, (got.order, got.at_least_widths, got.left)
+
+
+def test_a_line_through_a_wall_that_ends_on_an_open_leaf_behind_it_is_the_walls(tmp_path):
+    """A door stands open against the other side of the wall. The wall type's line runs through the wall and a little past it, onto the leaf."""
+    from lib import plan_door_leaves as dl
+    s = Sheet("")
+    s.cell(600, 600)
+    s.wall(-60, 130)
+    s.leaf((0, -7.5), 0, 36, 1)
+    s.line((20, 24), (20, -8.5), "note", 0.25)
+    page = s.read(tmp_path)
+    start, end, tag, a, b = s.at(20, 24), s.at(20, -8.5), s.at(20, 32), s.at(0, -7.5), s.at(36, -7.5)
+    door = {"leaves": [{"a": (a.x, a.y), "b": (b.x, b.y), "len": 54.0}], "n": 1, "centre": ((a.x + b.x) / 2, a.y), "box": (a.x, a.y - 3, b.x, b.y + 3),
+            "arcs": [], "doorways": [], "tags": [], "kind": None, "gaps": []}
+    assert dl._at_door(door, (end.x, end.y), 1.5) <= dl.ON_IT_IN * 1.5
+    assert dl._runs_through((start.x, start.y), (end.x, end.y), (tag.x, tag.y), [door], dl._walls_of(page, 1.5), 0.0, 1.5)
+
+
+# ── two printed marks at two leaves: two doors at a post, one pair where the leaves meet ──
+def _twin(s, between, marks):
+    """Two 36" leaves hinged at the outer jambs, with `between` in the wall where their free ends come together."""
+    post = 4 if between in ("thin caps", "thin box", "wall") else 0
+    gap = 72 + post
+    s.wall(-30, 0)
+    s.wall(gap, gap + 30)
+    s.door(36, hand=1, walls=False)
+    s.door(36, hand=-1, x=36 + post, walls=False)
+    if between == "wall":
+        s.wall(36, 40)
+    elif between == "thin box":
+        s.poly([(36, -5), (40, -5), (40, 0), (36, 0)], "wall", 0.3)
+    elif between == "thin caps":
+        for y in (0, -5):
+            s.line((36, y), (40, y), "wall", 1.4)
+        for x in (36, 40):
+            s.line((x, 0), (x, -5), "wall", 0.3)
+    elif between == "mullion":
+        s.line((36, 0), (36, -5), "wall", 0.3)
+    elif between == "threshold":
+        for y in (0, -5):
+            s.line((0, y), (gap, y), "door", 0.3)
+    places = (gap / 2,) if len(marks) == 1 else (18, gap - 18)
+    for x, m in zip(places, marks):
+        (s.oval if m.startswith("D") else s.text)(x, -14, m)
+
+
+def _twins(tmp_path, mode, between, marks):
+    s, tagged = Sheet(mode), any(m.startswith("D") for m in marks)
+    _place(s, [lambda: _twin(s, between, marks)] * 2 + [lambda: s.door(28, None, "D9") if tagged else s.door(28, '28"')] * 4)
+    return Read(s.read(tmp_path), [_marks(D1=36, D2=36, D9=28)] if tagged else [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between", ["thin caps", "thin box", "wall"])
+def test_two_widths_at_two_doors_with_a_post_between_are_two_doors(tmp_path, mode, between):
+    got = _twins(tmp_path, mode, between, ['36"', '36"'])
+    assert {k.split(", ")[-1]: v for k, v in got.order.items()} == {'by width 36" doors': 4, 'by width 28" doors': 4}, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between", ["thin caps", "thin box", "wall"])
+@pytest.mark.parametrize("marks", [("D1", "D1"), ("D1", "D2")])
+def test_two_tags_at_two_doors_with_a_post_between_are_two_doors(tmp_path, mode, between, marks):
+    got = _twins(tmp_path, mode, between, marks)
+    want = {"D1 door": 2 * marks.count("D1"), "D2 door": 2 * marks.count("D2"), "D9 door": 4}
+    assert {k: v for k, v in got.order.items()} == {k: v for k, v in want.items() if v}, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_widths_at_a_mullion_line_are_in_no_sure_number_and_are_named(tmp_path, mode):
+    got = _twins(tmp_path, mode, "mullion", ['36"', '36"'])
+    assert not any('36"' in k for k in got.order), got.order
+    assert any("with a line between the two leaves" in x for x in got.left), got.left
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_tags_at_a_mullion_line_are_at_least(tmp_path, mode):
+    got = _twins(tmp_path, mode, "mullion", ["D1", "D1"])
+    assert "D1 door" not in got.order and any("D1" in x for x in got.left), (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between, marks", [
+    ("none", ['PR 36"']), ("none", ['36"', '36"']), ("threshold", ['PR 36"']), ("threshold", ['36"', '36"']),
+    ("mullion", ['PR 36"']), ("thin caps", ['PR 36"'])])
+def test_a_pair_that_meets_or_that_one_mark_names_stays_a_pair(tmp_path, mode, between, marks):
+    got = _twins(tmp_path, mode, between, marks)
+    assert {k.split("width ")[-1]: v for k, v in got.order.items()} == {'pair of 36" doors': 2, '28" doors': 4}, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between", ["none", "threshold", "mullion"])
+def test_a_pair_with_one_tag_is_one_door(tmp_path, mode, between):
+    got = _twins(tmp_path, mode, between, ["D1"])
+    assert got.order == {"D1 door": 2, "D9 door": 4}, (got.order, got.left)
