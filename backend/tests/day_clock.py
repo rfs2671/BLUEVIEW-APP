@@ -23,6 +23,7 @@ import time
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import anyio.to_thread
 import httpx
 import plan_run_harness as H
 from plan_run_harness import server
@@ -95,6 +96,12 @@ async def _extract(*, image_b64, vlm_call, **kw):
     except Exception as e:
         flags["title_block"] = [plan_extract._call_failed_flag(e)]
     return {"fields": fields, "flags": flags, "number_flags": [], "raw_vlm": {}, "vlm_calls": 1}
+
+
+async def _in_line(fn, *a, **_k):
+    """What the web server gives to a thread (a big upload is written to disk there) is done here, as run_in_executor:
+    the clock cannot see a thread at work and would jump over hours of the day while it writes."""
+    return fn(*a)
 
 
 class Day:
@@ -173,6 +180,7 @@ class Day:
                 st.enter_context(p)
             for target, name, value in (
                     (page_clock, "SERVICE", self.away()), (server, "db", self.db),
+                    (anyio.to_thread, "run_sync", _in_line),
                     (server, "_render_pdf_page", lambda path, n, dpi: open(path, "rb").read() + b"|%d" % n),
                     (plan_extract, "extract_page", _extract), (server, "_plan_glyph_pass", self._reading),
                     (server, "_set_run_made", lambda p: said(self.made) if self.made else look(p)),
