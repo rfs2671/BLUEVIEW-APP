@@ -657,6 +657,8 @@ async def keep_paces(db, run: dict, facts: dict) -> None:
 # ── what is so right now ────────────────────────────────────────────────────
 
 TURN_PAGES = 30
+#: a job this old whose file has no row: the file is gone, not just saved (the rows are looked up before the jobs)
+GONE_S = 60
 #: how the queue records a reading that ended because a drawing was replaced or deleted under it
 DRAWINGS_CHANGED = "drawings_changed"
 #: the longest full reading measured, for another job's reading ahead of this one
@@ -880,10 +882,11 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         clock = clocks.get(fid) or {}
         status = j.get("status")
         state = "running" if status == "running" else "queued" if status == "queued" else "over"
-        if fid not in kept and fid in removed:
+        if fid not in kept and (fid in removed or (_when(j.get("enqueued_at")) or now) < now - timedelta(seconds=GONE_S)):
             # DELETED BY A PERSON: nothing is missing from the numbers, nothing of it is counted, and one sent in its
-            # place has its own row
-            if status == "done" and _when(removed[fid]):
+            # place has its own row. `removed` is only kept until the next reading ends (server._record_reading_files):
+            # after that it is gone all the same, as its row is
+            if status == "done" and _when(removed.get(fid)):
                 taken.append((_when(removed[fid]), name))
             deleted_names.append(name)
             names.append(name)
