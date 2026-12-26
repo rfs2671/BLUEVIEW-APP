@@ -242,6 +242,7 @@ class EveryPathThatPicksASheetAsksTheOneRule(unittest.TestCase):
         ("plan_sleeves", "_K_floor_plans"): "wrapper of floor_plans_by_floor",
         ("plan_sleeves", "a_plan_picks"): "wrapper of floor_plans_by_floor",
         ("plan_stacks", "run_stacks"): "calls pair_by_title_level, which asks the rule",
+        ("plan_stacks", "_own_name"): "reads one title's own floor name (GROUND FLOOR) for pair_by_title_level, which holds that plan to the rule",
         ("plan_stacks", "_no_plan"): "words of a refusal: names the plans pair_by_title_level already set aside",
         ("plan_stacks", "floor_marks"): "says which floors a pair that is already made is for",
         ("plan_structural", "title_level"): "reads one title's level",
