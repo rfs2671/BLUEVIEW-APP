@@ -309,7 +309,9 @@ def test_two_buildings_with_one_mark_the_question_and_the_answer_reach_the_order
 def test_two_buildings_with_one_mark_the_widths_of_a_vif_type_reach_the_order_list(tmp_path):
     items = _job(tmp_path, [A(VIF), B], _of_a(30, 38))
     said = _words(items, "D-2")
-    assert not _asked(items) and '30" doors 1 (A-101: 1)' in said and "3'-2\" doors 1" in said, said
+    # (a mark two buildings' schedules list is counted in none, so no size has a number of doors to order: the widths and their place are said)
+    assert not _asked(items) and '30" at 1 door (sheet A-101)' in said and "every other door of the type is 3'-2\"" in said, said
+    assert "no door is counted by this mark" in said and "check the opening on site" in said, said
 
 
 # ── panels on two tracks ───────────────────────────────────────────────────
