@@ -290,7 +290,8 @@ def drawings_of(u: Dict[str, Any]) -> list:
     registration that lays one on the other."""
     return [[str((e.get("s_page") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
             [str((e.get("a_sheet") or {}).get(k) or "") for k in ("file_id", "page_number", "file_hash")] +
-            [round(float(e.get("dx") or 0.0), 2), round(float(e.get("dy") or 0.0), 2)] for e in u["members"]]
+            [round(float(e.get("dx") or 0.0), 2), round(float(e.get("dy") or 0.0), 2)] + [round(float(e[k]), 4) for k in ("ratio", "rotation") if e.get(k)]
+            for e in u["members"]]
 
 
 def evidence_hash(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> str:
@@ -427,10 +428,12 @@ def render_crop(s_page: Any, a_page: Any, u: Dict[str, Any], *, height_px: int =
 def _crop_row(s_page: Any, a_page: Any, e: Dict[str, Any], height_px: int):
     """One place: the structural crop beside the architect's, the outline boxed in red on both."""
     from PIL import Image, ImageDraw
-    dx, dy = float(e.get("dx") or 0.0), float(e.get("dy") or 0.0)
+    from lib.plan_align import to_arch_point, to_sheet_point
+    from lib.plan_column_proof import laid_box
+    e = dict(e, dx=float(e.get("dx") or 0.0), dy=float(e.get("dy") or 0.0))
     s_box = e.get("box")
-    s_at = (e["at"][0] + dx, e["at"][1] + dy)
-    a_box = [s_box[0] - dx, s_box[1] - dy, s_box[2] - dx, s_box[3] - dy] if s_box else None
+    s_at = to_sheet_point(*e["at"], e)
+    a_box = laid_box(s_box, e, to_arch_point) if s_box else None
     tiles = []
     for page, box, at in ((s_page, s_box, s_at), (a_page, a_box, e["at"])):
         clip = crop_box(box, at, float(page.width), float(page.height))

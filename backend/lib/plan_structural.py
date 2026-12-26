@@ -3281,7 +3281,7 @@ def track_row(track: str, result: Dict[str, Any], *, project_id: str,
                                   "dx", "dy", "anchors", "best_peak_anchors", "second_peak_anchors",
                                   "margin", "wall_share_best", "wall_share_second", "usable", "refused",
                                   "corners_arch", "corners_other", "anchor_fraction")}
-                              | {k: p["registration"][k] for k in WITNESS_KEYS if (p["registration"] or {}).get(k)},
+                              | {k: p["registration"][k] for k in (*WITNESS_KEYS, "scale", "ratio", "rotation") if (p["registration"] or {}).get(k)},
                               **({"registration_basis": p["registration"]["basis"]}
                                  if (p.get("registration") or {}).get("basis") else {})}
                              for p in s.get("pairs") or []],

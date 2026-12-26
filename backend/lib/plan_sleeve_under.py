@@ -141,10 +141,11 @@ def unpack(data: bytes) -> Tuple[np.ndarray, np.ndarray]:
 
 def placed(data: bytes, reg: Optional[Dict[str, Any]], shift=(0.0, 0.0)) -> List[np.ndarray]:
     """The runs on the drawing's sheet: through the sheet's line-up (as lib.plan_stacks.to_arch), then moved by `shift`."""
+    from lib.plan_align import quarter
+    from lib.plan_lineup import scale_of
     pts, ends = unpack(data)
     r = reg or {}
-    k = float(r.get("scale") or 1.0)
-    pts = pts * k - np.array([float(r.get("dx") or 0.0), float(r.get("dy") or 0.0)]) + np.array(shift)
+    pts = quarter(pts, int(r.get("rotation") or 0)) * scale_of(r) - np.array([float(r.get("dx") or 0.0), float(r.get("dy") or 0.0)]) + np.array(shift)
     return [q for q in np.split(pts, ends[:-1]) if len(q) > 1]
 
 

@@ -38,6 +38,7 @@ from lib import plan_sleeve_said as SD
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_tails as T
 from lib import plan_sleeve_titles as N
+from lib.plan_lineup import scale_of
 from lib.plan_stacks import BELOW_SLAB, to_arch
 
 logger = logging.getLogger(__name__)
@@ -1996,7 +1997,7 @@ def _sheets_used(S: _Set, floor: str, ppi: Optional[float], proofs: dict) -> Lis
 
     def view(reg, why):
         reg = reg or {}
-        return {"usable": bool(reg.get("usable")) and not why, "scale": reg.get("scale") or 1.0, "dx": reg.get("dx"), "dy": reg.get("dy"),
+        return {"usable": bool(reg.get("usable")) and not why, "scale": scale_of(reg), **({"rotation": reg["rotation"]} if reg.get("rotation") else {}), "dx": reg.get("dx"), "dy": reg.get("dy"),
                 "rms_in": None if reg.get("rms_in") is None else round(reg["rms_in"] * k, 2), "max_in": None if reg.get("max_in") is None else round(reg["max_in"] * k, 2),
                 "margin": reg.get("margin"), "anchor_fraction": reg.get("anchor_fraction"), "why_not": why, "proofs": []}
     out = []
@@ -2122,7 +2123,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                     _by_lineup(out["scales"], [k_] if k_ else _all_scales(pg), lined.items(), printed)
                     for a_pid, reg in lined.items():
                         if a_pid and k_ and (reg or {}).get("usable"):
-                            (by_grid if g["status"] == "proven" else by_print)[a_pid].append((k_ * float(reg.get("scale") or 1.0), str(ref.get("sheet_number"))))
+                            (by_grid if g["status"] == "proven" else by_print)[a_pid].append((k_ * scale_of(reg), str(ref.get("sheet_number"))))
                     outlines = [r["polygon_s"] for r in S.structure if r.get("polygon_s") and str((r.get("s_sheet") or {}).get("page_id")) == pid]
                     out["beams"][pid] = B.read_beams(pg, g["ppi"] if g["status"] == "proven" else _one_scale(pg) or sheet_pt_per_in(pg), outlines)
                     out["crossed"][pid] = OF.crossed(pg, k_)
@@ -2137,9 +2138,9 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                     k_ = _one_scale(pg)
                     _by_lineup(out["scales"], [k_] if k_ else _all_scales(pg), [(sh["a_page"], sh["reg"])], printed)
                     if (sh["reg"] or {}).get("usable") and out["scales"].get(sh["a_page"]):
-                        O.look_into(out, pid, pg, out["scales"][sh["a_page"]] / float(sh["reg"].get("scale") or 1.0), True)
+                        O.look_into(out, pid, pg, out["scales"][sh["a_page"]] / scale_of(sh["reg"]), True)
                     if k_ and sh["a_page"] and (sh["reg"] or {}).get("usable"):
-                        by_print[sh["a_page"]].append((k_ * float(sh["reg"].get("scale") or 1.0), str(ref.get("sheet_number"))))
+                        by_print[sh["a_page"]].append((k_ * scale_of(sh["reg"]), str(ref.get("sheet_number"))))
                     marks = next((r for r in S.plumbing if r.get("record_type") == "pipe_symbols" and str(r.get("plumbing_page_id")) == pid), None)
                     if marks is not None and marks.get("status") != "failed":
                         try:                                        # open rings and boxed tags, which the stored reading has no place for
@@ -2212,7 +2213,7 @@ def _by_lineup(scales: Dict[str, float], ppis: Sequence[float], pairs, printed: 
     for pid, reg in pairs:
         if not pid or pid in scales or not (reg or {}).get("usable"):
             continue
-        k = float(reg.get("scale") or 1.0)
+        k = scale_of(reg)
         got = [v * k for v in ppis]
         if printed.get(pid):
             got = [v for v in printed[pid] if any(abs(v - g) <= 2e-3 * v for g in got)]
@@ -2267,7 +2268,7 @@ def _plan_shifts(S: _Set, scales: Dict[str, float], refs: Dict[str, dict], open_
             reg = AL.proven_shift(sheet(a), sheet(b), census=register_offset, floors=True)
         except Exception:
             continue
-        if reg.get("usable") and not reg.get("turned") and abs(float(reg.get("scale") or 1.0) - 1.0) < 1e-6:
+        if reg.get("usable") and not reg.get("turned") and not reg.get("rotation") and abs(scale_of(reg) - 1.0) < 1e-6:
             scales.setdefault(a, pa)
             scales.setdefault(b, pb)
             S.scales = dict(scales)

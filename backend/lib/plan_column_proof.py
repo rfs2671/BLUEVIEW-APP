@@ -38,8 +38,10 @@ from __future__ import annotations
 import itertools
 import math
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_align import to_arch_point, to_sheet_point
+from lib.plan_lineup import scale_of
 #: the shared registration rule (plan_sheet.register_offset) states its residuals in inches of a 1/4" = 1'-0" sheet: this
 #: many points each (plan_structure_vs_arch.REG_PT_PER_IN)
 REG_PT_PER_IN = 1.5
@@ -118,6 +120,12 @@ def _new_page() -> Dict[str, Any]:
             "groups": defaultdict(list)}
 
 
+def laid_box(box: Sequence[float], reg: Dict[str, Any], way: Callable) -> List[float]:
+    """A box of one sheet on the other: `way` is plan_align.to_arch_point, or to_sheet_point for the way back."""
+    (x0, y0), (x1, y1) = way(box[0], box[1], reg), way(box[2], box[3], reg)
+    return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+
+
 def _box_poly(e: Dict[str, Any]):
     """An outline's box in the ARCHITECT's frame (its S-frame box less the registration), or a small square at its place."""
     from shapely.geometry import Point, box as _box
@@ -146,8 +154,7 @@ def _merge_skips(es: List[Dict[str, Any]]) -> Dict[str, Any]:
     ba = [e["box_a"] for e in es if e.get("box_a")]
     if ba:
         out["box_a"] = [min(b[0] for b in ba), min(b[1] for b in ba), max(b[2] for b in ba), max(b[3] for b in ba)]
-        out["box"] = [out["box_a"][0] + out["dx"], out["box_a"][1] + out["dy"], out["box_a"][2] + out["dx"],
-                      out["box_a"][3] + out["dy"]]
+        out["box"] = laid_box(out["box_a"], out, to_sheet_point)
         out["at"] = ((out["box_a"][0] + out["box_a"][2]) / 2.0, (out["box_a"][1] + out["box_a"][3]) / 2.0)
     out["why"] = "; ".join(sorted({e.get("why") or "" for e in es}))
     out["parts"] = len(es)
@@ -260,7 +267,7 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
             pg["columns"].append({"poly": q, "centre": (c.x, c.y), "label": parts[0][1].get("label") or "",
                                   "sheet": sh or None, "shape": shape, "parts": len(parts)})
     # what the structural reader SKIPPED (lib.plan_structural.track_row: each pair's `skipped`, {what, why, at} with `at` in
-    # the S sheet's frame; A = S - (dx, dy), plan_structural.to_arch): every outline that could be a column, placed on the
+    # the S sheet's frame; A = its size factor * S - (dx, dy), plan_align.to_arch_point): every outline that could be a column, placed on the
     # architectural page its pair registered to
     raw: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
     for r in structure_rows or []:
@@ -296,12 +303,13 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
                         pg.setdefault("skipped_unplaced", []).append({**e, "sheet": sh})
                     continue
                 dx, dy = float(rg["dx"]), float(rg["dy"])
+                way = {n: v for n, v, one in (("ratio", scale_of(rg), 1.0), ("rotation", int(rg.get("rotation") or 0), 0)) if v != one}
                 box = [float(v) for v in e["box"]] if e.get("box") and len(e["box"]) == 4 else None
                 raw[k].append({
                     "what": e.get("what"), "why": e.get("why") or "", "sheet": sh,
-                    "at": (float(at[0]) - dx, float(at[1]) - dy), "track": r.get("track"),
-                    "box": box, "box_a": [box[0] - dx, box[1] - dy, box[2] - dx, box[3] - dy] if box else None,
-                    "size_in": list(e["size_in"]) if e.get("size_in") else None, "dx": dx, "dy": dy,
+                    "at": to_arch_point(float(at[0]), float(at[1]), rg), "track": r.get("track"),
+                    "box": box, "box_a": laid_box(box, rg, to_arch_point) if box else None,
+                    "size_in": list(e["size_in"]) if e.get("size_in") else None, "dx": dx, "dy": dy, **way,
                     "s_page": dict(p.get("s_sheet") or {}), "a_sheet": dict(p.get("a_sheet") or {})})
     for k, es in raw.items():
         pg = pages[k]

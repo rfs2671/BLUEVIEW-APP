@@ -31,6 +31,7 @@ from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_places as P
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_titles as N
+from lib.plan_lineup import scale_of
 from lib.plan_stacks import to_arch
 
 MECHANICAL, SPRINKLER = "mechanical", "sprinkler"
@@ -167,7 +168,7 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                         continue
                     v = dict(_reg_view(reg, ok, why), refused=reg.get("refused"), fitted=reg.get("fitted"), area=_area(a[0], mine, reg) if ok else None)
                     ppi = held["scales"].get(a_pid)
-                    if ok and reg.get("turned"):
+                    if ok and (reg.get("turned") or reg.get("rotation")):          # a duct's two sides would change places
                         v.update(usable=False, refused="it is drawn turned")
                     proof = P.words_agree(a[1], words, reg, ppi) if ok and ppi else None
                     if proof and not proof["ok"]:
@@ -192,7 +193,7 @@ def _area(A, B, reg) -> Optional[List[float]]:
     a, b = np.asarray(A["corners"], float).reshape(-1, 2), np.asarray(B["corners"], float).reshape(-1, 2)
     if not len(a) or not len(b):
         return None
-    k = float(reg.get("scale") or 1.0)
+    k = scale_of(reg)
     hit = cKDTree(a).query(b * k - (reg["dx"], reg["dy"]), distance_upper_bound=ON_PT)[0] < ON_PT
     if hit.sum() < 20:
         return None
@@ -373,7 +374,7 @@ class _Trades:
         for m in away:
             self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
                                    "why": "it is drawn beside the part of the sheet that lies on the architect's plan of this floor"})
-        k = float(reg.get("scale") or 1.0) / ppi
+        k = scale_of(reg) / ppi
         put = lambda x, y: to_arch(x, y, reg)
         if sh["trade"] == MECHANICAL:
             ends = defaultdict(list)

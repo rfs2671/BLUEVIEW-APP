@@ -26,6 +26,7 @@ from lib import plan_grid_lines as G
 from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_said as SD
 from lib import plan_sleeve_sizes as Z
+from lib.plan_lineup import scale_of
 from lib.plan_stacks import to_arch
 
 #: a floor-mounted toilet's outlet stands this far from the finished wall behind it, as a rule (inches)
@@ -121,7 +122,7 @@ def wanted(S, scales: Dict[str, float]) -> List[Tuple[str, float, bool]]:
                 continue
             got.setdefault(a, (a, float(scales[a]), False))
             if reg.get("usable"):
-                got[str(pid)] = (str(pid), float(scales[a]) / float(reg.get("scale") or 1.0), True)
+                got[str(pid)] = (str(pid), float(scales[a]) / scale_of(reg), True)
     return sorted(got.values())
 
 
@@ -156,7 +157,7 @@ class _Floor:
             g, reg = held.get(str(pid)), sh["reg"] or {}
             if sh["a_page"] != frame or sh["why_not"] or not reg.get("usable") or reg.get("turned"):
                 continue                                            # the drawing already says that this sheet was not used
-            self._view(g, sh["sheet"], lambda x, y, reg=reg: to_arch(x, y, reg), float(reg.get("scale") or 1.0), True)
+            self._view(g, sh["sheet"], lambda x, y, reg=reg: to_arch(x, y, reg), scale_of(reg), True)
         a = S.pages.get(frame) or {}
         self._view(held.get(str(frame)), a.get("sheet_number") or "the architect's plan", lambda x, y: (x, y), 1.0, False)
         self.fixtures = self._merged()

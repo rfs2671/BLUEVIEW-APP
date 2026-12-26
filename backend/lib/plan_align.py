@@ -220,6 +220,13 @@ def to_arch_point(x: float, y: float, registration: dict) -> Tuple[float, float]
     return float(q[0] - registration["dx"]), float(q[1] - registration["dy"])
 
 
+def to_sheet_point(x: float, y: float, registration: dict) -> Tuple[float, float]:
+    """The way back: a point of the architectural sheet in the other sheet's frame."""
+    q = np.array([[x + float(registration["dx"]), y + float(registration["dy"])]]) / scale_of(registration)
+    q = quarter(q, -int(registration.get("rotation") or 0))[0]
+    return float(q[0]), float(q[1])
+
+
 # ── features ───────────────────────────────────────────────────────────────
 
 def _axis_segments(segs, tol=0.12):
