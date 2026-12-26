@@ -136,6 +136,42 @@ def title_levels(title: Optional[str]) -> List[str]:
     return nums + sorted(k for k in got if not k.isdigit())
 
 
+#: one numbered floor ("3RD") and a run of them ("3RD THRU 6TH FLOOR", "FLOORS 3-6"), in a title whose words are digits (readable)
+_ORDINAL = re.compile(r"\b\d{1,2}\s*(?:ST|ND|RD|TH)\b", re.I)
+_RANGE = re.compile(r"\b\d{1,2}\s*(?:ST|ND|RD|TH)?\s*(?:FLOORS?|FLRS?\.?|FL\.?|LEVELS?)?\s*(?:TO|THRU|THROUGH|-|–)\s*\d{1,2}\s*(?:ST|ND|RD|TH)?\b", re.I)
+
+
+def several_plans(title: Optional[str]) -> bool:
+    """The title names a plan for each of its floors ("FIRST AND SECOND FLOOR PLANS", "FIRST FLOOR PLAN & SECOND FLOOR
+    PLAN"), not one plan that stands for all of them ("3RD, 4TH AND 5TH FLOOR PLAN", "3RD THRU 6TH FLOOR PLANS")."""
+    from lib.plan_title_floors import readable
+    t = readable(title, digits=True)
+    return len(title_levels(title)) > 1 and not _RANGE.search(t) and not _TYPICAL.search(t) \
+        and (len(_PLAN_WORD.findall(t)) > 1 or bool(re.search(r"\bPLANS\b", t, re.I)))
+
+
+#: a title that says its plan is another floor's too, and floors given by bare numbers
+_AND_OTHERS = re.compile(r"\b(?:TYP|TYPICAL|SIM|SIMILAR|SAME|ALSO)\b\.?", re.I)
+_BARE_RANGE = re.compile(r"(?<![\d/.\-])\d{1,2}\s*(?:-|–|,|&|\bTO\b|\bTHRU\b|\bTHROUGH\b|\bAND\b)\s*\d{1,2}(?![\d/.'\"\-])", re.I)
+_BARE_NUMBER = re.compile(r"(?<![\d/.\-])\b\d{1,2}\b(?![\d/.'\"\-])")
+_BARE_FLOORS = re.compile(r"\bFLOORS?\s+\d{1,2}\b|" + _BARE_RANGE.pattern, re.I)
+
+
+def more_floors(title: Optional[str]) -> bool:
+    """The title gives its plan to floors that were not read from it ("2ND FLOOR PLAN (TYP. FOR 3-6)", "2ND FLOOR PLAN -
+    TYPICAL"): the floors it does name are fewer than the plan is for. "3RD THRU 6TH FLOOR PLAN (TYPICAL)" names them all."""
+    from lib.plan_title_floors import floors_read, readable
+    t = readable(title, digits=True)
+    levels = title_levels(title)
+    names, rest = [lv for lv in levels if lv.isdigit()], _ORDINAL.sub(" ", t)
+    if floors_read(title).numbers is None:          # (the reader cannot tell its floors, and it speaks of others)
+        return bool(_BARE_FLOORS.search(rest) or _AND_OTHERS.search(t))
+    if not names:
+        return bool(not levels and _TYPICAL.search(t) and re.search(r"\bFLOORS?\b", t, re.I))
+    unread = [n for n in _BARE_NUMBER.findall(rest) if str(int(n)) not in names]        # ("FLOORS 3-6 PLAN": all four are read)
+    return bool(unread and _BARE_FLOORS.search(rest) or _AND_OTHERS.search(t) and (len(names) < 2 or unread))
+
+
 # ── one sheet ──────────────────────────────────────────────────────────────
 
 def _prefix(num: str) -> Optional[str]:
@@ -459,6 +495,8 @@ def separate_viewports(info: Dict[str, Any], sheet_viewports: Sequence[Any],
             return None, f"the drawing titled {v.title!r} names {len(lv)} levels, not one"
         if lv[0] in got:
             return None, f"two drawings are titled for level {lv[0]}"
+        if str(getattr(v, "refusal", None) or "").startswith("no drawing found"):
+            return None, f"no drawing was found for the title {v.title!r}"      # (each floor would be read as the whole sheet)
         got[lv[0]] = v
     # a stair's or an elevator's bulkhead is the bulkhead a roof sheet's title speaks of
     named = {"bulkhead" if rooftop and "bulkhead" in lv else lv for lv in got}
@@ -524,7 +562,14 @@ def typical_floors(info: Dict[str, Any], sheet_viewports: Sequence[Any]) -> Tupl
     if sorted(got) != sorted(levels):
         return None, (f"the drawing's own title {titled[0].title!r} names levels {got}, "
                       f"the sheet's title names {levels}")
+    if several_plans(titled[0].title):
+        return None, (f"the title {titled[0].title!r} names a plan for each floor, not one plan for all of them: which "
+                      "drawing is which floor's is not shown")
     return levels, ""
+
+
+#: what stands within this far of a floor's drawing is that floor's
+BESIDE_PT = 36.0
 
 
 class MaskedPage:
@@ -541,7 +586,15 @@ class MaskedPage:
         self._box = getattr(page, "_box", None)
 
     def _inside_other(self, x: float, y: float) -> bool:
-        return any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in self._others)
+        """In another floor's drawing, or just outside it (a tag in front of its outer wall) and nearer to it than to this one."""
+        far = lambda b: max(b[0] - x, 0.0, x - b[2]) + max(b[1] - y, 0.0, y - b[3])      # noqa: E731
+        at = min(map(far, self._others), default=None)
+        return at is not None and (at == 0 or at <= BESIDE_PT and at < far(self.keep_bbox))
+
+    def beyond(self, x: float, y: float) -> bool:
+        """Outside every floor's drawing: read with each floor of the sheet, and which of them it is on is not shown."""
+        b = self.keep_bbox
+        return max(b[0] - x, 0.0, x - b[2]) + max(b[1] - y, 0.0, y - b[3]) > BESIDE_PT
 
     @property
     def drawings(self):

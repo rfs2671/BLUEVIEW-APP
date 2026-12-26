@@ -13,7 +13,7 @@ from typing import FrozenSet, List, Optional
 _FILE_PART = re.compile(r"^.*(?:\||\$\d+\$)")
 _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
 #: a word that begins so says the layer is lettering, a dimension, a hatch or a window: no door's own ink
-_NOT_DOOR = ("IDEN", "TAG", "TEXT", "TXT", "DEMO", "DIM", "HATCH", "SCHED", "NOTE")
+_NOT_DOOR = ("IDEN", "TAG", "TEXT", "TXT", "DEMO", "DIM", "HATCH", "SCHED", "NOTE", "NUMB", "ANNO")
 _WINDOW = ("GLAZ", "WINDOW")
 _THINGS = ("PLUMB", "FIXT", "SANIT", "FURN", "EQPM", "EQUIP", "APPL", "TITLE")
 _LEADER = ("LEADER",)

@@ -1794,6 +1794,10 @@ def apply_to_records(records: Sequence[Dict[str, Any]], groups: Sequence[Dict[st
                     and c.get("scope") == cen.get("scope") and c.get("track") == cen.get("track") \
                     and c.get("family") == family:
                 c["count"] = int(c.get("count") or 0) + len(rows)
+        # THE DOORS A PERSON COUNTED HERE are no longer said to be left out (lib.plan_door_ledger)
+        from lib import plan_door_ledger as pdl
+        recs = pdl.answered(recs, page_id=page.get("page_id"), sheet=g["sheet_number"], track=g["track"], mark=g["tag"],
+                            places=[(s["x"], s["y"]) for s in _counted_yes(g)])
         applied.append({"group": g["_id"], "sheet": g["sheet_number"], "tag": g["tag"],
                         "count": len(rows), "provenance": provenance(g)})
     return recs, applied

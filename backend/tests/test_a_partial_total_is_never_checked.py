@@ -176,7 +176,7 @@ def test_a_door_no_plan_prints_says_so():
                         "D30 (DOOR SCHEDULE): in the schedule, but not counted - the schedule draws it as a rect but "
                         "no plan prints it in one; also: sheets that could carry these symbols could not be read: "
                         + SHEET_105)
-    assert s.startswith("In the door schedule, but the app found no door tag it can read for it on the floor plans")
+    assert s.startswith("In the door schedule, but no door tag for it could be read on any floor plan")
     assert "could not be read" not in s
 
 

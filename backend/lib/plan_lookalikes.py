@@ -440,6 +440,8 @@ def excuse(page, got: Dict[str, Any], family_of: Dict[str, str], shapes, reach: 
         if row["refused"]:
             rest.append({"tag": t, "printed_unseated": len(left) + row.get("records_without_a_printed_place", 0)})
             nums[t] = {"symbols_read": row["counted"], "printed": row["counted"] + len(left)}
+            if not row["counted"] and left and row.get("looks") is not None and (said := op._stand_elsewhere(page, left, set(row["looks"]))):
+                nums[t]["elsewhere"] = said
         else:
             for recs in (got.get("records") or {}).values():
                 for r in recs:

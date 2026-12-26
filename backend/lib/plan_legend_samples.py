@@ -106,8 +106,8 @@ def without_samples(page):
     if not here or not hasattr(page, "_drawings") or not hasattr(page, "_word_boxes"):
         return page
     out = copy.copy(page)
-    for name in ("_tag_symbols_cache", "_door_walls", "_door_openings", "_door_swings", "_proven_schedule_regions",
-                 "_layered_words"):
+    for name in ("_tag_symbols_cache", "_door_walls", "_door_openings", "_door_swings", "_drawn_swings", "_opening_ink",
+                 "_proven_schedule_regions", "_layered_words"):
         out.__dict__.pop(name, None)
     out._drawings = [d for d in page.drawings if not any(_in(d.get("rect"), b) for b in here)]
     out._word_boxes = [w for w in page.directed_word_boxes if not any(_in(tuple(w[1:5]), b) for b in here)]

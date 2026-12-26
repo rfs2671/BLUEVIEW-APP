@@ -1007,10 +1007,13 @@ def census(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any]
                 log.exception("door sizes on %s not read: %r", sheet, e)
                 failed.append(sheet)
 
+    # (a plan that may not count is read for the ledger of its tags alone: no size of it is ordered or asked)
+    asked = {id(f.get("arch_p")) for f in floors or [] if f.get("ledger_only")}
+
     def keep(p: Dict[str, Any]) -> Any:
         take()
         page = open_page(p)
-        if doors:
+        if doors and id(p) not in asked:
             held.append((page, p))
         return page
     out = ppt.census(floors, keep, schedules, families, track=track)

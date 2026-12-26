@@ -148,7 +148,7 @@ def _bends(run) -> List[List[Tuple[float, float]]]:
 
 def swings(page) -> List[Dict[str, Any]]:
     """[{"x", "y" (the hinge), "r" (the leaf), "arc" (its points), "layer"}] - every arc drawn like a door's swing"""
-    got = getattr(page, "_door_swings", None)
+    got = getattr(page, "_drawn_swings", None)         # (_door_swings is lib.plan_door_leaves' own)
     if got is not None:
         return got
     from lib.plan_space_layers import is_removal_layer
@@ -169,7 +169,7 @@ def swings(page) -> List[Dict[str, Any]]:
                 seen.add(key)
                 got.append({"x": x, "y": y, "r": r, "arc": arc, "layer": layer})
     try:
-        page._door_swings = got
+        page._drawn_swings = got
     except Exception:
         pass
     return got

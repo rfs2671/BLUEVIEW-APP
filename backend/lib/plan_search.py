@@ -2313,6 +2313,8 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
         if p.get("kind") == "opening":
             # ONE SHEET THAT DRAWS TWO FLOORS is read as two plans ("A-101 [level 1]"): each has its own number of doors
             page = (page, str(r.get("sheet_number") or ""))
+        elif drawing := re.search(r"\[level [^\]]*\]", str(r.get("sheet_number") or "")):
+            page = f"{page} {drawing.group(0)}"         # (and of every other thing read drawing by drawing)
         on.setdefault(page, set()).add(t)
         floor.setdefault((t, page), _row_floor(r))
         if "label_at" not in p:
@@ -2502,6 +2504,8 @@ def _qty_check(fam: GlyphFamily, tags: Sequence[str], n: int) -> Tuple[str, Opti
             return "unreadable", None
         vals.append(int(v))
     total = sum(vals)
+    if n < total and any((r.get("payload") or {}).get("held_any") for r in _resolved(fam, tags)):
+        return "short", total           # the doors proven are fewer, and the count is said as "at least"
     return ("agrees" if total == n else "disagrees"), total
 
 
@@ -3401,7 +3405,12 @@ def opening_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
                 qs.setdefault(q, str((r.get("payload") or {}).get(_SQ_LABEL) or "some plans"))
         per[t] = b._replace(opening=True, questions=qs,
                             invariant={k: w for (tt, k), w in inv.items() if tt == t})
-    return GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
+    books = GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
+    from lib import plan_door_ledger, plan_openings
+    if plan_door_ledger.ledgers_of(records):
+        # WHAT A SHEET'S DRAWN DOORS DO NOT PROVE is in no figure of any answer (lib.plan_door_ledger)
+        books = plan_door_ledger.hold(books, records, lambda name: plan_openings.schedule_kind(name) or "")
+    return books
 
 
 # ── THE SET IS NOT DECIDED: count every reading (ruling 21) ───────────────

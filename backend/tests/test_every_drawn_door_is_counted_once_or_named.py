@@ -256,7 +256,7 @@ def test_a_mark_across_a_wall_line_from_the_nearest_door_says_so():
     from lib.plan_takeoff_plain import short_reason
     tags = [{"text": "D1", "x": 10.0, "y": 10.0, "behind_wall": True}, {"text": "D1", "x": 90.0, "y": 10.0}]
     here, across = ppt.tags_with_no_door(tags)
-    assert "no door is drawn at this mark. " in here["detail"]
+    assert "no door could be read at this mark. " in here["detail"]
     assert "on the mark's side of a wall line; the nearest door is across it" in across["detail"]
     unsure = ppt.tags_with_no_door(tags[1:], sure=False)[0]     # the sheet's doors are not read
     assert "no door could be read at this mark" in unsure["detail"]
@@ -318,7 +318,8 @@ def test_a_second_door_in_a_tagged_symbol_is_named(tmp_path):
     s.arc((36, 0), 36, 0, 90)
     s.cell(1100, 500).door(36, tag="D1")
     got = _read(s, tmp_path, schedule(D1))
-    assert got.confirmed + got.at_least == 2 and got.named == 1, (got.order, got.left)
+    # (the two marks stand, and the door beside them is not explained: a minimum)
+    assert got.at_least_widths == {"D1 door": 2} and not got.order and got.named == 1, (got.order, got.left)
 
 
 def test_sliding_panels_off_the_door_layer_are_asked(tmp_path):
@@ -378,7 +379,7 @@ def test_a_mark_with_an_unread_door_and_a_mark_with_none(mode, tmp_path):
     got = _read(s, tmp_path, schedule(D1))
     (read,), (none,) = ([x for x in lines if x.startswith("D1 (")] for lines in (got.check, got.left))
     assert read.startswith("D1 (1): the door drawn at this mark could not be read; it is counted by its tag")
-    assert none.startswith("D1 (1): no door is drawn at this mark. Check the plan at the mark")
+    assert none.startswith("D1 (1): no door could be read at this mark. Check the plan at the mark")
 
 
 def test_a_width_tag_off_its_drawn_leaf_names_both(tmp_path):
@@ -418,7 +419,9 @@ def test_a_row_of_a_table_is_no_door_tag(tmp_path):
     s.cell(500, 900).door(36)
     s.text(18, 24, "D1")                                    # printed text on a plan whose tags have a layer
     got = _read(s, tmp_path, schedule(D1))
-    assert got.at_least == 3 and got.named == 1, (got.order, got.left)
+    # (the row keeps its three tags, and the door is named by the text at it: one line each, no total in the list)
+    assert got.at_least_widths == {"D1 door": 3} and not got.order, (got.order, got.at_least_widths, got.left)
+    assert sum(x.startswith("D1 (1): the door at this tag is drawn, and the tag could not be read") for x in got.left) == 1, got.left
 
 
 # ── 7. only a drawn door is in the number, and one opening is one ─────────
@@ -429,7 +432,7 @@ def test_a_width_tag_with_no_door_is_not_in_the_number(tmp_path):
     s.cell(1100, 500).oval(0, 0, '36"')
     got = _read(s, tmp_path)
     assert got.order == {'Door tags by width 36" doors': 1}
-    assert any(x.startswith('36" (1): no door is drawn at this width, so it is not in the count') for x in got.left), got.left
+    assert any(x.startswith('36" (1): no door could be read at this width, so it is not in the count') for x in got.left), got.left
 
 
 def test_the_far_tag_on_a_leader_is_its_doors(tmp_path):

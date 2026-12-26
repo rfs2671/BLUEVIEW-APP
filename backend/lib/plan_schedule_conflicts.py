@@ -210,6 +210,15 @@ def _place(page: dict, box, printed: str, role: str) -> dict:
             "printed": printed, "role": role}
 
 
+class Counts(dict):
+    """{tag: {floor: openings}}, and the tags whose number is a minimum (`least`)."""
+    least: frozenset = frozenset()
+
+
+def _least(counts: Any, tag: str) -> str:
+    return "at least " if tag in getattr(counts, "least", ()) else ""
+
+
 def _affected(tags: Sequence[str], counts: Optional[Dict[str, Dict[str, int]]]) -> str:
     """"F1 96 (16 on each of floors 2 to 7)" - how many openings the conflict touches, from the pass's own counts."""
     if not counts:
@@ -223,9 +232,9 @@ def _affected(tags: Sequence[str], counts: Optional[Dict[str, Dict[str, int]]]) 
         vals = sorted(set(per.values()))
         floors = sorted(per, key=lambda f: (len(f), f))
         if len(vals) == 1 and len(per) > 1:
-            parts.append(f"{t} {total} ({vals[0]} on each of {floors_words(floors)})")
+            parts.append(f"{t} {_least(counts, t)}{total} ({vals[0]} on each of {floors_words(floors)})")
         else:
-            parts.append(f"{t} {total}")
+            parts.append(f"{t} {_least(counts, t)}{total}")
     return ("Openings affected: " + "; ".join(parts) + ".") if parts else ""
 
 
@@ -233,7 +242,7 @@ def _doors_words(tags: Sequence[str], counts: Optional[Dict[str, Dict[str, int]]
     """"96 F1, 24 F2 and 2 F3 doors." - how many of each tag the conflict touches, from the pass's own counts."""
     if not counts:
         return ""
-    parts = [f"{sum(counts[t].values())} {t}" for t in tags if counts.get(t)]
+    parts = [f"{_least(counts, t)}{sum(counts[t].values())} {t}" for t in tags if counts.get(t)]
     if not parts:
         return ""
     return (parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]) + " doors."
@@ -325,10 +334,13 @@ def unplanned_types(marks: Iterable[str], located: Iterable[str], printed_anywhe
 _COLUMN_PAGE = re.compile(r"\bTAG\b")
 
 
-def counts_of(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+def counts_of(rows: Iterable[Dict[str, Any]], health: Iterable[Dict[str, Any]] = ()) -> Dict[str, Dict[str, int]]:
     """{tag: {floor: openings}} from the pass's own located-symbol rows: a row of a typical sheet stands for each floor
-    its title names (payload.typical_levels), else for the floor its sheet number gives. Only what was resolved."""
+    its title names (payload.typical_levels), else for the floor its sheet number gives. Only what was resolved, held to
+    the doors drawn on each sheet as the takeoff's numbers are (`health`: the pass's items, with the ledgers)."""
+    from lib import plan_door_ledger as pdl
     from lib import plan_search as S
+    rows, least = pdl.held_rows(list(rows), list(health))
     out: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for r in rows:
         tag = r.get("label")
@@ -338,7 +350,9 @@ def counts_of(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
         for lv in levels:
             if lv:
                 out[str(tag)][str(lv)] += 1
-    return {t: dict(v) for t, v in out.items()}
+    got = Counts({t: dict(v) for t, v in out.items()})
+    got.least = frozenset(mark for _track, mark in least)
+    return got
 
 
 def check(tracks: Sequence[Tuple[str, Sequence[dict]]], open_page: Callable[[dict], Any],
@@ -388,6 +402,9 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
     # the doubts that keep the takeoff's row "at least" keep this sentence "at least" too
     health = [h for h in sc.mark_open([dict(h, record_type="set_health") for h in health] + [
         dict(r, record_type=r.get("record_type") or "glyph") for r in rows]) if h.get("record_type") == "set_health"]
+    # (what the doors drawn on a sheet do not prove is not in the takeoff's number, and is not in this one)
+    unproven = {(str(led.get("track") or h.get("track") or "filed"), str(led.get("sheet")), str(r["row"][1])): r["tags"] - r["proven"]
+                for h in health for led in h.get("ledger") or [] for r in led.get("rows") or [] if r["row"][0] == "mark"}
     rows = [r for r in rows if isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
     health = list(health)
     unread = {str(h.get("kind_of")) for h in health if h.get("kind") == "schedule_table_not_read"}
@@ -404,7 +421,10 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
         ok, size = pun.one_size([h["proven"] for h in hs])
         if not ok:
             continue
-        per_sheet = {str(h.get("sheet")): int(h["proven"]["count"]) for h in hs}
+        held = {str(h.get("sheet")): unproven[k] for h in hs if (k := (track, str(h.get("sheet")), tag)) in unproven}
+        per_sheet = {str(h.get("sheet")): max(0, int(h["proven"]["count"]) - held.get(str(h.get("sheet")), 0)) for h in hs}
+        if not any(per_sheet.values()):
+            continue
         levels_of = {sh: pun.sheet_levels([r for r in rows if r.get("sheet_number") == sh
                                            and str(r["payload"].get("track") or "filed") == track],
                                           (titles or {}).get(sh, "")) for sh in per_sheet}
@@ -415,7 +435,7 @@ def unlisted_items(health: Iterable[Dict[str, Any]], rows: Iterable[Dict[str, An
         if noun in unread:          # a table that may list it was not read: nothing says it is in no schedule
             continue
         sentence = pun.sentence(tag, size, pun.building_total(per_sheet, levels_of), levels, noun,
-                                any(h.get("open_any") for h in hs))
+                                bool(held) or any(h.get("open_any") for h in hs))
         sheets = sorted(per_sheet)
         places = []
         for h in hs[:2]:
