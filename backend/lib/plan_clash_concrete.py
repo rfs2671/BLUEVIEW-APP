@@ -317,6 +317,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
                 b = basis.setdefault(key, {"floors": d["floors"], "p": []})
                 b["s"] = f"{d['s'].get('sheet_number')} {_title(d['s'], idx)!r}"
                 b["s_basis"] = position_basis(d["reg"])
+                b.setdefault("said", []).append(C.lies_on(d["s"].get("sheet_number"), d["a"], d["reg"]))
 
     # ── P pairs ───────────────────────────────────────────────────────────
     ppairs: Dict[Tuple, dict] = {}
@@ -388,6 +389,7 @@ def gate(structure: Sequence[dict], plumbing: Sequence[dict], sleeves: Sequence[
             b = basis.setdefault(key, {"floors": d["floors"], "p": []})
             b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
             b["p_basis"] = position_basis(d["reg"])
+            b.setdefault("said", []).append(C.lies_on(d["p_sheet"], d["a"], d["reg"]))
 
     # ── sleeves: the registration re-read (the pair itself is title-decided in plan_sleeves) ──
     keep_sl: List[dict] = []

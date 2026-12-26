@@ -336,7 +336,8 @@ MOVED_REACH_IN, MOVED_LIKE_IN, MOVED_MEMBERS = 132.0, 2.5, 3
 #: WALL BY WALL (_walls_apart). A wall stands when it lies in a wall of the plan up to FINISHED_IN thicker, for half its length. One that
 #: does not, of APART_LEAST_IN or more, is drawn elsewhere by the way to the wall of its own size that nothing stands in: LONE_REACH_IN at
 #: most straight across for one by itself, MOVED_REACH_IN, or MIRROR_REACH_IN in a mirror, where two or more go together
-APART_LEAST_IN, APART_IN, LONE_REACH_IN, FINISHED_IN, MIRROR_REACH_IN = 48.0, 6.0, 60.0, 9.0, 480.0
+#: One that lies in its wall of the plan and stands out of its face by more than OUT_OF_IN is out by more than a finish: it is named (_out_of)
+APART_LEAST_IN, APART_IN, LONE_REACH_IN, FINISHED_IN, MIRROR_REACH_IN, OUT_OF_IN = 48.0, 6.0, 60.0, 9.0, 480.0, 3.5
 #: another building's framing on the same lot and core: the walls behind it are not the plan's (plan_parts.OF_THE_PLAN), and this many of
 #: its walls inside the building, ROOM_WALL_IN long or more and this share of all there, stand in no wall of the plan. INSIDE_IN: inside
 #: Where the walls behind it are shown to be another plan's, one is enough. BEHIND_IN: less wall face than this beside the structure's own is
@@ -679,6 +680,18 @@ def _own_line(m: tuple, boxes: Sequence[tuple], lines: Optional[np.ndarray]) -> 
     return (slid if slid is not None and abs(slid) >= APART_IN else None), told
 
 
+def _out_of(m: tuple, boxes: Sequence[tuple]) -> float:
+    """How far a wall stands out of the face of the plan's wall that it lies in the most of its length (in); 0 where it lies inside it, or in none."""
+    n, best = np.array([-m[1][1], m[1][0]]), (0.0, 0.0)
+    for b in boxes:
+        d = m[0] - b[0]
+        over = min((b[2] + m[2]) / 2 - abs(d @ b[1]), m[2], b[2])
+        if abs(m[1] @ b[1]) > 0.99 and -BODY_FIT_IN <= b[3] - m[3] <= FINISHED_IN and over > 0 and \
+                abs(d @ n) <= max((b[3] - m[3]) / 2 + 2 * BODY_TOL_IN, FINISH_IN + 0.5):
+            best = max(best, (float(over), -max(abs(float(d @ n)) - (b[3] - m[3]) / 2, 0.0)))
+    return -best[1]
+
+
 def _end_to_end(boxes: Sequence[tuple]) -> List[tuple]:
     """Every two walls of the plan on one line, as thick, with no more than JOINED_IN between them, as the one wall they make."""
     out = []
@@ -699,10 +712,10 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
     [member] - inside the building and in no wall of the plan, "stand_in": inches of the walls inside that stand, "lone_in": of those that
     touch no other, "weak": [member] - of all that touch no other, those that stand in none or only in one thinner than they are,
     "untold": [member] - between loose lines of the plan only, "ends": [member] - in a wall of the plan that does not show where along
-    it they begin and end}."""
+    it they begin and end, "out": {member: inches} - in a wall of the plan and out of its face by more than a finish}."""
     walls = [k for k, m in enumerate(members) if not _is_post(m)]
     B = [b for b in boxes if not _is_post(b)]
-    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": [], "untold": [], "ends": []}
+    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": [], "untold": [], "ends": [], "out": {}}
     if not walls or not B:
         return out
     in_ = {k: [b for b in B if _stand_in(members[k], b)] for k in walls}
@@ -806,6 +819,8 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
                 said.add(k)
             elif not told:
                 out["ends"].append(k)
+            if k not in said and _out_of(members[k], B) > OUT_OF_IN:
+                out["out"][k] = _out_of(members[k], B)
     for k in walls:
         bare = members[k][2] * (1.0 - float(beside[k].mean()))          # where the plan has lines, it is not said to have no wall
         if k not in said and k not in untold and members[k][2] >= APART_LEAST_IN and bare >= (NAMED_BARE_IN if up[k] else 0.0):
@@ -902,6 +917,9 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
               **{k: wc[k] for k in WITNESS_KEYS if wc.get(k) and registration.get("witness") != AL.SISTER})
     if wc["ok"] and wc.get("remarks"):
         rg["remarks"] = list(registration.get("remarks") or ()) + list(wc["remarks"])
+    if wc["ok"] and wc.get("walls_of") is not None:         # counted for the reader's list (plan_clash_parts.structure_not_held)
+        rg["structure_told"] = {"columns": len(wc.get("columns_apart") or ()), "columns_of": wc.get("columns_of"), "says": wc.get("counted") or [],
+                                **{k: wc.get(k) for k in ("walls_of", "walls_untold", "walls_ends", "walls_out")}}
     if wc["ok"] and wc.get("columns_apart"):
         # the columns are said to agree by none that reads this pair: some of them stand in no column of the plan
         rg["columns_apart"] = wc["columns_apart"]
@@ -1245,18 +1263,23 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
                                    "plan draws (from the building's upper left corner): " + "; ".join(name(q) for q in loose[:COLUMNS_SAID]) + (f"; and {more} more" if more > 0 else "")]
             n = sum(1 for m in placed if not _is_post(m) and m[2] >= APART_LEAST_IN)
             out["walls_of"], out["walls_untold"], out["walls_ends"] = n, len(each["untold"]), len(each["ends"])
+            out["walls_out"] = [f"{_wall_name(whose[q], placed[q])}, {v:.0f} in" for q, v in sorted(each["out"].items())]
+            if each["out"]:
+                out["remarks"] += [f"{len(each['out'])} of the structure's {n} walls stand{'s' if len(each['out']) == 1 else ''} out of the face of the "
+                                   "architect's wall: " + "; ".join(out["walls_out"][:COLUMNS_SAID])]
             if each["untold"]:
                 out["remarks"] += [f"the place of {len(each['untold'])} of the structure's {n} walls could not be told: the architect's plan draws only loose "
                                    "lines there (" + "; ".join(_wall_name(whose[q], placed[q]) for q in each["untold"][:COLUMNS_SAID]) + ")"]
             if each["ends"]:
                 out["remarks"] += [f"where {len(each['ends'])} of the structure's {n} walls begin and end along their line could not be told: the "
                                    f"architect's plan does not show both ends, and a slide of {TOLD_IN + 1} in or more might not be seen"]
-    if out["ok"]:           # does it stand better the other way round?
+            out["counted"] = out["remarks"][1 if out.get("whose") else 0:]
+    if out["ok"] or out.get("apart"):           # does it stand better the other way round? (that may be why its walls stand in rooms)
         why = _stands_better_otherwise(placed, {"pts": np.asarray(pts), "thick": np.asarray(thick), "along": np.asarray(along),
                                                 "whole": np.asarray(whole)}, boxes, mine,
                                        [w] + ([alone] if by_walls else []), tol, registration.get("other_way"))
         if why:
-            out.update(ok=False, why=why, doubt_in=None)
+            out.update(ok=False, why=why if out["ok"] else f"{why}; {out['why']}", doubt_in=None)
             out.pop("doubt_paper_in", None)
     return out
 
@@ -2589,7 +2612,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     "wall_share_best", "wall_share_second", "usable",
                     "corners_arch", "corners_other", "anchor_fraction")}
                 reg_row.update({k: rg[k] for k in ("wall_check", "wall_check_kind", "frame_only", "independently_confirmed", "doubt_in", "lined_up",
-                                                   "remarks", "walls_apart", "columns_apart", *WITNESS_KEYS)
+                                                   "remarks", "walls_apart", "columns_apart", "structure_told", *WITNESS_KEYS)
                                 if rg.get(k) is not None})
                 if rg.get("proven_by"):
                     reg_row.update({k: rg.get(k) for k in AL.ROW_KEYS if k != "parts"})      # the background's, not the structure's: its remarks say it

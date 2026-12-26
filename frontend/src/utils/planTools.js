@@ -199,7 +199,7 @@ export function normalizeClash(body) {
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
-      basis: String(i.pair_basis || ''),
+      basis: typeof i.pair_basis === 'string' ? i.pair_basis : '', // a sentence: a record of the older server is not one
       // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
       floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
       title: typeof i.title === 'string' ? i.title : '',

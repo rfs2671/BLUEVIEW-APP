@@ -81,6 +81,7 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_parts as PARTS
+from lib import plan_sheet_kind as _KIND
 
 logger = logging.getLogger(__name__)
 
@@ -1756,10 +1757,9 @@ FIRST_FLOOR = "FLOOR_1"
 #: the storeys under it, whose slab is the one on the ground when the set draws them
 _UNDER_FIRST = ("SUBCELLAR", "CELLAR", "BASEMENT")
 #: what a plumbing plan's title says when it is drawn below the first-floor
-#: slab. NOT here: cellar, basement, below grade, sub-cellar - those name a
+#: slab. NOT there: cellar, basement, below grade, sub-cellar - those name a
 #: storey, and a title naming one is not read as below-slab.
-_BELOW_SLAB_WORDS = re.compile(
-    r"\b(under[\s-]?ground|below[\s-]+(?:the[\s-]+)?slab|under[\s-]?slab|sub[\s-]?slab)\b", re.I)
+_BELOW_SLAB_WORDS = _KIND.BELOW_SLAB_WORDS
 
 
 def below_slab_title(title: Optional[str]) -> Optional[str]:
@@ -1855,7 +1855,7 @@ def takes_sheet(page: dict) -> bool:
 def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[str, Any]:
     """{"pairs": [(other, arch, offset)], "refused": [(other, why)],
     "series": {"P-2": {"offset", "held_by", "of"}},
-    "below_slab": [(other, first-floor arch)],
+    "below_slab": [(other, first-floor arch)], "ground_contested": [other],
     "floors": {(id(other), id(arch)): [levels]},
     "floors_refused": [(other, level, why)], "typical": [(other, arch, floors)]}.
 
@@ -1883,10 +1883,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
 
     A BELOW-SLAB PLAN (`below_slab_title`) is none of those: it has no
     level to match and no offset to hold. It pairs, in "below_slab", with the
-    ONE architectural plan of the storey whose slab its title names (_slab_of), and where
+    ONE architectural plan of the storey whose slab its title names (_slab_of; "ground_contested" are those whose title another sheet
+    prints, or stands out of its place), and where
     it names none with the lowest storey the set draws: the first floor (FLOOR_1), or
-    the one storey under it. It is refused when there is not exactly one. It never
-    enters a series' order."""
+    the one storey under it. It is refused when there is not exactly one."""
     from lib import plan_sheet_kind as K
     arch_excluded: List[Tuple[dict, str]] = []
     whole: List[dict] = []
@@ -1907,6 +1907,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     refused: List[Tuple[dict, str]] = []
     floors_refused: List[Tuple[dict, str, str]] = []
     below: List[Tuple[dict, dict]] = []
+    contested: List[dict] = []
     cand: Dict[str, List[Tuple[dict, dict, List[str]]]] = defaultdict(list)
     wrong = {**K.number_contradicts(whole, others + whole), **K.number_contradicts(others, others + whole), **K.existing_beside(others)}
     whole = K.without_copies(whole, wrong)
@@ -1919,6 +1920,10 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
             refused.append((p, f"{num}: not an NCS sheet number"))
             continue
         word = below_slab_title(p.get("sheet_title"))
+        if word and id(p) in wrong:                         # the title of the ground may be a copy like any other: nothing then says that this is it
+            refused.append((p, f"{num}: {wrong[id(p)]}; not paired"))
+            contested.append(p)
+            continue
         if word:
             under = [lv for lv in _UNDER_FIRST if named(lv)]
             slab = _slab_of(p.get("sheet_title")) or (under[0] if len(under) == 1 else None if under else FIRST_FLOOR)
@@ -1958,14 +1963,16 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
     pairs: List[Tuple[dict, dict, int]] = []
     floors: Dict[Tuple[int, int], List[str]] = {}
     series: Dict[str, Dict[str, Any]] = {}
+    every = [r for _key, rows in sorted(cand.items()) for r in rows]
+    crossed = {(id(p), id(a)): w for (p, a, _l), w in zip(every, K.crossed_pairs(
+        [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs) for p, a, lvs in every]))}
     for key, rows in sorted(cand.items()):
         offs, counted = K.series_offsets([(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs[0])
                                           for p, a, lvs in rows], saved, own)
         off, n, of = K.majority([id(p) for p, _a, _l in rows], offs)
         series[key] = {"offset": off, "held_by": n, "of": of, **({"offsets": dict(Counter(offs))} if off is None else {}),
                        **({"counted": "floors"} if counted and off is not None else {})}
-        whys = [wrong.get(id(p)) or wrong.get(id(a)) or w for (p, a, _l), w in zip(rows, K.crossed_pairs(
-            [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs) for p, a, lvs in rows]))]
+        whys = [wrong.get(id(p)) or wrong.get(id(a)) or crossed[(id(p), id(a))] for p, a, _l in rows]
         kept = {id(p) for (p, _a, _l), w in zip(rows, whys) if not w}
         for (p, a, lvs), w in zip(rows, whys):
             if not w:
@@ -1979,7 +1986,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict]) -> Dict[st
                 refused.append((p, f"{p['sheet_number']}: {why}"))
     paired = {id(p) for p, _a, _o in pairs}
     refused = [(p, w) for k, (p, w) in enumerate(refused) if not any(q is p and v == w for q, v in refused[:k])]
-    return {"pairs": pairs, "refused": refused, "series": series, "below_slab": below, "floors": floors,
+    return {"pairs": pairs, "refused": refused, "series": series, "below_slab": below, "ground_contested": contested, "floors": floors,
             "floors_refused": [x for x in floors_refused if id(x[0]) in paired],
             "typical": [(p, a, [lv[6:] for lv in floors[(id(p), id(a))]]) for p, a, _o in pairs
                         if len(floors[(id(p), id(a))]) > 1 and K.is_typical_levels(floors[(id(p), id(a))])]}
@@ -2631,7 +2638,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         for p, why in pr["refused"]:
             got_p = located[str(p["page_id"])]
             tags = got_p["tags"]
-            lv = BELOW_SLAB if below_slab_title(p.get("sheet_title")) else None
+            # (one whose title may be a copy is no sheet of the ground: its risers are not checked, and said so)
+            lv = BELOW_SLAB if below_slab_title(p.get("sheet_title")) and not any(p is q for q in pr["ground_contested"]) else None
             rows += (stack_rows(track, p, None, tags, None, False, [], refused=why, level=lv) if tags
                      else [sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag")])
             rows.append(pipe_segment_row(track, p, None, got_p.get("pipe_segments") or [], None,

@@ -2,7 +2,8 @@
 mirrored in its own place, would not agree as well: two faces of a corridor hold a bath to nothing along it, and three walls that run through
 hold it nowhere. So everything both sheets draw there - walls, fixtures, doors, stairs, straight or slanting - is laid on each other as it is
 and moved by every step up to REACH_IN each way, and what stands on the plan ONLY AS IT IS LAID is weighed against what stands there ONLY SO MOVED.
-What stands on it both ways (a hatch, a long wall slid along itself) speaks for neither.
+What stands on it both ways (a hatch, a long wall slid along itself) speaks for neither. A bath may stand farther off than that: whether its ink is
+heard at a place up to FAR_IN away is asked as well, and where it is, nothing there is said to agree.
 
 One measure for a part of a plumbing plan and for a wall of the structure (lib.plan_parts, lib.plan_structural). Lengths are real inches."""
 from __future__ import annotations
@@ -13,6 +14,8 @@ import numpy as np
 
 #: the moves that are tried, and how near a line of the plan must run to carry the sheet's: PIXEL_IN to twice that
 REACH_IN, PIXEL_IN = 24, 0.5
+#: how far off ink is still listened for: a bath drawn in the next room
+FAR_IN = 60
 #: a move would show where this much ink stands on the plan only as laid, and SHOWS_TIMES what stands on it only so moved
 SHOWS_IN, SHOWS_TIMES = 60.0, 2.0
 #: a move fits clearly better where this much stands on the plan only so moved, and BETTER_TIMES what stands on it only as laid
@@ -96,6 +99,20 @@ class Laid:
                 out[0, n], out[1, n] = self._count(self.here & ~so, self.of), self._count(so & ~self.here, self.of)
             self._sums["moved"] = out.reshape(2, -1, *self.cells)
         return self._sums["moved"]
+
+    def heard_far(self) -> np.ndarray:
+        """The cells round which so much ink stands on the plan only as moved by one step of REACH_IN to FAR_IN that it has a voice (HEARD_IN, HEARD)."""
+        v = np.arange(-FAR_IN, FAR_IN + 1, 2)
+        far = np.stack(np.meshgrid(v, v, indexing="ij"), -1).reshape(-1, 2)
+        far = far[np.abs(far).max(1) > REACH_IN]
+        n, out = self.cells[0] * self.cells[1], np.zeros(self.cells, dtype=bool)
+        steps = ((far / PIXEL_IN).astype(int) * [self.size[1], 1]).sum(1)
+        for k in range(0, len(steps), 64):
+            so = self.ink[self.key[None] + steps[k:k + 64, None]]
+            at = self.of[None] + np.arange(len(so))[:, None] * n
+            S, W = (window((np.bincount(at[m], minlength=len(so) * n) * 2.0).reshape(-1, *self.cells), WIDES[0]) for m in (so & ~self.here, self.here & ~so))
+            out |= ((S >= HEARD_IN) & (S >= HEARD * W)).any(0)
+        return out
 
     def _in(self, box) -> np.ndarray:
         P = self.at * PIXEL_IN - self.pad + self.lo
@@ -185,7 +202,7 @@ NO_MOVE = 99
 
 def told(laid: Laid) -> Dict[str, np.ndarray]:
     """What the ink says of each cell: {"within": every move of more than so many inches would show (NO_MOVE: some move of any size, or a mirror, would
-    not), "least": the smallest size from which every move would show (NO_MOVE: none), "better": the move that fits clearly better, its number in
+    not, or the ink is heard farther off), "least": the smallest size from which every move would show (NO_MOVE: none), "better": the move that fits clearly better, its number in
     laid.moves (-1: none), "won" and "so": what stands on the plan only as laid and only moved so, "mirror": {name: (whether so mirrored it fits clearly
     better, where the mirror stands, inches as laid, inches so mirrored)}}."""
     size = np.abs(laid.moves).max(1)
@@ -214,6 +231,8 @@ def told(laid: Laid) -> Dict[str, np.ndarray]:
             out["won"], out["so"] = W, S
             out["mirror"] = {n: (better(v[0, 0], v[0, 1]) & (v[0, 1] - v[0, 0] >= np.maximum(rest, net[far].max(0)) + SHOWS_IN), v[0, 2], v[0, 0], v[0, 1])
                              for n, v in seen.items()}
+    away = laid.heard_far()
+    within[away] = least[away] = NO_MOVE
     # where the ink is heard at another place too, a small move shows and that one would not: no size says it
     return {**out, "within": within, "least": np.where((within == NO_MOVE) & (least <= WITHIN_IN), NO_MOVE, least)}
 
@@ -227,4 +246,4 @@ def better(won: np.ndarray, so: np.ndarray) -> np.ndarray:
     return (so >= BETTER_IN) & (so >= BETTER_TIMES * won)
 
 
-__all__ = ["REACH_IN", "WITHIN_IN", "NO_MOVE", "Laid", "moves", "window", "shows", "better", "told"]
+__all__ = ["REACH_IN", "FAR_IN", "WITHIN_IN", "NO_MOVE", "Laid", "moves", "window", "shows", "better", "told"]

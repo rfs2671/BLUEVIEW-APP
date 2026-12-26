@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib import plan_clash as C, plan_clash_parts as CP, plan_parts as PARTS, plan_structural as ST  # noqa: E402
+from lib import plan_clash as C, plan_clash_parts as CP, plan_parts as PARTS, plan_shift, plan_structural as ST  # noqa: E402
 from tests import invented_plans as I  # noqa: E402
 
 SEEDS = [201, 203, 205]
@@ -117,7 +117,53 @@ def test_the_list_says_it_in_one_line_a_set():
     rows = [{"record_type": "stack", "track": "t", "plumbing_sheet": "P-201.00", "a_sheet": ref, "registration": rg,
              "footprint_arch": {"type": "circle", "x": x, "y": y, "r": 2.0}} for x, y in ((10, 10), (12, 12), (10, 40), (40, 10), (40, 40))]
     got = [g for g in CP.not_held(rows) if "does not tell" in g["what"]]
-    assert len(got) == 1 and "P-201 on A-101, 3 of 5: a move of less than 12 in would not show" in got[0]["why"], got
+    assert len(got) == 1 and "A move of up to 12 in would not show: P-201 on A-101, 3 of 5." in got[0]["why"], got
+
+
+def test_the_size_that_would_not_show_is_itself_one_of_those():
+    """"Less than 12 in" was said where a move of 12 in did not show either."""
+    rg = {"parts": {"cell": 30.0, "origin": [0.0, 0.0], "rows": ["?"], "elsewhere": [], "least": {"0,0": 12}}}
+    assert PARTS.beside(rg, 10, 10, "P-201").endswith("a move of up to 12 in would not show")
+    assert PARTS.length_words(plan_shift.FAR_IN) in PARTS.not_told_words(None)
+
+
+def test_sheets_of_which_the_same_is_said_are_listed_once_under_it():
+    rg = lambda least: {"parts": {"cell": 30.0, "origin": [0.0, 0.0], "rows": ["?"], "elsewhere": [], **({"least": {"0,0": least}} if least else {})}}  # noqa: E731
+    rows = [{"record_type": "stack", "track": "t", "plumbing_sheet": f"P-20{n}.00", "a_sheet": {"page_id": f"a{n}", "sheet_number": f"A-10{n}.00"},
+             "registration": rg(9 if n == 5 else None), "footprint_arch": {"type": "circle", "x": 10, "y": 10, "r": 2.0}} for n in range(1, 6)]
+    (got,) = [g for g in CP.not_held(rows) if "does not tell" in g["what"]]
+    assert got["why"].count("would not show") == 1 and got["why"].count("might not show") == 1, got["why"]
+    assert all(f"P-20{n} on A-10{n}, 1 of 1" in got["why"] for n in range(1, 6)) and len(got["why"]) < 360, got["why"]
+
+
+@pytest.mark.parametrize("by", [(-36.0, 0.0), (0.0, 36.0), (44.0, 0.0), (0.0, -52.0), (30.0, 30.0)])
+def test_a_bath_drawn_farther_off_than_the_moves_that_are_tried_agrees_nowhere(by):
+    """Its room's walls lie on the plan and no move up to 2 ft fits better; its fixtures stand on the plan's in the next room."""
+    room = np.array(I.rect((100, 100, 220, 200)) + I.rect((95, 95, 225, 205)) + [
+        (100, 185, 130, 185), (130, 185, 130, 200), (190, 100, 190, 115), (190, 115, 220, 115)], float)
+    fixtures = np.array(I.rect((140, 130, 176, 162)) + I.rect((145, 136, 170, 156)) + I.rect((150, 141, 164, 151)), float)
+    told = lambda sheet: plan_shift.told(plan_shift.Laid(np.vstack([room, fixtures]), sheet, np.zeros(2), (11, 11), 30.0))["within"][5, 4]       # noqa: E731
+    assert told(np.vstack([room, fixtures])) <= plan_shift.WITHIN_IN
+    assert told(np.vstack([room, fixtures + np.tile(by, 2)])) == plan_shift.NO_MOVE
+
+
+@pytest.mark.parametrize("one, two", [((8.0, 0.0), (10.0, 0.0)), ((-12.0, 0.0), (-14.0, 0.0)), ((0.0, 14.0), (0.0, 12.0))])
+def test_two_baths_moved_nearly_alike_are_two_parts(one, two):
+    P, (x, y) = floor(203)
+    walls, lines = zip(*(bath(*at) for at in ((x, y), (x, y - 420.0))))
+    clear = lambda q: q[2] < x - 40 or q[0] > x + 140 or q[3] < y - 448 or q[1] > y - 320                               # noqa: E731
+    P.walls, P.lines, P.cols = [q for q in P.walls if clear(q)], [q for q in P.lines if clear(q)], [q for q in P.cols if clear(q)]
+    move = lambda q, by: (q[0] + by[0], q[1] + by[1], q[2] + by[0], q[3] + by[1])                                         # noqa: E731
+    A, Q = P.copy(), P.copy()
+    A.walls, A.lines = P.walls + walls[0] + walls[1], P.lines + lines[0] + lines[1]
+    Q.walls = P.walls + [move(q, by) for ws, by in zip(walls, (one, two)) for q in ws]
+    Q.lines = P.lines + [move(q, by) for ls, by in zip(lines, (one, two)) for q in ls]
+    c = I.pack("P", A, Q, 203)
+    rg, used, why = I.judge(c["kind"], c["A"], c["O"], c["els"], c["bods"])
+    assert used, why
+    for by, at in ((one, y), (two, y - 420.0)):
+        state, k = PARTS.part_at(rg, *on_plan(c, x + 48 + by[0], at + 30 + by[1]))
+        assert state == PARTS.ELSEWHERE and np.abs(np.subtract(rg["parts"]["elsewhere"][k]["by_in"], by)).max() <= 1.5, (by, state, rg["parts"]["elsewhere"])
 
 
 # -- walls and columns of the structure ------------------------------------------------------------------------------------------------
@@ -175,6 +221,29 @@ def test_in_a_longer_wall_its_ends_are_not_told():
     assert got["ends"] == [], got
 
 
+def test_a_wall_out_of_the_face_of_its_wall_by_more_than_a_finish_is_named():
+    """Within the plan's wall, or a finish out of it, it is the same wall; 4 in out of it is said, inch by inch."""
+    for by, said in ((0.0, None), (3.0, None), (-4.0, 4.0), (4.5, 4.5)):
+        got = asked(wall(0, by, 118, 8), [wall(0, 0, 118, 8)])
+        assert not got["apart"] and got["out"].get(0) == said, (by, got)
+    assert asked(wall(0, 3, 118, 6), [wall(0, 0, 118, 12)])["out"] == {}                               # inside a thicker one
+
+
+def test_the_list_says_which_columns_and_walls_nothing_confirms():
+    ref = lambda n: {"page_id": n, "sheet_number": n}                                                                     # noqa: E731
+    told = lambda **k: {"columns": 0, "columns_of": None, "walls_of": 4, "walls_untold": 0, "walls_ends": 0, "walls_out": [], "says": [], **k}       # noqa: E731
+    row = lambda s, a, t, **k: {"track": "t", "s_sheet": ref(s), "a_sheet": ref(a), "registration": {"usable": True, "structure_told": t, **k}}  # noqa: E731
+    rows = [row("S-102.00", "A-101.00", told(columns=9, columns_of=11, walls_ends=3)), row("S-103.00", "A-102.00", told(columns=2, columns_of=2, walls_untold=1)),
+            row("S-104.00", "A-103.00", told(walls_out=["an 8 in shear wall 7 ft long, 4 in"]))]
+    (got,) = CP.structure_not_held(rows + rows)
+    for w in ("in no column of the architect's: S-102 on A-101, 9 of 11; S-103 on A-102, 2 of 2.", "only loose lines: S-103 on A-102, 1 of 4.",
+              f"a slide of {ST.TOLD_IN + 1} in or more might not be seen): S-102 on A-101, 3 of 4.", "S-104 on A-103, an 8 in shear wall 7 ft long, 4 in.",
+              f"up to about {ST.OUT_OF_IN - 0.5:.0f} in out of its face, is taken for the same wall"):
+        assert w in got["why"], (w, got["why"])
+    assert C.check_gated(rows, [], [])["limits"].count(got) == 1
+    assert CP.structure_not_held([dict(rows[0], registration={"usable": True})]) == []
+
+
 def framed(seed, change=lambda P, cols: cols):
     P = I.tower(seed, seed + 1)
     Q = P.copy()
@@ -196,6 +265,7 @@ def test_a_column_in_no_column_of_the_plan_is_named_and_the_columns_do_not_agree
         assert got and len(got) == 1 and " x " in got[0]["name"], got
         assert any(f"1 of the structure's {len(P.cols)} columns stands in no column" in r and got[0]["name"] in r for r in rg["remarks"]), rg["remarks"]
         assert not str(rg.get("confirmation") or "").startswith("the columns"), rg["confirmation"]
+        assert (rg["structure_told"]["columns"], rg["structure_told"]["columns_of"]) == (1, len(P.cols))
         said += 1
     assert said >= 3
 

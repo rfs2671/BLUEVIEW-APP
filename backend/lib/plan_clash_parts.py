@@ -292,9 +292,8 @@ def not_held(rows: Iterable[dict]) -> List[dict]:
         if c[P.NOT_THE_PLANS] or c[P.NOTHING_THERE]:          # (NOT_TOLD has a line of its own)
             by[track].append((sheet, arch, c))
     out = [{"what": "parts of a sheet with nothing to compare with", "track": track, "sheets": list(dict.fromkeys(s for sheet, arch, _c in got for s in (sheet, arch))),
-             "why": "Some risers, pieces of pipe and holes stand in a part of their sheet that cannot be checked by itself: it draws too little there "
-                    "that the plan has too, or lines (walls, or its own pipes and labels) with none of the architect's walls under them. They are compared where the "
-                    "sheet as a whole puts them: " + "; ".join(f"{_number(sheet)} on {_number(arch)}, {c[P.NOTHING_THERE] + c[P.NOT_THE_PLANS]} of {c['all']}"
+             "why": "In parts of these sheets nothing shows whether pipes and holes are drawn in the right place: the sheet draws too little there "
+                    "that the plan has too, or lines with none of the architect's walls under them. They are compared where the sheet as a whole puts them: " + "; ".join(f"{_number(sheet)} on {_number(arch)}, {c[P.NOTHING_THERE] + c[P.NOT_THE_PLANS]} of {c['all']}"
                                                                for sheet, arch, c in got)}
             for track, got in by.items()]
     told: Dict[Any, List[Tuple]] = defaultdict(list)
@@ -304,12 +303,39 @@ def not_held(rows: Iterable[dict]) -> List[dict]:
         sizes = {k: None if None in least[k] else max(least[k]) for k in keys}
         out.append({"what": "parts of a sheet whose place the drawing does not tell", "track": track,
                     "sheets": list(dict.fromkeys(s for _t, sheet, arch in keys for s in (sheet, arch))),
-                    "why": "The place of some risers, pieces of pipe and holes could not be told from the drawing by itself: that part of the sheet lies on the "
-                           "plan, and moved it would lie there as well. " + "; ".join(
-                               f"{_number(sheet)} on {_number(arch)}, {n[(t, sheet, arch)][P.NOT_TOLD]} of {n[(t, sheet, arch)]['all']}: "
-                               + (f"a move of less than {sizes[(t, sheet, arch)]} in would not show" if sizes[(t, sheet, arch)] else
-                                  "a move of up to 2 ft, or the opposite hand, might not show") for t, sheet, arch in keys) + "."})
+                    "why": "Some pipes and holes stand in a part of their sheet that would lie on the plan as well if it were moved. " + " ".join(
+                        f"{P.move_words(size)[:1].upper() + P.move_words(size)[1:]}: "
+                        + "; ".join(f"{_number(k[1])} on {_number(k[2])}, {n[k][P.NOT_TOLD]} of {n[k]['all']}" for k in keys if sizes[k] == size) + "."
+                        for size in dict.fromkeys(sizes[k] for k in keys))})
     return out
 
 
-__all__ = ["hold_apart", "walls_apart", "say_beside", "not_held", "KIND"]
+def structure_not_held(rows: Iterable[dict]) -> List[dict]:
+    """One line for each set of drawings: on which framing sheets, and how many of the columns and walls of each, the architect's plan does not
+    confirm by themselves, and how far off a wall is not listed."""
+    told: Dict[Any, Dict[Tuple[str, str], dict]] = defaultdict(dict)
+    for r in rows:
+        reg = r.get("registration") or {}
+        if reg.get("structure_told") and reg.get("usable"):
+            told[r.get("track")].setdefault((_number(_sheet_of(r)), _number((r.get("a_sheet") or {}).get("sheet_number"))), reg["structure_told"])
+    out = []
+    for track, got in sorted(told.items(), key=lambda kv: str(kv[0])):
+        said = []
+        for key, of, words in (
+                ("columns", "columns_of", "Columns that stand in no column of the architect's"),
+                ("walls_untold", "walls_of", "Walls where the architect's plan has only loose lines"),
+                ("walls_ends", "walls_of", "Walls in the architect's whose two ends it does not show (a slide of 6 in or more might not be seen)")):
+            who = [f"{s} on {a}, {t[key]} of {t[of]}" for (s, a), t in sorted(got.items()) if t.get(key)]
+            said += [f"{words}: {'; '.join(who)}."] if who else []
+        out_of = [f"{s} on {a}, {w}" for (s, a), t in sorted(got.items()) for w in t.get("walls_out") or ()]
+        said += [f"Walls that stand out of the face of the architect's wall: {'; '.join(out_of[:NAMED])}{f' and {len(out_of) - NAMED} more' if len(out_of) > NAMED else ''}."] if out_of else []
+        if any(t.get("walls_of") for t in got.values()):
+            said.append("A wall that lies inside the architect's wall, or up to about 3 in out of its face, is taken for the same wall and not listed.")
+        if said:
+            out.append({"what": "columns and walls of the structure that could not be checked one by one", "track": track,
+                        "sheets": list(dict.fromkeys(s for pair in sorted(got) for s in pair)),
+                        "why": "Pipes are compared with them where the framing sheet has them. " + " ".join(said)})
+    return out
+
+
+__all__ = ["hold_apart", "walls_apart", "say_beside", "not_held", "structure_not_held", "KIND"]

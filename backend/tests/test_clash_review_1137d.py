@@ -169,7 +169,6 @@ class OneFunctionPicksThePlan(unittest.TestCase):
                         re.I)
         allow = {  # (file, a fragment of the line): why it is allowed
             ("plan_sleeves.py", "SLEEVE_TITLE = re.compile"): "recognises a sleeve sheet by its own word: no floor or role grammar",
-            ("plan_stacks.py", "_BELOW_SLAB_WORDS = re.compile"): "a plumbing plan drawn below the first-floor slab: no storey is named",
             ("plan_structural.py", 're.match(r"^FLOOR_(\\d+)$"'): "parses a LEVEL TOKEN the title parser already produced, not a title",
             ("plan_structure_vs_arch.py", 're.match(r"^FLOOR_(\\d+)$"'): "parses a LEVEL TOKEN the title parser already produced, not a title",
         }

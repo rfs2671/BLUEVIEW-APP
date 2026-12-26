@@ -116,6 +116,8 @@ const det = M.itemDetails(itm);
 ok(det.map((r) => r.label).join() === 'Where,How far they overlap,Drawings,Based on,Note' && det[1].value === '3 1/2 in' && det[2].value === 'M-102.00, S-201.00',
   'the numbers and sheets live under Details, in feet and inches');
 ok(!JSON.stringify(det).includes('0.4'), 'the leftover-gap number is not shown');
+const rec = M.normalizeClash({ status: 'ready', items: [{ id: 'a', status: 'flag', a: 'x', b: 'y', pair_basis: { s_basis: 'one', p: [] } }] }).items[0];
+ok(!JSON.stringify(M.itemDetails(rec)).includes('object Object'), 'a record of an older server is not printed as [object Object]');
 ok(M.itemDetails({}).length === 0, 'an item with nothing to say has no Details');
 const grp = M.groupByFloor([
   { id: '1', level: 'FLOOR_10', status: 'flag' }, { id: '2', level: 'FLOOR_2', status: 'within_tolerance' },

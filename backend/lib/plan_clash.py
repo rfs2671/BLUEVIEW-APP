@@ -127,7 +127,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_registration as reg
-from lib.plan_align import position_basis
+from lib.plan_align import position_basis, position_words
+from lib.plan_parts import wall_words
 from lib.plan_sheet import PT_PER_INCH
 
 #: the stored rows' shape; bump when a row's meaning changes
@@ -1653,6 +1654,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                                      f"{title_of(d['a'])!r}", "p": []})
                 b["s"] = f"{d['s'].get('sheet_number')} {title_of(d['s'])!r}"
                 b["s_basis"] = position_basis(d["reg"])
+                b.setdefault("said", []).append(lies_on(d["s"].get("sheet_number"), d["a"], d["reg"]))
                 cw = _K.compared_with(d["s"].get("sheet_number"), d["sl"], d["a"].get("sheet_number"), d["al"])
                 if cw:
                     b["compared_with"] = cw
@@ -1665,6 +1667,7 @@ def pair_gate(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iterab
                                      f"{title_of(d['a'])!r}", "p": []})
                 b["p"].append(f"{d['p_sheet']} {d['p_title']!r}")
                 b["p_basis"] = position_basis(d["reg"])
+                b.setdefault("said", []).append(lies_on(d["p_sheet"], d["a"], d["reg"]))
                 cw = _K.compared_with(d["p_sheet"], d["pl"], d["a"].get("sheet_number"), d["al"])
                 if cw:
                     b["compared_with"] = cw
@@ -1684,7 +1687,32 @@ def basis_of(basis: Dict[Tuple, dict], track: Any, page_id: Any, level: Any) -> 
     whole, own = basis.get((track, page_id)), basis.get((track, page_id, level))
     if not whole or not own:
         return own or whole
-    return {**whole, **own, "p": list(whole.get("p") or []) + list(own.get("p") or [])}
+    return {**whole, **own, **{k: list(whole.get(k) or []) + list(own.get(k) or []) for k in ("p", "said") if whole.get(k) or own.get(k)}}
+
+
+def lies_on(sheet: Any, a_sheet: dict, registration: Optional[dict]) -> List[str]:
+    """[the sheet, what its place on the architect's plan rests on], for the reader: what the list says elsewhere (parts, columns, walls that
+    could not be checked by themselves) is left out."""
+    rg = registration or {}
+    listed = {*((rg.get("structure_told") or {}).get("says") or ()), *(f"the structure has {g['name']} {wall_words(g)}" for g in rg.get("walls_apart") or ())}
+    said = [r for r in rg.get("remarks") or () if r not in listed]
+    number = lambda v: re.sub(r"\.00$", "", str(v or "a sheet"))                                                        # noqa: E731
+    return [str(sheet or ""), f"{number(sheet)} on {number(a_sheet.get('sheet_number'))}: {position_words(rg)}" + "".join(f"; {r}" for r in said)]
+
+
+def basis_words(basis: Any, sheets: Sequence[Any] = ()) -> str:
+    """What an item rests on, as sentences: the floor, and for each of its own sheets how its place on the plan is known. (A row stored before
+    this was kept has its two halves.)"""
+    if not isinstance(basis, dict):
+        return str(basis or "")
+    mine = {str(s) for s in sheets}
+    said = [w for s, w in basis.get("said") or () if not mine or s in mine] or [w for _s, w in basis.get("said") or ()]
+    if not said:
+        said = [f"{' and '.join(who)}: {basis[k]}" for who, k in (([basis.get("s") or "the structure"], "s_basis"), (basis.get("p") or ["the plumbing"], "p_basis"))
+                if basis.get(k)]
+        return ". ".join(w[:1].upper() + w[1:] for w in said) + ("." if said else "")
+    return ". ".join(["The floor is the one the printed titles name", *([str(basis["compared_with"])] if basis.get("compared_with") else []),
+                      *(w[:1].upper() + w[1:] for w in dict.fromkeys(said))]) + "."
 
 
 def with_floors(row: dict, pair: Optional[dict]) -> dict:
@@ -1757,7 +1785,7 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     if apart:
         res["part_differences"] = apart
         res["summary"]["part_differences"] = len(apart)
-    res["limits"] = list(res.get("limits") or []) + plans_set_aside(pages) + PT.not_held(plumbing + sleeves) + no_pipes_there(structure, plumbing + sleeves)
+    res["limits"] = list(res.get("limits") or []) + plans_set_aside(pages) + PT.not_held(plumbing + sleeves) + PT.structure_not_held(structure) + no_pipes_there(structure, plumbing + sleeves)
     extra = [_not_checked("structure pair", str(r.get("sheet") or "a structural sheet"), r.get("track"), None, None,
                           "the structural sheet is not paired with an architect plan: " + str(r.get("reason")), basis="refused")
              for r in pair_refusals or ()]
@@ -2071,7 +2099,7 @@ def item_view(it: dict) -> Dict[str, Any]:
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
             "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
             "residual_in": it.get("residual_in"), "counts": c, "sheets": d["sheets"],
-            "pair_basis": it.get("pair_basis"), **{k: it[k] for k in ("riser_says", "part_says") if it.get(k)}}
+            "pair_basis": basis_words(it.get("pair_basis"), d["sheets"]), **{k: it[k] for k in ("riser_says", "part_says") if it.get(k)}}
 
 
 def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[str],

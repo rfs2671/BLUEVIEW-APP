@@ -2393,6 +2393,11 @@ FLOOR_BASIS = ("the floor is the one both printed titles name, in the series of 
 def position_basis(registration: Optional[dict]) -> str:
     """What proves this pair, in words for a result that rests on it: the floor by the titles, the position by the reading
     that really stands behind this row."""
+    return f"{FLOOR_BASIS}; the position is {position_words(registration)}" + "".join(f"; {r}" for r in (registration or {}).get("remarks") or ())
+
+
+def position_words(registration: Optional[dict]) -> str:
+    """The reading that stands behind the position alone, for the reader."""
     rg = registration or {}
     kind = str(rg.get("wall_check_kind") or "wall bodies").replace(" bodies", "s")
     if rg.get("witness") == NEIGHBOUR:
@@ -2409,8 +2414,7 @@ def position_basis(registration: Optional[dict]) -> str:
         how = "proven by a second reading of both drawings, apart from the corners it was found by"
     else:
         how = not_proven(rg) or "not proven"
-    return (f"{FLOOR_BASIS}; the position is {how}" + (f" ({rg['lined_up']})" if rg.get("lined_up") else "")
-            + "".join(f"; {r}" for r in rg.get("remarks") or ()))
+    return how + (f" ({rg['lined_up']})" if rg.get("lined_up") else "")
 
 
 def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
@@ -2467,5 +2471,5 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     return old
 
 
-__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "by_sisters", "describe", "not_proven", "position_basis", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
+__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "by_sisters", "describe", "not_proven", "position_basis", "position_words", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
            "decide", "holdout", "fitted_scale", "MAX_SCALE_DEV", "MAX_HOLDOUT_IN", "DISTINCT_IN", "STANDARD_PPI"]

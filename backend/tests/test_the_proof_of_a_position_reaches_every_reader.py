@@ -242,6 +242,20 @@ def test_the_clash_list_says_what_proved_each_of_its_two_pairs():
     assert "no independent drawing check exists" not in basis["p_basis"]
 
 
+def test_an_item_carries_what_it_is_based_on_as_a_sentence():
+    """The screen prints it as it comes: a record of parts read "[object Object]"."""
+    proven = dict(T.GOOD, independently_confirmed=True, structure_told={"says": ["2 of 9 columns stand in none"]}, remarks=["2 of 9 columns stand in none", "it is odd"])
+    got = C.check_gated(T.srows(reg=proven), T.plumbing(reg=proven), T.pages())
+    for it in got["flags"] + got["within_tolerance"]:
+        said = C.item_view(it)["pair_basis"]
+        assert isinstance(said, str) and said.startswith("The floor is the one the printed titles name. ") and said.endswith("."), said
+        assert "a second reading of both drawings" in said and "structure's" in said and " on A-" in said, said
+        assert "it is odd" in said and "2 of 9" not in said, said                        # the count has its own line in the list
+    old = {"level": "FLOOR_4", "s": "S-1", "p": ["P-1"], "s_basis": "proven one way", "p_basis": "proven another"}
+    assert C.basis_words(old) == "S-1: proven one way. P-1: proven another."
+    assert C.basis_words(None) == "" and C.basis_words("wall by wall") == "wall by wall"
+
+
 # ── why a sheet has no partner ─────────────────────────────────────────────
 
 def _plan(num, title):

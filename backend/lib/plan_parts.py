@@ -387,8 +387,10 @@ def _shifted(laid, told, walls: np.ndarray) -> List[Dict[str, Any]]:
     while left.any():
         i, j = np.indices(laid.cells)
         gain = np.where(left, told["so"][best, i, j] - told["won"][best, i, j], -np.inf)
-        k = int(best[np.unravel_index(gain.argmax(), gain.shape)])
-        near = left & (np.abs(laid.moves[best] - laid.moves[k]).max(-1) <= 2)
+        at = np.unravel_index(gain.argmax(), gain.shape)
+        k = int(best[at])
+        near = ND.label(left & (np.abs(laid.moves[best] - laid.moves[k]).max(-1) <= 2), np.ones((3, 3)))[0]
+        near = near == near[at]                         # one part at a time: another, moved an inch or two more, is weighed by its own move
         gains = (so[:, near] - won[:, near]).sum(1)     # pavers, tiles, a hatch fit as well one step on: no one move is theirs
         if gains[np.abs(laid.moves - laid.moves[k]).max(1) >= plan_shift.APART_IN].max() >= AS_WELL * gains[k]:
             left &= ~near
@@ -542,7 +544,7 @@ AGREES, ELSEWHERE, NOT_THE_PLANS, NOTHING_THERE, NOT_TOLD = "agrees", "elsewhere
 def part_at(registration: Optional[dict], x: float, y: float) -> Optional[Tuple[str, Any]]:
     """What the part of the sheet at this point of the plan (display pt) is: (AGREES, within in) / (ELSEWHERE, its number in
     `elsewhere`) / (NOT_THE_PLANS, None): lines stand there that are no walls of the plan's (a wall, or the sheet's own pipes: its ink does not
-    say which) / (NOT_TOLD, inches): it lies well, and moved by less than so many inches it would lie as well (None: by any move that was tried, or in a
+    say which) / (NOT_TOLD, inches): it lies well, and moved by up to so many inches it would lie as well (None: by any move that was tried, or in a
     mirror) / (NOTHING_THERE, None): too little is drawn there to say anything.
     None for a registration that keeps no parts: what was not looked at is not said to agree."""
     parts = (registration or {}).get("parts")
@@ -562,8 +564,11 @@ def part_at(registration: Optional[dict], x: float, y: float) -> Optional[Tuple[
 
 
 def not_told_words(least: Optional[int]) -> str:
-    return ("its place could not be told from the drawing by itself: " + (f"a move of less than {least} in would not show" if least else
-            "a move of up to 2 ft, or the opposite hand, might not show"))
+    return "its place could not be told from the drawing by itself: " + move_words(least)
+
+
+def move_words(least: Optional[int]) -> str:
+    return f"a move of up to {least} in would not show" if least else f"a move of up to {length_words(plan_shift.FAR_IN)}, or the opposite hand, might not show"
 
 
 def length_words(inches: float) -> str:
@@ -624,4 +629,4 @@ def beside(registration: Optional[dict], x: float, y: float, sheet: str) -> Opti
 
 
 __all__ = ["held", "stored", "of_the_plan", "part_at", "says", "beside", "elsewhere_why", "way_words", "wall_words", "length_words", "drawn_elsewhere",
-           "not_told_words", "AGREES", "ELSEWHERE", "NOT_THE_PLANS", "NOTHING_THERE", "NOT_TOLD"]
+           "not_told_words", "move_words", "AGREES", "ELSEWHERE", "NOT_THE_PLANS", "NOTHING_THERE", "NOT_TOLD"]
