@@ -79,7 +79,7 @@ ok(/response\.status === 409\) \{[\s\S]{0,420}setFollow\(null\)[\s\S]{0,420}awai
 ok(/const again = [^\n]*answersMany\(q\) \|\| \(!isFloorQuestion\(q\) && questions\.some\(isFloorQuestion\)\)/.test(screen) && /if \(again\) \{ await load\(\{ quiet: true, turn \}\); if \(passed\(\)\) return; \}\s*await goOn\(key\);/.test(screen), 'an answer that moves a circle on a floor reads the list again before that floor is looked at');
 { // the list read again can be the very same list: the screen goes on to the next open question, not back to the one just answered
   const same = [{ spot_id: 'a', answer: 'yes' }, { spot_id: 'b', answer: null }, { spot_id: 'c', answer: null }];
-  ok(M.nextToAnswer(same, 0) === 1, 'the question after the one just answered');
+  ok(M.nextOpen(same, 0) === 1, 'the question after the one just answered');
 }
 const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
