@@ -68,8 +68,8 @@ class SheetsThatNeverGetAnAnswer(unittest.TestCase):
 
     def test_the_last_sheets_of_all(self):
         end, view, _seen = self._day(refused("PL.pdf/1|4", "PL.pdf/1|5", code=503))
-        self.assertLess(end, 180)
-        self.assertIn("2 pages of PL.pdf could not be read", view["detail"])
+        self.assertLess(end, 180)       # nobody was answered after them: nothing says that it is the pages
+        self.assertIn("2 sheets of PL.pdf are not read yet, because the reading service gives no answer", view["detail"])
 
     def test_the_last_sheet_of_a_drawing_sent_twice(self):
         """The second copy lacks the same sheet, and nothing else is left to be asked beside it."""

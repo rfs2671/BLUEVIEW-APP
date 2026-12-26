@@ -174,6 +174,9 @@ LATER_WHY = {
 
 #: nobody can say when the reading service is back (plan_eta.outage): said instead of a time
 NO_END = "The reading service is busy. We keep trying. We cannot say yet when it will be ready."
+#: ...and when it is not busy, but refuses us (the key, the money): ours to put right
+PAUSED = ("Reading is paused on our side. It goes on by itself, and nothing has to be sent again. "
+          "We cannot say yet when it will be ready.")
 #: a refusal is a pause and no outage before nobody was answered for this long
 OUTAGE_S = 20
 
@@ -190,6 +193,8 @@ def _in_about(seconds: float) -> str:
 def _busy_words(est: dict, idx: dict) -> str:
     """The reading service is away: until when, by its own word, or that nobody can say. `refused`: it answers, and
     only so many sheets get nothing."""
+    if idx.get("paused"):
+        return PAUSED
     if est.get("no_end"):
         return NO_END if not idx.get("refused") else (
             f"The reading service gives no answer for {_n(idx['refused'], 'sheet', 'sheets')}. We keep trying. "
@@ -268,7 +273,7 @@ def _now_words(sit: dict, est: dict) -> Tuple[Optional[str], str, str]:
         n = int(q.get("pages") or 0)
         return "questions", WORDS["questions"], f"{min(int(q.get('done') or 0), n)} of {_n(n, 'page', 'pages')} looked at" if n else ""
     if idx["open"] and idx.get("away"):     # whatever file is opened meanwhile, its sheets wait for the service
-        return "sheets", "Waiting for the reading service", f"{idx['read']} of {_n(idx['all_pages'], 'sheet', 'sheets')} read. {_busy_words(est, idx)}"
+        return "sheets", "Reading is paused" if idx.get("paused") else "Waiting for the reading service", f"{idx['read']} of {_n(idx['all_pages'], 'sheet', 'sheets')} read. {_busy_words(est, idx)}"
     if idx["open"]:
         where = f"{idx['name']}: " if idx.get("name") else ""
         if idx.get("step") == "open":
@@ -817,7 +822,7 @@ def _twins(jobs: List[dict], clocks: Dict[str, dict], older: Dict[str, dict], ke
         fid = str(j["_id"])
         if not mark(fid) or j.get("status") == "failed":
             continue
-        if mark(fid) in has and str(j.get("source") or "upload") in ("upload", "dropbox_sync"):
+        if mark(fid) in has and str(j.get("source") or "upload") in ("upload", "dropbox_sync", "service_back"):
             out.add(fid)
         else:
             has.setdefault(mark(fid), fid)
@@ -1066,6 +1071,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
     at = now.timestamp()
     if service and left_pages and not service.get("others") and not limit_until and at - float(service["since"]) >= OUTAGE_S:
         index["away"], index["refused"] = float(service["since"]), int(service.get("pages") or 0)
+        index["paused"] = bool(service.get("paused"))
         away_s = at - index["away"]
         named = service.get("named")        # a moment past it, we are only just asking again
         back_s = max(30.0, float(named) - at) if named and at < float(named) + 60 else 0.0

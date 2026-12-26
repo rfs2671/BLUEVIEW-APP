@@ -71500,6 +71500,7 @@ async def _index_single_page(
         "index_state": "read",
         "index_error": None,
         "kept_reading": False,
+        "waits_for": None,
     }
 
     # A new version is written under ids no reader knows; what is paid for and
@@ -71524,7 +71525,7 @@ async def _index_single_page(
         project_id, file_id, page_number, file_hash, _tries_of(before, file_hash))
     if not tries:
         # out of tries: the row says so, so that nothing waits for this page
-        out = {"read_tries": drawing_files.MAX_TRIES, "tries_hash": file_hash}
+        out = {"read_tries": drawing_files.MAX_TRIES, "tries_hash": file_hash, "waits_for": None}
         if before is None:
             out = {**{k: v for k, v in base_doc.items() if k != "index_version"}, **out}
         await db.document_page_index.update_one(key, {"$set": out}, upsert=True)
@@ -71716,8 +71717,8 @@ async def _index_single_page(
     # a page, and given back if no call of the page went out.
     reserved: Optional[str] = had.get("reserved")      # "" when the limit could not be read
     went_out = int(had.get("went_out") or 0)
-    answered = away = 0
-    steps_back = gone = False
+    answered = away = silent = 0
+    steps_back = gone = no_ones_fault = False
     said_before = list(had.get("said") or [])          # [(call, answer or error)] of the page before it stepped back
     said_now: List[tuple] = []                          # ...and all of them now
     counted = set(had.get("counted") or ())            # calls the meter has that were never answered
@@ -71843,7 +71844,7 @@ async def _index_single_page(
         return got
 
     async def _ask(call: str, image_b64: str, prompt: str, max_tokens: int):
-        nonlocal went_out, answered, away, _page_deadline, steps_back
+        nonlocal went_out, answered, away, silent, no_ones_fault, _page_deadline, steps_back
         remaining = _page_deadline - _time.monotonic()
         if remaining < PLAN_INDEX_MIN_CALL_SECONDS:
             logger.warning(
@@ -71872,7 +71873,9 @@ async def _index_single_page(
         # A CALL THAT IS REFUSED IS NOT BILLED: it waits and is asked again (page_clock.Away), so a sheet
         # met by a busy service is read later and not lost. Counted once, however often it was refused,
         # and the page's own time does not run while it waits. While it waits with nothing paid for, it holds
-        # no try either.
+        # no try either. NEITHER IS ONE REFUSED FOR THE KEY OR MONEY (401, 402, 403), AND AN ANSWER THAT NEVER CAME
+        # while nobody else got one is not the page's fault: both wait too. Of a page that has answers already, only
+        # SILENT_MOST calls: what it has is kept, without that section.
         refusals = had.pop("refused", None) or page_clock.Refused(_try_key(file_id, page_number, file_hash))
 
         while True:
@@ -71908,7 +71911,10 @@ async def _index_single_page(
                 page_clock.SERVICE.back(refusals)
             never_left = type(call_exc).__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout")
             status = resp.status_code if resp is not None else 0
-            if not never_left and status != 429 and status < 500:
+            unheard = call_exc is not None and not never_left and not page_clock.SERVICE.answered_since(refusals) \
+                and (not answered or silent + 1 < PLAN_INDEX_SILENT_MOST)
+            silent += unheard
+            if not never_left and not unheard and not _away_status(status):
                 if resp is not None:
                     page_clock.SERVICE.answered(refusals)
                     if refusals.since is not None:
@@ -71921,7 +71927,12 @@ async def _index_single_page(
             if refusals.since is None:
                 refusals.goes_on(await page_clock.refusal_kept(db, *clocked), page_clock.SERVICE.clock())
             known = (refusals.since, refusals.in_all)
-            goes_on = page_clock.SERVICE.refused(refusals, retry_after, error=status >= 500 and status != 503)
+            paused = status in (401, 402, 403)
+            goes_on = page_clock.SERVICE.refused(refusals, retry_after, error=unheard or (status >= 500 and status != 503),
+                                                 paused=paused, silent=unheard)
+            if paused:
+                await _plan_alert("reading_service_refused", drawing_files.real_id(project_id),
+                                  f"reading_service:{status}:{page_budget.eastern_day()}", str(status))
             if not (goes_on or refusals.later):
                 await page_clock.keep_refusal(db, *clocked, None)
             elif known != (refusals.since, refusals.in_all):
@@ -71937,6 +71948,7 @@ async def _index_single_page(
                 steps_back = refusals.later
                 if not steps_back:
                     away += 1
+                    no_ones_fault = no_ones_fault or not refusals.of_page
                     break
             _page_deadline += _time.monotonic() - asked_at
             if steps_back:
@@ -71945,6 +71957,8 @@ async def _index_single_page(
                 raise PageLater()
             await _still_in_use()
             await _hold_try(True)
+            if unheard:                                 # it may be billed all the same: metered
+                await record_vision_call(db, endpoint=VISION_PLAN_INDEX_PAGE, project_id=paid_project)
         if call_exc is not None:
             if not never_left:
                 page_clock.turned_away()
@@ -71961,9 +71975,6 @@ async def _index_single_page(
             )
             raise call_exc
         if resp.status_code != 200:
-            if _away_status(resp.status_code) and not (resp.status_code == 429 or resp.status_code >= 500):
-                went_out -= 1                   # no key, no money (401, 402, 403): not billed, and waiting changes nothing
-                away += 1
             kept, retry_after, body = _refusal_detail(resp)
             logger.warning(
                 "Qwen index returned %s for %s page %s [model=%s] "
@@ -72023,7 +72034,7 @@ async def _index_single_page(
         raise PageLater(paid=bool(went_out))
     fields = result["fields"]
     if away and not answered:
-        raise ProviderAway("the provider did not answer", sent=bool(went_out) or not holds_try)
+        raise ProviderAway("the provider did not answer", sent=bool(went_out) or not holds_try, of_page=not no_ones_fault)
     if _sections_lost(result["flags"]) and await _keeps_a_reading(file_id, page_number):
         raise PageNotRead("calls never answered: " + ",".join(_sections_lost(result["flags"])))
 
@@ -72192,6 +72203,7 @@ async def _index_single_page(
         await db.document_page_index.update_one(
             {"file_id": file_id, "page_number": page_number},
             {"$set": {"page_complete": not unidentified,
+                      **({"waits_for": SERVICE_WAIT} if unidentified and silent else {}),
                       **({} if unidentified else {"read_tries": 0})}},
         )
         if not unidentified:        # read: the count of tries starts again
@@ -72592,8 +72604,19 @@ PLAN_INDEX_MAX_ATTEMPTS = 3
 #: it lets one that waits for the service too have its turn
 PLAN_INDEX_LOOK_SECONDS = 10
 PLAN_INDEX_HOLD_SECONDS = 900
-#: a job's wait_reason while it waits for the reading service
+#: a job's wait_reason while it waits for the reading service, and a page's `waits_for`: nobody proved that it is the page
 SERVICE_WAIT = "reading_service"
+#: HOW LONG A SET WAITS FOR A SERVICE THAT ANSWERS NO SHEET OF IT, from the first refusal since the last answer, whatever
+#: the number of files: then the work goes on with what is read, once most of it is, and those sheets are asked for again
+#: by themselves (_ask_waiting_sheets). With little read there is little to go on with (_enough_is_read)
+PLAN_INDEX_WAIT_SECONDS = 3600
+PLAN_INDEX_WAIT_MOST_SECONDS = 4 * 3600
+#: ...and a file whose waiting sheets are asked for again
+PLAN_INDEX_ASK_SECONDS = 120
+#: pages under way that all wait let the next ones of their file be asked after this long
+PLAN_INDEX_ASIDE_SECONDS = 120
+#: how often a section of a page that has other answers is sent when no answer comes
+PLAN_INDEX_SILENT_MOST = 3
 _PLAN_INDEX_WORKER_TASK = None
 
 
@@ -72629,6 +72652,7 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
         "error": None, "attempts": 0, "deferrals": 0, "profile": None, "rerun": False,
         "worker": None, "lease_until": None, "wait_reason": None, "turn_yields": 0,
         "failed_pages": [], "passes": 0, "rereading": source.startswith("reindex"),
+        "service_pages": 0, "service_since": None, "service_asks": 0, "service_beside": 0, "ask_again": False, "quiet": False,
     }
     on_insert = {"created_at": now, "pages_total": None}
     if resume:
@@ -72689,7 +72713,7 @@ def _plan_index_due(now: datetime) -> dict:
 
 
 #: a job from one of these takes the pages of a file with the same bytes; the others ask for a new reading
-_NEW_FILES = ("upload", "dropbox_sync")
+_NEW_FILES = ("upload", "dropbox_sync", "service_back")
 
 
 async def _plan_jobs_due(now: datetime) -> List[dict]:
@@ -72999,8 +73023,14 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
         await _plan_alert("index_pages_failed", project_id, f"index:{file_id}:{job.get('enqueued_at')}:pages")
     fields = {"status": status, "finished_at": now, "updated_at": now, "worker": None,
               "lease_until": None, "error": result.get("error"), "rereading": False,
-              "tried_out": bool(result.get("tried_out")), "wait_reason": None}
-    _forget_kept_pages(file_id)
+              "tried_out": bool(result.get("tried_out")), "wait_reason": None,
+              **_asked_again_later(job, int(result.get("service_pages") or 0), bool(result.get("paused")), now)}
+    if result.get("service_pages"):         # what was paid for of a waiting sheet is not paid for again
+        for k, had in _KEPT_PAGES.items():
+            if k.startswith(f"{file_id}:"):
+                had.pop("refused", None)
+    else:
+        _forget_kept_pages(file_id)
     await page_clock.forget_refusals(db, file_id)
     latest = await jobs.find_one(key, {"rerun": 1, "rerun_resume": 1, "rereading": 1})
     if latest and latest.get("rerun"):
@@ -73010,6 +73040,127 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
                        "resume": bool(latest.get("rerun_resume", True))})
     await jobs.update_one(key, {"$set": fields})
     return fields["status"]
+
+
+#: sheets that wait for the service are asked for again after a sixth of the time they wait already, within these two, for
+#: so many days; and as soon as anybody is answered again
+SERVICE_ASK_SECONDS, SERVICE_ASK_MOST_SECONDS, SERVICE_ASK_DAYS = 900, 4 * 3600, 7
+#: so often, this far apart, a sheet is refused while others are answered: then it is the sheet
+SERVICE_BESIDE, SERVICE_BESIDE_SECONDS = 3, 1800
+
+
+def _asked_again_later(job: dict, pages: int, paused: bool, now: datetime) -> dict:
+    """The fields of an ended job that say how many of its sheets wait for the reading service, and when they are asked for
+    again. `service_beside`: how often they were refused while the service answered others."""
+    if not pages:
+        return {"service_pages": 0, "service_since": None, "service_asks": 0, "service_beside": 0, "ask_again": False, "quiet": False}
+    asks, answered = int(job.get("service_asks") or 0) + 1, page_clock.SERVICE.answered_at()
+    last = run_queue.as_utc(job.get("beside_at"))
+    beside = bool(answered) and now.timestamp() - answered < page_clock.Away.STALE_S and (
+        not last or (now - last).total_seconds() >= SERVICE_BESIDE_SECONDS)
+    first = (run_queue.as_utc(job.get("service_first")) if asks > 1 else None) or now
+    return {"service_pages": pages, "service_paused": paused, "service_asks": asks, "ask_again": False, "quiet": False, "service_first": first,
+            "service_again": now + min(max((now - first) / 6, timedelta(seconds=SERVICE_ASK_SECONDS)), timedelta(seconds=SERVICE_ASK_MOST_SECONDS)),
+            **({"service_beside": int(job.get("service_beside") or 0) + 1, "beside_at": now} if beside else {})}
+
+
+async def _ask_waiting_sheets(project_id: Optional[str] = None) -> int:
+    """Queue the files again whose sheets wait for the reading service: how many. By themselves: all of them once the
+    service answers anybody, else one now and then, to see (a refused ask costs nothing). `project_id`: a person asked,
+    so those of one job, now. Nothing but those sheets is asked for. ONE THAT IS ASKED FOR TO SEE is `quiet` until it is
+    answered: it opens no bar (_set_runs_tick)."""
+    now = datetime.now(timezone.utc)
+    waiting = await db[PLAN_INDEX_JOBS].find({"service_pages": {"$gt": 0}, **({"project_id": project_id} if project_id else {})}).to_list(2000)
+    if project_id:
+        await db[PLAN_INDEX_JOBS].update_many({"project_id": project_id, "quiet": True}, {"$set": {"quiet": False}})
+    asked = sum(1 for j in waiting if j.get("status") in PLAN_INDEX_ACTIVE)
+    jobs = [j for j in waiting if j.get("status") in ("done", "failed")]
+    if not project_id and jobs:
+        busy = {str(r.get("project_id")) for r in await db[run_queue.QUEUE].find(
+            {"status": {"$in": list(run_queue.ACTIVE)}}).to_list(500)}
+        busy |= {str(j["project_id"]) for j in waiting if j.get("status") in PLAN_INDEX_ACTIVE}
+        at = lambda j, k: run_queue.as_utc(j.get(k)) or now
+        jobs = [j for j in jobs if str(j["project_id"]) not in busy and now - at(j, "service_first") < timedelta(days=SERVICE_ASK_DAYS)]
+        answered = None if page_clock.SERVICE.said() else page_clock.SERVICE.answered_at()
+        back = {str(j["project_id"]) for j in jobs if answered and answered > at(j, "finished_at").timestamp() + PLAN_INDEX_ASK_SECONDS / 2}
+        due = sorted((j for j in jobs if at(j, "service_again") <= now), key=lambda j: at(j, "service_again"))
+        if not back and due and not page_clock.SERVICE.closed():
+            back = {str(due[0]["project_id"])}
+        jobs = [j for j in jobs if str(j["project_id"]) in back]
+    for j in jobs:
+        rows = await db.document_page_index.find(
+            {"file_id": {"$in": [str(j["_id"]), drawing_files.next_id(j["_id"])]}},
+            {"page_number": 1, "page_complete": 1, "waits_for": 1}).to_list(5000)
+        got = await db[PLAN_INDEX_JOBS].update_one(
+            {"_id": j["_id"], "status": j["status"], "service_pages": {"$gt": 0}},
+            {"$set": {"status": "queued", "source": "service_back", "resume": True, "not_before": None, "enqueued_at": now,
+                      "updated_at": now, "attempts": 0, "passes": 0, "turn_yields": 1, "wait_reason": None, "service_since": None,
+                      "ask_again": True, "quiet": not project_id, "failed_pages": sorted(
+                          {r["page_number"] for r in rows if not r.get("page_complete") and r.get("waits_for") != SERVICE_WAIT})}})
+        asked += bool(got.matched_count)
+    return asked
+
+
+async def _no_answer_since(project_id: str, file_id: str) -> datetime:
+    """Since when no sheet of this job was answered, whichever of its files waits: files that wait one after the other wait
+    no longer than one."""
+    now = datetime.now(timezone.utc)
+    rows = await db[PLAN_INDEX_JOBS].find({"project_id": project_id, "service_since": {"$ne": None}}, {"service_since": 1}).to_list(5000)
+    since = min((run_queue.as_utc(r["service_since"]) for r in rows if r.get("service_since")), default=now)
+    await db[PLAN_INDEX_JOBS].update_one({"_id": file_id, "project_id": project_id}, {"$set": {"service_since": since}})
+    return since
+
+
+async def _enough_is_read(project_id: str) -> bool:
+    """There is something to go on with: half of the job's sheets, or all but one drawing (and its copies)."""
+    files = {str(f["_id"]): f for f in await _drawing_rows(project_id) if not f.get("read_problem")}
+    clocks = {str(c["_id"]): c for c in await db[page_clock.COLLECTION].find(
+        {"_id": {"$in": list(files)}}, {"weight": 1, "total": 1, "hash": 1}).to_list(5000)}
+    read = Counter(r.get("file_id") for r in await db.document_page_index.find(
+        {"project_id": project_id, "page_complete": True}, {"file_id": 1}).to_list(50000))
+    of, lacking = 0, set()
+    for i, f in files.items():
+        clock = clocks.get(i) or {}
+        n = int(clock.get("total") or 0) or len(clock.get("weight") or []) or int(f.get("page_count") or 1)
+        of += n
+        if read[i] < n:
+            lacking.add(clock.get("hash") or i)
+    return any(read.values()) and (sum(read.values()) * 2 >= of or len(lacking) <= 1)
+
+
+async def _waited_enough(project_id: str, job: dict, since: datetime, this_turn_s: float) -> bool:
+    """The work goes on without the sheets that the service does not answer (PLAN_INDEX_WAIT_SECONDS)."""
+    if job.get("ask_again"):
+        return this_turn_s >= PLAN_INDEX_ASK_SECONDS
+    now = datetime.now(timezone.utc)
+    waited = (now - since).total_seconds()
+    if waited < PLAN_INDEX_WAIT_SECONDS:
+        return False
+    named = (page_clock.SERVICE.said() or {}).get("named")
+    if waited >= PLAN_INDEX_WAIT_MOST_SECONDS and not (named and now.timestamp() < named and waited < 86400):
+        return True
+    return await _enough_is_read(project_id)
+
+
+async def _mark_sheet_unanswered(base: dict, page_num: int, *, of_page: bool) -> None:
+    """The work goes on without this sheet: its row says that it is not read, and who is to blame."""
+    key = {"file_id": base["file_id"], "page_number": page_num}
+    before = await db.document_page_index.find_one(key) or {}
+    row: Dict[str, Any] = {"page_complete": False, "index_state": INDEX_FAILED, "index_error": "ProviderAway",
+                           "waits_for": None if of_page else SERVICE_WAIT,
+                           "read_tries": _tries_of(before, base["file_hash"]), "tries_hash": base["file_hash"]}
+    if not before.get("index_version"):
+        row = {**base, "superseded_by": None, **row}
+    elif before.get("page_complete") or before.get("kept_reading"):
+        row["kept_reading"] = True              # the earlier reading still counts
+    await db.document_page_index.update_one(key, {"$set": row}, upsert=True)
+
+
+async def _sheets_that_wait(file_id: str) -> int:
+    """How many sheets of a file wait for the reading service and may still be asked for."""
+    rows = await db.document_page_index.find(
+        {"file_id": file_id, "waits_for": SERVICE_WAIT}, {"page_complete": 1, "read_tries": 1}).to_list(5000)
+    return sum(1 for r in rows if not r.get("page_complete") and (r.get("read_tries") or 0) < drawing_files.MAX_TRIES)
 
 
 def _plan_index_ready() -> Tuple[bool, str]:
@@ -73649,9 +73800,13 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                     set_prefixes=set_prefixes,
                     outlined=outlined_reads.get(page_num),
                     drawing_titles=drawing_titles,
-                    leave=lambda: leaving,
+                    leave=lambda: leaving or page_num in aside,
                     in_use=in_use,
                 )
+
+            row_of = lambda n: {
+                "project_id": target_project, "company_id": company_id, "file_id": target, "file_name": file_name,
+                "file_hash": file_hash, "page_number": n, "discipline": discipline}
 
             # Three pages at a time: when one is read the next begins, so one slow
             # answer holds one page and not three. Fewer at once while the service
@@ -73663,10 +73818,17 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
             # NOBODY WAITS BEHIND A FILE THAT ONLY WAITS. While every page under way waits for a busy service, another
             # file that is due gets its turn (_gives_way), and this one comes back. And nothing is sent for a file
             # that was deleted or replaced: looked at before each page and before each paid call.
+            # THE FIRST PAGES THAT ARE REFUSED DO NOT STAND IN THE WAY OF THE OTHERS: when all under way wait, the next ones
+            # of the file are asked (`aside`), and the first again a little later: when those are answered it is known who is
+            # to blame. And it ends: _waited_enough.
             waiting_pages = list(todo)
             later: List[int] = []                   # stepped back: asked again on the next turn
             leaving = False
             since_waiting: Optional[float] = None
+            service_since: Optional[datetime] = None
+            aside: set = set()
+            refused_now: set = set()                # asked since the last answer
+            stepped = Counter()
 
             async def in_use() -> bool:
                 if not job:
@@ -73707,15 +73869,17 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                             break
                         n = waiting_pages.pop(0)
                         this_turn += 1
-                        under_way[asyncio.create_task(_index_page_or_mark(_timed_page, n, {
-                            "project_id": target_project, "company_id": company_id, "file_id": target,
-                            "file_name": file_name, "file_hash": file_hash, "page_number": n,
-                            "discipline": discipline}))] = n
+                        under_way[asyncio.create_task(_index_page_or_mark(_timed_page, n, row_of(n)))] = n
+                    if not under_way and later and stop is None and gave_out is None and job \
+                            and not await _gives_way(file_id, PLAN_INDEX_HOLD_SECONDS):
+                        waiting_pages, later = later, []        # nobody else is due: the file stays open
+                        continue
                     if not under_way:
                         break
                     ended, _still = await asyncio.wait(set(under_way), timeout=PLAN_INDEX_LOOK_SECONDS,
                                                        return_when=asyncio.FIRST_COMPLETED)
-                    if ended or page_clock.SERVICE.waiting < len(under_way):
+                    silence = page_clock.SERVICE.silent and page_clock.SERVICE.since is not None
+                    if ended or (page_clock.SERVICE.waiting < len(under_way) and not silence):
                         since_waiting = None
                     elif job and not leaving:
                         try:
@@ -73724,10 +73888,19 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                                 # it costs nothing and is nobody's fault: a server that stops now stops no try of the file
                                 await db[PLAN_INDEX_JOBS].update_one(
                                     {"_id": file_id, "project_id": project_id}, {"$set": {"attempts": 0}})
+                                service_since = service_since or await _no_answer_since(project_id, file_id)
+                                refused_now.update(under_way.values())
+                            waited = _time.monotonic() - since_waiting
                             if not await in_use():
                                 stop, leaving = "gone", True
-                            elif await _gives_way(file_id, _time.monotonic() - since_waiting):
+                            elif await _waited_enough(project_id, job, service_since, waited):
+                                stop, leaving = "held", True
+                            elif await _gives_way(file_id, waited):
                                 stop, leaving = stop or "service", True
+                            elif waited >= PLAN_INDEX_ASIDE_SECONDS and stop is None and not page_clock.SERVICE.paused \
+                                    and set(waiting_pages) - refused_now:
+                                aside.update(under_way.values())
+                                since_waiting = None
                         except Exception as e:
                             logger.warning(f"Plan index: {file_name} goes on waiting: {e!r}")
                     for task in sorted(ended, key=under_way.get):
@@ -73744,12 +73917,26 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                                 stop, leaving = "gone", True
                                 continue
                             if ok == "later":
-                                later.append(n)
+                                if n in aside and waiting_pages:        # further back each time, so that every one is asked
+                                    stepped[n] += 1
+                                    waiting_pages.insert(2 * PLAN_INDEX_BATCH * stepped[n], n)
+                                else:
+                                    later.append(n)
+                                aside.discard(n)
                                 continue
                             if not ok or not await db.document_page_index.find(
                                     {"file_id": target, "page_number": {"$in": [n]}, "page_complete": True},
                                     {"page_number": 1}).to_list(1):
                                 pages_failed.append(n)
+                            else:                       # a sheet was answered: the service is there
+                                refused_now, service_since = set(), None
+                                if job:
+                                    job["ask_again"] = False
+                                    await db[PLAN_INDEX_JOBS].update_many(
+                                        {"project_id": project_id, "service_since": {"$ne": None}}, {"$set": {"service_since": None}})
+                                    if job.pop("quiet", None):
+                                        await db[PLAN_INDEX_JOBS].update_one({"_id": file_id, "project_id": project_id}, {"$set": {"quiet": False}})
+                                        await _set_run_goes_on(project_id, company_id)
                             side.page(n in troubled)
                             times.side_by_side(side.now)
                             pages_done += 1
@@ -73777,8 +73964,20 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                         "rereading": rereading, "failed_pages": pages_failed}
             if stop == "turn":
                 return {"outcome": "turn", "failed_pages": pages_failed}
-            if later or stop == "service":
+            paused = page_clock.SERVICE.paused
+            if stop == "held":
+                beside = int(job.get("service_beside") or 0) >= SERVICE_BESIDE
+                for n in sorted({*later, *waiting_pages}):
+                    call = (_KEPT_PAGES.get(_try_key(target, n, file_hash)) or {}).get("refused")
+                    await _mark_sheet_unanswered(row_of(n), n, of_page=beside or bool(call and page_clock.SERVICE.proven(call)))
+                    pages_failed.append(n)
+                pages_failed.sort()
+                await _plan_job_progress(job, project_id, file_id, pages_done=total, pages_total=total, pages_lost=len(pages_failed))
+            elif later or stop == "service":
                 return {"outcome": "service_wait", "failed_pages": pages_failed}
+            unanswered = await _sheets_that_wait(target) if pages_failed else 0
+            if unanswered and staging:              # the version before it stays in use meanwhile
+                return {"outcome": "done", "service_pages": unanswered, "paused": paused}
         finally:
             if keeping is not None:
                 keeping.cancel()
@@ -73796,6 +73995,8 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
         if pages_failed and not promoted and not await db.document_page_index.find_one(
                 {"file_id": target, "index_version": {"$exists": True},
                  "index_state": {"$ne": INDEX_FAILED}}):
+            if unanswered:
+                return {"outcome": "done", "service_pages": unanswered, "paused": paused}
             return {"outcome": "failed", "error": f"none of {len(pages_failed)} pages could be read"}
         logger.info(f"Plan index complete: {file_name} ({total} pages, {len(pages_failed)} failed)")
 
@@ -73821,24 +74022,31 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
         # and the worker runs _index_pdf_file). Fire-and-forget so indexing
         # never waits on, or fails because of, aggregation.
         asyncio.create_task(_auto_aggregate_project_model(project_id))
-        return {"outcome": "done", "pages_failed": len(pages_failed)}
+        return {"outcome": "done", "pages_failed": len(pages_failed), "service_pages": unanswered, "paused": paused}
 
 
 async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_name: str,
                            file_hash: str, total: int) -> bool:
     """Give `file_id` the pages, chunks, records and page images of another live
     file of THIS project with the same bytes. False when that is not every page
-    (the others are then read as usual), and with nothing kept when a copy fails."""
+    (the others are then read as usual), and with nothing kept when a copy fails.
+    A file that has a reading gets only the sheets that wait for the reading
+    service in it: the other one may have them by now, paid for once."""
     try:            # apart: a failed look removes nothing
         had = await db.document_page_index.find(
-            {"file_id": file_id}, {"copying": 1}).to_list(5000)
+            {"file_id": file_id}, {"copying": 1, "waits_for": 1, "page_number": 1, "file_hash": 1, "page_complete": 1}).to_list(5000)
     except Exception as e:
         logger.warning(f"Plan index: pages of {file_name} not looked up: {e!r}")
         return False
+    lacks: Optional[set] = None                     # None: every page
     if any(not r.get("copying") for r in had):      # a reading is here: never touched
-        return False
+        lacks = {r["page_number"] for r in had if r.get("waits_for") == SERVICE_WAIT and not r.get("page_complete")
+                 and r.get("file_hash") == file_hash}
+        if not lacks:
+            return False
+    page_ids: Dict[str, str] = {}
     try:
-        if had:      # a copy the process died in: made again, nothing is paid
+        if had and lacks is None:      # a copy the process died in: made again, nothing is paid
             for collection in _SWITCHED:
                 await db[collection].delete_many({"file_id": file_id})
         live = await db.project_files.find(
@@ -73851,13 +74059,14 @@ async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_
             {"file_id": {"$in": others}, "file_hash": file_hash,
              "index_version": PLAN_INDEX_VERSION, "page_complete": True,
              "reread": {"$ne": True}}).to_list(20000)
+        rows = [r for r in rows if lacks is None or r.get("page_number") in lacks]
         by_file: Dict[str, Dict[int, dict]] = {}
         for r in rows:
             by_file.setdefault(r["file_id"], {})[int(r.get("page_number") or 0)] = r
         source = max(by_file, key=lambda fid: len(by_file[fid]), default=None)
         if source is None:
             return False
-        whole = set(by_file[source]) >= set(range(1, total + 1))
+        whole = lacks is None and set(by_file[source]) >= set(range(1, total + 1))
 
         def moved(value):
             if isinstance(value, str):
@@ -73874,7 +74083,9 @@ async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_
         records = [r for r in await db[PLAN_RECORDS].find(
             {"file_id": source, "record_type": {"$ne": "glyph"}}).to_list(100000) if ours(r)]
         now = datetime.now(timezone.utc)
-        page_ids: Dict[str, str] = {}
+        if lacks is not None:
+            for n in by_file[source]:
+                await db.document_page_index.delete_many({"file_id": file_id, "page_number": n, "page_complete": {"$ne": True}})
         for number, row in sorted(by_file[source].items()):
             doc = {k: moved(v) for k, v in row.items() if k != "_id"}
             for field in ("page_jpeg_r2_key", "page_thumb_r2_key", "page_base_r2_key"):
@@ -73900,12 +74111,20 @@ async def _copy_twin_pages(project_id: str, company_id: str, file_id: str, file_
             if copies:
                 await db[collection].insert_many(copies)
         await db.document_page_index.update_many(
-            {"file_id": file_id}, {"$set": {"page_complete": True}, "$unset": {"copying": ""}})
+            {"file_id": file_id, "copying": True}, {"$set": {"page_complete": True}, "$unset": {"copying": ""}})
         logger.info(f"Plan index: {file_name} is the same bytes as a file already read — copied"
                     + ("" if whole else f" ({len(page_ids)} of {total} pages)"))
         return whole
     except Exception as e:
         logger.warning(f"Plan index: could not copy the pages of an identical file for {file_name}: {e!r}")
+        if lacks is not None:                       # what was here stays; a sheet without a row is read
+            for name, ours in (("document_page_index", {"copying": True}), ("document_page_chunks", {"page_id": {"$in": list(page_ids.values())}}),
+                               (PLAN_RECORDS, {"page_id": {"$in": list(page_ids.values())}})):
+                try:
+                    await db[name].delete_many({"file_id": file_id, **ours})
+                except Exception as gone:
+                    logger.warning(f"Plan index: a part of that copy was not removed: {gone!r}")
+            return False
         try:
             await db.document_page_index.delete_many({"file_id": file_id})
             await db.document_page_chunks.delete_many({"file_id": file_id})
@@ -73947,11 +74166,12 @@ async def _rereading_now(file_id: str) -> bool:
 
 class ProviderAway(Exception):
     """The provider answered no call of the page. `sent`: some call still went
-    out (a timeout), so it counts as a try; with none, nothing was billed."""
+    out (a timeout), so it counts as a try; with none, nothing was billed. `of_page`:
+    it is proven to be the page (page_clock.Away); else it waits for the service."""
 
-    def __init__(self, message: str, *, sent: bool = False):
+    def __init__(self, message: str, *, sent: bool = False, of_page: bool = True):
         super().__init__(message)
-        self.sent = sent
+        self.sent, self.of_page = sent, of_page
 
 
 #: statuses that say nothing about the page and are not billed
@@ -74074,7 +74294,8 @@ async def _index_page_or_mark(process, page_num: int, base: dict):
         raise
     except Exception as e:
         logger.warning("Plan index: %s page %s failed: %r", base.get("file_name"), page_num, e)
-        failed = {"page_complete": False, "index_state": INDEX_FAILED, "index_error": type(e).__name__}
+        failed = {"page_complete": False, "index_state": INDEX_FAILED, "index_error": type(e).__name__,
+                  "waits_for": SERVICE_WAIT if isinstance(e, ProviderAway) and not e.of_page else None}
         stored = await _stored_page(base["file_id"], page_num)
         if not stored:
             failed = {**base, "superseded_by": None, **failed}
@@ -90407,6 +90628,11 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
     if pid in _GLYPH_PASS_RUNNING:
         return {"started": False, "reason": "a pass is already running"}
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    # SHEETS THAT WAIT FOR THE READING SERVICE ARE ASKED FOR FIRST. The plans are read right after, with them or, when there
+    # is still no answer, without (_waited_enough), as after an upload.
+    if await _ask_waiting_sheets(pid):
+        await _set_run_begin(pid, by=who or None, source="read")
+        return {"started": True, "queued": True, "ahead": 0, "message": drawing_files.ASKED_AGAIN}
     # THE RESERVATION IS THE FIRST AWAIT: one atomic write in the database, so
     # two taps (or two processes) cannot both start (lib.run_queue).
     if not await run_queue.reserve(db, "read", pid, by=who or None):
@@ -90706,6 +90932,16 @@ async def _set_run_begin(pid: str, *, by: Optional[str], source: str) -> None:
         logger.warning(f"plan set run {pid}: not opened: {e!r}")
 
 
+async def _set_run_goes_on(pid: str, company_id: str) -> None:
+    """Sheets the reading service did not answer before are read now: whoever waited for the plans then has them read
+    once more, with these. Never raises."""
+    try:
+        before = await db[plan_set_run.RUNS].find_one({"_id": pid}, {"by": 1, "read_after": 1}) or {}
+        await plan_set_run.begin(db, pid, company_id, by=before.get("by"), source="index", read_after=bool(before.get("read_after")))
+    except Exception as e:
+        logger.warning(f"plan set run {pid}: not opened: {e!r}")
+
+
 async def _set_run_file(project_id: str, company_id: str, file_record: dict, file_bytes: bytes, *,
                         source: str, by: Optional[str] = None) -> None:
     """A drawing file is saved: weighed (what its pages hold is what the time is made from) and counted in the
@@ -90847,7 +91083,7 @@ async def _not_in_the_numbers(pid: str, *, missing: Tuple[str, ...] = (), unread
             left_out = (await db[PLAN_FILE_SUMMARIES].find_one({"_id": str(pid)}) or {}).get("left_out")
         except Exception as e:
             logger.warning(f"plan set run {pid}: replaced drawings not looked up: {e!r}")
-    left_out, later, fresh = left_out or {}, later or {}, []
+    left_out, later, fresh, waits, waiting_n = left_out or {}, later or {}, [], None, 0
     try:
         if states is None:
             states = await _drawing_states(pid)
@@ -90857,7 +91093,7 @@ async def _not_in_the_numbers(pid: str, *, missing: Tuple[str, ...] = (), unread
         before = [n for n, s in failed if s.get("earlier")]
         partly = [n for n, s in failed if s.get("in_numbers") and not s.get("earlier")]
         unread = [n for n in unread if n not in before and n not in partly] + [n for n, s in failed if not s.get("in_numbers")]
-        never = [n for n, _f, s in named if s["state"] == "waiting" and not s.get("pages")]
+        never = [n for n, _f, s in named if s["state"] == "waiting" and not s.get("pages") and not s.get("service")]
         unused = [(n, s) for n, _f, s in named if s["state"] == "not_used" and not s.get("own_report")]
         skipped = [n for n, s in unused if s["label"].startswith("Not read")]
         aside = [n for n, s in unused if n not in skipped]
@@ -90865,7 +91101,9 @@ async def _not_in_the_numbers(pid: str, *, missing: Tuple[str, ...] = (), unread
                     and str(f["_id"]) not in (later.get("still") or {})]
         fresh = [n for n, f, s in named if str(f["_id"]) in (later.get("fresh") or ()) and s.get("pages")]
         # the second copy of a file: its unread pages are those of the first, said once
-        pages = _missing_pages([(f, s) for _n, f, s in named if not drawing_files.is_a_copy(left_out.get(str(f["_id"])))])
+        once = [(f, s) for _n, f, s in named if not drawing_files.is_a_copy(left_out.get(str(f["_id"])))]
+        pages, waits = _missing_pages([(f, {**s, "service": 0}) for f, s in once]), _waiting_sheets(once)
+        waiting_n = sum(s.get("service") or 0 for _f, s in once)
     except Exception as e:
         logger.warning(f"plan set run {pid}: unread pages not counted: {e!r}")
     unread, missing = list(dict.fromkeys(unread)), list(missing)
@@ -90880,11 +91118,13 @@ async def _not_in_the_numbers(pid: str, *, missing: Tuple[str, ...] = (), unread
         short.append(f"{names(never, 2)} {was(never)} not read")
     if pages and not short:
         short.append("some sheets could not be read")
+    if waits:                               # our service, and not their drawings
+        short.append(f"{plan_set_run._n(waiting_n, 'sheet waits', 'sheets wait')} for the reading service")
     if partly and not pages:
         short.append(f"{names(partly, 2)} could not be read in full")
     if fresh:
         short.append(f"{names(fresh, 2)} {was(fresh)} not in the numbers yet")
-    said = [drawing_files.unread_files_sentence(unread), pages]
+    said = [drawing_files.unread_files_sentence(unread), pages, waits]
     if partly and not pages:
         said.append(f"{names(partly, 99)} could not be read in full.")
     if before:
@@ -91115,10 +91355,13 @@ async def _set_runs_tick() -> None:
     # ...and sheets that are read with no bar: sent before this one existed. An upload opens its own in the same moment
     settled = datetime.now(timezone.utc) - timedelta(seconds=plan_set_run.STALE_S)
     for job in await db[PLAN_INDEX_JOBS].find({"status": {"$in": list(PLAN_INDEX_ACTIVE)}},
-                                              {"project_id": 1, "company_id": 1, "enqueued_at": 1}).to_list(5000):
+                                              {"project_id": 1, "company_id": 1, "enqueued_at": 1, "quiet": 1, "service_pages": 1}).to_list(5000):
         at = run_queue.as_utc(job.get("enqueued_at"))
-        if str(job.get("project_id")) not in has and at and at < settled:
+        if str(job.get("project_id")) not in has and at and at < settled and not job.get("quiet"):
             has.add(str(job["project_id"]))
+            if job.get("service_pages"):
+                await _set_run_goes_on(str(job["project_id"]), str(job.get("company_id") or ""))
+                continue
             try:
                 await plan_set_run.begin(db, str(job["project_id"]), str(job.get("company_id") or ""), by=None, source="index")
             except Exception as e:
@@ -91198,6 +91441,10 @@ async def _run_tick_queues() -> None:
         await _requeue_unread_rereadings()
     except Exception as e:
         logger.error(f"re-indexes not looked over: {e!r}")
+    try:
+        await _ask_waiting_sheets()
+    except Exception as e:
+        logger.error(f"sheets that wait for the reading service not looked over: {e!r}")
     try:
         await _queue_left_behind()
     except Exception as e:
@@ -93541,7 +93788,7 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
     jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
         {"project_id": str(pid)},
         {"status": 1, "error": 1, "resume": 1, "pages_total": 1,
-         "tried_out": 1}).to_list(5000)}
+         "tried_out": 1, "service_pages": 1, "service_paused": 1}).to_list(5000)}
     count = await _page_counts(pid, files, summary)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"dropbox_folder_path": 1})
     linked = bool((project or {}).get("dropbox_folder_path"))
@@ -93742,9 +93989,15 @@ async def _drawings_changed(pid: str, *, summary: Optional[dict] = None) -> Opti
     return {"sentence": drawing_files.CANNOT_TELL, "on": None} if changed is None else None
 
 
+def _waiting_sheets(states: List[Tuple[dict, dict]]) -> Optional[str]:
+    return drawing_files.waiting_sheets_sentence(
+        [(str(f.get("name") or "a file"), s["service"]) for f, s in states if s.get("service")],
+        paused=any(s.get("paused") for _f, s in states))
+
+
 def _missing_pages(states: List[Tuple[dict, dict]]) -> Optional[str]:
     said = [drawing_files.missing_pages_sentence(
-        [(str(f.get("name") or "a file"), s.get("missing") or 0) for f, s in states]),
+        [(str(f.get("name") or "a file"), s.get("missing") or 0) for f, s in states]), _waiting_sheets(states),
         drawing_files.earlier_version_sentence(
             [(str(f.get("name") or "a file"), s.get("in_use_from"), not s.get("unkept"))
              for f, s in states if s.get("earlier")])]

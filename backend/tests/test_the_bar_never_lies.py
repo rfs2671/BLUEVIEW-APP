@@ -117,7 +117,7 @@ class TheTimeWhileTheServiceIsAway(unittest.TestCase):
 class WhatIsMissing(unittest.TestCase):
 
     def test_a_sheet_and_a_drawing_of_an_earlier_upload(self):
-        bad = lambda page, n, now: (500, {}, 1) if page.endswith("AR.pdf/1|4") and now < 40 * MIN else OK
+        bad = lambda page, n, now: (400, {}, 1) if page.endswith("AR.pdf/1|4") else OK
 
         async def day(d):
             a = await d.company("co-a")

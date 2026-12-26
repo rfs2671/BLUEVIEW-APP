@@ -107,11 +107,13 @@ class AShortStretchLosesNoSheet(unittest.TestCase):
                 j.update(status="running")
                 return dict(j)
 
-    def test_no_key_is_given_up_at_once(self):
+    def test_no_key_is_asked_for_seldom(self):
+        """An hour of it (quick_away) for three sheets: each once in five minutes. What becomes of them:
+        test_a_service_failure_is_not_a_bad_sheet."""
         svc = Busy(1, 0, 10 ** 6, 401)
         _db, ends, _ = run(svc, 3)
         self.assertEqual(ends, ["failed"])
-        self.assertLess(len(svc.posts), 20)
+        self.assertLess(len(svc.posts), 40)
 
 
 class HowLongItWaits(unittest.TestCase):
