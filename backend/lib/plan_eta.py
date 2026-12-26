@@ -87,7 +87,7 @@ WEIGHTS: Dict[str, Weight] = {
     "set_questions": Weight("tracks", 1.0, 0.8),
     # ...and once, after every set
     "set_health": Weight("mb", 0.75, 0.45),
-    "stacks": Weight("p", 44.0, 0.45, 2),       # 33 to 69
+    "stacks": Weight("p", 44.0, 0.45, 2),       # 33 to 87
     "plumbing": Weight("p", 0.5, 0.7),
     "structure": Weight("s", 18.5, 0.4, 2),     # 15 to 26: the columns are counted
     "model3d": Weight("a", 8.0, 0.6),

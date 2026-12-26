@@ -83,7 +83,8 @@ class AnOutage(unittest.TestCase):
         after = [(now, v, left) for now, v, left in seen if now > 860 and left]
         self.assertTrue(after)
         for now, v, left in after:
-            self.assertLess(left[1], before[1] + 120, f"at {now / MIN:.0f} min, {before} before it: {v['detail']}")
+            # (the second file is opened after it and shows 16 sheets more, which the same day without an outage says too)
+            self.assertLess(left[1], before[1] * 1.05, f"at {now / MIN:.0f} min, {before} before it: {v['detail']}")
             self.assertNotIn("more slowly", " ".join(n["words"] for n in v["notes"]))
 
     def test_the_hour_the_work_goes_on_without_them(self):
