@@ -55,6 +55,7 @@ import os
 import sys
 from pathlib import Path
 
+import pypdf  # noqa: F401  first of all: it asks shutil.which for a helper when it is imported, and a test that stands in for `which` would leave every later file unreadable
 import pytest
 
 # conftest is imported before the individual test modules run their own

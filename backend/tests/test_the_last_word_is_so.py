@@ -185,7 +185,7 @@ class TheSameDrawingTwice(unittest.TestCase):
         _d, _view, seen, _units = self._day(lambda page, n, now: (200, {}, 60),
                                             [("BROKEN.pdf", 0, b"%PDF-broken" + bytes(4_000_000)), ("AR.pdf", 12), ("ST.pdf", 6)])
         said = [(now, v["detail"].split(" sheets")[0]) for now, _l, v in seen if "sheets read" in v["detail"]]
-        self.assertTrue(said)
+        self.assertTrue(said, [(round(n), v["words"], v["detail"]) for n, _l, v in seen[:12]])
         self.assertEqual(max(int(s.split(" of ")[1]) for now, s in said if now > 60), 18)
         self.assertEqual(said[0][1].split(" of ")[0], "0", "and none of it is read")
 

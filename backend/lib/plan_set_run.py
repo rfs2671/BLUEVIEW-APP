@@ -647,7 +647,7 @@ def served(run: Optional[dict], now: datetime) -> Optional[dict]:
 
 async def past_paces(db, project_id: str, runs_collection: str) -> dict:
     """What earlier runs took: this server's paces, and the reading steps of this job and of others."""
-    rows = await db[PACES].find({}).sort("at", -1).to_list(20)
+    rows = await db.plan_run_paces.find({}).sort("at", -1).to_list(20)      # by name: test_sorts_are_indexed reads it
     own: List[dict] = []
     others: List[dict] = []
     for d in await db[runs_collection].find(

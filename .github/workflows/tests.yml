@@ -176,7 +176,7 @@ jobs:
       # tests read back. Without it every one of those files SKIPS here and the job is green
       # without having run them.
       - name: Install the plan-drawing library (tests only)
-        run: pip install PyMuPDF==1.27.1
+        run: pip install PyMuPDF==1.27.1 reportlab==4.4.10
 
       # The parts together are the full suite, not a subset. Runs from backend/ so
       # conftest's sys.path insert resolves sibling imports the same way it does
