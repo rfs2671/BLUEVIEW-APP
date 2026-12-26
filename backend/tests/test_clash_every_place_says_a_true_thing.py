@@ -176,11 +176,11 @@ def test_a_vent_with_no_hole_close_to_a_wall_is_the_engineers_for_the_hole_only(
 def test_a_place_is_found_by_the_nearest_printed_column_number():
     from lib import plan_clash_marks as MK
     cols = [{"element": "column", "tag": t, "track": "t", "a_sheet": {"page_id": "a"}, "polygon_a": SQ(x, 100, 24, 24)} for t, x in (("14", 100), ("15", 500))]
-    row = {"record_type": "clash_more_item", "track": "t", "floors": ["2"], "floors_text": "floor 2", "title": "1 pipe drawn in the open", "place": "Middle of sheet P-2, where no room name could be read. Floor 2.",
+    row = {"record_type": "clash_more_item", "track": "t", "floors": ["2"], "floors_text": "floor 2", "title": "1 pipe drawn in the open", "place": "Middle of sheet P-2, where the app could not tell the room. Floor 2.",
            "crop": {"page_id": "p", "marks": [[9, 9, 3]]}, "at_arch": [["a", 124 + 60, 112, 3.0]]}
     flag = {"concrete": True, "track": "t", "a_sheet": {"page_id": "a"}, "frame": {"element": "column", "polygon_a": SQ(500, 100, 24, 24)}, "entries": [{"x": 512, "y": 112}]}
     MK.locate({"flags": [flag]}, [row], MK.Columns(cols, {"a": 1.0}))
-    assert row["place"] == "Middle of sheet P-2, where no room name could be read, about 5 ft from column 14. Floor 2."
+    assert row["place"] == "Middle of sheet P-2, where the app could not tell the room, about 5 ft from column 14. Floor 2."
     assert X._by_number("Column, by the stair", flag["near_column"]) == "Column 15, by the stair"
     far = dict(row, place="Middle of sheet P-2. Floor 2.", at_arch=[["a", 2000, 112, 3.0]])
     MK.locate({}, [far], MK.Columns(cols, {"a": 1.0}))
@@ -192,7 +192,7 @@ def test_a_place_is_found_by_the_nearest_printed_column_number():
 def test_every_colour_of_a_picture_is_named():
     box = {"page_id": "a", "box": [0, 0, 900, 900]}
     k = X.picture_key({"kind": "vertical_in_concrete_wall", "title": "A drain pipe drawn inside a concrete wall", "crop": dict(box, member=SQ(10, 10, 200, 12), tint=[SQ(400, 10, 20, 20)], marks=[[100, 15, 3]])})
-    assert "Red outline: the concrete wall" in k and "Orange:" in k and "Pink ring: the pipe" in k
+    assert "Red outline: the concrete wall" in k and "Light red: concrete of the structural plan" in k and "Orange" not in k and "Pink ring: the pipe" in k
     k = X.picture_key({"kind": "exit_width", "title": "A column narrows the corridor", "crop": dict(box, member=SQ(10, 10, 24, 24), runs=[[[34, 20], [90, 20]]])})
     assert "Blue line: the clear width" in k and "concrete column" in k
     assert "Pink ring: the circle" in X.picture_key({"kind": "place", "title": "1 circle that may be a pipe, drawn inside a concrete column", "crop": dict(box, marks=[[100, 15, 3]])})

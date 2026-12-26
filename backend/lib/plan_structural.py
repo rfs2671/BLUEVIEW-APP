@@ -1142,6 +1142,40 @@ def _columns_rule_out(posts: Sequence[tuple], boxes: Sequence[tuple], rival) -> 
     return bool(here.sum() >= max(COLUMNS_SAY, COLUMNS_SAY_SHARE * len(posts)) and (here & ~there).sum() >= max(COLUMNS_SAY, COLUMNS_SAY_RATIO * (there & ~here).sum()))
 
 
+#: the columns ALONE prove the place of a sheet when at least this many of them, and this share, stand on columns of their size here, and no other way
+#: to lay the sheet brings more than this share of those onto columns, of whatever size, to within this (inches): moved, and turned or in a mirror (two of
+#: any three rows change places in a mirror)
+COLUMNS_PROVE, COLUMNS_PROVE_SHARE, COLUMNS_MOVED, COLUMNS_TURNED, COLUMNS_NEAR_IN = 10, 0.8, 0.5, 0.7, 2.0 * BODY_TOL_IN
+#: ... and this share of the structural walls stands in the architect's here all the same: a building next door on the same bays has other walls
+COLUMNS_PROVE_WALLS = 0.4
+
+
+def _columns_prove(posts: Sequence[tuple], boxes: Sequence[tuple]) -> Optional[str]:
+    """What the columns say when they prove by themselves that the sheet lies here: each on one of the architect's, in a pattern that fits nowhere else.
+    An even grid fits a bay further as well and proves nothing, and neither does one that is the same in a mirror. One wall that stands elsewhere on the
+    architect's plan is then a difference between the two plans, and no other place for the sheet. None when they do not prove it."""
+    from scipy.spatial import cKDTree
+    his = [b for b in boxes if _is_post(b)]
+    if len(posts) < COLUMNS_PROVE or len(his) < COLUMNS_PROVE:
+        return None
+    C, T = np.array([m[0] for m in posts]), np.array([[m[2], m[3]] for m in posts])
+    B, S = np.array([b[0] for b in his]), np.array([[b[2], b[3]] for b in his])
+    on = (np.linalg.norm(C[:, None, :] - B[None, :, :], axis=-1) <= BODY_TOL_IN) & (np.abs(T[:, None, :] - S[None, :, :]).max(-1) <= BODY_FIT_IN)
+    here = min(int(on.any(1).sum()), int(on.any(0).sum()))
+    if here < max(COLUMNS_PROVE, COLUMNS_PROVE_SHARE * len(posts)):
+        return None
+    other = 0
+    as_laid = ((1, 0), (0, 1))
+    for way in (as_laid, *(m for _w, m in _OTHER_WAYS), ((0, 1), (1, 0)), ((0, -1), (-1, 0))):
+        d = (B[None, :, :] - (C @ np.array(way, dtype=float).T)[:, None, :]).reshape(-1, 2)
+        at = d[np.linalg.norm(d, axis=1) > COLUMNS_NEAR_IN + BODY_TOL_IN] if way == as_laid else d
+        n = int(cKDTree(d).query_ball_point(at, COLUMNS_NEAR_IN, return_length=True).max()) if len(at) else 0
+        if n > (COLUMNS_MOVED if way == as_laid else COLUMNS_TURNED) * here:
+            return None
+        other = max(other, n)
+    return f"{here} of the structure's {len(posts)} columns stand on the architect's here, and no other place for the sheet brings more than {other} of them onto any"
+
+
 def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -> dict:
     """THE S-ONLY INDEPENDENT CHECK (operator 2026-10-28, rebuilt 2026-12-23): do the STRUCTURE's walls and columns stand
     in the ARCHITECT's wall and column bodies at this offset, and clearly better than at any rival - the runner-up peak and
@@ -1355,7 +1389,11 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     # the rivals the walls cannot rule out: [x in, y in, ft that stand only at the chosen offset, ft only at the rival]
     out["unresolved"] = [[round(float(shifts[j + 1][0]), 1), round(float(shifts[j + 1][1]), 1), round(float(won[j]) / 12, 1),
                           round(float(lost[j]) / 12, 1)] for j in bad.tolist()]
-    if held is not None and held < max(MIN_WON_IN, MIN_WALLS_HELD * wall_in):
+    proof = None if registration.get("frame_only") else _columns_prove([m for m in placed if _is_post(m)], boxes)
+    stand = float(alone @ mine)                                      # another building on the same bays has the columns, and none of these walls
+    if proof and len(bad) and far[bad].max() > bound + 0.05 and stand >= max(MIN_WON_IN, COLUMNS_PROVE_WALLS * wall_in):
+        out.update(ok=True, settled_by="columns", columns_text=proof)
+    elif held is not None and held < max(MIN_WON_IN, MIN_WALLS_HELD * wall_in):
         out["why"] = (f"{held / 12:.0f} of {wall_in / 12:.0f} ft of the structure's walls stand in the architect's walls at this "
                       "offset" + ("; its columns do, but every floor and a building on the same grid has those" if len(used_kinds) > 1 else ""))
     elif len(bad) and far[bad].max() <= bound + 0.05 and w @ mine >= MIN_WON_IN:
@@ -1374,6 +1412,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         out["why"] = f"almost none of the {out['wall_check_kind']} stands on the architect's at this offset"
     else:
         out["ok"] = True
+    by_columns = bool(proof and out.get("columns_text"))
     # with the lot the bodies are read with room for a finish, and which walls really stand is read without it
     close = _covered(np.asarray(pts), np.asarray(thick), np.asarray(along), np.asarray(whole), boxes, shifts[:1])[:, 0] if lot else mine
     stands = np.bincount(owner, weights=close, minlength=len(placed)) / np.maximum(np.bincount(owner, minlength=len(placed)), 1)
@@ -1398,7 +1437,8 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         ours = agrees >= BEHIND_AGREES if agrees is not None else None          # None: no wall behind the structure to say it by
         apart_in = sum(placed[g["at"]][2] for g in each["apart"])
         # what is elsewhere is said wall by wall where the rest says the place: the walls behind it, and as much of the structure
-        said = ours and each["apart"] and each["stand_in"] >= max(apart_in, WALLS_ALONE_IN)
+        # ... or where the columns prove it by themselves (_columns_prove): one core that stands elsewhere is a difference of the two plans
+        said = by_columns or ours and each["apart"] and each["stand_in"] >= max(apart_in, WALLS_ALONE_IN)
         nothing = ("what the sheet draws beside its structure does not show the architect's walls" if faint else
                    "the sheet draws no walls of the architect's behind its structure")
         rooms = sum(placed[q][2] for q in each["rooms"])
@@ -1479,7 +1519,8 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
                 out["remarks"] += [f"where {len(each['ends'])} of the structure's {n} walls begin and end along their line could not be told: the "
                                    f"architect's plan does not show both ends, and a slide of {TOLD_IN + 1} in or more might not be seen"]
             out["counted"] = out["remarks"][1 if out.get("whose") else 0:]
-    if out["ok"] or out.get("apart"):           # does it stand better the other way round? (that may be why its walls stand in rooms)
+    # does it stand better the other way round? (that may be why its walls stand in rooms; columns that prove the place were asked it already)
+    if out["ok"] and not by_columns or out.get("apart"):
         why = _stands_better_otherwise(placed, {"pts": np.asarray(pts), "thick": np.asarray(thick), "along": np.asarray(along),
                                                 "whole": np.asarray(whole)}, boxes, mine,
                                        [w] + ([alone] if by_walls else []), tol, registration.get("other_way"))

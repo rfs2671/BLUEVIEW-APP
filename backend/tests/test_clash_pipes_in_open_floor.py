@@ -195,7 +195,7 @@ def test_each_pipe_in_another_room_is_a_place_with_its_picture_and_a_room_withou
     at = [(60, -80), (240, -80), (400, -90), (420, 140), (80, 150)]
     items, _ = run(p, rows_for(p, at))
     assert len(items) == 5 and {i["rank"] for i in items} == {M.FIXTURE} and all(len(i["crop"]["marks"]) == 1 for i in items)
-    assert all("no room name could be read" in i["where"] and "whether this is the way out" in i["note"] for i in items)
+    assert all("the app could not tell the room" in i["where"] and "whether this is the way out" in i["note"] for i in items)
     p = plan()
     items, _ = run(p, rows_for(p, at[3:4]), [label(p, "LIVING ROOM", 440, 150)])
     assert [i["rank"] for i in items] == [M.OTHER]

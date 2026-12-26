@@ -86,7 +86,7 @@ def picture(page_id: Any, sheet: Any, x: float, y: float, *, half: Tuple[float, 
             marks: Sequence[Sequence[float]] = (), hits: Sequence = (), member: Sequence = (), members: Sequence = (),
             tint: Sequence = (), runs: Sequence = ()) -> dict:
     """The picture of a place, cut from page `page_id` round (x, y), everything in THAT page's points. `marks` [x, y, r] rings
-    (magenta), `hits` outlines (magenta), `member` one outline filled orange with a red edge, `members` red outlines, `tint` orange fills,
+    (magenta), `hits` outlines (magenta), `member` one outline filled light red with a red edge, `members` red outlines, `tint` light red fills: the structural plan's,
     `runs` lines (blue). Any page of the set may be cut, not only an architect's."""
     r1 = lambda poly: [[round(float(q[0]), 1), round(float(q[1]), 1)] for q in poly]
     return {"page_id": str(page_id), "sheet": _no(sheet),
