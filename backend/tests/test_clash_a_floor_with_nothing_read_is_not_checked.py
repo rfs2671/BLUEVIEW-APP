@@ -38,9 +38,9 @@ def row(plumbing, structure=(), coverage=(), sleeves=(), sheets=()):
 def test_no_pipe_read_beside_concrete_is_not_checked_with_the_sheet_named():
     r = row([runs()], coverage=[cover()])
     assert r["status"] == F.NOT_CHECKED and r["reasons"] == ["no pipe could be read on P-103"]
-    assert r["text"] == "Floor 3: NOT CHECKED. No pipe could be read on P-103." and "nothing drawn" not in r["text"].lower()
+    assert r["text"] == "Floor 3: pipes NOT CHECKED against columns and walls. No pipe could be read on P-103." and "nothing drawn" not in r["text"].lower()
     said = F.summarise([r], "ducts")
-    assert said["line"] == "Not checked: floor 3, ducts." and "compared" not in said["line"].lower()
+    assert said["line"] == "Pipes not compared with columns and walls: floor 3. Not part of this check: ducts."
 
 
 def test_no_pipe_read_beside_steel_is_not_checked():
@@ -69,7 +69,7 @@ def test_loose_pipes_that_were_compared_make_the_floor_compared():
     r = row([runs()], coverage=[cover()])
     F.symbols_done([r], [{"record_type": "clash_line", "state": "compared", "track": "t", "read_on": {"3": ["P-103"]}}])
     assert r["status"] == F.PARTIAL and r["text"].startswith("Floor 3: pipes and drains without a round tag compared with columns and walls.")
-    assert "No pipe could be read" not in r["text"] and F.summarise([r], "ducts")["line"].startswith("Compared")
+    assert "No pipe could be read" not in r["text"] and F.summarise([r], "ducts")["line"].startswith("Pipes compared")
     q = row([runs()], coverage=[cover(columns=0, shear_walls=0)])                  # no concrete either: still nothing compared
     F.symbols_done([q], [{"record_type": "clash_line", "state": "compared", "track": "t", "read_on": {"3": ["P-103"]}}])
     assert q["status"] == F.NOT_CHECKED and "NOT CHECKED" in q["text"]

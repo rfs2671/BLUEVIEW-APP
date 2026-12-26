@@ -917,6 +917,19 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(M.comparedFor(c, 'filed').join() === 'holes against beams' && M.comparedFor(M.normalizeClash({ status: 'ready' }), 'filed').length === 0, 'compared, for the chosen set');
 }
 
+// what each colour of a picture is stands under it, and More detail says nothing twice
+{
+  const story = ['The pipe is drawn 2.5 in from the wall.'], detail = [{ label: 'Floors', value: 'Floors 1 and 2.' }, { label: 'Sheets', value: 'P-1, A-1' }];
+  const [it, extra] = M.normalizeClash({ status: 'ready', items: [
+    { id: 'a', title: 'A pipe', place: 'Stair wall.', status: 'flag', story, detail, sheets: ['P-1', 'A-1'], note: `${story[0]} Floors: Floors 1 and 2. Sheets: P-1, A-1`, picture_key: 'Pink ring: the pipe.', crop: { page_id: 'x', sheet: 'A-1', box: [0, 0, 9, 9] } },
+    { id: 'b', title: 'A pipe', status: 'flag', story, detail: [], note: `${story[0]} The other plan draws no hole here at all.` }] }).items;
+  ok(M.pictureWords(it, false) === 'The picture is cut from drawing A-1. Pink ring: the pipe.', 'the colours of a picture are named');
+  ok(M.itemDetails(it).map((r) => r.label).join() === 'Floors,Sheets', 'More detail repeats neither the story nor the sheets');
+  ok(M.itemDetails(extra).some((r) => r.label === 'Note' && r.value === 'The other plan draws no hole here at all.'), 'what only the note says is still said');
+  const [g] = M.groupByFloor([{ id: 'a', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }], [{ id: 'a', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }, { id: 'b', title: 't', level: null, floorsText: 'floor 1', status: 'flag' }]);
+  ok(/1 of 2/.test(g.label || g.title || JSON.stringify(g)), 'a heading that shows one of two places says so');
+}
+
 // a picture says which drawing it is cut from, a sketch that it is none
 {
   const [one, bare, none] = M.normalizeClash({ status: 'ready', items: [

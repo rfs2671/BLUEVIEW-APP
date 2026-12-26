@@ -341,7 +341,7 @@ class OnePlaceOneItem(unittest.TestCase):
 
     def test_the_headline_counts_places_and_the_engineer_items_come_first(self):
         pl = self._payload()
-        self.assertEqual(pl["summary"]["headline"], "1 place needs an engineer")
+        self.assertEqual(pl["summary"]["headline"], "1 place needs an engineer, 1 other difference between drawings, listed lower down")
         st = [i["status"] for i in pl["items"]]
         self.assertEqual(st, sorted(st, key=lambda s_: 0 if s_ == "flag" else 1))
 
@@ -418,7 +418,7 @@ class RoundThreeWording(unittest.TestCase):
         self.assertEqual(X.pipes_title_words(["cold water", "hot water", "sanitary", "vent"]), "Water, drain and vent pipes")
         base = [{"floor": "1", "_geo": {"n": 2}}] + [{"floor": str(f), "_geo": {"n": 3}} for f in range(2, 8)] + [{"floor": "roof", "_geo": {"n": 5}}]
         words, extra = X._pipe_count_words(base)
-        self.assertEqual(words, "3 pipes (2 on the 1st floor)")
+        self.assertEqual(words, "3 pipes (only 2 on floor 1)")
         self.assertIn("5 circles", extra)
 
     def test_the_ground_floor_does_not_name_the_rooms_of_a_building_high_place(self):

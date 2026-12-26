@@ -1013,13 +1013,17 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float, 
     tol = lim["size_in"]
     sl, ss = ms["long"] / ppi, ms["short"] / ppi
     solid = MF.solid([b["polygon"] for b in near], ppi) if near else None
-    seen = None
-    if near and (own is None or max(abs(ms["short"] - own["rect"]["short"]), abs(ms["long"] - own["rect"]["long"])) / ppi > tol):
+    seen = face = None
+    if own is not None and cover >= 0.9 and _a_piece_of(own["rect"], ms, tol * ppi):
+        own = None                                               # the rest of it is drawn in other pieces, or is the wall it is cast with: measured on the faces of them all
+    if near and own is not None and tol * ppi < max(abs(ms["short"] - own["rect"]["short"]), abs(ms["long"] - own["rect"]["long"])) <= FACE_LINE_IN * ppi:
+        there = MF.fit(ms["centre"], ms["angle"], sl, ss, solid, ppi, tol, SEARCH_IN, others)
+        if there is not None and not there["turned"] and _fit_gap(there, sl, ss) <= tol:
+            own = None                                           # this very column, with a line or a finish on one of its faces
+    if near and own is None:
+        face = MF.sides(ms["centre"], ms["angle"], sl, ss, solid, ppi, others)
         seen = MF.fit(ms["centre"], ms["angle"], sl, ss, solid, ppi, tol, SEARCH_IN, others)
-        if own is not None and seen is not None and (seen["turned"] or _fit_gap(seen, sl, ss) > tol):
-            seen = None                                          # its own outline, of another size, is what the architect draws
-        elif own is not None and seen is not None:
-            own = None                                           # drawn in two pieces that together are this very column
+        seen = _measured_there(seen, sl, ss, ms["angle"], solid, ppi, others)
     bare = cover < 0.2 and own is None and seen is None
     if cover < 0.9:
         bits = _bits_inside(P, bodies, lim["size_in"] * ppi)
@@ -1051,19 +1055,29 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float, 
         dc = math.hypot(*off)
         out["shift_in"] = round(dc, 1)
         ds, dl = (ms["short"] - mb["short"]) / ppi, (ms["long"] - mb["long"]) / ppi
-        square = ms["long"] / ms["short"] < 1.2 and mb["long"] / mb["short"] < 1.2
+        square = ms["long"] / ms["short"] < 1.2 or mb["long"] / mb["short"] < 1.2        # a square has no long side to turn
         turn = _turn_of(ms, mb)
         # turned: the ends stand further out than the line-up error can explain
-        turned = not square and mb["long"] / mb["short"] > 1.2 and turn > 3.0 and math.sin(math.radians(turn)) * min(ms["long"], mb["long"]) / 2 / ppi > lim["shift_in"]
+        turned = not square and turn > 3.0 and math.sin(math.radians(turn)) * min(ms["long"], mb["long"]) / 2 / ppi > lim["shift_in"]
         if turned:
             out["turn_deg"] = int(round(turn))
+        out["apart"] = off
         _name_differences(diffs, ds, dl, tol, turned, dc, lim["shift_in"])       # two rectangles: every one of these is measured, however little is uncovered
         out["_away"] = off
     else:
-        shown = MF.shows(ms["centre"], ms["angle"], sl, ss, solid, ppi, lim["shift_in"])
+        ends, wide = ([face[a + w] if face else None for w in "-+"] for a in "uv")            # how far his concrete goes past (or stops short of) each face
+        shown = tuple(any(v is not None for v in q) for q in (ends, wide))
         reach = MF.stands_out(ms["centre"], ms["angle"], sl, ss, solid, ppi)
         out_of_it = real and reach["share"] > 0.02 and reach["out_in"] > lim["shift_in"]
-        if seen is not None and (out_of_it or not all(shown)) and (
+        there = _better_there(seen, ends, wide, sl, ss, tol)
+        # his concrete holds the column whole and goes on past one face: a bigger column, or one of this size that stands on beside a wall
+        either = there and cover >= 0.97
+        # faces that show on one side only leave the other way open: a column of this very size found by at least three faces settles both ways
+        elsewhere = seen is not None and not seen["turned"] and not either and any(v is None for v in (*ends, *wide)) and seen["faces"] >= 3 \
+            and _fit_gap(seen, sl, ss) <= tol and seen["off_in"] > lim["shift_in"]
+        if cover >= 0.5 and all(shown) and (either or not there) and not elsewhere:
+            _by_the_faces(out, diffs, ends, wide, sl, ss, tol, lim["shift_in"], ms["angle"], either)
+        elif seen is not None and (out_of_it or not all(shown) or cover >= 0.5) and (
                 seen["off_in"] > lim["shift_in"] or seen["turned"] or _fit_gap(seen, sl, ss) > tol):
             a_long, a_short = seen["long_in"] or sl, seen["short_in"] or ss
             out["arch_in"] = [int(round(min(a_long, a_short))), int(round(max(a_long, a_short)))]
@@ -1088,6 +1102,80 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float, 
     if diffs != ["inside"] and float(ex.sum()) * unit > band:
         out["_excess_mask"] = (X, Y, ex)
     return out
+
+
+def _a_piece_of(his: dict, ms: dict, tol: float) -> bool:
+    """Whether an outline of the architect's is only a piece of the column: shorter or narrower than it, and on no side bigger. (One that is bigger is
+    his column, of another size.)"""
+    ds, dl = his["short"] - ms["short"], his["long"] - ms["long"]
+    if his["short"] > 0.9 * his["long"] or _turn_of(his, ms) > 45.0:                   # a stub as wide as it is long, or lying across: either way round
+        ds, dl = min((ds, dl), (his["long"] - ms["short"], his["short"] - ms["long"]), key=lambda q: max(q))
+    return max(ds, dl) <= tol and min(ds, dl) < -tol
+
+
+#: a line, a tick or a finish drawn ON a face of the concrete is up to this thick (inches) and cannot be told from it: a size read from the faces that
+#: show in a longer piece of concrete is another size only when it differs by more
+FACE_LINE_IN = 1.8
+
+
+def _measured_there(seen: Optional[dict], sl: float, ss: float, angle: float, solid, ppi: float, others) -> Optional[dict]:
+    """A column found in another place, with the sides it has THERE: the place was found with the structural size, and his may be another."""
+    if seen is None:
+        return None
+    P = seen["polygon"]
+    lu, lv = math.dist(P[0], P[1]) / ppi, math.dist(P[1], P[2]) / ppi
+    f = MF.sides(_centre(P), angle, lu, lv, solid, ppi, others)
+    got = dict(seen)
+    a, b = ("short_in", "long_in") if seen["turned"] else ("long_in", "short_in")
+    for k, lo, hi, size in ((a, f["u-"], f["u+"], lu), (b, f["v-"], f["v+"], lv)):
+        if lo is not None and hi is not None:
+            if abs(lo + hi) <= FACE_LINE_IN:                       # a line or a finish on one face: no other size, and the faces that fit stay the place
+                continue
+            got[k] = size + lo + hi
+            by = (hi - lo) / 2.0
+            t = math.radians(angle + (0.0 if k == a else 90.0))
+            got["dx"], got["dy"] = got["dx"] + by * math.cos(t), got["dy"] + by * math.sin(t)
+    got["off_in"] = math.hypot(got["dx"], got["dy"])
+    return got
+
+
+def _better_there(seen: Optional[dict], ends, wide, sl: float, ss: float, tol: float) -> bool:
+    """Whether a rectangle of the column's own size, measured on all its faces in another place, explains the concrete better than another size here."""
+    here = max([abs(q[0] + q[1]) for q in (ends, wide) if q[0] is not None and q[1] is not None] or [0.0])
+    return seen is not None and not seen["turned"] and here > tol and _fit_gap(seen, sl, ss) <= min(tol, here - 1.0)
+
+
+def _by_the_faces(out: Dict[str, Any], diffs: List[str], ends: Sequence[Optional[float]], wide: Sequence[Optional[float]], sl: float, ss: float, tol: float, shift_tol: float, angle: float, either: bool = False) -> None:
+    """A column that lies in the architect's concrete, told from the faces that show there: at least one along it and one across it. Two opposite
+    faces give the size he draws and how far his stands from the structural one; one face alone, only how far that face stands apart. `either`: a
+    bigger column and one in another place explain the concrete alike, so only the face that stands apart is told."""
+    both = [q[0] is not None and q[1] is not None and not (either and abs(q[0] + q[1]) > tol) for q in (ends, wide)]
+    size = [n + q[0] + q[1] if b else n for n, q, b in zip((sl, ss), (ends, wide), both)]
+    mid = [(q[1] - q[0]) / 2.0 if b else 0.0 for q, b in zip((ends, wide), both)]
+    a = math.radians(angle)
+    way = lambda u, v: [u * math.cos(a) - v * math.sin(a), u * math.sin(a) + v * math.cos(a)]              # noqa: E731
+    tol = max(tol, FACE_LINE_IN)
+    turned = all(both) and sl / max(ss, 1e-6) >= 1.2 and size[1] > size[0] and abs(size[0] - ss) <= 2 * tol and abs(size[1] - sl) <= 2 * tol
+    off = math.hypot(*mid)
+    if all(both):
+        out["apart"] = [-x for x in way(*mid)]
+    if turned:
+        out["turn_deg"] = 90
+        _name_differences(diffs, ss - min(size), sl - max(size), tol, True, off, shift_tol)
+    else:
+        _name_differences(diffs, ss - size[1], sl - size[0], tol, False, off, shift_tol)
+    if diffs:
+        out["arch_in"] = [int(math.floor(min(size) + 0.5)), int(math.floor(max(size) + 0.5))]
+        out["shift_in"], out["_away"] = round(off, 1), [-x for x in way(*mid)]
+        out["by_faces"] = sum(v is not None for v in (*ends, *wide))
+    one = [((-1.0 if i == 0 else 1.0), k, q[i]) for k, (q, b) in enumerate(zip((ends, wide), both)) if not b for i in (0, 1) if q[i] is not None and abs(q[i]) > shift_tol]
+    if one:
+        s, k, d = max(one, key=lambda q: abs(q[2]))
+        w = way(*((s, 0.0) if k == 0 else (0.0, s)))
+        out["one_face"] = {"in": round(abs(d), 1), "past": d > 0, "way": MF.side_words(*w)}
+        if not diffs:
+            diffs.append("one_face")
+            out["way"] = out["one_face"]["way"]
 
 
 #: a wall is looked for this far to each side of where the structural plan draws it (inches)
@@ -1188,7 +1276,7 @@ def _name_differences(diffs: List[str], ds: float, dl: float, tol: float, turned
         diffs.append("larger" if ds >= -tol and dl >= -tol else "smaller" if ds <= tol and dl <= tol else "different_size")
     if turned:
         diffs.append("turned")
-    if off > shift_tol + max(abs(ds), abs(dl)) / 2.0:
+    if off > shift_tol + math.hypot(ds, dl) / 2.0:                      # one side kept and the other moved out: the middle moves by half of that, in each direction
         diffs.append("shifted")
 
 
@@ -1272,6 +1360,31 @@ def _clusters_of_walls(members: Sequence[dict], pad_pt: float) -> List[List[dict
             groups.remove(g)
         groups.append(merged)
     return groups
+
+
+#: the columns of a sheet prove its line-up themselves when at least this many, and this share, of those measured on all four faces stand within
+#: this of one another (inches); what the members of one sheet are then measured against, and never finer than this
+PROVE_MIN, PROVE_SHARE, PROVE_IN, SHIFT_LEAST_IN = 6, 0.6, 1.0, 1.25
+
+
+def proven_limits(lim: dict, cmps: Sequence[dict]) -> dict:
+    """`lim`, with the place told as finely as the sheet's own columns prove. The line-up error of a sheet is its worst corner, or what one long wall
+    drawn in another place left open; when nearly all the columns stand on the architect's to within a fraction of that, the two drawings DO line
+    up that well, and a member farther off is not hidden in an error that is not there."""
+    D = np.array([c["apart"] for c in cmps if c.get("apart")], dtype=float).reshape(-1, 2)
+    if len(D) < PROVE_MIN:
+        return lim
+    mid = np.median(D, axis=0)
+    r = np.hypot(*(D - mid).T)
+    on = r <= PROVE_IN
+    if on.sum() < max(PROVE_MIN, PROVE_SHARE * len(D)):
+        return lim
+    spread = 2.0 * float(np.sqrt((r[on] ** 2).mean())) + float(np.hypot(*mid))
+    fine = max(SHIFT_LEAST_IN, lim["size_in"], spread + lim["size_in"] / 2.0)
+    if fine > lim["shift_in"] - 0.15:
+        return lim
+    return dict(lim, shift_in=round(fine, 2), line_up_in=lim["shift_in"], proven_by=int(on.sum()),
+                basis=lim["basis"] + f"; {int(on.sum())} of {len(D)} columns stand on the architect's to within {spread:.2f} in, so the place is told as finely as that")
 
 
 def _pad(poly, pad):
@@ -1442,6 +1555,22 @@ def core_marks(walls: Sequence[dict], sections: Sequence[dict], ppi: float, tol_
 _NOTE_WORDS = [re.compile(r"OPENINGS?", re.I), re.compile(r"(APPROV|SHOP DRAWING|VERIFY|ENGINEER)", re.I)]
 
 
+#: a note longer than this many words is a page of rules: only its sentence about openings is quoted
+_NOTE_LONG = 60
+_NOTE_CLOSES = re.compile(r"^\W*(?:FILL|SEAL|PATCH|FIRE ?STOP|CLOSE|GROUT|CAULK|PACK)\b", re.I)
+
+
+def _about_openings(body: str) -> Optional[str]:
+    """The note as it is quoted: whole when it is short and says both words; of a long one only the sentences that say both, and none that is about
+    filling an opening up. None when nothing of it is about approving an opening."""
+    if not all(rx.search(body) for rx in _NOTE_WORDS):
+        return None
+    if len(body.split()) <= _NOTE_LONG:
+        return body
+    said = [s.strip() for s in re.split(r"(?<=[A-Za-z)\]][.;])\s+(?=\S)", body) if all(rx.search(s) for rx in _NOTE_WORDS) and not _NOTE_CLOSES.match(s) and len(s.split()) <= _NOTE_LONG]
+    return " ... ".join(said[:2]) or None
+
+
 def find_opening_notes(pages: Sequence[dict], open_page: Callable[[dict], Any], index_rows: Sequence[dict] = ()) -> List[Dict[str, Any]]:
     """Notes the engineer prints about openings in shear walls, found by their WORDS in each page's text layer:
     a printed line (with its continuation lines) that names openings and an approval, shop drawing or
@@ -1478,8 +1607,9 @@ def find_opening_notes(pages: Sequence[dict], open_page: Callable[[dict], Any], 
             while j < len(txt) and abs(txt[j][1] - x0) < 40 and 0 < txt[j][2] - txt[j - 1][2] < 16 and not re.match(r"^\d{1,2}[.)]\s", txt[j][0]):
                 body += " " + txt[j][0]
                 j += 1
-            if all(rx.search(body) for rx in _NOTE_WORDS):
-                out.append({"sheet": ref.get("sheet_number"), "note": m.group(1), "text": body.strip(), "source": "printed text of the sheet"})
+            body = _about_openings(body.strip())
+            if body:
+                out.append({"sheet": ref.get("sheet_number"), "note": m.group(1), "text": body, "source": "printed text of the sheet"})
     # second source, after the text layer: the notes the app stored when it read the sheet's picture at indexing
     # ("N. text" lines in the page-index row's notes). Only where the same sheet and number gave nothing above.
     have = {(str(o["sheet"]), o["note"]) for o in out}
@@ -1491,9 +1621,9 @@ def find_opening_notes(pages: Sequence[dict], open_page: Callable[[dict], Any], 
             m = re.match(r"^(\d{1,2})\.+\s*(.*)$", part.strip(), re.S)
             if not m:
                 continue
-            body = " ".join(m.group(2).split())
+            body = _about_openings(" ".join(m.group(2).split()))
             key = (str(row.get("sheet_number")), m.group(1))
-            if key in have or not all(rx.search(body) for rx in _NOTE_WORDS):
+            if key in have or not body:
                 continue
             have.add(key)
             out.append({"sheet": row.get("sheet_number"), "note": m.group(1), "text": body, "source": "read from the picture of the sheet"})
@@ -1586,8 +1716,8 @@ def _between_numbers(arch: dict, poly) -> Optional[Tuple[str, str]]:
 
 
 def place_of(arch: dict, centre: Tuple[float, float], hits: Sequence[dict]) -> str:
-    """Where it is, in words the sheet itself prints: a door tag, a stall number, an apartment, or a room label
-    (a name over its area figure). Nothing else; when none is proven, "marked on the picture"."""
+    """Where it is, in words the sheet itself prints: a door tag, a stall number, or a room label (a name over its area figure). Never an
+    apartment: the nearest apartment number is as often the neighbour's, and no wall is looked at here. When none is proven, "marked on the picture"."""
     d = next((h for h in hits if h["what"] in ("exit door", "door", "opening")), None)
     if d:
         return f"by {d['what']} {d['label']}".replace("opening opening", "opening")
@@ -1599,16 +1729,11 @@ def place_of(arch: dict, centre: Tuple[float, float], hits: Sequence[dict]) -> s
     st = [h["label"] for h in hits if h["what"] == "parking stall" and h["label"]]
     if st:
         return "at parking space" + ("s " if len(st) > 1 else " ") + " and ".join(st)
-    best, bd = None, 130.0
-    for a in arch.get("apartments", []):
-        dd = math.hypot((a["x0"] + a["x1"]) / 2 - centre[0], (a["y0"] + a["y1"]) / 2 - centre[1])
-        if dd < bd:
-            best, bd = f"near apartment {a['name']}", dd
     rd = min(((math.hypot(r["cx"] - centre[0], r["cy"] - centre[1]), r) for r in arch.get("rooms", [])), default=None, key=lambda x: x[0])
-    if rd and rd[0] < bd and rd[0] <= 110.0:
+    if rd and rd[0] <= 110.0:
         r = rd[1]
         return f"by {r['name']} ({r['sf']} SF)"
-    return best or PLACE_NONE
+    return PLACE_NONE
 
 
 def _place_on_every_sheet(found: Sequence[dict], top: dict) -> str:
@@ -1674,7 +1799,9 @@ def _reach_text(h: dict) -> str:
     return "It reaches a parking stall line"
 
 
-_PRIMARY = ["not_drawn", "turned", "shifted", "stands_out", "different_size", "larger", "smaller", "joined", "inside"]
+#: the differences that say a member stands in another place
+MOVED = {"shifted", "stands_out", "turned", "one_face"}
+_PRIMARY = ["not_drawn", "turned", "shifted", "stands_out", "one_face", "different_size", "larger", "smaller", "joined", "inside"]
 
 
 def _primary(diffs: Sequence[str]) -> str:
@@ -1725,6 +1852,11 @@ def _col_first(it: dict) -> str:
     if "stands_out" in d and not a_:
         return (f"{where}: a {_fmt(s_)} column that reaches about {_n_in(it.get('out_in'))} out of the concrete the architect draws there"
                 f"{', ' + it['way'] + ' on the drawing' if it.get('way') else ''}. {ASK}")
+    if "one_face" in d and not a_ and it.get("one_face"):
+        o = it["one_face"]
+        said = (f"the architect's concrete goes on about {_n_in(o['in'])} past one face of this {_fmt(s_)} column" if o["past"] else
+                f"one face of this {_fmt(s_)} column stands about {_n_in(o['in'])} outside the concrete the architect draws there")
+        return f"{where}: {said}{', ' + o['way'] + ' on the drawing' if o.get('way') else ''}, so he draws it another size or in another place. {ASK}"
     if "shifted" in d:
         size = f" ({_fmt(a_)})" if s_ == a_ or "shifted" == d[0] else f" ({_fmt(a_)} there)"
         return (f"{where}: a {_fmt(s_)} column that stands about {_n_in(it['shift_in'] or 0)} from where the architect "
@@ -1788,13 +1920,14 @@ def _wall_detail(it: dict) -> List[str]:
 #: one floor's result of a column in plain words
 _STATE_WORDS = {"same": "the same", "larger": "bigger on the structural plan", "smaller": "smaller on the structural plan", "different_size": "another size", "turned": "turned",
                 "shifted": "in another place", "not_drawn": "not drawn by the architect", "joined": "only pieces of it show on the architect's plan",
-                "stands_out": "it reaches out of the architect's concrete", "inside": "in the architect's concrete, which hides where it ends"}
+                "stands_out": "it reaches out of the architect's concrete", "one_face": "one face in another place", "inside": "in the architect's concrete, which hides where it ends"}
 
 
 def _col_detail(it: dict) -> List[str]:
     out = [f"{_floors_text(pf['floors']).capitalize()}: structural {_fmt(pf['struct_in'])}"
            + (f", architect {_fmt(pf['arch_in'])}" if pf["arch_in"] else ", architect no concrete" if "not_drawn" in pf["differences"] else "")
            + (f", {pf['shift_in']:g} in apart" + (f" ({pf['way']})" if pf.get("way") else "") if pf.get("shift_in") else "")
+           + (f", {pf['one_face']['in']:g} in ({pf['one_face']['way']})" if pf.get("one_face") and not pf["arch_in"] else "")
            + (f", {pf['out_in']:g} in" + (f" ({pf['way']})" if pf.get("way") else "") if pf.get("out_in") else "")
            + f": {', '.join(_STATE_WORDS.get(d, d) for d in pf['differences'])}"
            for pf in it.get("per_floor", [])]
@@ -1924,6 +2057,54 @@ def check(result: dict, open_page: Callable[[dict], Any], **kw: Any) -> Dict[str
     only: List[dict] = []
     out = _check(result, open_page, ledger, only, **kw)
     return close_ledger(out, result.get("rows") or [], ledger, only)
+
+
+NO_OUTLINE = "the architect's plan draws no outline of a column or wall where they stand, and no legend shows which of its fills is concrete"
+#: a side of a member is drawn when lines run along this share of it, this near and this straight along it (inches, degrees)
+OUTLINE_SHARE, OUTLINE_NEAR_IN, OUTLINE_ALONG_DEG = 0.6, 1.5, 8.0
+
+
+def _no_outline_there(drawings: Sequence[dict], rows: Sequence[dict], ppi: float) -> List[dict]:
+    """The structural columns and walls the architect draws no outline of: asked where nothing says which of his fills is concrete. That he draws
+    nothing there is a truer word to the reader than that his fills could not be told apart."""
+    segs = []
+    for d in drawings or ():
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                segs.append((*it[1], *it[2]))
+            elif it[0] == "re":
+                x0, y0, x1, y1 = it[1]
+                segs += [(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)]
+    S = np.array(segs, dtype=float).reshape(-1, 4)
+    near, step, out = OUTLINE_NEAR_IN * ppi, 1.0 * ppi, []
+    lo, hi = np.minimum(S[:, :2], S[:, 2:]), np.maximum(S[:, :2], S[:, 2:])
+    for r in rows:
+        P = np.array(r["polygon_a"], dtype=float)
+        T = S[((lo <= P.max(0) + near) & (hi >= P.min(0) - near)).all(1)]
+        d = T[:, 2:] - T[:, :2]
+        n = np.hypot(d[:, 0], d[:, 1])
+        T, d, n = T[n > step], d[n > step], n[n > step]
+        sides = []
+        for a, b in zip(P, np.roll(P, -1, axis=0)):
+            length = float(np.hypot(*(b - a)))
+            if length < step:
+                continue
+            u = (b - a) / length
+            k = max(int(length / step), 2)
+            at = a + np.outer((np.arange(k) + 0.5) / k * length, u)
+            along = np.abs(d @ u) >= n * math.cos(math.radians(OUTLINE_ALONG_DEG))
+            if not along.any():
+                sides.append((length, 0.0))
+                continue
+            A, e, m = T[along, :2], d[along], n[along]
+            t = np.clip(((at[:, None] - A[None]) * e[None]).sum(-1) / (m * m), 0.0, 1.0)
+            sides.append((length, float((np.hypot(*np.moveaxis(at[:, None] - (A[None] + t[..., None] * e[None]), -1, 0)).min(1) <= near).mean())))
+        # a column with fewer than three of its sides drawn is no outline of a column: the two that are may be the faces of the wall it stands in
+        long_ = max((q[0] for q in sides), default=0.0)
+        need, of = (3, sides) if r.get("element") == "column" else (2, [q for q in sides if q[0] >= 0.5 * long_])
+        if sides and sum(share >= OUTLINE_SHARE for _l, share in of) < need:
+            out.append(r)
+    return out
 
 
 def close_ledger(out: Dict[str, Any], rows: Sequence[dict], ledger: Dict[int, dict], only: Sequence[dict] = (), why: Optional[str] = None) -> Dict[str, Any]:
@@ -2121,6 +2302,22 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
                         findings.append({"kind": "core", "members": core, "cmp": c, "sheet": sheet, "ppi": arch["ppi"], "lim": lim, "arch": arch,
                                          "floors": sorted({lv for w in core for lv in w["levels"]}, key=_lv_key),
                                          "centre": tuple(np.mean([_centre(w["polygon_a"]) for w in core], axis=0))})
+            if again and (ck[1] or arch.get("ppi")):
+                pg = open_page(every[0]["a_sheet"])
+                try:
+                    bare_ = _no_outline_there(pg.drawings, rs, ck[1] or arch["ppi"])
+                finally:
+                    try:
+                        pg.close()
+                    except Exception:
+                        pass
+                for r in rs:
+                    none_ = any(r is b for b in bare_)
+                    ledger[ML.key(r)] = ML.entry(r, ML.UNTOLD, reason=NO_OUTLINE if none_ else why, do=ML.ASK if none_ else "Compare the two plans by eye at each of them before the forms are set.")
+                if bare_:
+                    one_ = {(r["element"], json.dumps(r["polygon_a"])) for r in bare_}
+                    said_ = ML.how_many([{"element": "column" if e == "column" else "wall"} for e, _p in one_])
+                    why += f"; the architect's plan draws no outline of a column or wall where {said_} of the structural plan stand{'s' if len(one_) == 1 else ''}"
             out["not_checked"].append({"sheet": sheet, "levels": sorted({r["level"] for r in every}), "why": why})
             continue
         ppi = arch["ppi"]
@@ -2148,6 +2345,12 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
         columns = [m for m in members if m["element"] == "column"]
         walls = [m for m in members if m["element"] == "shear_wall"]
         theirs = own_bodies(columns, walls, arch["bodies"], ppi)
+        beside = [[o["polygon_a"] for o in members if o is not m and _bbox_hit(_pad(m["polygon_a"], SEARCH_IN * ppi), o["polygon_a"])] for m in columns]
+        first_ = [compare_member(m, arch["bodies"], lim, ppi, theirs[n_], beside[n_]) for n_, m in enumerate(columns)]
+        fine = proven_limits(lim, first_)
+        if fine is not lim:
+            lim = out["limits"][sheet] = fine
+            first_ = [compare_member(m, arch["bodies"], lim, ppi, theirs[n_], beside[n_]) for n_, m in enumerate(columns)]
         done = [(w, compare_wall(w, arch["bodies"], lim, ppi)) for w in walls]
         for w, c in done:
             for r in w["_rows"]:
@@ -2156,7 +2359,7 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
                              "centre": _centre(w["polygon_a"])})
         sure = [w["polygon_a"] for w, c in done if c["differences"] == ["same"]]
         for n_, m in enumerate(columns):
-            c = compare_member(m, arch["bodies"], lim, ppi, theirs[n_], [o["polygon_a"] for o in members if o is not m and _bbox_hit(_pad(m["polygon_a"], SEARCH_IN * ppi), o["polygon_a"])])
+            c = first_[n_]
             if "shifted" in c["differences"]:
                 c["from_wall"] = _from_wall(m["polygon_a"], c["_away"], sure, ppi)
             for r in m["_rows"]:
@@ -2179,7 +2382,7 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
                     zones.append(_expanded(min_rect(w["polygon_a"]), 12.0 * ppi))
         # concrete the architect draws that no structural member is near. A free-standing body of a column's size, among the columns the framing
         # plan does draw, is a column one of the two plans leaves out: listed. Anything else (a kerb, a wall of a yard) is counted
-        n_other, thick = 0, []
+        n_other, n_out, thick = 0, 0, []
         here = everywhere.get(str(pid), [])
         cols_ = [r for r in here if r["element"] == "column" and r.get("placement") == "placed"]
         hull = _hull([q for r in here for q in r["polygon_a"]], 12.0 * ppi) if len({repr(r["polygon_a"]) for r in cols_}) >= PAINT_MIN - 2 else None
@@ -2196,7 +2399,8 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
             for z in zones:
                 if _bbox_hit(z, b["polygon"]):
                     near_z |= _mask(z, X, Y)
-            alone = not b.get("thin") and hull is not None and _in_poly(hull, tuple(b["rect"]["centre"])) and _column_like(b, arch["bodies"], ppi) \
+            inside_ = hull is not None and _in_poly(hull, tuple(b["rect"]["centre"]))
+            alone = not b.get("thin") and hull is not None and (inside_ or _in_line(b, cols_, hull, ppi)) and _column_like(b, arch["bodies"], ppi) \
                 and not any(b is o for o in theirs.values()) and not _has_member(b, here, arch["bodies"], ppi)
             if not alone and float((inB & near_z).sum()) / max(float(inB.sum()), 1.0) >= 0.3:
                 continue
@@ -2209,9 +2413,10 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
             if b.get("word") and here and not _in_poly(around, tuple(b["rect"]["centre"])):
                 continue                                             # a filled heading or a box of notes beside the plan
             n_other += 1
+            n_out += hull is not None and not inside_
             thick.append(b["short_in"])
         if n_other:
-            out["not_on_framing"].append({"sheet": sheet, "floors": sorted({lv for r in rs for lv in [r["level"]]}), "count": n_other,
+            out["not_on_framing"].append({"outside": n_out, "sheet": sheet, "floors": sorted({lv for r in rs for lv in [r["level"]]}), "count": n_other,
                                           "thickness_in": [round(min(thick)), round(max(thick))]})
     sections: List[dict] = []
     seen_pages = set()
@@ -2255,7 +2460,7 @@ def _small_apart(g: List[dict]) -> List[List[dict]]:
     def small(f):
         c = f["cmp"]
         s_, a_ = c.get("struct_in"), c.get("arch_in")
-        return (f["kind"] == "column" and bool({"larger", "smaller", "different_size"} & set(c["differences"])) and not {"shifted", "stands_out", "turned"} & set(c["differences"])
+        return (f["kind"] == "column" and bool({"larger", "smaller", "different_size"} & set(c["differences"])) and not MOVED & set(c["differences"])
                 and bool(s_ and a_) and max(abs(s_[0] - a_[0]), abs(s_[1] - a_[1])) < MINOR_IN and not c.get("hits"))
     few = [small(f) for f in g]
     rest = [f for f, s in zip(g, few) if not s]
@@ -2283,7 +2488,7 @@ def _say_each(item: dict, bad: Sequence[dict], weight: Callable[[dict], Any], fi
     for g in kinds:
         c = g[0]["cmp"]
         floors = sorted({lv for f in g for lv in f["floors"]}, key=_lv_key)
-        one = dict(item, floors=floors, hits=c.get("hits") or [], **{k: c.get(k) for k in ("struct_in", "arch_in", "shift_in", "way", "from_wall", "turn_deg", "out_in", "bare_in", "over_in")},
+        one = dict(item, floors=floors, hits=c.get("hits") or [], **{k: c.get(k) for k in ("struct_in", "arch_in", "shift_in", "way", "from_wall", "turn_deg", "out_in", "one_face", "bare_in", "over_in")},
                    differences=[d for d in c["differences"] if d != "inside"])
         body = first(one).split(": ", 1)[-1].replace(" " + ASK, "")
         said.append((floors, f"{_floors_text(floors)[:1].upper() + _floors_text(floors)[1:]}: {body}"))
@@ -2395,6 +2600,26 @@ def _has_member(b: dict, members: Sequence[dict], bodies: Sequence[dict], ppi: f
     return False
 
 
+#: a column only the architect draws, outside the structural columns: at most this far from them, in line with at least this many, and of their size to within this
+OUT_FT, IN_LINE_MIN, IN_LINE_IN, LIKE_THEM_IN = 40.0, 2, 12.0, 6.0
+
+
+def _in_line(b: dict, columns: Sequence[dict], hull: Sequence[Tuple[float, float]], ppi: float) -> bool:
+    """Whether a body outside the structural plan's columns and walls is one more column of the building: a corner column, or a row at its end, that the
+    structural plan leaves out stands by that very fact outside what it draws. It is in line with columns the plan does draw, of their size, a bay away."""
+    from shapely.geometry import Point, Polygon
+    mb, uniq = b["rect"], {repr(c["polygon_a"]): c for c in columns}
+    if Polygon(hull).distance(Point(*mb["centre"])) / ppi > OUT_FT * 12.0:
+        return False
+    a = math.radians(mb["angle"])
+    axes = np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
+    rects = [min_rect(c["polygon_a"]) for c in uniq.values()]
+    if not any(abs(r["short"] - mb["short"]) <= LIKE_THEM_IN * ppi and abs(r["long"] - mb["long"]) <= LIKE_THEM_IN * ppi for r in rects):
+        return False
+    D = np.abs((np.array([r["centre"] for r in rects]) - np.array(mb["centre"])) @ axes.T) / ppi
+    return bool((D <= IN_LINE_IN).sum(0).max() >= IN_LINE_MIN)
+
+
 def _column_like(b: dict, bodies: Sequence[dict], ppi: float) -> bool:
     """A free-standing body of the size and shape of a column, with no word on it."""
     if b.get("word") or not (BODY_MIN_IN <= b["short_in"] and b["long_in"] <= COLUMN_MAX_LONG_IN) or b["rect"]["fill_share"] < 0.75:
@@ -2436,7 +2661,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
         for f in g:
             c = f["cmp"]
             per_floor.append({"floors": sorted(f["floors"], key=_lv_key), "sheet": f["sheet"], "differences": c["differences"],
-                              "struct_in": c.get("struct_in"), "arch_in": c.get("arch_in"), "shift_in": c.get("shift_in"), "way": c.get("way"), "out_in": c.get("out_in"),
+                              "struct_in": c.get("struct_in"), "arch_in": c.get("arch_in"), "shift_in": c.get("shift_in"), "way": c.get("way"), "out_in": c.get("out_in"), "one_face": c.get("one_face"),
                               "bare_in": c.get("bare_in"), "covered": c.get("covered"), "stretches": c.get("stretches")})
             if f["kind"] == "wall":
                 continue                                             # each wall is in the ledger; here the core it belongs to is
@@ -2453,7 +2678,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
 
         def weight(f):
             c = f["cmp"]
-            return (-_rank(c.get("hits", [])), c.get("shift_in") or c.get("out_in") or 0.0, -(c.get("covered") or 1.0))
+            return (-_rank(c.get("hits", [])), c.get("shift_in") or c.get("out_in") or (c.get("one_face") or {}).get("in") or 0.0, -(c.get("covered") or 1.0))
         top = max(bad, key=weight)
         c = top["cmp"]
         floors = sorted({lv for f in bad for lv in f["floors"]}, key=_lv_key)
@@ -2479,7 +2704,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
             item["pictures"] = [_picture(m0["a_sheet"], floors, m0["polygon_a"], c.get("near_polygons"), item["polygons"]["hits_a"])]
             if any(f["cmp"].get("part_drawn") for f in bad):
                 item["part_drawn"] = True
-            item.update({k: c[k] for k in ("way", "from_wall", "turn_deg", "out_in") if c.get(k)}, mark=m0.get("tag"))
+            item.update({k: c[k] for k in ("way", "from_wall", "turn_deg", "out_in", "one_face") if c.get(k)}, mark=m0.get("tag"))
             _say_each(item, bad, weight, _col_first)
             item["detail"] = _col_detail(item)
             item["_a_sheet"] = m0["a_sheet"]
@@ -2535,7 +2760,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
         g = max(abs(s_[0] - a_[0]), abs(s_[1] - a_[1])) if s_ and a_ else 99.0
         return max(g, i.get("shift_in") or 0.0)
     # a column in another place is never a small note, however little it is: past the line-up error, it is where the two plans disagree
-    minor = [i for i in items if i["element"] == "column" and not {"shifted", "stands_out", "turned"} & set(i["differences"]) and (size_gap(i) < MINOR_IN or i["differences"] == ["joined"])
+    minor = [i for i in items if i["element"] == "column" and not MOVED & set(i["differences"]) and (size_gap(i) < MINOR_IN or i["differences"] == ["joined"])
              and not any(h["what"] in ("exit door", "door", "opening", "window", "parking stall", "parking stall line") for h in i["hits"])]
     items = [i for i in items if i not in minor]
     out["minor"] = [{"sentence": _col_first(i), "floors": i["floors"], "picture": i["pictures"][0], "detail": _col_detail(i), "mark": i.get("mark")} for i in minor]
@@ -2570,10 +2795,11 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
             gk["rank"] = 6
             items.append(gk)
     for nf in out.get("not_on_framing", []):
-        n = nf["count"]
-        out["not_checked"].append({"sheet": nf["sheet"], "levels": sorted(nf["floors"], key=_lv_key), "count": n, "extra": True,
-                                   "why": f"the app read no column or wall there on the structural plan, and {'it is' if n == 1 else 'they are'} not of the size and shape of a column that stands by "
-                                          "itself"})
+        far = min(int(nf.get("outside") or 0), nf["count"])
+        for n, why in ((nf["count"] - far, "not of the size and shape of a column that stands by itself"), (far, "outside the columns and walls that plan draws")):
+            if n:
+                out["not_checked"].append({"sheet": nf["sheet"], "levels": sorted(nf["floors"], key=_lv_key), "count": n, "extra": True,
+                                           "why": f"the app read no column or wall there on the structural plan, and {'it is' if n == 1 else 'they are'} {why}"})
     for i in items:
         if "picture" not in i:
             i["picture"] = i["pictures"][0]
@@ -2596,7 +2822,7 @@ def summarize(members: Sequence[dict], not_on_framing: Sequence[dict] = (), mino
             cnt[(lv, m["element"], key)] += 1
     word = {"larger": "larger on the structural plan", "smaller": "smaller on the structural plan",
             "turned": "turned (the long side runs the other way)", "shifted": "shifted",
-            "stands_out": "drawn reaching out of the architect's concrete", "inside": "drawn by the architect inside a longer piece of concrete (place not proven)",
+            "stands_out": "drawn reaching out of the architect's concrete", "one_face": "drawn with one face in another place than the architect's", "inside": "drawn by the architect inside a longer piece of concrete (place not proven)",
             "different_size": "a different size on the two plans", "not_drawn": "not drawn by the architect",
             "joined": "drawn by the architect only in part (not compared)",
             "core": "differ from the architect's concrete"}

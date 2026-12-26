@@ -63,7 +63,7 @@ def state_of(c: dict) -> str:
         return NONE
     if "turned" in d:
         return TURNED
-    if "shifted" in d or "stands_out" in d:
+    if "shifted" in d or "stands_out" in d or "one_face" in d:
         return OFF
     if any(x in d for x in ("larger", "smaller", "different_size", "thickness", "partly")):
         return SIZE
@@ -73,7 +73,8 @@ def state_of(c: dict) -> str:
 def of_member(row: dict, c: dict) -> dict:
     st = state_of(c)
     more = {k: c[k] for k in ("arch_in", "way", "from_wall") if c.get(k)}
-    off = c.get("shift_in") if "stands_out" not in (c.get("differences") or []) else c.get("out_in")
+    one = c.get("one_face") if "one_face" in (c.get("differences") or []) else None
+    off = one["in"] if one else c.get("shift_in") if "stands_out" not in (c.get("differences") or []) else c.get("out_in")
     if off is not None and st not in (SAME, UNTOLD, NONE):
         more["off_in"] = off
     if st == UNTOLD:
@@ -83,6 +84,8 @@ def of_member(row: dict, c: dict) -> dict:
             NONE: "the architect draws no concrete there"}[st]
     if "stands_out" in (c.get("differences") or []):
         said = "it reaches out of the concrete the architect draws there"
+    if one:
+        said = "one face of it stands in another place than the architect draws it"
     if "partly" in (c.get("differences") or []) and st == SIZE:
         said = f"the architect draws no concrete along about {round(c['bare_in']):g} in of it"
     return entry(row, st, reason=said, do="" if st == SAME else ASK, **more)

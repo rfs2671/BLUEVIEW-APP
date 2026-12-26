@@ -183,7 +183,8 @@ function pictureSheet(i) {
 export function pictureWords(item, sketch) {
   const s = item && item.pictureSheet ? item.pictureSheet : '';
   if (sketch) return `A sketch, not a drawing: it is made from the sizes and places the app read${s ? ` and laid out as on drawing ${s}` : ''}.`;
-  return s ? `The picture is cut from drawing ${s}.` : '';
+  const key = item && item.pictureKey ? item.pictureKey : '';      // what each colour in it is
+  return [s ? `The picture is cut from drawing ${s}.` : '', key].filter(Boolean).join(' ');
 }
 
 /**
@@ -225,6 +226,7 @@ export function normalizeClash(body) {
       // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
       cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
       pictureSheet: pictureSheet(i),
+      pictureKey: typeof i.picture_key === 'string' ? i.picture_key : '',
       spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
       sizeConfirmed: i.size_confirmed === false ? false : null,
       // a long list: the server marks the places past the first ones, by consequence
@@ -262,7 +264,7 @@ export function normalizeClash(body) {
     unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
-        hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), spot: null, crosses: r.crosses === true,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), pictureKey: typeof r.picture_key === 'string' ? r.picture_key : '', spot: null, crosses: r.crosses === true,
         count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
@@ -812,6 +814,17 @@ export function meetsLine(item) {
   return a || b || 'Two things on the drawings meet';
 }
 
+// The part of a place's note that its lines and its detail do not say already ('' when they say all of it).
+function noteLeft(i) {
+  let note = plain(i.note);
+  if (!i.title) return note;
+  const said = [...(i.story || []).map(plain), ...(i.detail || []).flatMap((d) => [`${d.label}: ${plain(d.value)}`, plain(d.value)]), i.title, plain(i.place)]
+    .map((t) => String(t || '').trim().replace(/[.]+$/, '')).filter((t) => t.length > 2).sort((a, b) => b.length - a.length);
+  for (const t of said) note = note.split(t).join(' ');
+  note = note.replace(/\s+/g, ' ').replace(/(?:\s*[.;:,])+(?=\s|$)/g, '.').replace(/^[.\s]+/, '').trim();
+  return note.split(/\s+/).filter((w) => /[a-z]{2}/i.test(w)).length >= 3 ? note : '';
+}
+
 /** The lines under an item's "Details" tap. Only what the server sent. */
 export function itemDetails(item) {
   const rows = [];
@@ -824,11 +837,12 @@ export function itemDetails(item) {
   }
   if (i.where && !i.title) rows.push({ label: 'Where', value: plain(i.where) });
   if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
-  if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
+  if (i.sheets && i.sheets.length && !rows.some((r) => r.label === 'Sheets')) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
   if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
   if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
-  if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
+  const note = noteLeft(i);
+  if (note) rows.push({ label: 'Note', value: note });
   return rows;
 }
 
@@ -836,15 +850,21 @@ export function itemDetails(item) {
  * Items grouped by floor, lowest floor first; inside a floor the ones to check
  * come first. [{ level, label, items }]
  */
-export function groupByFloor(items) {
+export function groupByFloor(items, every) {
   if ((items || []).length && items.every((i) => i.title)) {
     // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
     const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
     const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
     const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
-    return [eng.length ? { level: null, label: `Needs an engineer (${everyPlace(eng).length})`, items: eng } : null,
-            site.length ? { level: null, label: `Check on site (${everyPlace(site).length})`, items: site } : null,
-            diff.length ? { level: null, label: `Where the plans differ (${everyPlace(diff).length})`, items: diff } : null].filter(Boolean);
+    // a heading over the first few says of how many: the rest are under "More places"
+    const count = (shown, status) => {
+      const n = everyPlace(shown).length;
+      const of = everyPlace((every || items).filter((i) => i.status === status)).length;
+      return of > n ? `${n} of ${of}` : `${n}`;
+    };
+    return [eng.length ? { level: null, label: `Needs an engineer (${count(eng, CLASH_STATUS.flag)})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${count(site, CLASH_STATUS.withinTolerance)})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${count(diff, CLASH_STATUS.planDifference)})`, items: diff } : null].filter(Boolean);
   }
   const by = new Map();
   for (const it of items || []) {

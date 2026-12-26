@@ -126,8 +126,13 @@ def symbols_done(floors: Sequence[dict], lines: Sequence[dict]) -> None:
         r["text"] = _full_text(r, r["gaps"])
 
 
+#: what these lines are about: the pipes against the structure. A floor whose line says less may still have places on the list from another comparison
+THE_CHECK = "Pipes compared with columns and walls"
+NOT_SAID = "pipes NOT CHECKED against columns and walls."
+
+
 def _not_checked_text(floor: str, reasons: Sequence[str]) -> str:
-    return f"{_words(floor)}: NOT CHECKED. " + "; ".join(r[0].upper() + r[1:] for r in reasons) + "."
+    return f"{_words(floor)}: {NOT_SAID} " + "; ".join(r[0].upper() + r[1:] for r in reasons) + "."
 
 
 def is_never_line(line: str) -> bool:
@@ -158,19 +163,21 @@ def summarise(rows: Sequence[dict], never: str) -> Dict[str, Any]:
     own = lambda r: [g for g in r.get("gaps") or [] if g not in shared]
     parts = []
     sure = [r for r in compared if not r.get("unconfirmed")]
-    for head, pick in (("Checked", [r for r in sure if not own(r)]), ("Checked in part", [r for r in sure if own(r)]),
-                       ("Compared, line-up not independently confirmed", [r for r in compared if r.get("unconfirmed")])):
+    for head, pick in ((THE_CHECK, [r for r in sure if not own(r)]), (f"{THE_CHECK} in part", [r for r in sure if own(r)]),
+                       (f"{THE_CHECK}, line-up not independently confirmed", [r for r in compared if r.get("unconfirmed")])):
         if pick:
             parts.append(f"{head}: {C.floors_words([r['floor'] for r in pick])}.")
     missed = [r["floor"] for r in rows if r.get("status") == NOT_CHECKED]
-    parts.append("Not checked: " + ", ".join(([C.floors_words(missed)] if missed else []) + [never]) + ".")
+    if missed:
+        parts.append(f"Pipes not compared with columns and walls: {C.floors_words(missed)}.")
+    parts.append(f"Not part of this check: {never}.")
     if shared:
         parts.append("On every floor: " + " ".join(g[:1].lower() + g[1:] + "."
                                                    for g in shared))
     groups: Dict[Tuple, List[str]] = {}
     for r in rows:
         if r.get("status") == NOT_CHECKED:
-            key = (NOT_CHECKED, "NOT CHECKED.", tuple(r.get("reasons") or []))
+            key = (NOT_CHECKED, NOT_SAID, tuple(r.get("reasons") or []))
         else:
             key = (PARTIAL if own(r) else FULL, f"{r.get('done')}.", tuple(own(r)))
         groups.setdefault(key, []).append(r["floor"])

@@ -201,7 +201,7 @@ def test_the_first_list_is_short_and_the_rest_is_under_more_by_consequence():
     assert len(got) == 33 and len(first) == C.SHOWN_FIRST
     assert {"t90", "t91", "t92"} <= {i["title"] for i in first}
     assert [i["status"] for i in got] == sorted((i["status"] for i in got), key=["flag", "within_tolerance", "plan_difference"].index)
-    assert f"{33 - C.SHOWN_FIRST} of them" in C._headline(got)
+    assert f"{33 - C.SHOWN_FIRST} of these places are under" in C._headline(got)
 
 
 def test_the_workbook_names_every_drawing():

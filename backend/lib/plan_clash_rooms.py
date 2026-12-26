@@ -1902,7 +1902,8 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     f = max(grp, key=lambda q: len(q["g"]["open_rows"]))           # the picture and the measures are this one's
     g, page = f["g"], f["sheet"]["page"]
     lo, n = _count(grp)
-    every = [r for q in grp for r in q["g"]["rows"]]
+    # the pipes this place is about: a neighbour of the same group that stands in a wall has a note of its own, which says nothing of these
+    every = [r for q in grp for r in q["g"]["open_rows"]]
     tags, notes, going = _tags(every), notes_of(every), way(every)
     picture = sorted({w for r in every if _from_picture(r) for w in ocr_said(r)}, reverse=True)      # UP before DN
     turned = all(r.get("_turned") for q in grp for r in q["g"]["open_rows"])
@@ -1989,6 +1990,11 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
                   crop=M.picture(page["page_id"], _sheet_of(page), *g["centre"],
                                  marks=[[*r["_xy"], max(6.0, 1.6 * float(r.get("stack_radius_pt") or 3.0))] for r in g["open_rows"]], hits=hits),
                   detail=detail)
+    # the same pipes on the architect's plan: the comparison with the concrete marks them there
+    on_arch = [[str(r["arch_page_id"]), round(float(r["at_arch"][0]), 1), round(float(r["at_arch"][1]), 1), round(float(r.get("stack_radius_pt") or 3.0), 1)]
+               for q in grp for r in q["g"]["open_rows"] if r.get("at_arch") and r.get("arch_page_id")]
+    if on_arch:
+        it["at_arch"] = on_arch
     return dict(it, goes_up=True) if up else it
 
 
@@ -2407,14 +2413,15 @@ def width_item(f: Dict[str, Any], page: dict, track: Any, floors: Sequence[str],
               f"The two sheets can be off by about {round(err_in)} in where they are laid over each other. Check on site." if proven else
               "The app could not fully prove how these two sheets line up, so measure the width on site. Check on site.")]
     tags = ", ".join(dict.fromkeys(str(r["tag"]) for r in rows if r.get("tag")))
-    return M.item(kind=KIND_WIDTH, key=(page.get("page_id"), round(f["at"][0] / 12), round(f["at"][1] / 12)), track=track, floors=floors,
+    member = {} if many or not f["row"].get("polygon_a") else {"member_at": [str((f["row"].get("a_sheet") or {}).get("page_id")), [[round(float(q[0]), 1), round(float(q[1]), 1)] for q in f["row"]["polygon_a"]]]}
+    return dict(M.item(kind=KIND_WIDTH, key=(page.get("page_id"), round(f["at"][0] / 12), round(f["at"][1] / 12)), track=track, floors=floors,
                   sheets=[s_no, f.get("arch_sheet"), p_no],
                   title=title[:1].upper() + title[1:], place=f"In the {room}" + (", where the plan already draws it narrower" if f.get("narrower") else ""), story=story, status=status, rank=M.EXIT,
                   crop=M.picture(page["page_id"], p_no, *f["at"], member=f["poly"], members=[q["poly"] for q in f.get("mates") or []],
                                  runs=[[f["from"], f["to"]]] if f["left_in"] >= 2.0 else []),
                   detail=[(f"Width drawn on {p_no}", "about " + drawn), ("Width left", "about " + left if f["left_in"] >= 2.0 else "none"),
                           ("Measured on", f"{p_no}, on the plan traced under the pipes" + (f". Compare {M._no(f['arch_sheet'])}, which may be newer" if f.get("arch_sheet") else "")),
-                          ("Structural " + (what if not many else "members"), tags or "no mark read"), ("The sheets can be off by", f"about {round(err_in)} in" if math.isfinite(err_in) else "not known")])
+                          ("Structural " + (what if not many else "members"), tags or "no mark read"), ("The sheets can be off by", f"about {round(err_in)} in" if math.isfinite(err_in) else "not known")]), **member)
 
 
 # ══════════════════════════════════════════════════════════════════════════

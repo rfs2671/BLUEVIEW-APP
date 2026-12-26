@@ -171,6 +171,48 @@ def _loop(d: dict) -> Optional[List[Tuple[float, float]]]:
     return pts[:-1]
 
 
+#: the ends of an outline that miss each other by this much (inches on the building), and by no more than this share of its shorter side, are one
+#: corner drawn a little short or a little long
+NEARLY_IN, NEARLY_SHARE = 4.0, 0.34
+
+
+def _run_points(d: dict) -> Optional[List[Tuple[float, float]]]:
+    """The points of a path that is one unbroken run of three straight lines or more, its start and its end both; else None."""
+    items = d["items"]
+    if len(items) < 3 or any(it[0] != "l" for it in items):
+        return None
+    pts = [tuple(items[0][1])]
+    for it in items:
+        if math.dist(it[1], pts[-1]) > CLOSE_PT:
+            return None
+        pts.append(tuple(it[2]))
+    return pts
+
+
+def _nearly_closed(d: dict, ppi: Optional[float]) -> Optional[List[Tuple[float, float]]]:
+    """The vertices of an outline whose two ends miss each other by a little (_loop takes only one that closes): its two end lines are drawn on, or cut
+    back, to the corner where they cross. None when the gap is not small, or the shape closed that way is not square in any one rotation."""
+    pts = _run_points(d)
+    if pts is None or ppi is None:
+        return None
+    x0, y0, x1, y1 = _poly_box(pts)
+    gap = math.dist(pts[0], pts[-1])
+    if not CLOSE_PT < gap <= min(NEARLY_IN * ppi, NEARLY_SHARE * min(x1 - x0, y1 - y0)):
+        return None
+    (ax, ay), (bx, by), (cx, cy), (ex, ey) = pts[0], pts[1], pts[-1], pts[-2]              # the first line runs a-b, the last e-c
+    ux, uy, vx, vy = bx - ax, by - ay, cx - ex, cy - ey
+    cross = ux * vy - uy * vx
+    if abs(cross) > 0.2 * math.hypot(ux, uy) * math.hypot(vx, vy):
+        t = ((ex - ax) * vy - (ey - ay) * vx) / cross
+        corner = (ax + t * ux, ay + t * uy)
+        if math.dist(corner, pts[0]) > gap + CLOSE_PT or math.dist(corner, pts[-1]) > gap + CLOSE_PT:
+            return None
+        ring = [corner] + pts[1:-1]
+    else:
+        ring = pts                                                    # both end lines lie on the same side of the shape
+    return ring if len(simplify(ring)) >= 4 and rect_angle(simplify(ring)) is not None else None
+
+
 def _closed_runs(d: dict) -> List[dict]:
     """Every closed run of a path, straight or curved: {"vertices", "samples" (boundary points, curves and edge middles
     included), "curved"}. A path may hold several. A run that does not return to its start is not an outline."""
@@ -382,7 +424,8 @@ def _ink(page, by_layer: bool = True) -> Dict[str, Any]:
     """Everything the readers below ask of the drawing, gathered in one pass."""
     named: Dict[tuple, str] = {}
     outlines, speckle, hatch, segs = [], [], [], []
-    rounds, unread, kinds = [], [], []
+    rounds, unread, kinds, left_open, tiny = [], [], [], [], []
+    ppi = sheet_pt_per_in(page)
     for d in page.drawings:
         col = d.get("colour")
         lum = _lum(col)
@@ -395,7 +438,7 @@ def _ink(page, by_layer: bool = True) -> Dict[str, Any]:
                 speckle.append(((x0 + x1) / 2, (y0 + y1) / 2))
                 kinds.append(_piece_kind(d))
             elif w >= OUTLINE_MIN_PT:
-                lp = _loop(d)
+                lp = _loop(d) or _nearly_closed(d, ppi)
                 runs = _closed_runs(d)
                 circle = _circle_of(runs[0]) if len(runs) == 1 else None
                 if circle is not None:
@@ -406,6 +449,8 @@ def _ink(page, by_layer: bool = True) -> Dict[str, Any]:
                         named[tuple(d["rect"])] = d["layer"]
                 else:
                     unread += [(r, _run_box(r), "curves" if r["curved"] else "one of several outlines in one path") for r in runs]
+                    if by_layer and not runs and names_concrete_members(d.get("layer")) and (_run_points(d) or ()):
+                        left_open.append(_run_points(d))
             for it in items:
                 if it[0] == "l" and (w >= 0.3 or math.dist(it[1], it[2]) >= 3.0):
                     segs.append((it[1][0], it[1][1], it[2][0], it[2][1]))
@@ -413,13 +458,18 @@ def _ink(page, by_layer: bool = True) -> Dict[str, Any]:
             for it in items:
                 if it[0] == "l" and math.dist(it[1], it[2]) >= 2.0:
                     hatch.append((it[1][0], it[1][1], it[2][0], it[2][1]))
+    if by_layer:                     # the dots of a fill may lie on the layer of the lettering: every small piece of the sheet
+        for d in (page._page if isinstance(page, _Members) else page).drawings:
+            x0, y0, x1, y1 = d["rect"]
+            if d.get("width") and not d.get("filled") and max(x1 - x0, y1 - y0) <= SPECKLE_MAX_PT:
+                tiny.append(((x0 + x1) / 2, (y0 + y1) / 2))
     for d in page.drawings:          # closed shapes in a pen the reader does not take as a concrete outline
         w = d.get("width")
         if _lum(d.get("colour")) <= DARK_MAX and w and not d.get("filled") and w >= OUTLINE_MIN_PT:
             continue
         unread += [(r, _run_box(r), "a pen the reader does not take as a concrete outline (thin, light or filled)")
                    for r in _closed_runs(d)]
-    return {"named": named, "kinds": kinds, "rounds": rounds, "unread": unread, "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
+    return {"named": named, "kinds": kinds, "rounds": rounds, "unread": unread, "left_open": left_open, "tiny": np.array(tiny, dtype=float).reshape(-1, 2), "outlines": outlines, "speckle": np.array(speckle, dtype=float).reshape(-1, 2),
             "hatch": np.array(hatch, dtype=float).reshape(-1, 4),
             "segs": np.array(segs, dtype=float).reshape(-1, 4)}
 
@@ -580,7 +630,10 @@ def read_members(page, ink: Optional[dict] = None) -> Dict[str, Any]:
     els = [e for e in els if not any(e is a["square"] for a in around)]
     before = list(els)
     els, skipped = _drop_containers(els, skipped, ppi)
-    els += _strip_walls([e for e in before if not any(e is k for k in els)], els, ink, ppi)
+    strips = _strip_walls([e for e in before if not any(e is k for k in els)], els, ink, ppi)
+    els += strips
+    # a wall read whole, between and with the members that stand in it, was not left out
+    skipped = [k for k in skipped if not (k.get("box") and strips and _covers_box(k["box"], [e["polygon"] for e in els if e["element"] in ("column", "shear_wall")], strips))]
     # the JOINED outline of a shape read as several parts, stored once (on the first part kept): one column, one perimeter
     for e in els:
         g = e["attrs"].get("outline_group")
@@ -702,6 +755,21 @@ def _unread_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skip
         out.append({"what": "closed outline", "why": f"textured, drawn with {how}: not read",
                     "at": [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)], **_box_size(box, ppi),
                     **_shape(run["samples"])})
+    return out
+
+
+def _open_outlines(ink: dict, ppi: Optional[float], read: Sequence[dict], skipped: Sequence[dict]) -> List[dict]:
+    """The outlines on a layer named for concrete columns and walls that do not close, so that nothing could be read from them: named, with their place."""
+    solid = [_bbox_of(e["polygon"]) for e in read if e["element"] in ("column", "shear_wall")] + [tuple(k["box"]) for k in skipped if k.get("box")]
+    least, out = MIN_SIDE_IN * (ppi or 1.0), []
+    for pts in ink.get("left_open") or ():
+        b = _poly_box(pts)
+        if min(b[2] - b[0], b[3] - b[1]) < least or area(pts) < least * least:
+            continue
+        if any(s[0] - 1.5 <= b[0] and s[1] - 1.5 <= b[1] and b[2] <= s[2] + 1.5 and b[3] <= s[3] + 1.5 for s in solid):
+            continue
+        out.append({"what": "open outline", "why": "drawn on the layer of the concrete columns and walls, but its two ends do not meet: not read",
+                    "at": [round((b[0] + b[2]) / 2, 1), round((b[1] + b[3]) / 2, 1)], **_box_size(b, ppi), **_shape(pts)})
     return out
 
 
@@ -1015,9 +1083,20 @@ def _drop_containers(els: List[dict], skipped: List[dict], ppi: Optional[float] 
     return keep, out
 
 
+def _covers_box(box, polys: Sequence[Sequence[Sequence[float]]], strips: Sequence[dict]) -> bool:
+    """Whether the members read fill a box whole, a strip of wall among them."""
+    from shapely.geometry import Polygon, box as rect
+    from shapely.ops import unary_union
+    b = rect(*box)
+    if not any(Polygon(s["polygon"]).buffer(0).intersection(b).area > 0.5 * Polygon(s["polygon"]).buffer(0).area for s in strips):
+        return False
+    return unary_union([g for g in (Polygon(p).buffer(0) for p in polys if len(p) >= 3) if g.intersects(b)]).intersection(b).area >= 0.95 * b.area
+
+
 def _strip_walls(containers: Sequence[dict], members: Sequence[dict], ink: dict, ppi: Optional[float]) -> List[dict]:
     """A long thin textured outline that was refused because members stand in it: what is left between them is concrete wall
-    with no mark when its texture runs unbroken from end to end between the outline's two parallel edges, so at one width.
+    with no mark when its texture runs unbroken from end to end between the outline's two parallel edges, so at one width, or, on a layer
+    named for concrete columns and walls, the dots of any pen do.
     Where any of the three does not agree nothing is read (the texture stays listed as unread)."""
     out: List[dict] = []
     if not ppi:
@@ -1050,7 +1129,13 @@ def _strip_walls(containers: Sequence[dict], members: Sequence[dict], ink: dict,
                 sp = _count_inside(poly, ink["speckle"])
                 inn = ink["speckle"][inside(poly, ink["speckle"])] if sp else ink["speckle"][:0]
                 along = np.sort(np.concatenate([[at], inn[:, u], [float(a)]])) if sp else np.array([at, float(a)])
-                if sp >= SPECKLE_MIN and float(np.diff(along).max()) <= SPECKLE_LINK_IN * ppi:
+                read = sp >= SPECKLE_MIN and float(np.diff(along).max()) <= SPECKLE_LINK_IN * ppi
+                if not read and (e.get("evidence") or {}).get("layer"):
+                    # on a layer named for concrete the texture may be drawn in any pen; a strip with none is a beam between columns, and stays unread
+                    dots = ink["tiny"][inside(poly, ink["tiny"])] if len(ink["tiny"]) else ink["tiny"]
+                    along = np.sort(np.concatenate([[at], dots[:, u], [float(a)]]))
+                    read = len(dots) >= SPECKLE_MIN and float(np.diff(along).max()) <= SPECKLE_LINK_IN * ppi
+                if read:
                     out.append(_member_row("shear_wall", poly, 0.0, ppi, speckle=sp,
                                            hatch=_count_inside(poly, ink["hatch"], mids=True), width=0.0,
                                            extra={"system": "concrete_wall", "no_mark": True}))
@@ -1786,6 +1871,7 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
         ink = dict(ink, speckle=ink["speckle"][keep], kinds=[k for k, f in zip(ink["kinds"], keep) if f],
                    unread=[u for u in ink["unread"] if not any(all(abs(u[1][i] - b[i]) <= 3.0 for i in range(4)) for b in notes)])
     skipped += _unread_outlines(ink, mem.get("ppi"), els, skipped)
+    skipped += _open_outlines(ink, mem.get("ppi"), els, skipped)
     from lib import plan_sheet as PS
     edge = PS.pc.drawing_edge(PS.display_segments(page), page.width, page.height)
     skipped += _texture_left(ink, mem.get("ppi"), edge, els, skipped)

@@ -750,7 +750,15 @@ ROOM_WORDS = {"BATHROOM", "KITCHEN", "LIVING", "BEDROOM", "CORRIDOR", "LOBBY", "
               "LAUNDRY", "TRASH", "BIKE", "ELEC", "ELECTRIC", "MECH", "MECHANICAL", "UTILITY", "ENTRY", "FOYER", "DINING", "OFFICE",
               "STORAGE", "SUPER", "GYM", "LOUNGE", "RECREATION", "PANTRY", "TERRACE", "BALCONY", "COURT", "COURTYARD", "METER", "BOILER",
               "VEST", "FOYER", "WC", "KITCHENETTE", "STAIRS", "ELEVATORS", "BICYCLE", "REFUSE", "TOILET", "LIBRARY", "STUDIO", "RESIDENTIAL", "COMMUNITY", "PLAYROOM", "FITNESS", "SHAFT", "DUCT",
-              "PARKING", "GARAGE", "PACKAGE"}
+              "PARKING", "GARAGE", "PACKAGE", "HALLWAY", "PASSAGE", "PASSAGEWAY", "EGRESS", "BATH", "WATER", "SPRINKLER"}
+#: a word that names a room only with one of these after it: alone it is a pipe, a head or the rule itself
+ROOM_WITH = {"WATER": {"ROOM", "RM", "METER", "SERVICE", "ENTRY", "HEATER", "PUMP"}, "SPRINKLER": {"ROOM", "RM", "VALVE", "SERVICE", "CONTROL", "PUMP"},
+             "EGRESS": {"PASSAGE", "PASSAGEWAY", "CORRIDOR", "HALL", "HALLWAY", "PATH", "AISLE", "COURT", "STAIR", "STAIRS"}}
+#: the words a room's name goes on with. Any other ("PEEP HOLE", "RATING") belongs to a note about the room and is not taken into its name
+NAME_WORDS = ROOM_WORDS | {"ROOM", "ROOMS", "RM", "RMS", "AREA", "SPACE", "SPACES", "CHUTE", "MACHINE", "FACILITY", "SUITE", "UNIT", "LEVEL", "MAIN", "PUBLIC", "ENTRANCE", "EXIT",
+                           "HEATER", "PUMP", "SERVICE", "VALVE", "CENTER", "COMPACTOR", "COMPACTION", "RECYCLING", "RECYCLE", "YARD", "ROOF", "DECK", "EQUIPMENT", "EQUIP", "METERS", "PANEL", "CLO", "CLOS",
+                           "KIT", "PATH", "AISLE", "CONTROL", "WASTE", "CAR", "SPRINKLER", "TELECOM", "TEL", "DATA", "IT", "GAS", "FIRE", "COMMAND", "MASTER", "PRIMARY", "POWDER", "AMENITY", "GARDEN",
+                           "COMMERCIAL", "RETAIL", "TENANT", "CELLAR", "UPPER", "LOWER", "OPEN", "BELOW", "ABOVE", "PRIVATE", "SHARED", "COMMON", "RAMP", "LOT", "DEN", "NOOK", "WALK-IN", "W/D", "W.I.C.", "A/C", "HVAC"}
 
 
 #: words of a sentence: a line of a sheet that holds one of them and three more words is a note, and names no room
@@ -837,10 +845,15 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                 if any(dy < 0 and re.match(r"OCC(UP|\.?$)|LOAD$", w) for w, dy in beside) and any(dy > 0 and re.fullmatch(r"PER|S\.?F\.?|GROSS|NET|S\.?F\.?/\w+", w) for w, dy in beside):
                     continue                                        # "OCCUPANT LOAD / STORAGE / 300 PER SF" is a count of people, no name of a room
                 parts = [str(t).upper()]
-                cx = x
+                cx, on_ = x, True
                 for t2, x2, y2 in words:
-                    if abs(y2 - y) <= 3 and 0 < x2 - cx <= 70 and re.fullmatch(r"[A-Z][A-Z/&.-]{2,}|\d+\s?SF", str(t2).upper()) and len(parts) < 3:
-                        parts.append(str(t2).upper()); cx = x2
+                    if on_ and abs(y2 - y) <= 3 and 0 < x2 - cx <= 70 and re.fullmatch(r"[A-Z][A-Z/&.-]{2,}|RM|\d+\s?SF", str(t2).upper()) and len(parts) < 3:
+                        on_ = str(t2).upper().strip(".,") in NAME_WORDS or str(t2)[0].isdigit()
+                        if on_:
+                            parts.append(str(t2).upper()); cx = x2
+                with_ = ROOM_WITH.get(parts[0])
+                if with_ and not (len(parts) > 1 and parts[1].strip(".,") in with_ or any(w.strip(".,") in with_ and dy > 0 for w, dy in beside)):
+                    continue
                 labs.append({"text": " ".join(parts), "x": round(float(x), 1), "y": round(float(y), 1)})
             out[pid] = labs
     return out
@@ -990,7 +1003,9 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
         by_floor, picks = _K_floor_plans(pages)
         from lib import plan_sheet_kind as _KD
         drawings_of = _KD.drawings_reader(open_page)
-        for p in candidate_pages(pages):
+        todo: List[Tuple[dict, Optional[str]]] = [(p, None) for p in candidate_pages(pages)]
+        while todo:
+            p, one = todo.pop(0)
             ref = _page_ref(p)
             only_looked = look is not None and not SLEEVE_TITLE.search(str(p.get("sheet_title") or ""))
             try:
@@ -1028,6 +1043,12 @@ def read_sleeve_sheets(tracks: Sequence[Tuple[str, List[dict]]], open_page: Call
                     elif printed:
                         why_not = (f" (the sheet prints {printed!r}, the file list holds floor "
                                    f"{p.get('floor') or 'none'}: they do not agree)")
+                if one:
+                    floors = [one]
+                elif len(floors) > 1 and all(f.isdigit() for f in floors):
+                    # one drawing titled for several numbered floors ("2ND THRU 6TH FLOOR SLEEVES"): read for each of them, on that floor's own plan
+                    todo[:0] = [(p, f) for f in floors[1:]]
+                    floors = floors[:1]
                 if len(floors) != 1:
                     sheets.append(sheet_row(ref, None, track, None, "refused",
                                             f"the title {title!r} does not name exactly one floor" + why_not))

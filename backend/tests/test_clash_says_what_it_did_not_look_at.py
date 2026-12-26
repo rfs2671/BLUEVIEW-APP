@@ -61,7 +61,7 @@ def test_the_headline_and_the_excel_count_the_places_the_card_counts():
     assert one["items"] == [] and one["summary"]["headline"] == "Nothing found yet, 1 place to check on site"
     assert any("1 place where a pipe or sleeve goes through something the app could not name" in v for v in front_page(one)[:12])
     two = payload(result([ink(400, 400), ink(600, 400)], [stack(410, 410, 2.0), stack(610, 410, 2.0), stack(1010, 1010)]))
-    assert two["summary"]["headline"] == "1 place needs an engineer, 2 more places to check on site"
+    assert two["summary"]["headline"] == "1 place needs an engineer, 2 areas the app could not name to check on site"
     assert payload(result([ink(400, 400)], [stack(300, 300, 2.0), stack(1010, 1010)]))["summary"]["headline"] == "1 place needs an engineer"
 
 

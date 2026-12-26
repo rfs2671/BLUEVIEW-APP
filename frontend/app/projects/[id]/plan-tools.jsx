@@ -462,7 +462,7 @@ function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectI
   useEffect(() => { setShown(PAGE); setAll(false); }, [set]);
   const everything = filterClash(clash.items, { track: set });
   const mine = firstPlaces(everything, all);
-  const groups = pageGroups(groupByFloor(mine), shown);
+  const groups = pageGroups(groupByFloor(mine, everything), shown);
   const compared = comparedFor(clash, set);
   const disagree = filterClash(clash.inconsistencies, { track: set });
   const sum = summaryFor(clash, set);

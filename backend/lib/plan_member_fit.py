@@ -6,6 +6,7 @@ anything is measured on it (`solid`). That is a rule about shape only: it holds 
 
 `fit`       a column of the structural plan, looked for in the concrete round it: the rectangle whose faces are faces of that concrete. A column
             drawn against a wall shows three of them; each is measured, and a side that does not show is said not to show.
+`sides`     how far past, or short of, each face of a column that concrete stops: the size he draws, wherever two opposite faces show.
 `stands_out` how far a member reaches out of the concrete, and to which side, when no such rectangle is there.
 `wall_faces` a wall, cut across every inch of its length: where its two faces are on the architect's plan, and where there is no concrete.
 
@@ -284,6 +285,98 @@ def _share_box(a, b) -> float:
     return max(w, 0.0) * max(h, 0.0) / max((b[2] - b[0]) * (b[3] - b[1]), 1e-9)
 
 
+#: where the concrete stops to one side of a column: rows this far apart (inches), stops within this of each other are one face, a face shows over
+#: at least this much of the column's side, and concrete that goes on this far past it hides where it ends
+ROW_IN, ONE_FACE_IN, FACE_SEEN_IN, GOES_ON_IN = 0.25, 0.75, 3.0, 24.0
+
+
+def _spans_of(rings: Sequence[np.ndarray], at: float, k: int) -> List[Tuple[float, float]]:
+    """The stretches of concrete on one straight cut: along axis 1-k at `at` of axis k."""
+    xs: List[float] = []
+    for r in rings:
+        a, b = r[:-1], r[1:]
+        hit = (a[:, k] > at) != (b[:, k] > at)
+        if hit.any():
+            p, q = a[hit], b[hit]
+            xs += (p[:, 1 - k] + (at - p[:, k]) * (q[:, 1 - k] - p[:, 1 - k]) / (q[:, k] - p[:, k])).tolist()
+    xs.sort()
+    return list(zip(xs[0::2], xs[1::2]))
+
+
+def sides(centre: Pt, angle: float, long_in: float, short_in: float, U, ppi: float, others: Sequence[Sequence[Sequence[float]]] = ()) -> Dict[str, Optional[float]]:
+    """Where the architect's concrete stops to each side of a column, measured from the column's own face there (inches, more than 0 = his goes on
+    past it): {"u+", "u-" (its two ends), "v+", "v-" (its two long sides)}. None where that face does not show: the concrete runs on, or what
+    lies past the column is another structural member (`others`) or a wall that runs across. Cut row by row, so the face is found wherever it
+    is and not only where it was expected."""
+    fr = _Frame(centre, angle, ppi)
+    rings = _rings(U, fr)
+    half = (long_in / 2, short_in / 2)
+    out: Dict[str, Optional[float]] = {"u+": None, "u-": None, "v+": None, "v-": None}
+    raw: Dict[str, Tuple[float, List[float]]] = {}
+    for k, name in ((0, "u"), (1, "v")):                              # along u the cuts lie at one v each, and the other way round
+        h, across = half[k], half[1 - k]
+        n = max(int(2 * across / ROW_IN), 1)
+        rows = [-across + (i + 0.5) * 2 * across / n for i in range(n)]
+        stops: Dict[str, List[Tuple[float, float]]] = {"+": [], "-": []}
+        for at in rows:
+            near = max(_spans_of(rings, at, 1 - k), key=lambda q: min(q[1], h) - max(q[0], -h), default=None)
+            if near is None or min(near[1], h) - max(near[0], -h) < 1.0:
+                continue
+            stops["+"].append((near[1] - h, at))
+            stops["-"].append((-h - near[0], at))
+        for way, got in stops.items():
+            got = sorted(q for q in got if q[0] <= GOES_ON_IN)
+            best: Tuple[float, float, List[float]] = (0.0, 0.0, [])
+            j = 0
+            for i in range(len(got)):
+                while got[i][0] - got[j][0] > ONE_FACE_IN:
+                    j += 1
+                seen, mid = (i - j + 1) * 2 * across / n, got[(i + j) // 2][0]
+                if seen > best[0] + 0.5 or (seen > best[0] - 0.5 and abs(mid) < abs(best[1])):
+                    best = (seen, mid, [q[1] for q in got[j:i + 1]])
+            if best[0] >= min(FACE_SEEN_IN, 1.2 * across):
+                raw[name + way] = (best[1], best[2])
+    theirs = [q for q in (_poly_in(fr, p) for p in others if len(p) >= 3) if q is not None]
+    for side, (off, at) in raw.items():
+        k, sign = (0 if side[0] == "u" else 1), (1.0 if side[1] == "+" else -1.0)
+        if off > ONE_FACE_IN and _is_other(rings, theirs, k, sign, half, off, at, raw):
+            continue
+        out[side] = off
+    return out
+
+
+def _poly_in(fr: _Frame, p):
+    from shapely.geometry import Polygon
+    g = Polygon(fr.to(p)).buffer(0)
+    return None if g.is_empty else g
+
+
+def _is_other(rings, theirs, k: int, sign: float, half, off: float, at: Sequence[float], raw) -> bool:
+    """Whether the concrete between a column's face and the place it stops is another member's, or a wall that runs across the column's end."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    a, b = sorted((sign * half[k], sign * (half[k] + off)))
+    lo, hi = min(at), max(at)
+    strip = box(a, lo, b, hi) if k == 0 else box(lo, a, hi, b)
+    if theirs and strip.area > 0 and unary_union(theirs).intersection(strip).area >= 0.6 * strip.area:
+        return True
+    side = "v" if k == 0 else "u"
+    mid = (lo + hi) / 2
+    for way, s in (("+", 1.0), ("-", -1.0)):
+        if side + way not in raw:
+            continue
+        face = half[1 - k] + raw[side + way][0]                       # how far his column reaches to that side
+        past = cuts = 0
+        for i in range(8):
+            d = a + (i + 0.5) * (b - a) / 8
+            run = next((q for q in _spans_of(rings, d, k) if q[0] <= mid <= q[1]), None)
+            cuts += 1
+            past += run is not None and (run[1] if s > 0 else -run[0]) > face + 3.0
+        if cuts and past >= 0.5 * cuts:
+            return True
+    return False
+
+
 def shows(centre: Pt, angle: float, long_in: float, short_in: float, U, ppi: float, tol_in: float) -> Tuple[bool, bool]:
     """Whether a face of the concrete lies on a face of the member (along its length, across it): where it does, that place is proven."""
     fr = _Frame(centre, angle, ppi)
@@ -367,4 +460,4 @@ def side_words(dx: float, dy: float) -> str:
     return names[k]
 
 
-__all__ = ["THIN_IN", "whole", "solid", "bodies_of", "fit", "shows", "stands_out", "wall_faces", "side_words"]
+__all__ = ["THIN_IN", "whole", "solid", "bodies_of", "fit", "sides", "shows", "stands_out", "wall_faces", "side_words"]

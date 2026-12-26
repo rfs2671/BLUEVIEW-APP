@@ -2623,6 +2623,47 @@ def picture_words(crop: Optional[dict]) -> Optional[str]:
     return None if not n else ("The pink ring is" if n == 1 else "The pink rings are") + " drawn round the place because the pipe or opening itself is very small in the picture."
 
 
+def picture_key(it: dict) -> Optional[str]:
+    """What each colour of a place's picture is, in words for the line under it: a mark nobody names is a guess for the reader. Only the
+    colours that are in the picture are named; a check that says it itself ("In the picture") is quoted."""
+    crop = it.get("crop") or {}
+    own = next((str(d.get("value")) for d in it.get("detail") or [] if d.get("label") == "In the picture"), None)
+    ring = picture_words(crop)
+    if own:
+        own = own[:1].upper() + own[1:].rstrip(". ") + "."
+        return f"{own} {ring}" if ring else own
+    kind, title = str(it.get("kind") or ""), str(it.get("title") or it.get("what") or "").lower()
+    out = []
+    if not kind:                                                   # an area the app could not read
+        if crop.get("tint") or crop.get("member"):
+            out.append("Orange: the area the app could not read")
+        if crop.get("marks"):
+            out.append("Pink rings: the pipes or holes drawn at it")
+        if crop.get("runs"):
+            out.append("Blue: the pipes drawn across it")
+    else:
+        thing = next((w for w in ("wall", "beam", "column", "door", "stair") if re.search(rf"\b{w}s?\b", title)), None)
+        steel = "steel" in kind or "steel" in title
+        body = ("steel " if steel else "concrete ") + (thing if thing in ("wall", "beam", "column") else "member" if steel else "column or wall")
+        if crop.get("member") or crop.get("members"):
+            out.append(f"Red outline: the {body} of the structural plan")
+        if crop.get("tint"):
+            out.append("Orange: concrete of the structural plan")
+        holes = bool(re.search(r"hole|sleeve", title)) and not re.search(r"\bpipes?\b(?! hole)", title)
+        if crop.get("marks"):
+            out.append(("Pink ring" if len(crop["marks"]) == 1 else "Pink rings") + ": the " + (("hole" if holes else "pipe") + ("" if len(crop["marks"]) == 1 else "s")))
+        if crop.get("hits"):
+            what = "the bathtub" if "bathtub" in title else "the door" if "door" in title and kind == "pipes_in_open_floor" else "the window or door" if kind == "steel_openings" \
+                else "the opening" if "opening" in title or "opening" in kind else "the thing it meets"
+            out.append(f"Pink outline: {what}")
+        if crop.get("holes"):
+            out.append("Green: the holes of the sleeve drawing")
+        if crop.get("runs"):
+            out.append("Blue line: the clear width that is left" if kind == "exit_width" else "Blue: the pipes drawn sideways")
+    said = ". ".join(out) + "." if out else ""
+    return " ".join(x for x in (said, ring) if x) or None
+
+
 def draw_crop(img, crop: dict, dpi: float):
     """The cut of the plan with the concrete tinted (orange), the member outlined (red), the pipes or holes ringed (magenta) and any ceiling
     pipe drawn as a blue line. `img` is the rendered box (RGB PIL image); returns an RGB image. Never raises on a short geometry."""
@@ -2771,7 +2812,8 @@ def engineer_numbers(members: Sequence[dict], noun: str) -> str:
     out = []
     on = f" on {C.floors_words(up)}" if less else ""
     if deep >= 0.05:
-        out.append(f"{'Up to ' + format(deep, '.1f') + ' in into the ' + noun}{on}" + (f"; the two drawings line up within {err:.1f} in" if err is not None else "") + ".")
+        mid = _by_middle(ents(top))
+        out.append((f"The middle of the {'pipe' if mid == 1 else 'deepest pipe'} is drawn {deep:.1f} in inside the {noun}{on}" if mid else f"Up to {deep:.1f} in into the {noun}{on}") + (f"; the two drawings line up within {err:.1f} in" if err is not None else "") + ".")
     if less:
         low = [m for f in less for m in by[f]]
         d, e2 = _deepest(ents(low)), line_up_error(low)
@@ -2791,6 +2833,13 @@ def _touch_words(ents: Sequence[dict], noun: str) -> str:
 def _deepest(ents: Sequence[dict]) -> float:
     """How far (in) the worst of these is drawn into the concrete: 0 when none is."""
     return max((max(float(e.get("overlap_in") or 0), float(e.get("centre_depth_in") or 0)) for e in ents), default=0.0)
+
+
+def _by_middle(ents: Sequence[dict]) -> int:
+    """How many circles there are when the worst depth is that of a circle's middle (a pipe whose size could not be read reaches farther than that), else 0."""
+    d = _deepest(ents)
+    middle = max((float(e.get("centre_depth_in") or 0) for e in ents), default=0.0) >= d - 1e-9 and max((float(e.get("overlap_in") or 0) for e in ents), default=0.0) < d
+    return sum(1 for e in ents if e.get("what") == "riser" or e.get("centre_depth_in")) or 1 if d and middle else 0
 
 
 def _up_to(ents: Sequence[dict]) -> str:
@@ -2830,6 +2879,16 @@ def side_phrase(sd: Optional[dict], noun: str) -> str:
     if not parts:
         return f"{lead}; no {'other ' if kind else ''}room name is printed within {SIDE_REACH_FT:.0f} ft of it"
     return f"{lead}, by {_list_words(parts)}"
+
+
+def _by_number(place: str, near: Optional[dict]) -> str:
+    """"Column 14, by the stair"; "Stair wall, by Corridor, about 5 ft from column 14": the number printed at the column is what a person looks for."""
+    from lib import plan_clash_marks as MK
+    if not near:
+        return place
+    if near.get("own"):
+        return re.sub(r"^Column\b", f"Column {near['tag']}", place) if place.startswith("Column") else place
+    return f"{place}, {MK.words(near)}"
 
 
 def _signature(sd: Optional[dict]) -> Tuple:
@@ -3001,7 +3060,7 @@ def _one_thing_once(clusters: List[List[dict]]) -> List[Tuple[List[dict], str]]:
     return out
 
 
-_SYS_WORD = (("gas", "gas"), ("water", "water"), ("sanitary", "drain"), ("vent", "vent"))
+_SYS_WORD = (("gas", "gas"), ("water", "water"), ("sanitary", "drain"), ("vent", "vent"), ("storm", "storm"))
 
 
 def pipes_title_words(kinds: Sequence[str]) -> str:
@@ -3010,7 +3069,7 @@ def pipes_title_words(kinds: Sequence[str]) -> str:
     words = [w for key, w in _SYS_WORD if any(key in k for k in ks)]
     if any(not any(key in k for key, _w in _SYS_WORD) for k in ks):
         words.append("other")
-    if not words:
+    if not words or words == ["other"]:
         return "Pipes"
     return (_list_words([words[0].capitalize()] + words[1:]) if len(words) > 1 else words[0].capitalize()) + " pipes"
 
@@ -3040,8 +3099,8 @@ def _pipe_count_words(base: Sequence[dict]) -> Tuple[str, str]:
     if fewer:
         by_n: Dict[int, List[str]] = {}
         for f in fewer:
-            by_n.setdefault(counts[f], []).append(_floor_name(f))
-        w += " (" + "; ".join(f"{n} {'each ' if len(fs) > 1 else ''}on {_list_words(fs)}" for n, fs in by_n.items()) + ")"
+            by_n.setdefault(counts[f], []).append(f)
+        w += " (" + "; ".join(f"only {n} on {C.floors_words(sorted(fs, key=_floor_rank))}" for n, fs in by_n.items()) + ")"
     extra = ""
     if more:
         extra = (f"On {_list_words([_floor_name(f) for f in more])}, {_list_words([str(counts[f]) for f in more])} circles are drawn "
@@ -3096,6 +3155,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         who = pipes_title_words(kinds)
         tg = sorted({t for m in base for t in m["_geo"].get("tags") or []})
         tags_ = f"Pipe tag{'s' if len(tg) != 1 else ''} {_list_words(tg)}. " if tg else ""
+        if n_hi == 1 and len(kinds) <= 1:                  # one circle is one pipe, on every floor
+            who = "A pipe" if who in ("Pipes", "Other pipes") else f"A {who[0].lower()}{who[1:-1]}"
         if some:
             who = ("A pipe" if n_hi == 1 else "Pipes") + (", possibly gas," if any("gas" in str(k).lower() for k in kinds) else "")
         in_ = _deepest([e for m in base for e in (m["_geo"].get("measures") or [])])
@@ -3205,7 +3266,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     # where: the typical floors speak for the place (the ground floor names rooms that only it has)
     first = _typical_first(base)
     sd = first[0]["_geo"].get("sides")
-    place = f"{side_phrase(sd, noun)}. {ft[:1].upper() + ft[1:]}."
+    place = f"{_by_number(side_phrase(sd, noun), first[0].get('near_column'))}. {ft[:1].upper() + ft[1:]}."
     sigs = {_signature(m["_geo"].get("sides")) for m in base}
     if len(sigs) > 1:
         seen_sheets = set()
@@ -3428,6 +3489,19 @@ def plan_compared(out: Dict[str, Any], rows: Sequence[dict], track: Optional[str
     return [{"status": "plan_compared", "track": track, "page_ids": sorted(ids)}] if ids else []
 
 
+def _too_small_to_show(limits: Dict[str, dict], compared: Sequence[dict]) -> str:
+    """What "alike" cannot exclude, in inches: the limits of the sheets whose members were compared, each rounded up to a half inch."""
+    sheets = {str(e.get("a_sheet")) for e in compared}
+    mine = [v for k, v in limits.items() if re.sub(r"\.00$", "", str(k)) in sheets and v.get("shift_in") and v.get("size_in")]
+    if not mine:
+        return ""
+
+    def span(k):
+        v = sorted({math.ceil(2 * float(m[k]) - 0.05) / 2 for m in mine})
+        return f"{v[0]:g} in" if len(v) == 1 else f"{v[0]:g} to {v[-1]:g} in, by the sheet"
+    return f". Alike means to within what the drawings can show: a difference in place under about {span('shift_in')}, or in size under about {span('size_in')} (2 in where a column is drawn against other concrete), is not seen"
+
+
 def plan_ledger(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
     """The ledger of the structural columns and walls (lib.plan_member_ledger) as one row to store: its counts, its line, and every member that is not
     drawn alike on the two plans. [] when the structural plans draw none."""
@@ -3437,6 +3511,7 @@ def plan_ledger(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
     if not line:
         return []
     from lib import plan_structure_vs_arch as V
+    line += _too_small_to_show((out or {}).get("limits") or {}, [e for e in es if e["state"] not in (ML.UNTOLD, ML.ONLY_ARCH)])
     # what could not be told, one line for each reason (those told sheet by sheet already are not said twice)
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for e in es:
@@ -3479,6 +3554,8 @@ def differ_words(e: dict) -> str:
     way = {"up": "above", "down": "below", "to the left": "to the left of", "to the right": "to the right of"}.get(str(e.get("way")), "away from")
     if e["state"] == ML.OFF and "reaches out" in str(e.get("reason")):
         said = f"{s_} draws it reaching {off} out of the concrete that {a_} draws there"
+    elif e["state"] == ML.OFF and "one face" in str(e.get("reason")):
+        return f"The two plans do not draw this {what} alike: one face of it stands {off} from where {a_} draws it. The engineer has to say first which is right."
     elif e["state"] == ML.OFF:
         said = f"{s_} draws it {off} {way} where {a_} draws it"
     elif e["state"] == ML.TURNED:
@@ -3502,7 +3579,8 @@ def plan_difference_gaps(out: Dict[str, Any], track: Optional[str]) -> List[dict
     for n in (out or {}).get("not_checked") or []:
         n = n if isinstance(n, dict) else {"why": str(n)}
         why = str(n.get("why") or n.get("reason") or "no reason given").strip().rstrip(".")
-        why = next((w for k, w in _PLAIN_VS if k in why), why)
+        why, bare, more = why.partition("; the architect's plan draws no outline")
+        why = next((w for k, w in _PLAIN_VS if k in why), why) + bare + more
         sheet = re.sub(r"\.00$", "", str(n.get("sheet") or ""))
         lv = [str(x) for x in n.get("levels") or []]
         head = " ".join(x for x in (sheet and f"{sheet}", lv and "(" + V._floors_text(lv) + ")") if x)
@@ -3581,11 +3659,13 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             body = body[:1].upper() + body[1:]
             sents = re.split(r"(?<=\.)\s+", body)
             who_ = f"Column {it['mark']}" if it.get("mark") else "Column"
-            if door and not {"shifted", "stands_out", "turned"} & set(it["differences"]):
+            if door and not V.MOVED & set(it["differences"]):
                 nm = door["what"] if door.get("label") in (None, door["what"]) else f"{door['what']} {door['label']}"
                 title = f"Column drawn bigger than the architect shows, at {nm}"
             elif "shifted" in it["differences"] or "stands_out" in it["differences"]:
                 title = f"{who_} drawn in another place than the architect shows" if "shifted" in it["differences"] else f"{who_} drawn reaching out of the architect's concrete"
+            elif "one_face" in it["differences"]:
+                title = f"{who_} with one face in another place than the architect shows"
             elif "turned" in it["differences"]:
                 title = f"{who_} drawn turned another way than the architect shows"
             elif "not_drawn" in it["differences"]:
@@ -3656,17 +3736,17 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         s_said, a_said = f"the structural plan{' ' + _sheet_plain(s_no) if s_no else ''} draws", f"the architect's plan{' ' + _sheet_plain(a_no) if a_no else ''} draws"
         said = f"{a_said} the concrete tinted orange; {s_said} none here." if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "the concrete tinted orange.")
         detail.append({"label": "In the picture", "value": said[:1].upper() + said[1:]})
-        moved = {"shifted", "stands_out", "turned"} & set(it.get("differences") or []) and el in ("column", "wall")
+        moved = V.MOVED & set(it.get("differences") or []) and el in ("column", "wall")
         place = (f"{core_where} {place_core}" if place_core and place_core not in ("parking", "marked on the picture") else
                  (core_where if not place_core else f"{core_where}, marked on the picture")) + f". {cap}."
         place = re.sub(r"\b[A-Z]{4,}\b", lambda m_: m_.group(0).capitalize(), place)
         views.append(_plain_json({"rank": _plan_rank(it, place), "id": f"plandiff-{track}-{n}", "level": None, "track": track, "a": title, "b": place, "where": place,
-                                  "status": status, "kind": V.KIND, "note": " ".join(story + [d_["value"] for d_ in detail]),
+                                  "status": status, "kind": V.KIND, "element": el, "note": " ".join(story + [d_["value"] for d_ in detail]),
                                   "title": title, "place": place, "story": story[:2], "detail": detail, "per_floor": [], "less_certain_floors": [],
                                   "floors": fl, "floors_text": ft, "crop": crop,
                                   **({"bare_at": [{"centre": x["centre"], "long_in": x["long_in"]} for x in it["stretches"]]} if el == "shear_wall_core" and it.get("stretches") and all(x.get("centre") for x in it["stretches"]) and not doors and not it.get("hits") else {}),
                                   "sheets": it.get("sheets_all") or [s for s in ((it["sheets"].get("structural") if moved else None), it["sheets"]["architectural"]) if s],
-                                  **({"sort": "moved", "off_in": it.get("shift_in") or it.get("out_in")} if moved else
+                                  **({"sort": "moved", "off_in": it.get("shift_in") or it.get("out_in") or (it.get("one_face") or {}).get("in")} if moved else
                                      {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else {}),
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))
     for n_, m in enumerate(out.get("minor") or []):

@@ -566,7 +566,7 @@ def walls_prove(elements: Sequence[dict], arch_sheet: dict, rg: dict) -> dict:
     from lib.plan_registration_confidence import MIN_ANCHOR_FRACTION, MIN_MARGIN
     m, f, n = rg.get("margin"), rg.get("anchor_fraction") or 0.0, rg.get("anchors") or 0
     said = str(rg.get("refused") or "").replace(rg.get("evidence_refused") or "\0", "")          # what the corners say, not what plan_align adds
-    near_miss = all(re.match(r"registration not confident: |drawn at \d", w.strip()) for w in said.split(";") if w.strip())
+    near_miss = all(re.match(r"registration not confident: |drawn at \d", w.strip()) or w.strip().endswith(AL.COLUMNS_APART) for w in said.split(";") if w.strip())
     if rg.get("usable") or rg.get("turned") or rg.get("dx") is None or m is None or not near_miss or n < 3 * PS.reg.MIN_ANCHORS or m < NEAR_MARGIN or f < NEAR_FRACTION \
             or (m < MIN_MARGIN and f < MIN_ANCHOR_FRACTION):
         return rg
@@ -584,7 +584,7 @@ def walls_prove(elements: Sequence[dict], arch_sheet: dict, rg: dict) -> dict:
     here, there = wall_share(faces, aw, d), wall_share(faces, aw, rg["second_peak"])
     if apart > WALLS_SAME_PT or here < WALLS_PROVE_SHARE or here < WALLS_PROVE_RATIO * there or (away and away[0][0] > WALLS_AWAY_MAX * best[0][0]):
         return rg
-    return dict(rg, usable=True, refused=None, confirmed_by="walls", max_in=float(rg.get("max_in") or 0.0) + PS.inches(apart), walls_apart_pt=round(apart, 1),
+    return dict(rg, usable=True, refused=None, confirmed_by="walls", corners_in=rg.get("max_in"), max_in=float(rg.get("max_in") or 0.0) + PS.inches(apart), walls_apart_pt=round(apart, 1),
                 walls_here=round(here, 4), walls_there=round(there, 4))
 
 
@@ -703,6 +703,9 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
               wall_share_second=wc["wall_share_second"], wall_length_pt=wc["wall_length_pt"],
               wall_check=wc["ok"], wall_check_kind=wc.get("wall_check_kind"), fit_kinds=wc.get("fit_kinds"),
               **{k: wc[k] for k in WITNESS_KEYS if wc.get(k)})
+    if wc["ok"] and wc.get("witness") == AL.LOT and rg.get("corners_in") is not None:
+        # the lot, a third reading, comes to lie where the corners put it: what the walls differ by is their finish, and no error of the line-up
+        rg["max_in"] = max(float(rg["corners_in"]), float(rg["lot"]["off_in"]))
     if wc["ok"] and wc.get("doubt_in"):
         doubt = wc["doubt_in"]
         rg.update(doubt_in=doubt, lined_up=f"lined up to within about {math.ceil(doubt - 0.05)} in")
@@ -713,6 +716,26 @@ def with_wall_check(registration: dict, wc: dict) -> dict:
         rg["refused"] = "; ".join(x for x in (rg.get("refused"), f"wall check: {wc['why']}") if x)
         rg["usable"] = False
     return rg
+
+
+#: the columns say to the inch where a sheet lies when at least this many of them, and this share, stand on the architect's own; and this many
+#: times as many stand only here as stand only at the rival
+COLUMNS_SAY, COLUMNS_SAY_SHARE, COLUMNS_SAY_RATIO = 6, 0.6, 3.0
+
+
+def _columns_rule_out(posts: Sequence[tuple], boxes: Sequence[tuple], rival) -> bool:
+    """Whether the columns show that the sheet does not lie at `rival` (inches from the chosen offset), a few inches away. The walls say WHICH plan it
+    is, and one long wall that the architect draws in another place fits the rival better: that is a difference between the two plans and no doubt
+    about the line-up, when the columns stand on his to the inch here and not there. (Asked only about a place the walls have accepted.)"""
+    his = [b for b in boxes if _is_post(b)]
+    if len(posts) < COLUMNS_SAY or not his:
+        return False
+    C, T = np.array([m[0] for m in posts]), np.array([[m[2], m[3]] for m in posts])
+    B, S = np.array([b[0] for b in his]), np.array([[b[2], b[3]] for b in his])
+    alike = np.abs(T[:, None, :] - S[None, :, :]).max(-1) <= BODY_TOL_IN
+    here = ((np.linalg.norm(C[:, None, :] - B[None, :, :], axis=-1) <= BODY_TOL_IN) & alike).any(1)
+    there = ((np.linalg.norm(C[:, None, :] - np.asarray(rival, dtype=float) - B[None, :, :], axis=-1) <= BODY_TOL_IN) & alike).any(1)
+    return bool(here.sum() >= max(COLUMNS_SAY, COLUMNS_SAY_SHARE * len(posts)) and (here & ~there).sum() >= max(COLUMNS_SAY, COLUMNS_SAY_RATIO * (there & ~here).sum()))
 
 
 def wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict) -> dict:
@@ -765,7 +788,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
     k = scale_of(registration)
     rot = int(registration.get("rotation") or 0)
     lot = None
-    if "walls" in fit and registration.get("lot"):
+    if registration.get("lot") and ("walls" in fit or ask_lot):
         # the walls that gave the offset cannot vouch for it: the lot can, and with it they may be compared with its rivals
         real = float(registration["lot"]["ppi"])
         d_in = np.array([registration["dx"], registration["dy"]], dtype=float) / real
@@ -893,7 +916,12 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
         out["why"] = (f"{held / 12:.0f} of {wall_in / 12:.0f} ft of the structure's walls stand in the architect's walls at this "
                       "offset" + ("; its columns do, but every floor and a building on the same grid has those" if len(used_kinds) > 1 else ""))
     elif len(bad) and far[bad].max() <= bound + 0.05 and w @ mine >= MIN_WON_IN:
-        out.update(ok=True, doubt_in=round(float(far[bad].max()), 3), doubt_paper_in=round(float(far[bad].max()) * ppi / PS.PT_PER_INCH, 3))
+        open_ = [j for j in bad.tolist() if not _columns_rule_out([m for m in placed if _is_post(m)], boxes, shifts[j + 1])]
+        out.update(ok=True)
+        if open_:
+            out.update(doubt_in=round(float(far[open_].max()), 3), doubt_paper_in=round(float(far[open_].max()) * ppi / PS.PT_PER_INCH, 3))
+        else:
+            out["settled_by"] = "columns"
     elif len(bad):
         j = int(bad[np.argmax(lost[bad] - won[bad])])
         sx, sy = shifts[j + 1]
@@ -2368,6 +2396,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     near = walls_prove([e for e in got["elements"] if (e.get("attrs") or {}).get("drawn_as") != "below"], asheet, rg)
                     if near.get("usable"):
                         rg = AL.rechecked(near, asheet, ssheet)
+                if rg.get("usable") and not rg.get("lot"):            # whichever way the sheet was placed, the lot can speak for its place
+                    rg["lot"] = AL.lot_at(asheet, ssheet, rg)
                 if basis:
                     rg["basis"] = basis
                 # the independent check reads the A plan's wall bodies: the wall reader is slow, so only for a placed pair

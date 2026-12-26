@@ -425,6 +425,37 @@ def _sleeve_name(hole_rows: Sequence[dict]) -> str:
     return f"the sleeve plan ({', '.join(names[:2])})" if names else "the sleeve plan"
 
 
+def _maybe_items(sh: _Sheet, floor: str) -> List[dict]:
+    """Circles of the plumbing plan that the app could not read, with their middle inside a concrete column or wall: what they are is not known, so each
+    concrete member gets one place to check on site. Without it a pipe drawn with another pen than its neighbours is lost without a word."""
+    row = sh.row
+    round_ = [s for k in ("unread", "unproven", "other_at") for s in row.get(k) or () if s.get("at_arch") and not s.get("kind") and 2 * float(s["r"]) <= DRAIN_MAX_IN * sh.ppi]
+    known = [s["at_arch"] for s in row["symbols"] if s.get("at_arch")]
+    round_ = [s for n, s in enumerate(round_) if not any(math.dist(s["at_arch"], q) <= Y.SAME_CENTRE_PT for q in known + [p["at_arch"] for p in round_[:n]])]
+    out: List[dict] = []
+    if not round_:
+        return out
+    for e in _elements(sh.ctx, sh.track, sh.a_pid, floor):
+        if e["element"] not in ("column", "shear_wall"):
+            continue
+        poly = e["polygon_a"]
+        xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+        hit = [s for s in round_ if min(xs) <= s["at_arch"][0] <= max(xs) and min(ys) <= s["at_arch"][1] <= max(ys) and C.point_in_poly(tuple(s["at_arch"]), poly)]
+        for g in _clusters(hit, X.ONE_PLACE_IN * sh.ppi):
+            n, noun = len(g), X._STRUCT_WORD[e["element"]]
+            member = noun + (f" {e['tag']}" if e.get("tag") else "")
+            x, y = _middle(g)
+            crop = sh.picture(g)
+            crop["member"] = [[round(q[0], 1), round(q[1], 1)] for q in poly]
+            out.append({"kind": "unread circles", "with": "concrete", "x": x, "y": y, "sheet": sh, "floors": [floor], "symbols": g, "member": member, "args": dict(
+                title=f"{_s(n, 'circle')} that may be {'a pipe' if n == 1 else 'pipes'}, drawn inside a concrete {noun}",
+                story=[f"{sh.p_no} draws {'a circle' if n == 1 else f'{n} circles'} inside a concrete {member}. The app could not read what {'it is' if n == 1 else 'they are'}.",
+                       f"Find out from the plumber whether {'it is a pipe' if n == 1 else 'they are pipes'}. If so, the engineer has to approve a hole there before pouring."],
+                status=M.SITE, rank=M.STRUCTURE, crop=crop, sheets=[row.get("plumbing_sheet"), row.get("arch_sheet"), _no((e.get("s_sheet") or {}).get("sheet_number"))],
+                detail=[("Concrete", member), ("Drawn", "with its middle inside the concrete" if n == 1 else "with their middles inside the concrete")] + sh.why_site())})
+    return out
+
+
 def _hole_word(symbols: Sequence[dict]) -> str:
     return " or ".join(dict.fromkeys(HOLE_WORD[s["system"]] for s in symbols))
 
@@ -444,12 +475,17 @@ def _with_concrete(sh: _Sheet, place: dict, lost: Sequence[Tuple[dict, dict]], p
                                        + (f"; the nearest is {_span(near)} away" if near else "") + ("; " + _maybe_words(none).lower().rstrip(".") if _maybe_words(none) else ""))]
     if not [g for g in none if not g.get("maybe")]:
         return
-    if args["story"][1].endswith(SMALL_OVERLAP):
+    small = args["story"][1].endswith(SMALL_OVERLAP)
+    if small:
         args["detail"].append(("Overlap with the concrete", SMALL_OVERLAP))
     if sh.lined:
         args["status"] = M.FLAG
     args["story"] = [args["story"][0], "The sleeve plan shows no hole for it either. "
                      + ("Flag for engineer review" if sh.lined else "Check on site and ask the engineer") + " before pouring."]
+    if small:                                                      # the missing hole is the engineer's; the concrete by itself would be a check on site
+        args["title"] = args["title"].replace(" against ", ": no hole for it, close to ", 1) if len(symbols) == 1 else args["title"].replace(" against ", ": no hole for them, close to ", 1)
+        args["story"][1] = (f"The sleeve plan shows no hole for {'it' if len(symbols) == 1 else 'them'}: " + ("flag for engineer review" if sh.lined else "check on site and ask the engineer")
+                            + f" before pouring. Its overlap with the concrete is {SMALL_OVERLAP}")
 
 
 def _sleeve_items(sh: _Sheet, floor: str, arch: Optional[List[dict]], at_concrete: Sequence[dict] = ()
@@ -912,6 +948,13 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
             continue
         if track not in tracks:
             tracks.append(track)
+        strange = [s for k in ("unread", "unproven", "other_at") for s in row.get(k) or () if s.get("at_arch") and not s.get("kind")]
+        if strange and not row.get("placement_refused") and (track, str(row.get("plumbing_page_id")), str(row.get("arch_page_id"))) in lined \
+                and row.get("level") != C.BELOW_SLAB_LEVEL:
+            on = _floors(row)
+            loose_sheet = _Sheet(ctx, row, on)
+            for f in on:
+                found += _maybe_items(loose_sheet, f)
         if not row["symbols"] and not row.get("unread"):
             continue
 

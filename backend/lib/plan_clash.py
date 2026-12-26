@@ -1900,6 +1900,8 @@ def item_view(it: dict) -> Dict[str, Any]:
             "structure_note": it.get("structure_note")}
         if it.get("plans_differ"):
             extra["plans_differ"] = it["plans_differ"]
+        if it.get("near_column"):
+            extra["near_column"] = it["near_column"]
     if it.get("concrete"):
         extra["same_place_key"] = repr((it.get("track"), d["b"], _status_of(it), kind, it.get("system"), tuple(sorted(
             (e.get("what"), str(e.get("system")), str(e.get("size")), round(float(e.get("x", 0)) / 12.0), round(float(e.get("y", 0)) / 12.0))
@@ -2093,6 +2095,7 @@ def _item_order(i: dict) -> Tuple:
     fl = i.get("floors") or [str(i.get("floor"))]
     return ({STATUS_WITHIN: 1, STATUS_DIFF: 2}.get(i.get("status"), 0), i.get("rank", 1),
             0 if i.get("sort") == "moved" else 1,                  # where a column stands comes before what size it is
+            -round(float(i.get("off_in") or 0)) if i.get("status") == STATUS_DIFF else 0,          # and the larger difference before the smaller
             min((int(f) if str(f).isdigit() else 99) for f in fl),
             -len(fl), str(i.get("title") or ""))
 
@@ -2127,9 +2130,16 @@ def _open_places(not_checked: Sequence[dict], track: Optional[str] = None) -> in
                and (track is None or not n.get("track") or str(n.get("track")) == track))
 
 
-def _headline(items: List[dict], spots: int = 0) -> Optional[str]:
-    """The list in one line. `spots`: the places of _open_places, which are not items and are never left out of the line."""
-    see = f"{spots} {'more ' if items else ''}place{'s' if spots != 1 else ''} to check on site"
+def _apart(inconsistencies: Sequence[dict], track: Optional[str] = None) -> int:
+    """How many things two drawings of the set show differently, kept in a list of their own; one under the drawing's own size limit is not counted."""
+    return sum(1 for r in inconsistencies if not r.get("small") and (track is None or not r.get("track") or str(r.get("track")) == track))
+
+
+def _headline(items: List[dict], spots: int = 0, apart: int = 0) -> Optional[str]:
+    """The list in one line. `spots`: the places of _open_places, and `apart`: the drawings that do not match (_apart); neither are items, and
+    neither is left out of the line."""
+    see = (f"{spots} area{'s' if spots != 1 else ''} the app could not name to check on site" if items else
+           f"{spots} place{'s' if spots != 1 else ''} to check on site")
     if not items and spots:
         return f"Nothing found yet, {see}"
     if not any(i.get("floors") for i in items):
@@ -2147,11 +2157,12 @@ def _headline(items: List[dict], spots: int = 0) -> Optional[str]:
     if dif:
         parts.append(f"{dif} where the two plans differ")
     more = sum(1 for i in items if i.get("more"))
-    if more:
-        parts.append(f"{more} of them under \u201cmore\u201d")
     if spots:
         parts.append(see)
-    return ", ".join(parts) or "nothing to check"
+    if apart:
+        parts.append(f"{apart} other difference{'s' if apart != 1 else ''} between drawings, listed lower down")
+    line = ", ".join(parts) or "nothing to check"
+    return line + (f". {more} of these places {'are' if more != 1 else 'is'} under \u201cMore places\u201d" if more else "")
 
 
 def _inconsistency_lines(inc: List[dict]) -> List[dict]:
@@ -2191,6 +2202,11 @@ def _moved_pipe_line(rows: List[dict]) -> Dict[str, Any]:
             "note": plain + f" Distance: {off:g} in." + (" The pieces drawn at that place are not listed as a clash of their own.")}
 
 
+def _picture_key(n: dict) -> Optional[str]:
+    from lib.plan_clash_concrete import picture_key
+    return picture_key({"what": n.get("what"), "crop": n["crop"]}) if (n.get("crop") or {}).get("box") else None
+
+
 def _unread_view(n: dict) -> Dict[str, Any]:
     """One place of concrete the app could not read, as the list shows it: its floors, its place, what crosses it and the
     picture's box."""
@@ -2201,7 +2217,7 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
-            "crosses": bool(n.get("crosses")), **({"places": n["places"]} if n.get("places") else {})}
+            "crosses": bool(n.get("crosses")), **({"picture_key": _picture_key(n)} if _picture_key(n) else {}), **({"places": n["places"]} if n.get("places") else {})}
 
 
 def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
@@ -2239,7 +2255,7 @@ def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
     out = _route_payload(rows)
-    h = _headline(out.get("items") or [], _open_places(out.get("not_checked") or [])) if out.get("status") == "ready" else None
+    h = _headline(out.get("items") or [], _open_places(out.get("not_checked") or []), _apart(out.get("inconsistencies") or [])) if out.get("status") == "ready" else None
     if h:
         out["summary"]["headline"] = h
     if h or out.get("status") == "ready" and not out.get("items") and out.get("floors"):       # an empty list of a concrete set speaks as plainly as a full one
@@ -2294,11 +2310,12 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared", "plan_ledger")]
     from lib import plan_clash_titles
     items = _order_items(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN))
-    from lib.plan_clash_concrete import picture_words
-    for it in items:
-        said = picture_words(it.get("crop"))
-        if said and not any(d.get("label") == "Picture" for d in it.get("detail") or []):
-            it["detail"] = list(it.get("detail") or []) + [{"label": "Picture", "value": said}]
+    from lib.plan_clash_concrete import picture_key
+    for it in [p for i in items for p in (i, *(i.get("places") or ()))]:
+        said = picture_key(it) if (it.get("crop") or {}).get("box") else None
+        if said:                                                   # said right under the picture, so not once more behind the tap
+            it["picture_key"] = said
+            it["detail"] = [d for d in it.get("detail") or [] if d.get("label") != "In the picture"]
     sm = summ.get("summary") or {}
     from lib import plan_clash_pages as _P
     pipe_nc, rest_nc = _P.pipe_lines(nc)
@@ -2316,7 +2333,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
                         "sensitivity": _close_places(sm.get("sensitivity"))},
             "items": items,
             "inconsistencies": _inconsistency_lines(inc) + [
-                {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"],
+                {"id": n_["id"], "level": None, "track": n_.get("track"), "where": n_["place"], "small": True,
                  "plain": " ".join(n_["story"][:1]), "note": f"{n_['title']}: " + " ".join(n_["story"][:1]) + (" This is counted here and not listed above: another symbol is drawn over the architect's column, so no size was compared."
                                                                       if n_.get("joined") else
                                                                       " The sizes are less than 4 inches apart and no door, window or parking space is reached, so it is counted here and not listed above.")}
@@ -2352,7 +2369,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     tr_ = sorted({str(i.get("track")) for i in items if i.get("track") is not None}
                  | {str(n["track"]) for n in out_nc if n.get("track") is not None and _open_places([n])})
     if len(tr_) > 1 and (any(i.get("floors") for i in items) or _open_places(out_nc)):       # concrete lists only: a steel list's payload is unchanged
-        payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t], _open_places(out_nc, t)) for t in tr_}
+        payload["summary"]["headline_by_track"] = {t: _headline([i for i in items if str(i.get("track")) == t], _open_places(out_nc, t), _apart(payload["inconsistencies"], t)) for t in tr_}
         sbt = sm.get("sensitivity_by_track") or {}
         payload["summary"]["sensitivity_by_track"] = {t: _close_places(v) or 0 for t, v in sbt.items()}
     # NOTHING WAS COMPARED (lib.plan_empty) is said instead of an empty list, never instead of a place another check found
@@ -2451,7 +2468,10 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     ws.append(["Drawings", " and ".join(SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
     ws.append(["Note", PROBLEMS_MEANING + " An engineer decides; this list only points."])
-    for r in range(2, 6):
+    sm_ = payload.get("summary") or {}
+    for t, line in (sm_.get("headline_by_track") or ({None: sm_["headline"]} if sm_.get("headline") else {})).items():
+        ws.append(["In short", line + (f" ({SET_NAME[which_set(t)]})" if t else "")])
+    for r in range(2, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     for u in (payload.get("summary") or {}).get("unread_lines") or []:
         ws.append(["Not all read", f"{u['text']} ({SET_NAME[which_set(u.get('track'))]}). This list is not complete."])
@@ -2507,6 +2527,17 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.column_dimensions[col].width = w
 
 
+def _level_words(level: Any) -> Any:
+    """"Floor 1", "Floors 1 and 2", "Roof": the workbook's floor column never shows the program's own name of a level."""
+    if not level:
+        return level
+    names = re.findall(r"\d+", str(level)) if re.fullmatch(r"FLOORS?_\d+(?:_(?:AND|TO)_\d+|_\d+)*", str(level)) else None
+    if names and "_TO_" in str(level) and len(names) == 2:
+        names = [str(n) for n in range(int(names[0]), int(names[1]) + 1)]
+    words = floors_words(names) if names else str(level).replace("_", " ").lower() if re.fullmatch(r"[A-Z0-9_]+", str(level)) else str(level)
+    return words[:1].upper() + words[1:]
+
+
 def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: str = "") -> bytes:
     """The same list as a workbook: Items (flags and within tolerance), Drawing inconsistencies, Not checked."""
     import io
@@ -2529,18 +2560,18 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in _places(payload.get("items") or []):
-        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), set_of(it["track"]), it["level"],
+        ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), set_of(it["track"]), _level_words(it["level"]) or _level_words(it.get("floors_text")),
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
     w2 = wb.create_sheet("Details - Inconsistencies")
     w2.append(["Drawings", "Level", "Where", "Note"])
     for it in payload.get("inconsistencies") or []:
-        w2.append([set_of(it["track"]), it["level"], it["where"], it["note"]])
+        w2.append([set_of(it["track"]), _level_words(it["level"]), it["where"], it["note"]])
     from lib import plan_clash_pages as _P
     w3 = wb.create_sheet("Details - Not checked")
     w3.append(["What", "Why", "Drawings", "Level"])
     for n in payload.get("not_checked") or []:
         # a line that says the same in plain words stands for a reason written for the program
-        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], set_of(n.get("track")), n.get("level")])
+        w3.append([n["what"], n["line"] if n.get("line") and _P.is_program(n["why"]) else n["why"], set_of(n.get("track")), _level_words(n.get("level"))])
     sheets = [ws, w2, w3]
     if payload.get("sheets_compared"):
         w5 = wb.create_sheet("Details - Drawings")
@@ -2557,7 +2588,7 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
         w4 = wb.create_sheet("Details - What was checked")
         w4.append(["Floor", "Where", "Checked", "Not checked"])
         for c in payload["coverage"]:
-            w4.append([c["level"] + (" (typical: counted for floors " + ", ".join(c["typical_floors"]) + ")"
+            w4.append([_level_words(c["level"]) + (" (typical: counted for floors " + ", ".join(c["typical_floors"]) + ")"
                                      if c.get("typical_floors") else ""), c["where"],
                        "; ".join(c.get("checked") or []), "; ".join(c.get("not_checked") or [])])
         sheets.append(w4)
@@ -2711,6 +2742,8 @@ def more_checks(result: Dict[str, Any], *, structure: Iterable[dict] = (), plumb
         from lib import plan_clash_lifts
         result["plan_differences"] = plan_clash_lifts.said_once(rows, L1.join_over_floors(shown, frame, floors_words), ctx.scales) + [r for r in pd_ if r not in shown]
     from lib import plan_clash_floors as F
+    from lib import plan_clash_marks
+    plan_clash_marks.locate(result, rows, plan_clash_marks.Columns(ctx.structure, ctx.scales))
     for r in rows:
         if r.get("crop"):
             r["crop"] = M.own_scale(r["crop"], ctx.page_scale)

@@ -850,6 +850,10 @@ UNPROVEN = "nothing on the plans shows whether it is a pipe or a drain"
 LARGER = "drawn larger than the pipes with round tags, and the app could not read a name there"
 
 
+#: a round shape that is counted, not read: where it stands is kept, because it may stand in concrete
+OTHER_ROUND = "drawn with another pen or size than the pipes with round tags"
+
+
 def _alone(c, why) -> List[Dict[str, Any]]:
     return [{"text": c["labels"][i]["text"], "x": round((c["labels"][i]["box"][0] + c["labels"][i]["box"][2]) / 2, 2),
              "y": round((c["labels"][i]["box"][1] + c["labels"][i]["box"][3]) / 2, 2), "why": w} for i, w in sorted(why.items())]
@@ -869,22 +873,23 @@ def _name_flat(c, pens, sizes, pen_from, tag_inks) -> Dict[str, Any]:
     symbols = [_labelled(rings[j], c["labels"][i]) for j, i in sorted(got.items())]
     named = set(got)
     sizes = list(sizes) + [rings[j]["r"] for j in named]
-    unread, other = [], 0
+    unread, other_at = [], []
     for j, r in enumerate(rings):
         if j in named:
             continue
         if _sized(r["r"], sizes):
             unread.append(_left(r, NOT_READ))
         elif sizes and r["r"] >= MAYBE_SIZE * min(sizes):
-            other += 1
+            other_at.append(r)
     inks, read = {i for i, _w in pens}, [(r["x"], r["y"], r["r"], None, None) for r in rings] + list(c["claimed"])
     # exactly a pipe's size in another colour: perhaps the pipes of another system
-    other += sum(1 for r in _merged([r for r in c["rings"] if r["ink"] not in inks and _sized(r["r"], sizes) and not _pale(r["ink"], inks)])
+    other_at += (r for r in _merged([r for r in c["rings"] if r["ink"] not in inks and _sized(r["r"], sizes) and not _pale(r["ink"], inks)])
                  if not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
     # every circle in the plumbing ink and another line width: a thin vent, a large drain, a meter. A dot is not worth a word
-    other += sum(1 for r in _merged([r for r in c["rings"] + c["large"] if r["ink"] in inks and not _of_pen(r, pens)])
+    other_at += (r for r in _merged([r for r in c["rings"] + c["large"] if r["ink"] in inks and not _of_pen(r, pens)])
                  if sizes and r["r"] >= MAYBE_SIZE * min(sizes) and not any(math.hypot(x - r["x"], y - r["y"]) <= max(q, r["r"]) for x, y, q, _w, _l in read))
-    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": other, "unproven": [], **base}
+    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": len(other_at), "other_at": [_left(r, OTHER_ROUND) for r in other_at],
+            "unproven": [], **base}
 
 
 #: a layer that is no pipe layer by its name's form but carries pipes by its words (PLUMB-VENT, P-SAN)
@@ -902,7 +907,7 @@ def _fits(lb, c) -> bool:
 
 
 def _name_layered(c, sizes) -> Dict[str, Any]:
-    symbols, unread, other, unproven = [], [], c.get("tanks") or 0, []
+    symbols, unread, other_at, unproven = [], [], [], []
     drains = [dict(d, systems=[d["system"]]) for d in c["drains"]]
     drawn = drains + c["open_drains"]
     pipes = [dict(r, systems=sorted(r["systems"])) for r in _with_large(_merged(c["rings"]), [o for o in c["large"] if o["on_pipe"]])
@@ -911,7 +916,7 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
     more = [dict(o, systems=[]) for o in _merged([o for o in c["large"] if not o["on_pipe"]]) if not any(_one_symbol(o, s) for s in seen)]
     # a pipe that turns down is drawn as a circle with a gap: at a pipe's size it is told, a smaller one is an elbow of a run
     usual = _usual(sizes)
-    other += sum(1 for r in _merged([r for r in c["part_rings"] if _sized(r["r"], usual)]) if not _is_claimed(r, c["claimed"])
+    other_at += (r for r in _merged([r for r in c["part_rings"] if _sized(r["r"], usual)]) if not _is_claimed(r, c["claimed"])
                  and not any(_one_symbol(r, s) for s in drawn + pipes))
     rings = drains + pipes + more
     got, why = _assign(c["labels"], rings, _others(c), _fits)
@@ -927,12 +932,12 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
             if not c["pipe_layers"]:
                 unproven.append(_left(r, UNPROVEN))
             elif _PIPE_WORDS.search(r["layer"]):
-                other += 1
+                other_at.append(r)
         elif sizes and not _sized(r["r"], sizes):
             if r["r"] > max(sizes):
                 unread.append(_left(r, LARGER))
             else:
-                other += 1
+                other_at.append(r)
         elif not sizes:
             unread.append(_left(r, NOT_READ))
         elif not r["systems"]:
@@ -940,7 +945,8 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
         else:
             s = r["systems"]
             symbols.append(dict(_sym(r, PIPE, s[0] if len(s) == 1 else None, None, "layer"), systems=s))
-    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": other, "unproven": unproven, "tags": c["tags"],
+    return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": (c.get("tanks") or 0) + len(other_at),
+            "other_at": [_left(r, OTHER_ROUND) for r in other_at], "unproven": unproven, "tags": c["tags"],
             "tags_lost": c["tags_lost"], "read_from": "layers", "pen": None, "pen_from": None}
 
 
@@ -955,7 +961,7 @@ def row(base: Dict[str, Any], found: Dict[str, Any], place, k: float = 1.0) -> D
             s = dict(s, r=round(float(s["r"]) * k, 2))
         return dict(s, at_arch=None if place is None else [round(v, 2) for v in place(s["x"], s["y"])])
     return {**base, "record_type": RECORD_TYPE, "row_version": ROW_VERSION, **found,
-            **{k: [at(s) for s in found[k]] for k in ("symbols", "unread", "unproven")}}
+            **{k: [at(s) for s in found.get(k) or ()] for k in ("symbols", "unread", "unproven", "other_at")}}
 
 
 __all__ = ["RECORD_TYPE", "LABELS", "norm", "printed_labels", "candidates", "name_symbols", "row", "VENT", "ROOF_DRAIN", "OVERFLOW", "FLOOR_DRAIN",

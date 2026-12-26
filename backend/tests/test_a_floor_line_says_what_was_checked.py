@@ -189,8 +189,8 @@ def baily():
 
 def test_one_line_says_which_floors_and_what_every_floor_lacks():
     got = F.summarise(baily(), "ducts, sprinklers, rebar, pipe heights")
-    assert got["line"] == ("Checked: floors 2 to 7. Checked in part: floor 1 and the roof. "
-                           "Not checked: ducts, sprinklers, rebar, pipe heights. On every floor: beam and wall marks not cross-checked.")
+    assert got["line"] == ("Pipes compared with columns and walls: floors 2 to 7. Pipes compared with columns and walls in part: floor 1 and the roof. "
+                           "Not part of this check: ducts, sprinklers, rebar, pipe heights. On every floor: beam and wall marks not cross-checked.")
 
 
 def test_equal_floors_are_one_line_and_a_shared_gap_is_not_repeated():
@@ -204,12 +204,12 @@ def test_equal_floors_are_one_line_and_a_shared_gap_is_not_repeated():
 def test_a_floor_not_checked_is_named_and_never_counted_as_checked():
     rows = [frow("1"), frow("2"), dict(frow("3", status=F.NOT_CHECKED), reasons=["no structural plan for this floor"])]
     got = F.summarise(rows, "ducts")
-    assert got["line"] == "Checked: floors 1 and 2. Not checked: floor 3, ducts."
-    assert got["groups"][-1] == {"status": F.NOT_CHECKED, "text": "Floor 3: NOT CHECKED. No structural plan for this floor."}
+    assert got["line"] == "Pipes compared with columns and walls: floors 1 and 2. Pipes not compared with columns and walls: floor 3. Not part of this check: ducts."
+    assert got["groups"][-1] == {"status": F.NOT_CHECKED, "text": "Floor 3: pipes NOT CHECKED against columns and walls. No structural plan for this floor."}
 
 
 def test_one_floor_alone_shares_nothing():
-    assert F.summarise([frow("1", [MARKS])], "ducts")["line"] == "Checked in part: floor 1. Not checked: ducts."
+    assert F.summarise([frow("1", [MARKS])], "ducts")["line"] == "Pipes compared with columns and walls in part: floor 1. Not part of this check: ducts."
 
 
 @pytest.mark.parametrize("seed", range(60))
@@ -231,7 +231,7 @@ def test_every_floor_is_in_exactly_one_list_and_a_gap_of_its_own_is_in_part(seed
         span = re.match(r"floors (\d+) to (\d+)", t)
         return {str(n) for n in range(int(span[1]), int(span[2]) + 1)} if span else set(re.findall(r"\d+", t))
     for x in rows:
-        head = "Not checked" if x["status"] == F.NOT_CHECKED else ("Checked in part" if set(x["gaps"]) - shared else "Checked")
+        head = "Pipes not compared with columns and walls" if x["status"] == F.NOT_CHECKED else ("Pipes compared with columns and walls in part" if set(x["gaps"]) - shared else "Pipes compared with columns and walls")
         assert x["floor"] in named(head), (got["line"], x)
     assert len(got["groups"]) <= len(rows)
 
@@ -242,7 +242,7 @@ def test_the_payload_carries_the_summary_and_drops_the_roof_row_its_floor_line_c
     summ = {"record_type": "clash_summary", "emit_version": C.EMIT_VERSION, "computed_at": "2026-12-23T00:00:00+00:00",
             "summary": {}, "limits": [{"what": "the roof", "why": "x"}]}
     pay = C.route_payload(rows + [summ])
-    assert pay["floor_summary"][0]["line"].startswith("Checked: floor 1. Checked in part: the roof.")
+    assert pay["floor_summary"][0]["line"].startswith("Pipes compared with columns and walls: floor 1. Pipes compared with columns and walls in part: the roof.")
     assert [g["track"] for g in pay["floor_groups"]] == ["t", "t"]
     pay = C._drop_said_twice(dict(pay, not_checked=[{"what": "The roof"}, {"what": "Ducts"}, {"what": "other"}]))
     assert [n["what"] for n in pay["not_checked"]] == ["other"]

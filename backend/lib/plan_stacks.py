@@ -95,16 +95,19 @@ ROW_VERSION = 2
 #: "X-(24X36)-(P-200) Sanitary & Storm Notes|P-TEXT".
 _XREF_LAYER = re.compile(r"\||^XREF\b|^X-", re.I)
 #: The pipe a stack is: a circle on one of these is the pipe seen end-on.
-PIPE_LAYER = re.compile(r"^P-PIPE-", re.I)
+#: Two ways of naming it: the pipe first and what it carries after ("P-PIPE-SSWR"), and the national CAD standard's, what it
+#: carries first and the pipe after ("P-SANR-PIPE", "P-SANR-VENT", "P-DOMW-CPIP", "P-STRM-RISR").
+PIPE_LAYER = re.compile(r"^P-(?:PIPE-|(?!ANNO|PIPE)[A-Z]{3,4}-(?:PIPE|VENT|[CHR]PIP|RISR)(?![A-Z]))", re.I)
 
 #: What the pipe layer says the pipe carries. First match wins.
 _LAYER_SYSTEM = (
     (re.compile(r"SSWR-VENT", re.I), "vent"),
-    (re.compile(r"SSWR", re.I), "sanitary"),
+    (re.compile(r"^P-[A-Z]{3,4}-VENT(?![A-Z])|^P-VENT-", re.I), "vent"),
+    (re.compile(r"SSWR|^P-SAN[RA]?-", re.I), "sanitary"),
     (re.compile(r"STRM", re.I), "storm"),
-    (re.compile(r"DOMH-RCRC", re.I), "hot water return"),
-    (re.compile(r"DOMH", re.I), "hot water"),
-    (re.compile(r"DOMC|-CW-", re.I), "cold water"),
+    (re.compile(r"DOMH-RCRC|-RPIP(?![A-Z])", re.I), "hot water return"),
+    (re.compile(r"DOMH|-HPIP(?![A-Z])", re.I), "hot water"),
+    (re.compile(r"DOMC|-CW-|-CPIP(?![A-Z])", re.I), "cold water"),
     (re.compile(r"NGAS|GAS", re.I), "gas"),
 )
 #: What the tag's letter says the stack is (P-001.00's legend; on the PL

@@ -252,7 +252,8 @@ def test_members_of_a_sheet_that_was_not_compared_are_in_the_ledger_with_the_rea
     lines = [r["line"] for r in X.plan_ledger(out, "t") if r["status"] == "plan_not_checked"]
     assert len(lines) == 2 and all(n.startswith("1 column on S-103, counted on each floor, was not compared with the architect's plan: ") for n in lines)
     assert any("could not be lined up" in n and "Measure on site" in n for n in lines)
-    assert X.plan_ledger(out, "t")[-1]["line"] == "6 columns, counted on each floor: 4 drawn alike on both plans and 2 could not be told"
+    line = X.plan_ledger(out, "t")[-1]["line"]
+    assert line.startswith("6 columns, counted on each floor: 4 drawn alike on both plans and 2 could not be told. Alike means to within ") and line.endswith(" is not seen")
 
 
 def test_a_column_beside_its_neighbour_is_not_the_neighbour():
