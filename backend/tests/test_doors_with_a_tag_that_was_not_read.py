@@ -282,3 +282,207 @@ def test_a_mark_with_no_door_beside_a_door_with_no_tag_leaves_no_sure_number(tmp
     assert not [w for w in got.order if "no tag" in w], got.order
     assert _sure(got, "D1 door") == 4, (got.order, got.left)
     assert _sure(got, "D2 door") == 2 or _said(got, "D2"), got.left
+
+
+# ── 4. the same letters name the walls ───────────────────────────────────────
+
+def _bubble(s, x, words, off=26, shape="circle", to=0.0):
+    """A wall's type: the letter in an outline, with a line from it to the wall's face at `x`."""
+    r = (10 if shape == "circle" else 6.25) / s.ppi
+    s.box(x, off, words, shape=shape)
+    s.line((x, off - r), (x, to), "note", 0.25)
+
+
+def _on_the_leaf(s, w, mark, **how):
+    """A door open 30 degrees with its mark printed small on the leaf."""
+    s.door(w, deg=30, **how)
+    a = math.radians(30)
+    s.text(0.5 * w * math.cos(a), 0.5 * w * math.sin(a), mark, 5)
+
+
+@pytest.mark.parametrize("turn", [0, 90])
+@pytest.mark.parametrize("shape", ["circle", "box"])
+def test_a_letter_with_a_line_to_a_wall_counts_no_door(shape, turn, tmp_path):
+    """The walls are named A and C in outlines with a line to the wall; the doors are, too, in plain letters on their leaves."""
+    s = Sheet("")
+
+    def one(w, mark, wall):
+        s.turn = turn
+        _on_the_leaf(s, w, mark)
+        s.wall(w + 30, w + 90)
+        _bubble(s, w + 50, wall, shape=shape)
+    _place(s, [lambda: one(36, "C", "A")] * 3 + [lambda: one(36, "C", "C")] + [lambda: one(32, "A", "A")] * 2)
+    got = Read(s.read(tmp_path), [_marks(A=32, C=36)])
+    assert _sure(got, "Type C door") in (None, 4) and _sure(got, "Type A door") in (None, 2), (got.order, got.left)
+    assert not _doors_named(got), got.left
+    assert _sure(got, "Type C door") == 4 or _said(got, "C (4)"), got.left
+
+
+def test_a_door_tag_with_a_line_to_its_door_is_the_doors(tmp_path):
+    """Its line ends in the doorway, between the ends of the wall."""
+    s = Sheet("")
+
+    def one(w, mark):
+        s.door(w)
+        s.box(w / 2, -40, mark, shape="circle")
+        s.line((w / 2, -40 + 10 / s.ppi), (w / 2, -5), "note", 0.25)
+    _place(s, [lambda: one(36, "A")] * 3 + [lambda: one(30, "B")] * 3)
+    got = Read(s.read(tmp_path), [_marks(A=36, B=30)])
+    assert _sure(got, "Type A door") == 3 and _sure(got, "Type B door") == 3, (got.order, got.left)
+
+
+def test_a_door_tag_beside_a_wall_with_other_lines_at_it_is_the_doors(tmp_path):
+    """Two lines leave the tag (a hatch, a counter's edge): neither is a leader."""
+    s = Sheet("")
+
+    def one(w, mark):
+        s.door(w)
+        s.box(w / 2, 26, mark, shape="circle")
+        r = 10 / s.ppi
+        for k in (-1, 1):
+            s.line((w / 2 + k * r, 26), (w / 2 + k * (r + 30), 26), "note", 0.25)
+    _place(s, [lambda: one(36, "A")] * 3 + [lambda: one(30, "B")] * 3)
+    got = Read(s.read(tmp_path), [_marks(A=36, B=30)])
+    assert _sure(got, "Type A door") == 3 and _sure(got, "Type B door") == 3, (got.order, got.left)
+
+
+def test_one_line_to_a_wall_does_not_make_the_doors_outline_the_walls(tmp_path):
+    """The mark of two roll-up doors, whose leaves could not be read: a line runs from each to the wall over the opening. The other
+    doors have their marks in the same outline."""
+    s = Sheet("")
+
+    def roll_up():
+        s.wall(-30, 150)
+        _bubble(s, 60, "C")
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "A", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "B", shape="circle"))] * 3
+           + [roll_up] * 2)
+    got = Read(s.read(tmp_path), [_marks(A=36, B=30, C=36)])
+    assert _sure(got, "Type A door") == 3 and _sure(got, "Type B door") == 3, (got.order, got.left)
+    assert _said(got, "no door could be read at these marks") and not _said(got, "wall types"), got.left
+
+
+def test_the_walls_letters_do_not_take_the_doors_letter_and_number(tmp_path):
+    """Walls A and B, doors D1 and D2, all in one kind of circle."""
+    s = Sheet("")
+
+    def one(w, mark, wall):
+        s.door(w)
+        s.box(w / 2, 24, mark, shape="circle")
+        s.wall(w + 30, w + 110)
+        _bubble(s, w + 70, wall)
+    _place(s, [lambda: one(36, "D1", "A")] * 3 + [lambda: one(30, "D2", "B")] * 3)
+    got = Read(s.read(tmp_path), [_marks(D1=36, D2=30)])
+    assert _sure(got, "D1 door") == 3 and _sure(got, "D2 door") == 3, (got.order, got.left)
+
+
+# ── 5. the last look at the doors said to have no tag ────────────────────────
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_mark_that_stands_on_a_door_is_its_tag_whatever_the_other_tags_look_like(mode, tmp_path):
+    """The sheet's tags are letters in circles; two more doors have the letter alone, on the leaf."""
+    s = Sheet(mode)
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "A", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "B", shape="circle"))] * 3
+           + [lambda: _on_the_leaf(s, 36, "A")] * 2)
+    got = Read(s.read(tmp_path), [_marks(A=36, B=30)])
+    assert _sure(got, "Type A door") in (None, 5), (got.order, got.left)
+    assert _sure(got, "Type B door") == 3, (got.order, got.left)
+    assert not _doors_named(got), got.left
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_letter_that_stands_beside_a_door_and_not_on_it_is_not_settled(mode, tmp_path):
+    """A letter past the jamb, by the wall. That it stands beside the door says neither that it is its tag nor that it is another
+    thing's: type A and the doors counted by their printed width are both "at least", and the letter is named."""
+    s = Sheet(mode)
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "A", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "B", shape="circle"))] * 3
+           + [lambda: (s.door(36, '36"'), s.text(-22, 16, "A", 7))] * 2)
+    got = Read(s.read(tmp_path), [_marks(A=36, B=30)])
+    assert _sure(got, "Type A door") is None and _least(got, "Type A door") == 3, (got.order, got.left)
+    assert _sure(got, "Type B door") == 3 and _said(got, "A (2)") and _sure(got, W36) is None, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_number_in_a_diamond_in_the_swing_is_not_counted_where_door_tags_are_circles(mode, tmp_path):
+    """Doors 1 and 2 in circles; a door with its width printed and, in its swing, a 1 in a diamond with no line to a wall: it is not
+    counted as a door 1, and that it looks unlike the others does not settle it."""
+    s = Sheet(mode)
+
+    def other():
+        s.door(36, '36"')
+        s.outline([(9, 24), (18, 15), (27, 24), (18, 33)], "note")
+        s.text(18, 24, "1", 7)
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "1", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "2", shape="circle"))] * 3
+           + [other])
+    got = Read(s.read(tmp_path), [_marks(**{"1": 36, "2": 30})])
+    assert _sure(got, "Type 1 door") is None and _least(got, "Type 1 door") == 3, (got.order, got.left)
+    assert _sure(got, "Type 2 door") == 3 and _said(got, "1 (1): "), (got.order, got.left)
+    assert not _said(got, "1 (1): the door at this tag"), got.left
+
+
+@pytest.mark.parametrize("doors, walls, theirs", [(3, 1, True), (1, 3, False)])
+def test_a_number_in_an_outline_that_stands_on_door_after_door_is_the_doors(doors, walls, theirs, tmp_path):
+    """The door tags are circles. The same diamond on three doors and one elsewhere is a door's tag too; on one door and at three
+    walls it is not shown to be."""
+    s = Sheet("")
+
+    def diamond(door):
+        if door:
+            s.door(36)
+        else:
+            s.wall(-30, 60)
+        s.outline([(9, 24), (18, 15), (27, 24), (18, 33)], "note")
+        s.text(18, 24, "1", 7)
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "1", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "2", shape="circle"))] * 3
+           + [lambda: diamond(True)] * doors + [lambda: diamond(False)] * walls)
+    got = Read(s.read(tmp_path), [_marks(**{"1": 36, "2": 30})])
+    assert _sure(got, "Type 1 door") is None and _sure(got, "Type 2 door") == 3, (got.order, got.left)
+    assert bool(_said(got, f"1 ({doors}): the door at ")) == theirs, got.left
+
+
+# ── 6. two tags that touch ───────────────────────────────────────────────────
+
+def _tall(s, x, mark, y=26):
+    """A tag with the door's mark over its hardware set."""
+    c = s.at(x, y)
+    s.page.draw_rect(fitz.Rect(c.x - 13, c.y - 10, c.x + 13, c.y + 10), color=(0, 0, 0), width=0.6, oc=s.layers.get("iden", 0))
+    s.text(x, y - 3.5 / s.ppi, mark, 7)
+    s.text(x, y + 5 / s.ppi, "A3", 6)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("a, b", [("1", "3"), ("D1", "D2")])
+def test_two_tags_that_touch_leave_both_marks_at_least(a, b, mode, tmp_path):
+    s = Sheet(mode)
+    _place(s, [lambda: (s.door(36), _tall(s, 18, a))] * 3 + [lambda: (s.door(30), _tall(s, 15, b))] * 3)
+    s.cell(300 + 60 * s.ppi, 1100).door(30)
+    s.cell(300, 1100).door(36)
+    k = 13 / s.ppi
+    _tall(s, 50 - k, a)
+    _tall(s, 50 + k, b)
+    got = Read(s.read(tmp_path), [_marks(**{a: 36, b: 30})])
+    for m in (a, b):
+        what = f"{m} door" if m[0] == "D" else f"Type {m} door"
+        assert _sure(got, what) in (None, 4), (got.order, got.left)
+        assert _sure(got, what) == 4 or _least(got, what) == 3, (got.order, got.at_least_widths, got.left)
+
+
+def test_every_listed_word_of_an_unsettled_tag_is_at_least():
+    """The door's tag reads 1/A3/4/A3: it may be a 1 or a 4. 2 is no word of it; A3 is listed nowhere."""
+    from lib import plan_door_ledger as pdl
+    marks = ["1", "2", "4"]
+    assert pdl.words_of("1/A3/4/A3", marks) == ["1", "4"] and pdl.words_of("4", marks) == [] and pdl.words_of("14/A2", marks) == []
+    led = {"rows": [], "items": []}
+    pdl.unsettled(led, [{"subject": "1/A3/4/A3", "class": "other_kind", "count": 1, "counted": False, "places": [[1, 2, 3, 4]]}], lambda _m: True, marks)
+    assert {r["row"][1] for r in led["rows"] if r["doubt"]} >= {"1", "4"} and "2" not in {r["row"][1] for r in led["rows"]}
+
+
+def test_a_section_mark_beside_a_door_that_has_its_tag_changes_nothing(tmp_path):
+    """1/A3 in a circle is a section's; the door beside it has a tag of its own."""
+    s = Sheet("ncs")
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "1"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "3"))] * 3)
+    c = s.cell(300, 300).at(75, 40)
+    s.page.draw_circle(c, 12, color=(0, 0, 0), width=0.6, oc=s.layers.get("note", 0))
+    s.text(75, 40 - 4 / s.ppi, "1", 6)
+    s.text(75, 40 + 4 / s.ppi, "A3", 6)
+    got = Read(s.read(tmp_path), [_marks(**{"1": 36, "3": 30})])
+    assert _sure(got, "Type 1 door") == 3 and _sure(got, "Type 3 door") == 3, (got.order, got.left)

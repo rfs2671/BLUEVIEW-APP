@@ -298,7 +298,7 @@ def _named_levels(reason: str) -> List[int]:
 _DOOR_LINE = re.compile(
     r"(?s)(?:(?:\S+ or )*\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|no door could be read at|the doors? drawn at|a door is drawn at"
     r"|the tag says|this door is drawn|these doors are drawn|a leaf of another width is drawn|a mark stands between|a mark that no door was read at|(?:this door stands|these doors stand) in one doorway|the width printed at|(?:this door is|these doors are) drawn the same|this door has no swing|these doors have no swing|(?:this mark|these marks) (?:is|are) (?:the second|drawn in another)|nothing is drawn like a door"
-    r"|the door at (?:this tag|each of these tags) is|this one stands (?:in|outside) the plans?|these stand (?:in|outside) the plans?|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
+    r"|the door at (?:this tag|each of these tags) is|this one stands (?:in|outside) the plans?|these stand (?:in|outside) the plans?|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?|this mark is printed on the plan|these marks are printed on the plan),? .*"
     r"|\d+ doors? (?:is|are) drawn on a layer named .*"
     r"|\d+ door swings? (?:is|are) drawn at no wall opening and .*|\d+ drawn openings? may be .*"
     r"|\d+ drawings? in a legend .*"
