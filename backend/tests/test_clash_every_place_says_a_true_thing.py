@@ -192,7 +192,7 @@ def test_a_place_is_found_by_the_nearest_printed_column_number():
 def test_every_colour_of_a_picture_is_named():
     box = {"page_id": "a", "box": [0, 0, 900, 900]}
     k = X.picture_key({"kind": "vertical_in_concrete_wall", "title": "A drain pipe drawn inside a concrete wall", "crop": dict(box, member=SQ(10, 10, 200, 12), tint=[SQ(400, 10, 20, 20)], marks=[[100, 15, 3]])})
-    assert "Red outline: the concrete wall" in k and "Orange:" in k and "Pink ring: the pipe" in k
+    assert "Red outline: the concrete wall" in k and "Light red: concrete of the structural plan" in k and "Orange" not in k and "Pink ring: the pipe" in k
     k = X.picture_key({"kind": "exit_width", "title": "A column narrows the corridor", "crop": dict(box, member=SQ(10, 10, 24, 24), runs=[[[34, 20], [90, 20]]])})
     assert "Blue line: the clear width" in k and "concrete column" in k
     assert "Pink ring: the circle" in X.picture_key({"kind": "place", "title": "1 circle that may be a pipe, drawn inside a concrete column", "crop": dict(box, marks=[[100, 15, 3]])})

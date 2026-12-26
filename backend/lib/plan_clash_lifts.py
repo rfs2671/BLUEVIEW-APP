@@ -178,7 +178,7 @@ def clash_more(ctx: M.Ctx) -> Dict[str, List[dict]]:
                    "Ask the engineer to show the opening before the wall is formed: the structural plan may show only the beam over the doors."],
             status=M.SITE, rank=M.STRUCTURE, tag=f["row"].get("tag"),
             crop=M.picture(f["page"].get("page_id"), f["page"].get("sheet_number"), *f["gap"]["mid"], half=(150.0, 110.0), member=f["row"]["polygon_a"], hits=[f["gap"]["corners"]]),
-            detail=[("In the picture", "the wall of the structural plan in orange, the opening of the floor plan in pink")]))
+            detail=[("In the picture", "the wall of the structural plan in red, the opening of the floor plan in pink")]))
     for track, by in done.items():
         floors = sorted({f for v in by.values() for f in v}, key=FO.rank)
         lines.append(M.compared(KIND, track=track, text=f"the elevator door openings that could be read on the floor plans against the concrete walls, {C.floors_words(floors)}", page_ids=list(by)))

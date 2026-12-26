@@ -392,7 +392,7 @@ function PlacePicture({ projectId, item, colors }) {
   return (
     <View style={styles.gap2}>
       <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height}
-                   label={`The plan at this place${item.pictureSheet ? `, from drawing ${item.pictureSheet}` : ''}, with the area tinted orange and outlined in red.`}
+                   label={`The plan at this place${item.pictureSheet ? `, from drawing ${item.pictureSheet}` : ''}, with the area marked in colour.`}
                    bigName="Bigger picture" />
       {words ? <Text style={[styles.small, { color: colors.text.secondary }]}>{words}</Text> : null}
     </View>

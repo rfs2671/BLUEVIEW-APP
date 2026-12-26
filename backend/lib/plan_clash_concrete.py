@@ -1007,7 +1007,7 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         crop = {"page_id": str(a_pid), "sheet": _plain_sheet_no(a_ref),
                 "box": [round(x - hw, 1), round(y - hh, 1), round(x + hw, 1), round(y + hh, 1)],
                 "member": [], "hits": [],
-                "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
+                "tint_of": "unread", "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
         what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
@@ -2566,6 +2566,16 @@ def clamp_box(box: Sequence[float], width: float, height: float) -> List[float]:
     return [max(float(box[0]), 0.0), max(float(box[1]), 0.0), min(float(box[2]), float(width)), min(float(box[3]), float(height))]
 
 
+#: ONE MEANING FOR EACH COLOUR, over all the pictures of a list: red is always the structural plan, orange always the architect's, yellow what could not
+#: be read, pink the pipe, the hole or the thing at issue, blue a pipe drawn sideways or a width, green the holes of the sleeve drawing
+STRUCTURAL_RED, ARCHITECT_ORANGE, UNREAD_YELLOW = (214, 40, 40), (255, 140, 0), (240, 215, 0)
+
+
+def tint_of(crop: dict) -> str:
+    """Whose concrete the picture tints: "architect", "structure", or "unread" for an area no drawing says the meaning of."""
+    return str(crop.get("tint_of") or ("structure" if "member" in crop else "architect"))
+
+
 def crop_key(project_id: str, item_id: str, crop: dict) -> tuple:
     """The cache key of one rendered crop: the project, the item and a fingerprint of the WHOLE crop (page, box, outlines, marks, tints). A
     rerun that moves one outline but leaves the item id and the box where they were is a different key, never the old picture."""
@@ -2636,7 +2646,7 @@ def picture_key(it: dict) -> Optional[str]:
     out = []
     if not kind:                                                   # an area the app could not read
         if crop.get("tint") or crop.get("member"):
-            out.append("Orange: the area the app could not read")
+            out.append("Yellow: the area the app could not read")
         if crop.get("marks"):
             out.append("Pink rings: the pipes or holes drawn at it")
         if crop.get("runs"):
@@ -2648,7 +2658,7 @@ def picture_key(it: dict) -> Optional[str]:
         if crop.get("member") or crop.get("members"):
             out.append(f"Red outline: the {body} of the structural plan")
         if crop.get("tint"):
-            out.append("Orange: concrete of the structural plan")
+            out.append("Orange: concrete of the architect's plan" if tint_of(crop) == "architect" else "Light red: concrete of the structural plan")
         pipes = re.search(r"\bpipes?\b(?! hole)", about)
         holes = not pipes and ("hole" in about or "sleeve" in about)
         if crop.get("marks"):
@@ -2669,7 +2679,7 @@ def picture_key(it: dict) -> Optional[str]:
 
 
 def draw_crop(img, crop: dict, dpi: float):
-    """The cut of the plan with the concrete tinted (orange), the member outlined (red), the pipes or holes ringed (magenta) and any ceiling
+    """The cut of the plan with the concrete tinted in the colour of the plan that draws it (tint_of), the member outlined (red), the pipes or holes ringed (magenta) and any ceiling
     pipe drawn as a blue line. `img` is the rendered box (RGB PIL image); returns an RGB image. Never raises on a short geometry."""
     from PIL import Image, ImageDraw
     sc = dpi / 72.0
@@ -2682,11 +2692,11 @@ def draw_crop(img, crop: dict, dpi: float):
     d = ImageDraw.Draw(lay)
     for poly in crop.get("tint") or []:
         if len(poly) >= 3:
-            d.polygon([px(q) for q in poly], fill=(255, 140, 0, 90))
+            d.polygon([px(q) for q in poly], fill={"architect": (*ARCHITECT_ORANGE, 90), "unread": (*UNREAD_YELLOW, 110)}.get(tint_of(crop), (*STRUCTURAL_RED, 55)))
     mems = [m_ for m_ in ([crop["member"]] if crop.get("member") else []) + list(crop.get("members") or []) if len(m_) >= 3]
     if crop.get("member"):
         for m_ in mems[:1]:
-            d.polygon([px(q) for q in m_], fill=(255, 140, 0, 120))
+            d.polygon([px(q) for q in m_], fill=(*UNREAD_YELLOW, 110) if tint_of(crop) == "unread" else (*STRUCTURAL_RED, 70))
     out = Image.alpha_composite(base, lay)
     d = ImageDraw.Draw(out)
     if crop.get("plans"):                              # two plans of one thing: the other plan's outline is drawn too, and each is named
@@ -3421,7 +3431,7 @@ def _crop_of_picture(pic: Optional[dict]) -> Optional[dict]:
         x0, y0, x1, y1 = b_
     return _plain_json({"page_id": str(pic["a_sheet"]["page_id"]), "sheet": _sheet_plain(pic["a_sheet"].get("sheet_number")),
                         "box": [round(v, 1) for v in (x0, y0, x1, y1)], "members": polys(pl.get("structural_a")),
-                        "tint": polys(pl.get("architect_a")), "hits": polys(pl.get("hits_a")), "marks": [], "runs": []})
+                        "tint_of": "architect", "tint": polys(pl.get("architect_a")), "hits": polys(pl.get("hits_a")), "marks": [], "runs": []})
 
 
 _ASK_BOTH = "The two plans differ: ask the engineer and the architect."
