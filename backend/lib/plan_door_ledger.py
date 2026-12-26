@@ -507,6 +507,25 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([found[door[k]]["box"] for k in ks], words,
              f"{words} ({n}): {_s(n, 'this door is', 'these doors are')} drawn with two leaves that stand apart when they are shut, so "
              f"the two may be two doors and they are in no sure number")
+    # ── a pair with a line across its doorway between the leaves, and a mark over each: one door of two leaves, or two at a mullion ──
+    lined: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries if ppi else ()):
+        o = found[door[k]] if door[k] is not None and door[k] >= 0 else None
+        if o and o.get("line") and o["n"] == 2 and k not in doubt and e["row"][0] in ("untagged", "width", "mark"):
+            at = [(t["x"], t["y"]) for t in o["tags"]] or list(o.get("prints_at") or ())
+            if dl.over_each_leaf(o, at, ppi)[0] < 2:
+                continue
+            if e["row"][0] == "mark":                       # (one door at the least has it)
+                held[e["row"]].append("half")
+                continue
+            doubt[k] = "half"
+            lined[e["words"]].append(k)
+            held[(e["row"][0], 3 - e["row"][1], e["row"][2])].append("half")
+    for words, ks in sorted(lined.items()):
+        n = len(ks)
+        name([found[door[k]]["box"] for k in ks], words,
+             f"{words} ({n}): {_s(n, 'this door is', 'these doors are')} drawn with a line between the two leaves and a mark over each, so "
+             f"the two may be two doors and they are in no sure number")
     # ── a door counted by its width with a mark beside it that no door was read at: it may be that mark's door ──
     lone: Dict[str, List[int]] = defaultdict(list)
     for k, e in enumerate(entries):

@@ -322,6 +322,89 @@ PAIR_APART_IN = 3.6
 HEAVY_IN = 2.0
 
 
+#: how thick a post between two doors is drawn (inches), at the least: two lines nearer than this are one mullion
+POST_IN = 1.5
+
+
+def _between(o: Dict[str, Any], walls: "_Walls") -> Optional[Tuple[str, float, float]]:
+    """What is drawn in the wall between the two shut leaves of a pair, WHATEVER ITS PEN: ("post", from, to), a closed box as deep as a
+    wall, along the way from hinge to hinge; ("line", at, at), a line across the doorway and no box; None, and the doorway is open."""
+    (ha, hb), (a, b), ppi = o["hinges"], o["leaves"], walls.ppi
+    d = math.dist(ha, hb)
+    lo, hi = a["len"] - 2.5 * ppi, d - b["len"] + 2.5 * ppi
+    across, along = [], []
+    for p, q, _w, n in walls.near(((ha[0] + hb[0]) / 2, (ha[1] + hb[1]) / 2), d / 2 + 1):
+        (sp, tp), (sq, tq) = _along(p, ha, hb), _along(q, ha, hb)
+        s0, s1, t0, t1 = min(sp, sq), max(sp, sq), min(tp, tq), max(tp, tq)
+        if s0 < lo or s1 > hi or (0.0 if t0 <= 0 <= t1 else min(abs(t0), abs(t1))) > 8.0 * ppi:
+            continue
+        if s1 - s0 <= 0.07 * n and WALL_LEAST_IN * ppi <= n <= WALL_THICK_IN * ppi:
+            across.append(((s0 + s1) / 2, t0, t1))
+        elif t1 - t0 <= 0.07 * n:
+            along.append((s0, s1, (t0 + t1) / 2))
+    near = 1.0 * ppi
+    for i, (s, t0, t1) in enumerate(across):
+        for r, u0, u1 in across[i + 1:]:
+            x0, x1 = min(s, r), max(s, r)
+            if x1 - x0 >= POST_IN * ppi - 0.01 and abs(t0 - u0) <= near and abs(t1 - u1) <= near \
+                    and all(any(abs(t - e) <= near and abs(p - x0) <= near and abs(q - x1) <= near for p, q, t in along) for e in (t0, t1)):
+                return "post", x0, x1
+    # (the end of a swing stands on the swing's side alone; a mullion stands in the wall, on the other side too)
+    tip = _along(max((o["leaves"][0]["a"], o["leaves"][0]["b"]), key=lambda p: math.dist(p, ha)), ha, hb)[1]
+    lines = [s for s, t0, t1 in across if (-t0 if tip > 0 else t1) >= 2.0 * ppi]
+    return ("line", lines[0], lines[0]) if lines else None
+
+
+def _two_at_a_post(o: Dict[str, Any], post: Tuple[float, float], walls: "_Walls", weight: float) -> List[Dict[str, Any]]:
+    """The two single doors a pair is when a post stands between its leaves, each with the doorway from its jamb to the post."""
+    ppi, out = walls.ppi, []
+    ha, hb = o["hinges"]
+    d = math.dist(ha, hb)
+    for lf, h, g, s1 in ((o["leaves"][0], ha, hb, post[0]), (o["leaves"][1], hb, ha, d - post[1])):
+        u = ((g[0] - h[0]) / d, (g[1] - h[1]) / d)
+        one = dict(_opening([lf], ppi), strips=o["strips"], on_layer=o["on_layer"])
+        ends = [s for s, _c, _a, _b in walls.jambs(h, u, -7.0 * ppi, 4.0 * ppi, (-u[0], -u[1]), weight, but=o["leaves"])]
+        s0 = min(ends, key=abs) if ends else None
+        one["gaps"] = [round((s1 - s0) / ppi, 1)] if s0 is not None else []
+        one["wall_gaps"] = list(one["gaps"])
+        one["doorways"] = [((h[0] + u[0] * s0, h[1] + u[1] * s0), (h[0] + u[0] * s1, h[1] + u[1] * s1))] if s0 is not None else []
+        out.append(one)
+    return out
+
+
+def over_each_leaf(o: Dict[str, Any], places: Sequence[Sequence[float]], ppi: float) -> Tuple[int, int]:
+    """(how many of the two leaves of a pair have one of `places` over them, how many places are at the middle, over both)."""
+    ha, hb = o["hinges"]
+    mid, reach = math.dist(ha, hb) / 2, 0.2 * o["leaves"][0]["len"]
+    at = [_along(p, ha, hb)[0] - mid for p in places]
+    return (any(s < -reach for s in at) + any(s > reach for s in at)), sum(abs(s) <= reach for s in at)
+
+
+def part_at_posts(page, found: List[Dict[str, Any]], boxes: Sequence[Any], marks: Sequence[Dict[str, Any]], ppi: float,
+                  tied: Sequence[Tuple[int, int]] = ()) -> List[Dict[str, Any]]:
+    """TWO LEAVES ARE A PAIR ONLY WHERE THEY MEET IN ONE OPENING. With a post drawn between them they are two doors, but where one mark
+    names both: one that says two leaves, or the only one there, at the middle. `marks`: the door marks that are no size; `tied`: (mark,
+    opening) that a line ties. The openings, with those pairs that are two doors as two."""
+    if not any(o.get("post") for o in found):
+        return found
+    from lib import plan_door_sizes as pds
+    sizes, out = pds.sheet_sizes(page, boxes)[0], []
+
+    def at(o, p: Point) -> bool:
+        near = _at_door(o, p, ppi)
+        return near <= TAG_REACH_IN * ppi and all(near <= _at_door(q, p, ppi) for q in found)
+    for i, o in enumerate(found):
+        if o.get("post"):
+            said = [t for t in sizes if not t.get("room") and at(o, t["at"])]
+            of_mark = [(t["x"], t["y"]) for t in marks if at(o, (t["x"], t["y"]))]
+            each, both = over_each_leaf(o, of_mark or [t["at"] for t in said], ppi)
+            if not (any(t["n"] == 2 for t in said) or each == 0 and both == 1 or each < 2 and any(k == i for _j, k in tied)):
+                out += [dict(p, leaves=list(p["leaves"]), tags=[]) for p in o["post"]]
+                continue
+        out.append(o)
+    return out
+
+
 def _may_be_one(ha: Point, hb: Point, a, b, walls: "_Walls", weight: float) -> bool:
     """The two leaves close one doorway and no wall's END stands between their hinges, only lines that run through: they
     are read as two doors, and may be the two leaves of one."""
@@ -1341,6 +1424,10 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
             o["doorways"] = [w for lf in o["leaves"] for w in _doorways({k: lf[k] for k in ("a", "b", "len")}, walls, weight)]
         o["on_layer"] = bool(layers)
         o["strips"] = [leaves[i] for i in strips] + frames + walls.pockets + walls.panes
+        if o["n"] == 2 and o["hinges"] and o["kind"] is None and not o["sliding"]:
+            it = _between(o, walls)
+            o["line"] = bool(it) and it[0] == "line"
+            o["post"] = _two_at_a_post(o, it[1:], walls, weight) if it and it[0] == "post" else None
     _mates(out, rest, walls, weight, ppi)
     _shaft_doors(out, draws, boxes, ppi, page.drawings)
     return sorted(out, key=lambda o: (o["centre"][1], o["centre"][0]))

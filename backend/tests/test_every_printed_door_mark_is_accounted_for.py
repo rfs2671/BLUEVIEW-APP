@@ -831,3 +831,82 @@ def test_a_line_through_a_wall_that_ends_on_an_open_leaf_behind_it_is_the_walls(
             "arcs": [], "doorways": [], "tags": [], "kind": None, "gaps": []}
     assert dl._at_door(door, (end.x, end.y), 1.5) <= dl.ON_IT_IN * 1.5
     assert dl._runs_through((start.x, start.y), (end.x, end.y), (tag.x, tag.y), [door], dl._walls_of(page, 1.5), 0.0, 1.5)
+
+
+# ── two printed marks at two leaves: two doors at a post, one pair where the leaves meet ──
+def _twin(s, between, marks):
+    """Two 36" leaves hinged at the outer jambs, with `between` in the wall where their free ends come together."""
+    post = 4 if between in ("thin caps", "thin box", "wall") else 0
+    gap = 72 + post
+    s.wall(-30, 0)
+    s.wall(gap, gap + 30)
+    s.door(36, hand=1, walls=False)
+    s.door(36, hand=-1, x=36 + post, walls=False)
+    if between == "wall":
+        s.wall(36, 40)
+    elif between == "thin box":
+        s.poly([(36, -5), (40, -5), (40, 0), (36, 0)], "wall", 0.3)
+    elif between == "thin caps":
+        for y in (0, -5):
+            s.line((36, y), (40, y), "wall", 1.4)
+        for x in (36, 40):
+            s.line((x, 0), (x, -5), "wall", 0.3)
+    elif between == "mullion":
+        s.line((36, 0), (36, -5), "wall", 0.3)
+    elif between == "threshold":
+        for y in (0, -5):
+            s.line((0, y), (gap, y), "door", 0.3)
+    places = (gap / 2,) if len(marks) == 1 else (18, gap - 18)
+    for x, m in zip(places, marks):
+        (s.oval if m.startswith("D") else s.text)(x, -14, m)
+
+
+def _twins(tmp_path, mode, between, marks):
+    s, tagged = Sheet(mode), any(m.startswith("D") for m in marks)
+    _place(s, [lambda: _twin(s, between, marks)] * 2 + [lambda: s.door(28, None, "D9") if tagged else s.door(28, '28"')] * 4)
+    return Read(s.read(tmp_path), [_marks(D1=36, D2=36, D9=28)] if tagged else [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between", ["thin caps", "thin box", "wall"])
+def test_two_widths_at_two_doors_with_a_post_between_are_two_doors(tmp_path, mode, between):
+    got = _twins(tmp_path, mode, between, ['36"', '36"'])
+    assert {k.split(", ")[-1]: v for k, v in got.order.items()} == {'by width 36" doors': 4, 'by width 28" doors': 4}, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between", ["thin caps", "thin box", "wall"])
+@pytest.mark.parametrize("marks", [("D1", "D1"), ("D1", "D2")])
+def test_two_tags_at_two_doors_with_a_post_between_are_two_doors(tmp_path, mode, between, marks):
+    got = _twins(tmp_path, mode, between, marks)
+    want = {"D1 door": 2 * marks.count("D1"), "D2 door": 2 * marks.count("D2"), "D9 door": 4}
+    assert {k: v for k, v in got.order.items()} == {k: v for k, v in want.items() if v}, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_widths_at_a_mullion_line_are_in_no_sure_number_and_are_named(tmp_path, mode):
+    got = _twins(tmp_path, mode, "mullion", ['36"', '36"'])
+    assert not any('36"' in k for k in got.order), got.order
+    assert any("with a line between the two leaves" in x for x in got.left), got.left
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_tags_at_a_mullion_line_are_at_least(tmp_path, mode):
+    got = _twins(tmp_path, mode, "mullion", ["D1", "D1"])
+    assert "D1 door" not in got.order and any("D1" in x for x in got.left), (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between, marks", [
+    ("none", ['PR 36"']), ("none", ['36"', '36"']), ("threshold", ['PR 36"']), ("threshold", ['36"', '36"']),
+    ("mullion", ['PR 36"']), ("thin caps", ['PR 36"'])])
+def test_a_pair_that_meets_or_that_one_mark_names_stays_a_pair(tmp_path, mode, between, marks):
+    got = _twins(tmp_path, mode, between, marks)
+    assert {k.split("width ")[-1]: v for k, v in got.order.items()} == {'pair of 36" doors': 2, '28" doors': 4}, (got.order, got.left)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("between", ["none", "threshold", "mullion"])
+def test_a_pair_with_one_tag_is_one_door(tmp_path, mode, between):
+    got = _twins(tmp_path, mode, between, ["D1"])
+    assert got.order == {"D1 door": 2, "D9 door": 4}, (got.order, got.left)

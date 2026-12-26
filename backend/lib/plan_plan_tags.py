@@ -177,6 +177,12 @@ def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
              if width_of(t["text"]) is not None or _door_tag(t["text"], door_marks) or t.get("layer_kind") == "door"]
     sizes = [t for t in named if width_of(t["text"]) is not None]
     found = dl.openings(page, boxes, ppi, sizes)
+    if any(o.get("post") for o in found):                   # (the marks, read as tags or known by their print alone)
+        marks_ = [t for t in named if width_of(t["text"]) is None]
+        marks_ += [{"text": m, "x": x, "y": y} for m, places in pts.printed_places(page, sorted(
+            m for m in door_marks if re.search(r"\d", m) and re.search(r"[A-Z]", m))).items() for x, y in places
+            if not any(math.dist((x, y), (t["x"], t["y"])) < 12 for t in marks_)]
+        found = dl.part_at_posts(page, found, boxes, marks_, ppi, dl.led(page, found, named, ppi))
     found += dl.unread_doors(page, found, ppi, boxes)
     dl.settle_widths(found, boxes, ppi, sizes, page)              # a door that is not read keeps the text at it
     found += dl.panels_elsewhere(page, boxes, found, ppi)
