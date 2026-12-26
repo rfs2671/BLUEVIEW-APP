@@ -304,7 +304,8 @@ def test_the_elevators_bulkhead_beside_the_bulkhead_leaves_the_numbers_their_say
         mine = series("S", 101, levels, "FRAMING ") + [pg("S-110.00", "ELEVATOR BULKHEAD FRAMING PLAN", "BULKHEAD")]
         mine[i]["sheet_title"] = mine[j]["sheet_title"]
         got, why = pairs(mine, arch)
-        assert not wrong(got) and len(got) >= len(mine) - 2 and set(why) <= {mine[i]["sheet_number"], mine[j]["sheet_number"], "S-110.00"}, (i, j, why)
+        # the elevator's bulkhead is a level of its own that this architect does not draw: its framing sheet is named, never paired
+        assert not wrong(got) and len(got) >= len(mine) - 3 and set(why) <= {mine[i]["sheet_number"], mine[j]["sheet_number"], "S-110.00"}, (i, j, why)
 
 
 @pytest.mark.parametrize("letter, word", [("P", "SANITARY "), ("S", "FRAMING ")])

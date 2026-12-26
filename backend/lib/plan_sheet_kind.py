@@ -463,11 +463,11 @@ SAME_SLAB = {**SAME_PLACE, "BULKHEAD": "BULKHEAD_TOP", "BULKHEAD_TOP": "BULKHEAD
 
 
 def _standing(title: Any) -> int:
-    """0 the plan of its floors, 1 one that says CONSTRUCTION, PARTITION or DIMENSION PLAN beside it, 2 the floor as it is before the work (EXISTING), 3 an alternate, a
+    """0 the plan of its floors, 1 one that says CONSTRUCTION, PARTITION, DIMENSION or SITE PLAN beside it, 2 the floor as it is before the work (EXISTING), 3 an alternate, a
     power plan and the like (NOT_THE_PLAN). A plan of a higher number never stands for a floor that a plan of a lower one names, not even
     where the lower one is typical and this one is titled for the floor alone."""
     w = _words(title)
-    return 3 if _secondary(title) else 2 if EXISTING in w and not w & {"PROPOSED", "NEW"} else 1 if w & {"CONSTRUCTION", "PARTITION", "DIMENSION"} else 0
+    return 3 if _secondary(title) else 2 if EXISTING in w and not w & {"PROPOSED", "NEW"} else 1 if w & {"CONSTRUCTION", "PARTITION", "DIMENSION", "SITE"} else 0
 
 
 def set_aside(pages: Iterable[dict], code: str = "A") -> List[Dict[str, Any]]:
@@ -1050,7 +1050,7 @@ def _stand(run: Sequence[_Claim], mezzanine: Optional[float]) -> None:
 def _plan_of_its_floors(num: Any, title: Any) -> bool:
     """Whether a sheet claims its level: the whole floor, made for no other purpose, or the ground under one."""
     from lib import plan_title_floors as TF
-    if other_purpose_why(num, title):
+    if other_purpose_why(num, title) or "SITE" in _words(title):   # (a floor drawn on the site plan is numbered with the site plans)
         return False
     if BELOW_SLAB_WORDS.search(str(title or "")):
         return TF.sheet_role(str(title)) == "plan" and not plan_area(title)

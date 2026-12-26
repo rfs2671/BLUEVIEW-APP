@@ -1656,12 +1656,15 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
 
 def typical_sentences(drawn: Sequence[dict]) -> List[str]:
     """One plain sentence per typical-floor sheet that is in the model: it is one drawing, shown on each floor it names."""
+    from lib.plan_sheet_roles import title_levels
     seen: Dict[str, List[str]] = {}
     for e in drawn:
         note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
         if note and e.get("sheet") and e["sheet"] not in seen:
             named = _typical_of(e["row"])
-            if named and e["row"].get("record_type") != "stack":        # a stack's note names its pipe sheet's floors, which may be fewer than the plan's
+            # (a stack's note names its pipe sheet's floors, which may be fewer than the plan's)
+            if named and (e["row"].get("record_type") != "stack"
+                          or named == title_levels((e["row"].get("a_sheet") or {}).get("sheet_title"))):
                 seen[e["sheet"]] = named
     return [f"Floors {_names(lv)} share one drawing, {sh}. It is shown on each of them." for sh, lv in seen.items() if lv]
 
