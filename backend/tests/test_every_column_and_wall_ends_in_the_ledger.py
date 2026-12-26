@@ -157,7 +157,8 @@ def random_sheet(seed):
 def test_the_true_shift_is_the_stated_shift_whatever_ink_touches_the_concrete(seed):
     s, lim = random_sheet(seed)
     out = s.run()
-    assert len(out["ledger"]) == len(s.rows) and out["ledger_missing"] == []
+    mine = [e for e in out["ledger"] if e["state"] != ML.ONLY_ARCH]      # the wall strips beside some of them are concrete only the architect draws
+    assert len(mine) == len(s.rows) and out["ledger_missing"] == [] and {e["element"] for e in out["ledger"][len(mine):]} <= {"wall"}
     for n, (e, (state, off)) in enumerate(zip(out["ledger"], s.true)):
         said = (n, e["element"], s.rows[n]["attrs"]["thickness_in"], state, off, {k: e.get(k) for k in ("state", "off_in", "reason", "arch_in")})
         assert e["state"] == state, said
@@ -216,9 +217,10 @@ def test_each_state_is_told_and_the_counts_add_up():
         rows.append(row(el, P(*s), size=s[2:]))
         fills += [P(*q) for q in a]
     out = check(rows, fills, k)
-    got = out["ledger"][4:]
+    got = [e for e in out["ledger"] if e["state"] != ML.ONLY_ARCH][4:]
     assert [e["state"] for e in got] == [c[3] for c in cases]
     assert all(e["reason"] and e["do"] for e in got)
+    assert [e["element"] for e in out["ledger"] if e["state"] == ML.ONLY_ARCH] == ["wall"] * 2   # the wall that runs past the fourth column, above and below it
     c = ML.counts(out["ledger"])
     assert sum(c["column"].values()) == 8 and sum(c["wall"].values()) == 4
     said = ML.words(out["ledger"])

@@ -3499,15 +3499,17 @@ def plan_compared(out: Dict[str, Any], rows: Sequence[dict], track: Optional[str
 
 def _too_small_to_show(limits: Dict[str, dict], compared: Sequence[dict]) -> str:
     """What "alike" cannot exclude, in inches: the limits of the sheets whose members were compared, each rounded up to a half inch."""
+    from lib.plan_concrete_left_over import LEFT_MIN_IN
     sheets = {str(e.get("a_sheet")) for e in compared}
     mine = [v for k, v in limits.items() if re.sub(r"\.00$", "", str(k)) in sheets and v.get("shift_in") and v.get("size_in")]
     if not mine:
         return ""
 
-    def span(k):
-        v = sorted({math.ceil(2 * float(m[k]) - 0.05) / 2 for m in mine})
+    def span(k, more=0.0):
+        v = sorted({math.ceil(2 * (float(m[k]) + more) - 0.05) / 2 for m in mine})
         return f"{v[0]:g} in" if len(v) == 1 else f"{v[0]:g} to {v[-1]:g} in, by the sheet"
-    return f". Alike means to within what the drawings can show: a difference in place under about {span('shift_in')}, or in size under about {span('size_in')} (2 in where a column is drawn against other concrete), is not seen"
+    return f". Alike means to within what the drawings can show: a difference in place under about {span('shift_in')}, or in size under about {span('size_in')} (2 in where a column is drawn against other concrete), " \
+           f"or a piece of wall shorter or narrower than about {span('shift_in', LEFT_MIN_IN)} that one plan alone draws, is not seen"
 
 
 def plan_ledger(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
@@ -3694,12 +3696,12 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                      "Concrete wall drawn another thickness" if "thickness" in d_ else "Concrete wall longer than the architect shows")
             body = V._wall_first(it).split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
             story = [it.get("said") or body[:1].upper() + body[1:], _ASK_BOTH]
-        elif el == "architect_column":
-            core_where = "Column"
-            title = "Column the structural plan does not draw"
-            size = V._fmt(it["arch_in"])
-            story = [f"The architect draws a {size} in column here, and the app read no column or wall there on the structural plan" +
-                     (f" {_sheet_plain(it['sheets']['structural'])}" if len(it.get("sheets_all") or []) < 2 and it["sheets"].get("structural") else "s" if len(it.get("sheets_all") or []) > 1 else "") + ".", _ASK_BOTH]
+        elif el in ("architect_column", "architect_wall"):
+            core_where = "Column" if el == "architect_column" else "Concrete wall"
+            title = ("Column the structural plan does not draw" if el == "architect_column" else
+                     {("runs on",): "Concrete wall longer on the architect's plan", ("closes",): "Opening in a concrete wall that the architect draws solid",
+                      ("thicker",): "Concrete wall thicker on the architect's plan over part of its length"}.get(tuple(it["kinds"]), "Concrete wall the structural plan does not draw"))
+            story = [it["said"], _ASK_BOTH]
         elif el == "column_group":
             core_where = "Columns"
             first = V._group_first(it).replace(" " + _ASK_BOTH, "")
@@ -3734,7 +3736,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             core_where = "Column"
             title, story = "Plans differ", [V._col_first(it), _ASK_BOTH][:2]
         detail.append({"label": "Floors", "value": cap + "."})
-        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column"):
+        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column", "architect_wall"):
             if it.get("detail"):
                 detail.append({"label": "Plans", "value": "; ".join(it["detail"][:12])})
         elif el == "parking":
@@ -3742,11 +3744,12 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         pic = it.get("picture") or (it.get("pictures") or [None])[0]
         crop = _crop_of_picture(pic)
         s_no, a_no = (it.get("sheets") or {}).get("structural"), ((pic or {}).get("a_sheet") or {}).get("sheet_number") or (it.get("sheets") or {}).get("architectural")
-        only_s, only_a = it.get("differences") == ["not_drawn"], el == "architect_column"
-        if crop and s_no and a_no and el in ("column", "wall", "architect_column"):
-            crop["plans"] = [f"{_sheet_plain(s_no)}, the structural plan" + (": none here" if only_a else ""), f"{_sheet_plain(a_no)}, the architect's plan" + (": none here" if only_s else "")]
+        only_s, only_a = it.get("differences") == ["not_drawn"], el in ("architect_column", "architect_wall")
+        beside = only_a and bool((it.get("polygons") or {}).get("structural_a"))      # the wall both plans draw, that his runs on from
+        if crop and s_no and a_no and el in ("column", "wall", "architect_column", "architect_wall"):
+            crop["plans"] = [f"{_sheet_plain(s_no)}, the structural plan" + (": none here" if only_a and not beside else ""), f"{_sheet_plain(a_no)}, the architect's plan" + (": none here" if only_s else "")]
         s_said, a_said = f"the structural plan{' ' + _sheet_plain(s_no) if s_no else ''} draws", f"the architect's plan{' ' + _sheet_plain(a_no) if a_no else ''} draws"
-        said = f"{a_said} the concrete tinted orange; {s_said} none here." if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "the concrete tinted orange.")
+        said = f"{a_said} the concrete tinted orange; {s_said} " + ("only the red outline." if beside else "none here.") if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "the concrete tinted orange.")
         detail.append({"label": "In the picture", "value": said[:1].upper() + said[1:]})
         moved = V.MOVED & set(it.get("differences") or []) and el in ("column", "wall")
         place = (f"{core_where} {place_core}" if place_core and place_core not in ("parking", "marked on the picture") else
@@ -3759,7 +3762,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                                   **({"bare_at": [{"centre": x["centre"], "long_in": x["long_in"]} for x in it["stretches"]]} if el == "shear_wall_core" and it.get("stretches") and all(x.get("centre") for x in it["stretches"]) and not doors and not it.get("hits") else {}),
                                   "sheets": it.get("sheets_all") or [s for s in ((it["sheets"].get("structural") if moved else None), it["sheets"]["architectural"]) if s],
                                   **({"sort": "moved", "off_in": it.get("shift_in") or it.get("out_in") or (it.get("one_face") or {}).get("in")} if moved else
-                                     {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else {}),
+                                     {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else
+                                     {"sort": "walls", "off_in": it.get("over_in") or 0} if el == "architect_wall" else {}),
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))
     for n_, m in enumerate(out.get("minor") or []):
         ft = V._floors_text(m["floors"])
