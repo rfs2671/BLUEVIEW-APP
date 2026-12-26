@@ -869,7 +869,8 @@ class _Walls:
                 continue
             dx, dy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
             for u in ((-dy, dx), (dy, -dx)):
-                if not any(u[0] * o[0] + u[1] * o[1] > 0.995 for o in out):
+                # (the line of a leaf a few degrees from square runs near the wall's way, and is not it)
+                if not any(u[0] * o[0] + u[1] * o[1] > 0.9998 for o in out):
                     out.append(u)
         return out
 
@@ -1963,8 +1964,10 @@ def unread_doors(page, found: Sequence[Dict[str, Any]], ppi: float, boxes: Seque
                    min(math.dist(e, q) for e in s["ends"]) <= SAME_PLACE_IN * ppi and math.dist(p, s["hinge"]) <= SAME_PLACE_IN * ppi
                    for p, q in o["doorways"]) for o in found for lf in o["leaves"]):
             continue
-        twin = next((t for t in left if math.dist(t["hinge"], s["hinge"]) <= 2.5 * ppi and abs(t["r"] - s["r"]) <= 4 * ppi
-                     and min(math.dist(p, q) for p in t["ends"] for q in s["ends"]) <= 3 * ppi), None)
+        # (the two swings of one leaf meet at its closed place, or shut in one doorway)
+        twin = next((t for t in left if math.dist(t["hinge"], s["hinge"]) <= (SAME_PLACE_IN if s["ways"] else 2.5) * ppi and abs(t["r"] - s["r"]) <= 4 * ppi
+                     and (min(math.dist(p, q) for p in t["ends"] for q in s["ends"]) <= 3 * ppi
+                          or abs(t["r"] - s["r"]) <= 1.5 * ppi and any(_same_doorway(v, w, ppi) for v in t["ways"] for w in s["ways"]))), None)
         if twin is not None:                            # drawn twice, or a leaf that swings both ways
             twin["leaf"] = twin["leaf"] or s["leaf"]
             twin["in_wall"] = twin["in_wall"] or s["in_wall"]
@@ -2824,7 +2827,7 @@ ON_IT_IN = 2.0
 def _runs_through(e: Point, f: Point, c: Point, found: Sequence[Dict[str, Any]], walls: _Walls, weight: float, ppi: float) -> bool:
     """The line from `e`, which points at `c`, crosses both faces of a wall on its way to `f`, and at no door's leaf or doorway."""
     n = math.dist(e, f)
-    if n <= 0 or n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0:
+    if n <= 0 or n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0 or any(_at_door(o, f, ppi) <= ON_IT_IN * ppi for o in found):
         return False
     u = ((f[0] - e[0]) / n, (f[1] - e[1]) / n)
     at = []

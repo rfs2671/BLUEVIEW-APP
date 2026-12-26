@@ -47,6 +47,37 @@ AT_DOORS = 0.6
 SHORT = "at least this many: "
 
 
+#: a door is nearer to a mark than another by more than this, and a mark this near a doorway stands in it (inches)
+NEARER_IN, IN_DOORWAY_IN = 3.0, 6.0
+
+
+#: a door further from a mark than this is its own only by its line, or where the tag of the nearer door may be that door's (inches)
+FAR_DOOR_IN = 36.0
+
+
+def _other_half(found: Sequence[Dict[str, Any]], taken: Dict[int, List[int]], i: int, ppi: float) -> List[Tuple[int, Any]]:
+    """The marks of the other half of folding door `i`, each with the doorway the two hang in: they are one door."""
+    o = found[i]
+    if o.get("kind") != "folding":
+        return []
+    ends = [p for lf in o["leaves"] for p in (lf["a"], lf["b"])]
+
+    def hangs_in(v) -> bool:
+        """At one end of the doorway, and between its ends."""
+        n, (a, b) = math.dist(*v) or 1.0, v
+        along = ((o["centre"][0] - a[0]) * (b[0] - a[0]) + (o["centre"][1] - a[1]) * (b[1] - a[1])) / n
+        return 0.0 <= along <= n and any(math.dist(p, q) <= dl.SAME_PLACE_IN * ppi for p in ends for q in v)
+    return [(m, v) for k, ms in taken.items() if k != i and found[k].get("kind") == "folding" for v in found[k].get("doorways") or []
+            if hangs_in(v) or any(dl._same_doorway(w, v, ppi) for w in o.get("doorways") or []) for m in ms]
+
+
+def stands_like_the_others(found: Sequence[Dict[str, Any]], at: Sequence[float], far: float, others: Sequence[Sequence[float]], ppi: float) -> bool:
+    """`far` (points) is how the sheet sets its tags off their doors: at least three of the other marks, and half of them, have a door
+    as far as that."""
+    its = [any(abs(dl._reach(o, p, ppi) - far) <= 1.5 * ppi for o in found) for p in others if math.dist(p, at) > SAME_TAG_PT]
+    return sum(its) >= max(3, 0.5 * len(its))
+
+
 def entry(row: Tuple[Any, ...], at: Sequence[float], box: Optional[Sequence[float]] = None,
           symbol: Optional[Sequence[float]] = None, look: Optional[str] = None, words: str = "") -> Dict[str, Any]:
     """One counted thing. `row`: ("mark", text) | ("width", leaves, inches) | ("sliding", name) | ("untagged", leaves,
@@ -261,6 +292,87 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         name([entries[k]["at"] for k in ks], words,
              f"{words} ({n}): {_s(n, 'this mark stands', 'these marks stand')} on the layer of the window tags, so "
              f"{_s(n, 'it is', 'they are')} not in the count of the doors")
+    # ── a mark with a line of its own that ends in a wall: a wall's type, or a tag whose door is not shown ──
+    freed: set = set()                                      # the doors such a mark was given, each named with the mark
+    lines_: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        if e.get("to_wall") and k not in doubt:
+            doubt[k] = "to a wall"
+            lines_[e["words"]].append(k)
+            if door[k] is not None and door[k] >= 0:        # (it holds no door against its own tag)
+                taken[door[k]].remove(k)
+                if not taken[door[k]]:
+                    del taken[door[k]]
+                    freed.add(door[k])
+    for words, ks in sorted(lines_.items()):
+        n = len(ks)
+        name([entries[k]["at"] for k in ks], words,
+             f"{words} ({n}): the line drawn from {_s(n, 'this mark ends', 'each of these marks ends')} in a wall, so whether "
+             f"{_s(n, 'it is a door tag or a wall type', 'they are door tags or wall types')} is not shown and "
+             f"{_s(n, 'it is', 'they are')} in no sure number")
+    # ── ONE MARK, ONE DOOR: a mark is tied to the door it stands nearest to, or that its own line runs to. Where that door has another
+    # tag, the next door in reach is not this mark's for that alone ──
+    astray: Dict[str, List[int]] = defaultdict(list)
+    # (marks that were given one another's doors in a ring, each with a door that it alone stands nearest to: each has its own)
+    near_ = {k: min((dl._reach(o, e["at"], ppi), i) for i, o in enumerate(found) if not o.get("removal") or i == door[k])[1]
+             for k, e in enumerate(entries if ppi else ()) if e["row"][0] == "mark" and k not in doubt and door[k] is not None and door[k] >= 0}
+    alone = {k for k, i in near_.items() if list(near_.values()).count(i) == 1}
+    for k in sorted(alone):
+        ring = [k]
+        while near_[ring[-1]] != door[k] and len(ring) <= len(alone):
+            its = taken.get(near_[ring[-1]], ())
+            if len(its) != 1 or its[0] not in alone or its[0] in ring:
+                break
+            ring.append(its[0])
+        if len(ring) > 1 and near_[ring[-1]] == door[k]:
+            for m in ring:
+                door[m], taken[near_[m]] = near_[m], [m]
+    for k, e in enumerate(entries if ppi else ()):
+        if e["row"][0] != "mark" or k in doubt or door[k] is None or door[k] < 0 or e["symbol"] and _touch(found[door[k]]["box"], e["symbol"], 1.0):
+            continue
+        # (one half of a door whose tag stands in the doorway is no door for a mark that stands outside)
+        halves = _other_half(found, taken, door[k], ppi)
+        half = any(dl._seg_dist(entries[m]["at"], *v) <= IN_DOORWAY_IN * ppi < dl._seg_dist(e["at"], *v) for m, v in halves)
+        led = set() if half else e.get("led") or ()
+        if door[k] in led:
+            continue
+        d, i = min(((0.0 if i in led else dl._reach(o, e["at"], ppi), i) for i, o in enumerate(found) if not (half and i == door[k])
+                    and (not o.get("removal") or i == door[k])), default=(0.0, door[k]))
+        far = dl._reach(found[door[k]], e["at"], ppi)
+        if i == door[k] or not half and far - d <= NEARER_IN * ppi:
+            continue
+        marks_ = [m["at"] for m in entries if m["row"][0] == "mark"]
+        if not half and i in taken and stands_like_the_others(found, e["at"], far, marks_, ppi) \
+                and not stands_like_the_others(found, e["at"], d, marks_, ppi):
+            continue                                        # (it is set off its own door as the others are off theirs)
+        if not half and i in taken and not halves:
+            # (each of the two has a door, whichever is whose: the tag at the nearer one stands as well at this mark's)
+            other = min(dl._reach(found[door[k]], entries[m]["at"], ppi) for m in taken[i])
+            if other < far and (other <= FAR_DOOR_IN * ppi or dl._at_door(found[i], e["at"], ppi) > IN_DOORWAY_IN * ppi) \
+                    or far <= FAR_DOOR_IN * ppi and dl._at_door(found[i], e["at"], ppi) > IN_DOORWAY_IN * ppi:
+                continue
+        taken[door[k]].remove(k)
+        if not taken[door[k]]:
+            del taken[door[k]]
+            freed.add(door[k])
+        if i not in taken and d <= FAR_DOOR_IN * ppi:       # (what held it is no door's tag: the door is this mark's)
+            door[k] = i
+            taken[i].append(k)
+            continue
+        doubt[k] = "astray"
+        astray[e["words"]].append(k)
+        for m in taken.get(i, ()):                          # (and which of the two marks at that door it has is not shown)
+            if entries[m]["row"] != e["row"] and m not in doubt and dl._at_door(found[i], e["at"], ppi) <= IN_DOORWAY_IN * ppi:
+                doubt[m] = "shared"
+                name([entries[m]["at"]], entries[m]["words"],
+                     f"{entries[m]['words']} (1): the mark {e['words']} stands at the same door, so which of the two the door has is not "
+                     f"shown and it is in no sure number")
+    for words, ks in sorted(astray.items()):
+        n = len(ks)
+        name([entries[k]["at"] for k in ks], words,
+             f"{words} ({n}): the door nearest to {_s(n, 'this mark has', 'each of these marks has')} another tag, so which door "
+             f"{_s(n, 'it names', 'they name')} is not shown and {_s(n, 'it is', 'they are')} in no sure number")
+    freed -= set(taken)
     # ── two entries at one drawn door ──
     twice: Dict[Tuple[Any, ...], List[int]] = defaultdict(list)
     mixed: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
@@ -558,7 +670,7 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
     own = {entries[k]["row"] for i, ks in taken.items() for k in ks if k not in doubt}
     absent: Counter = Counter()                             # (of the marks that are in no number of this sheet)
     for i, o in enumerate(found):
-        for mark in ([o["tags"][0]["text"]] if o["tags"] else o.get("text_marks") or ()) if i not in taken and not o.get("removal") else ():
+        for mark in ([o["tags"][0]["text"]] if o["tags"] else o.get("text_marks") or ()) if i not in taken and i not in freed and not o.get("removal") else ():
             row = marks_.get(mark)
             if row is not None and (o.get("mark_on_it") or door_of_mark(o, row[1], sizes, ppi)):
                 held[row].append("unread tag")
@@ -624,7 +736,7 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
              for mark, n in sorted(absent.items())]
     rows += [{"row": ["mark", mark], "tags": 0, "proven": 0, "drop": [], "doubt": True, "why": [_why("within", n)]}
              for mark, n in sorted(within.items())]
-    return {"read": bool(read), "rows": rows, "items": items, "doors": sorted(taken), "loose": loose}
+    return {"read": bool(read), "rows": rows, "items": items, "doors": sorted({*taken, *freed}), "loose": loose}
 
 
 def answered(records: Sequence[Dict[str, Any]], *, page_id: Any, sheet: str, track: str, mark: str,
@@ -733,11 +845,14 @@ def _why(kind: str, n: int) -> str:
             "stray": f"{n} more {_s(n, 'has a width', 'have widths')} printed that may be another door's",
             "swap": f"{n} more {_s(n, 'stands', 'stand')} beside a mark that may be {_s(n, 'its own', 'their own')}",
             "alike": f"{n} more {_s(n, 'door is', 'doors are')} drawn like these with another width printed",
+            "no door at a width": f"{n} more {_s(n, 'tag', 'tags')} of this width {_s(n, 'stands', 'stand')} where no door could be read",
             "named": f"{n} more {_s(n, 'door', 'doors')} of this width {_s(n, 'is', 'are')} not counted",
             "marked": f"{n} more door{_s(n, '', 's')} of this width {_s(n, 'has', 'have')} a mark that is not settled",
             "pocket": f"{n} more door{_s(n, '', 's')} of this width may be {_s(n, 'a pocket door', 'pocket doors')}",
             "joined": f"{n} more tag{_s(n, ' holds', 's hold')} this number with another figure",
             "within": f"{n} more door{_s(n, ' has', 's have')} a tag with this mark and other words, read as one",
+            "to a wall": f"{n} more {_s(n, 'has', 'have')} a line that ends in a wall",
+            "astray": f"{n} more {_s(n, 'stands', 'stand')} at a door that has another tag",
             "walled": f"{n} more {_s(n, 'is a wall type', 'are wall types')} in the same letters",
             "outline": f"{n} more {_s(n, 'is', 'are')} in an outline that may not be a door's",
             "nowhere": f"{n} more tag{_s(n, ' stands', 's stand')} where nothing is drawn like a door",

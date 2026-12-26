@@ -404,6 +404,153 @@ def at_untagged_doors(page, doors_: Sequence[Dict[str, Any]], found: Sequence[Di
     return got
 
 
+def tie(page, entries: Sequence[Dict[str, Any]], found: Sequence[Dict[str, Any]], ppi: Optional[float]) -> None:
+    """What the line that leaves a counted mark says of it: "led", the doors it runs to; "to_wall", it ends in a wall, though a door stands
+    right beside the place, and the mark is then no door's for sure."""
+    its = [e for e in entries if e["row"][0] == "mark"]
+    if not (its and found and ppi):
+        return
+    texts = [{"text": str(e["row"][1]), "x": e["at"][0], "y": e["at"][1], "box": e["box"]} for e in its]
+    for j, i in dl.led(page, found, texts, ppi):
+        its[j].setdefault("led", set()).add(i)
+    for j in dl.led_to_a_wall(page, found, texts, ppi, beside=True):
+        # (a tag drawn over a door has the door's own lines at it, and a fixture's; where no other mark stands on that door it is the door's)
+        on = [o for o in found if dl.on_the_door(o, its[j]["at"], ppi)]
+        lines = len(dl._leaves_tag(page, texts[j], ppi))
+        if lines > 1:                                       # (one of its lines runs to a door, or a fixture's line crosses the door's own tag)
+            d, i = min((dl._reach(o, its[j]["at"], ppi), i) for i, o in enumerate(found))
+            if its[j].get("led") or all(e is its[j] or dl._reach(found[i], e["at"], ppi) > d for e in its) \
+                    and pdl.stands_like_the_others(found, its[j]["at"], d, [e["at"] for e in its if e["row"] == its[j]["row"]], ppi):
+                continue
+        if not on or lines == 1 and all(
+                any(e is not its[j] and dl.on_the_door(o, e["at"], ppi) for e in its) for o in on):
+            its[j]["to_wall"] = True
+
+
+def _overlap(a: Sequence[float], b: Sequence[float]) -> bool:
+    """Two boxes that have a part in common."""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+#: a door's tag stands no further from the wall its door is in than this (inches)
+WALL_NEAR_IN = 60.0
+
+
+def near_a_wall(page, places: Sequence[Sequence[float]], ppi: Optional[float]) -> int:
+    """How many of `places` have a wall near them. All of them where the scale is not known."""
+    if not ppi:
+        return len(places)
+    walls, r = dl._walls_of(page, ppi), WALL_NEAR_IN * ppi
+    heavy = getattr(walls, "leaf_weight", 0.0)
+    return sum(any(n >= 12.0 * ppi and (w == math.inf or w >= heavy) and dl._seg_dist(p, a, b) <= r for a, b, w, n in walls.near(p, r))
+               for p in places)
+
+
+def _strokes(page) -> List[Tuple[Tuple[float, float], Tuple[float, float], bool]]:
+    """Every line the page draws, whatever its pen, but for text, dimensions and what is white: (from, to, it is a part of a curve)."""
+    out = []
+    for d in page.drawings:
+        if dl.plw.is_no_leaf(d.get("layer")) or not dl._coloured(d.get("colour")):
+            continue
+        out += [(a, b, False) for a, b in dl._segments([d])]
+        for it in d.get("items") or []:
+            if it[0] == "c":
+                p = [(float(q[0]), float(q[1])) for q in it[1:]]
+                out += [(a, b, True) for a, b in zip(p, p[1:])]
+    return out
+
+
+def _drawn_in(strokes: Sequence[Tuple[Any, Any, bool]], e: Sequence[float], f: Sequence[float], ppi: float) -> bool:
+    """Something is drawn in the opening from `e` to `f`: a line in the thickness of the wall between its ends; or a line about as long as
+    the opening is wide, or a curve, that starts at one of its ends and stands off the wall; or a part of a swing about an end. An opening with nothing in it is no door."""
+    wide, ends = math.dist(e, f), dl.SAME_PLACE_IN * ppi
+    on: Dict[Any, int] = defaultdict(int)
+    for a, b, curve in strokes:
+        if min(math.dist(a, e), math.dist(a, f), math.dist(b, e), math.dist(b, f)) > 1.5 * wide + math.dist(a, b):
+            continue
+        k = int(math.dist(a, b) / (2.0 * ppi)) + 1
+        its = [dl._along((a[0] + (b[0] - a[0]) * i / k, a[1] + (b[1] - a[1]) * i / k), e, f) for i in range(k + 1)]
+        if any(0.1 * wide <= s <= 0.9 * wide and abs(off) <= dl.WALL_THICK_IN * ppi for s, off in its):
+            return True
+        if (curve or abs(math.dist(a, b) - wide) <= 0.15 * wide) and min(math.dist(p, q) for p in (a, b) for q in (e, f)) <= ends \
+                and any(0.02 * wide <= s <= 0.98 * wide and abs(off) >= 2.0 * ppi for s, off in its):
+            return True
+        for q in (e, f):                                    # (a part of a swing about one of its ends: one curve, or some short lines)
+            if all(abs(math.dist(p, q) - wide) <= (0.12 if curve else 0.06) * wide for p in (a, b)):
+                on[q] += 4 if curve else 1
+    return any(n >= 4 for n in on.values())
+
+
+def widths_left(page, items: Sequence[Dict[str, Any]], found: Sequence[Dict[str, Any]], ppi: Optional[float],
+                tags: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """THE SAME ACCOUNT FOR THE DOORS THAT ARE COUNTED BY THE WIDTH PRINTED AT THEM. For each such width of `items`, a line for the places
+    that are left: a door's size printed as it is at those doors, that no opening that was read has; and a single leaf of that width that
+    hangs at the end of a wall, where no opening was read. [{the line, "row": (leaves, width)}]"""
+    rows = [(it["leaves"], it["width_in"]) for it in items if it.get("class") == "untagged" and it.get("counted")]
+    if not (rows and ppi):
+        return []
+    sizes = pds.sheet_sizes(page, pts.word_frame(page)[0] or [])[0]
+    at_doors = {tuple(p) for o in found for p in o.get("prints_at") or ()}
+    counted = {tuple(p) for o in found if o.get("width_in") is not None for p in o.get("prints_at") or ()}
+
+    def form(t: Dict[str, Any]) -> Tuple[str, int]:
+        b = t["box"]
+        return re.sub(r"\d", "9", t["text"].upper().replace(" ", "")), round(min(b[2] - b[0], b[3] - b[1]))
+    # (feet and inches are a dimension's as well, and say nothing where no door is drawn)
+    forms = {form(t) for t in sizes if tuple(t["at"]) in counted and (t["sure"] or re.search(r"\d{4}", t["text"]))}
+    regions = pts.proven_schedule_regions(page)
+    # (a door that was read, with no width settled, has a line of its own: the size at it is that door's)
+    named = [o for o in found if o.get("width_in") is None and not o["tags"]]
+
+    def of_named(t: Dict[str, Any]) -> bool:
+        """It stands on such a door, or no door is nearer than one that is drawn as wide as it says."""
+        near = min(found, key=lambda o: dl._at_door(o, t["at"], ppi))
+        return any(dl.on_the_door(o, t["at"], ppi) for o in named) or any(o is near for o in named) and near.get("kind") is None \
+            and dl._at_door(near, t["at"], ppi) <= 24.0 * ppi and abs(near["drawn_in"] - t["width"]) <= dl.AGREE_IN
+    # (the same words printed over themselves are one print)
+    over = [t for t in sizes if tuple(t["at"]) in at_doors]
+    left = [t for t in sizes if tuple(t["at"]) not in at_doors and not t.get("room")
+            and not any(u["text"] == t["text"] and _overlap(u["box"], t["box"]) for u in over) and not (named and of_named(t))
+            and any(math.dist(f, form(t)[1:]) <= 1 and g == form(t)[0] for g, *f in forms)
+            and not any(_holds(u.get("box"), t["at"], 2.0) for u in tags) and not pts.in_proven_region(("", *t["box"], "ltr"), regions)]
+    walls = dl._walls_of(page, ppi)
+    leaves_ = [*getattr(walls, "loose", ()), *(lf for o in found for lf in o["leaves"])]        # (a leaf's own lines are no wall)
+    shut = [w for o in found for w in [*(o.get("doorways") or ()), o.get("hinges"), *map(dl._closed_line, o["leaves"])] if w]
+    mids = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in shut]
+    heavy = getattr(walls, "leaf_weight", 0.0)
+    strokes = _strokes(page) if left or getattr(walls, "loose", ()) else []
+
+    def opening(p: Sequence[float], wide: float, reach: float) -> bool:
+        """Two wall ends as far apart as a door `wide` inches wide needs, one of them within `reach` inches of `p`, no wall from one to
+        the other, something drawn between them, and no door that was read there."""
+        far = (wide + reach + 8.0) * ppi
+        near = [lf for lf in leaves_ if math.dist(lf["a"], p) <= far + 2 * lf["len"]]
+        runs = [(a, b) for a, b, w, n in walls.near(p, far) if n >= 12.0 * ppi and (w == math.inf or w >= heavy)
+                and not any(max(dl._seg_dist(a, lf["a"], lf["b"]), dl._seg_dist(b, lf["a"], lf["b"])) <= 2.2 * ppi for lf in near)]
+        its = [e for s in runs for e in s if math.dist(p, e) <= far]
+        return any(-2.0 <= math.dist(e, f) / ppi - wide <= 8.0
+                   and not any(math.dist(m, ((e[0] + f[0]) / 2, (e[1] + f[1]) / 2)) <= 0.5 * wide * ppi for m in mids)
+                   and not any(dl._seg_dist(e, *s) <= 1.0 * ppi and dl._seg_dist(f, *s) <= 1.0 * ppi for s in runs) and _drawn_in(strokes, e, f, ppi)
+                   for e in its if math.dist(p, e) <= reach * ppi for f in its)
+    bare = [lf for lf in getattr(walls, "loose", ()) if min(dl._opening_dist(o, ((lf["a"][0] + lf["b"][0]) / 2, (lf["a"][1] + lf["b"][1]) / 2))
+                                                                  for o in found) > 12.0 * ppi] if found else []
+    out = []
+    for leaves, wide in rows:
+        own = [t["at"] for t in left if ((t["n"] or 1, t["width"]) == (leaves, wide) or leaves == 2 and t["n"] is None and t["width"] == 2 * wide)
+               and opening(t["at"], leaves * wide, leaves * wide + 24.0)]
+        for lf in bare if leaves == 1 else ():
+            if abs(wide - lf["len"] / ppi) <= dl.AGREE_IN and any(opening(p, wide, 7.0) for p in (lf["a"], lf["b"])) \
+                    and not any(dl._seg_dist(t["at"], lf["a"], lf["b"]) <= dl.TEXT_REACH * lf["len"] for t in left):
+                own.append(((lf["a"][0] + lf["b"][0]) / 2, (lf["a"][1] + lf["b"][1]) / 2))
+        if own:
+            n = len(own)
+            out.append({"subject": "at a printed width", "class": "unread_door", "kind_of": "door", "count": n, "counted": False, "mark": None,
+                        "places": [[round(p[0], 1), round(p[1], 1)] for p in own], "row": ("untagged", leaves, wide),
+                        "detail": f"{n} door{'s have' if n > 1 else ' has'} no tag and {'are' if n > 1 else 'is'} not in this count: a door {wide:g}\" wide "
+                                  f"is printed or drawn {'at each of these places' if n > 1 else 'at this place'}, and no opening with a door could be read there"})
+    return out
+
+
 def _named(printed: Sequence[Dict[str, Any]], open_: Sequence[int], items: Sequence[Dict[str, Any]], reach: float) -> set:
     """The places of `open_` that a line of the sheet names already. A line gives the place of the mark, or of the door it stands
     at (within `reach`); each place of a line speaks for one printed place, the nearest."""

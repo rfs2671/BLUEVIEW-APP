@@ -2025,6 +2025,19 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     printed = pma.places(page, sorted({*door_marks, *numbers} - {*unlisted_marks}))
     own = {(t["x"], t["y"]) for o in found or [] for t in o["tags"]}
     taken = pma.one_place_each(printed, entries, lambda e: any(math.dist(e["at"], p) <= 1.0 for p in own))
+    # (a width tag at which no door could be read is a door of that width, or none: the row of its width is a minimum, but for a tag in
+    # the open floor, where no wall is near that a door could stand in)
+    by_width = {e["row"] for e in entries if e["row"][0] == "width"}
+    for it in out:
+        v = width_of(str(it["subject"])) if it["class"] == "tag_no_door" and not it["counted"] else None
+        its = [row for row in (("width", 1, v), ("width", 2, v)) if row in by_width][:1]
+        n = pma.near_a_wall(page, it.get("places") or [], doors.get("ppi")) if its else 0
+        if n:
+            less.append({"rows": its, "places": [], "count": 0, "why": pdl._why("no door at a width", n)})
+    for it in pma.widths_left(page, out, found or [], doors.get("ppi"), tags):
+        less.append({"rows": [it.pop("row")], "places": [], "count": 0, "why": pdl._why("named", it["count"])})
+        out.append(it)
+    pma.tie(page, entries, found or [], doors.get("ppi"))
     ledger = pdl.of_sheet(found, entries, read=clear, ppi=doors.get("ppi"),
                           not_doors=sorted(other_looks), hold=doors["hold"], sizes=_one_size(rows), less=less)
     if ledger["read"]:
