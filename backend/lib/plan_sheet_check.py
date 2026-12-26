@@ -771,7 +771,9 @@ def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[
     looks = set(floor_later) | {track_of(_first(q)) for q in questions if q.get("kind") in _FLOOR_KINDS and _unanswered(q)}
     for i in order:
         q = questions[i]
-        if q.get("followup") or q.get("answer") in (psq.YES, psq.NO):      # nothing is being asked of anybody
+        # nothing is being asked of anybody; and a size that waits for the architect stays where his answer is written down, whichever
+        # types a new reading counts more doors of
+        if q.get("followup") or q.get("answer") in (psq.YES, psq.NO) or q.get("kind") == "size" and q.get("waiting"):
             keep.add(i)
             continue
         track = track_of(_first(q))

@@ -36,7 +36,7 @@ _BARE = re.compile(r"^(?P<w>\d{2}) ?X ?(?P<h>\d{2})$")
 #: feet and inches run together, the width and then the height: 2868 is 2'-8" by 6'-8"
 _FOUR = re.compile(r"^(?P<ft>[1-9])(?P<rest>\d|1[01])(?P<h>66|68|70|76|80|84|90)$")
 #: feet and inches with a stroke or a dash between them: 2/8 is 2'-8", 2/8 x 6/8 its height too
-_FT_IN = re.compile(r"^(?P<ft>[1-9])(?P<by>[/-])(?P<rest>\d|1[01])(?: ?X ?(?P<hft>[6-9])(?P=by)(?P<hrest>\d|1[01]))?$")
+_FT_IN = re.compile(r"^(?P<ft>[1-9])(?P<by>[/-])(?P<rest>\d|1[01])(?: (?P<num>[1-9]|1[1-5])/(?P<den>2|4|8|16))?(?: ?X ?(?P<hft>[6-9])(?P=by)(?P<hrest>\d|1[01]))?$")
 #: a length in words before its marks, and what is said after a length that is a clear width or a cased opening's
 _FEET = re.compile(r"(?<=\d) ?(?:FT|FEET|FOOT)\b\.?")
 _CLEARANCE = re.compile(r"^(?:MIN\.?|MAX\.?)? ?(?:CLR\.?|CLEAR|C\.?O\.?)$")
@@ -85,8 +85,8 @@ def read_size(text: str) -> Optional[Dict[str, Any]]:
         w, n, sure = float(m["w"]), None, False
     elif m := _FOUR.match(t):
         w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]), None, False
-    elif m := _FT_IN.match(t):
-        w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]), None, False
+    elif m := _FT_IN.match(t):              # (2-6 1/2: the half inch is a part of it, never a second length)
+        w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]) + (int(m["num"]) / int(m["den"]) if m["num"] else 0.0), None, False
     else:
         return None
     return {"n": n, "width": w if WIDTH_IN[0] <= w <= WIDTH_IN[1] else None, "sure": sure}

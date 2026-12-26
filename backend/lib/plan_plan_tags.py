@@ -203,8 +203,11 @@ def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
     loose = dl.claim(found, named, ppi, walls, dl.led(page, found, named, ppi))
     for o in found:         # the nearest door is not the one it names: a leader may say which, else the mark is counted alone
         if o["tags"] and width_of(o["tags"][0]["text"]) is None and dl.out_of_place(o, ppi):
-            loose, o["tags"] = [*loose, *o["tags"]], []
+            loose, o["far"], o["tags"] = [*loose, *o["tags"]], o["tags"][0], []
     missed = dl.follow_leaders(page, found, loose, ppi)
+    for o in found:         # (the width printed at such a door is to be confirmed for that mark: lib.plan_size_questions)
+        if o.get("far"):
+            o["far"] = o["far"]["text"] if not o["tags"] and any(t is o["far"] for t in missed) else None
     # A TAG THAT STANDS IN ONE DOOR'S OWN DOORWAY and was led to another: which of the two it names is asked, not decided
     for o in found:
         for t in o["tags"]:
