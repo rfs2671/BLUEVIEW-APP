@@ -2,8 +2,9 @@
 import importlib
 import types
 
-import fitz
 import pytest
+
+fitz = pytest.importorskip("fitz")
 
 
 def _pdf(tmp_path, lines=40):
