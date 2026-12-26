@@ -173,7 +173,23 @@ def shape_of(items, rect) -> Optional[str]:
     corners = _sharp_corners(pts, 0.15 * min(w, h))
     if corners == 0:
         return "rect"
-    return "hexagon" if 5 <= corners <= 7 else None
+    if not 5 <= corners <= 7:
+        return None
+    # (a hexagon is the same turned half round. A frame with ONE point, like a house or a shield, is another mark's: a wall
+    # type's beside a door's hexagon, with the same number in it)
+    return "hexagon" if _turned(pts, cx, cy, 0.15 * min(w, h)) else "house"
+
+
+def _turned(pts, cx: float, cy: float, near: float) -> bool:
+    """The outline is the same turned half round its centre."""
+    def off(p):
+        best = float("inf")
+        for a, b in zip(pts, [*pts[1:], pts[0]]):
+            d2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2
+            s = max(0.0, min(1.0, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / d2)) if d2 else 0.0
+            best = min(best, math.hypot(p[0] - a[0] - s * (b[0] - a[0]), p[1] - a[1] - s * (b[1] - a[1])))
+        return best
+    return all(off((2 * cx - x, 2 * cy - y)) <= near for x, y in pts)
 
 
 def _mirrored(pts, cx: float, near: float) -> bool:
@@ -250,9 +266,9 @@ def _join(ws: Sequence[WordBox]) -> str:
     return "".join(w[0] for w in order).strip().upper()
 
 
-def two_lines(ws: Sequence[WordBox]) -> Optional[Tuple[str, str]]:
-    """The two lines of a tag, the first line first, when what is written in it is two lines: a mark over its size or over
-    its hardware set. None for one line, for more, and for words not all written the same way."""
+def two_lines(ws: Sequence[WordBox]) -> Optional[Tuple[str, ...]]:
+    """The lines of a tag, the first line first, when what is written in it is two lines or more: a mark over its size or
+    over its hardware set, or a tag of three cells. None for one line and for words not all written the same way."""
     if len(ws) < 2 or len({w[5] for w in ws}) != 1:
         return None
     up = ws[0][5] in ("ttb", "btt")
@@ -264,17 +280,24 @@ def two_lines(ws: Sequence[WordBox]) -> Optional[Tuple[str, str]]:
             lines[-1].append(w)
         else:
             lines.append([w])
-    if len(lines) != 2 or across(lines[1][0]) - across(lines[0][-1]) < 0.7 * tall:
+    if len(lines) < 2 or any(across(b[0]) - across(a[-1]) < 0.7 * tall for a, b in zip(lines, lines[1:])):
         return None
     if ws[0][5] in ("ttb", "rtl"):              # (text turned down: its first line is the right one)
         lines.reverse()
-    return _join(lines[0]), _join(lines[1])
+    return tuple(_join(ln) for ln in lines)
 
 
 def as_marked(t: Dict[str, Any], marks) -> Dict[str, Any]:
     """A TAG OF TWO LINES IS ITS MARK'S: the first line is a mark of the schedules and the second is none (a size, a
     hardware set). It is one tag of that mark, with what is under it kept ("under"). When the two lines run together also
-    spell a listed mark, or both are listed, which it is is not known from the text, and it is read as neither."""
+    spell a listed mark, or both are listed, which it is is not known from the text, and it is read as neither. A TAG OF
+    MORE LINES is the one listed mark that stands in it, and its lines are never run together into a mark nobody printed."""
+    if len(t.get("lines") or ()) > 2:
+        here = [x for x in t["lines"] if x in marks]
+        if t["text"] in marks:
+            return t if not here else dict(t, text="/".join(t["lines"]))
+        return dict(t, text=here[0], under=" ".join(x for x in t["lines"] if x != here[0])) if len(here) == 1 else \
+            dict(t, text="/".join(t["lines"]))
     a, b = t.get("lines") or ("", "")
     if not a or a not in marks or t["text"] == b and b in marks:
         return t

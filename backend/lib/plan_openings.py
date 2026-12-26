@@ -109,8 +109,8 @@ COUNT_CONFIRMED_NOTE = "count confirmed; placement not proven"
 
 #: a schedule of doors or windows, by its printed name
 SCHEDULE_NAME = re.compile(r"\b(DOOR|WINDOW)S?\b.*\bSCHEDULE\b", re.I)
-#: the opening-tag layers: NCS A-DOOR-IDEN / A-WINDOW-IDEN, xref-prefixed
-IDEN_LAYER = re.compile(r"(?i)(?:^|\||\$\d+\$)A-(DOOR|WINDOW|GLAZ)-IDEN$")
+#: the opening-tag layers: NCS A-DOOR-IDEN / A-WINDOW-IDEN, or A-DOOR-TAG / A-DOOR-NUMB, xref-prefixed
+IDEN_LAYER = re.compile(r"(?i)(?:^|\||\$\d+\$)A-(DOOR|WINDOW|GLAZ)-(?:IDEN|TAGS?|NUMB)$")
 #: the opening-symbol layers: A-Door, A-Glaz (and A-GLAZ-SILL ...), never a
 #: text/annotation layer (plan_symbols.is_text_layer)
 SYMBOL_LAYER = re.compile(r"(?i)(?:^|\||\$\d+\$)A-(DOOR|GLAZ)(?:-[A-Z0-9]+)*$")
@@ -408,7 +408,7 @@ def read_tags(page) -> List[Dict[str, Any]]:
 
 def _symbol_kind(layer: str) -> Optional[str]:
     m = SYMBOL_LAYER.search(layer or "")
-    if not m or psym.is_text_layer(plw.own_name(layer)):        # the linked file's name says nothing of the ink
+    if not m or psym.is_text_layer(plw.own_name(layer)) or IDEN_LAYER.search(layer):        # the linked file's name says nothing of the ink
         return None
     return "door" if m.group(1).upper() == "DOOR" else "window"
 
@@ -1095,6 +1095,16 @@ def _numbered_windows(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
                        f"so a window tag cannot be told from either"}
             for name, f in sorted(fams.items()) if f.get("kind") == "window"
             for t in f.get("numeric") or [] if t not in {u[0] for u in f.get("unproven") or []} | set(f.get("tags") or [])]
+
+
+def _plans_not_read(refused: Sequence[Tuple[Dict[str, Any], str]], track: str) -> List[Dict[str, Any]]:
+    """The floor plans that were refused, of a set with no door or window schedule: no line of a schedule says so there."""
+    from lib import plan_plan_tags
+    return [{"kind": plan_plan_tags.KIND, "sheet": str(p.get("sheet_number") or f"{p.get('file_name')} p{p.get('page_number')}"),
+             "page_id": p.get("page_id"), "subject": "(all)", "track": track, "class": "untagged", "kind_of": "door", "count": 0,
+             "counted": False, "mark": None, "floor": str(p.get("sheet_title") or ""), "levels": [], "why": str(why),
+             "detail": "doors with no tag were not counted here: this sheet has a floor plan that was not read, so its doors are in "
+                       "no number. Count this sheet's doors by hand"} for p, why in refused]
 
 
 def _count_refused_health(got, sheet, track) -> List[Dict[str, Any]]:
@@ -2002,10 +2012,13 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
             if left or orphan_recs:
                 refused.append({"tag": t, "printed_unseated": len(left) + orphan_recs})
                 numbers[t] = {"symbols_read": len(rs), "printed": len(rs) + len(left)}
-                if not rs and left and (said := _stand_elsewhere(page, left, looks_of.get(family_of[t]) or _read_looks(
+                if not rs and left:
+                    looks = looks_of.get(family_of[t]) or _read_looks(
                         page, [r for n, rl in recs.items() for r in rl if r.get("tag")
-                               and (fams.get(n) or {}).get("kind") == fams[family_of[t]].get("kind")]))):
-                    numbers[t]["elsewhere"] = said
+                               and (fams.get(n) or {}).get("kind") == fams[family_of[t]].get("kind")])
+                    table[t]["looks"] = sorted(looks)       # (asked again when some of the places are settled: plan_lookalikes)
+                    if said := _stand_elsewhere(page, left, looks):
+                        numbers[t]["elsewhere"] = said
         # A TAG THAT WAS READ IS ALWAYS COUNTED AND STORED, whatever else prints the same letters: while a place is open
         # its count is "at least N" wherever it is said (mark_open).
         short = {r["tag"] for r in refused}
@@ -2032,12 +2045,15 @@ def _read_looks(page, records: Sequence[Dict[str, Any]]) -> set:
 
 
 def _stand_elsewhere(page, places: Sequence[Tuple[float, float]], looks: set) -> str:
-    """Where the letters of a mark stand when NONE of them stands in a tag of its schedule: in a table, in an outline
+    """Where the letters of a mark stand when NONE of them stands in a tag of its schedule: in a table, in the legend (its
+    own row "W1 WINDOW TAG", or a sample drawn there), in an outline
     that none of that schedule's tags has or that is drawn on the tag layer of another kind of thing, or as plain text with
     no door and no window drawn near it. "" when one of them may be a tag. The words change, the refusal stays."""
     from lib import plan_tag_symbols as pts
     from lib.plan_sheet import _pts
-    regions, table, other, plain = pts.proven_schedule_regions(page), 0, 0, 0
+    from lib.plan_legend_samples import samples
+    regions, table, other, plain, legend = pts.proven_schedule_regions(page), 0, 0, 0, 0
+    key = samples(page)
     drawn = [d["rect"] for d in page.drawings if d.get("rect") and _symbol_kind(d.get("layer") or "")]
 
     def others(x, y, look, layer) -> bool:
@@ -2047,6 +2063,8 @@ def _stand_elsewhere(page, places: Sequence[Tuple[float, float]], looks: set) ->
         here = [w for w in _words_of(page) if w[1] <= x <= w[3] and w[2] <= y <= w[4]]
         if here and pts.table_place(here[0], regions):
             table += 1
+        elif _is_legend_key(page, x, y) or any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in key):
+            legend += 1
         elif others(x, y, *(at := outline_look(page, x, y))):
             other += 1
         elif not at[0] and drawn and not any(math.hypot(max(b[0] - x, 0, x - b[2]), max(b[1] - y, 0, y - b[3])) <= _pts(LABEL_SEARCH_IN)
@@ -2055,6 +2073,7 @@ def _stand_elsewhere(page, places: Sequence[Tuple[float, float]], looks: set) ->
         else:
             return ""
     return " and ".join(s for s in (f"{table} in a table" if table else "",
+                                    f"{legend} in the legend" if legend else "",
                                     f"{other} in an outline that no tag of its schedule has" if other else "",
                                     f"{plain} as text away from every door and window" if plain else "") if s)
 
@@ -2427,7 +2446,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                "floors": [], "refused": [], "set_questions": []}
     health: List[Dict[str, Any]] = []
     if not run:
-        return {"rows": rows, "summary": summary, "health": _two_schedules(fams) + _numbered_windows(fams), "questions": []}
+        return {"rows": rows, "summary": summary, "questions": [],
+                "health": _two_schedules(fams) + _numbered_windows(fams) + _plans_not_read(refused, track)}
     door = widest_door or {"inches": None}
     answers = answers or {}
 

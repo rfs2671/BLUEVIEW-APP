@@ -69356,7 +69356,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             _fams = _openings.families(list(opening_schedules or []) + list(schedules_read or []))
             _kind = {t: f.get("kind") for f in _fams.values() for t in f.get("tags") or [] if f.get("kind")}
             if _kind:
-                _sc = await asyncio.to_thread(_sconf.check, tracks, open_page, _kind, _sconf.counts_of(rows))
+                _sc = await asyncio.to_thread(_sconf.check, tracks, open_page, _kind, _sconf.counts_of(rows, health))
                 health = _health.dedupe(health + _sc)
             health = _health.dedupe(health + _sconf.unlisted_items(health, rows, _kind, {str(q.get("sheet_number")): q.get("sheet_title") or "" for _t, _ps in tracks for q in _ps}))
         except Exception as e:
@@ -69503,7 +69503,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
     try:
         summary["set_questions"] = await _store_set_questions(
-            pid, set_questions, opening_rows, actor or "system:glyph_pass")
+            pid, set_questions, opening_rows, actor or "system:glyph_pass", health)
     except Exception as e:                  # the rows stand on their own
         logger.exception("plan set questions %s not stored: %r", pid, e)
         summary["set_questions"] = {"error": type(e).__name__}
@@ -69569,7 +69569,7 @@ def _set_answers_applied(decisions: List[dict], tracks: List[Tuple[str, List[dic
 
 
 async def _store_set_questions(pid: str, detected: List[dict], opening_rows: List[dict],
-                               actor: str) -> dict:
+                               actor: str, health: List[dict] = ()) -> dict:
     """One pass's questions into the project's stored ones (psq.reconcile):
     a new one opened, a known one's figures refreshed while it is open, an
     open one no longer raised withdrawn. Each opening and withdrawal is
@@ -69586,7 +69586,7 @@ async def _store_set_questions(pid: str, detected: List[dict], opening_rows: Lis
         seen.setdefault(d["id"], d)        # one question, whatever track raised it
     detected = list(seen.values())
     for d in detected:
-        d["figures"] = psq.figures(opening_rows, d["id"], d["track"])
+        d["figures"] = psq.figures(opening_rows, d["id"], d["track"], health)
     plan = psq.reconcile(existing, detected, taken=taken)
     now = datetime.now(timezone.utc)
     status_of = {str(q.get("_id")): q.get("status") for q in existing}

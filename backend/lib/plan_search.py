@@ -2295,7 +2295,9 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
     floor: Dict[Tuple[Optional[str], str], Optional[str]] = {}
     for r in rows:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
-        page, t = str(r.get("page_id")), _row_track(r)
+        # (a sheet with a plan for each floor is read drawing by drawing, "A-1 [level 2]", and each has its own number)
+        drawing = re.search(r"\[level [^\]]*\]", str(r.get("sheet_number") or ""))
+        page, t = str(r.get("page_id")) + (f" {drawing.group(0)}" if drawing else ""), _row_track(r)
         on.setdefault(page, set()).add(t)
         floor.setdefault((t, page), _row_floor(r))
         if "label_at" not in p:
@@ -3384,9 +3386,9 @@ def opening_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
         per[t] = b._replace(opening=True, questions=qs,
                             invariant={k: w for (tt, k), w in inv.items() if tt == t})
     books = GlyphBooks(None, per, {t: _track_label(t, rows) for t in tracks})
-    if any(r.get("ledger") for r in records or [] if r.get("record_type") == "set_health"):
+    from lib import plan_door_ledger, plan_openings
+    if plan_door_ledger.ledgers_of(records):
         # WHAT A SHEET'S DRAWN DOORS DO NOT PROVE is in no figure of any answer (lib.plan_door_ledger)
-        from lib import plan_door_ledger, plan_openings
         books = plan_door_ledger.hold(books, records, lambda name: plan_openings.schedule_kind(name) or "")
     return books
 

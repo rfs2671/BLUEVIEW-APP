@@ -507,10 +507,11 @@ def plan_areas_stated(p: Dict[str, Any], open_page, track: str) -> List[Dict[str
 
 
 def _own_levels(page: Dict[str, Any]) -> List[str]:
-    """The floors a plan page is for: its reading's, else its title's."""
+    """The floors a plan page is for: its reading's, else its title's. A drawing read by its own title for one level is that
+    level's, whatever other floors the sheet's title names (a sheet with two floor plans)."""
     from lib.plan_sheet_roles import title_levels
     r = page.get("sheet_reading") or {}
-    return list(r.get("typical_levels") or r.get("levels")
+    return list(r.get("typical_levels") or ([r["level"]] if r.get("level") else None) or r.get("levels")
                 or title_levels(page.get("printed_sheet_title") or page.get("sheet_title")))
 
 

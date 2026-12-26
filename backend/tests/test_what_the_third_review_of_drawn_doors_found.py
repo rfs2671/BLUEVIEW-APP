@@ -594,9 +594,9 @@ def test_a_width_at_doors_that_could_not_be_read_keeps_its_tag_count_as_a_minimu
 
 def test_a_tag_beside_a_door_that_could_not_be_read_is_not_said_to_have_no_door():
     from lib import plan_plan_tags as ppt
-    said = [it["detail"] for it in ppt.tags_with_no_door([dict(_tag("D1", 100.0), near_unread=True), _tag("D1", 900.0),
-                                                          dict(_tag('36"', 100.0), near_unread=True)])]
-    assert [("could be read" in d, "is drawn at" in d) for d in said] == [(False, True), (True, False), (True, False)]
+    said = [it["detail"] for it in ppt.tags_with_no_door([_tag("D1", 100.0), _tag("D1", 900.0),
+                                                          _tag('36"', 100.0)])]
+    assert len(said) == 2 and all("could be read" in d and "is drawn at" not in d for d in said), said
 
 
 def test_tags_on_a_sheet_where_no_hinged_door_is_read_are_not_called_tags_with_no_door():

@@ -84,7 +84,7 @@ ALL_TAGS = "(all)"
 AT_LEAST_WHY = "At least this many - some tags on the drawing could not be read"
 AT_LEAST_NAME = " (at least)"
 TO_CHECK_TITLE = "Counted, but check"
-_SHORT = re.compile(r"at least this many: ((?:\d+ (?:more|of them)|the doors on) [^;]+)")
+_SHORT = re.compile(r"at least this many: ((?:\d+ (?:more|of them)|the (?:doors|windows) on) [^;]+)")
 _MORE = re.compile(r"(\d+) more doors? on (.+?) may be this wide and (?:is|are) not counted")
 
 
@@ -202,7 +202,7 @@ def _named_levels(reason: str) -> List[int]:
 _DOOR_LINE = re.compile(
     r"(?s)(?:\S+ \(\d+\): (?:no doors? (?:is|are) drawn at|no door could be read at|the doors? drawn at|a door is drawn at"
     r"|the tag says|this door is drawn|these doors are drawn|a leaf of another width is drawn|a mark stands between|(?:this door stands|these doors stand) in one doorway|the width printed at|(?:this door is|these doors are) drawn the same|this door has no swing|these doors have no swing|(?:this mark|these marks) (?:is|are) (?:the second|drawn in another)|nothing is drawn like a door"
-    r"|the door at (?:this tag|each of these tags) is|this one stands in the plan|these stand in the plan|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
+    r"|the door at (?:this tag|each of these tags) is|this one stands (?:in|outside) the plans?|these stand (?:in|outside) the plans?|these numbers stand|this number stands|whether this number is|(?:this mark|these marks) stands?) .*"
     r"|\d+ doors? (?:is|are) drawn on a layer named .*"
     r"|\d+ door swings? (?:is|are) drawn at no wall opening and .*|\d+ drawn openings? may be .*"
     r"|\d+ drawings? in a legend .*"
@@ -244,7 +244,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     from lib import plan_openings as popen
     noun = m and popen.schedule_kind(m.group(1))
     if noun:
-        return f"In the {noun} schedule, but no {noun} tag for it is drawn on any floor plan, so there is nothing to count."
+        return f"In the {noun} schedule, but no {noun} tag for it could be read on any floor plan, so nothing is counted for it."
     m = re.search(r"prints it \d+ more time\(s\) than a tag symbol was read for \((\d+) tag symbol\(s\) read, (\d+) printed", raw)
     if m:
         who = re.match(r"(\S+) on (\S+)", raw)
@@ -257,7 +257,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
             where = "on " + where if not who else where
         else:
             where = (f"the {_ordinal(int(n))} floor" if n.isdigit() else f"sheet {who.group(2)}") if who else "this floor"
-        away = re.search(r"not one of them stands in its tag: ([^;]+)", raw)
+        away = _ELSEWHERE.search(raw)
         if away:
             k = int(m.group(2))
             return (f"{who.group(1) + ' on ' if who else ''}{where}: these letters are printed {k} time{'s' if k > 1 else ''}, and "
@@ -305,6 +305,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     if re.search(r"nothing located; the schedule prints qty see plan", raw, re.I):
         return "the schedule only says the quantity is on the plans, and none was found there, so no number is given"
     r = raw.lower()
+    if trade == "Doors & windows" and "no located symbols" in r:
+        return "no tag of it could be read on the floor plans, so nothing is counted for it"
+    if trade == "Doors & windows" and re.search(r"no identifier column", r):
+        return "no column of marks could be read in this schedule, so its items are not counted by it"
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
         (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
@@ -458,15 +462,23 @@ _PLURAL = {"Post": "Posts", "Beam": "Beams", "Header": "Headers", "Hold-down": "
            "Shear wall": "Shear walls", "Bearing wall": "Bearing walls"}
 
 
+#: a reason that is said of a door or window type without its mark
+_NAMELESS = re.compile(r"In the \S+ schedule, but no|not every place this|no tag of it|no column of marks|this mark is|its mark is|the plans draw this|"
+                       r"the marks of this schedule|it is only printed in")
+
+
 def _mark_of(l) -> str:
-    """The equipment a left-out line is about, as printed on the drawing: its mark, or for a schedule that has
-    no marks the schedule's own name (cut before its "BASIS OF DESIGN" note)."""
-    if getattr(l, "trade", "") != "Equipment":
+    """The equipment, the door or the window a left-out line is about, as printed on the drawing: its mark, or for a
+    schedule that has no marks the schedule's own name (cut before its "BASIS OF DESIGN" note)."""
+    if getattr(l, "trade", "") not in ("Equipment", "Doors & windows"):
         return ""
     tag = str(getattr(l, "tag", "") or "").strip()
     if tag and tag != "(all)":
         return tag
     return re.split(r"\s+BASIS OF DESIGN", str(getattr(l, "item", "") or ""), flags=re.I)[0].strip()
+
+
+_ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 
 
 def _at_least_why(lns) -> str:
@@ -646,6 +658,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         refused_for[(which_set(ln.set_label), ln.trade, ln.item, ln.tag)].append(ln)
     for (sk, trade, item, tag, unit), lns in groups.items():
         rl = refused_for.get((sk, trade, item, tag), []) + (refused_for.get((sk, trade, item, ALL_TAGS), []) if tag != ALL_TAGS else [])
+        # (a sheet whose every print of the mark stands in no tag of it has none of them: that is said, and holds no total)
+        rl = [r for r in rl if not _ELSEWHERE.search(str(r.reason or ""))]
         floors: Dict[str, float] = OrderedDict()
         building = None
         other = 0.0
@@ -700,8 +714,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if building is not None and abs(building - tot) > 1e-6:
                 rows.append(Item(sk, tname, name, None, _unit(unit), False, "Not checked – floors and total disagree"))
                 continue
+            # (a floor that counts none of it and left some out has no number, and is not an empty box)
+            none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
-                             tuple((f, _r(v)) for f, v in floors.items()), minimum=mn, caveat=cav,
+                             tuple((f, _r(v)) for f, v in floors.items() if f not in none), minimum=mn, caveat=cav, not_counted=none,
                              minimum_why=_at_least_why(lns) if mn else ""))
         else:
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r((building or 0.0) + other),
@@ -799,6 +815,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         nc[key] += 1
         if mark and trade == "Equipment" and mark not in marks[key]:
             marks[key].append(mark)
+        if trade == "Doors & windows" and mark and _NAMELESS.match(why):
+            # (which type, and on which sheet: the reader is sent to look for it)
+            where = f"{mark} on sheet {sheet}" if level and sheet and "," not in sheet else mark
+            if where not in marks[key]:
+                marks[key].append(where)
         if reason is not None and ("no wall layer" in str(reason).lower()):
             nouns[key] = ("sheet", "sheets")
         elif riser:

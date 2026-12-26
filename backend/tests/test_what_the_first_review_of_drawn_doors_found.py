@@ -145,7 +145,7 @@ def test_a_mark_set_off_from_a_door_that_prints_its_width_is_never_a_sure_second
         s.door(36, '36"')
         s.oval(20, 120, "D1")
     got = _plan(tmp_path, mode, off, schedule(D1))
-    assert got.confirmed <= 10 and not _said(got, "no door is drawn at these marks. Check"), (got.order, got.left)
+    assert got.confirmed <= 10 and not _said(got, "no door could be read at these marks. Check"), (got.order, got.left)
     assert got.at_least_widths.get(W36) == 4 or got.order.get(W36) == 4, (got.order, got.left)
 
 
@@ -164,8 +164,11 @@ def _casement(s, words=None):
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_casement_window_that_prints_a_size_is_not_a_door(mode, tmp_path):
+    """It is said that it MAY be a window, so the number of the doors that wide is a minimum (the fifth review: doors with a
+    threshold were told so, and the count without them was called sure)."""
     got = _plan(tmp_path, mode, lambda s: _casement(s, '36"'))
-    assert got.order == {W36: 4}, got.left
+    assert not got.order and got.at_least_widths == {W36: 4}, got.left
+    assert _said(got, "6 drawn openings may be windows"), got.left
     assert not re.search(r"\d+ doors? ha(s|ve) no tag", " ".join(got.left)), got.left
 
 
@@ -361,7 +364,7 @@ def test_two_marks_and_two_doors_face_to_face_are_two_doors(mode, tmp_path):
         s.oval(18, 32, "D2")                                    # nearer the lower door than its own
         s.oval(80, -50, "D1")
     got = _plan(tmp_path, mode, two, schedule(D1), n=3)
-    assert not _said(got, "no door is drawn at this mark. Check"), got.left
+    assert not _said(got, "no door could be read at this mark. Check"), got.left
     assert got.confirmed + got.at_least + sum(got.at_least_widths.values()) >= 4
 
 

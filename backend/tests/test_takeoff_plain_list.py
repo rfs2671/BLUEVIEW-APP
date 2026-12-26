@@ -562,7 +562,7 @@ def test_the_red_line_says_what_was_left_out_with_the_item_word():
     t = _takeoff()
     p = PL.plain(t, t.height)
     lines = [PL.not_in_totals(p, n.set_key, n.trade)[1] for n in p.not_checked if n.kind == "gap"]
-    assert any("3 lines \u2013 no symbol was found on the drawing" in l for l in lines)
+    assert any("3 lines \u2013 W1, W2, W3: no tag of it could be read on the floor plans" in l for l in lines)
     assert not any(" x " in l for l in lines)
 
 

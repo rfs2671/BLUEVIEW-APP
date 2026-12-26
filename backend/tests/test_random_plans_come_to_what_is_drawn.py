@@ -208,7 +208,7 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
             if (m := re.match(r"(\S+) \((\d+)\): (.*)", x)) and re.match(words, m.group(3)):
                 n[m.group(1)] += int(m.group(2))
         return n
-    assert tags(r"no doors? (?:is|are) drawn") == t.no_door, about
+    assert tags(r"no doors? could be read") == t.no_door, about
     assert tags(r"the doors? drawn at th\S+ marks? could not be read") == t.unread, about
 
     # the export's lines are the page's
