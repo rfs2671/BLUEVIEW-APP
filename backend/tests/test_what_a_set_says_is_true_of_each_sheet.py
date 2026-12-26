@@ -241,10 +241,14 @@ def test_a_typical_framing_plan_moves_the_later_numbers_and_the_roof_still_pairs
     assert got["S-105"] == "A-107" and got["S-106"] == "A-108"
 
 
-def test_a_sheet_out_of_line_is_still_refused_by_the_one_offset():
+def test_a_number_that_only_skips_never_refuses_and_one_out_of_the_climb_does():
+    """The title names the floor (ruling): S-109 skips numbers and says nothing against its title; a roof numbered between two floors does."""
     frame = [("S-101", "1ST FLOOR FRAMING PLAN"), ("S-102", "2ND FLOOR FRAMING PLAN"), ("S-103", "3RD FLOOR FRAMING PLAN"), ("S-109", "ROOF FRAMING PLAN")]
+    got = {x["s"]["sheet_number"]: x["a"]["sheet_title"] for x in S.pairing_of(the_set(*WHOLE, *frame))["pairs"]}
+    assert "ROOF" in got["S-109"]
+    frame = [("S-101", "1ST FLOOR FRAMING PLAN"), ("S-102", "ROOF FRAMING PLAN"), ("S-103", "2ND FLOOR FRAMING PLAN"), ("S-104", "3RD FLOOR FRAMING PLAN")]
     got = S.pairing_of(the_set(*WHOLE, *frame))
-    assert "S-109" not in {x["s"]["sheet_number"] for x in got["pairs"]} and any("offset" in x["reason"] for x in got["refused"])
+    assert "S-102" not in {x["s"]["sheet_number"] for x in got["pairs"]} and any("S-102" in x["reason"] for x in got["refused"])
 
 
 def test_a_partial_framing_plan_beside_the_whole_one_shortens_nothing():

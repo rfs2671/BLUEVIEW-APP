@@ -163,10 +163,12 @@ def test_a_sheet_whose_two_ends_meet_the_plan_is_not_called_off_scale():
 def test_a_lot_both_sheets_draw_vouches_for_walls_that_gave_the_offset(lot, ok):
     """It runs along the walls on one side and clear of them on another; a frame at one distance all round is no lot."""
     reg = W.fit(("outline", "walls"), lot=lot and {"box": [float(v) for v in lot], "off_in": 0.1, "ppi": W.PPI})
-    for bodies in (W.bodies(W.WALLS), W.bodies([], why="no wall legend")):
-        got = W.check(W.elements(W.WALLS), {"bodies": bodies}, reg)
-        assert got["ok"] is ok, got
-        assert not ok or got["witness"] == AL.LOT
+    got = W.check(W.elements(W.WALLS), {"bodies": W.bodies(W.WALLS)}, reg)
+    assert got["ok"] is ok, got
+    assert not ok or got["witness"] == AL.LOT
+    # the lot says where the sheet lies, not whose structure is drawn on it: with the plan's walls unread nothing says that
+    unread = W.check(W.elements(W.WALLS), {"bodies": W.bodies([], why="no wall legend")}, reg)
+    assert not unread["ok"] and (not ok or "no wall legend" in unread["why"]), unread
     if ok:
         rg = ST.with_wall_check(dict(reg), got)
         assert AL.not_proven(rg) is None and C._wall_problem(rg) is None and "by the lot" in AL.position_basis(rg)
@@ -258,10 +260,10 @@ def test_the_clash_gates_count_the_series_as_the_pairing_did():
     pipes = pages("P", [f"{n} SANITARY PLAN" for n in ("FIRST FLOOR", "SECOND FLOOR", "THIRD FLOOR", "ROOF", "BULKHEAD")], 1, "2")
     pairs, _below, refused = paired(pipes, arch)
     assert pairs["P-204.00"] == pairs["P-205.00"] == "A-103.00" and not refused and gates(pipes, arch, pairs) == [{}, {}]
-    # a sheet no count explains is still held back by both
+    # a floor two sheets claim, and no level that waits for one of them, is held back by both
     odd = dict(pairs, **{"P-209.00": "A-101.00"})
     more = pipes + [{"sheet_number": "P-209.00", "sheet_title": "SECOND FLOOR SANITARY PLAN"}]
-    assert all("in the series" in g["P-209.00"] for g in gates(more, arch, odd))
+    assert all("P-202.00 and P-209.00 both say 2ND FLOOR; one title may be wrong" in g[n] for g in gates(more, arch, odd) for n in ("P-202.00", "P-209.00"))
 
 
 def test_a_series_that_no_count_explains_is_still_refused():

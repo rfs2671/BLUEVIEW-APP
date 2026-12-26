@@ -62,6 +62,12 @@ def plain_reason(reason: Any) -> str:
         return "how it was laid on the architect's plan is not on record, so it could not be trusted"
     if re.search(r"majority offset|series \S+ runs|no one series offset|the (?:track|set)'s offset is|states no series offset|climb the building in another order", low):
         return "its sheet number and its title do not agree on which architect's plan it belongs to"
+    near = re.search(r"stands beside ([\w.-]+)|stands between ([\w.-]+) .*? and ([\w.-]+)", t)
+    if near and "contradicts its title" in low:
+        by = " and ".join(_no(n) for n in near.groups() if n)
+        return f"its title and its number do not agree on the floor beside {by}: one of these titles or numbers is wrong, so ask which"
+    if re.search(r"contradicts its (?:title|number)|two numbers cross", low):
+        return "its sheet number and its title, or those of a sheet beside it, do not agree on the floor"
     if re.search(r"registration|anchor|best peak|margin \d|wall check|offset \(", low):
         return NOT_LINED_UP
     if "arrow points at no pipe" in low:

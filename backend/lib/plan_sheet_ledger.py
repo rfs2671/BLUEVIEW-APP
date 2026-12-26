@@ -320,6 +320,9 @@ def _framing_why(why: str, p: dict) -> str:
                       "no architectural plan is titled for its floor alone, so its framing is not counted"),
                      (r"\d+ architectural plans are titled", "more than one architectural plan is titled for its floor, so its framing is not counted"),
                      (r"pages of .* in this track", "more than one current sheet carries its number, and which one counts is not known"),
+                     (r"contradicts its (?:title|number)|one title may be wrong|may be wrong too|may have changed places",
+                      "its title and its number, or those of a sheet beside it, do not agree on the floor, so its framing is not counted"),
+                     (r"draws the existing floor", "it draws the floor as it stands today, so its framing is not counted"),
                      (r"series offset|in the series; the set's|cannot be paired by series",
                       "its number does not run with the architectural plans' numbers, so its framing is not counted"),
                      (r"so .* is not paired$|is not paired$", "the architectural plan of its floor is not shown to be the whole floor's own plan, "

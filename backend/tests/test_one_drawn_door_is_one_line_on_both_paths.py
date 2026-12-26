@@ -101,11 +101,11 @@ def test_a_mark_with_no_door_beside_it_says_it_may_be_one_counted_by_its_width()
 
     mark = [{"text": "D-5", "x": 10.0, "y": 10.0}]
     said = ppt.tags_with_no_door(mark, True)[0]["detail"]
-    assert said == "D-5 (1): no door is drawn at this mark. It may be one of the doors counted by its width."
+    assert said == "D-5 (1): no door could be read at this mark. It may be one of the doors counted by its width."
     assert plain.short_reason("Doors & windows", said + " (sheet A-101.00)") \
         == said + " (sheet A-101.00)"                                       # kept whole, not "not confirmed"
     alone = ppt.tags_with_no_door(mark)[0]["detail"]
-    assert alone == "D-5 (1): no door is drawn at this mark. Check the plan at the mark."
+    assert alone == "D-5 (1): no door could be read at this mark. Check the plan at the mark."
     assert plain.short_reason("Doors & windows", alone + " (sheet A-101.00)") == alone + " (sheet A-101.00)"
 
 
@@ -117,7 +117,7 @@ def test_the_mark_line_on_a_plan_that_also_tags_by_width(tmp_path):
     page = plan.read(tmp_path)
     items = ppt.page_items(page, [], set(), [], [])
     assert [i["detail"] for i in items if i["class"] == "tag_no_door"] == [
-        "D-5 (1): no door is drawn at this mark. It may be one of the doors counted by its width (at the middle of the "
+        "D-5 (1): no door could be read at this mark. It may be one of the doors counted by its width (at the middle of the "
         "sheet)"]
     assert sum(i["count"] for i in items if i["class"] == "width") == 3
 

@@ -36,7 +36,7 @@ _BARE = re.compile(r"^(?P<w>\d{2}) ?X ?(?P<h>\d{2})$")
 #: feet and inches run together, the width and then the height: 2868 is 2'-8" by 6'-8"
 _FOUR = re.compile(r"^(?P<ft>[1-9])(?P<rest>\d|1[01])(?P<h>66|68|70|76|80|84|90)$")
 #: feet and inches with a stroke or a dash between them: 2/8 is 2'-8", 2/8 x 6/8 its height too
-_FT_IN = re.compile(r"^(?P<ft>[1-9])(?P<by>[/-])(?P<rest>\d|1[01])(?: ?X ?(?P<hft>[6-9])(?P=by)(?P<hrest>\d|1[01]))?$")
+_FT_IN = re.compile(r"^(?P<ft>[1-9])(?P<by>[/-])(?P<rest>\d|1[01])(?: (?P<num>[1-9]|1[1-5])/(?P<den>2|4|8|16))?(?: ?X ?(?P<hft>[6-9])(?P=by)(?P<hrest>\d|1[01]))?$")
 #: a length in words before its marks, and what is said after a length that is a clear width or a cased opening's
 _FEET = re.compile(r"(?<=\d) ?(?:FT|FEET|FOOT)\b\.?")
 _CLEARANCE = re.compile(r"^(?:MIN\.?|MAX\.?)? ?(?:CLR\.?|CLEAR|C\.?O\.?)$")
@@ -85,8 +85,8 @@ def read_size(text: str) -> Optional[Dict[str, Any]]:
         w, n, sure = float(m["w"]), None, False
     elif m := _FOUR.match(t):
         w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]), None, False
-    elif m := _FT_IN.match(t):
-        w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]), None, False
+    elif m := _FT_IN.match(t):              # (2-6 1/2: the half inch is a part of it, never a second length)
+        w, n, sure = 12.0 * int(m["ft"]) + int(m["rest"]) + (int(m["num"]) / int(m["den"]) if m["num"] else 0.0), None, False
     else:
         return None
     return {"n": n, "width": w if WIDTH_IN[0] <= w <= WIDTH_IN[1] else None, "sure": sure}
@@ -286,6 +286,113 @@ def _has_ends(strokes, cell: float, line, at: Tuple[float, float], h: float) -> 
                 if slash or barb:
                     return True
     return False
+
+
+def _strokes(page) -> Dict[Tuple[int, int], List[Tuple[float, float, float, float, float]]]:
+    """Every straight stroke of the page (x0, y0, x1, y1, length) by the 32 point cells it runs through. Read once a page."""
+    kept = getattr(page, "_dim_strokes", None)
+    if kept is None or kept[0] is not page.drawings:
+        cells = defaultdict(list)
+        for d in page.drawings:
+            for it in d.get("items") or []:
+                if it[0] != "l":
+                    continue
+                (x0, y0), (x1, y1) = it[1][:2], it[2][:2]
+                n = math.hypot(x1 - x0, y1 - y0)
+                if n < 0.8:
+                    continue
+                steps = int(n // 16) + 1
+                for k in {(int((x0 + (x1 - x0) * i / steps) // 32), int((y0 + (y1 - y0) * i / steps) // 32)) for i in range(steps + 1)}:
+                    cells[k].append((x0, y0, x1, y1, n))
+        kept = (page.drawings, cells)
+        page._dim_strokes = kept
+    return kept[1]
+
+
+def _strokes_near(cells, x: float, y: float, r: float) -> set:
+    return {s for i in range(int((x - r) // 32), int((x + r) // 32) + 1) for j in range(int((y - r) // 32), int((y + r) // 32) + 1)
+            for s in cells.get((i, j), ())}
+
+
+#: a dimension's number stands this near its line (in letter heights); its ends are this near what the number says (inches)
+NUMBER_OFF, SAYS_IN = 3.0, 0.75
+#: a dimension's number stands this near the middle of its line (share of the length)
+MIDDLE = 0.2
+
+
+def _open_of(runs: Sequence[Tuple[float, float]], s: float, e: float) -> float:
+    """How much of the span from `s` to `e` no piece of the line covers."""
+    open_, at = 0.0, s
+    for p, q in sorted(set(runs)):
+        if q <= at:
+            continue
+        if p >= e:
+            break
+        open_ += max(0.0, p - at)
+        at = max(at, q)
+    return open_ + max(0.0, e - at)
+
+
+def _stops_at(runs: Sequence[Tuple[float, float]], s: float, e: float, tol: float) -> bool:
+    """The line ends at both places: no piece of it runs on past them."""
+    here = [r for r in set(runs) if r[1] > s - tol and r[0] < e + tol]
+    return bool(here) and abs(min(r[0] for r in here) - s) <= tol and abs(max(r[1] for r in here) - e) <= tol
+
+
+def dimension_ends(page, size: Dict[str, Any], ppi: float, ways: Sequence[Tuple[float, float]]
+                   ) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """The places a printed length may be measured BETWEEN, when a dimension's line is drawn at it: a line along one of `ways`
+    (the directions the door's own doorway may run), on a sheet turned any way, with a slash, an arrow's barb or an extension
+    line it stops at, at two places as far apart as the number says: both ends drawn alike, the line whole between them but for
+    its number, and the number at its middle. [] for a length no such line is drawn at (a door's own label, whatever strokes of a
+    wall, a hatch or another dimension run by it)."""
+    got: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    (x, y), long_ = size["at"], size["width"] * ppi
+    b = size["box"]
+    tall = max(min(b[2] - b[0], b[3] - b[1]), 1.0)
+    # (the box of a text turned aslant is larger than its letters)
+    off_most = min(NUMBER_OFF * tall, 24.0)
+    cells = _strokes(page)
+    near = _strokes_near(cells, x, y, off_most)
+    lines = []
+    for x0, y0, x1, y1, n in near:
+        if n < max(2.0 * ppi, 4.0):
+            continue
+        ux, uy = (x1 - x0) / n, (y1 - y0) / n
+        if any(abs(ux * w[1] - uy * w[0]) <= 0.05 for w in ways) and abs((x - x0) * uy - (y - y0) * ux) <= off_most:
+            lines.append((x0, y0, ux, uy))
+    seen: List[Tuple[float, float, float, float]] = []
+    around = None
+    for x0, y0, ux, uy in lines:
+        if any(abs(ux * v[1] - uy * v[0]) <= 0.01 and abs((x0 - v[2]) * uy - (y0 - v[3]) * ux) <= 0.3 for v in seen):
+            continue                                        # (the line's other piece, past its number)
+        seen.append((ux, uy, x0, y0))
+        around = around if around is not None else _strokes_near(cells, x, y, long_ + 2 * tall)
+        here = (x - x0) * ux + (y - y0) * uy
+        runs, ends, across = [], [], []
+        for ax, ay, bx, by, m in around:
+            (pa, oa), (pb, ob) = [((px - x0) * ux + (py - y0) * uy, (py - y0) * ux - (px - x0) * uy) for px, py in ((ax, ay), (bx, by))]
+            slant = abs(pb - pa) / m
+            if slant >= 0.998 and max(abs(oa), abs(ob)) <= 0.4:
+                runs.append((min(pa, pb), max(pa, pb)))
+            elif m <= 2.5 * tall and 0.3 <= slant <= 0.95 and oa * ob < 0 and abs(oa + ob) <= 0.35 * abs(oa - ob):
+                ends.append(((pa + pb) / 2, "slash", (pb - pa) * (ob - oa) > 0, m))     # a slash through the line
+            elif m <= 2.5 * tall and 0.8 <= slant <= 0.998 and min(abs(oa), abs(ob)) <= 0.4:
+                tip, tail = (pa, pb) if abs(oa) <= abs(ob) else (pb, pa)
+                ends.append((tip, "barb", tail > tip, m))   # a barb from an arrow's tip
+            elif slant <= 0.02 and min(oa, ob) <= 0.4 and max(oa, ob) >= -0.4:
+                across.append((pa + pb) / 2)
+        # (an extension line is an end where the dimension's line stops at it, or just past it)
+        ends += [(p, "line", False, 0.0) for p in across if any(abs(p - q) <= 0.6 * tall for r in runs for q in r)]
+        wide = math.hypot(b[2] - b[0], b[3] - b[1]) + 1.5 * tall            # (the gap its own number may stand in)
+        for s, how, way, m in ends:
+            for e, how2, way2, m2 in ends:
+                if how != how2 or how == "slash" and (way != way2 or abs(m - m2) > 0.2 * max(m, m2)) or how == "barb" and not (way and not way2):
+                    continue
+                if abs(e - s - long_) <= SAYS_IN * ppi and abs((s + e) / 2 - here) <= MIDDLE * long_ and _open_of(runs, s, e) <= wide \
+                        and (how != "line" or _stops_at(runs, s, e, 0.6 * tall)):
+                    got.append(((x0 + ux * s, y0 + uy * s), (x0 + ux * e, y0 + uy * e)))
+    return got
 
 
 def _box(ws: Sequence[Any]) -> Tuple[float, float, float, float]:

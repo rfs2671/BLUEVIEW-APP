@@ -520,7 +520,7 @@ def unreconciled(families: Dict[str, dict]) -> List[dict]:
     return [{"kind": FAMILY_NOT_RECONCILED, "sheet": f.get("sheet"), "subject": n,
              "detail": f"{n}: {NOT_RECONCILED}"
                        + (f" - {f['why_not']}" if f.get("why_not") else "")}
-            for n, f in sorted(families.items()) if not f.get("tags")]
+            for n, f in sorted(families.items()) if not f.get("tags") and not f.get("ambiguous")]
 
 
 def not_located(families: Dict[str, dict], located: Set[str]) -> List[dict]:
@@ -944,6 +944,8 @@ def dedupe(items: Iterable[dict]) -> List[dict]:
     out, seen = [], set()
     for it in items:
         k = (it.get("kind"), str(it.get("sheet")), str(it.get("subject")), it.get("track"))
+        if it.get("class") is not None:         # (a mark can have several lines on one sheet, each of another thing)
+            k += (it["class"], it.get("page_id"), str(it.get("detail")), str(it.get("ledger") or ""))
         if k not in seen:
             seen.add(k)
             out.append(it)

@@ -467,3 +467,12 @@ def test_no_door_is_lost_or_doubled_by_its_size(tmp_path, seed):
         assert sum(w["count"] for w in split[m]["by_width"]) == other[m]
         n = sum(1 for d in doors if d[0] == m)
         assert (f"{sq.feet(widths[m])} doors {n - other[m]}" in sq.split_words(split[m], n)) is (n > other[m])
+
+
+def test_a_size_the_architect_was_asked_about_stays_on_the_list_when_other_types_count_more_doors():
+    """After a new reading three other types have more doors: his answer still has its place, and it takes none of theirs."""
+    from lib import plan_sheet_check as sc
+    size = lambda tag, count, **k: {"kind": "size", "group_id": f"sq-{tag}", "spot_id": f"sq-{tag}", "tag": tag, "count": count, "answer": None, **k}  # noqa: E731
+    asked = [size("a", 9), size("b", 8), size("c", 7), size("d", 6), size("e", 1, answer="not_sure", waiting=True)]
+    shown, chosen, dropped = sc.within_cap(asked, {}, lambda _g: "filed")
+    assert [q["tag"] for q in shown] == ["a", "b", "c", "e"] and [q["tag"] for q in dropped] == ["d"] and len(chosen["filed"]) == 3

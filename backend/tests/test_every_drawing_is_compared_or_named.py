@@ -234,7 +234,8 @@ def test_plans_that_are_there_but_cannot_be_used_are_counted_and_named():
 
 def test_two_plans_for_one_floor_are_named_and_not_called_none():
     why = _pair("ROOF PLUMBING PLAN", ("A-105", "ROOF PLAN"), ("A-106", "ROOF PLAN"), ("A-107", "ROOF PLAN"))
-    assert "3 architectural plans are titled for the roof (A-105, A-106, A-107)" in why
+    # (the numbers are asked first since the line-up rule: three sheets of one level say that a title may be wrong)
+    assert "A-105 and A-106 and A-107 all say ROOF; one title may be wrong" in why and "no architectural plan" not in why
 
 
 def test_a_later_set_that_uses_the_first_sets_pipes_hears_about_them_too():

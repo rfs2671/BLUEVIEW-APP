@@ -403,18 +403,20 @@ class Typical(unittest.TestCase):
         self.assertEqual(typ["levels"], ["FLOOR_5", "FLOOR_6", "FLOOR_7"])
         self.assertEqual(typ["a"]["sheet_number"], "A-105.00")
 
-    def test_the_default_series_still_finds_nothing_in_a_2xx_set(self):
+    def test_a_set_in_another_hundred_series_than_asked_for_is_used_not_dropped(self):
         pages = self._pages(self.BAILEY_S, self.BAILEY_A)
-        self.assertEqual(ST.pair_by_level(pages)["pairs"], [])
+        of = lambda got: [(p["s"]["sheet_number"], p["a"]["sheet_number"], p["levels"]) for p in got["pairs"]]              # noqa: E731
+        self.assertEqual(of(ST.pair_by_level(pages)), of(ST.pair_by_level(pages, series="2")))
+        self.assertTrue(of(ST.pair_by_level(pages)))
 
-    def test_a_typical_plan_pairs_only_when_both_titles_name_the_same_floors(self):
+    def test_a_typical_framing_plan_pairs_for_the_floors_the_architects_plan_names_and_the_rest_are_refused_by_name(self):
         a = list(self.BAILEY_A)
         a[4] = "PROPOSED 5TH, 6TH FLOOR PLAN"            # the architect's typical plan stops at 6
         pages = self._pages(self.BAILEY_S, a)
         got = ST.pair_by_level(pages, series="2")
-        self.assertNotIn("FLOOR_5,FLOOR_6,FLOOR_7", [p["level"] for p in got["pairs"]])
-        self.assertTrue(any("S-204" in r["page"]["sheet_number"] and "FLOOR_5,FLOOR_6,FLOOR_7" in r["reason"]
-                            for r in got["refused"]))
+        self.assertEqual([p["levels"] for p in got["pairs"] if p["s"]["sheet_number"] == "S-204.00"], [["FLOOR_5", "FLOOR_6"]])
+        self.assertEqual([r["levels"] for r in got["refused"] if r["page"]["sheet_number"] == "S-204.00"], [["FLOOR_7"]])
+        self.assertIn("titled FLOOR_7", got["refused"][0]["reason"])
 
     def test_registration_does_not_choose_the_floor_for_a_typical_plan(self):
         pages = self._pages(self.BAILEY_S, self.BAILEY_A)

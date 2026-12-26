@@ -65,7 +65,9 @@ def test_a_wrong_title_is_still_caught_by_its_number(disc):
     o = [pg(f"{disc}-1{f:02d}", f"{nth(f)} FLOOR PLAN") for f in (1, 2, 3, 4, 5, 7)] + [pg(f"{disc}-106", "8TH FLOOR PLAN")]
     got = PS.pair_by_title_level(o, a) if disc == "P" else T.pair_by_level(o + a)
     names = [(p[0] if disc == "P" else p["s"])["sheet_number"] for p in got["pairs"]]
-    assert f"{disc}-106" not in names and len(names) == 6
+    # The sheet beside it (floor 7) is held back too: the numbers 106 and 107 cross, and the drawings do not say which of the two titles is
+    # the wrong one. Stricter than before the sheets were lined up by their titles, when the count of the other six numbers decided it.
+    assert f"{disc}-106" not in names and f"{disc}-107" not in names and len(names) == 5
     why = str(got["refused"][0][1] if disc == "P" else got["refused"][0]["reason"])
     assert "do not agree" in CP.plain_reason(why)
 

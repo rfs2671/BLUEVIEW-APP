@@ -29,7 +29,7 @@ class Truth:
     def __init__(self):
         self.counted, self.tagged, self.no_door, self.unread = Counter(), Counter(), Counter(), Counter()
         self.apart = Counter()                              # of `tagged`, those with nothing drawn near them at all
-        self.named = self.no_type = 0
+        self.named = 0
         self.left_out = []                                  # (leaves, one leaf's inches) of the named doors of one width
 
 
@@ -65,7 +65,6 @@ def _single(s, t, r):
     else:
         s.door(w, hand=hand)
         _open(t, size=(1, w))
-        t.no_type += 1
 
 
 def _two_in_a_wall(s, t, r):
@@ -88,13 +87,11 @@ def _pair(s, t, r):
 def _odd_pair(s, t, r):
     s.pair(32, other=r.choice((None, 18)), egress=True) if r.random() < 0.5 else s.pair(36, other=18)
     _open(t)
-    t.no_type += 1
 
 
 def _folding(s, t, r):
     s.folding(r.choice((36, 48)))
     _open(t)
-    t.no_type += 1
 
 
 def _sliding(s, t, r):
@@ -105,7 +102,6 @@ def _sliding(s, t, r):
         return
     s.sliding(w, r.choice((1.0, 4.0)), text=f'{w}"' if r.random() < 0.5 else None)
     _open(t)
-    t.no_type += 1
 
 
 def _threshold(s, t, r):
@@ -125,7 +121,6 @@ def _line_door(s, t, r):
         w = r.choice(WIDTHS)
         s.line_door(w)
         _open(t, size=(1, w))
-        t.no_type += 1
 
 
 def _gate(s, t, r):
@@ -185,16 +180,25 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
     got = Read(s.read(tmp_path), [schedule(TYPES)])
     about = (mode, seed, got.order, got.left)
 
-    # the marks: confirmed, or "At least" when a door with no tag, or a tag with no door, is open in their schedule
+    # the marks: confirmed, or "At least" when a tag of their schedule stands apart from every door (a door with no tag is
+    # named on a line of its own, and takes no mark's number away)
     least = {m.group(1): int(m.group(2)) for ln in got.takeoff.refused if ln.scope == "Floor"
              and (m := re.match(r"(\S+): at least (\d+)\. ", ln.reason))}
-    want = dict(t.counted)
-    if mode == "ncs" and (t.no_type or t.apart):
-        assert least == dict(t.tagged - t.apart), about
+    want, lowered = dict(t.counted), {}
+    if mode == "ncs" and t.apart:
+        # the mark whose own place is not settled has the line that says so: "at least", with its number, and never a refusal too
+        own = {f"{m} door": n for m, n in (t.tagged - t.no_door).items() if m not in least}
+        assert set(own) <= {f"{m} door" for m in t.no_door}, about
+        least.update({k.split()[0]: got.at_least_widths[k] for k in own if k in got.at_least_widths})
+        assert least == dict(t.tagged - t.no_door), about      # (a tag that stands at no door proves none)
+        want.update(own)
+        lowered = own
     else:
         assert not least, about
         want.update({f"{m} door": n for m, n in t.tagged.items()})
-    short = {k: n for k, n in want.items() if _may_be_short(t, k)}
+        # a row with a tag that stands at no door is "at least" the doors its other tags have (lib.plan_door_ledger)
+        lowered = {f"{m} door": t.tagged[m] - n for m, n in t.no_door.items() if m in t.tagged}
+    short = {**{k: n for k, n in want.items() if _may_be_short(t, k)}, **lowered}
     assert got.at_least_widths == short, about
     assert got.order == {k: n for k, n in want.items() if k not in short}, about
 
@@ -210,7 +214,7 @@ def test_the_page_and_the_export_say_what_is_drawn(mode, seed, tmp_path):
             if (m := re.match(r"(\S+) \((\d+)\): (.*)", x)) and re.match(words, m.group(3)):
                 n[m.group(1)] += int(m.group(2))
         return n
-    assert tags(r"no doors? (?:is|are) drawn") == t.no_door, about
+    assert tags(r"no doors? could be read") == t.no_door, about
     assert tags(r"the doors? drawn at th\S+ marks? could not be read") == t.unread, about
 
     # the export's lines are the page's

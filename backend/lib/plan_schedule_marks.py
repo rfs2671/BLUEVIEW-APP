@@ -55,8 +55,8 @@ from lib.plan_records import column_role
 #: letter. A bare letter (A..G) is allowed - interior doors are lettered on
 #: 588 - and is NOT numeric.
 LABEL = re.compile(r"^[A-Z]{1,4}(?:\s?[-.]?\s?\d{1,3}[A-Z]?)?$")
-#: a numeric mark: 101, 12, 204A
-NUMERIC = re.compile(r"^\d{1,4}[A-Z]?$")
+#: a numeric mark: 101, 12, 204A, and the doors of one room by its number: 101-1, 301-A (never a size: 3-0, 12-6)
+NUMERIC = re.compile(r"^(?:\d{1,4}[A-Z]?|\d{3,4}-(?:\d{1,2}|[A-Z]))$")
 
 #: header words that name a MARK column beyond column_role's bare words. The
 #: whole header is matched (after the unit/footnote noise is stripped).

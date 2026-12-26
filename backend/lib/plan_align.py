@@ -54,6 +54,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
+from lib import plan_parts as PARTS
 from lib import plan_registration as reg
 from lib.plan_lineup import scale_of
 from lib.plan_once import Once, digest
@@ -152,11 +153,11 @@ ZONES, ZONE_REACH_IN, ZONE_BEATS, ZONE_MIN_IN = 3, 48.0, 0.90, 96.0
 #: drift(): parallel lines at least DRIFT_LINE_IN long that run beside each other for DRIFT_OVERLAP_IN, up to
 #: DRIFT_REACH_IN apart, are one line drawn twice or chance; the scale and the turn that bring the most of them
 #: together are looked for up to MAX_DRIFT and MAX_TURN. It is believed from DRIFT_GAIN times the length that already
-#: meets and DRIFT_MORE_IN more of it, and refuses the pair from DRIFT_REFUSE_GAIN. A run-off within DRIFT_SAID_IN of the
-#: residual already stated is the same answer
+#: meets and DRIFT_MORE_IN more of it, and refuses the pair from DRIFT_REFUSE_GAIN. Scales that
+#: bring DRIFT_AS_LIKELY of the most together are as likely as the best one
 DRIFT_LINE_IN, DRIFT_OVERLAP_IN, DRIFT_REACH_IN = 20.0, 8.0, 16.0
 MAX_DRIFT, MAX_TURN, DRIFT_STEP = 0.015, 0.008, 0.0005
-DRIFT_GAIN, DRIFT_REFUSE_GAIN, DRIFT_MORE_IN, DRIFT_SAID_IN = 1.10, 1.25, 200.0, 0.25
+DRIFT_GAIN, DRIFT_REFUSE_GAIN, DRIFT_MORE_IN, DRIFT_AS_LIKELY = 1.10, 1.25, 200.0, 0.95
 #: lines that run ENDS_LONG of the drawing's depth with ENDS_HELD of them on the plan's, at each of two sides ENDS_APART of
 #: the drawing apart, hold that direction's scale (_held_ends)
 ENDS_LONG, ENDS_HELD, ENDS_APART, ENDS_COLUMNS = 0.4, 0.5, 0.6, 3
@@ -171,6 +172,20 @@ SECOND_PLAN_PART, SECOND_PLAN_SHARE, SECOND_PLAN_TIMES, SECOND_PLAN_REACH_IN = 0
 #: share as much is the same part drawn twice in the building
 REPEAT_SHARE, REPEAT_APART_IN, REPEAT_ROOM_IN = 0.50, 36.0, 12.0
 
+
+#: WHOSE WALLS A SHEET DRAWS (traced). A plumbing or mechanical sheet is drawn over the architect's plan of its floor, so the walls
+#: inside the building that it shows are that plan's. A wall is a line with another one TRACED_FACES_IN beside it. With at least
+#: TRACED_LEAST_IN of them it is asked how many parts of the building agree (plan_parts.of_the_plan): one flat drawn on an
+#: earlier plan is that flat's, not the sheet's. A share of them on the plan's lines under TRACED_SAID is said with the position
+TRACED_FACES_IN, TRACED_RUN_IN, TRACED_LEAST_IN, TRACED_SAID = (3.0, 16.0), 20.0, 720.0, 0.65
+#: A PART THAT STANDS SOMEWHERE ELSE (moved_part): lines of the sheet that lie on nothing and are, whole and one for one, lines of
+#: the plan that nothing lies on, all moved alike by MOVED_REACH_IN at most: end on end within MOVED_ALONG_IN, and across within
+#: MOVED_ACROSS_IN, a finish either way - so a move within DISTINCT_IN is not told from a finish. MOVED_LEAST_IN of them in
+#: MOVED_LINES lines, and MOVED_TIMES what any move MOVED_OTHER_IN from it brings (the two faces of a wall echo each other), are a
+#: core or a flat that one of the two drawings has elsewhere. Only what is built says so (_building): the label of a flat is set where
+#: there is room, and lines that hang together over less than SYMBOL_IN are a label, a table or a loose symbol
+MOVED_REACH_IN, MOVED_LEAST_IN, MOVED_LINES, MOVED_TIMES = 132.0, 360.0, 5, 2.0
+MOVED_ALONG_IN, MOVED_ACROSS_IN, MOVED_OTHER_IN, SYMBOL_IN = 1.0, 4.5, 18.0, 84.0
 
 #: a lot both sheets draw (lots_of): no side shorter than LOT_LEAST_IN, its lines end on each other within LOT_ENDS_IN (a mark
 #: or a survey note may cover a corner), and the two are of one size within LOT_SAME_IN
@@ -501,6 +516,7 @@ class Features:
         if rotation:
             segs = np.hstack([quarter(segs[:, :2], rotation), quarter(segs[:, 2:], rotation)])
             corners = quarter(corners, rotation)
+        self.ink = segs / ppi                             # every line it draws, straight or slanting (plan_shift)
         H, V = _axis_segments(segs)
         self.corners = corners / ppi
         H, V = H / ppi, V / ppi
@@ -1227,9 +1243,17 @@ def drift(a: Features, o: Features, t, lines: Optional[Dict[str, Any]] = None, c
         m, es, th = [float(fit[0]), float(fit[1])], [float(fit[2]), float(fit[3])], float(fit[4])
     q = P - ctr
     off = np.stack([es[0] * q[:, 0] - th * q[:, 1] + m[0], es[1] * q[:, 1] + th * q[:, 0] + m[1]], 1)
+    worst = float(np.hypot(off[:, 0], off[:, 1]).max())
+    if says[k]:
+        # scales that bring nearly as much together are as likely: the farthest any of them puts the sheet is what is known
+        for e in np.arange(-MAX_DRIFT, MAX_DRIFT + DRIFT_STEP / 2, DRIFT_STEP):
+            met, at = read(k, float(e), th)
+            if met >= DRIFT_AS_LIKELY * got[k][0]:
+                far = e * q[:, k] - sign[k] * th * q[:, 1 - k] + at
+                worst = max(worst, float(np.hypot(far, off[:, 1 - k]).max()))
     big = max(es, key=abs)
     return {"scale": round(big, 5), "scales": [round(e, 5) for e in es], "turn": round(float(th), 5), "gain": round(got[k][0] / here[k], 3),
-            "more_in": round(got[k][0] - here[k]), "worst_in": round(float(np.hypot(off[:, 0], off[:, 1]).max()), 3)}
+            "more_in": round(got[k][0] - here[k]), "worst_in": round(worst, 3)}
 
 
 def _drift_of(a: Features, o: Features, p: dict) -> Dict[str, Any]:
@@ -1321,6 +1345,150 @@ def columns_apart(a: Features, o: Features, p: dict) -> Optional[str]:
     return (f"of the plan's {len(a.columns)} and the sheet's {len(o.columns)} outlines of a column's size {p['columns'] or 'none'} "
             "stand on each other at this offset: it is not the place, or the plan leaves the structure's columns out, and "
             "nothing here says which")
+
+
+def _faces(f: Features) -> Dict[str, np.ndarray]:
+    """Which samples are the face of a wall inside the building: another line runs TRACED_FACES_IN beside them."""
+    if "_wall_faces" in f.__dict__:
+        return f.__dict__["_wall_faces"]
+    out = {}
+    lo, hi = TRACED_FACES_IN
+    for ax in ("x", "y"):
+        L, S = f.pieces[ax], f.samples[ax]
+        got = np.zeros(len(S), dtype=bool)
+        own = np.flatnonzero(f.own[ax] & ~f.column_sides[ax])
+        if len(own):
+            P, q = L[np.argsort(L[:, 0], kind="stable")], S[own]
+            for side in (-1, 1):
+                a, b = (q[:, 0] + lo, q[:, 0] + hi) if side > 0 else (q[:, 0] - hi, q[:, 0] - lo)
+                i, end = np.searchsorted(P[:, 0], a), np.searchsorted(P[:, 0], b, side="right")
+                left = np.arange(len(own))
+                while len(left):
+                    left = left[(i[left] < end[left]) & ~got[own[left]]]
+                    j = i[left]
+                    got[own[left]] = (P[j, 1] <= q[left, 1]) & (P[j, 2] >= q[left, 1])
+                    i[left] += 1
+        out[ax] = runs(got, S[:, 2].astype(int), int(TRACED_RUN_IN / SAMPLE_IN))
+    f.__dict__["_wall_faces"] = out
+    return out
+
+
+def traced(o: Features, lines: Dict[str, Any]) -> Tuple[Optional[float], float]:
+    """(the share of the sheet's own inner walls that stands on the plan's lines, inches of them); no share from too few."""
+    faces = _faces(o)
+    n, hit = (sum(int(v.sum()) for v in got) for got in (faces.values(), [faces[ax] & lines[ax]["mask"] for ax in ("x", "y")]))
+    return (hit / n if n * SAMPLE_IN >= TRACED_LEAST_IN else None), n * SAMPLE_IN
+
+
+def _traced_why(share: Optional[float], inches: float, parts: Optional[dict]) -> Optional[str]:
+    """Why a sheet drawn over an architect's plan is not of this one: too few of its parts agree, or they are all in one corner."""
+    if inches < TRACED_LEAST_IN or parts is None or PARTS.of_the_plan(parts):
+        return None
+    at = f"only {parts['agree']:.0%} of the parts of the building" if parts["agree"] < PARTS.OF_THE_PLAN else "only one side of the building"
+    return (f"{at} that the sheet draws walls in agree with the plan's ({share:.0%} of its walls stand on the plan's), and a sheet drawn over this "
+            "plan has most of them there: it is of another building or of an earlier plan, and nothing here says which")
+
+
+def _building(f: Features) -> Dict[str, np.ndarray]:
+    """Which lines are of the building: those that hang together over SYMBOL_IN - walls, and what stands against one."""
+    if "_building" in f.__dict__:
+        return f.__dict__["_building"]
+    X, Y = f.pieces["x"], f.pieces["y"]
+    spans = {ax: L[:, 2] - L[:, 1] if len(L) else np.zeros(0) for ax, L in (("x", X), ("y", Y))}
+    if len(X) and len(Y):
+        box = [np.stack([X[:, 0], X[:, 1], X[:, 0], X[:, 2]], 1), np.stack([Y[:, 1], Y[:, 0], Y[:, 2], Y[:, 0]], 1)]
+        i, j = [], []
+        for k in range(0, len(X), 500):
+            q = X[k:k + 500, None]
+            u, v = np.nonzero((q[..., 0] >= Y[:, 1] - 1) & (q[..., 0] <= Y[:, 2] + 1) & (Y[:, 0] >= q[..., 1] - 1) & (Y[:, 0] <= q[..., 2] + 1))
+            i.append(u + k)
+            j.append(v)
+        i, j = np.concatenate(i), np.concatenate(j)
+        for _ in range(8):                          # a symbol is reached all round in a few steps, a wall is long before
+            for me, it, a, b in ((0, 1, i, j), (1, 0, j, i)):
+                np.minimum.at(box[me][:, 0], a, box[it][b, 0])
+                np.minimum.at(box[me][:, 1], a, box[it][b, 1])
+                np.maximum.at(box[me][:, 2], a, box[it][b, 2])
+                np.maximum.at(box[me][:, 3], a, box[it][b, 3])
+        spans = {ax: np.maximum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]) for ax, b in zip("xy", box)}
+    out = f.__dict__["_building"] = {ax: s >= SYMBOL_IN for ax, s in spans.items()}
+    return out
+
+
+def moved_part(a: Features, o: Features, p: dict) -> Optional[Tuple[float, float]]:
+    """(how far, inches of its lines) of a part of the sheet that the plan has in another place; None when there is none.
+    What fits says nothing of it: a stair moved since the background was traced is a few lines among hundreds."""
+    back = match_lines(o, a, -p["t"])
+    votes, weight, who, room = [], [], [], []
+    for i, ax in enumerate(("x", "y")):
+        bare = []
+        for f, mask in ((o, p["lines"][ax]["mask"]), (a, back[ax]["mask"])):
+            L = f.pieces[ax]
+            if not len(L):
+                break
+            line, n = f.samples[ax][:, 2].astype(int), len(L)
+            whole = np.maximum(np.bincount(line, minlength=n), 1)
+            bare.append(L[_building(f)[ax] & (L[:, 2] - L[:, 1] >= DRIFT_LINE_IN) & (np.bincount(line, weights=mask, minlength=n) < 0.5 * whole)
+                          & (np.bincount(line, weights=f.own[ax], minlength=n) >= 0.5 * whole)])
+        if len(bare) < 2 or not len(bare[0]) or not len(bare[1]):
+            continue
+        Q, P = bare[0] - np.array([p["t"][i], p["t"][1 - i], p["t"][1 - i]]), bare[1]
+        for k in range(0, len(Q), 500):
+            d = Q[k:k + 500, None] - P[None]
+            u, v = np.nonzero((np.abs(d[..., 1] - d[..., 2]) <= MOVED_ALONG_IN) & (np.abs(d) <= MOVED_REACH_IN).all(-1))
+            v2 = d[u, v]
+            room.append(np.tile((MOVED_ACROSS_IN, MOVED_ALONG_IN) if i == 0 else (MOVED_ALONG_IN, MOVED_ACROSS_IN), (len(v2), 1)))
+            votes.append(np.stack([v2[:, 0], (v2[:, 1] + v2[:, 2]) / 2], 1)[:, ::1 if i == 0 else -1])
+            weight.append(np.minimum(Q[k + u, 2] - Q[k + u, 1], WALL_SAYS_IN))
+            who.append(k + u + (0 if i == 0 else 10 ** 7))
+    if not votes or not sum(map(len, votes)):
+        return None
+    V, w, who, room = np.vstack(votes), np.concatenate(weight), np.concatenate(who), np.vstack(room)
+    far = np.hypot(*V.T) > DISTINCT_IN
+    V, w, who, room = V[far], w[far], who[far], room[far]
+    if not len(V):
+        return None
+
+    def brings(at):
+        """(inches, lines) of the sheet that this one move puts on the plan's, each line once"""
+        on = (np.abs(V - at) <= room).all(1)
+        _u, first = np.unique(who[on], return_index=True)
+        return float(w[on][first].sum()), len(first), np.median(V[on], 0) if on.any() else at
+    tops = [(*brings(c), c) for p in _peaks(V, w, cell=2.0, n=40, sep=2.0) for c in (np.round(p), p)]
+    tops.sort(key=lambda g: -g[0])
+    got, n, mid, at = tops[0]
+    if got < MOVED_LEAST_IN or n < MOVED_LINES or any(g[0] * MOVED_TIMES > got for g in tops[1:] if np.abs(g[3] - at).max() > MOVED_OTHER_IN):
+        return None
+    return (float(np.hypot(*mid)), got) if np.hypot(*mid) > DISTINCT_IN else None
+
+
+def _moved_why(moved: Optional[Tuple[float, float]]) -> Optional[str]:
+    if not moved:
+        return None
+    return (f"{moved[1] / 12:.0f} ft of the sheet's lines stand {_length(moved[0])} from where the plan draws the same part: one of the two is "
+            "an earlier plan there, and one offset cannot place both")
+
+
+def _length(inches: float) -> str:
+    return f"{inches / 12:.1f} ft" if inches >= 24 else f"{inches:.0f} in"
+
+
+#: a lot that lies this far from itself is said (right sheets of four sets: 0.6 in at most)
+LOT_SAID_IN = 2.0
+#: the kinds of evidence that lay the frame of a building
+FRAME_KINDS = frozenset(("grid", "columns", "outline"))
+
+
+def _lot_apart(lot: Optional[dict], rotation: int, support: Sequence[str]) -> Tuple[Optional[str], Optional[str]]:
+    """(why the lot refuses the place, what it says of a place that stands). Both sheets draw one lot and at this place it does not
+    lie on itself: laid turned, or by inner walls without the building's frame, that is a second reading against the place; a
+    building whose frame and walls both lie on the plan's is only drawn elsewhere on its lot, and that is said."""
+    if not lot or lot["off_in"] <= LOT_SAID_IN:
+        return None, None
+    text = f"the lot both sheets draw comes to lie {_length(lot['off_in'])} from itself"
+    if lot["off_in"] > DISTINCT_IN and (rotation or not FRAME_KINDS & set(support or ())):
+        return f"{text}: it speaks against this place", None
+    return None, f"{text}: the two sheets do not agree on where the building stands on its lot"
 
 
 def second_plan(a: Features, o: Features, p: dict) -> Optional[str]:
@@ -1640,6 +1808,9 @@ def _dominated(q: dict, best: dict) -> bool:
             and not any(b >= MIN_ONLY[k] and b >= MIN_MARGIN * a for k, (a, b) in pairs))
 
 
+TOO_FEW_KINDS = "two kinds of evidence do not agree on one placement"
+
+
 def decide(reads: Sequence[dict], o_of: Dict[int, Features], floors: bool = False, a: Optional[Features] = None) -> Dict[str, Any]:
     """The one placement the evidence agrees on, or why none. With the plan `a`, inner walls that beat every other place by
     their ratio and not by their length (few of them run one way, and a rival a foot along the others keeps those) are
@@ -1694,7 +1865,7 @@ def decide(reads: Sequence[dict], o_of: Dict[int, Features], floors: bool = Fals
     if against:
         why.append("the " + " and ".join(against) + " evidence points to another placement")
     if not enough_kinds(support, floors):
-        why.append("two kinds of evidence do not agree on one placement (clear: "
+        why.append(TOO_FEW_KINDS + " (clear: "
                    + (", ".join(support) or "none") + "; margins over the next different placement: "
                    + ", ".join(f"{k} {margins[k]}" for k in KINDS if margins[k] is not None) + ")")
     runner = max(others, key=rank, default=None)
@@ -1727,8 +1898,7 @@ def columns_off(a: Features, o: Features, t) -> float:
 def _widened(max_in: float, away: Dict[str, float]) -> float:
     """The residual with what the lines and the columns say: a sheet that runs off the plan is as far off as its worst point,
     one whose columns stand beside the plan's as far as those (inches)."""
-    wide = max(away["worst_in"] if _believed(away) else 0.0, away.get("columns_off_in") or 0.0)
-    return wide if wide > max_in + DRIFT_SAID_IN else max_in
+    return max(max_in, away["worst_in"] if _believed(away) else 0.0, away.get("columns_off_in") or 0.0)
 
 
 def worst_in(best: dict) -> float:
@@ -1777,7 +1947,32 @@ def _score(arch: dict, other: dict, ppi_a: float, ppi_o: float) -> Tuple[int, fl
     return max((q[0] for q in got), default=0), max((q[1] for q in got), default=0.0)
 
 
-def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str, walls_follow: bool = False) -> Dict[str, Any]:
+def _said_beside(a: Features, o: Features, p: dict, lot: Optional[dict], support: Sequence[str], traces: bool,
+                 walls_follow: bool = False, floors: bool = False) -> Dict[str, Any]:
+    """What speaks beside the matches of a place: {"why": [against it], "says": [said of it], "share": traced's, "parts": the sheet
+    held against the plan part by part (plan_parts.held)}. On a sheet drawn over the plan (`traces`) one flat that stands
+    elsewhere is that flat's, and is said there; the place itself is in doubt when too little of the building agrees. On a
+    sheet whose structure is compared with the plan's walls member by member (`walls_follow`) it is the background that is of an
+    earlier plan: whether the structure itself stands elsewhere is that check's to find (plan_structural._moved_members)."""
+    share, inches = traced(o, p["lines"])
+    parts = None if floors else PARTS.held(a, o, p["t"], turned=not walls_follow)
+    moved = None if floors or (parts and parts["elsewhere"]) else moved_part(a, o, p)
+    if parts and not traces and not (walls_follow and parts["agree"] >= PARTS.OF_THE_PLAN):
+        parts = PARTS.of_another_floor(parts)
+    against, says = _lot_apart(lot, p["rotation"], support)
+    why = [w for w in (_traced_why(share, inches, parts) if traces else None, None if walls_follow or traces else _moved_why(moved), against) if w]
+    said = [says] if says else []
+    if parts and parts["elsewhere"]:
+        said += [f"{'the background the sheet is drawn over' if walls_follow else 'the sheet'} has one part {PARTS.way_words(g)}" for g in parts["elsewhere"]]
+    elif moved and (walls_follow or traces):
+        said.append(f"{moved[1] / 12:.0f} ft of the {'background the sheet is drawn over' if walls_follow else 'lines the sheet draws'} stand "
+                    f"{_length(moved[0])} from where the plan draws the same part: that part is of an earlier plan there")
+    if traces and share is not None and share < TRACED_SAID:
+        said.append(f"{share:.0%} of the walls the sheet draws inside the building stand on the plan's")
+    return {"why": why, "says": said, "moved": moved, "share": share, "parts": parts}
+
+
+def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: str, walls_follow: bool = False, traces: bool = False) -> Dict[str, Any]:
     reads, o_of = placements(arch, other, ppi_a, ppi_o)
     d = decide(reads, o_of, walls_follow, _features(arch, ppi_a, 0))
     # the frame lays a sheet of the structure whose bars and beams hide its walls; which building and which way round it
@@ -1798,14 +1993,21 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
     sd = fitted_scale(best)
     sp = spread_of(best, o)
     away = _drift_of(a, o, best)
-    inside = [] if why or frame else [w for w in (_walls_why(walls_hold(a, o, best["t"], d.get("support"))),
-                                                  _otherwise_why(seen_otherwise(a, o, best, MIRRORED))) if w]
+    lot = lot_agrees(a, o, best["t"])
+    beside = _said_beside(a, o, best, lot, d.get("support") or (), traces, walls_follow)
+    seen = seen_otherwise(a, o, best, MIRRORED) if not why and (walls_follow or not frame) else None
+    inside = [] if why or frame else [w for w in (_walls_why(walls_hold(a, o, best["t"], d.get("support"))), _otherwise_why(seen)) if w]
     if inside and lays:
         frame, inside = True, []
+    # laid at a place the evidence does not decide on, what else the sheet draws says nothing of it
+    why += beside["why"] if d["ok"] else []
     why += [w for w in (columns_apart(a, o, best), None if why else second_plan(a, o, best),
                         repeated_part(a, o_of, best, reads, d.get("support")),
                         # laid at a place the evidence does not decide on, its lines say nothing of the sheet's scale
                         _drift_why(away) if d["ok"] else None) if w] + inside
+    # nothing speaks against the place, and the sheet by itself does not tell it from one near it: what is its own there, for by_sisters
+    unsure = [w for w in why if w.startswith(TOO_FEW_KINDS)] + (inside if inside == [_walls_why(walls_hold(a, o, best["t"], d.get("support")))] else [])
+    left = len(why) - len(unsure)
     skew = _skew(arch, other, ppi_a, ppi_o)
     if ho is None:
         why.append("too few matched columns and walls to hold any out and test the placement")
@@ -1818,12 +2020,15 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
         why.append(f"the matches cover only {sp:.0%} of the plan in one direction")
     if _skew_why(skew):
         why.append(_skew_why(skew))
+    if unsure and len(why) == len(unsure) and not left and not beside["why"] and not _drift_why(away):
+        p_ = beside["parts"]
+        out["open"] = {"ppi": ppi_a, "hand": _otherwise_why(seen or seen_otherwise(a, o, best, MIRRORED)), "lot_in": lot["off_in"] if lot else None,
+                       "agree": round(p_["agree"], 3) if p_ else 0.0, "reach": round(float(min(p_["reach"])), 3) if p_ else 0.0}
     res = [abs(v) for v in best["column_res"].ravel()]
     res += [abs(v) for ax in ("x", "y") for v in best["lines"][ax]["res"]]
     res += [abs(v) for v in best["grid_res"]]
     res = np.array(res) if res else np.array([np.inf])
     t_pt = best["t"] * ppi_a
-    lot = lot_agrees(a, o, best["t"])
     # the next different placement of the SAME turn: the offset the structural wall check compares against
     runner = max((q for q in reads if q["rotation"] == best["rotation"] and not _same(best, q)),
                  key=lambda q: q["walls"], default=None)
@@ -1841,7 +2046,9 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
                      "wall_in": float(best["lines"]["x"]["length"] + best["lines"]["y"]["length"]),
                      "wall_share": round(float(best["wall_share"]), 3),
                      "outline_in": best["outline"] * SAMPLE_IN, "inner_wall_in": best["walls"] * SAMPLE_IN, "grid_names": max(best["grid"], 0),
-                     "corners": best["corners"], "inner_share": round(_inner_share(best, o), 3)},
+                     "corners": best["corners"], "inner_share": round(_inner_share(best, o), 3),
+                     "traced_share": None if beside["share"] is None else round(beside["share"], 3)},
+        "remarks": beside["says"], "parts": PARTS.stored(beside["parts"], ppi_a), "other_way": list(seen) if seen and seen[0] else None,
         "second_peak": None if runner is None else [float(runner["t"][0] * ppi_a), float(runner["t"][1] * ppi_a)],
         "usable": not why, "refused": "; ".join(why) or None})
     if frame and not why:
@@ -1850,14 +2057,15 @@ def _attempt(arch: dict, other: dict, ppi_a: float, ppi_o: float, ratio_from: st
 
 
 def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
-          ppi_other: Optional[float] = None, walls_follow: bool = False) -> Dict[str, Any]:
+          ppi_other: Optional[float] = None, walls_follow: bool = False, traces: bool = False) -> Dict[str, Any]:
     """The placement of `other` on `arch` from their evidence. `ppi_*` are the
     sheets' PROVEN pt per real inch, None when not proven. `walls_follow`: the caller checks the sheet's wall bodies
-    next, so that its frame may lay it (`frame_only` on the answer)."""
+    next, so that its frame may lay it (`frame_only` on the answer). `traces`: the sheet is drawn over the architect's plan of
+    its floor (plumbing, mechanical), so the walls it shows must be that plan's (plan_parts)."""
     if not arch.get("segs") or not other.get("segs"):
         return {"usable": False, "refused": "a sheet has no linework to take evidence from"}
     if ppi_arch and ppi_other:
-        return _attempt(arch, other, ppi_arch, ppi_other, "both sheets' proven scales", walls_follow)
+        return _attempt(arch, other, ppi_arch, ppi_other, "both sheets' proven scales", walls_follow, traces)
     known = ppi_arch or ppi_other
     if not known:
         return {"usable": False, "refused": "neither sheet's scale is proven, so the ratio between them is not known"}
@@ -1873,7 +2081,7 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
             cols, length = _score(arch, other, pa, po)
             if cols < max(MIN_COLUMNS, RIVAL_RATIO_SHARE * passed[0]) and length < RIVAL_RATIO_SHARE * passed[1]:
                 continue
-        tried.append(_attempt(arch, other, pa, po, "one proven scale and one standard scale tried", walls_follow))
+        tried.append(_attempt(arch, other, pa, po, "one proven scale and one standard scale tried", walls_follow, traces))
         if passed is None and tried[-1]["usable"]:
             passed = _score(arch, other, pa, po)
     good = [r for r in tried if r["usable"]]
@@ -1887,8 +2095,14 @@ def align(arch: dict, other: dict, *, ppi_arch: Optional[float] = None,
     best = max(tried, key=lambda r: (len((r.get("evidence") or {}).get("kinds") or []),
                                      (r.get("evidence") or {}).get("columns") or 0))
     out = dict(best)
-    out["refused"] = "no standard scale lines the sheets up; nearest: " + str(best.get("refused"))
+    # the scale is hardly ever what is wrong: where the sheets come nearest to each other, that place's own reason is the reason
+    out["refused"] = ("the scale of only one of the two sheets is proven, so every standard scale was tried and none is proven; nearest, at "
+                      f"{ratio_words(best['ratio'])}: {best.get('refused')}")
     return out
+
+
+def ratio_words(ratio: Any) -> str:
+    return "one scale for both sheets" if abs(float(ratio) - 1) <= MAX_SCALE_DEV else f"{float(ratio):.3g} times its drawn size"
 
 
 CONFIRMED, UNCONFIRMED, CONTRADICTED = "confirmed", "not independently confirmed", "contradicted"
@@ -1911,22 +2125,24 @@ def _content(sheet: dict) -> str:
 
 
 def confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
-            corner_share: Optional[float] = None, floors: bool = False) -> Tuple[str, str, Dict[str, float]]:
+            corner_share: Optional[float] = None, floors: bool = False, traces: bool = False, walls_follow: bool = False) -> Tuple[str, str, Dict[str, float]]:
     """`_confirm`, worked out once for the same two drawings at the same offset."""
-    return _VERDICTS.get((_content(arch), _content(other), float(dx), float(dy), float(ppi), corner_share, floors),
-                         lambda: _confirm(arch, other, dx, dy, ppi, corner_share, floors))
+    return _VERDICTS.get((_content(arch), _content(other), float(dx), float(dy), float(ppi), corner_share, floors, traces, walls_follow),
+                         lambda: _confirm(arch, other, dx, dy, ppi, corner_share, floors, traces, walls_follow))
 
 
 def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
-             corner_share: Optional[float] = None, floors: bool = False) -> Tuple[str, str, Dict[str, float]]:
-    """(verdict, why, drift) of the evidence on the shift-only census' offset (A display pt), read at its own assumption of one scale.
+             corner_share: Optional[float] = None, floors: bool = False, traces: bool = False, walls_follow: bool = False) -> Tuple[str, str, Dict[str, float]]:
+    """(verdict, why, drift - with what is said beside it, `says`, `against`, `other_way` and `parts`) of the evidence on the shift-only
+    census' offset (A display pt), read at its own assumption of one scale.
 
     CONTRADICTED only on positive evidence: the drawings decide another placement; a different placement beats this one on
     grid names, columns or inner walls and loses on none of them; a shared grid name does not meet here; both sheets
     draw columns and next to none of them stands where the other's does; a part of the sheet is another drawing; the
     sheet draws a part the plan holds twice; or it runs off the plan's scale or turn. CONFIRMED when two kinds of evidence decide this
     placement. Anything else is thin evidence: UNCONFIRMED, and the census' answer stands.
-    `floors`: the two sheets are two floors of one building in one set, whose inner walls need not stand on each other."""
+    `floors`: the two sheets are two floors of one building in one set, whose inner walls need not stand on each other.
+    `traces`: the sheet is drawn over the architect's plan; `walls_follow`: its walls are checked next (align)."""
     a, o0 = _features(arch, ppi, 0), _features(other, ppi, 0)
     t = np.array([dx, dy], dtype=float) / ppi
     here = refine(a, o0, t)
@@ -1976,7 +2192,9 @@ def _confirm(arch: dict, other: dict, dx: float, dy: float, ppi: float,
     why = _otherwise_why(seen)
     if why and seen[1] >= max(MIN_MARGIN * seen[2], OTHERWISE_SHARE * (o0.own["x"].sum() + o0.own["y"].sum())):
         return said(CONTRADICTED, why)
-    d["why"] += [w for w in (why, _walls_why(walls_hold(a, o0, here, d.get("support"))) if d["ok"] else None) if w]
+    beside = _said_beside(a, o0, p0, lot_agrees(a, o0, here), d.get("support") if _same(best, p0) else (), traces, walls_follow, floors)
+    away.update(says=beside["says"], against=beside["why"], parts=PARTS.stored(beside["parts"], ppi), other_way=list(seen) if seen[0] else None)
+    d["why"] += [w for w in (why, _walls_why(walls_hold(a, o0, here, d.get("support"))) if d["ok"] else None) if w] + beside["why"]
     share = f"{_inner_share(p0, o0):.0%} of the sheet's lines inside the building stand on the plan's"
     if not d["why"]:
         return said(CONFIRMED, "the " + " and ".join(d["support"]) + f" evidence agrees; {share}")
@@ -1993,7 +2211,7 @@ def _elsewhere(q: dict, p: dict, who: str) -> str:
 #: what a stored row keeps of a placement the evidence decided, so the gates
 #: that re-read the row (plan_registration_confidence) can check it again
 ROW_KEYS = ("proven_by", "ratio", "ratio_from", "rotation", "skew_deg", "holdout_in", "scale_check",
-            "spread", "evidence", "rms_in", "max_in", "drift")
+            "spread", "evidence", "rms_in", "max_in", "drift", "remarks", "parts")
 
 
 # ── the one entry point for a discipline pair ──────────────────────────────
@@ -2048,7 +2266,7 @@ def describe(sheet: dict, page, row: Optional[dict] = None) -> dict:
 DIFFERENT_SCALES = "the two sheets are proven at different scales: a shift cannot line them up"
 
 
-def _checked(old: dict, arch: dict, other: dict, floors: bool = False) -> Optional[dict]:
+def _checked(old: dict, arch: dict, other: dict, floors: bool = False, traces: bool = False, walls_follow: bool = False) -> Optional[dict]:
     """A usable shift-only registration `old`, read against the drawings' evidence; None when the two sheets' proven scales
     differ. The offset itself is never changed."""
     pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
@@ -2063,7 +2281,12 @@ def _checked(old: dict, arch: dict, other: dict, floors: bool = False) -> Option
         ppi = pa or po or DEFAULT_PPI
         if k != 1.0:
             other = _at_size(other, k)
-        verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction"), floors)
+        verdict, why, away = confirm(arch, other, old["dx"], old["dy"], ppi, old.get("anchor_fraction"), floors, traces, walls_follow)
+        away = dict(away)                           # the verdict is kept for the next stage that asks
+        for key, name in (("says", "remarks"), ("against", "against"), ("other_way", "other_way"), ("parts", "parts")):
+            got = away.pop(key, None)
+            if got:
+                old[name] = got
         if old.get("max_in") is not None:
             k = ppi / PT_PER_INCH                   # the census counts in inches of a 1/4" sheet
             wide = _widened(old["max_in"] / k, away)
@@ -2112,16 +2335,17 @@ def at_another_scale(arch: dict, other: dict, load: Callable[[Any], dict], *, ce
 
 
 def checked_shift(arch: dict, other: dict, *, census: Callable[..., dict], keep_arch: bool = False, floors: bool = False,
-                  **census_kw) -> Dict[str, Any]:
+                  traces: bool = False, **census_kw) -> Dict[str, Any]:
     """THE DOOR FOR A READER THAT ONLY SHIFTS (a mechanical sheet or a sleeve sheet over its plan, one floor's plan over
     another's): `census`'s answer, and when it is usable the same check register_sheets makes of it. It never places a pair
     the census refused, so the reader needs no ratio and no turn. `independently_confirmed` False means the position rests
     on the shift-only rule alone: the reader says so (not_proven) and lets no number stand on it. `keep_arch`: more sheets are
-    laid on this same plan, so what was read from it is kept. `floors`: two floors of one building are laid on each other."""
+    laid on this same plan, so what was read from it is kept. `floors`: two floors of one building are laid on each other.
+    `traces`: the sheet is drawn over this plan (align)."""
     old = dict(census(arch, other, **census_kw))
     if not old.get("usable"):
         return old
-    got = _checked(old, arch, other, floors)
+    got = _checked(old, arch, other, floors, traces)
     for s in ((other,) if keep_arch else (arch, other)):        # the verdict is kept (_VERDICTS); what it was read from is not needed again
         s.pop("_features", None)
     if got is None:
@@ -2137,6 +2361,46 @@ def proven_shift(arch: dict, other: dict, *, census: Callable[..., dict], **cens
     if why:
         got.update(usable=False, refused=f"{_names(arch, other)}: {why}")
     return got
+
+
+#: SHEETS OF ONE OFFICE LIE ON ONE PAGE ALIKE. A sheet whose own walls stand at a place, and which cannot tell that place from one a foot
+#: along by itself, is settled by its sisters: SISTERS_ASKED of them that are proven by themselves lie on this same plan at this same
+#: place, to SISTER_IN. They never prove it alone: the sheet's walls must be the plan's there (SISTER_AGREE of its parts, all over the
+#: building). Laid on a sister itself (`through`), its lot falling on the plan's within SISTER_LOT_IN does with LOT_AGREE of its parts:
+#: another building on this lot and core has had 0.44 to 0.49 of them agree, a right first-floor framing 0.58
+SISTERS_ASKED, SISTER_IN, SISTER_AGREE, SISTER_REACH, SISTER_LOT_IN, LOT_AGREE = 2, 1.5, 0.60, 0.75, 0.5, 0.52
+SISTER = "sister sheets"
+
+
+def by_sisters(registration: dict, places: Sequence[dict], through: Optional[str] = None) -> dict:
+    """The registration again where only its place was open and `places` - {"name", "dx", "dy", "ratio", "rotation"} of sheets proven by
+    themselves - are the one it came nearest to itself; else as it was. Nothing is moved: the place is the sheet's own.
+    `through`: the place is of one sister this sheet itself was laid on (the words for it). That says its hand as well, which a sheet
+    that fits the plan both ways round does not."""
+    rg, own = registration, registration.get("open")
+    if rg.get("usable") or not own or rg.get("dx") is None:
+        return rg
+    turned = lambda r: (round(float(r.get("ratio") or 1.0), 3), int(r.get("rotation") or 0))                    # noqa: E731
+    far = lambda r: max(abs(float(r["dx"]) - rg["dx"]), abs(float(r["dy"]) - rg["dy"])) / own["ppi"]             # noqa: E731
+    same = {r["name"]: r for r in places if turned(r) == turned(rg) and far(r) <= SISTER_IN}
+    lot = through and own["lot_in"] is not None and own["lot_in"] <= SISTER_LOT_IN and own["agree"] >= LOT_AGREE and own["reach"] >= SISTER_REACH
+    if len(same) < (1 if through else SISTERS_ASKED) or (own["hand"] and not through) or not (lot or (own["agree"] >= SISTER_AGREE and own["reach"] >= SISTER_REACH)):
+        return rg
+    off = max(far(r) for r in same.values())
+    names = sorted(same)
+    how = (f"{own['agree']:.0%} of its parts agree with the plan here" + (", its lot falls on the plan's" if lot else "") + ", and "
+           + (through or f"{' and '.join(names[:3])}{' and others' if len(names) > 3 else ''}, proven by themselves, lie on this plan at the same place"))
+    out = {k: v for k, v in rg.items() if k not in ("open", "independently_confirmed", "confirmation", "against")}
+    out.update(usable=True, refused=None, proven_by="evidence", witness=SISTER, witness_text=how,
+               max_in=max(float(rg["max_in"]), off * own["ppi"] / PT_PER_INCH))
+    return out
+
+
+def settled_by_sisters(registration: Optional[dict]) -> bool:
+    """Whether the row says that its sister sheets settled its place (by_sisters): it then has no two kinds of evidence of its own, no
+    hold-out and no scale check, and is not asked for them - its ratio is the one its sisters were proven at."""
+    rg = registration or {}
+    return rg.get("proven_by") == "evidence" and rg.get("witness") == SISTER and bool(rg.get("witness_text")) and rg.get("max_in") is not None
 
 
 def not_proven(registration: Optional[dict]) -> Optional[str]:
@@ -2169,12 +2433,19 @@ FLOOR_BASIS = ("the floor is the one both printed titles name, in the series of 
 def position_basis(registration: Optional[dict]) -> str:
     """What proves this pair, in words for a result that rests on it: the floor by the titles, the position by the reading
     that really stands behind this row."""
+    return f"{FLOOR_BASIS}; the position is {position_words(registration)}" + "".join(f"; {r}" for r in (registration or {}).get("remarks") or ())
+
+
+def position_words(registration: Optional[dict]) -> str:
+    """The reading that stands behind the position alone, for the reader."""
     rg = registration or {}
     kind = str(rg.get("wall_check_kind") or "wall bodies").replace(" bodies", "s")
     if rg.get("witness") == NEIGHBOUR:
         how = f"proven through the next floor: {rg.get('witness_text') or 'its walls stand in the plan and the two sheets agree'}"
     elif rg.get("witness") == LOT:
         how = f"proven by the walls and by the lot, each by itself: {rg.get('witness_text')}"
+    elif rg.get("witness") == SISTER:
+        how = f"proven by the sheet's own lines and its sister sheets together: {rg.get('witness_text')}"
     elif rg.get("wall_check") is True:
         how = f"proven by the structure's {kind} standing in the architect's here and at no other place as well"
     elif rg.get("proven_by") == "evidence":
@@ -2183,11 +2454,11 @@ def position_basis(registration: Optional[dict]) -> str:
         how = "proven by a second reading of both drawings, apart from the corners it was found by"
     else:
         how = not_proven(rg) or "not proven"
-    return f"{FLOOR_BASIS}; the position is {how}" + (f" ({rg['lined_up']})" if rg.get("lined_up") else "")
+    return how + (f" ({rg['lined_up']})" if rg.get("lined_up") else "")
 
 
 def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
-                    census_arch: Optional[dict] = None, census_other: Optional[dict] = None, walls_follow: bool = False,
+                    census_arch: Optional[dict] = None, census_other: Optional[dict] = None, walls_follow: bool = False, traces: bool = False,
                     **census_kw) -> Dict[str, Any]:
     """The registration of a discipline pair.
 
@@ -2200,10 +2471,10 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     the evidence decides, at the ratio the proven scales give.
     `arch` / `other` may carry "pt_per_in" (a number or a function returning
     one) and "name". `census_arch` / `census_other` are the dicts the census
-    reads when they differ (an underlay)."""
+    reads when they differ (an underlay). `traces`: the sheet is drawn over this plan (align)."""
     old = dict(census(census_arch or arch, census_other or other, **census_kw))
     if old.get("usable"):
-        got = _checked(old, arch, other)
+        got = _checked(old, arch, other, traces=traces, walls_follow=walls_follow)
         if got is not None and got.get("usable"):
             return got
         if got is None:
@@ -2213,9 +2484,10 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
     if not arch.get("segs") or not other.get("segs"):
         return old                      # no linework to take evidence from: the census' refusal stands
     pa, po = _lazy(arch.get("pt_per_in")), _lazy(other.get("pt_per_in"))
-    new = align(arch, other, ppi_arch=pa, ppi_other=po, walls_follow=walls_follow)
+    new = align(arch, other, ppi_arch=pa, ppi_other=po, walls_follow=walls_follow, traces=traces)
     if new.get("usable"):
-        out = {k: v for k, v in old.items() if k not in ("independently_confirmed", "confirmation", "drift", "scale", "turned")}   # said of the census' offset
+        said = ("independently_confirmed", "confirmation", "drift", "scale", "turned", "remarks", "against", "other_way", "parts")      # of the census' offset
+        out = {k: v for k, v in old.items() if k not in said}
         # the census' own numbers describe a translation that is not this placement
         out.update({k: None for k in ("best_peak_anchors", "second_peak_anchors", "margin", "anchor_fraction",
                                       "best_peak", "offset_from_best_pt", "sweep")})
@@ -2224,12 +2496,27 @@ def register_sheets(arch: dict, other: dict, *, census: Callable[..., dict],
         out["census_refused"] = old.get("refused")
         return out
     why = f"{_names(arch, other)}: {new.get('refused')}"
-    # `ratio` stays the one the refused offset itself was counted at (scale_of)
-    old.update(usable=False, ratio=scale_of(old), evidence=new.get("evidence"))
-    old["evidence_refused"] = why if not old.get("refused") else f"; and by the drawings' evidence, {why}"
-    old["refused"] = (old.get("refused") or "") + old["evidence_refused"]
+    near = (new.get("evidence") or {}).get("kinds") and new.get("dx") is not None
+    corners = old.get("refused")
+    # `evidence_refused` is the part of the refusal that the drawings' evidence adds: the rest is what the corners say (plan_structural reads that)
+    if near:                                        # the place that came nearest is the drawings', not the corner count's: one place, one reason
+        old["corners_at"] = {**{k: old.get(k) for k in ("dx", "dy", "rotation", "max_in", "rms_in", "scale")}, "ratio": scale_of(old), "refused": corners}
+        old.update(usable=False, ratio=new.get("ratio", 1.0), evidence=new.get("evidence"))
+        old.pop("scale", None)                      # ... and it is counted at the drawings' own ratio
+        old.update({k: new.get(k) for k in ("dx", "dy", "rotation", "max_in", "rms_in")})
+        old.update({k: new[k] for k in ("open", "parts", "lot", "remarks", "ratio_from", "drift") if new.get(k)})
+        if abs(float(new.get("ratio") or 1) - 1) > MAX_SCALE_DEV:
+            # the count of corners knows one scale only: what it found at its own place is no word about this sheet
+            old["evidence_refused"] = old["refused"] = f"{why}; the count of corners only knows two sheets of one scale, and says nothing here"
+        else:
+            old["evidence_refused"] = why + ("; and by the count of corners: " if corners else "")
+            old["refused"] = old["evidence_refused"] + (corners or "")
+    else:                                           # `ratio` stays the one the refused offset itself was counted at (scale_of)
+        old.update(usable=False, ratio=scale_of(old), evidence=new.get("evidence"))
+        old["evidence_refused"] = f"; and by the drawings' evidence, {why}" if corners else why
+        old["refused"] = (corners or "") + old["evidence_refused"]
     return old
 
 
-__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "rechecked", "at_another_scale", "describe", "not_proven", "position_basis", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
+__all__ = ["align", "register_sheets", "checked_shift", "proven_shift", "rechecked", "at_another_scale", "by_sisters", "describe", "not_proven", "position_basis", "position_words", "ppi_of", "to_arch_point", "quarter", "plan_ppi", "Features", "placements",
            "decide", "holdout", "fitted_scale", "MAX_SCALE_DEV", "MAX_HOLDOUT_IN", "DISTINCT_IN", "STANDARD_PPI"]

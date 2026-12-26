@@ -575,7 +575,7 @@ def candidates(page, sheet, tags: Sequence[dict]) -> Dict[str, Any]:
     drawn = _drawn_round(sheet, [c for c in sheet.pipes if 2 * c["r"] >= PS.MIN_SYMBOL_DIAMETER_PT])
     out["rings"] = [{"x": c["x"], "y": c["y"], "r": c["r"], "systems": [c["system"]] if c["system"] else [], "layer": c["layer"]}
                     for c in drawn if c["closed"] and c["turn"] >= CLOSED_RAD]
-    out["part_rings"] = [{"x": c["x"], "y": c["y"], "r": c["r"]} for c in drawn if not (c["closed"] and c["turn"] >= CLOSED_RAD)]
+    out["part_rings"] = [{"x": c["x"], "y": c["y"], "r": c["r"], "systems": [c["system"]] if c["system"] else []} for c in drawn if not (c["closed"] and c["turn"] >= CLOSED_RAD)]
     out["drains"], out["open_drains"], out["tanks"] = _layer_drains(page, sheet)
     out["pipe_layers"] = bool(sheet.pipes or sheet.pipe_segs or sheet.pipe_curves)
     for o in _outlines(page, sheet, tags, lambda x, y, r, d: PS.is_own_layer(d.get("layer")) or _by_a_label(out["labels"], x, y, r)):
@@ -787,7 +787,8 @@ def name_symbols(cands: Dict[Any, Dict[str, Any]]) -> Dict[Any, Dict[str, Any]]:
                 set_sizes.append(rings[j]["r"])
         pen_from = "the symbols that carry a printed name"
     layered_sizes = [r for c in cands.values() if not c["layerless"] for _x, _y, r, _w, _l in c["claimed"]]
-    return {k: (_name_flat(c, set_pens, set_sizes, pen_from, tag_inks) if c["layerless"] else _name_layered(c, layered_sizes)) for k, c in cands.items()}
+    from lib import plan_end_notes as EN
+    return {k: EN.attach(_name_flat(c, set_pens, set_sizes, pen_from, tag_inks) if c["layerless"] else _name_layered(c, layered_sizes), c.get("end_notes") or ()) for k, c in cands.items()}
 
 
 def _others(c, unlike: Sequence[dict] = ()) -> List[dict]:
@@ -892,8 +893,8 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
     more = [dict(o, systems=[]) for o in _merged([o for o in c["large"] if not o["on_pipe"]]) if not any(_one_symbol(o, s) for s in seen)]
     # a pipe that turns down is drawn as a circle with a gap: at a pipe's size it is told, a smaller one is an elbow of a run
     usual = _usual(sizes)
-    other += sum(1 for r in _merged([r for r in c["part_rings"] if _sized(r["r"], usual)]) if not _is_claimed(r, c["claimed"])
-                 and not any(_one_symbol(r, s) for s in drawn + pipes))
+    part = [r for r in _merged([r for r in c["part_rings"] if _sized(r["r"], usual)]) if not _is_claimed(r, c["claimed"]) and not any(_one_symbol(r, s) for s in drawn + pipes)]
+    other += len(part)
     rings = drains + pipes + more
     got, why = _assign(c["labels"], rings, _others(c), _fits)
     unread += [_left(d, f"a {d['kind']} drawn without a round outline", kind=d["kind"]) for d in c["open_drains"]]
@@ -922,6 +923,8 @@ def _name_layered(c, sizes) -> Dict[str, Any]:
             s = r["systems"]
             symbols.append(dict(_sym(r, PIPE, s[0] if len(s) == 1 else None, None, "layer"), systems=s))
     return {"symbols": symbols, "unread": unread, "labels_alone": _alone(c, why), "other_round": other, "unproven": unproven, "tags": c["tags"],
+            # those of `other_round` that are pipes drawn with a gap on a pipe layer, each with its place: the layer says what they carry
+            "turned": [_sym(r, PIPE, sorted(r["systems"])[0] if len(r["systems"]) == 1 else None, None, "layer") for r in part],
             "tags_lost": c["tags_lost"], "read_from": "layers", "pen": None, "pen_from": None}
 
 
@@ -936,7 +939,7 @@ def row(base: Dict[str, Any], found: Dict[str, Any], place, k: float = 1.0) -> D
             s = dict(s, r=round(float(s["r"]) * k, 2))
         return dict(s, at_arch=None if place is None else [round(v, 2) for v in place(s["x"], s["y"])])
     return {**base, "record_type": RECORD_TYPE, "row_version": ROW_VERSION, **found,
-            **{k: [at(s) for s in found[k]] for k in ("symbols", "unread", "unproven")}}
+            **{k: [at(s) for s in found[k]] for k in ("symbols", "unread", "unproven", "turned") if k in found}}
 
 
 __all__ = ["RECORD_TYPE", "LABELS", "norm", "printed_labels", "candidates", "name_symbols", "row", "VENT", "ROOF_DRAIN", "OVERFLOW", "FLOOR_DRAIN",

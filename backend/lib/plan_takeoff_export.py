@@ -402,6 +402,9 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
     wide: Dict[Tuple[str, str], Dict[Tuple[float, ...], str]] = {}
     floors: Dict[Tuple[str, str], int] = {}
     title: Dict[str, str] = {}
+    # (a door whose tag could not be read has a line of its own: lib.plan_plan_tags._unread_tag_items)
+    theirs = {(str(r.get("track") or S._FILED), str(r.get("sheet")), *at) for r in records
+              if r.get("record_type") == "set_health" for at in r.get("symbols") or []}
     for r in records:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         m = _NO_TAG.match(str(p.get("reason") or "")) if r.get("record_type") == "glyph" else None
@@ -411,6 +414,8 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
         noun = "window" if not m and "WINDOW" in fam and "DOOR" not in fam else "door"
         t, sheet = str(p.get("track") or S._FILED), str(r.get("sheet_number") or "")
         at = tuple(round(float(v), 1) for v in p.get("symbol_at") or p.get("symbol_bbox") or [r.get("ordinal") or 0])
+        if m and (t, sheet, *at) in theirs:
+            continue
         seen.setdefault((t, sheet, not m, noun), {})[at] = (m.group(1) or "") if m else ""
         floors[(t, sheet)] = len(S.typical_levels(r) or [])
         title[sheet] = str(r.get("sheet_title") or "")
@@ -630,6 +635,8 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
         whole = scope == BUILDING
         mc = (_untagged_check(rows, whole) if _is_open(rows, "open_any" if whole else "open")
               else MINIMUM_CHECK if _is_minimum(rows) else (minimum_check or MECH_MINIMUM_CHECK))
+        from lib import plan_door_ledger as _pdl
+        mc = _pdl.held_words(rows, "held_any" if whole else "held") or mc      # (the sheet's own ledger says why)
         check = f"{check}; {mc}" if check else mc
     if why is None:
         ok, bad = S.answer_is_grounded(sentence, ctx.records, intent=intent,
@@ -714,6 +721,20 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                          _symbol_count_note(on_k) if opening else "", _person_note(on_k)),
                      sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
                                         _is_minimum(on_k)) if n else "", why=why)
+            # A PAGE WHOSE SHEET NUMBER GIVES NO FLOOR (a page a person said to count): its tags are in the building's
+            # number, so they are on a floor line too, under the floor its own title names
+            nowhere: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+            for r in S._resolved(fam, [tag]) if opening else ():
+                if not S._row_floor(r) and not S._question_of(r):
+                    nowhere.setdefault((str(r.get("page_id")), str(r.get("sheet_number") or "")), []).append(r)
+            for (_page, sheet), on in sorted(nowhere.items()):
+                typ = _typical_of(on)
+                from lib import plan_door_ledger as _pdl
+                least = (_pdl.held_words(on, "held") or (OPEN_CHECK if _is_open(on, "open") else MINIMUM_CHECK)) if _is_minimum(on) else ""
+                for level in [_floor_word(lv) for lv in typ] if typ else [str(on[0].get("sheet_title") or sheet)]:
+                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least)
+                    ctx.out.append(Line(trade, name, S._type_name(tag), FLOOR, level, len(on), "ea", label_of(on), sheet,
+                                        "", said, f"{len(on)} on {level}", minimum=_is_minimum(on)))
             n = S._building_count(book, fam, [tag])
             located = S._resolved_n(fam, [tag])
             if not n and not located and not fam.qty.get(tag) and not fam.why \
@@ -789,8 +810,16 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     """A tag two door or window schedules both list is counted in neither
     (plan_openings.families, set health tag_in_two_schedules): one refused line
     per schedule that lists it, with the pass's reason, never an absence."""
-    said = {str(h.get("subject")): str(h.get("detail") or "") for h in records
-            if h.get("record_type") == "set_health" and h.get("kind") == "tag_in_two_schedules"}
+    said = {(k, str(h.get("subject"))): str(h.get("detail") or "") for h in records
+            if h.get("record_type") == "set_health" and h.get("kind") == "tag_in_two_schedules"
+            for k in (str(h.get("family") or ""), "")}
+    # (the marks of such a schedule are said one by one: it is no schedule without item numbers)
+    each = {k for k, _t in said if k} | {str(c.get("family")) for c in records if c.get("ambiguous")}
+    ctx.refused[:] = [ln for ln in ctx.refused if not (ln.trade == DOORS_WINDOWS and ln.item in each and ln.tag == "(all)"
+                                                       and str(ln.reason) == _UNRECONCILED)]
+    # its doors told by the drawing are counted: those that were not are their own line there
+    told = {(str(h.get("family")), S._type_name(str(h.get("subject")))) for h in records
+            if h.get("kind") == "tags_counted_from_plans" and h.get("class") == "number" and h.get("count")}
     for c in records:
         if c.get("record_type") != S.GLYPH_CENSUS or c.get("scope") != S.OPENING \
                 or c.get("kind") != "family":
@@ -798,12 +827,14 @@ def _ambiguous_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
         label = ob.labels.get(c.get("track")) or S._FILED_LABEL
         for tag in c.get("ambiguous") or []:
             shown = S._type_name(str(tag))
-            if any(ln.item == c.get("family") and ln.tag == shown and ln.scope == BUILDING
-                   and ln.set_label == label for ln in ctx.refused + ctx.out):
+            if (str(c.get("family")), shown) in told or any(
+                    ln.item == c.get("family") and ln.tag == shown and ln.scope == BUILDING
+                    and ln.set_label == label for ln in ctx.refused + ctx.out):
                 continue
             ctx.refused.append(Line(
                 DOORS_WINDOWS, str(c.get("family")), shown, BUILDING, "", None, "ea", label, "", "", "",
-                "", said.get(str(tag)) or f"{tag} is listed by more than one door/window schedule; "
+                "", said.get((str(c.get("family")), str(tag))) or said.get(("", str(tag)))
+                or f"{tag} is listed by more than one door/window schedule; "
                                           "it is counted in none"))
 
 
@@ -933,6 +964,18 @@ def _plain_floor(lv: str) -> str:
 
 
 UNLISTED_NOTE = "Not in the {kind} schedule: ask the architect for the type."
+#: a tag a schedule lists together with others in one row ("D08/D05E", "D05A-D05F"), or may list where the app could not read
+WRITTEN_NOTE = 'Listed in the {name} only together with others ("{cell}"): see that row for the type.'
+UNREAD_NOTE = "The app could not read the marks of the {name}: look there for the type."
+
+
+def _unlisted_note(items: Sequence[Dict[str, Any]], kind: str) -> str:
+    """what is true of the schedules and a tag none of them lists by itself (lib.plan_openings._not_listed)"""
+    w = next((h for h in items if h.get("written_in")), None)
+    if w:
+        return WRITTEN_NOTE.format(name=w["written_in"], cell=w.get("written_as"))
+    u = next((h["unread_schedule"] for h in items if h.get("unread_schedule")), None)
+    return UNREAD_NOTE.format(name=u) if u else UNLISTED_NOTE.format(kind=kind)
 
 
 def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks, t: str, tag: str,
@@ -982,8 +1025,8 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     total = _pun.building_total(per_sheet, {sh: _pun.sheet_levels(rs, book.titles.get(S._row_floor(rs[0])) or "" if rs else "") for sh, rs in rows_of.items()})   # the item's number too
     if total != sum(n for _l, n, _r, _w in floors):
         return False
-    item = f"{kind.capitalize()}s left out of the list"
-    note = UNLISTED_NOTE.format(kind=kind)
+    note = _unlisted_note(items, kind)
+    item = f"{kind.capitalize()}s " + ("left out of the list" if note == UNLISTED_NOTE.format(kind=kind) else "counted from the plans")
     who = f"{sum(int(h['proven'].get('named') or 0) for h in items)} of them named by {', '.join(named)}" if named else ""
     shown = f"{S._type_name(tag)} ({size} in)" if printed_size else f"{S._type_name(tag)} ({size})"
     for lvl, n, rows, why in floors:
@@ -1030,8 +1073,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
             floors[k] = (_typical_of(on_k) or [str(lv if lv is not None else k)],
                          {str(r.get("sheet_number") or "") for r in on_k})
         for name, fam in sorted(book.families.items()):
-            up = name.upper()
-            noun = "door" if "DOOR" in up else "window" if "WINDOW" in up else ""
+            from lib import plan_openings as _popen
+            noun = _popen.schedule_kind(name) or ("door" if "DOOR" in name.upper() else "window" if "WINDOW" in name.upper() else "")
             if not noun:
                 continue
             for tag in fam.tags:
@@ -1122,6 +1165,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
     """A door or window tag the plans print that no schedule lists (set health `plan_tag_not_in_schedule`,
     Baily S18, the closet doors): one refused Doors & windows line per tag, never silence. It carries no count
     of its own: nothing proves what it is."""
+    told = {(str(h.get("track") or S._FILED), str(h.get("sheet") or ""), str(h.get("subject") or "")) for h in records
+            if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans" and h.get("unlisted")}
     by_tag: Dict[Tuple[str, str], List[str]] = {}
     items_of: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for h in records:
@@ -1130,6 +1175,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         sheet, tag = str(h.get("sheet") or ""), str(h.get("subject") or "")
         if not tag or not sheet.upper().startswith("A"):
             continue                   # a mechanical plan's unlisted tag is not a door or a window
+        if (str(h.get("track") or S._FILED), sheet, tag) in told:
+            continue                   # said with its places: the door at it is drawn (lib.plan_plan_tags)
         by_tag.setdefault((str(h.get("track") or S._FILED), tag), []).append(sheet)
         items_of.setdefault((str(h.get("track") or S._FILED), tag), []).append(h)
     for (t, tag), sheets in sorted(by_tag.items()):
@@ -1138,7 +1185,8 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         letters = tag.rstrip("0123456789")
         sib = [n for n, f in sorted(book.families.items())
                if any(x.rstrip("0123456789") == letters for x in f.tags)] if book else []
-        kinds = {("door" if "DOOR" in n.upper() else "window" if "WINDOW" in n.upper() else "") for n in sib}
+        from lib import plan_openings as _popen
+        kinds = {_popen.schedule_kind(n) or "" for n in sib}
         kind = kinds.pop() if len(kinds) == 1 and "" not in kinds else "door or window"
         item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
         shown = S._type_name(tag)
@@ -1147,6 +1195,22 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         if _unlisted_counted(ctx, records, ob, t, tag, items_of.get((t, tag), []), kind, label):
             continue
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
+        written = next((h for h in items_of.get((t, tag), []) if h.get("written_in")), None)
+        if written:
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}), and the {written['written_in']} lists it only together with others "
+                f"(\"{written.get('written_as')}\"), so it is not counted"))
+            continue
+        # A SCHEDULE WHOSE MARKS COULD NOT BE READ may well list it: the app does not know, and says so
+        unread = next((h["unread_schedule"] for h in items_of.get((t, tag), []) if h.get("unread_schedule")), None) or next((
+            str(h.get("subject")) for h in records if not sib and h.get("record_type") == "set_health"
+            and h.get("kind") == "family_not_reconciled" and re.search(r"DOOR|WINDOW", str(h.get("subject") or ""), re.I)), None)
+        if unread:
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}), and the app could not read the marks of the {unread}, so it is not counted"))
+            continue
         ctx.refused.append(Line(
             DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
             _unlisted_words(shown, sh, kind, records)))
@@ -1165,9 +1229,10 @@ def _unread_page_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.Glyph
 
 #: the lines lib.plan_plan_tags writes in its own words, by class: the item each is listed under
 _DOOR_WORDS = {"tag_no_door": "Door tags with no door drawn", "tag_unread_door": "Door tags whose door could not be read",
-               "width_differs": "Door tags that differ from the drawing", "unread_door": "Doors that could not be read",
+               "width_differs": "Door tags that differ from the drawing", "two_widths": "Marks on doors of two widths", "unread_door": "Doors that could not be read",
                "sliding": "Sliding doors", "not_seen": "Openings with no door drawn",
-               "removal": "Doors on a layer to be removed", "legend": "Samples in a legend"}
+               "removal": "Doors on a layer to be removed", "legend": "Samples in a legend",
+               "two_entries": "Doors with two marks", "other_kind": "Door tags at another kind of door"}
 
 #: why a counted door line is a minimum: these words, then the reason (lib.plan_takeoff_plain._at_least_why)
 SHORT = "at least this many: "
@@ -1177,6 +1242,7 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
     """A NUMBER IS SURE ONLY WHEN NO DOOR LEFT OUT MAY BELONG TO IT. A counted width is a minimum while a door drawn
     about as wide is named and not counted on the same sheet ("sizes"); a number that may hold one door twice, or doors
     to be removed, is a minimum of what is left without them ("less"). Lib.plan_plan_tags says which."""
+    from lib import plan_door_ledger as pdl
     from lib import plan_plan_tags as ppt
     wide: Dict[Tuple[int, str, bool], int] = {}             # the doors left out that may be as wide, a line and a sheet
     # (a door marked with a schedule's number is as wide as the schedule says)
@@ -1187,14 +1253,14 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
             continue
         sheet, label, floors = str(h.get("sheet") or ""), label_of(h), max(1, len(h.get("levels") or []))
         for i, ln in enumerate(ctx.out):
-            if ln is None or ln.trade != DOORS_WINDOWS or ln.set_label != label or sheet not in str(ln.sheets).split(", "):
+            if ln is None or ln.trade != DOORS_WINDOWS or ln.set_label != label or sheet not in pdl.sheets_of(ln):
                 continue
             size, take, why = _size_of(ln), 0, ""
             of_mark = numbered.get((label, sheet, ln.item, ln.tag))
             if size and (k := ppt.as_wide(h.get("sizes") or [], *size)) or of_mark and (
                     k := max(ppt.as_wide(h.get("sizes") or [], 1, of_mark), ppt.as_wide(h.get("sizes") or [], 2, of_mark / 2))):
                 key = (i, sheet, bool(h.get("in_the_count")))       # (or counted by the tag of another width)
-                wide[key] = wide.get(key, 0) + k
+                wide[key] = wide.get(key, 0) + k * (floors if ln.scope == BUILDING else 1)
             for one in h.get("less") or []:
                 if (size == (one.get("leaves"), one.get("width")) if "width" in one
                         else ln.tag == S._type_name(str(one["mark"])) and not size):
@@ -1203,15 +1269,49 @@ def _doubt_the_counts(ctx: _Ctx, items: Sequence[Dict[str, Any]], label_of) -> N
             if not why:
                 continue
             left = (ln.qty or 0) - take
-            ctx.out[i] = None if left <= 0 else ln._replace(
-                qty=left, minimum=True, check=_join_check(ln.check, SHORT + why.replace(";", ",")))
+            ctx.out[i] = None if left <= 0 else pdl.as_minimum(ln, left, _join_check(ln.check, SHORT + why.replace(";", ",")))
     for (i, sheet, by_tag), k in wide.items():
         if ctx.out[i] is not None:
             why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and {'are' if k > 1 else 'is'} not counted"
             if by_tag:
                 why = f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and carr{'y' if k > 1 else 'ies'} another width"
-            ctx.out[i] = ctx.out[i]._replace(minimum=True, check=_join_check(ctx.out[i].check, SHORT + why))
+            ctx.out[i] = pdl.as_minimum(ctx.out[i], ctx.out[i].qty, _join_check(ctx.out[i].check, SHORT + why))
     ctx.out[:] = [ln for ln in ctx.out if ln is not None]
+
+
+def _floors_left_out(ctx: _Ctx, records: Sequence[Dict[str, Any]], left_out: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """A WIDTH IS SURE FOR THE BUILDING ONLY WHEN NO FLOOR LEFT A DOOR OUT THAT MAY BE AS WIDE. The floors that count the
+    width say it on their own lines (`_doubt_the_counts`); a floor that counts none of it, and leaves such a door out or
+    could not be read for doors with no tag, gets a line of its own: none counted there, at least, and why."""
+    from lib import plan_door_ledger as pdl
+    from lib import plan_plan_tags as ppt
+    lines: Dict[Tuple[str, str, str], List[Line]] = {}
+    for ln in ctx.out:
+        if ln.trade == DOORS_WINDOWS and ln.scope == FLOOR and _size_of(ln):
+            lines.setdefault((ln.set_label, ln.item, ln.tag), []).append(ln)
+    mine = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
+    for (label, item, tag), its in lines.items():
+        have = set().union(*(pdl.sheets_of(ln) for ln in its))
+        more: Dict[Tuple[str, str], List[Any]] = {}         # (sheet, floor) -> how many, or that the sheet was not read
+        for h in [*mine, *left_out]:
+            sheet = str(h.get("sheet") or "")
+            if h.get("counted") or not sheet or sheet in have \
+                    or (ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL) != label:
+                continue
+            blind = h.get("class") == "untagged" and not h.get("count") and item == "Doors with no tag, by width" \
+                and str(h.get("detail")).startswith("doors with no tag were not counted here")
+            k = ppt.as_wide(h.get("sizes") or [], *_size_of(its[0]))
+            if not k and not blind:
+                continue
+            levels = [str(lv) for lv in h.get("levels") or []]
+            for lv in levels if len(levels) > 1 else [""]:
+                got = more.setdefault((sheet, _floor_word(lv) if lv else str(h.get("floor") or "") or sheet), [0, False])
+                got[0], got[1] = got[0] + k, got[1] or blind
+        for (sheet, level), (k, blind) in sorted(more.items()):
+            why = [f"{k} more door{'s' if k > 1 else ''} on {sheet} may be this wide and {'are' if k > 1 else 'is'} not counted"] if k else []
+            why += [f"the doors on {sheet} with no tag could not be counted"] if blind else []
+            ctx.out.append(Line(DOORS_WINDOWS, item, tag, FLOOR, level, 0, "ea", label, sheet, "",
+                                "; ".join(SHORT + w for w in why), "", minimum=True))
 
 
 def _size_of(ln: Line) -> Optional[Tuple[int, float]]:
@@ -1291,6 +1391,23 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not counted as {noun}s: "
                                         f"{h.get('detail')}"))
     _doubt_the_counts(ctx, [*mine, *left_out], lambda h: ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL)
+
+
+def _door_gate(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
+    """Hold the door lines to what each sheet's drawn doors prove (the ledgers lib.plan_plan_tags.census writes), then
+    the lines to each other. A set stored before there were ledgers has its lines held to each other only."""
+    from lib import plan_door_ledger as pdl
+    from lib import plan_openings as popen
+    # (a schedule whose marks are each said on a line of their own is not "without item numbers")
+    each = {(ln.set_label, ln.item) for ln in ctx.refused + ctx.out if ln.trade == DOORS_WINDOWS and ln.tag != "(all)"}
+    ctx.refused[:] = [ln for ln in ctx.refused if not (
+        ln.trade == DOORS_WINDOWS and ln.tag == "(all)" and str(ln.reason) == _UNRECONCILED
+        and any(item == ln.item and ln.set_label in ("", label) for label, item in each))]
+    pdl.gate(ctx.out, ctx.refused, pdl.ledgers_of(records), trade=DOORS_WINDOWS, floor=FLOOR, building=BUILDING, type_name=S._type_name,
+             label_of=lambda t: ob.labels.get(str(t or S._FILED)) or S._FILED_LABEL,
+             kind_of=lambda item: popen.schedule_kind(item) or (
+                 "door" if re.match(r"Doors? ", item) and not re.match(r"Door and window ", item) else
+                 "window" if re.match(r"Windows? ", item) else ""))
 
 
 def book_rows(book: S.GlyphBook) -> List[Dict[str, Any]]:
@@ -1509,14 +1626,19 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     _opening_health_lines(ctx, records, ob)
     _not_found_lines(ctx, records, ob)
     _unscheduled_tag_lines(ctx, records, ob)
-    _plan_tag_lines(ctx, records, ob, _no_tag_lines(ctx, records, ob))
+    left_out = _no_tag_lines(ctx, records, ob)
+    _plan_tag_lines(ctx, records, ob, left_out)
     _unread_page_lines(ctx, records, ob)
     _size_notes(ctx, records, ob.labels)
-    _psizeq.order_lines(ctx, records, ob.labels)
     _ambiguous_lines(ctx, records, ob)
     _table_not_read_lines(ctx, records)
     _unread_schedule_lines(ctx, records)
     _unreconciled_lines(ctx, records)
+    # EVERY DOOR NUMBER PASSES HERE LAST, whatever path made it (lib.plan_door_ledger)
+    _door_gate(ctx, records, ob)
+    # ... and the sizes are shared out over the number the ledger lets stand (lib.plan_size_gate goes after it)
+    _psizeq.order_lines(ctx, records, ob.labels)
+    _floors_left_out(ctx, records, left_out, ob)
     if area_rows:
         actx = _Ctx(list(area_rows), sources, ctx.src_list, ctx.out, ctx.refused)
         _area_lines(actx, area_rows)

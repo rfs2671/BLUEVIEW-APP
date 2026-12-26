@@ -33,6 +33,8 @@ from bson import ObjectId
 import httpx
 import asyncio
 import contextvars
+import weakref
+from contextlib import asynccontextmanager
 import difflib
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -18744,6 +18746,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_reading_files",
     "plan_file_summaries",
     "plan_page_tries",
+    # The sleeve drawing: what a reading keeps for it, and a person's hole rule and answers (lib/plan_sleeve_store.py).
+    "plan_sleeve_drawings", "plan_sleeve_answers",
 ]
 
 
@@ -70580,7 +70584,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             _fams = _openings.families(list(opening_schedules or []) + list(schedules_read or []))
             _kind = {t: f.get("kind") for f in _fams.values() for t in f.get("tags") or [] if f.get("kind")}
             if _kind:
-                _sc = await asyncio.to_thread(_sconf.check, tracks, open_page, _kind, _sconf.counts_of(rows))
+                _sc = await asyncio.to_thread(_sconf.check, tracks, open_page, _kind, _sconf.counts_of(rows, health))
                 health = _health.dedupe(health + _sc)
             health = _health.dedupe(health + _sconf.unlisted_items(health, rows, _kind, {str(q.get("sheet_number")): q.get("sheet_title") or "" for _t, _ps in tracks for q in _ps}))
         except Exception as e:
@@ -70745,7 +70749,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 # the comparison itself, in a process of its own on a real set (lib.plan_clash_run): minutes of work
                 from lib import plan_clash_run as _clash_run
                 clash_job = {
-                    "structure": clash_input, "plumbing": stacks, "pages": [p for _t, ps in by_track for p in ps],
+                    "structure": clash_input, "plumbing": stacks,
+                    "pages": [dict(p, track=p.get("track") or t) for t, ps in by_track for p in ps],
                     "sleeves": sleeve_read["sleeves"], "redraw": sleeve_read["redraw"], "sleeve_sheets": sleeve_read["sheets"],
                     "scales": clash_scales, "facts": clash_facts, "skips": clash_skips, "walls": walls, "areas": areas,
                     "doors": [r for r in model3d if r.get("record_type") == _model3d.RECORD_DOORS],
@@ -70773,6 +70778,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 logger.exception("plan clash %s failed: %r", pid, e)
                 clash_rows, clash_flags, clash_company = [], [], None
                 clash_failure = f"{type(e).__name__}: {str(e)[:200] or 'no detail'}"
+        # THE SLEEVE DRAWING (lib.plan_sleeve_store), while the PDFs are still here: what a floor's sleeve sheet is made from, kept so that no
+        # drawing is opened when one is looked at. Read in a process of its own. The job's own sleeve sheet goes along apart from the rest and is
+        # only laid beside a finished floor. Own collection; a failure leaves the marker and the earlier drawing, and never sinks the pass.
+        from lib import plan_sleeve_store as _slv
+        sleeve_docs, sleeve_failure = [], None
+        try:
+            _t_slv = _time.monotonic()
+            sleeve_docs = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp)
+            logger.info("plan sleeve drawing %s: %d rows in %.1fs", pid, len(sleeve_docs), _time.monotonic() - _t_slv)
+        except Exception as e:
+            logger.exception("plan sleeve drawing %s failed: %r", pid, e)
+            sleeve_failure = type(e).__name__
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):
@@ -70822,8 +70839,12 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                                                         company_id=clash_company)
     summary["clash_queued"] = await _queue_clash_flags(clash_company, pid, clash_flags)
     try:
+        summary["sleeve_drawing_written"] = await _write_sleeve_drawing(pid, sleeve_docs, sleeve_failure, cid3)
+    except Exception as e:                  # the other rows stand on their own
+        logger.exception("plan sleeve drawing %s not stored: %r", pid, e)
+    try:
         summary["set_questions"] = await _store_set_questions(
-            pid, set_questions, opening_rows, actor or "system:glyph_pass")
+            pid, set_questions, opening_rows, actor or "system:glyph_pass", health)
     except Exception as e:                  # the rows stand on their own
         logger.exception("plan set questions %s not stored: %r", pid, e)
         summary["set_questions"] = {"error": type(e).__name__}
@@ -70944,7 +70965,7 @@ def _set_answers_applied(decisions: List[dict], tracks: List[Tuple[str, List[dic
 
 
 async def _store_set_questions(pid: str, detected: List[dict], opening_rows: List[dict],
-                               actor: str) -> dict:
+                               actor: str, health: List[dict] = ()) -> dict:
     """One pass's questions into the project's stored ones (psq.reconcile):
     a new one opened, a known one's figures refreshed while it is open, an
     open one no longer raised withdrawn. Each opening and withdrawal is
@@ -70961,7 +70982,7 @@ async def _store_set_questions(pid: str, detected: List[dict], opening_rows: Lis
         seen.setdefault(d["id"], d)        # one question, whatever track raised it
     detected = list(seen.values())
     for d in detected:
-        d["figures"] = psq.figures(opening_rows, d["id"], d["track"])
+        d["figures"] = psq.figures(opening_rows, d["id"], d["track"], health)
     plan = psq.reconcile(existing, detected, taken=taken)
     now = datetime.now(timezone.utc)
     status_of = {str(q.get("_id")): q.get("status") for q in existing}
@@ -71575,6 +71596,24 @@ async def _write_model3d_rows(project_id: str, rows: List[dict]) -> int:
     now = datetime.now(timezone.utc)
     await db[COLLECTION].insert_many([dict(r, project_id=pid, created_at=now) for r in rows])
     return len(rows)
+
+
+async def _write_sleeve_drawing(project_id: str, docs: List[dict], failure: Optional[str], company_id: Any = None) -> int:
+    """Replace what the sleeve drawing is made from with one pass's (lib.plan_sleeve_store.COLLECTION). A pass whose step failed leaves the earlier
+    rows and one marker. A person's rule and answers are in another collection and are never touched here."""
+    from lib import plan_sleeve_store as _slv
+    from bson.binary import Binary
+    pid = str(project_id)
+    now = datetime.now(timezone.utc)
+    if failure:
+        await db[_slv.COLLECTION].delete_many({"project_id": pid, "record_type": _slv.R_FAILED})
+        await db[_slv.COLLECTION].insert_one({"project_id": pid, "company_id": company_id, "record_type": _slv.R_FAILED, "reason": failure, "created_at": now})
+        return 0
+    run = uuid.uuid4().hex
+    if docs:                                # the new rows are in before the old ones go: a screen that reads meanwhile finds one whole set
+        await db[_slv.COLLECTION].insert_many([dict(d, data=Binary(d["data"]), project_id=pid, company_id=company_id, run=run, created_at=now) for d in docs])
+    await db[_slv.COLLECTION].delete_many({"project_id": pid, "run": {"$ne": run}})
+    return len(docs)
 
 
 async def _write_clash_rows(project_id: str, rows: List[dict], failure: Optional[str] = None,
@@ -91874,11 +91913,95 @@ async def _spot_prepare(pid: str) -> dict:
     return {"pages": done, "groups": sum(len(w) for w in todo.values()), "unread": unread}
 
 
-async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
+async def _spot_answer_every_set(pid: str) -> None:
+    """THE SAME PAGE OF THE SAME FILE IN TWO DRAWING SETS IS ONE DRAWING: what was just said on it is written on its copy at once
+    (_spot_carry_answers, by the page's own hash), so it is not asked there again. The answer itself is already saved: a failure
+    here is logged, and the next look at the drawings writes it."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_spot_questions as psq
+    try:
+        sets_: Dict[Any, set] = {}
+        for coll in (psq.COLLECTION, sc.COLLECTION):
+            for d in await db[coll].find({"project_id": pid}, {"_id": 1, "page_hash": 1, "track": 1, "status": 1}).to_list(5000):
+                if d.get("page_hash") and d.get("status") != psq.VOID:
+                    sets_.setdefault(d["page_hash"], set()).add(str(d.get("track") or "filed"))
+        if any(len(t_) > 1 for t_ in sets_.values()):
+            await _spot_carry_answers(pid, await _spot_health_docs(pid), holding=False)
+    except Exception as e:
+        logger.exception("spot answers: not written on the same drawing in another set, %s: %r", pid, e)
+
+
+async def _spot_carry_floors(pid: str, health: List[dict]) -> None:
+    """The look at a floor ("is every tag circled?") holds for the same page of the same file in another set when its picture
+    shows exactly the same circles and asks about the same kinds of tag. A look carried so is taken back with the one it came
+    from."""
+    from lib import plan_sheet_check as sc
+    from lib import plan_spot_questions as psq
+    groups = await db[psq.COLLECTION].find({"project_id": pid, "status": psq.READY}).to_list(5000)
+    gone = {g["_id"] for g in psq.superseded_groups(groups, health)}
+    sides: Dict[Any, Dict[str, dict]] = {}
+    for kind_, docs in (("groups", groups), ("check", await db[sc.COLLECTION].find({"project_id": pid}).to_list(2000))):
+        for d in docs:
+            if d.get("page_hash"):
+                s_ = sides.setdefault(d["page_hash"], {}).setdefault(str(d.get("track") or "filed"), {"groups": [], "check": None})
+                if kind_ == "groups":
+                    s_["groups"].append(d)
+                else:
+                    s_["check"] = d
+    for by_set in sides.values():
+        if len(by_set) < 2:
+            continue
+        for s_ in by_set.values():
+            c = s_["check"]
+            s_["looks"] = [(psq.COLLECTION, g, g.get("completeness") or {}) for g in s_["groups"] if g["_id"] not in gone and psq.needs_completeness(g)]
+            if c is not None and c.get("unlearned") and c.get("reads"):
+                s_["looks"].append((sc.COLLECTION, c, (c.get("completeness") or {}) if sc.floor_answer(c) else {}))
+            s_["open"] = any(psq.open_spots(g) for g in s_["groups"] if g["_id"] not in gone) or bool(c is not None and sc.open_places(c))
+            s_["shows"] = (psq.circles(psq.on_the_picture(s_["groups"], c, health), c), tuple(sorted(sc.kinds_counted(
+                [g.get("family") for g in s_["groups"]] + list(((c or {}).get("marks") or {}).values())))),
+                sc.one_kind_counted([c], sc.items_of(health)) if c else None)
+            s_["yes"] = not s_["open"] and bool(s_["looks"]) and all(x.get("answer") == psq.YES for _k, _d, x in s_["looks"])
+        for t_, s_ in by_set.items():
+            others = [o for x, o in by_set.items() if x != t_]
+            own = lambda o: [x for _k, _d, x in o["looks"] if not x.get("carried")]  # noqa: E731
+            given = max((x for o in others if o["yes"] and o["shows"] == s_["shows"] for x in own(o)), key=psq.said_when, default=None)
+            for coll, d, had in s_["looks"]:
+                if given is not None and not s_["open"] and had.get("answer") != psq.YES and psq.said_when(given) >= psq.said_when(had):
+                    new = dict({k: v for k, v in given.items() if k != "tags"}, carried=True,
+                               **({"tags": sc.signature(d)} if coll == sc.COLLECTION else {}))
+                elif had.get("carried") and any(own(o) and not o["yes"] for o in others) and given is None:
+                    new = None
+                else:
+                    continue
+                try:
+                    await db[coll].update_one({"_id": d["_id"], "project_id": pid, "updated_at": d.get("updated_at")},
+                                              {"$set": {"completeness": new, "updated_at": datetime.now(timezone.utc)}})
+                except Exception as e:
+                    logger.warning("spot questions: the look at a floor was not put on %s: %r", d["_id"], e)
+
+
+async def _spot_once_per_drawing(pid: str, questions: List[dict], docs: Dict[str, dict], health: Optional[List[dict]] = None) -> List[dict]:
+    """The questions without the ones another drawing set already asks on the same page of the same file
+    (plan_sheet_check.once_per_drawing)."""
+    from lib import plan_sheet_check as sc
+    sets_: Dict[Any, Dict[str, dict]] = {}
+    for q in questions:
+        for m in q.get("members") or [q]:
+            d = docs.get(str(m["group_id"]))
+            if d and d.get("page_hash"):
+                sets_.setdefault(d["page_hash"], {})[str(d.get("track") or "filed")] = d
+    if not any(len(by) > 1 for by in sets_.values()):
+        return questions
+    shown = {(t_, h_): await _spot_circles(pid, d, health) for h_, by in sets_.items() if len(by) > 1 for t_, d in by.items()}
+    return sc.once_per_drawing(questions, docs, shown)
+
+
+async def _spot_carry_answers(pid: str, health: List[dict], holding: bool = True) -> None:
     """A PLACE IS NEVER ASKED ABOUT TWICE: what a person said last about the same place of the same drawing - in the copy of
     it in another set, or on the sheet's own check (a tag they tapped and named before a new reading listed it) - stands in
     every document that holds the place (plan_spot_questions.newer), each written only while it is the one that was read.
-    A place one of the sheet's tag questions now holds is that question's alone (plan_sheet_check.held_by)."""
+    A place one of the sheet's tag questions now holds is that question's alone (plan_sheet_check.held_by; not `holding`: that is
+    left for the next look at the drawings, so a question on somebody's screen keeps its place)."""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     groups = await db[psq.COLLECTION].find({"project_id": pid}).to_list(5000)
@@ -91891,19 +92014,21 @@ async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
     said_: Dict[str, list] = {}
     for c in checks:
         others = [p for x in checks if x is not c and x.get("page_hash") == c.get("page_hash") and x.get("track") != c.get("track")
-                  for p in x.get("places") or []]
+                  for p in sc.said_in(x)]
         said_[str(c["_id"])] = sc.carry(c, others) or stored[str(c["_id"])]
     checks = [dict(c, places=said_[str(c["_id"])]) for c in checks]
     named: Dict[Any, List[dict]] = {}
     for c in checks:
         named.setdefault(c.get("page_hash"), []).extend(p for p in c.get("places") or [] if p.get("answer") in (psq.YES, psq.NO)
                                                         and not p.get("excused"))
-    async def put(coll, old, fields):
+    async def put(coll, old, fields) -> bool:
         try:
-            await db[coll].update_one({"_id": old["_id"], "project_id": pid, "updated_at": old.get("updated_at")},
-                                      {"$set": dict(fields, updated_at=datetime.now(timezone.utc))})
-        except Exception as e:                    # the place is asked again: nothing is lost
+            res_ = await db[coll].update_one({"_id": old["_id"], "project_id": pid, "updated_at": old.get("updated_at")},
+                                             {"$set": dict(fields, updated_at=datetime.now(timezone.utc))})
+            return bool(getattr(res_, "matched_count", 0))
+        except Exception as e:
             logger.warning("spot questions: earlier answers were not put on %s: %r", old["_id"], e)
+            return False
     asked: Dict[Any, List[dict]] = {}
     gone = {g["_id"] for g in psq.superseded_groups(groups, health)}
     for g in groups:
@@ -91917,14 +92042,17 @@ async def _spot_carry_answers(pid: str, health: List[dict]) -> None:
             return max(got, key=psq.said_when, default=None)
         new = psq.carry(g, said)
         if new is not g:
-            await put(psq.COLLECTION, g, {k: new.get(k) for k in ("spots", "rev", "completeness", "earlier_completeness") if k in new})
+            if not await put(psq.COLLECTION, g, {k: new.get(k) for k in ("spots", "rev", "completeness", "earlier_completeness") if k in new}):
+                new = g                           # not written: the sheet's check keeps the answer, and the next look moves it
         if g["_id"] not in gone:
             asked.setdefault((g.get("page_hash"), str(g.get("track") or "filed")), []).append(new)
     for c in checks:
         key = str(c.get("track") or "filed")
-        places = sc.held_by(c, asked.get((c.get("page_hash"), key)) or (), sc.item_for(sc.items_of(health), key, c.get("sheet_number")))
+        places = sc.held_by(c, asked.get((c.get("page_hash"), key)) or (),
+                            sc.item_for(sc.items_of(health), key, c.get("sheet_number"))) if holding else c["places"]
         if places != stored[str(c["_id"])]:
             await put(sc.COLLECTION, c, {"places": places})
+    await _spot_carry_floors(pid, health)
 
 
 async def _run_questions(pid: str) -> Tuple[str, Optional[str]]:
@@ -92001,13 +92129,13 @@ async def _spot_no_clashes(pid: str, groups: List[dict]) -> Dict[str, List[dict]
     return out
 
 
-async def _spot_circles(pid: str, doc: dict) -> str:
+async def _spot_circles(pid: str, doc: dict, health: Optional[List[dict]] = None) -> str:
     """the circles the picture of this document's floor shows now (psq.circles)"""
     from lib import plan_spot_questions as psq
-    return psq.circles(*(await _floor_parts(pid, doc)))
+    return psq.circles(*(await _floor_parts(pid, doc, health)))
 
 
-async def _spot_say_circles(pid: str, questions: List[dict], docs: Dict[str, dict]) -> None:
+async def _spot_say_circles(pid: str, questions: List[dict], docs: Dict[str, dict], health: Optional[List[dict]] = None) -> None:
     """A floor question's `seen` also says which circles its picture shows, so an answer given on an older picture is told."""
     from lib import plan_spot_questions as psq
     known: Dict[Tuple[Any, Any, Any], str] = {}
@@ -92019,7 +92147,7 @@ async def _spot_say_circles(pid: str, questions: List[dict], docs: Dict[str, dic
                 continue
             key = (doc.get("track") or "filed", doc.get("sheet_number"), doc.get("page_hash"))
             if key not in known:
-                known[key] = await _spot_circles(pid, doc)
+                known[key] = await _spot_circles(pid, doc, health)
             one["seen"] = f"{one.get('seen')}~{known[key]}"
 
 
@@ -92169,7 +92297,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     finish = psq.would_finish(live, blockers, raw)
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
-    copies = set(sc.twins(checks))
+    copies, of_every_set = set(sc.twins(checks)), checks
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
@@ -92200,6 +92328,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     track_by.update({str(q_["group_id"]): str(q_.get("track") or "filed") for q_ in widths + sizes})
     track_of = lambda gid: track_by.get(str(gid), "filed")
     questions = sc.one_floor_question(questions, track_of)
+    sc.ask_what_is_circled(questions, {str(k_): d_ for k_, d_ in {**by_id, **{d["_id"]: d for d in checks}}.items()}, of_every_set,
+                           sc.items_of(health_now))
     ledger_ids = {t: f"{pid}|{t}|" + hashlib.sha1("|".join(sorted(
         h for (t_, _s), h in cur_hash.items() if t_ == t)).encode()).hexdigest()[:20]
         for t in {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions}}
@@ -92219,7 +92349,9 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
         s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])} | {t_ for t_, _s in held}
     questions, left_over = await _spot_within_cap(pid, questions, ledger_ids, track_of, lambda g_, s_: place_of[(str(g_), str(s_))],
                                                   later, whole, waits)
-    await _spot_say_circles(pid, questions, {**by_id, **{d["_id"]: d for d in checks}})
+    chosen_ = questions
+    questions = await _spot_once_per_drawing(pid, questions, {**{str(k_): d_ for k_, d_ in by_id.items()}, **{str(d["_id"]): d for d in checks}}, health_now)
+    await _spot_say_circles(pid, questions, {**by_id, **{d["_id"]: d for d in checks}}, health_now)
     for q_ in left_over if whole else ():
         if q_["group_id"] in size_ids:                  # a size left to settle holds up no count: sizes_left_out says it
             continue
@@ -92251,7 +92383,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     looks_on = {track_of((q_.get("members") or [q_])[0]["group_id"]) for q_ in questions if q_.get("kind") in ("complete", "complete_group")}
     # a count is finished only if nothing on its floors is left unasked: a set with more places than three questions can hold
     # is not promised what the answers will not give
-    in_a_question = {str(m_["group_id"]) for q_ in questions for m_ in q_.get("members") or [q_]}
+    in_a_question = {str(m_["group_id"]) for q_ in chosen_ for m_ in q_.get("members") or [q_]}
     # (a door with no tag belongs to no tag's count: its width left unasked holds up none)
     unasked_on = {(str(n_.get("track") or "filed"), str(n_["sheet"])) for n_ in not_asked if n_["why"] == sc.NOT_ASKED_WHY and not n_.get("no_tag")} | {
         (str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
@@ -92299,7 +92431,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                         "left": open_n,
                         "places_open": ranked["open_spots"],
                         "read_by_app": [{"group_id": g["_id"], "sheet": g.get("sheet_number"), "tag": g.get("tag"),
-                                         "says": psq.read_by_app_sentence(g)}
+                                         "noun": g.get("noun"), "answered": psq.was_answered(g), "says": psq.read_by_app_sentence(g)}
                                         for g in sorted(superseded_ok, key=lambda x: psq.floor_order_key(psq.floor_name(x.get("sheet_title"), x.get("sheet_number"))))],
                         # the places the app could not read and nobody has answered yet (asked or not): the number the
                         # screen may say, and the takeoff lists them
@@ -92636,8 +92768,8 @@ async def _spot_groups_now(pid: str) -> List[dict]:
                            if now_.get((str(g.get("track") or "filed"), str(g.get("sheet_number")))) == g.get("page_hash")])
 
 
-async def _floor_parts(pid: str, group: dict) -> Tuple[List[dict], Optional[dict]]:
-    """every group and the sheet check of the sheet a floor picture shows"""
+async def _floor_parts(pid: str, group: dict, health: Optional[List[dict]] = None) -> Tuple[List[dict], Optional[dict]]:
+    """every group that still counts (psq.on_the_picture) and the sheet check of the sheet a floor picture shows"""
     from lib import plan_sheet_check as sc
     from lib import plan_spot_questions as psq
     by = {"project_id": pid, "sheet_number": group.get("sheet_number")}
@@ -92645,6 +92777,8 @@ async def _floor_parts(pid: str, group: dict) -> Tuple[List[dict], Optional[dict
         and d.get("page_hash") == group.get("page_hash")
     groups = [d for d in await db[psq.COLLECTION].find(dict(by, status=psq.READY)).to_list(500) if mine(d)]
     check = next((d for d in await db[sc.COLLECTION].find(by).to_list(20) if mine(d)), None)
+    if groups and check is not None:
+        groups = psq.on_the_picture(groups, check, await _spot_health_docs(pid) if health is None else health)
     return groups, check
 
 
@@ -92726,6 +92860,7 @@ async def _sheet_check_answers(pid: str, members: List[Dict[str, Any]], current_
         # what the app read there when this was said: a later reading that says something else is put to a person again
         stamped["read_then"] = sc.reads_at(d.get("reads") or [], place)
         place.pop("mark", None)
+        place.pop("mark_family", None)
         place.update(stamped)
     return {"docs": docs, "was": was, "now": now, "members": members, "who": who}
 
@@ -93030,6 +93165,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
         docs = await _sheet_write_answers(pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen,
                                                  "verdict": body.verdict, "mark": body.mark}], current_user,
                                           shown=body.shown, many=False)
+        await _spot_answer_every_set(pid)
         return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict,
                 "seen": await _spot_seen(pid, docs[group_id], spot_id, sc.stamp(docs[group_id], spot_id)),
                 "answer": (psq.FLOOR_ANSWER if spot_id == psq.COMPLETE else psq.PLACE_ANSWER)[body.verdict],
@@ -93037,6 +93173,7 @@ async def answer_spot_question(project_id: str, group_id: str, spot_id: str, bod
     news, before = await _spot_write_answers(
         pid, [{"group_id": group_id, "spot_id": spot_id, "seen": body.seen, "verdict": body.verdict}], current_user,
         shown=body.shown, many=False)
+    await _spot_answer_every_set(pid)
     new = news[group_id]
     return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict,
             "answer": (psq.FLOOR_ANSWER if spot_id == psq.COMPLETE else psq.PLACE_ANSWER)[body.verdict],
@@ -93192,12 +93329,15 @@ async def answer_spot_questions_many(project_id: str, body: SpotAnswerMany,
                 raise
         if plan:
             await _sheet_audit(pid, plan)
+        await _spot_answer_every_set(pid)
         return {"answered": len(members), "groups": {gid: psq.state(new) for gid, new in news.items()}}
     if all(str(m["group_id"]).startswith(sc.PREFIX) for m in members):
         await _sheet_write_answers(pid, members, current_user, shown=body.shown, many=True)
+        await _spot_answer_every_set(pid)
         return {"answered": len(members), "groups": {}}
     news, _before = await _spot_write_answers(pid, members, current_user, shown=body.shown, many=True,
                                               via=psq.VIA_GROUP)
+    await _spot_answer_every_set(pid)
     return {"answered": len(members),
             "groups": {gid: psq.state(new) for gid, new in news.items()}}
 
@@ -95547,6 +95687,297 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
         headers={"Content-Disposition":
                  _plan_words.attachment(name, "Problems to check", now.strftime("%Y-%m-%d"), "xlsx")},
     )
+
+
+# ── THE SLEEVE DRAWING (lib.plan_sleeve_store): per floor a sheet for the engineer to review, a schedule and a drawing file. Made from what the
+# reading kept; no drawing is opened here, and the work is done in threads. Same access rule as the takeoff, the 3D model and the clash list.
+
+_SLEEVE_FLOORS: "OrderedDict[tuple, dict]" = OrderedDict()
+_SLEEVE_SHEETS: "OrderedDict[tuple, dict]" = OrderedDict()
+_SLEEVE_PICTURES: "OrderedDict[tuple, dict]" = OrderedDict()
+_SLEEVE_ONE_AT_A_TIME = asyncio.Semaphore(2)          # two drawings at most are laid out at once, whoever asks
+_SLEEVE_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _sleeve_turn(project_id: str, done):
+    """One job's drawing is made once, however many screens ask for it; another job does not wait for it. `done()`: it is there already, nothing to wait for."""
+    if done():
+        yield
+        return
+    lock = _SLEEVE_LOCKS.get(project_id)
+    if lock is None:
+        lock = _SLEEVE_LOCKS[project_id] = asyncio.Lock()
+    async with lock:
+        if done():
+            yield
+            return
+        async with _SLEEVE_ONE_AT_A_TIME:
+            yield
+
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class SleeveRuleBody(BaseModel):
+    """add_in: how many inches the hole is larger than the pipe; null goes back to the drawings' own rule. Who and when are the server's."""
+    add_in: Optional[float] = None
+
+
+class SleeveAnswerBody(BaseModel):
+    """id: the question's. value: "yes" / "no", "all" / "none", a list of the picked places' ids, or null to ask again."""
+    id: str = Field(max_length=80)
+    value: Union[None, str, List[str]] = None
+
+
+async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
+    """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    pid = str(project_id)
+    rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
+                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1}).to_list(50)
+    held = sorted((r for r in rows if r.get("record_type") == _slv.R_INPUT), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    held = [r for r in held if r.get("run") == held[0].get("run")]
+    if not held:
+        return {"status": "failed" if rows else "not_ready"}
+    names = sorted((str(r.get("track") or "filed") for r in held), key=lambda t: (t != "filed", t))
+    if track is not None and track not in names:
+        raise HTTPException(status_code=404, detail="That set of drawings has no sleeve drawing")
+    track = track or names[0]
+    run, made = held[0].get("run"), held[0].get("created_at")
+    person = await db[_slv.ANSWERS].find_one({"project_id": pid}) or {}
+    proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
+    made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
+    meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
+    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
+    out = {"status": "ready", "person": person, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+           "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
+    async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
+        if key not in _SLEEVE_FLOORS:
+            row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track, "run": run})
+            if row is None:                 # a new reading came in between
+                raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
+            beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
+
+            def _build():
+                held = _slv.unpack(row["data"])
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, project_id=pid, track=track, made_at=made_at)
+                return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
+            _lru_put(_SLEEVE_FLOORS, key, await asyncio.to_thread(_build), 6)
+        _SLEEVE_FLOORS.move_to_end(key)
+        out.update(_SLEEVE_FLOORS[key])
+    return out
+
+
+async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tuple[dict, dict]:
+    got = await _sleeve_floors(project_id, track)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    doc = next((d for d in got["docs"] if str(d["floor"]["key"]) == floor), None)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="That floor is not in the plumbing drawings")
+    return got, doc
+
+
+async def _sleeve_under(got: dict, doc: dict) -> Dict[str, bytes]:
+    from lib import plan_sleeve_store as _slv
+    ids = _slv.under_ids(doc)
+    rows = await db[_slv.COLLECTION].find({"project_id": got["key"][0], "record_type": _slv.R_UNDER, "track": got["track"], "run": got["run"], "page_id": {"$in": ids}}).to_list(60)
+    return {r["page_id"]: bytes(r["data"]) for r in rows}
+
+
+async def _sleeve_sheet(got: dict, doc: dict) -> dict:
+    """One floor's file with the box of its plan, made once for each reading, rule and answer."""
+    from lib import plan_sleeve_store as _slv
+    key = got["key"] + (str(doc["floor"]["key"]),)
+    async with _sleeve_turn(got["key"][0], lambda: key in _SLEEVE_SHEETS):
+        if key not in _SLEEVE_SHEETS:
+            under = await _sleeve_under(got, doc)
+            _lru_put(_SLEEVE_SHEETS, key, await asyncio.to_thread(_slv.drawn, doc, under, got["meta"]), 40)
+        _SLEEVE_SHEETS.move_to_end(key)
+        return _SLEEVE_SHEETS[key]
+
+
+def _sleeve_file(content: bytes, kind: str, got: dict, what: str, ext: str) -> Response:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{got['meta']['project']}_{what}").strip("_") or "project"
+    return Response(content=content, media_type=kind, headers={"Content-Disposition": f'attachment; filename="Levelog_sleeves_DRAFT_{safe}.{ext}"'})
+
+
+def _sleeve_xlsx(docs: List[dict], meta: dict) -> bytes:
+    import io as _io
+    from lib import plan_sleeve_xlsx as _x
+    buf = _io.BytesIO()
+    _x.workbook(docs, meta).save(buf)
+    return buf.getvalue()
+
+
+def _signed_name(user: Any) -> str:
+    who = str((user or {}).get("full_name") or (user or {}).get("name") or (user or {}).get("email") or "")
+    if not who:
+        raise HTTPException(status_code=422, detail="the signed-in account has no name to answer under")
+    return who
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floors that have a sleeve drawing, the rule for the size of the holes, and what needs a decision. `status` is "not_ready" until a reading has
+    kept what the drawing is made from. A DRAFT FOR ENGINEER REVIEW, never more."""
+    from lib import plan_sleeve_store as _slv
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        return {"status": got["status"], "floors": [], "sets": []}
+    out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
+    out["last_reading_failed"] = got["failed_since"]
+    return out
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/rule",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=Depends(get_project_admin_user)):
+    """How much larger than the pipe the hole is, for the whole project; null goes back to the drawings' own rule. The one it replaces stays on `history`."""
+    from lib import plan_sleeve_store as _slv
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_rule(d, body.add_in, by, at), current_user)
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """One question of one floor answered, or asked again (null)."""
+    from lib import plan_sleeve_store as _slv
+    _got, doc = await _sleeve_floor(project_id, floor, set)
+    q = next((q for q in doc["questions"] if q["id"] == body.id and q["id"] != "hole_rule"), None)
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer(d, q, body.id, body.value, by, at, floor), current_user)
+
+
+async def _sleeve_person(project_id: str, change, user) -> dict:
+    """A person's rule or answer stored with who and when. Two people at once: the second is told, nothing is lost."""
+    from lib import plan_sleeve_store as _slv
+    from pymongo.errors import DuplicateKeyError
+    pid, who = str(project_id), _signed_name(user)
+    old = await db[_slv.ANSWERS].find_one({"project_id": pid})
+    try:
+        new = change({k: v for k, v in (old or {}).items() if k != "_id"}, who, datetime.now(timezone.utc).isoformat())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    new["project_id"] = pid
+    try:
+        if old is None:
+            await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
+            lost = False
+        else:
+            lost = not (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count
+    except DuplicateKeyError:
+        lost = True
+    if lost:
+        raise HTTPException(status_code=409, detail="Somebody else just changed this. Look again and answer once more.")
+    return {"ok": True, "changed_at": new["changed_at"]}
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/all/sheets.pdf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_sheets_pdf(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """Every floor's sheets in one file, the list of the floors without one last. Floor by floor, so that other people's screens get their turn in between."""
+    from lib import plan_sleeve_store as _slv
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    empty = [d for d in got["docs"] if _slv.nothing_to_draw(d)]
+    files = [(await _sleeve_sheet(got, d))["pdf"] for d in got["docs"] if d not in empty]
+    if empty or got["unnamed"] or not files:
+        files.append(await asyncio.to_thread(_slv.cover, empty, dict(got["meta"], unnamed_sheets=got["unnamed"])))
+    return _sleeve_file(await asyncio.to_thread(_slv.joined, files), "application/pdf", got, "all_floors", "pdf")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/all/schedule.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """Every floor's sleeves in one workbook."""
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, got["docs"], got["meta"]), _XLSX, got, "all_floors", "xlsx")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """One floor in words: what the engineer must decide, what is not placed and why, the questions, the schedule."""
+    from lib import plan_sleeve_store as _slv
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _slv.floor_payload(doc, got["person"])
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|beside)$"), page: int = Query(1, ge=1, le=40),
+                             large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
+    `yes_no`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    from lib.plan_sleeve_pdf import write as _write
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large)
+    if ck in _SLEEVE_PICTURES:
+        _SLEEVE_PICTURES.move_to_end(ck)
+        return _SLEEVE_PICTURES[ck]
+    wide = 4200 if large else 1600
+    if view in ("ends", "yes_no"):
+        places = _slv.places_of(doc, view)
+        if not places:
+            raise HTTPException(status_code=404, detail="There is nothing to show for this question")
+        under = await _sleeve_under(got, doc)
+
+        def _render():
+            pg = _sheet.ends_page(doc, under, places)
+            return (*_sheet.picture(_write([pg], "Question", _sheet.DRAFT), 0, wide), 1, "Question") if pg else None
+    elif view == "beside":
+        under = await _sleeve_under(got, doc)
+
+        def _render():
+            pg = _sheet.beside_page(doc, under, got["meta"])
+            return (*_sheet.picture(_write([pg], "Beside the job's sleeve sheet", _sheet.DRAFT), 0, wide), 1, "Beside the job's sleeve sheet") if pg else None
+    else:
+        made = await _sleeve_sheet(got, doc)
+        n = len(made["titles"])
+        if page > n:
+            raise HTTPException(status_code=404, detail="There is no such sheet")
+
+        def _render():
+            box = made["plan"] if view == "plan" else None
+            return (*_sheet.picture(made["pdf"], page - 1 if view == "sheet" else 0, wide, box), n, made["titles"][page - 1 if view == "sheet" else 0])
+    done = await asyncio.to_thread(_render)
+    if done is None:
+        raise HTTPException(status_code=404, detail="There is no plan of this floor to show")
+    png, w, h, n, title = done
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "pages": n, "title": title, "draft": _sheet.DRAFT}
+    _lru_put(_SLEEVE_PICTURES, ck, out, 48)
+    return out
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/sheet.pdf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_sheet_pdf(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor's sheets at the plan's own scale."""
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _sleeve_file((await _sleeve_sheet(got, doc))["pdf"], "application/pdf", got, doc["floor"]["label"], "pdf")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/schedule.xlsx",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_schedule(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor's sleeves as a workbook."""
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, [doc], got["meta"]), _XLSX, got, doc["floor"]["label"], "xlsx")
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/drawing.dxf",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_sleeve_dxf(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor for a CAD program: grid lines, sleeves, tags and dimensions on their own layers, one unit to the inch."""
+    from lib import plan_sleeve_dxf as _dxf
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return _sleeve_file(await asyncio.to_thread(_dxf.dxf, doc, got["meta"]), "application/dxf", got, doc["floor"]["label"], "dxf")
 
 
 class PlanSettingsBody(BaseModel):

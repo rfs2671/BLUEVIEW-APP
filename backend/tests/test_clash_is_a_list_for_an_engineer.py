@@ -454,7 +454,9 @@ class RulingOneHundredSixteen(unittest.TestCase):
 
     def test_a_sheet_that_repeats_the_offset_is_named_and_may_be_outvoted(self):
         _present()
-        res = self._res(extra=_floors("P-205.00", at=V4_DRAWN))
+        rows = [stack(*V4_DRAWN, tag="V-4")] + _floors(*VOTERS) + _floors("P-205.00", at=V4_DRAWN)
+        self.assertEqual(C.check(structure(), rows)["inconsistencies"], [])         # ... on the drawing it was ruled on, and on no other
+        res = C.check(structure(), [dict(r, file_digest=C.RULED_DRAFTING[0][0]) for r in rows])
         it = one(res["inconsistencies"])
         self.assertEqual(it["same_position_on"], ["P-205.00"])
         self.assertIn("P-205.00", it["detail"])

@@ -458,24 +458,24 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     summary["voids"] = step("voids", lambda: assign_voids(floors_in, failures), [])
     # THE MARKS ARE PROVEN ON THE PLANS' OWN TAG SYMBOLS before any is counted
     # (plans with door/window layers are read by their layers: nothing here)
+    unpaired_arch = [(p, why) for p, why, role in paired["refused"] if role == derive.ROLE_ARCHITECTURAL]
     proof_pages = []
-    for f in (floors_in if open_run else []):
+    for p in ([f["arch_p"] for f in floors_in] + popen.included_pages(unpaired_arch, track, set_answers) if open_run else []):
         try:
-            proof_pages.append(open_page(f["arch_p"]))
+            proof_pages.append(open_page(p))
         except Exception as e:
-            sheet_failed(failures, f["arch_p"], "tags", e)
+            sheet_failed(failures, p, "tags", e)
     proof_health = popen.prove_marks(ofams, proof_pages)
     opening = popen.run_openings(
         floors_in, open_page, ofams, track=track, widest_door=door,
-        refused=[(p, why) for p, why, role in paired["refused"]
-                 if role == derive.ROLE_ARCHITECTURAL],
-        answers=set_answers, progress=progress)
+        refused=unpaired_arch, answers=set_answers, progress=progress)
     summary["openings"] = opening["summary"]
     from lib import plan_size_questions
     summary["plan_floors"] = plan_size_questions.plan_floors(floors_in)
     opening["health"] = (list(opening["health"]) + proof_health + area_health
                          + typical_health(arch_only, track)
-                         + plan_size_questions.census(floors_in, open_page, opening_schedules, ofams, track=track, pages=pages))
+                         + plan_size_questions.census(floors_in + list(opening.get("also_read") or []), open_page,
+                                                      opening_schedules, ofams, track=track, pages=pages))
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):
@@ -649,10 +649,11 @@ def plan_areas_stated(p: Dict[str, Any], open_page, track: str) -> List[Dict[str
 
 
 def _own_levels(page: Dict[str, Any]) -> List[str]:
-    """The floors a plan page is for: its reading's, else its title's."""
+    """The floors a plan page is for: its reading's, else its title's. A drawing read by its own title for one level is that
+    level's, whatever other floors the sheet's title names (a sheet with two floor plans)."""
     from lib.plan_sheet_roles import title_levels
     r = page.get("sheet_reading") or {}
-    return list(r.get("typical_levels") or r.get("levels")
+    return list(r.get("typical_levels") or ([r["level"]] if r.get("level") else None) or r.get("levels")
                 or title_levels(page.get("printed_sheet_title") or page.get("sheet_title")))
 
 
@@ -1393,7 +1394,7 @@ def mech_scale(f: Dict[str, Any], open_page, scale_sheets: Dict[Any, Any]) -> Di
     a_sheet, m_sheet = f.get("a_sheet"), f.get("m_sheet")
     try:
         mech = f.get("mech_data") or _mech_sheet(f, open_page, load_sheet)
-        reg_ = plan_align.proven_shift(f["data"], mech, census=register_offset)
+        reg_ = plan_align.proven_shift(f["data"], mech, census=register_offset, traces=True)
         if not reg_.get("usable"):          # refused before any sheet is read
             _v, res = ps.borrow(m_sheet, None, a_sheet, None, reg_, (), ())
         else:
@@ -1428,7 +1429,7 @@ def _partner_registration(f: Dict[str, Any], open_page) -> Dict[str, Any]:
     if "partner_reg" not in f:
         from lib.plan_sheet import load_sheet, register
         f["mech_data"] = _mech_sheet(f, open_page, load_sheet)
-        f["partner_reg"] = plan_align.proven_shift(f["data"], f["mech_data"], census=register)
+        f["partner_reg"] = plan_align.proven_shift(f["data"], f["mech_data"], census=register, traces=True)
     return f["partner_reg"]
 
 
