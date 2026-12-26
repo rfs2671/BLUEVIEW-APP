@@ -2774,6 +2774,9 @@ def _no_figures(text: str) -> str:
 
 #: the head of a line of a key: SHADED AREA INDICATES. What follows says what the line is about
 _KEY = re.compile(r"^((SHADED|SHADING|HATCHED|HATCH|HATCHING|DASHED|DOTTED|HEAVY|SOLID|GR[AE]Y|THE|AREAS?|LINES?|ZONES?) )+(INDICATES?|DENOTES?|DESIGNATES?|REPRESENTS?) ")
+#: the title of the plan itself, which stands under it: 2ND FLOOR FRAMING PLAN
+_PLAN_TITLE = re.compile(r"(\d{1,2}(ST|ND|RD|TH) |FIRST |SECOND |THIRD |FOURTH |FIFTH |TYPICAL |MAIN |GROUND |CELLAR |BASEMENT |ROOF |FLOOR |LEVEL |BULKHEAD |STRUCTURAL |"
+                         r"FOUNDATION |FRAMING |SLAB |CONCRETE |PROPOSED |& |AND |TO |THRU )+PLAN")
 #: the title of a drawing of one column: DETAIL C2, COLUMN DETAIL, N.T.S.
 _DETAIL_TITLE = re.compile(r"\bDETAILS?\b|\bENLARGED\b|\bN\.? ?T\.? ?S\b|\bNOT TO SCALE\b")
 
@@ -2791,7 +2794,7 @@ def _said_at(columns: Sequence[tuple], marks: Sequence[dict], notes: Sequence[di
     of = {id(w): i for i, (ws, _b) in enumerate(columns) for w in ws}
     mine = lambda q, w: q[0] - 1 <= w["box"][0] and w["box"][2] <= q[2] + 1 and q[1] - 1 <= w["box"][1] and w["box"][3] <= q[3] + 1      # noqa: E731
     owner = [next((id(w) for w in marks if mine(p["box"], w)), None) for p in notes]
-    thing = [_names_a_thing(_KEY.sub("", _no_figures(p["text"]).upper())) for p in notes]
+    thing = [_names_a_thing(_KEY.sub("", _no_figures(p["text"]).upper())) or bool(_PLAN_TITLE.fullmatch(" ".join(p["text"].upper().split()))) for p in notes]
     tall = [min(b[2] - b[0], b[3] - b[1]) for b in boxes]
     # a leader from the words, each to what it ends at
     led: Dict[int, List[int]] = defaultdict(list)

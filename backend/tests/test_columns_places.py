@@ -751,6 +751,26 @@ def a_footing_round_every_column(s):
 
 
 @case
+def drop_panels_that_the_edge_and_the_columns_cut(s):
+    """at the slab's edge a panel goes round the part of its column that is in the slab, and a column across it cuts it in two"""
+    sh, got = base(s)
+    x0, y0, x1, y1 = XS[0], YS[0], XS[-1], YS[-1]
+    for b in got:
+        side, over = b[0] <= x0 + 2 or b[2] >= x1 - 2, b[1] <= y0 + 2 or b[3] >= y1 - 2
+        p, q = (0 if side and not over else 20), (0 if over and not side else 20)      # along the edge only, as deep as the column
+        sh.path([S.rect(max(b[0] - p, x0), max(b[1] - q, y0), min(b[2] + p, x1), min(b[3] + q, y1))], w=0.4)
+    return {"count": 20, "exact": True}
+
+
+@case
+def the_title_of_the_plan_right_under_a_column(s):
+    sh, got = base(s)
+    b = got[17]
+    sh.text((b[0] + b[2]) / 2, b[3] + 14, "2ND FLOOR FRAMING PLAN", 16)
+    return {"count": 20, "exact": True}
+
+
+@case
 def a_detail_with_its_own_outline_round_it_in_the_corner(s):
     """a frame that few of the columns have is no drop panel"""
     sh, got = base(s, corner=True)

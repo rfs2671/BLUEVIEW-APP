@@ -559,7 +559,8 @@ class Slabs:
 
     def _look_through(self) -> None:
         """Where half of the columns and more stand each in an outline of its own, a little larger than the column, it is a drop panel, a capital or a footing:
-        what counts is the space round it. The outline round a detail, that few have, stays."""
+        what counts is the space round it. At the slab's edge it goes round the part of the column that is in the slab, and a column may cut it in two. The
+        outline round a detail, that few have, stays."""
         at: Dict[int, List[int]] = {}
         for i, q in enumerate(self.near):
             for f, v in q.items():
@@ -572,23 +573,23 @@ class Slabs:
                 continue
             y, x = self.slices[f - 1]
             b = self.boxes[cs[0]]
-            if max(y.stop - y.start, x.stop - x.start) <= 4.0 * size and x.start <= b[2] + 2 and x.stop >= b[0] - 2 and y.start <= b[3] + 2 and y.stop >= b[1] - 2 \
-                    and self.near[cs[0]][f] >= 0.4:
+            if max(y.stop - y.start, x.stop - x.start) <= 4.0 * size and x.start <= b[2] + 2 and x.stop >= b[0] - 2 and y.start <= b[3] + 2 and y.stop >= b[1] - 2:
                 panel.setdefault(cs[0], []).append(f)
-        if not panel or 2 * len(panel) < len(self.boxes):
+        clear = sum(sum(self.near[i][f] for f in fs) >= 0.4 * (1.0 - sum(v for g, v in self.near[i].items() if g in self.paper)) for i, fs in panel.items())
+        if not clear or 2 * clear < len(self.boxes):
             return
         H, W = self.faces.shape
         for i, fs in panel.items():
-            f = max(fs, key=lambda f: self.near[i][f])
-            y, x = self.slices[f - 1]
-            y0, y1, x0, x1 = max(y.start - 4, 0), min(y.stop + 3, H - 1), max(x.start - 4, 0), min(x.stop + 3, W - 1)
-            line = np.concatenate([self.faces[y0, x0:x1 + 1], self.faces[y1, x0:x1 + 1], self.faces[y0:y1 + 1, x0], self.faces[y0:y1 + 1, x1]])
-            got = Counter(g for g in line[line > 0].tolist() if g not in self.paper and g != f)
-            share, n = self.near[i].pop(f), sum(got.values())
-            for g, v in got.items():
-                self.near[i][g] = self.near[i].get(g, 0.0) + share * v / n
-                if share * v / n >= 0.05:
-                    self.own.setdefault(g, set()).add(i)
+            for f in fs:
+                y, x = self.slices[f - 1]
+                y0, y1, x0, x1 = max(y.start - 4, 0), min(y.stop + 3, H - 1), max(x.start - 4, 0), min(x.stop + 3, W - 1)
+                line = np.concatenate([self.faces[y0, x0:x1 + 1], self.faces[y1, x0:x1 + 1], self.faces[y0:y1 + 1, x0], self.faces[y0:y1 + 1, x1]])
+                got = Counter(g for g in line[line > 0].tolist() if g not in self.paper and g not in fs)
+                share, n = self.near[i].pop(f), sum(got.values())
+                for g, v in got.items():
+                    self.near[i][g] = self.near[i].get(g, 0.0) + share * v / n
+                    if share * v / n >= 0.05:
+                        self.own.setdefault(g, set()).add(i)
 
     def _face(self, x: float, y: float) -> int:
         """The space these words stand in."""
