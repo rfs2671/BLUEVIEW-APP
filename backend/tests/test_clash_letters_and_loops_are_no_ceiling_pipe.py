@@ -129,6 +129,56 @@ def test_a_tick_is_no_depth(material):
 
 
 @pytest.mark.parametrize("material", ["steel", "concrete"])
+@pytest.mark.parametrize("deg", [0, 90, 37])
+@pytest.mark.parametrize("two", [False, True])
+def test_the_collar_of_a_fitting_is_the_pipe_at_its_full_width(material, deg, two):
+    """A stroke squarely across the pipe, as long as the pipe's circle is wide: the pipe reaches that far, whether its line is one stroke or two there."""
+    line = [[200, 300, 300, 300, S], [300, 300, 400, 300, S]] if two else [[200, 300, 400, 300, S]]
+    ring, collar = circle_of(200, 300, 2.25), [[300, 297.75, 300, 302.25, S]]
+    beside = wall(210, 301.2, 390, 309, deg)
+    assert places(check(beside, turned(line + ring, deg), material=material)) == []
+    got = places(check(beside, turned(line + ring + collar, deg), material=material))
+    assert len(got) == 1 and got[0][2] == pytest.approx(1.05 / (1.5 if material == "steel" else 1.125), abs=0.06)
+    # another length than the circle's, or its middle off the line: a tick
+    for a, b in ((297.0, 303.0), (299.0, 303.5)):
+        assert places(check(beside, turned(line + ring + [[300, a, 300, b, S]], deg), material=material)) == []
+
+
+def test_a_stretch_of_pipe_between_two_collars_is_no_letter():
+    """The pipe of a fitting: circle, collar, a short stretch, a gap where another pipe passes over it, the next collar and the pipe again."""
+    from lib.plan_pipe_strokes import split
+    segs = circle_of(200, 300, 2.25) + [[202.25, 300, 204.5, 300, S], [204.5, 297.75, 204.5, 302.25, S], [204.5, 300, 206.5, 300, S],
+                                        [212, 297.75, 212, 302.25, S], [212, 300, 260, 300, S]]
+    got = split(segs, [])
+    held = lambda x: any(p["what"] == "straight" and min(q[0] for q in p["points"]) <= x <= max(q[0] for q in p["points"]) for p in got)      # noqa: E731
+    assert sorted(round(p["points"][0][0], 1) for p in got if p["what"] == "collar") == [204.5, 212]
+    assert held(203) and held(205.5) and held(240)
+    ends = circle_of(100, 300, 2.25) + [[200, 300, 250, 300, S], [250, 297.75, 250, 302.25, S], [262, 297.75, 262, 302.25, S], [262, 300, 300, 300, S]]
+    assert len([p for p in split(ends, []) if p["what"] == "collar"]) == 2                     # the ends of two pipes, each with its collar
+
+
+def test_a_collar_is_known_by_any_pipe_circle_of_the_sheet_and_in_a_gap_of_the_dashes():
+    from lib.plan_pipe_strokes import split
+    collars = lambda segs: sorted(p["index"] for p in split(segs, []) if p["what"] == "collar")                       # noqa: E731
+    mark = [[300, 297.75, 300, 302.25, S]]
+    other = [[*s[:4], "vent"] for s in circle_of(100, 100, 2.25)]                                                     # another system's circle
+    half = circle_of(100, 100, 2.25, turn=math.radians(280))                                                          # a circle left open where its line comes in
+    assert collars(mark + [[200, 300, 400, 300, S]]) == []                                                            # nothing says how wide the pipes are
+    for ring in (other, half):
+        assert collars(mark + [[200, 300, 400, 300, S]] + ring) == [0]
+    dashes = [[x, 300, x + 9, 300, S] for x in [208 + 13.5 * k for k in range(7)] + [302.5 + 13.5 * k for k in range(7)]]
+    assert collars(mark + dashes + other) == [0]
+
+
+@pytest.mark.parametrize("word", ["H", "T", "ST", "DHW"])
+def test_letters_as_high_as_a_pipe_circle_are_letters_still(word):
+    from lib.plan_pipe_strokes import split
+    segs, marks = lettered_line(200, 400, 300, word, 9)
+    got = split(segs + marks + circle_of(198, 300, 2.0), [])
+    assert marks and not [p for p in got if p["what"] == "collar"] and len([p for p in got if p["what"] == "straight"]) == 1
+
+
+@pytest.mark.parametrize("material", ["steel", "concrete"])
 def test_a_short_branch_that_goes_on_is_no_tick(material):
     """Its far end meets another pipe: it is pipe."""
     beside = wall(210, 301.2, 390, 309)

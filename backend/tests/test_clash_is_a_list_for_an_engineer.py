@@ -16,6 +16,7 @@ error: the module is imported lazily.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -973,59 +974,120 @@ class TheBenchmark(unittest.TestCase):
         self.assertTrue(rows)
         self.assertEqual([r["label"] for r in rows if r["registration"].get("max_in") is None], [])
 
-    def test_seventy_pieces_in_sw1_as_drawn_thirty_seven_flagged_eighteen_within_tolerance_fifteen_reclassified(self):
-        """70 as drawn = 15 reclassified (ruling 116) + 37 flagged + 18 within drawing tolerance
-        (their overlap, 0.03 to 1.57 in, is under P-204's and S-104's residual of 1.809 in)."""
-        _present_tol()
-        require_pdf("PL - 6.29.26.pdf")
-        sv = [f for f in self._sw1(C.KIND_PIPE) if f["system"] in ("sanitary", "vent")]
-        tv = [f for f in self._sw1_tol(C.KIND_PIPE) if f["system"] in ("sanitary", "vent")]
-        v4 = self._v4()
-        flagged = sum(f["counts"]["pieces"] for f in sv)
-        within = sum(f["counts"]["pieces"] for f in tv)
-        self.assertEqual(flagged, 37)
-        self.assertEqual(within, 18)
-        self.assertEqual(v4["counts"]["reclassified_pieces"], 15)
-        self.assertEqual(flagged + within + v4["counts"]["reclassified_pieces"], 70)
-        self.assertEqual(sum(f["counts"]["straight"] for f in sv + tv) + v4["counts"]["straight"], 34)
-        self.assertEqual(sum(f["counts"]["curved"] for f in sv + tv) + v4["counts"]["curved"], 36)
-        for f in sv:
-            self.assertGreaterEqual(f["overlap_in"], f["residual_in"])
-            self.assertAlmostEqual(f["residual_in"], 1.809, places=3)
-        for f in tv:
-            self.assertLess(f["overlap_in"], f["residual_in"])
-            self.assertEqual(f["label"], C.TOLERANCE_LABEL)
+    def _pipes_now(self):
+        """Every pipe of today's list in SW 1: {(kind of piece, index): class, system, points, overlap, nearest end post, and the same against the post}."""
+        out = {}
+        for of, cls in ((self._sw1, "engineer"), (self._sw1_tol, "on site")):
+            for f in of(C.KIND_PIPE):
+                for p in f["pieces"]:
+                    out[(p["piece"], p["index"])] = {"class": cls, "system": f["system"], "points": p["points"], "overlap": p["overlap_in"],
+                                                     "post": p["hold_down_in"], "end": p["hold_down_end"], "post_class": None, "post_overlap": None,
+                                                     "residual": f["residual_in"]}
+        for of, cls in ((self._sw1, "engineer"), (self._sw1_tol, "on site")):
+            for f in of(C.KIND_HOLD_DOWN):
+                for p in f["pieces"]:
+                    out[(p["piece"], p["index"])].update(post_class=cls, post_overlap=p["overlap_in"])
+        for p in self._v4()["reclassified_pieces"]:
+            out[(p["piece"], p["index"])] = {"class": "V-4", "system": p["system"], "points": p["points"], "overlap": p["overlap_in"],
+                                             "post": p["hold_down_in"], "end": p["hold_down_end"], "post_class": None, "post_overlap": None}
+        return {k: v for k, v in out.items() if v["system"] in ("sanitary", "vent")}
 
-    def test_the_fifteen_reclassified_pieces_are_the_run_around_v4(self):
+    #: strokes of the stored list that are a letter or a tick of the line and no pipe: none of the seventy is one
+    LETTERS_AND_TICKS = ()
+
+    def _held(self):
+        """{today's pipe: [the stored strokes that lie on it]}, by where they are drawn and nothing else; a stroke on no pipe fails here."""
+        stored = json.loads((Path(__file__).parent / "fixtures" / "pipe_strokes_in_a_braced_frame.json").read_text(encoding="utf8"))
+        now = self._pipes_now()
+        held = {k: [] for k in now}
+        lost = []
+        for row in stored["pieces"]:
+            s = dict(zip(stored["fields"], row))
+            pts = s["points"] + [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] for a, b in zip(s["points"], s["points"][1:])]
+            on = [k for k, p in now.items() if p["system"] == s["system"] and (k[0] == "upright") == (s["stroke"] == "curved") and all(
+                min(C.point_seg_dist(q, a, b) for a, b in zip(p["points"], p["points"][1:])) <= 0.1 for q in pts)]
+            if len(on) == 1:
+                held[on[0]].append(s)
+            elif (s["stroke"], s["index"]) not in self.LETTERS_AND_TICKS:
+                lost.append((s["stroke"], s["index"], on))
+        self.assertEqual(lost, [])
+        self.assertEqual(sum(map(len, held.values())), 70 - len(self.LETTERS_AND_TICKS))
+        return now, held
+
+    def test_each_of_the_seventy_strokes_in_sw1_is_part_of_a_pipe_of_the_same_class(self):
+        """As drawn 70 strokes = 37 for the engineer + 18 within drawing tolerance + 15 that only a V-4 drawn off its line put there (ruling 116). The
+        dashes and arcs are joined into pipes now, so there are fewer things to count: each stroke has to be part of one, in its own class or, where
+        the rest of its pipe reaches deeper, in the engineer's."""
         _present_tol()
         require_pdf("PL - 6.29.26.pdf")
-        got = sorted((p["system"], p["piece"], p["index"]) for p in self._v4()["reclassified_pieces"])
-        self.assertEqual(got, sorted(
+        now, held = self._held()
+        was = [s["class"] for ss in held.values() for s in ss]
+        self.assertEqual((was.count("engineer"), was.count("on site"), was.count("V-4")), (37, 18, 15))
+        for k, ss in held.items():
+            self.assertTrue(ss, k)                                                       # and no pipe is there that was not
+            classes = {s["class"] for s in ss}
+            self.assertEqual(now[k]["class"], "engineer" if "engineer" in classes else classes.pop() if len(classes) == 1 else None, (k, ss))
+        is_ = [p["class"] for p in now.values()]
+        self.assertEqual((is_.count("engineer"), is_.count("on site"), is_.count("V-4")), (19, 9, 7))
+        self.assertEqual({w: sum(1 for k in now if k[0] == w) for w in ("upright", "straight", "collar", "curved")},
+                         {"upright": 10, "straight": 14, "collar": 11, "curved": 0})
+        for p in now.values():
+            if p["class"] != "V-4":
+                self.assertAlmostEqual(p["residual"], 1.809, places=3)
+                self.assertEqual(p["class"] == "engineer", p["overlap"] >= p["residual"])
+
+        for of in (self._sw1, self._sw1_tol):
+            for f in of(C.KIND_PIPE) + of(C.KIND_HOLD_DOWN):                             # and the sentence says every piece it counts
+                c = f["counts"]
+                self.assertEqual(c["straight"] + c["curved"] + c["collars"], c["pieces"])
+                self.assertEqual(f"{c['collars']} fitting collar(s)" in C.describe(f)["detail"], c["collars"] > 0)
+
+    def test_no_pipe_in_sw1_lost_depth_or_came_away_from_an_end_post(self):
+        """The deepest overlap and the nearest end post of each pipe are those of its strokes, to 0.1 in. A riser is measured as the whole circle now and
+        not as its four arcs one by one, which reaches up to 0.3 in deeper and never less."""
+        _present_tol()
+        require_pdf("PL - 6.29.26.pdf")
+        now, held = self._held()
+        for k, ss in held.items():
+            deep = max(s["overlap_in"] for s in ss)
+            more = 0.3 if k[0] == "upright" else 0.1
+            self.assertGreaterEqual(now[k]["overlap"], deep - 0.1, k)
+            self.assertLessEqual(now[k]["overlap"], deep + more, k)
+            self.assertAlmostEqual(now[k]["post"], min(s["end_post_in"] for s in ss), delta=0.1, msg=str(k))
+
+    def test_the_fifteen_strokes_of_the_run_around_v4_are_the_seven_pipes_of_its_item(self):
+        _present_tol()
+        require_pdf("PL - 6.29.26.pdf")
+        now, held = self._held()
+        mine = {k for k, p in now.items() if p["class"] == "V-4"}
+        self.assertEqual(sorted((s["system"], s["stroke"], s["index"]) for k in mine for s in held[k]), sorted(
             [("sanitary", "curved", i) for i in (26, 27, 28, 29)] + [("sanitary", "straight", 21)]
             + [("vent", "curved", i) for i in (30, 31, 32, 33, 42, 43, 44)]
             + [("vent", "straight", i) for i in (23, 34, 35)]))
+        self.assertEqual({w: sum(1 for k in mine if k[0] == w) for w in ("upright", "straight", "collar")}, {"upright": 3, "straight": 3, "collar": 1})
+        n = self._v4()["counts"]
+        self.assertEqual((n["reclassified_pieces"], n["straight"], n["curved"], n["collars"], n["in_hold_down_zone"]), (7, 3, 3, 1, 0))
 
-    def test_fifteen_touch_the_end_posts_and_twenty_nine_are_within_two_inches(self):
-        """The zone as drawn is unchanged: 15 touch the end posts (7 + 8; 8 top) and 29 are within
-        the post + 2 in. Against the residual only 4 of the 29 run into a post by more than 1.809 in
-        (all four touch it); the other 25, 11 of them touching it, are within drawing tolerance."""
+    def test_each_of_the_twenty_nine_strokes_at_the_end_posts_is_part_of_a_pipe_listed_there(self):
+        """As drawn 29 strokes are within the post + 2 in and 15 of them touch it (7 straight + 8 curved; 8 at the top); 4 run into it by more than
+        1.809 in. Each is part of a pipe that is listed at the same post, as near to it and as deep in it."""
         _present_tol()
         require_pdf("PL - 6.29.26.pdf")
-        flagged = [p for f in self._sw1(C.KIND_HOLD_DOWN) for p in f["pieces"]]
-        within = [p for f in self._sw1_tol(C.KIND_HOLD_DOWN) for p in f["pieces"]]
-        pieces = flagged + within
-        touching = [p for p in pieces if p["hold_down_in"] == 0]
-        self.assertEqual(len(touching), 15)
-        self.assertEqual(sum(1 for p in touching if p["piece"] == "straight"), 7)
-        self.assertEqual(sum(1 for p in touching if p["hold_down_end"] == "top"), 8)
-        self.assertEqual(len(pieces), 29)
-        self.assertTrue(all(0 <= p["hold_down_in"] <= 2.0 for p in pieces))
-        self.assertEqual((len(flagged), len(within)), (4, 25))
-        self.assertEqual(sum(1 for p in flagged if p["hold_down_in"] == 0), 4)
-        self.assertEqual(sum(1 for p in within if p["hold_down_in"] == 0), 11)
-        self.assertTrue(all(p["overlap_in"] >= 1.809 for p in flagged))
-        self.assertTrue(all(p["overlap_in"] < 1.809 for p in within))
-        self.assertEqual(self._v4()["counts"]["in_hold_down_zone"], 0)
+        now, held = self._held()
+        there = [(k, s) for k, ss in held.items() for s in ss if s["end_post"]]
+        touching = [s for _k, s in there if s["end_post_in"] == 0]
+        self.assertEqual((len(there), len(touching), sum(1 for s in touching if s["stroke"] == "straight"), sum(1 for s in touching if s["end_post"] == "top"),
+                          sum(1 for _k, s in there if s["end_post_class"] == "engineer")), (29, 15, 7, 8, 4))
+        for k, s in there:
+            p = now[k]
+            self.assertEqual(p["end"], s["end_post"], k)
+            self.assertLessEqual(p["post"], s["end_post_in"] + 0.1, k)
+            self.assertGreaterEqual(p["post_overlap"], s["end_post_overlap_in"] - 0.1, k)
+            self.assertTrue(p["post_class"] == "engineer" or s["end_post_class"] == "on site", k)
+        at = [p for p in now.values() if p["end"]]
+        self.assertEqual((len(at), sum(1 for p in at if p["post"] == 0), sum(1 for p in at if p["post_class"] == "engineer")), (15, 9, 3))
+        self.assertTrue(all(0 <= p["post"] <= 2.0 for p in at))
+        self.assertTrue(all((p["post_overlap"] >= 1.809) == (p["post_class"] == "engineer") for p in at))
 
     def test_v3_is_a_flag_inside_the_frame_and_v4_is_an_inconsistency(self):
         """By WHERE the stacks are (T4's measured A points) for V-3, not the tag
