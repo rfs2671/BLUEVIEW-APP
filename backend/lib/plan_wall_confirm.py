@@ -449,6 +449,44 @@ def excluded_pieces(d: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
+#: a strip no thicker than this, painted against a thicker wall with no more than FLUSH_IN between them and along at least this share of its
+#: own length, is that wall's stretch once more
+STRIP_MAX_IN, FLUSH_IN, FLUSH_SHARE = 4.5, 0.75, 0.9
+
+
+def flush_strips(d: Dict[str, Any]) -> Dict[str, str]:
+    """{piece id: reason}: A STRETCH OF WALL IS COUNTED ONCE (2026-12-26; lib.plan_wall_once says the same of walls on layers). A thin strip with no type
+    of its own that nothing proves, painted flat against a thicker wall, is a layer of that wall or a wall of its own: the drawing does not say. Its feet
+    are the thicker wall's already, so no answer adds them a second time and no question asks its type. It stays in the pictures, and its feet and
+    this reason are listed with what is left out."""
+    if "_strips" in d:
+        return d["_strips"]
+    ppi, skip = float(d.get("pt_per_in") or 1.125), excluded_pieces(d)
+    allp = [pc for w in d["walls"] for pc in pieces_of(w, d["page_number"], d["file_hash"]) if pc["id"] not in skip and not pc.get("quad")]
+    out: Dict[str, str] = {}
+    for pc in allp:
+        if pc["status"] != "unproven" or pc["type"] != TYPE_NOT_SHOWN or pc["material"] != FRAMED or not 0 < pc["thick_in"] <= STRIP_MAX_IN:
+            continue
+        i, j = (0, 1) if pc["axis"] == "h" else (1, 0)
+        r, hosts = pc["rect"], []
+        for o in allp:
+            q = o["rect"]
+            if o["axis"] == pc["axis"] and o["thick_in"] > STRIP_MAX_IN and abs(max(q[j] - r[j + 2], r[j] - q[j + 2])) <= FLUSH_IN * ppi:
+                a, b = max(r[i], q[i]), min(r[i + 2], q[i + 2])
+                if b > a:
+                    hosts.append((a, b, o))
+        covered, at = 0.0, float("-inf")
+        for a, b, _o in sorted(hosts, key=lambda h: h[:2]):
+            covered, at = covered + max(0.0, b - max(a, at)), max(at, b)
+        if hosts and covered >= FLUSH_SHARE * (r[i + 2] - r[i]):
+            host = max(hosts, key=lambda h: h[1] - h[0])[2]
+            named = f", type {host['type']}" if host["type"] != TYPE_NOT_SHOWN else ""
+            out[pc["id"]] = (f"drawn flat against a {thickness_group(host['thick_in'])} inch wall{named}: a layer of it or a wall of its own, the drawing "
+                             "does not say. The stretch is counted once, with that wall")
+    d["_strips"] = out
+    return out
+
+
 def _is_common_label(face: Sequence[Any]) -> bool:
     """True when a long face of a piece looks onto a printed COMMON room (corridor, stair, lobby, shaft...): the face's
     own label, or every candidate when its vote was tied."""
@@ -485,7 +523,7 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
             if math.hypot(near["x"] - rx, near["y"] - ry) <= APARTMENT_REACH_PT:
                 room_owner.append((rx, ry, near["name"]))
                 units[near["name"]]["rooms"].append((str(r.get("name") or ""), r.get("value")))
-    skip = excluded_pieces(d)
+    skip, strips = excluded_pieces(d), flush_strips(d)
     d["excluded"] = []
     for w in d["walls"]:
         rows_by_id[str(w.get("_id") or w.get("id") or "")] = w
@@ -493,6 +531,8 @@ def units_of(d: Dict[str, Any]) -> List[Dict[str, Any]]:
             if pc["id"] in skip:
                 d["excluded"].append({"id": pc["id"], "rect": pc["rect"], "why": skip[pc["id"]]})
                 continue
+            if pc["id"] in strips:
+                pc["strip_of"] = strips[pc["id"]]
             pc["n_units"] = 1
             pc["ppi"] = d.get("pt_per_in")
             if apts and pc["thick_in"] < OUTER_IN and pc.get("looks") is not None and "looks" in pc:
@@ -677,7 +717,7 @@ def _offered(pc: Dict[str, Any]) -> Tuple[int, str, List[Dict[str, Any]]]:
 def _askable(pc: Dict[str, Any]) -> bool:
     if pc.get("status") == "window":
         return False
-    return bool(pc.get("which")) or (pc["type"] == TYPE_NOT_SHOWN and pc["material"] == FRAMED
+    return bool(pc.get("which")) or (pc["type"] == TYPE_NOT_SHOWN and pc["material"] == FRAMED and not pc.get("strip_of")
                                      and pc.get("wall_kind") != "furring")
 
 
@@ -883,7 +923,7 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
             ws = u["walls"]
             pcs = u["pieces"]
             lf = sum(pc["lf"] for pc in pcs)
-            lf_un = sum(pc["lf"] for pc in pcs if _unproven(pc))
+            lf_un = sum(pc["lf"] for pc in pcs if _unproven(pc) and not pc.get("strip_of"))       # (a strip on another wall is counted by no answer)
             share = sum(pc["lf"] / pc["n_units"] for pc in pcs)
             uid = f"{d['key']}:{u['kind']}:{u['name']}"
             gh = geometry_hash(pcs)
@@ -1533,7 +1573,7 @@ def _classify(d: Dict[str, Any], us: Sequence[Dict[str, Any]], said: Dict[str, D
               walls: Sequence[Dict[str, Any]] = ()) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """(counted, open, excluded): every piece of every wall row read on drawing `d`, in exactly one list."""
     from lib.plan_takeoff_trades import MIN_WALL_IN, pt_per_inch
-    suspect = excluded_pieces(d)
+    suspect, strips = excluded_pieces(d), flush_strips(d)
     shown: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for u in us:
         for pc in u["pieces"]:
@@ -1553,6 +1593,8 @@ def _classify(d: Dict[str, Any], us: Sequence[Dict[str, Any]], said: Dict[str, D
                 out.append({**e, "why": f"painted thinner than {MIN_WALL_IN:g} inches: thinner than any wall"})
             elif not pt_per_inch(pc.get("scale")):
                 out.append({**e, "why": "no verified scale is recorded for this wall, so it has no length"})
+            elif pc["id"] in strips:
+                out.append({**e, "why": strips[pc["id"]]})
             elif any(u.get("no_stands") for u in shown.get(pc["id"]) or []):
                 left_open.append({**e, "why": REASON_NO_STANDS})
             elif not _unproven(pc):
