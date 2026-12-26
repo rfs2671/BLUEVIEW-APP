@@ -21,12 +21,14 @@ a form XObject with no mark of its own takes the form's.
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import math
 import os
 import pickle
 import threading
-from typing import List, Optional, Tuple
+from types import SimpleNamespace
+from typing import Dict, List, Optional, Tuple
 
 from lib.pdfium_lock import PDFIUM_LOCK
 
@@ -42,6 +44,29 @@ def _u16(fn, *args) -> Optional[str]:
     return bytes(buf)[:ln.value].decode("utf-16-le").rstrip("\x00")
 
 
+@functools.lru_cache(maxsize=1)
+def _pdfium() -> SimpleNamespace:
+    """The few pdfium calls a sheet's paths are read with, hundreds of thousands a sheet: the same functions of the same
+    library, with an object's handle passed as a plain number, and without handing the interpreter over at each call (a
+    call takes less than a microsecond; the wait to get the interpreter back from a busy thread is thousands of them)."""
+    import pypdfium2.raw as R
+    P, I, U, F = ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_float)
+
+    def of(name, res, *takes):
+        return ctypes.PYFUNCTYPE(res, *takes)(ctypes.cast(getattr(R, name), P).value)
+    ints = ctypes.POINTER(I)
+    return SimpleNamespace(
+        page_count=of("FPDFPage_CountObjects", I, P), page_at=of("FPDFPage_GetObject", P, P, I),
+        form_count=of("FPDFFormObj_CountObjects", I, P), form_at=of("FPDFFormObj_GetObject", P, P, ctypes.c_ulong),
+        kind=of("FPDFPageObj_GetType", I, P), matrix=of("FPDFPageObj_GetMatrix", I, P, ctypes.POINTER(R.FS_MATRIX)),
+        marks=of("FPDFPageObj_CountMarks", I, P), mark_at=of("FPDFPageObj_GetMark", P, P, ctypes.c_ulong),
+        mode=of("FPDFPath_GetDrawMode", I, P, ints, ints), width=of("FPDFPageObj_GetStrokeWidth", I, P, F),
+        pen=of("FPDFPageObj_GetStrokeColor", I, P, U, U, U, U), fill=of("FPDFPageObj_GetFillColor", I, P, U, U, U, U),
+        segments=of("FPDFPath_CountSegments", I, P), segment=of("FPDFPath_GetPathSegment", P, P, I),
+        point=of("FPDFPathSegment_GetPoint", I, P, F, F), op=of("FPDFPathSegment_GetType", I, P),
+        close=of("FPDFPathSegment_GetClose", I, P), FORM=R.FPDF_PAGEOBJ_FORM, PATH=R.FPDF_PAGEOBJ_PATH)
+
+
 def _mul(m, n):
     """m then n, as (a, b, c, d, e, f)."""
     a, b, c, d, e, f = m
@@ -51,6 +76,19 @@ def _mul(m, n):
 
 
 log = logging.getLogger(__name__)
+
+#: A PAGE TOO DENSE TO READ. Parsing the text of a page with a million drawn paths takes gigabytes and minutes, and a
+#: process that runs out of memory there dies with everything it was reading (Baily's zoning sheet: 942,974 paths,
+#: 4.7 GB). Past this many objects a page is not parsed at all: no ink, no words, and the reason on the takeoff.
+TOO_DENSE_OBJECTS = int(os.environ.get("PLAN_TOO_DENSE_OBJECTS", "600000"))
+TOO_DENSE = "This page is too dense to read. Its doors, windows and walls are not counted"
+#: the set-health kind the takeoff lists such a page by
+TOO_DENSE_KIND = "page_too_dense"
+
+
+def too_dense_health(page: dict, track: str) -> dict:
+    sheet = str(page.get("sheet_number") or f"p{page.get('page_number')}")
+    return {"kind": TOO_DENSE_KIND, "sheet": sheet, "subject": sheet, "track": track, "detail": TOO_DENSE}
 
 #: THE DRAWINGS OF A PAGE ARE PARSED ONCE PER PASS, NOT ONCE PER STAGE. Reading a page's
 #: paths through pdfium is the slowest single step of the glyph pass (5-13 s a plan sheet,
@@ -62,7 +100,7 @@ log = logging.getLogger(__name__)
 #: gave, so no stage can change what another reads. The file is keyed on the PDF's size and
 #: modification time; one that does not read back is parsed again. Bounded: past
 #: PLAN_DRAWINGS_CACHE_MB a page is simply not cached (and parsed each time, as before).
-_DRAWINGS_CACHE_VERSION = 1
+_DRAWINGS_CACHE_VERSION = 2
 _cache_lock = threading.Lock()
 _cache_bytes: dict = {}                    # cache_dir -> bytes written
 
@@ -88,6 +126,8 @@ class PlanPage:
             self._pg = self._doc[self.page_number - 1]
             self.rotation = int(self._pg.get_rotation()) % 360
             l, b, r, t = self._pg.get_cropbox()
+            import pypdfium2.raw as R
+            self.too_dense = R.FPDFPage_CountObjects(self._pg) > TOO_DENSE_OBJECTS
         self._box = (l, b, r, t)
         uw, uh = r - l, t - b
         self.width, self.height = ((uh, uw) if self.rotation in (90, 270)
@@ -115,6 +155,8 @@ class PlanPage:
     # ── drawings ──────────────────────────────────────────────────────────
     @property
     def drawings(self) -> List[dict]:
+        if self.too_dense:
+            return []
         if self._drawings is None:
             got = self._load_cached_drawings()
             if got is None:
@@ -173,104 +215,112 @@ class PlanPage:
             except OSError:
                 pass
 
-    def _layer_of(self, obj) -> Optional[str]:
-        import pypdfium2.raw as R
-        for i in range(R.FPDFPageObj_CountMarks(obj)):
-            m = R.FPDFPageObj_GetMark(obj, i)
-            if _u16(R.FPDFPageObjMark_GetName, m) == "OC":
-                return _u16(R.FPDFPageObjMark_GetParamStringValue, m,
-                            b"Name") or ""
-        return None
-
     def _read_drawings(self) -> List[dict]:
+        """Every painted path of the page. Hundreds of thousands of calls into pdfium a sheet, so the few numbers it writes
+        its answers into are made once, and a layer's name is asked once per mark: every object drawn under one mark carries
+        the same mark, which stays where it is while the page is open."""
         import pypdfium2.raw as R
         out: List[dict] = []
+        L = _pdfium()
+        fm, fill, stroke, pen = R.FS_MATRIX(), ctypes.c_int(), ctypes.c_int(), ctypes.c_float()
+        fm_, fill_, stroke_, pen_ = (ctypes.byref(v) for v in (fm, fill, stroke, pen))
+        rgba = [ctypes.c_uint() for _ in range(4)]
+        rgba_ = [ctypes.byref(v) for v in rgba]
+        point = (ctypes.c_float(), ctypes.c_float())
+        layers: Dict[Optional[int], Optional[str]] = {}         # a mark -> the layer it names, None when it is no layer's
+
+        def layer_of(obj) -> Optional[str]:
+            for i in range(L.marks(obj)):
+                k = L.mark_at(obj, i)
+                if k not in layers:
+                    m = ctypes.cast(k, R.FPDFPageObj_GetMark.restype)
+                    layers[k] = ((_u16(R.FPDFPageObjMark_GetParamStringValue, m, b"Name") or "")
+                                 if _u16(R.FPDFPageObjMark_GetName, m) == "OC" else None)
+                if layers[k] is not None:
+                    return layers[k]
+            return None
 
         def matrix(obj):
-            fm = R.FS_MATRIX()
-            if not R.FPDFPageObj_GetMatrix(obj, ctypes.byref(fm)):
+            if not L.matrix(obj, fm_):
                 return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
             return (fm.a, fm.b, fm.c, fm.d, fm.e, fm.f)
 
+        def colour(obj, stroked) -> Optional[Tuple[int, int, int]]:
+            """(r, g, b) the path is drawn in - its stroke, or its fill when it is
+            only filled. Its drawing pass: the M sheets carry no layers, and the
+            architectural background under the mechanical work is drawn in
+            another colour (plan_symbols.symbol_at_label, same_pass)."""
+            return (rgba[0].value, rgba[1].value, rgba[2].value) if (L.pen if stroked else L.fill)(obj, *rgba_) else None
+
+        def stroke_width(obj, stroked, m) -> Optional[float]:
+            """The pen width in page points (the path's own width times the
+            scale of its matrix), or None when the path is not stroked."""
+            if not stroked or not L.width(obj, pen_):
+                return None
+            a, b, c, d = m[0], m[1], m[2], m[3]
+            return round(float(pen.value) * math.sqrt(abs(a * d - b * c)), 3)
+
         def walk(obj, parent_m, parent_layer, depth):
-            kind = R.FPDFPageObj_GetType(obj)
-            own = self._layer_of(obj)
+            kind = L.kind(obj)
+            own = layer_of(obj)
             layer = own if own is not None else parent_layer
-            if kind == R.FPDF_PAGEOBJ_FORM:
+            if kind == L.FORM:
                 if depth >= 15:
                     return
                 m = _mul(matrix(obj), parent_m)
-                for i in range(R.FPDFFormObj_CountObjects(obj)):
-                    walk(R.FPDFFormObj_GetObject(obj, i), m, layer, depth + 1)
+                for i in range(L.form_count(obj)):
+                    walk(L.form_at(obj, i), m, layer, depth + 1)
                 return
-            if kind != R.FPDF_PAGEOBJ_PATH:
+            if kind != L.PATH:
                 return
-            fill, stroke = ctypes.c_int(), ctypes.c_int()
-            R.FPDFPath_GetDrawMode(obj, ctypes.byref(fill), ctypes.byref(stroke))
-            if not fill.value and not stroke.value:
+            fill.value = stroke.value = 0
+            L.mode(obj, fill_, stroke_)
+            filled, stroked = fill.value, stroke.value
+            if not filled and not stroked:
                 return                            # an unpainted path draws nothing
             m = _mul(matrix(obj), parent_m)
-            d = self._path_items(obj, m)
+            d = self._path_items(obj, m, point)
             if d:
                 d["layer"] = layer or ""
-                d["filled"] = bool(fill.value)
-                d["colour"] = self._colour(obj, stroke.value)
-                d["width"] = self._stroke_width(obj, stroke.value, m)
+                d["filled"] = bool(filled)
+                d["colour"] = colour(obj, stroked)
+                if filled and stroked:                          # "colour" is then its pen: what it is filled with is said too
+                    d["fill_colour"] = colour(obj, 0)
+                d["width"] = stroke_width(obj, stroked, m)
                 out.append(d)
 
-        pg = self._pg.raw
-        for i in range(R.FPDFPage_CountObjects(pg)):
-            walk(R.FPDFPage_GetObject(pg, i), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+        pg = ctypes.cast(self._pg.raw, ctypes.c_void_p).value
+        for i in range(L.page_count(pg)):
+            walk(L.page_at(pg, i), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
                  None, 0)
         return out
 
-    @staticmethod
-    def _stroke_width(obj, stroked, m) -> Optional[float]:
-        """The pen width in page points (the path's own width times the
-        scale of its matrix), or None when the path is not stroked."""
-        import pypdfium2.raw as R
-        if not stroked:
-            return None
-        w = ctypes.c_float()
-        if not R.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(w)):
-            return None
-        a, b, c, d = m[0], m[1], m[2], m[3]
-        return round(float(w.value) * math.sqrt(abs(a * d - b * c)), 3)
-
-    @staticmethod
-    def _colour(obj, stroked) -> Optional[Tuple[int, int, int]]:
-        """(r, g, b) the path is drawn in - its stroke, or its fill when it is
-        only filled. Its drawing pass: the M sheets carry no layers, and the
-        architectural background under the mechanical work is drawn in
-        another colour (plan_symbols.symbol_at_label, same_pass)."""
-        import pypdfium2.raw as R
-        get = (R.FPDFPageObj_GetStrokeColor if stroked
-               else R.FPDFPageObj_GetFillColor)
-        vals = [ctypes.c_uint() for _ in range(4)]
-        if not get(obj, *(ctypes.byref(v) for v in vals)):
-            return None
-        return tuple(int(v.value) for v in vals[:3])
-
-    def _path_items(self, obj, m) -> Optional[dict]:
-        import pypdfium2.raw as R
+    def _path_items(self, obj, m, point=None) -> Optional[dict]:
+        """One path's lines and curves in display space (_to_display). `point`: the two numbers pdfium writes a point into."""
         a, b, c, d, e, f = m
+        L = _pdfium()
+        get_segment, get_point, type_of, is_close = L.segment, L.point, L.op, L.close
+        x, y = point or (ctypes.c_float(), ctypes.c_float())
+        x_, y_ = ctypes.byref(x), ctypes.byref(y)
+        l, _b, _r, t = self._box
+        W, H, turned = _r - l, t - _b, self.rotation
 
         def pt(i):
-            seg = R.FPDFPath_GetPathSegment(obj, i)
-            x, y = ctypes.c_float(), ctypes.c_float()
-            R.FPDFPathSegment_GetPoint(seg, ctypes.byref(x), ctypes.byref(y))
-            raw = (x.value, y.value)
-            X, Y = a * raw[0] + c * raw[1] + e, b * raw[0] + d * raw[1] + f
-            return seg, raw, self._to_display(X, Y)
+            seg = get_segment(obj, i)
+            get_point(seg, x_, y_)
+            rx, ry = x.value, y.value
+            u, v = a * rx + c * ry + e - l, t - (b * rx + d * ry + f)       # _to_display, once per point of the sheet
+            return seg, (rx, ry), ((H - v, u) if turned == 90 else (W - u, H - v) if turned == 180
+                                   else (v, W - u) if turned == 270 else (u, v))
 
-        n = R.FPDFPath_CountSegments(obj)
+        n = L.segments(obj)
         items, pts = [], []
         start = cur = cur_raw = None
         last = None                               # previous op kind
         i = 0
         while i < n:
             seg, raw, p = pt(i)
-            kind = R.FPDFPathSegment_GetType(seg)
+            kind = type_of(seg)
             if kind == _MOVETO:
                 start, cur, cur_raw = p, p, raw
                 pts.append(p)
@@ -291,7 +341,7 @@ class PlanPage:
                 pts += [p1, p2, p3]
                 i += 2
             last = kind
-            if (R.FPDFPathSegment_GetClose(seg) and start is not None
+            if (is_close(seg) and start is not None
                     and cur is not None and math.dist(cur, start) > 1e-3):
                 items.append(("l", cur, start))
                 cur = start
@@ -339,13 +389,17 @@ class PlanPage:
         `directed_words`, keeping each one's box. A dimension string sits ON
         its dimension line, and which edge of the box faces the line depends
         on the direction (lib.plan_scale)."""
+        if self.too_dense:
+            self._frame_refusal = TOO_DENSE
+            return []
         if self._word_boxes is None:
             key = _words_key(self.path, self.page_number)
             got = _WORDS.get(key)
             if got is None:
                 import pdfplumber
                 with pdfplumber.open(self.path) as pdf:
-                    page = pdf.pages[self.page_number - 1]
+                    from lib.plan_text import text_only
+                    page = text_only(pdf.pages[self.page_number - 1])      # words need no drawn path
                     try:
                         got = _word_boxes_by_direction(page)
                     finally:
@@ -355,6 +409,37 @@ class PlanPage:
             # (never into the cached list or its tuples), so a hit can neither return shifted words nor shift twice
             self._word_boxes = self._reconcile_frame(list(got))
         return self._word_boxes
+
+    def letters(self) -> List[Tuple[str, float, float, float, float]]:
+        """[(letter, x0, top, x1, bottom)] of every printed letter, by its own shape and in the ink's frame. A word's box does
+        not say that one of its digits is small and raised (lib.plan_printed_widths.spelled_raised). A page that is closed is
+        opened once more for it; one whose file is gone has no letters."""
+        if self.too_dense:
+            return []
+        out = []
+        with PDFIUM_LOCK:
+            doc, pg = None, self._pg
+            if pg.raw is None:
+                import pypdfium2 as pdfium
+                try:
+                    doc = pdfium.PdfDocument(self.path)
+                    pg = doc[self.page_number - 1]
+                except (OSError, pdfium.PdfiumError):
+                    return []
+            tp = pg.get_textpage()
+            try:
+                for i in range(tp.count_chars()):
+                    ch = tp.get_text_range(i, 1)
+                    if ch and not ch.isspace():
+                        l, b, r, t = tp.get_charbox(i)
+                        (xa, ya), (xb, yb) = self._to_display(l, b), self._to_display(r, t)
+                        out.append((ch, min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+            finally:
+                tp.close()
+                if doc is not None:
+                    pg.close()
+                    doc.close()
+        return out
 
     # -- one frame for words and ink ---------------------------------------
     @property
@@ -552,6 +637,13 @@ def _words_by_direction(page) -> List[Tuple[str, float, float, str]]:
 
 
 def _word_boxes_by_direction(page) -> List[Tuple[str, float, float, float, float, str]]:
+    # a glyph the page's text layer cannot name reads "(cid:N)": read it from the embedded font's own tables
+    # when they name it (exact, no guess); a glyph they do not name stays "(cid:N)" (lib.plan_glyph_text)
+    try:
+        from lib import plan_glyph_text
+        plan_glyph_text.decode_chars_by_font(page)
+    except Exception:
+        pass
     groups = {}
     for c in page.chars:
         groups.setdefault(_char_dir(c), set()).add(id(c))

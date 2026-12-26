@@ -45,6 +45,7 @@ import { isAffirmedSignature, affirmationHintKey } from '../../src/utils/signatu
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
 import { chooseEditableLog } from '../../src/utils/logbookEditable';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * THE FALL PROTECTION EQUIPMENT LOG — on the shared stepper.
@@ -235,7 +236,7 @@ export default function FallProtectionLog() {
             setRows(_stored);
           } else {
             const _fresh = await logbooksAPI
-              .getCheckinsForDate(projectId, date).catch(() => null);
+              .getCheckinsForDate(projectId, date, { marks: false }).catch(() => null);
             const _built = Array.isArray(_fresh)
               ? buildRowsFromCheckins(_fresh, mintId()) : [];
             setRows(_built.length > 0 ? _built : [EMPTY_ROW(mintId())]);
@@ -248,7 +249,7 @@ export default function FallProtectionLog() {
       }
 
       const [checkins, existingLogs] = await Promise.all([
-        logbooksAPI.getCheckinsForDate(projectId, date).catch(() => []),
+        logbooksAPI.getCheckinsForDate(projectId, date, { marks: false }).catch(() => []),
         logbooksAPI.getByProject(projectId, LOG_TYPE, date).catch(() => []),
       ]);
 
@@ -624,7 +625,7 @@ export default function FallProtectionLog() {
         t('submittedTitle'),
         savedId ? t('submittedBody') : t('submittedOfflineBody'),
       );
-      router.back();
+      backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error(t('saveFailedTitle'), t('saveFailedTitle'));

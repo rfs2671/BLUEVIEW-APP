@@ -63,6 +63,23 @@ RECORD_VERSION = 1
 # Ranked best first. Retrieval ranks on this before similarity, and an answer
 # never cites a lower tier when a higher one exists for the same attribute on
 # the same sheet.
+#: the tiers read from the page's own text: the only ones that prove a schedule
+OWN_TEXT_TIERS = frozenset({TIER_SCHEDULE_CELL, TIER_TEXT_LAYER})
+
+
+def schedule_proven(tier) -> bool:
+    """A schedule is proven only when it was read from the page's own text. One read from a picture of it (OCR, the
+    vision model), or at a tier nobody knows, offers marks to look for on the plans (a mark found there is proven by
+    the plan) and states nothing: no absence, no completeness, and no QTY or size that is used. Doors, windows and
+    equipment alike ask here."""
+    return tier in OWN_TEXT_TIERS
+
+
+def schedule_rank(s) -> tuple:
+    """Which reading of one schedule wins: a proven one first, then the better tier."""
+    return (not schedule_proven(s.get("tier")), tier_rank(s.get("tier")))
+
+
 TIER_ORDER = (TIER_SCHEDULE_CELL, TIER_OCR_GRID, TIER_TAG_LEGEND,
               TIER_TEXT_LAYER, TIER_REGISTERED_GLYPH, TIER_OCR_FREEFORM,
               TIER_VISION)

@@ -86,8 +86,19 @@ def _reads_as_a_mechanical_plan(page: dict) -> bool:
     return bool(info["plan"] and info["discipline"] == "M")
 
 
-#: The sheets whose stored schedules the pass reads, by number: the equipment's
-#: (server._plan_glyph_pass) and the doors' and windows' (server._opening_schedules).
+def _may_be_an_architects_plan(page: dict) -> bool:
+    """A sheet of the A-1xx.yy numbers that can be a floor's plan: its title says so, or it prints none. A set whose floor plans are
+    numbered A-0xx puts its schedules and legends on A-1xx, and those are no mechanical plan's partner."""
+    from lib import plan_sheet_kind as _kind, plan_sheet_roles as _roles, plan_title_floors as _floors
+    title = str(page.get("sheet_title") or "")
+    if not title.strip() or PLAN_TITLE.search(title) or _roles.classify_sheet(page)["plan"]:
+        return True
+    return bool(_kind.floors_of(title)) and _floors.sheet_role(title) == "plan"        # (2ND FLOOR & SITE PLAN draws the floor)
+
+
+#: The sheets whose stored schedules the pass reads, by number: the equipment's (server._schedules_and_notes), and where the
+#: doors' and windows' usually are (server._opening_schedules takes them from any sheet that is not another trade's, and says
+#: which pages those were).
 EQUIPMENT_SCHEDULE_SHEET = r"^M-"
 OPENING_SCHEDULE_SHEET = r"^A"
 
@@ -102,7 +113,7 @@ def _by_number(page: dict) -> Optional[Tuple[str, Optional[str], Optional[str]]]
         return (ROLE_ARCHITECTURAL if m.group(1) == "A" else ROLE_MECHANICAL), m.group(1), m.group(2)
     if looks_like_a_mechanical_plan(page):
         return ROLE_MECHANICAL, None, None
-    if PLAN_TITLE.search(page.get("sheet_title") or "") and \
+    if PLAN_TITLE.search(_readable(page.get("sheet_title"))) and \
             (not num or re.match(r"^A[.\-]", num)):
         # ARCHITECTURAL or unnumbered only: FA-007 is a fire-alarm plan,
         # not an apartment plan missing its partner
@@ -114,26 +125,72 @@ def carries_or_places_symbols(page: dict) -> bool:
     """Whether a reading may take symbols, or their places, from this sheet: the
     reading's own tests, whichever way the set is numbered. A plan whose
     discipline cannot be read counts as one."""
-    from lib import plan_only as _only, plan_sheet_roles as _roles
+    from lib import plan_only as _only, plan_openings as _openings, plan_sheet_roles as _roles
     num = str(page.get("sheet_number") or "").strip().upper()
     return (_by_number(page) is not None
             or _roles.pairing_discipline(_roles.classify_sheet(page)) is not None
             or _roles.classify_sheet(page)["discipline"] in ("A", "M")
             or any(re.match(rx, num) for rx in (EQUIPMENT_SCHEDULE_SHEET, OPENING_SCHEDULE_SHEET))
+            or bool(_openings.SCHEDULE_PAGE_TITLE.search(str(page.get("sheet_title") or "")))
             or any(_only.is_family_plan(page, name) for name in _only.PLAN_ONLY))
 
 
 def a_step_opens(page: dict) -> bool:
     """Whether a step of the reading beside the pairing (pair_plan_sheets) may open
-    this sheet: the stacks, the plumbing, the structure, the door and window
-    schedules and the plan-only families, each by the test it chooses its own
-    sheets with."""
-    from lib import (plan_only as _only, plan_openings as _openings, plan_plumbing_fixtures as _plumbing,
+    this sheet: the stacks, the plumbing, the structure, the clash list, the door
+    and window schedules and the plan-only families, each by the test it chooses
+    its own sheets with."""
+    from lib import (plan_clash as _clash, plan_columns_by_mark as _columns, plan_only as _only, plan_openings as _openings, plan_plumbing_fixtures as _plumbing,
                      plan_stacks as _stacks, plan_structural as _structural)
-    return (_stacks.takes_sheet(page) or _structural.takes_sheet(page)
+    return (_stacks.takes_sheet(page) or _structural.takes_sheet(page) or _columns.takes_sheet(page) or _clash.takes_sheet(page)
             or _plumbing.sheet_kind(page) is not None or _plumbing.is_arch_plan(page)
             or bool(_openings.SCHEDULE_PAGE_TITLE.search(str(page.get("sheet_title") or "")))
             or any(_only.is_family_plan(page, name) for name in _only.PLAN_ONLY))
+
+
+#: what a sheet is when its title plainly says it is no plan of anything
+_NO_PLAN_ROLES = frozenset({"section", "elevation", "schedule", "detail", "notes", "diagram", "other"})
+
+
+def title_says_no_plan(title) -> bool:
+    """The title is printed and names something other than a plan (a schedule,
+    a legend, notes, a diagram). An unread or unsure title says nothing."""
+    from lib import plan_title_floors as tf
+    t = str(title or "").strip()
+    return bool(t) and tf.sheet_role(t) in _NO_PLAN_ROLES
+
+
+def numbering_states_the_floors(pages: Sequence[dict]) -> bool:
+    """Whether A-1xx.yy may be read as "floor plan, partnered with M-1xx.yy".
+    A number is a habit of one office; the title says what the sheet is. It may
+    not when a sheet of the A plan series is titled as something else, or a
+    number pairs two sheets whose titles name different floors."""
+    from lib import plan_sheet_roles as roles
+    arch = [bool(PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper())) for p in pages
+            for i in [roles.classify_sheet(p)] if i["plan"] and i["levels"] and i["discipline"] == "A"]
+    if arch and not any(arch):
+        return False            # the architect's floor plans carry other numbers: no number pairs them
+    by: Dict[Tuple[str, str], List[dict]] = {}
+    for p in pages:
+        m = PLAN_SHEET.match((p.get("sheet_number") or "").strip().upper())
+        if not m or m.group(1) not in ("A", "M"):
+            continue
+        if m.group(1) == "A" and title_says_no_plan(p.get("sheet_title")):
+            return False
+        by.setdefault((m.group(1), m.group(2)), []).append(p)
+    for (disc, seq), arch in by.items():
+        mech = by.get(("M", seq)) if disc == "A" else None
+        if not mech or len(arch) != 1 or len(mech) != 1:
+            continue
+        a, m = (set(roles.title_levels(x.get("sheet_title"))) for x in (arch[0], mech[0]))
+        if a and m and not a & m:
+            return False
+    return True
+
+
+def _readable(title) -> str:
+    from lib.plan_title_floors import readable
+    return readable(title)
 
 
 def pair_plan_sheets(pages: Iterable[dict]) -> dict:
@@ -157,7 +214,13 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
     plan whose number is outside the series (the second consultant's A.1.x)
     - it has no mechanical partner it could ever be paired by number with.
     """
-    pages = list(pages)
+    from lib.plan_title_floors import without_set_count
+    pages = without_set_count(pages)
+    if not numbering_states_the_floors(pages):
+        # FLOORS COME FROM THE TITLES: the plans are whatever the titles say
+        # they are, and a mechanical plan partners the one plan of its floor.
+        from lib import plan_sheet_roles as _roles
+        return _roles.pair_generic(pages, ROLE_ARCHITECTURAL, ROLE_MECHANICAL, partner_by_floor=True)
     # A SET NUMBERED ANOTHER WAY (plan_sheet_roles): when no sheet of the set is
     # in the A-1xx.yy / M-1xx.yy plan series, sheets are read by number and
     # title together. So is a set that has A-1xx.yy plans and mechanical plans
@@ -200,10 +263,22 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                                "plan series M-1xx.yy: it cannot be paired or counted",
                             ROLE_MECHANICAL))
         else:
-            refused.append((p, f"{num or 'unnumbered sheet'} is a plan with no "
-                               "mechanical partner by sheet number",
-                            ROLE_ARCHITECTURAL))
+            refused.append((p, f"{num} is a plan with no mechanical partner by sheet number" if num else
+                               f"{p.get('file_name')} p{p.get('page_number')} ({p.get('sheet_title')}) is a plan "
+                               "whose sheet number could not be read, so which trade drew it is not known: it is "
+                               "not taken as an architectural floor plan", ROLE_ARCHITECTURAL))
     pairs = []
+    alone: List[dict] = []
+    several: List[dict] = []
+    from lib import plan_sheet_roles as _sr
+    from lib.plan_sheet_kind import part_why
+    from lib.plan_title_floors import floor_reason
+    # THE SAME CLAIM CHECK AS A SET NUMBERED ANOTHER WAY: a second sheet of a floor is never read beside the floor's plan
+    a_plans = [(p, i) for (disc, _seq), pp in sorted(by_key.items()) if disc == "A" for p in pp
+               for i in [_sr.classify_sheet(p)] if i["levels"]]
+    claimed = _sr.floor_claims(a_plans, {})
+    reading = {id(p): i for p, i in a_plans}
+    not_read = {id(p): claimed[k] for k, (p, _i) in enumerate(a_plans) if k in claimed}
     for seq in sorted({k[1] for k in by_key}):
         a, m = by_key.get(("A", seq), []), by_key.get(("M", seq), [])
         for disc, pp in (("A", a), ("M", m)):
@@ -211,16 +286,53 @@ def pair_plan_sheets(pages: Iterable[dict]) -> dict:
                 for p in pp:
                     refused.append((p, f"{len(pp)} current {disc}-{seq} sheets: "
                                        "ambiguous, not paired", role[disc]))
-        if len(a) > 1 or len(m) > 1:
+        if len(a) > 1:
             continue
-        if a and m:
+        if len(m) > 1:         # which mechanical sheet is its partner is not known: the floor plan is still read, alone
+            m = []
+        part = part_why(m[0]) if m else None          # a plan of part of a floor is never the floor's
+        if part:
+            refused.append((m[0], f"{m[0]['sheet_number']} ({m[0].get('sheet_title')}): {part}", ROLE_MECHANICAL))
+            m = []
+        if a and id(a[0]) in not_read:
+            refused.append((a[0], not_read[id(a[0])], ROLE_ARCHITECTURAL))
+            a = []
+        # a roof and bulkhead sheet whose roof has a plan of its own stands only for what its captions tell apart, and a
+        # sheet of several floors that names none ("FLOOR PLANS & ELEVATIONS") is not the one floor its number would say
+        info = (reading.get(id(a[0])) or _sr.classify_sheet(a[0])) if a else {}
+        several_floors = bool(a) and not info["levels"] and re.search(r"\bFLOOR\s+PLANS\b", _readable(a[0].get("sheet_title")), re.I)
+        not_a = bool(a and m) and not _may_be_an_architects_plan(a[0])
+        if a and m and not not_a and not info.get("serves") and not several_floors:
             pairs.append((a[0], m[0]))
+        elif not_a:
+            why = f"{a[0]['sheet_number']} carries its number and is no plan of a floor (its title is {a[0].get('sheet_title')!r})"
+            refused.append((a[0], f"{why}: it is not paired with {m[0]['sheet_number']}", ROLE_ARCHITECTURAL))
+            unpaired_mech.append(dict(m[0], sheet_scope_why=f"{m[0]['sheet_number']} has no architectural partner: {why}"))
         elif a:
-            refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
-                                  f"partner M-{seq}", ROLE_ARCHITECTURAL))
+            unpaired_mech += m
+            # A PARTNER ONLY PLACES MECHANICAL SYMBOLS. A floor plan without
+            # one is still read for its walls, doors, windows and areas.
+            why = floor_reason(a[0].get("sheet_title"))
+            if info["plan"] and len(info["levels"]) == 1:
+                alone.append(_sr._with(a[0], a[0]["sheet_number"], info, level=info["levels"][0]))
+            elif info["plan"] and info["levels"]:          # several floors: its drawings are told apart
+                several.append(_sr._with(a[0], a[0]["sheet_number"], info))
+            elif several_floors:
+                refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}) draws several floors on one sheet and its "
+                                      "title does not say which", ROLE_ARCHITECTURAL))
+            elif why:
+                refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}): {why}", ROLE_ARCHITECTURAL))
+            elif info["plan"] and not info["levels"]:
+                refused.append((a[0], f"{a[0]['sheet_number']} ({a[0].get('sheet_title')}): its title names no floor", ROLE_ARCHITECTURAL))
+            else:
+                refused.append((a[0], f"{a[0]['sheet_number']} has no mechanical "
+                                      f"partner M-{seq}", ROLE_ARCHITECTURAL))
         elif m:
             unpaired_mech.append(m[0])
-    return {"pairs": pairs, "refused": refused, "unpaired_mech": unpaired_mech}
+    out = {"pairs": pairs, "refused": refused, "unpaired_mech": unpaired_mech}
+    if alone or several:
+        out["arch_only"], out["multi_level"] = alone, several
+    return out
 
 
 # ── units ──────────────────────────────────────────────────────────────────
@@ -454,16 +566,7 @@ def multi_level_units(directed_words: Iterable[Tuple[str, float, float, str]],
 # stair labels is not seeded; whatever it continues to stays unplaced, and
 # its whole-apartment count keeps refusing.
 
-_TITLE_ORDINALS = {
-    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
-    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
-    "eleventh": 11, "twelfth": 12,
-}
-_TITLE_ORDINAL_WORD = re.compile(
-    r"\b(" + "|".join(_TITLE_ORDINALS) + r"|\d{1,2}(?:st|nd|rd|th))\b", re.I)
-#: "FIRST UNDERGROUND FLOOR" (P-200.00) is the cellar, not floor 1.
 _BELOW_GRADE = re.compile(r"\b(underground|cellar|basement|sub-?\s*cellar|below\s+grade)\b", re.I)
-_TITLE_FLOOR_WORD = re.compile(r"\b(floor|floors|fl\.?|level|levels|storey|story)\b", re.I)
 
 
 def title_ordinal(title: Optional[str]) -> Optional[int]:
@@ -471,14 +574,11 @@ def title_ordinal(title: Optional[str]) -> Optional[int]:
     "4TH FLOOR FRAMING PLAN" -> 4), or None ("MEZZANINE PLAN", "ROOF ...").
     A title naming two ordinals ("FIRST AND SECOND FLOOR PLANS") has none:
     it is not one level."""
-    t = str(title or "")
-    if not _TITLE_FLOOR_WORD.search(t) or _BELOW_GRADE.search(t):
+    from lib.plan_title_floors import numbered_floors
+    if _BELOW_GRADE.search(str(title or "")):
         return None
-    found = set()
-    for m in _TITLE_ORDINAL_WORD.finditer(t):
-        w = m.group(1).lower()
-        found.add(_TITLE_ORDINALS.get(w) or int(re.match(r"\d+", w).group(0)))
-    return found.pop() if len(found) == 1 else None
+    found = numbered_floors(title) or []
+    return found[0] if len(found) == 1 else None
 
 
 def unit_stairs(directed_words: Iterable[Tuple[str, float, float, str]],

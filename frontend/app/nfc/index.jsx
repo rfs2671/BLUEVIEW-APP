@@ -32,6 +32,7 @@ import apiClient from '../../src/utils/api';
 import { spacing, borderRadius, typography } from '../../src/styles/theme';
 import { semantic, withAlpha } from '../../src/styles/semanticColors';
 import { useTheme } from '../../src/context/ThemeContext';
+import { backOr } from '../../src/utils/goBack';
 
 const WORKER_PROFILE_KEY = 'blueview_worker_profile';
 const WORKER_ID_KEY = 'blueview_worker_id';
@@ -248,7 +249,7 @@ export default function NfcCheckInScreen() {
             )}
             <GlassButton
               title="Try Again"
-              onPress={() => router.back()}
+              onPress={() => backOr(router, '/')}
               style={s.actionBtn}
             />
           </View>

@@ -46,6 +46,7 @@ import WorkerPicker from '../../src/components/WorkerPicker';
 // module so the CP's gate screen, the admin's review queue and the tests read
 // the same strings — the copy is the product here, not decoration.
 import { sstFlagCopy } from '../../src/utils/sstFlagCopy';
+import { backOr } from '../../src/utils/goBack';
 
 /**
  * EMPTY_WORKER now includes all fields that come from a worker's sign-in record.
@@ -910,7 +911,7 @@ export default function PreShiftSignIn() {
           : pushOk
             ? 'Signed — this log is now locked. Corrections require an amendment.'
             : 'Signed — locked on this device and will sync when you are back online.');
-      if (submitStatus === 'submitted') router.back();
+      if (submitStatus === 'submitted') backOr(router, '/logbooks');
     } catch (e) {
       console.error(e);
       toast.error('Error', 'Could not save log');

@@ -106,14 +106,15 @@ async def withdraw(db, kind: str, project_id: str) -> None:
     await db[QUEUE].delete_many({"_id": job_id(kind, project_id), "status": "queued"})
 
 
-def service_order(jobs: Iterable[dict], turns: Dict[str, datetime]) -> List[dict]:
+def service_order(jobs: Iterable[dict], turns: Dict[str, datetime], last=lambda j: False) -> List[dict]:
     """The queued jobs in the order they will be served: the company served
-    longest ago first, its oldest job, then the next company."""
+    longest ago first, its oldest job, then the next company. `last(job)`: it
+    comes after the company's others."""
     waiting: Dict[str, List[dict]] = {}
     for j in jobs:
         waiting.setdefault(str(j.get("company_id") or ""), []).append(j)
     for rows in waiting.values():
-        rows.sort(key=lambda j: as_utc(j.get("enqueued_at")) or _LONG_AGO)
+        rows.sort(key=lambda j: (last(j), as_utc(j.get("enqueued_at")) or _LONG_AGO))
     served = {c: as_utc(turns.get(c)) or _LONG_AGO for c in waiting}
     clock = max([datetime.now(timezone.utc)] + list(served.values()))
     out: List[dict] = []

@@ -88,7 +88,13 @@ console.log('\n-- and the declared edges are the settled pattern --');
   // A screen asking for 'bottom' is not forbidden, but it is a decision: the
   // bottom is handled by scroll padding everywhere else, and mixing the two
   // double-pads. One screen does it deliberately today.
-  const withBottom = Object.entries(edges).filter(([k]) => k.includes('bottom'));
+  // (counted by top and bottom alone: a phone on its side also keeps clear of the camera, left or right, and pads nothing twice)
+  const forms = {};
+  for (const [k, n] of Object.entries(edges)) {
+    const form = k.replace(/, '(left|right)'/g, '');
+    forms[form] = (forms[form] || 0) + n;
+  }
+  const withBottom = Object.entries(forms).filter(([k]) => k.includes('bottom'));
   ok(withBottom.length <= 1,
     'at most one screen insets the bottom at the screen level — everywhere '
     + `else that is scroll padding's job. Found: ${JSON.stringify(withBottom)}`);

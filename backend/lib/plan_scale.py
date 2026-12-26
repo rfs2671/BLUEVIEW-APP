@@ -105,7 +105,36 @@ from lib.plan_cells import title_block_edge
 #: EGRESS PLAN loses its only second value (30'-5", drawn 2.05% short), and
 #: those three elevations, which print one value (10'-0"), no longer verify
 #: at 10%.
-AGREE_TOL = 0.03
+#:
+#: TIGHTENED TO 0.5% (2026-12-23, walls on any set). The +1.2% every dimension of layered sets A and B
+#: implied was not the drawing: a tick drawn as a filled slash crosses the dimension line twice, 0.72 pt either
+#: side of its centre, and the outermost crossing was taken (`_terminator_at`). With the end read where the
+#: extension line crosses, the drawn geometry is exact to the printed rounding again, and a window as wide as
+#: 3% would accept a plot 2-3% off its note: up to 3 ft on 100 ft of wall. A short dimension rounded to 1/2" no
+#: longer counts; a drawing still needs MIN_AGREEING of its OWN dimensions inside 0.5%.
+AGREE_TOL = 0.005
+
+#: WHAT IT MEASURES: how close a dimension's implied scale is to ANOTHER dimension's, when `verify` looks for a
+#: rival cluster - a second scale more of the drawing's dimensions point at than point near its note. It is a
+#: cluster width, not an agreement: a rival is a scale 25% or more away (the closest standard pair), and a 3%
+#: cluster finds it however the rival's dimensions are rounded. Unchanged from the 3% window it was split from.
+RIVAL_TOL = 0.03
+
+#: WHAT IT MEASURES: the most a borrowed scale can differ from the lender's, as bounded by the registration
+#: (`borrow`, condition 5): twice the worst anchor's match radius over the anchors' spread. It is a bound on the
+#: shift's evidence, not a measured dimension, and the lender's scale itself was verified at AGREE_TOL.
+BORROW_BOUND_TOL = 0.03
+
+#: A TERMINATOR is read where it MARKS the end (`_terminator_at`): crossings within this of the outermost one
+#: are one terminator (a filled tick's two edges are 1.44 pt apart; the next dimension's tick in a chain is
+#: never this close).
+END_CLUSTER_PT = 2.0
+#: ... a stroke within this many degrees of square to the dimension line is an EXTENSION LINE: the end is where
+#: it crosses;
+EXTENSION_SQUARE_DEG = 1.0
+#: ... a stroke between these angles to the line is a TICK's edge (a slash is drawn at 45 degrees; an arrow's
+#: sides lie within 20 degrees of the line and are never a tick): a tick's edges are read at their middle.
+TICK_ANGLE_DEG = (30.0, 60.0)
 
 #: Dimensions that must agree before a viewport's note is accepted.
 MIN_AGREEING = 3
@@ -118,6 +147,27 @@ MIN_AGREEING = 3
 #: length only. Copies still count toward MIN_AGREEING; a value is the
 #: printed length (36" and 3'-0" are one value), and only agreeing ones count.
 MIN_DISTINCT = 2
+
+# ── a scale proven by the dimensions alone (2026-12-23) ─────────────────────
+#: A drawing that no note of its own labels (layered set A's plans print theirs only in the title block's SCALE
+#: field, or not at all) is scaled by its dimensions ONLY when all of these hold, else it is refused:
+#:   - at least DIMS_ONLY_MIN of its measured dimensions agree within AGREE_TOL with ONE standard scale,
+#:   - printing at least DIMS_ONLY_DISTINCT different values,
+#:   - running BOTH ways on the sheet: at least DIMS_ONLY_PER_AXIS horizontal and as many vertical (a plot
+#:     stretched one way cannot pass on the other way's dimensions),
+#:   - the MIDDLE of every dimension within DIMS_ONLY_BAND of that scale (the median) is within MIDDLE_TOL of it
+#:     (a plot 1% off has a tail inside 0.5%, never its middle),
+#:   - and NO OTHER standard scale has a cluster of its own (MIN_AGREEING dimensions within AGREE_TOL of it,
+#:     MIN_DISTINCT values).
+DIMS_ONLY_MIN = 20
+DIMS_ONLY_DISTINCT = 5
+DIMS_ONLY_PER_AXIS = 5
+DIMS_ONLY_BAND = 0.03
+#: ... and the middle must sit within THIS of the scale, for a note as for the dimensions alone: a tenth of a
+#: percent inside AGREE_TOL, the room the middle of a few rounded dimensions needs so that the scale the drawing
+#: IS drawn at is inside AGREE_TOL of the one accepted (measured on 3,000 generated sheets: a 0.5% middle let
+#: two plots 0.51% and 0.53% off their note through; at 0.4%, none of 4,500).
+MIDDLE_TOL = 0.004
 
 #: Raster cell for finding the bodies of ink, in points.
 CELL_PT = 3.0
@@ -145,6 +195,11 @@ _STANDARD_PAPER_IN_PER_FT = {Fraction(1, 32), Fraction(1, 16), Fraction(3, 32),
                              Fraction(1, 8), Fraction(3, 16), Fraction(1, 4),
                              Fraction(3, 8), Fraction(1, 2), Fraction(3, 4),
                              Fraction(1), Fraction(3, 2), Fraction(3)}
+
+#: Every standard scale a drawing can be plotted at, as points per real inch: the architectural ones above
+#: and the engineering 1" = 10'..100'. A scale proven by dimensions alone must be one of these.
+STANDARD_PT_PER_IN = sorted({float(72 * p / 12) for p in _STANDARD_PAPER_IN_PER_FT}
+                            | {72.0 / (12 * ft) for ft in (10, 20, 30, 40, 50, 60, 100)})
 
 _Q = "\"”″"
 _F = "'’′"
@@ -303,6 +358,8 @@ class Dimension:
     bbox: Tuple[float, float, float, float]
     measured_pt: Optional[float] = None
     why_not: str = ""
+    #: the text runs across the sheet (its line is horizontal); None when not known
+    horizontal: Optional[bool] = None
 
     @property
     def implied_pt_per_in(self) -> Optional[float]:
@@ -376,8 +433,15 @@ def _layer_strokes(S: np.ndarray, lay: np.ndarray, layer, horiz: bool, pieces: d
 
 def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
                       pieces: Dict[bool, np.ndarray]) -> Tuple[Optional[float], str]:
-    """The drawn length of the dimension whose text is `box`, in points, or
-    (None, why).
+    """The drawn length of the dimension whose text is `box`, in points, or (None, why): dimension_span's ends apart."""
+    span, why = dimension_span(box, S, lay, pieces)
+    return (float(span[1] - span[0]), "") if span else (None, why)
+
+
+def dimension_span(box: tuple, S: np.ndarray, lay: np.ndarray, pieces: Dict[bool, np.ndarray]
+                   ) -> Tuple[Optional[Tuple[float, float, float, bool]], str]:
+    """((left, right, line, horizontal), "") - the two ends of the dimension whose text is `box`, along its line, and
+    the line's position across - or (None, why).
 
     THE LINE. A dimension's text sits on its line: above it (most CAD), or
     in a gap the line breaks around (Revit). The line is a piece parallel to
@@ -444,12 +508,39 @@ def measure_dimension(box: tuple, S: np.ndarray, lay: np.ndarray,
         da = np.hypot(on[k, 0] - ex[0], on[k, 1] - ex[1])
         db = np.hypot(on[k, 2] - ex[0], on[k, 3] - ex[1])
         beyond &= np.minimum(da, db) <= 1.5
-    marks = pos[inside | beyond]
+    keep = inside | beyond
+    marks = pos[keep]
+    kk = k[keep]
+    # each crossing stroke's angle to the dimension line (degrees, 0..90)
+    along = np.abs(b_al[kk] - a_al[kk])
+    acr = np.abs(span[kk])
+    ang = np.degrees(np.arctan2(acr, along))
     centre = (tlo + thi) / 2
-    left, right = marks[marks < centre], marks[marks > centre]
-    if not len(left) or not len(right):
+    lm, rm = marks < centre, marks > centre
+    if not lm.any() or not rm.any():
         return None, "terminator missing on one side"
-    return float(right.max() - left.min()), ""
+    left = _terminator_at(marks[lm], ang[lm], outer=float(marks[lm].min()))
+    right = _terminator_at(marks[rm], ang[rm], outer=float(marks[rm].max()))
+    return (float(left), float(right), float(cc), horiz), ""
+
+
+def _terminator_at(marks: np.ndarray, ang: np.ndarray, outer: float) -> float:
+    """Where one end of a dimension IS, from the crossings of its terminator strokes with the line.
+
+    The crossings within END_CLUSTER_PT of the outermost are one terminator. A tick drawn as a FILLED SLASH
+    crosses the line once per edge, either side of where it marks (on layered sets A and B 0.72 pt either
+    side: the whole +1.2% those sets implied): its edges - strokes at TICK_ANGLE_DEG to the line - are read at
+    their middle. An EXTENSION LINE (a stroke square to the line) marks the end where it crosses: the one
+    nearest the tick's middle, or the outermost crossing when there is no tick. A single stroke, an arrow's tip
+    past the line's end, a dot: the outermost crossing, as before."""
+    near = np.abs(marks - outer) <= END_CLUSTER_PT
+    tick = near & (ang >= TICK_ANGLE_DEG[0]) & (ang <= TICK_ANGLE_DEG[1])
+    aim = float((marks[tick].min() + marks[tick].max()) / 2) if tick.sum() >= 2 else outer
+    sq = near & (ang >= 90.0 - EXTENSION_SQUARE_DEG)
+    if sq.any():
+        m = marks[sq]
+        return float(m[np.argmin(np.abs(m - aim))])
+    return aim
 
 
 # ── the bodies of ink ──────────────────────────────────────────────────────
@@ -526,10 +617,16 @@ class Viewport:
     #: - the drawing's own dimensions did not back a note - and a borrowed
     #: scale is never lent on (`borrow` lends only a viewport's own).
     borrowed: Optional[dict] = None
+    #: where a verified scale was READ: "title bar" (the view's own note), "title block" (the sheet's SCALE
+    #: field, on a sheet with one dimensioned plan, backed by that plan's dimensions) or "dimensions" (no note
+    #: at all: proven by the dimensions alone, `dims_only_scale`). Empty when not verified.
+    scale_from: str = ""
+    #: the standard scale a "dimensions" viewport was proven at, written as a note ('1/4" = 1'-0"')
+    derived_text: str = ""
 
     @property
     def scale_text(self) -> str:
-        return self.note.text if self.note else ""
+        return self.note.text if self.note else self.derived_text
 
     def real_inches(self, pt: float) -> float:
         """A paper length in points as real inches. Refuses a viewport with
@@ -550,8 +647,8 @@ def verify(note: Optional[ScaleNote], dims: Sequence[Dimension]) -> Tuple[bool, 
     imp = [d.implied_pt_per_in for d in measured]
     agree = [d for d in measured if abs(d.implied_pt_per_in / note.pt_per_in - 1) <= AGREE_TOL]
     if len(agree) < MIN_AGREEING:
-        return False, len(agree), (f"{len(agree)} of {len(imp)} measured dimensions agree with "
-                                   f"{note.text} (need {MIN_AGREEING})")
+        return False, len(agree), (f"only {len(agree)} of {len(imp)} measured printed dimensions agree with "
+                                   f"{note.text} within {AGREE_TOL:.1%} (need {MIN_AGREEING})")
     # Copies count, but not as different evidence: this viewport's OWN
     # agreeing dimensions must print at least MIN_DISTINCT different values.
     values = {round(d.inches * 16) for d in agree}      # to 1/16": 36" == 3'-0"
@@ -560,13 +657,27 @@ def verify(note: Optional[ScaleNote], dims: Sequence[Dimension]) -> Tuple[bool, 
                                    f"{agree[0].text}; {MIN_DISTINCT} different values needed")
     rival = 0
     for v in imp:
-        if abs(v / note.pt_per_in - 1) <= 2 * AGREE_TOL:
+        if abs(v / note.pt_per_in - 1) <= 2 * RIVAL_TOL:
             continue
-        rival = max(rival, sum(1 for u in imp if abs(u / v - 1) <= AGREE_TOL))
-    if rival > len(agree):
+        rival = max(rival, sum(1 for u in imp if abs(u / v - 1) <= RIVAL_TOL))
+    near_note = sum(1 for u in imp if abs(u / note.pt_per_in - 1) <= RIVAL_TOL)
+    if rival > near_note:
         return False, len(agree), (f"{rival} measured dimensions imply another scale, more than "
-                                   f"the {len(agree)} that agree with {note.text}")
+                                   f"the {near_note} that sit near {note.text}")
+    # The MIDDLE of the dimensions near the note must itself be within AGREE_TOL of it: a plot 0.6% off its
+    # note still puts three rounded dimensions inside 0.5% (found by the generated-set property), never its
+    # middle.
+    mid = _middle([u for u in imp if abs(u / note.pt_per_in - 1) <= DIMS_ONLY_BAND])
+    if abs(mid / note.pt_per_in - 1) > MIDDLE_TOL:
+        return False, len(agree), (f"the middle of the {near_note} dimensions near {note.text} is "
+                                   f"{mid / note.pt_per_in - 1:+.2%} off it")
     return True, len(agree), ""
+
+
+def _middle(xs: Sequence[float]) -> float:
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
 
 
 @dataclass
@@ -609,7 +720,57 @@ def claimed_viewport(drawing_bbox, notes: Sequence[ScaleNote], dims: Sequence[Di
     ok, agree, why = verify(notes[0], dims)
     return Viewport(bbox=vbox, drawing_bbox=drawing_bbox, title=title, note=notes[0],
                     dimensions=list(dims), agreeing=agree, verified=ok,
-                    pt_per_in=notes[0].pt_per_in if ok else None, refusal=why, body=body)
+                    pt_per_in=notes[0].pt_per_in if ok else None, refusal=why, body=body,
+                    scale_from="title bar" if ok else "")
+
+
+def scale_text_of(pt_per_in: float) -> str:
+    """A standard scale written as a note: 1.5 -> '1/4" = 1'-0"', 0.6 -> '1" = 10'-0"'."""
+    paper = Fraction(pt_per_in * 12 / 72).limit_denominator(64)
+    if paper >= 1 / 8 or paper in _STANDARD_PAPER_IN_PER_FT:
+        return f'{paper}" = 1\'-0"'
+    return f'1" = {round(72 / pt_per_in / 12)}\'-0"'
+
+
+def dims_only_scale(dims: Sequence[Dimension]) -> Tuple[Optional[float], int, str]:
+    """(pt_per_in, agreeing, refusal): the ONE standard scale a drawing's own dimensions prove, with no note
+    to check them against - or None and why not. Every condition of DIMS_ONLY_* must hold, and no second
+    standard scale may hold a cluster of its own."""
+    measured = [d for d in dims if d.implied_pt_per_in]
+    if not measured:
+        return None, 0, "no printed dimension could be measured to prove a scale without a note"
+    best, tried = None, []
+    for s in STANDARD_PT_PER_IN:
+        agree = [d for d in measured if abs(d.implied_pt_per_in / s - 1) <= AGREE_TOL]
+        if not agree:
+            continue
+        tried.append((len(agree), s, agree))
+    if not tried:
+        return None, 0, (f"none of its {len(measured)} measured printed dimensions is within {AGREE_TOL:.1%} of a "
+                         f"standard scale")
+    tried.sort(key=lambda z: -z[0])
+    n, s, agree = tried[0]
+    txt = scale_text_of(s)
+
+    def no(why):
+        return None, n, f"its dimensions alone do not prove {txt}: {why}"
+    if n < DIMS_ONLY_MIN:
+        return no(f"{n} agree within {AGREE_TOL:.1%}, {DIMS_ONLY_MIN} needed")
+    values = {round(d.inches * 16) for d in agree}      # to 1/16": 36" == 3'-0"
+    if len(values) < DIMS_ONLY_DISTINCT:
+        return no(f"{len(values)} different values among them, {DIMS_ONLY_DISTINCT} needed")
+    h = sum(1 for d in agree if d.horizontal is True)
+    v = sum(1 for d in agree if d.horizontal is False)
+    if min(h, v) < DIMS_ONLY_PER_AXIS:
+        return no(f"{h} run across the sheet and {v} up it, {DIMS_ONLY_PER_AXIS} each way needed")
+    band = [d.implied_pt_per_in for d in measured if abs(d.implied_pt_per_in / s - 1) <= DIMS_ONLY_BAND]
+    mid = _middle(band)
+    if abs(mid / s - 1) > MIDDLE_TOL:
+        return no(f"the middle of the {len(band)} dimensions near it is {mid / s - 1:+.2%} off it")
+    for n2, s2, agree2 in tried[1:]:
+        if n2 >= MIN_AGREEING and len({round(d.inches * 16) for d in agree2}) >= MIN_DISTINCT:
+            return no(f"{n2} dimensions agree with {scale_text_of(s2)} as well")
+    return s, n, ""
 
 
 def bar_zone(nt: ScaleNote) -> Tuple[float, float, float, float]:
@@ -685,18 +846,45 @@ def read_sheet(page) -> Sheet:
         if i not in measured_cache:
             measured_cache[i] = measure_dimension(b, S, lay, pieces) if len(S) else (None, "no linework")
         mpt, why = measured_cache[i]
-        by_body[k].append(Dimension(text=text, inches=inches, bbox=b[1:5], measured_pt=mpt, why_not=why))
+        by_body[k].append(Dimension(text=text, inches=inches, bbox=b[1:5], measured_pt=mpt, why_not=why,
+                                    horizontal=b[5] in ("ltr", "rtl")))
 
     vps: List[Viewport] = []
     for k, nts in claims.items():
         vps.append(claimed_viewport(bb[k], nts, by_body.get(k, []), body=k))
     claimed = set(claims)
-    for k in sorted(bb):
-        if k in claimed or not drawing_sized(k):
+    # The title block's SCALE field governs a drawing only on a SINGLE-PLAN sheet: no view prints a note of its
+    # own, and ONE unclaimed drawing holds dimensions enough to check it. It must print one scale ("AS NOTED" is
+    # none), and that drawing's own dimensions must back it (`verify`).
+    block = [nt for nt in find_scale_notes([b for b in boxes if b[1] >= right - 1.0]) if not nt.nts]
+    block_scales = {round(nt.pt_per_in, 6) for nt in block}
+    loose = [k for k in sorted(bb) if k not in claimed and drawing_sized(k)]
+    dimensioned = [k for k in loose
+                   if sum(1 for d in by_body.get(k, []) if d.measured_pt) >= MIN_AGREEING]
+    sheet_note = block[0] if (len(block_scales) == 1 and not notes and len(dimensioned) == 1) else None
+    for k in loose:
+        dims_k = by_body.get(k, [])
+        if sheet_note is not None and k == dimensioned[0]:
+            ok, agree, why = verify(sheet_note, dims_k)
+            # no title: the line above a title block's SCALE field is a date or a stamp, never the drawing's name
+            vps.append(Viewport(bbox=bb[k], drawing_bbox=bb[k], title="", note=sheet_note,
+                                dimensions=dims_k, agreeing=agree, verified=ok,
+                                pt_per_in=sheet_note.pt_per_in if ok else None,
+                                refusal=("" if ok else f"the title block's {sheet_note.text}: {why}"), body=k,
+                                scale_from="title block" if ok else ""))
             continue
-        vps.append(Viewport(bbox=bb[k], drawing_bbox=bb[k], dimensions=by_body.get(k, []),
-                            refusal="no title bar with a scale note in the text layer labels this drawing",
-                            body=k))
+        why = "no title bar with a scale note in the text layer labels this drawing"
+        ppi, agree, why2 = dims_only_scale(dims_k)
+        if ppi and block_scales and round(ppi, 6) not in block_scales:
+            ppi, why2 = None, (f"its dimensions prove {scale_text_of(ppi)}; the title block prints "
+                               + "; ".join(nt.text for nt in block))
+        if ppi:
+            vps.append(Viewport(bbox=bb[k], drawing_bbox=bb[k], dimensions=dims_k, agreeing=agree,
+                                verified=True, pt_per_in=ppi, body=k, scale_from="dimensions",
+                                derived_text=scale_text_of(ppi)))
+        else:
+            vps.append(Viewport(bbox=bb[k], drawing_bbox=bb[k], dimensions=dims_k, agreeing=agree,
+                                refusal=f"{why}; {why2}", body=k))
     for nt in unclaimed_notes:
         vps.append(Viewport(bbox=_union([nt.bbox] + ([nt.title_bbox] if nt.title_bbox else [])),
                             drawing_bbox=nt.bbox, title=nt.title, note=nt,
@@ -833,9 +1021,9 @@ def borrow(borrower_number: str, borrower: Sheet, lender_number: str, lender: Sh
     span = float((a_in.max(0) - a_in.min(0)).max())
     bound = 2 * r_pt / span if span else math.inf
     out["scale_bound"] = round(bound, 5)
-    if bound > AGREE_TOL:
+    if bound > BORROW_BOUND_TOL:
         return refuse(f"the shift bounds the scale only to {bound:.1%} (worst anchor "
-                      f"{r_pt:.2f}pt over {span:.0f}pt); {AGREE_TOL:.0%} needed")
+                      f"{r_pt:.2f}pt over {span:.0f}pt); {BORROW_BOUND_TOL:.0%} needed")
     # 6
     if vb.note is not None:
         if vb.note.nts or not vb.note.pt_per_in:
@@ -854,5 +1042,6 @@ def borrow(borrower_number: str, borrower: Sheet, lender_number: str, lender: Sh
 
 
 __all__ = ["BORROWERS", "LENDERS", "borrow", "AGREE_TOL", "MIN_AGREEING", "MIN_DISTINCT", "ScaleNote", "Dimension", "Viewport", "Sheet",
-           "parse_scale_note", "find_scale_notes", "text_lines", "dimension_words",
+           "parse_scale_note", "find_scale_notes", "text_lines", "dimension_words", "dims_only_scale",
+           "scale_text_of", "STANDARD_PT_PER_IN", "RIVAL_TOL", "BORROW_BOUND_TOL", "MIDDLE_TOL",
            "measure_dimension", "verify", "claimed_viewport", "read_sheet"]

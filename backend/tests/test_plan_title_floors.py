@@ -52,8 +52,8 @@ NAMED = [
     ("ROOF FRAMING PLAN", ["ROOF"]), 
     ("PLUMBING - ROOF PLAN", ["ROOF"]),
     # a roof with an own-level word is that level, not the roof
-    ("BULKHEAD ROOF FRAMING PLAN", ["BULKHEAD"]), ("STAIR BULKHEAD ROOF FRAMING", ["BULKHEAD"]),
-    ("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", ["BULKHEAD"]), ("LOW ROOF & BULKHEAD FRAMING PLAN", ["BULKHEAD"]),
+    ("BULKHEAD ROOF FRAMING PLAN", ["BULKHEAD"]), ("STAIR BULKHEAD ROOF FRAMING", ["STAIR_BULKHEAD"]),
+    ("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN", ["BULKHEAD", "ELEVATOR_BULKHEAD"]), ("LOW ROOF & BULKHEAD FRAMING PLAN", ["BULKHEAD"]),
     ("UPPER ROOF & ROOF FRAMING PLAN", ["ROOF"]), ("7TH FLOOR / LOW ROOF FRAMING PLAN", fl(7)),
     ("ROOF AND BULKHEAD ROOF FRAMING PLAN", ["ROOF", "BULKHEAD"]),
     # a drawing scale is not a floor
@@ -61,12 +61,12 @@ NAMED = [
     
     
 ]
-DELETED_NO_WITNESS = ['FRAMING PLAN AT ROOF', 'FRAMING PLAN @ ROOF'] + ['2ND FLOOR 3-7-24', '2ND FLOOR 12/15/24', '2ND FLOOR PLAN 12/15/2024', 'LEVEL 4 EL. 45\'-6"', 'LEVEL 4 EL 45.5', 'FLOOR 4 T.O.S. 32', '2ND FLOOR PLAN SCALE 1/8"=1\'-0"', '1/4" = 1\'-0" 3RD FLOOR', 'TWENTY-FIRST FLOOR', 'THIRTY-SECOND FLOOR PLAN', 'TWENTY FIRST FLOOR', 'SIXTEENTH FLOOR', 'TWENTIETH FLOOR PLAN', 'L2', 'L02 FRAMING PLAN', 'FL2', 'FL-2', 'LVL-2', 'LEVEL II', 'LEVEL III', 'FLOOR III FRAMING PLAN', 'SECOND STORY', 'SECOND STOREY', 'FLOOR 2/3', '3RD FLOOR (TYP. 4-7)', '3RD FLOOR TYP. 4-7', 'FLOOR 2 (3-5 SIM)', 'FLOOR 2 (3-5 SIMILAR)', 'LOWER LEVEL', 'LEVEL B1', 'B2 FLOOR PLAN', 'P1 LEVEL', 'P-1 LEVEL', 'LEVEL P-2', 'B-1 LEVEL', '3RD FLOOR FRAMING PLAN SCALE: 1/8" = 1\'-0"', '2ND FLR FRMG PLN', '3RD FLOOR FRAMING PLAN (4TH-6TH SIMILAR)', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'L2', 'L02 FRAMING PLAN', 'B1', 'LEVEL B1', 'P2 LEVEL', 'FLOORS 3 & 5', 'FLOORS 3-5', '3RD FLOOR (4TH-6TH SIMILAR)', '2ND FLOOR (4TH SIM.)', 'TYP. 3RD-6TH FLR FRAMING PLAN'] + ['S-1 - 6TH FLOOR FRAMING', 'S-102 3RD FLOOR FRAMING PLAN', '2ND FLR./3RD FLR.', '2ND FL.-6TH FL. FRAMING PLAN', 'FLOOR 2-6', 'FLOORS 3 & 5-7', 'LEVELS 2 THRU 5', 'LVL 3-5 FRAMING', 'FRAMING PLAN - LEVELS 3, 4 & 5', 'TYPICAL FLOOR (3-7) FRAMING PLAN', '3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN', '2ND FLOOR (4TH SIM.) FRAMING PLAN', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'TYPICAL ROOF FRAMING PLAN', 'S-101 ROOF FRAMING PLAN', '5TH FLR & ROOF FRAMING PLAN', '3-7 FLOORS FRAMING PLAN', '3 & 5 FLOOR PLAN', 'BUILDING 2 FLOOR PLAN', 'TOWER 3-7 FLOORS', '2ND FLOOR FRAMING PLAN 1/8"=1\'-0"', '3RD FLOOR FRAMING PLAN 3/16" = 1\'-0"', 'GROUND FLOOR FRAMING PLAN']
+DELETED_NO_WITNESS = ['FRAMING PLAN AT ROOF', 'FRAMING PLAN @ ROOF'] + ['2ND FLOOR 3-7-24', '2ND FLOOR 12/15/24', '2ND FLOOR PLAN 12/15/2024', 'LEVEL 4 EL. 45\'-6"', 'LEVEL 4 EL 45.5', 'FLOOR 4 T.O.S. 32', '2ND FLOOR PLAN SCALE 1/8"=1\'-0"', '1/4" = 1\'-0" 3RD FLOOR', 'L2', 'L02 FRAMING PLAN', 'FL2', 'FL-2', 'LVL-2', 'LEVEL II', 'LEVEL III', 'FLOOR III FRAMING PLAN', 'SECOND STORY', 'SECOND STOREY', 'FLOOR 2/3', '3RD FLOOR (TYP. 4-7)', '3RD FLOOR TYP. 4-7', 'FLOOR 2 (3-5 SIM)', 'FLOOR 2 (3-5 SIMILAR)', 'LOWER LEVEL', 'LEVEL B1', 'B2 FLOOR PLAN', 'P1 LEVEL', 'P-1 LEVEL', 'LEVEL P-2', 'B-1 LEVEL', '3RD FLOOR FRAMING PLAN SCALE: 1/8" = 1\'-0"', '2ND FLR FRMG PLN', '3RD FLOOR FRAMING PLAN (4TH-6TH SIMILAR)', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'L2', 'L02 FRAMING PLAN', 'B1', 'LEVEL B1', 'P2 LEVEL', 'FLOORS 3 & 5', 'FLOORS 3-5', '3RD FLOOR (4TH-6TH SIMILAR)', '2ND FLOOR (4TH SIM.)', 'TYP. 3RD-6TH FLR FRAMING PLAN'] + ['S-1 - 6TH FLOOR FRAMING', 'S-102 3RD FLOOR FRAMING PLAN', '2ND FLR./3RD FLR.', '2ND FL.-6TH FL. FRAMING PLAN', 'FLOOR 2-6', 'FLOORS 3 & 5-7', 'LEVELS 2 THRU 5', 'LVL 3-5 FRAMING', 'FRAMING PLAN - LEVELS 3, 4 & 5', 'TYPICAL FLOOR (3-7) FRAMING PLAN', '3RD FLOOR (4TH-6TH SIMILAR) FRAMING PLAN', '2ND FLOOR (4TH SIM.) FRAMING PLAN', 'TYP. 3RD-6TH FLR FRAMING PLAN', 'TYPICAL ROOF FRAMING PLAN', 'S-101 ROOF FRAMING PLAN', '5TH FLR & ROOF FRAMING PLAN', '3-7 FLOORS FRAMING PLAN', '3 & 5 FLOOR PLAN', 'BUILDING 2 FLOOR PLAN', 'TOWER 3-7 FLOORS', '2ND FLOOR FRAMING PLAN 1/8"=1\'-0"', '3RD FLOOR FRAMING PLAN 3/16" = 1\'-0"', 'GROUND FLOOR FRAMING PLAN']
 OTHER = ["LOW ROOF FRAMING PLAN", "PH ROOF FRAMING PLAN", "MECH ROOF FRAMING PLAN", "UPPER ROOF FRAMING PLAN", "PENTHOUSE ROOF FRAMING"]
 NONE = ["FOUNDATION PLAN", "FLOOR PLAN", "FLOOR SCHEDULES", "WALLS AND FLOOR SCHEDULE", "TYPICAL DETAILS", "EAST 176TH STREET ELEVATION",
         "GENERAL NOTES", "EAST 4TH STREET FRAMING", "THE FIRST ONE WRITTEN ABOVE"]
 UNPARSED = ["6TH-2ND FLOOR FRAMING PLAN", "2ND FLOOR TO ROOF COLUMN SCHEDULE", "FIRST UNDERGROUND FLOOR PLAN",
-            "BUILDING A ROOF FRAMING PLAN", "70TH-90TH FLOOR FRAMING PLAN"]
+            "BUILDING A ROOF FRAMING PLAN"]
 
 
 class Named(unittest.TestCase):
@@ -324,7 +324,7 @@ CORPUS = {
     "dbf24aface76": "none|",
     "dd175f87a0f7": "none|",
     "de8bc97fe4ee": "none|",
-    "dfda98d7a6ce": "named|BULKHEAD",
+    "dfda98d7a6ce": "named|BULKHEAD,ELEVATOR_BULKHEAD",
     "e0c2b0703c0c": "named|2",
     "e105715aa952": "none|",
     "e11e8224d3e8": "none|",
@@ -493,6 +493,33 @@ class Grammar(unittest.TestCase):
         self.assertEqual(tok("3RD\u20145TH FLOOR"), fl(3, 4, 5))
 
 
+class FourBulkheadLevels(unittest.TestCase):
+    """BULKHEAD, ELEVATOR BULKHEAD, STAIR BULKHEAD and TOP OF BULKHEAD are four levels: two plans of different ones never compete."""
+
+    FOUR = {"BULKHEAD FRAMING PLAN": "BULKHEAD", "ELEVATOR BULKHEAD FRAMING PLAN": "ELEVATOR_BULKHEAD",
+            "STAIR BULKHEAD FRAMING PLAN": "STAIR_BULKHEAD", "TOP OF BULKHEAD FLOOR PLAN": "BULKHEAD_TOP"}
+
+    def test_each_is_its_own_level_for_every_reader(self):
+        from lib import plan_sheet_roles as roles
+        for title, token in self.FOUR.items():
+            self.assertEqual(P.parse(title)["tokens"], [token], title)
+            self.assertEqual(roles.title_levels(title), [token.lower()], title)
+        for a in self.FOUR.values():
+            for b in self.FOUR.values():
+                self.assertEqual(P.same_floor(a, b)[0] == "same", a == b, (a, b))
+
+    def test_fuzzed_spellings_never_cross(self):
+        import random
+        rng = random.Random(7)
+        for _ in range(2000):
+            word, token = rng.choice((("ELEVATOR", "ELEVATOR_BULKHEAD"), ("ELEV.", "ELEVATOR_BULKHEAD"), ("ELEV", "ELEVATOR_BULKHEAD"),
+                                      ("STAIR", "STAIR_BULKHEAD"), ("", "BULKHEAD")))
+            title = f"{rng.choice(('', 'PROPOSED '))}{word} BULKHEAD {rng.choice(('', 'ROOF '))}{rng.choice(('', 'FRAMING ', 'FLOOR '))}PLAN"
+            got = P.parse(" ".join(title.split()))
+            if got["status"] == "named":
+                self.assertEqual(got["tokens"], [token], title)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -567,8 +594,11 @@ class SafeByDesign(unittest.TestCase):
     def test_ordinal_words_compounds_and_level_forms(self):
         bad = [(t, tok(t), want) for t, want in UNREADABLE_BUT_CERTAIN if want is not None and tok(t) != want]
         self.assertEqual(bad, [])
-        # past what we model: unparsed, never the last word's number
-        self.assertEqual(P.parse("NINETY-NINTH FLOOR")["tokens"], [])
+        # written numbers 1 to 99 are one number, never the last word's (ruled 2026-12-23)
+        self.assertEqual(P.parse("NINETY-NINTH FLOOR")["tokens"], ["FLOOR_99"])
+        for t, n in (("TWENTY-FIRST FLOOR", 21), ("THIRTY-SECOND FLOOR PLAN", 32), ("SIXTEENTH FLOOR", 16),
+                     ("TWENTIETH FLOOR PLAN", 20)):
+            self.assertEqual(P.parse(t)["tokens"], [f"FLOOR_{n}"], t)
 
     def test_a_floors_ceiling_names_no_slab(self):
         for t in ("2ND FLOOR CEILING PLAN", "2ND FLOOR REFLECTED CEILING PLAN", "FIRST FLOOR CEILING"):
@@ -865,9 +895,10 @@ class ClosedGrammar(unittest.TestCase):
             a = rng.randint(1, 5)
             b = rng.randint(a + 1, 9)
             c = rng.randint(b + 1, 12)
+            own = lv if fw == "LEVEL" else fl       # 5TH LEVEL is LEVEL 5 (ruled 2026-12-24): it may be floor 4, as LEVEL 5 may
             if kind == "one":
                 if rng.random() < .6:
-                    return f"{ordw(a, st)} {fw}", fl(a)
+                    return f"{ordw(a, st)} {fw}", own(a)
                 return f"{fw} {a}", (lv if fw == "LEVEL" else fl)(a)
             if kind == "ordlist":
                 s = rng.choice(listsep)
@@ -882,7 +913,7 @@ class ClosedGrammar(unittest.TestCase):
                 return f"{fw} {a}{s}{b}", fl(*range(a, b + 1))
             if kind == "roof":
                 return "ROOF", ["ROOF"]
-            return f"{ordw(a, st)} {fw}{rng.choice(listsep)}ROOF", fl(a) + ["ROOF"]
+            return f"{ordw(a, st)} {fw}{rng.choice(listsep)}ROOF", own(a) + ["ROOF"]
 
         def broken(expr):
             a = rng.randint(1, 9)
@@ -925,8 +956,8 @@ class BulkheadQualifiers(unittest.TestCase):
 
     def test_a_qualifier_directly_before_bulkhead_is_part_of_the_level(self):
         for t, want in (("ROOF & MECHANICAL BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("MEZZANINE & MECHANICAL BULKHEAD PLAN", ["BULKHEAD", "MEZZANINE"]),
-                        ("ELEVATOR BULKHEAD PLAN", ["BULKHEAD"]), ("ROOF & ELEV. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
-                        ("ROOF & MECH. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("ROOF & STAIR BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
+                        ("ELEVATOR BULKHEAD PLAN", ["ELEVATOR_BULKHEAD"]), ("ROOF & ELEV. BULKHEAD PLAN", ["ROOF", "ELEVATOR_BULKHEAD"]),
+                        ("ROOF & MECH. BULKHEAD PLAN", ["ROOF", "BULKHEAD"]), ("ROOF & STAIR BULKHEAD PLAN", ["ROOF", "STAIR_BULKHEAD"]),
                         ("MECHANICAL BULKHEAD PLAN", ["BULKHEAD"]), ("ROOF & BULKHEAD PLAN", ["ROOF", "BULKHEAD"]),
                         ("ROOF & MECHANICAL & STAIR BULKHEAD PLAN", None)):
             p = P.parse(t)
@@ -1042,7 +1073,7 @@ class MinimalGrammar(unittest.TestCase):
     def test_t3_only_the_closed_set_counts_before_bulkhead_and_a_bulkhead_is_never_dropped(self):
         for t in ("LOW BULKHEAD FRAMING PLAN", "UPPER BULKHEAD & ROOF", "BULKHEAD (LOW)", "PENTHOUSE BULKHEAD", "HIGH BULKHEAD & 3RD FLOOR"):
             self.assertEqual(P.parse(t)["status"], "unparsed", t)
-        self.assertEqual(tok("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN"), ["BULKHEAD"])      # a real title: both are the one bulkhead level
+        self.assertEqual(tok("BULKHEAD & ELEVATOR BULKHEAD FRAMING PLAN"), ["BULKHEAD", "ELEVATOR_BULKHEAD"])      # a real title: two levels
         self.assertEqual(tok("ROOF & MECHANICAL BULKHEAD PLAN"), ["ROOF", "BULKHEAD"])
 
     def test_t4_typical_needs_two_or_more_named_floors(self):
@@ -1062,8 +1093,8 @@ class MinimalGrammar(unittest.TestCase):
             self.assertEqual(p["status"], "unparsed", t)
 
     def test_t7_a_title_that_names_a_level_but_cannot_be_read_is_never_none(self):
-        for t in ("FLOOR II-IV FRAMING PLAN", "2 FL", "TYPICAL FLOOR PLAN (4)", "SIXTEENTH FLOOR", "L2", "B1", "SECOND STORY", "LOWER LEVEL",
-                  "LEVEL B1", "B2 FLOOR PLAN", "P1 LEVEL", "GROUND FLOOR PLAN", "TWENTIETH FLOOR PLAN"):
+        for t in ("FLOOR II-IV FRAMING PLAN", "2 FL", "TYPICAL FLOOR PLAN (4)", "L2", "B1", "SECOND STORY", "LOWER LEVEL",
+                  "LEVEL B1", "B2 FLOOR PLAN", "P1 LEVEL", "GROUND FLOOR PLAN"):
             self.assertEqual(P.parse(t)["status"], "unparsed", t)
         for t in ("FLOOR PLAN", "FOUNDATION PLAN", "GENERAL NOTES", "TYPICAL DETAILS"):
             self.assertEqual(P.parse(t)["status"], "none", t)
@@ -1138,20 +1169,23 @@ class Coverage(unittest.TestCase):
 
     def test_partial_forms(self):
         for t in ("PARTIAL SECOND FLOOR PLAN", "2ND FLOOR PLAN (PARTIAL)", "SECOND FLOOR PLAN (1 OF 2)", "ENLARGED 2ND FLOOR PLAN", "2ND FLOOR PLAN - PART 1 OF 2",
-                  "2ND FLOOR PLAN - EAST", "1ST FLOOR PLAN - NORTHWEST", "2ND FLOOR PLAN 1 OF 2", "ENLARGED PARTIAL 3RD FLOOR PLAN"):
+                  "2ND FLOOR PLAN - EAST", "1ST FLOOR PLAN - NORTHWEST", "2ND FLOOR PLAN PART A", "2ND FLOOR PLAN 1 OF 2", "ENLARGED PARTIAL 3RD FLOOR PLAN"):
             v, why = P.coverage(t)
             self.assertEqual(v, "partial", (t, v, why))
             self.assertTrue(why)
 
     def test_unknown_forms(self):
-        for t in ("SECOND FLOOR PLAN 1/2", "2ND FLOOR PLAN PART A", "2ND FLOOR PLAN (TYP.)", "FOUNDATION PLAN", "TYPICAL FLOOR PLAN",
-                  "2ND FLOOR FRAMING PLAN SEE SHEET S-2", "REFLECTED CEILING PLAN"):
+        for t in ("SECOND FLOOR PLAN 1/2", "2ND FLOOR PLAN PART", "FOUNDATION PLAN", "TYPICAL FLOOR PLAN",
+                  "REFLECTED CEILING PLAN"):
             v, why = P.coverage(t)
             self.assertEqual(v, "unknown", (t, v, why))
             self.assertTrue(why)
+        self.assertEqual(P.coverage("2ND FLOOR KITCHEN PLAN")[0], "partial")      # one room of its floor: said so, in every trade
 
     def test_whole_forms(self):
-        for t in ("2ND FLOOR FRAMING PLAN", "SECOND FLOOR PLAN", "3RD-5TH FLOOR PLAN", "ROOF FRAMING PLAN", "1ST FLOOR - FIRE ALARM PLAN"):
+        # the last three hold words the closed parser has no meaning for: they hide no clean floor (one grammar, ruling 1c)
+        for t in ("2ND FLOOR FRAMING PLAN", "SECOND FLOOR PLAN", "3RD-5TH FLOOR PLAN", "ROOF FRAMING PLAN", "1ST FLOOR - FIRE ALARM PLAN",
+                  "2ND FLOOR PLAN (TYP.)", "2ND FLOOR FRAMING PLAN SEE SHEET S-2", "2ND FLOOR STEEL FRAMING PLAN"):
             self.assertEqual(P.coverage(t), ("whole", "names its floors and nothing that limits them"), t)
 
     def test_a_trailing_n_over_m_is_never_a_list_of_floors(self):
@@ -1159,15 +1193,14 @@ class Coverage(unittest.TestCase):
             self.assertEqual(P.parse(t)["status"], "unparsed", t)
             self.assertEqual(P.coverage(t)[0], "unknown", t)
 
-    def test_a_title_the_parser_refuses_is_unknown_never_whole(self):
+    def test_a_whole_floor_holds_no_word_of_a_part(self):
         rng = random.Random(7)
         words = ["2ND", "FLOOR", "PLAN", "PARTIAL", "EAST", "(1 OF 2)", "ENLARGED", "-", "&", "3RD", "ROOF", "TYP.", "SIM.", "1/2", "PART", "A"]
         for _ in range(20_000):
             t = " ".join(rng.choice(words) for _ in range(rng.randint(1, 7)))
             v, _why = P.coverage(t)
             if v == "whole":
-                p = P.parse(t)
-                self.assertEqual(p["status"], "named", t)
+                self.assertTrue(P.parse(t)["status"] == "named" or P.levels_said(t), t)
                 for w in ("PARTIAL", "ENLARGED", "OF", "EAST", "PART", "1/2"):
                     self.assertNotIn(w, t.replace("(", " ").replace(")", " ").split(), t)
 
@@ -1396,3 +1429,36 @@ class NinthReview(unittest.TestCase):
         finally:
             P._parse_cached = saved
         self.assertEqual(n["c"], 1)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Titles a person reads at once: PROPOSED / NEW between the ordinal and FLOOR, and the plan of the top of the bulkhead.
+# ---------------------------------------------------------------------------------------------------------------------------
+class ProposedAndTopOfBulkhead(unittest.TestCase):
+    def test_proposed_or_new_between_the_ordinal_and_floor_changes_nothing(self):
+        for t, want in (("1ST PROPOSED FLOOR PLAN", fl(1)), ("FIRST NEW FLOOR PLAN", fl(1)), ("4TH-6TH PROPOSED FLOOR PLAN", fl(4, 5, 6)),
+                        ("2ND & 3RD NEW FLOOR PLAN", fl(2, 3))):
+            self.assertEqual((P.parse(t)["status"], P.parse(t)["tokens"]), ("named", want), t)
+
+    def test_the_top_of_the_bulkhead_is_its_own_level(self):
+        for t in ("TOP OF BULKHEAD", "TOP OF BULKHEAD PLAN", "T.O. BULKHEAD PLAN", "T.O BULKHEAD PLAN",
+                  "PROPOSED TOP OF BULKHEAD FLOOR PLAN", "PROPOSED T.O. BULKHEAD PLAN"):
+            self.assertEqual(P.parse(t)["tokens"], ["BULKHEAD_TOP"], t)
+        self.assertEqual(P.parse("PROPOSED ROOF/BULKHEAD FLOOR PLAN")["tokens"], ["ROOF", "BULKHEAD"])
+
+    def test_nothing_else_is_opened(self):
+        for t in ("TOP OF ROOF PLAN", "TOP FLOOR PLAN", "1ST EXISTING FLOOR PLAN", "1ST PROPOSED PLAN", "1ST PROPOSED MAIN FLOOR PLAN",
+                  "BOTTOM OF BULKHEAD PLAN", "TOP OF 3RD FLOOR", "TO BULKHEAD PLAN", "3RD FLOOR TO BULKHEAD PLAN"):
+            self.assertNotEqual(P.parse(t)["status"], "named", t)
+
+    def test_fuzz_a_foreign_word_between_the_ordinal_and_floor_is_never_named(self):
+        rng = random.Random(int(__import__("os").environ.get("TITLE_SEED", "20261223")))
+        ords = (("1ST", 1), ("FIRST", 1), ("3RD", 3), ("12TH", 12))
+        foreign = "EXCEPT SEE ABOVE OVER BELOW AS HALF MIRROR AREA UNIT TOP BOTTOM UPPER LOWER MAIN SUB FRONT REAR NOT ONLY EXISTING".split()
+        for _ in range(20_000):
+            (o, n), mid = rng.choice(ords), [rng.choice(("PROPOSED", "NEW"))]
+            tail = rng.choice(("FLOOR PLAN", "FLOOR", "FLOOR FRAMING PLAN"))
+            self.assertEqual(P.parse(" ".join([o] + mid + [tail]))["tokens"], fl(n))
+            mid.insert(rng.randint(0, 1), rng.choice(foreign))
+            title = " ".join([o] + mid + [tail])
+            self.assertNotEqual(P.parse(title)["status"], "named", title)

@@ -50,6 +50,9 @@ const RAIL_ITEMS = [
 ];
 
 export const CONTENT_MAX_WIDTH = 1280;
+// The 3D building is a picture, not lines to read: on a big screen its page may use more of the width.
+export const PICTURE_MAX_WIDTH = 1560;
+export const contentMaxWidth = (pathname) => (/^\/projects\/[^/]+\/plan-tools\/?$/.test(String(pathname || '')) ? PICTURE_MAX_WIDTH : CONTENT_MAX_WIDTH);
 const RAIL_WIDTH = 240;
 // The rail rests as a narrow strip of icons. When the cursor reaches it the full
 // rail opens OVER the page (the page does not move), and it closes shortly after
@@ -395,7 +398,7 @@ export default function DesktopShell({ children }) {
       </View>
 
       <View style={styles.contentOuter}>
-        <View style={styles.contentInner}>{children}</View>
+        <View style={[styles.contentInner, { maxWidth: contentMaxWidth(pathname) }]}>{children}</View>
       </View>
     </View>
   );
@@ -434,7 +437,7 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     position: 'relative',
-    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : null),
+    ...(Platform.OS === 'web' ? { outlineOffset: -3 } : null),      // the browser's own ring, inside: the rail cuts off what sticks out
   },
   // The icon and label, on top of the soft surface; the icon sits dead centre of the 48 wide resting item.
   railItemRow: {
@@ -479,7 +482,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : null),
+    ...(Platform.OS === 'web' ? { outlineOffset: -3 } : null),
   },
   switchSlot: {
     width: 48,

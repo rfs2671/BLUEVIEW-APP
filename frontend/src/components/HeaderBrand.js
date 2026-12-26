@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Text, Platform, useWindowDimensions } from 'react-native';
+import { Text, Platform, StyleSheet, useWindowDimensions } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { brandLabel, brandSizing } from '../utils/brandLabel';
@@ -30,7 +30,7 @@ export default function HeaderBrand({ style }) {
   const { colors } = useTheme();
   const { width } = useWindowDimensions();
   const label = brandLabel(user);
-  const { fontSize, letterSpacing, minimumFontScale, maxWidth } = brandSizing(label, width);
+  const { fontSize, letterSpacing, minimumFontScale, maxWidth } = brandSizing(label, width, Number((StyleSheet.flatten(style) || {}).maxWidth) || 0);
 
   return (
     <Text

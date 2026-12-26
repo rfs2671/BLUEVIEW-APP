@@ -91,7 +91,7 @@ class TheRoute(unittest.TestCase):
         self.assertIn("glyph pass", j["reason"])
         self.assertEqual(j["items"], [])
         self.assertEqual(j["summary"], {"flags": 0, "within_tolerance": 0})
-        self.assertTrue(any("roof" in n["what"] for n in j["not_checked"]))
+        self.assertEqual([n["line"] for n in j["not_checked"]], ["Nothing was compared: the check has not run yet."])
 
     def test_stored_rows_come_back_in_the_contract_shape(self):
         res, rows = _stored()
@@ -249,10 +249,10 @@ class TheListGoesStaleWhenAPassCannotRefreshIt(unittest.TestCase):
 
     def test_the_workbook_carries_the_lists_own_date(self):
         out, _ = self._run(["good"])
-        ca = out[0]["computed_at"][:10]
+        self.assertEqual(out[0]["computed_at"][:10], "2026-12-14")       # midnight in London: the evening before in New York
         wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[0], project_name="p", generated="2030-01-01 00:00 UTC")))
         text = " ".join(str(c) for row in wb["Details - Items"].iter_rows(values_only=True) for c in row if c)
-        self.assertIn(f"List computed by the pass of {ca}", text)
+        self.assertIn("List made on 2026-12-13", text)
 
 
 if __name__ == "__main__":

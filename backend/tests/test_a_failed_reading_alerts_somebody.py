@@ -71,6 +71,12 @@ class AReading(_Alerts):
             return {"aborted": True, "reindex": [{"file_name": SECRET}]}
         self.check("read_stopped", self._run(aborted))
 
+    def test_whose_count_of_a_set_stopped(self):
+        """The rest was read and stored, so the reading is "ok"; the office is told all the same."""
+        async def went_on(pid, actor=None, progress=None):
+            return {"written": 1, "count_failed": "ValueError"}
+        self.check("count_failed", self._run(went_on))
+
     def test_that_the_restarts_give_up_on(self):
         db, pids = _world()
         pid = pids["co-a"][0]

@@ -52,6 +52,10 @@ only the claims that depend on what it names:
                           question (ruling 39), and neither refuses an answer
                           (ruling 40).
 
+  sheet_not_read          a step of the pass failed on one sheet (lib.
+                          plan_isolation): that sheet's part is refused and
+                          the rest of the set is written.
+
 Measured 2026-10-26 on 588 Boyland: the reference rule finds exactly the
 seven real missing sheets (S-204, S-400, FO-101, FO-202, A-600, EN-003,
 EN-004) and none of ASTM A-446 / C-955 / OC-152; no plan tag outside a
@@ -76,6 +80,8 @@ DUPLICATE_SHEET_NUMBER = "duplicate_sheet_number"
 MECHANICAL_WITHOUT_ARCHITECTURAL = "mechanical_without_architectural"
 DRAWN_ON_REMOVAL_LAYER = "drawn_on_removal_layer"
 REMOVAL_LAYER_INK = "removal_layer_ink"
+
+SHEET_NOT_READ = "sheet_not_read"
 
 NOT_RECONCILED = "schedule present, no identifier column, not reconciled"
 
@@ -193,7 +199,8 @@ def _page_bubble_refs(path: str, page_number: int, cached_words=None, cache_dir=
     try:
         pg = _pp.PlanPage(path, page_number, cache_dir=cache_dir)
         stems = set(bubble_references(pg.directed_words, pg.drawings))
-    except Exception:                           # a page that cannot be read: text only
+    except Exception as e:                      # not read HERE (it may be the worker's memory): the caller reads it again
+        logger.warning("set_health bubble read: page %s was not read by a worker (%r)", page_number, e)
         stems = None
     finally:
         if pg is not None:
@@ -260,6 +267,13 @@ def _workers_for_headroom(headroom: Optional[int]) -> int:
     return max(0, int((headroom - _RESERVE_BYTES) // _WORKER_BUDGET_BYTES))
 
 
+def room_for_a_reader() -> bool:
+    """Whether one more process that reads drawings fits beside what is promised to the others."""
+    from lib import work_memory
+    free = _memory_headroom_bytes()
+    return _workers_for_headroom(free if free is None else free - work_memory.promised()) >= 1
+
+
 def _worker_count(n_pages: int) -> int:
     """Processes for the bubble read: SET_HEALTH_WORKERS if set (0 or 1 = the serial loop; an operator's
     choice, taken as given), else the cores this process may use, capped, by the page count, and by the memory
@@ -275,7 +289,11 @@ def _worker_count(n_pages: int) -> int:
         cores = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         cores = os.cpu_count() or 1
-    return max(0, min(cores - 1, _MAX_WORKERS, n_pages, _workers_for_headroom(_memory_headroom_bytes())))
+    from lib import work_memory
+    free = _memory_headroom_bytes()
+    if free is not None:
+        free -= work_memory.promised(but="set_health")
+    return max(0, min(cores - 1, _MAX_WORKERS, n_pages, _workers_for_headroom(free)))
 
 
 _MAX_WORKERS = 4
@@ -289,7 +307,8 @@ _MIN_PAGES_FOR_WORKERS = 4
 
 
 def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any]):
-    """Per page (in order): the callout-bubble stems, or None for a page that could not be read; or None
+    """Per page (in order): the callout-bubble stems, UNREAD for a page no worker read or that could not be opened (the
+    caller reads it once more, alone, and names it when that fails too); or None
     when the pages cannot be read in worker processes at all (the caller then runs the serial loop, which
     is the code this replaces). `open_page` is still called in THIS process, once per page and in page
     order, as the serial loop did - it is what fetches a file - and only the page's path and number go
@@ -300,11 +319,13 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                     "SET_HEALTH_WORKERS or the core count allows fewer than 2" if workers < 2 else "too few pages")
         return None
     from lib import plan_page as _pp
+    from lib import work_memory
     try:
         pool = _make_pool(workers)
     except Exception as e:
         logger.warning("set_health bubble read: serial (the worker pool could not start: %r)", e)
         return None
+    work_memory.promise("set_health", workers * _WORKER_BUDGET_BYTES)
     futures: List[Any] = []
     keys: List[Any] = []
     out: List[Any] = []
@@ -318,7 +339,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                 pg = open_page(p)
                 path, number = getattr(pg, "path", None), getattr(pg, "page_number", None)
                 cache_dir = getattr(pg, "_cache_dir", None)
-            except Exception:                   # a page that cannot be opened: text only
+            except Exception:                   # a page that cannot be opened: left to the serial loop
                 futures.append(None)
                 keys.append(None)
                 continue
@@ -335,10 +356,14 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
             number = int(number)
             key = _pp._words_key(path, number)
             keys.append(key)
-            futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
+            try:
+                futures.append(pool.submit(_page_bubble_refs, path, number, _pp._WORDS.get(key), cache_dir))
+            except Exception as e:              # a worker died while the pages were still being handed out: read serially
+                failed = failed or e
+                futures.append(None)
         for i, (f, key) in enumerate(zip(futures, keys)):
-            if f is None:
-                out.append(None)
+            if f is None:                        # it could not be opened: the serial loop tries it once more, and names it
+                out.append(UNREAD)
                 continue
             if failed is None:
                 left = _STAGE_CEILING_S - (time.monotonic() - started)
@@ -356,7 +381,7 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                 slowest = (took, i)
             if fresh is not None:
                 _pp._WORDS.put(key, fresh)      # the cache the serial loop would have filled
-            out.append(stems)
+            out.append(UNREAD if stems is None else stems)
         if failed is None:
             logger.info("set_health bubble read: %d worker processes, %d pages, slowest page %.1fs (index %s), "
                         "%.1fs in all", workers, len(pages), slowest[0], slowest[1], time.monotonic() - started)
@@ -370,6 +395,8 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
     except BaseException:
         _stop_pool(pool)
         raise
+    finally:
+        work_memory.give_back("set_health")
 
 
 class _Unread:
@@ -423,6 +450,7 @@ def missing_references(pages: Sequence[dict], present: Set[str],
     (`_bubble_refs_parallel`), the same function on the same page, and the result is what the serial
     loop below gives, page for page. Anything that stops the pool leaves the serial loop to do it."""
     found: Dict[Tuple[str, str], str] = {}
+    unread: List[dict] = []                     # pages whose bubbles failed twice: said to the person, never only logged
     pages = list(pages)
     prefetched = _bubble_refs_parallel(pages, open_page) if open_page is not None else None
     for n, p in enumerate(pages, 1):
@@ -443,8 +471,11 @@ def missing_references(pages: Sequence[dict], present: Set[str],
                 pg = open_page(p)
                 for s in bubble_references(pg.directed_words, pg.drawings):
                     refs.setdefault(s, "callout bubble")
-            except Exception:                   # a page that cannot be read: text only
-                pass
+            except Exception as e:              # a page that cannot be read: text only
+                logger.warning("set_health bubble read: %s is read by its text alone (%r)", src, e)
+                unread.append({"kind": SHEET_NOT_READ, "sheet": str(src), "subject": f"callouts {p.get('file_name')} p{p.get('page_number')}",
+                               "file": p.get("file_name"), "reason": NOTES["callouts"], "floors": [], "structural": False,
+                               "trades": [], "own": [], "can_hold": False, "detail": f"{src}: {NOTES['callouts'][0].lower()}{NOTES['callouts'][1:]}"})
             finally:
                 if pg is not None and hasattr(pg, "close"):
                     pg.close()
@@ -453,7 +484,7 @@ def missing_references(pages: Sequence[dict], present: Set[str],
                 found.setdefault((str(src), s), how)
     return [{"kind": MISSING_REFERENCED_SHEET, "sheet": src, "subject": s,
              "detail": f"{src} refers to {s} ({how}); {s} is not in the current set"}
-            for (src, s), how in sorted(found.items())]
+            for (src, s), how in sorted(found.items())] + unread
 
 
 # ── tags read on the mechanical plans ─────────────────────────────────────
@@ -504,7 +535,7 @@ def unreconciled(families: Dict[str, dict]) -> List[dict]:
     return [{"kind": FAMILY_NOT_RECONCILED, "sheet": f.get("sheet"), "subject": n,
              "detail": f"{n}: {NOT_RECONCILED}"
                        + (f" - {f['why_not']}" if f.get("why_not") else "")}
-            for n, f in sorted(families.items()) if not f.get("tags")]
+            for n, f in sorted(families.items()) if not f.get("tags") and not f.get("ambiguous")]
 
 
 def not_located(families: Dict[str, dict], located: Set[str]) -> List[dict]:
@@ -563,10 +594,385 @@ def schedule_rows_missing(schedules: Sequence[dict]) -> List[dict]:
     return out
 
 
+#: a family whose schedule was read from a picture of it (lib.plan_records.schedule_proven)
+READ_FROM_PICTURE = "schedule_read_from_picture"
+#: what one mark's row of a schedule's picture reading says, and what a picture copy of a proven schedule adds
+PICTURE_READS = "schedule_picture_reads"
+PICTURE_ALSO = "schedule_picture_lists_more"
+
+
+def picture_says(noun: str) -> str:
+    return f"The {noun} list was read from a picture of the schedule. Check it against the drawing."
+
+
+def _picture_rows(name: str, f: dict) -> List[dict]:
+    """The items a family's picture readings add, mark by mark: shown, never used."""
+    reads, check = "The picture of the schedule reads ", " Check it against the drawing."
+    out: List[dict] = []
+
+    def item(kind: str, mark: str, detail: str) -> None:
+        out.append({"kind": kind, "sheet": f.get("sheet"), "subject": mark, "family": name, "detail": detail})
+    for mark, said in sorted((f.get("reads") or {}).items()):
+        item(PICTURE_READS, mark, f"{reads}{said}.{check}")
+    for mark in sorted(f.get("picture_marks") or []):
+        item(PICTURE_READS, mark, f"{mark} was read from a picture of the schedule.{check}")
+    for mark, (theirs, own) in sorted((f.get("differs") or {}).items()):
+        item(PICTURE_READS, mark, f"{reads}{theirs}. The schedule's own text reads {own}.{check}")
+    if f.get("other_table_lists"):
+        item(PICTURE_ALSO, name, f"Another table under this heading also lists {', '.join(f['other_table_lists'])}, "
+                                 f"which the table read does not.{check}")
+    if f.get("also_listed"):
+        item(PICTURE_ALSO, name, f"The picture of the schedule also lists {', '.join(f['also_listed'])}, which its "
+                                 f"own text does not.{check}")
+    return out
+
+
+def picture_check(items: Sequence[dict], families: Dict[str, dict]) -> List[dict]:
+    """The set's health where a schedule was read from a picture: it says so, shows what the picture reads, and
+    nothing is said to be absent, complete or in disagreement - only to be checked."""
+    picture = {n: f for n, f in families.items() if f.get("picture")}
+    added: List[dict] = []
+    for name, f in sorted(families.items()):
+        noun = f.get("kind") or "equipment"
+        if name in picture:
+            added.append({"kind": READ_FROM_PICTURE, "sheet": f.get("sheet"), "subject": name, "family": name,
+                          "kind_of": noun, "detail": picture_says(noun)})
+        added += _picture_rows(name, f)
+    openings = any(f.get("kind") for f in picture.values())
+    equipment = any(not f.get("kind") for f in picture.values())
+    out = list(added)
+    for it in items:
+        kind, mark, fam = it.get("kind"), it.get("subject"), it.get("family")
+        if fam in picture or mark in ((families.get(fam) or {}).get("picture_marks") or ()):
+            if kind == "schedule_qty_disagrees":        # no figure was taken off the picture to disagree with
+                continue
+            if kind in (SCHEDULE_TAG_NOT_LOCATED, "schedule_tag_not_proven"):
+                it = dict(it, detail=f"{mark}: check the schedule against the drawing - no tag for it was read "
+                                     f"on the plans")
+        if kind == PLAN_TAG_NOT_IN_SCHEDULE:
+            mech = str(it.get("sheet") or "").upper().startswith("M")
+            if equipment if mech else openings:
+                it = dict(it, detail=f"{mark} is printed on {it.get('sheet')} and was not read from the picture of "
+                                     f"the schedule: check the schedule against the drawing")
+        out.append(it)
+    return out
+
+
+def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
+    """One item per sheet step that failed, from the pass's track summaries."""
+    return [{"kind": SHEET_NOT_READ, "sheet": f.get("sheet"), "track": track,
+             "subject": f"{f.get('step')} {f.get('file_name')} p{f.get('page_number')}",
+             "detail": f.get("why")}
+            for track, s in sorted((tracks or {}).items()) for f in (s or {}).get("sheet_failures") or []]
+
+
+# ── ONE LIST OF THE SHEETS NOT READ ─────────────────────────────────────
+# Every step's failed sheet (and the structure step's) is a sheet_not_read item. The takeoff and its exports, the clash
+# list, the 3D model and the card's per-trade lines all read THAT list: a total never stands without the sheet's name.
+
+#: a sheet whose floor is not known for sure, or that nothing uses; said in place of "could not be read"
+NOTES = {"caption": "The sheet is used. Floor name read from the drawing's caption", "title": "Title could not be read",
+         "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
+         "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
+         "floor": "Which floor it shows cannot be told", "one_set": "Its framing is not counted in every drawing set",
+         "one_step": "Not every quantity is counted from it", "by_drawing": "Its floors are read from its drawings",
+         "gap": "No plan is used for a floor", "paper": "Papers, not drawings",
+         "uncounted": "No fixture is counted from it", "later": "Not read for this drawing set yet",
+         "callouts": "Its callout bubbles could not be read, so a missing sheet they point to may not be named"}
+
+#: said of a sheet that IS used
+_USED_STEPS = ("caption", "callouts", "floor", "one_set", "one_step", "by_drawing")
+_TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
+
+
+#: the quantity a sheet is about, as the takeoff names it (lib.plan_takeoff_plain.TRADE_NAME)
+_ONLY = {"fixtures": ["Plumbing"], "stacks": ["Plumbing pipes (stacks)"]}
+
+
+_LEVEL_WORD = {"subcellar": "sub-cellar", "bulkhead_top": "roof of the bulkhead"}
+
+
+def floors_said(floors: Sequence[str]) -> str:
+    """"floors 3, 4 and the roof"."""
+    nums = [f for f in floors if f.isdigit()]
+    out = [("floor " if len(nums) == 1 else "floors ") + ", ".join(nums)] if nums else []
+    out += [f if re.match(r"level \d", f) else f"the {_LEVEL_WORD.get(f, f.replace('_', ' '))}" for f in floors if not f.isdigit()]
+    return out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
+
+
+def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels: Sequence[str] = (),
+                answered: Iterable[str] = (), included: Iterable[str] = (), fixture_rows: Optional[Sequence[dict]] = None) -> List[dict]:
+    """What the ledger of sheets (lib.plan_sheet_ledger) says: one item per current sheet that is not read or not used
+    (and a used one whose floor is named only by a drawing's caption), and one per trade that has no used plan for a
+    floor the building has. With several drawing sets an item that is not true of all of them alike carries its set in
+    "track": only that set's totals are "at least" for it."""
+    from lib import plan_sheet_ledger as ledger
+
+    out = []
+    tracks = [(t, list(ps)) for t, ps in tracks] if tracks is not None else None
+    entries, gaps = ledger.read(pages, tracks, levels, answered, included, fixture_rows)
+    n_sets = len(tracks or ())
+    for e in entries:
+        step = e["step"]
+        if not step:
+            continue
+        p = e["page"]
+        where = f"{p.get('file_name')} p{p.get('page_number')}"
+        what = e["what"]
+        for lead in (f"{e['name']}: ", f"{e['name']} "):
+            what = what[len(lead):] if what.startswith(lead) else what
+        if step in ("caption", "title"):
+            what, detail = NOTES[step], f"{e['name']}: {NOTES[step]}"
+        elif step == "second":
+            detail = what
+        elif step == "paper":
+            detail = f"{where}: {NOTES[step].lower()}"
+        else:
+            detail = f"{e['name']}: {what}." + ("" if step in _USED_STEPS else " Not used.")
+        short = e["short"]
+        alike = step == "paper" or n_sets < 2 or (len(short) == n_sets and len({tuple(v) for v in short.values()}) == 1)
+        for track, trades in ([(None, e["trades"])] if alike or not short else short.items()):
+            if step == "one_set" and track is not None and track not in e["not_in"]:
+                continue               # nothing to say of the set that uses it
+            out.append({"kind": SHEET_NOT_READ, "sheet": e["name"], "track": track, "subject": f"{step} {where}",
+                        "file": p.get("file_name"), "reason": what, "floors": e["floors"], "structural": e["structural"],
+                        "trades": trades, "own": sorted(e["own"] or ()), "only": _ONLY.get(e.get("only") or "", []), "can_hold": bool(trades), "detail": detail})
+    alike_gaps = {(g["trade"], tuple(g["floors"]), g["roof"]) for g in gaps}
+    alike_gaps = {k for k in alike_gaps if n_sets < 2 or sum((g["trade"], tuple(g["floors"]), g["roof"]) == k for g in gaps) == n_sets}
+    seen = set()
+    for g in gaps:
+        t, floors, k = g["trade"], g["floors"], (g["trade"], tuple(g["floors"]), g["roof"])
+        if k in alike_gaps and k in seen:
+            continue
+        seen.add(k)
+        track = None if k in alike_gaps else g["track"]
+        # a bulkhead with no plan of its own is said of every trade; only architectural and structural totals are "at
+        # least" for it (what stands in a bulkhead for the others is drawn on the floors below and the roof)
+        aside = [f for f in floors if f in ledger._ON_THE_ROOF and t not in ledger.BULKHEAD_SHORT]
+        for part, short, name in (([f for f in floors if f not in aside], True, "plans"), (aside, False, "bulkhead plan")):
+            if not part:
+                continue
+            word, said = _TRADE_WORD[t], floors_said(part)
+            detail = f"No {word} plan is used for {said}: what is there is not counted"
+            if not short and g["roof"]:       # a used roof plan may well draw it, in shapes no words name
+                detail = f"No {word} plan is titled for {said}: check that the roof plan shows it"
+            # another drawing set's sheet IS titled for it: named, so nobody is sent to look on the roof
+            there = sorted({g["elsewhere"][f] for f in part if f in (g.get("elsewhere") or {})})
+            if there:
+                detail = (f"No {word} plan of this drawing set is used for {said}: {', '.join(there)} of another drawing set "
+                          f"{'is' if len(there) == 1 else 'are'} titled for it")
+            out.append({"kind": SHEET_NOT_READ, "sheet": f"the {word} {name}", "track": track,
+                        "subject": f"gap {t} {name}", "file": None, "reason": f"no {word} plan is used for {said}",
+                        "floors": part, "structural": t == "S", "trades": [t] if short else [], "own": [t],
+                        "can_hold": short, "detail": detail})
+    return out
+
+
+def later_items(pages: Iterable[dict], late: Dict[str, Dict[str, str]]) -> List[dict]:
+    """One item per sheet a drawing set holds now that the last reading did not read for it ({set: {page id: sheet number}}). A
+    floor's plan leaves its own trade's totals short in that set until the next reading takes it in; a notes or a schedule sheet none."""
+    from lib import plan_sheet_kind as K
+    from lib import plan_title_floors as TF
+    from lib.plan_sheet_ledger import purpose_of
+    by_id = {str(p.get("_id")): p for p in pages}
+    said = NOTES["later"]
+    # a plan of the trade holds equipment; a notes, schedule or detail sheet does not
+    plan = {k: not p.get("sheet_title") or (TF.sheet_role(str(p["sheet_title"])) == "plan" and not K.part_why(p) and not purpose_of(p["sheet_title"]))
+            for k, p in by_id.items()}
+    return [{"kind": SHEET_NOT_READ, "sheet": sheet or _where(by_id[k]), "track": track, "file": by_id[k].get("file_name"),
+             "subject": f"later {track} {_where(by_id[k])}", "trades": ["M"] if plan[k] else [], "own": ["M"], "can_hold": plan[k], "floors": [],
+             "reason": said, "detail": f"{sheet or _where(by_id[k])}: {said[0].lower()}{said[1:]}"}
+            for track, ids in sorted(late.items()) for k, sheet in ids.items() if k in by_id]
+
+
+def _where(p: dict) -> str:
+    return f"{p.get('file_name')} p{p.get('page_number')}"
+
+
+#: what a sheet's own reason comes to, said of several sheets at once: (how the reason reads, the words for them all)
+_ALIKE = ((r"which floor it shows cannot be told", "which floor each shows cannot be told from its title"),
+          (r"its title says .*, which is no numbered floor", "their titles name floors by no number the app can place"),
+          (r"^\d+ current .* sheets", "more than one current sheet carries the same number"),
+          (r"is claimed by more than one architectural plan", "more than one architectural plan is titled for the same floor"),
+          (r"is not shown to be (?:the floor's own|a) plan", "they are not shown to be their floors' own plans"),
+          (r"its title says .* and whether the rest of its floor", "their titles count sheets, and whether each floor is whole cannot be told"),
+          (r"names no (?:level|floor)", "their titles name no floor"),
+          (r"^it shows only part of its floor$", "they show only parts of their floors"),
+          (r"no architectural plan is used under its number", "no architectural plan is used under their numbers, and they are read only beside one"),
+          (r"has no mechanical partner|with no mechanical partner", "no mechanical plan carries their numbers"),
+          (r"titled as an? .* plan under an? .* sheet's number", "they are titled as one trade's plans under another trade's numbers: no step reads them"),
+          (r"under an? \w+ sheet's number", "they are titled as floor plans under another trade's numbers: no step reads them"),
+          (r"its title says [A-Z ]+, so it is not shown", "a word in their titles says they are no floor's plan"),
+          (r"is a plan of a level but its number", "their numbers are not read as plan numbers"),
+          (r"looks like a mechanical plan, but its number is not in the plan series",
+           "they are titled as mechanical plans, but are numbered another way than the set's plans, so they are not counted"))
+
+
+def _reason_of(u: dict) -> str:
+    """What makes two sheets' troubles one, in words for several of them: a sheet's own title and number are no part of it."""
+    said = str(u.get("reason") or u["note"])
+    for rx, words in _ALIKE:
+        if re.search(rx, said):
+            return words
+    return re.sub(r"^titled (?:'.*?'|\".*?\"): ", "", said)
+
+
+def _listed(names: Sequence[str]) -> str:
+    return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+
+
+def _what(u: dict) -> str:
+    """The label of a grouped line: papers are counted, their page marks name nothing."""
+    n = len(u["sheets"])
+    return f"{n} page{'s' if n != 1 else ''}" if u["step"] == "paper" else _listed(u["sheets"])
+
+
+def grouped(unread: Sequence[dict]) -> List[dict]:
+    """The lines a screen or a sheet says: the ledger's sheets one line per file and reason (papers, one line in all), so
+    a set of 200 pages says a handful of lines. Each line keeps every sheet's name in "sheets". A sheet a step failed to
+    read stays its own line."""
+    by: Dict[tuple, dict] = {}
+    out: List[dict] = []
+    for u in unread:
+        step = u["step"]
+        if not u.get("note"):
+            out.append(dict(u, sheets=[u["sheet"]]))
+            continue
+        if step == "paper":
+            key: tuple = (step,)
+        elif step == "second":
+            key = (step, u.get("reason"), u.get("track"))
+        elif step == "gap":
+            key = (step, u["sheet"], u.get("track"))
+        else:
+            key = (step, u.get("file"), None if step == "conflict" else _reason_of(u),
+                   u["sheet"] if step == "conflict" else None, tuple(u.get("trades") or ()), tuple(u.get("only") or ()), u["quantity"], u.get("track"))
+        g = by.get(key)
+        if g is None:
+            g = by[key] = dict(u, sheets=[], reasons=[], trades=list(u.get("trades") or []), own=list(u.get("own") or []),
+                               floors=list(u.get("floors") or []))
+            out.append(g)
+        g["sheets"].append(u["sheet"])
+        g["reasons"].append(str(u.get("reason") or u["note"]))
+        g["quantity"] = g["quantity"] or u["quantity"]
+        for k in ("trades", "own", "floors"):
+            g[k] += [v for v in u.get(k) or [] if v not in g[k]]
+    # drawings sent one sheet to a file: what is one line in one file is one line here
+    alone: Dict[tuple, dict] = {}
+    for key, g in list(by.items()):
+        if len(g["sheets"]) != 1 or key[0] in ("paper", "second", "gap", "conflict"):
+            continue
+        first = alone.setdefault((key[0],) + key[2:], g)
+        if first is g or g["sheets"][0] in first["sheets"]:
+            continue                       # two files' sheets of one number stay apart, each with its file
+        first["sheets"] += g["sheets"]
+        first["reasons"] += g["reasons"]
+        first["file"] = None
+        for k in ("trades", "own", "floors"):
+            first[k] += [v for v in g[k] if v not in first[k]]
+        out[:] = [x for x in out if x is not g]
+        del by[key]
+    for g in by.values():
+        n = len(g["sheets"])
+        if g["step"] == "paper":
+            g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
+        elif n > 1 and g["step"] not in ("second", "gap"):
+            alike = _reason_of(g)          # words for several sheets not used, when there are any; else the reason they share
+            names = _listed([str(s).replace(f"{g.get('file')} ", "", 1) for s in g["sheets"]])
+            g["why"] = (f"{g['file']}: " if g.get("file") else "") + f"{n} sheets ({names}): " + (
+                alike if len(set(g["reasons"])) > 1 or (alike in dict(_ALIKE).values() and g["step"] not in _USED_STEPS)
+                else _of_several(g["reasons"][0]) if g["step"] == "uncounted" else re.sub(r"\bno step reads it$", "no step reads them", g["reasons"][0]))
+            if g["step"] not in _USED_STEPS:       # its floor is read from its caption, and it IS used
+                g["why"] += ". Not used."
+    return out
+
+
+def _of_several(why: str) -> str:
+    """What is said of one sheet whose fixtures are not counted, said of several."""
+    why = re.sub(r"\bfrom it$", "from them", re.sub(r"^its\b", "their", why))
+    return re.sub(r"^it could not be read for its\b", "they could not be read for their", re.sub(r"^it (mark|print)s\b", r"they \1", why))
+
+
+#: steps whose failure leaves no quantity short (they draw; they do not count)
+_NO_QUANTITY = ("stairs", "level")
+
+
+def structure_not_read(results: Dict[str, dict], error: Optional[BaseException] = None,
+                       tracks: Sequence[str] = ()) -> List[dict]:
+    """The structure step's items: its failed sheets per track, or (the whole step failed) one per track."""
+    if error is not None:
+        return [{"kind": SHEET_NOT_READ, "sheet": "the structural sheets", "track": t, "subject": "framing all sheets",
+                 "detail": f"the structural sheets could not be read ({type(error).__name__})"} for t in tracks]
+    return sheets_not_read({t: (r or {}).get("summary") or {} for t, r in (results or {}).items()})
+
+
+def unread_list(items: Iterable[dict]) -> List[dict]:
+    """[{"sheet", "step", "track", "why", "quantity"}], one per page, step and track, from stored health items. Two pages
+    may carry one number, in two files or in one: each is named."""
+    out, seen = [], set()
+    for it in items or ():
+        if it.get("kind") != SHEET_NOT_READ:
+            continue
+        step = (str(it.get("subject") or "").split() or ["plan"])[0]
+        name = str(it.get("sheet") or "").strip() or " ".join(str(it.get("subject") or "a sheet").split()[1:])
+        key = (name, str(it.get("subject") or ""), it.get("track"))
+        if key not in seen:
+            seen.add(key)
+            out.append({"sheet": name, "step": step, "track": it.get("track"),
+                        "why": str(it.get("detail") or f"{name} could not be read"),
+                        "quantity": step not in _NO_QUANTITY and it.get("can_hold", True)})
+            if step in NOTES:
+                out[-1].update(note=NOTES[step], floors=list(it.get("floors") or []), structural=bool(it.get("structural")),
+                               trades=list(it.get("trades") or []), own=list(it.get("own") or []), only=list(it.get("only") or []), file=it.get("file"),
+                               reason=it.get("reason"))
+    return out
+
+
+def _named(u: dict) -> str:
+    """"sheet M-203.00", or what a line is about when that is no sheet: "the structural plans"."""
+    w = _what(u)
+    return w if w.startswith("the ") or u["step"] == "paper" else f"sheet {w}"
+
+
+def _why_of(u: dict) -> str:
+    """The reason beside the name: the name is not said again in it ("M-203.00: M-203.00: ...")."""
+    why, lead = str(u["why"]), f"{_what(u)}: "
+    return why[len(lead):len(lead) + 1].upper() + why[len(lead) + 1:] if why.startswith(lead) else why
+
+
+def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
+    """The clash list as it is served (lib.plan_clash.route_payload), naming every sheet not read among what was not checked: its
+    own entries' keys, which the screen and the workbook read."""
+    out = dict(payload)
+    said = [str(n) for n in out.get("not_checked") or []]
+    more = [{"what": _named(u), "why": _why_of(u), "track": u["track"], "level": None}
+            for u in grouped(unread_list(items)) if u.get("note") or not any(u["sheet"] in n for n in said)]
+    if more:
+        out["not_checked"] = more + list(out.get("not_checked") or [])
+        if "not_checked" in (out.get("summary") or {}):
+            out["summary"] = dict(out["summary"], not_checked=len(out["not_checked"]))
+    return out
+
+
+def add_to_model(summary: dict, items: Iterable[dict]) -> dict:
+    """The 3D model's answer, naming every sheet not read: on its track, or in the reason when no model is shown."""
+    unread = grouped(unread_list(items))
+    if not unread:
+        return summary
+    out = dict(summary, not_read=[{"what": _what(u), "why": u["why"]} for u in unread])
+    out["tracks"] = [dict(t, refused=list(t.get("refused") or []) + [{"what": _what(u), "why": u["why"]}
+                          for u in unread if u["track"] in (None, t.get("track"))]) for t in out.get("tracks") or []]
+    if not out["tracks"]:
+        out["reason"] = "; ".join([x.rstrip(".") for x in [out.get("reason")] if x] + [u["why"].rstrip(".") for u in unread])
+    return out
+
+
 def dedupe(items: Iterable[dict]) -> List[dict]:
     out, seen = [], set()
     for it in items:
         k = (it.get("kind"), str(it.get("sheet")), str(it.get("subject")), it.get("track"))
+        if it.get("class") is not None:         # (a mark can have several lines on one sheet, each of another thing)
+            k += (it["class"], it.get("page_id"), str(it.get("detail")), str(it.get("ledger") or ""))
         if k not in seen:
             seen.add(k)
             out.append(it)

@@ -330,6 +330,9 @@ class Symbols(unittest.TestCase):
             pts = [(100 + 40 * i + 8 * math.cos(a / 16 * 2 * math.pi), 50 + 8 * math.sin(a / 16 * 2 * math.pi)) for a in range(16)]
             pg.drawings += [_poly(pts)] + outline(pts)
             pg.word(letter, 100 + 40 * i, 50)
+            # the gridline that runs out of the bubble is what makes it one (four circles in a row prove nothing)
+            pg.drawings.append({"layer": "A-GRID", "rect": (100 + 40 * i, 58, 100 + 40 * i, 300), "colour": (0, 0, 0),
+                                "items": [("l", (100 + 40 * i, 58), (100 + 40 * i, 300))]})
         syms = T.tag_symbols(pg)["symbols"]
         self.assertTrue(syms and all(s.get("grid") for s in syms))
 
@@ -384,7 +387,9 @@ class Symbols(unittest.TestCase):
                                "proof": True, "shapes": {"F2": "rect"}}}
         got = O.floor_records(plan, f, None, "refused: no membership map")
         by = {n: [r for r in rs if r["tag"]] for n, rs in got["records"].items()}
-        self.assertEqual(len(by["WINDOW SCHEDULE"]), 2)                     # the diamond W1 is a wall type
+        self.assertEqual(len(by["WINDOW SCHEDULE"]), 2)                     # the two read ones; the diamond W1 is asked about
+        self.assertFalse(any(r.get("count_confirmed") for r in by["WINDOW SCHEDULE"]))
+        self.assertEqual([c["tag"] for c in got["count_refused"]], ["W1"])
         self.assertEqual(len(by["DOOR SCHEDULE"]), 1)
         for r in by["WINDOW SCHEDULE"] + by["DOOR SCHEDULE"]:
             self.assertEqual((r["placement"], r["unit"]), ("refused", None))
@@ -425,9 +430,9 @@ class Symbols(unittest.TestCase):
         self.assertEqual(got["count_refused"], [])
         plan.word("F2", 400, 300)                       # printed, no outline round it
         got = O.floor_records(plan, f, None, "refused")
-        self.assertEqual(sorted(r["tag"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]), ["G3"])
+        self.assertEqual(sorted(r["tag"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]), ["F2", "F2", "G3"])
         self.assertEqual(got["count_refused"], [{"tag": "F2", "printed_unseated": 1}])
-        self.assertIn("not counted", O._count_refused_health(got, "A-102.00", "filed")[0]["detail"])
+        self.assertIn("not confirmed", O._count_refused_health(got, "A-102.00", "filed")[0]["detail"])
         plan = FakePage().tag("F2", 100, 200, "rect")
         plan.word("S", 400, 300).word("36", 408, 300)   # a letter beside a number is not F2
         self.assertEqual(O.floor_records(plan, f, None, "refused")["count_refused"], [])
@@ -440,7 +445,7 @@ class Symbols(unittest.TestCase):
         plan.word("D", 288, 200)
         got = O.floor_records(plan, f, None, "refused")
         self.assertEqual(got["count_refused"], [{"tag": "D36", "printed_unseated": 1}])
-        self.assertEqual([r for r in got["records"]["DOOR SCHEDULE"] if r["tag"]], [])
+        self.assertEqual([r["count_confirmed"] for r in got["records"]["DOOR SCHEDULE"] if r["tag"]], [False])
 
     def test_a_page_object_with_no_word_boxes_takes_the_layer_path_not_a_crash(self):
         class Bare:                                     # a fake page: drawings and words only
@@ -505,6 +510,26 @@ class Panels(unittest.TestCase):
         fams = O.families(recs)
         self.assertEqual(fams["WINDOW SCHEDULE"]["tags"], ["W0"])
         self.assertEqual(notes, [])
+
+    def test_a_row_of_circles_heading_the_panels_is_not_the_marks_outline(self):
+        """Every panel is headed by its mark in a circle, and shows the tag itself in its own outline."""
+        import math
+        pg = FakePage(1300, 300)
+        heads = (("W0", "CASEMENT WINDOW"), ("W1", "FIXED WINDOW"), ("G1", "SWING DOOR"), ("G2", "SWING DOOR"), ("F1", "FLUSH DOOR"))
+        for i, (mark, head) in enumerate(heads):
+            x = 150 + 200 * i
+            pg.word("TAG", x - 80, 80, "btt")
+            for j, part in enumerate(head.split()):
+                pg.word(part, x - 20 + 40 * j, 60)
+            pg.word(mark, x, 80)
+            ring = [(x + 9 * math.cos(math.pi * k / 16), 80 + 9 * math.sin(math.pi * k / 16)) for k in range(32)]
+            pg.drawings.append(_poly(ring))
+            pg.drawings += outline(ring)
+            pg.tag(mark, x, 220, "hexagon" if mark[0] == "W" else "rect")
+        page = {"sheet_title": "FENESTRATION SCHEDULES", "sheet_number": None, "file_name": "AR.pdf", "page_number": 28}
+        by = {r["name"]: r for r in O.page_schedules([page], lambda p: pg)[0]}
+        self.assertEqual(by["WINDOW SCHEDULE"]["shapes"], {"W0": "hexagon", "W1": "hexagon"})
+        self.assertEqual(by["DOOR SCHEDULE"]["shapes"], {"G1": "rect", "G2": "rect", "F1": "rect"})
 
 
 @unittest.skipUnless(os.environ.get("PLAN_FIXTURE_PDFS") and

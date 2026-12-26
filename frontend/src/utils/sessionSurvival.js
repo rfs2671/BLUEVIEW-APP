@@ -69,6 +69,15 @@ export const tokenExpiresAtMs = (token) => {
   return payload.exp * 1000;
 };
 
+/** Two tokens of one person: the same one, or a renewed one (the server hands those out by itself). Nobody is not a person. */
+export const samePerson = (a, b) => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const one = decodeJwtPayload(a);
+  const two = decodeJwtPayload(b);
+  return !!(one && two && one.sub && String(one.sub) === String(two.sub));
+};
+
 /**
  * True ONLY when the token says so itself.
  *

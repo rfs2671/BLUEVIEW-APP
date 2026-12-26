@@ -23,6 +23,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { loadEsm } = require('./esmHarness.cjs');
 
 const FRONTEND = path.join(__dirname, '..', '..');
 const SCREEN = path.join(FRONTEND, 'app', 'logbooks', 'subcontractor_orientation.jsx');
@@ -74,8 +75,12 @@ ok(/SUBMIT_MISSING_TRADE/.test(serverSrc), 'and raises the machine code');
 // ── A refusal is not a deferral ──────────────────────────────────────────────
 console.log('\n── A refusal is not a deferral ──');
 
-ok(/const refused = typeof status === 'number' && status >= 400 && status < 500;/.test(signFn),
+ok(/if \(isRefusal\(pushErr\)\) \{/.test(signFn),
   'a 4xx is identified as a REFUSAL, not swallowed as offline');
+const { isRefusal } = loadEsm('src/utils/offlineState.js', { allowNodeRequire: true });
+ok([400, 403, 404, 409, 423].every((status) => isRefusal({ response: { status } }))
+  && ![0, 401, 408, 429, 500, 503].some((status) => isRefusal({ response: { status } })) && !isRefusal({}),
+  'and only an answer that would be the same next time is one: not 401, 408 or 429');
 ok(/const offline = isOfflineError\(pushErr\)/.test(signFn),
   'offline is decided by the app-wide predicate, not a second local one');
 ok(/finalizeErrorCode\(pushErr\)/.test(signFn),
@@ -93,7 +98,7 @@ ok((beforeFreeze.match(/return;/g) || []).length >= 3,
   'the refusal and the 5xx paths both return BEFORE the record is frozen');
 ok(/status: 'draft',/.test(beforeFreeze),
   'a refused submit rolls the draft back to draft — it stays editable');
-ok(!/toast\.success/.test(beforeFreeze.slice(beforeFreeze.indexOf('refused'))),
+ok(!/toast\.success/.test(beforeFreeze.slice(beforeFreeze.indexOf('isRefusal'))),
   'nothing claims success on a refusal');
 
 // Offline is untouched: it still freezes and still promises a sync.

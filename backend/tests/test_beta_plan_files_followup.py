@@ -832,7 +832,7 @@ class ANewVersionIsReadBesideTheOldOne(unittest.TestCase):
             put(h, before)
             put(h, after, width=700)
             self.assertEqual(in_use(h), whole(pdf(after, width=700), *range(1, after + 1)))
-            self.assertEqual(states(h)["AR.pdf"]["label"], f"Read, {after} pages")
+            self.assertEqual(states(h)["AR.pdf"]["label"], f"Read, {after} pages. " + drawing_files.NO_WORDS)
 
     def test_the_first_content_put_back_before_the_new_one_is_read(self):
         h = linked()
@@ -841,7 +841,7 @@ class ANewVersionIsReadBesideTheOldOne(unittest.TestCase):
         put(h, 4)
         self.assertEqual(in_use(h), whole(self.old, 1, 2, 3, 4))
         self.assertEqual(len(h.db.document_page_index.docs), 4, "the half-read version is dropped")
-        self.assertEqual(states(h)["AR.pdf"]["label"], "Read, 4 pages")
+        self.assertEqual(states(h)["AR.pdf"]["label"], "Read, 4 pages. " + drawing_files.NO_WORDS)
 
     def test_deleting_the_file_takes_both(self):
         h = linked()
@@ -877,7 +877,7 @@ class TheSameContentReadAgain(unittest.TestCase):
             asyncio.run(server._enqueue_plan_index(h.pid, CO, h.rows()[0], source="reindex", resume=True))
         Model(h, fail=(3,)).run()
         self.assertEqual(in_use(h), whole(pdf(3), 1, 2, 3))
-        self.assertEqual(states(h)["AR.pdf"]["label"], "Read, 3 pages")
+        self.assertEqual(states(h)["AR.pdf"]["label"], "Read, 3 pages. " + drawing_files.NO_WORDS)
         self.assertNotIn("could not be read", sentence_in_download(h))
 
 
@@ -905,7 +905,7 @@ class OnlyOneReaderCallsItDamaged(unittest.TestCase):
             h.dropbox = {"/Job/s.pdf": pdf(1)}
             sync(h)
         self.assertNotIn("damaged", r.json()["read"]["label"])
-        self.assertEqual(states(h)["old.pdf"]["label"], "Reading")
+        self.assertEqual(states(h)["old.pdf"]["label"], "Waiting for its turn")
         self.assertEqual(queued(h), {"old.pdf": "queued", "s.pdf": "queued"})
 
 

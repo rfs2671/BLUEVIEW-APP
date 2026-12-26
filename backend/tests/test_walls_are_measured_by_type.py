@@ -150,6 +150,16 @@ class AWallIsTwoFaces(unittest.TestCase):
         self.assertEqual(res["by_type"], {"P2": 10.0})       # 120" of wall = 10 LF
         self.assertEqual(typed(res, "P2")[0]["thick_in"], 6.0)
 
+    def test_a_wall_crossed_by_a_thinner_one_is_one_wall(self):
+        # a 4" wall crosses it, its sides drawn 3" and 5" past the faces and not between them: read across, they are a band 14" thick and 4"
+        # long, which is no wall
+        x, t = 100 + 60 * Q, 6 * Q
+        cross = [_draw(WALL, *[_seg(v, a, v, b) for v in (x, x + 4 * Q) for a, b in ((100 - 3 * Q, 100), (100 + t, 100 + t + 5 * Q))]),
+                 _draw(WALL, _seg(x, 100 - 3 * Q, x + 4 * Q, 100 - 3 * Q), _seg(x, 100 + t + 5 * Q, x + 4 * Q, 100 + t + 5 * Q))]
+        d, w = tag("P2", 150, 200, leader_to=(150, 100 + t))
+        res = build([h_wall(100, 100, x, 6), h_wall(100, x + 4 * Q, x + 64 * Q, 6), d] + cross, [w])
+        self.assertEqual([w_["lf"] for w_ in typed(res, "P2")], [round(124 / 12, 2)])
+
     def test_an_exterior_walls_skins_are_not_a_second_wall(self):
         # faces 10" apart, three skin lines within 0.8" of the outer face
         d, w = tag("W1", 300, 60, leader_to=(300, 100 + 10 * Q))
@@ -356,8 +366,11 @@ class ARunTaggedWithTwoTypesIsCutWhereTheTypeChanges(unittest.TestCase):
         res = build([a, b, c, stem, d1, d2], [w1, w2])
         p1 = typed(res, "P1")
         self.assertEqual(len(p1), 1)
-        self.assertEqual((p1[0]["from_pt"], p1[0]["to_pt"]), (209.0, 600.0))
+        # the type changes in the junction's square (200 to 209), which is this line's: half to each side
+        self.assertEqual((p1[0]["from_pt"], p1[0]["to_pt"]), (204.5, 600.0))
         self.assertEqual(res["ambiguous_lf"], 0.0)
+        # ... and the square is in one figure: the line's 500 pt and the stem's 191 pt below it, nothing twice or lost
+        self.assertAlmostEqual(sum(x["lf"] for x in res["walls"]), 691.0 / 18, delta=0.03)
 
     def test_two_joints_between_them_refuse_the_middle(self):
         a = h_wall(100, 100, 200, 6)
@@ -369,7 +382,8 @@ class ARunTaggedWithTwoTypesIsCutWhereTheTypeChanges(unittest.TestCase):
         res = build([a, b, c, s1, s2, d1, d2], [w1, w2])
         amb = [x for x in res["walls"] if x["status"] == "ambiguous"]
         self.assertEqual(len(amb), 1)
-        self.assertEqual(amb[0]["from_pt"], 209.0)
+        self.assertEqual((amb[0]["from_pt"], amb[0]["to_pt"]), (204.5, 404.5))
+        self.assertAlmostEqual(sum(x["lf"] for x in res["walls"]), (600.0 + 2 * 191.0) / 18, delta=0.04)
         self.assertGreater(res["ambiguous_lf"], 0)
         self.assertNotIn(amb[0]["lf"], [x["lf"] for x in typed(res, "P1") + typed(res, "P2")])
 
@@ -437,15 +451,24 @@ class FiledSecondFloor(unittest.TestCase):
         w1 = typed(self.r, "W1")
         self.assertEqual(len(w1), 2)
         for w in w1:
-            self.assertAlmostEqual(w["lf"], 35 + 8 / 12 - 2 * 11 / 12, delta=0.05)
+            # 2026-12-24: four 5'-0" windows stand in each (glazing lines between the faces, a window tag at each): the
+            # faces run on over them and their 20 ft were counted solid. Solid and glass together are the dimension
+            self.assertAlmostEqual(w["lf"] + w["opening_lf"], 35 + 8 / 12 - 2 * 11 / 12, delta=0.05)
+            self.assertEqual((w["opening_lf"], w.get("window_lf")), (20.0, 20.0))
             self.assertEqual(w["thick_in"], 10.0)
 
     def test_the_long_walls_are_the_building_length_less_the_side_walls(self):
-        # printed 70'-0" BUILDING, less two W1 walls drawn 10" thick
+        # printed 70'-0" BUILDING. EVERY CORNER SQUARE COUNTS EXACTLY ONCE (ruled 2026-12-23): the side walls run
+        # between the long walls' faces (35'-8" less 2 x 11", above), so the long walls take the four corner squares
+        # and run the building's full 70'-0". The old expectation (70'-0" less 2 x 10") left the four 11" x 10" squares
+        # in no wall: over W1 + W2 the sum of length x thickness fell 3.1 sf short of their union (ratio 0.983); read
+        # this way it is 184.72 sf against 184.73 (lib.plan_walls_area.identity, ratio 0.9999).
         w2 = typed(self.r, "W2")
         self.assertEqual(len(w2), 2)
         for w in w2:
-            self.assertAlmostEqual(w["lf"], 70 - 2 * 10 / 12, delta=0.05)
+            self.assertAlmostEqual(w["lf"] + w["opening_lf"], 70.0, delta=0.05)
+        # 2026-12-24: two 4'-0" windows stand in one of them: not solid wall
+        self.assertEqual(sorted(w["opening_lf"] for w in w2), [0.0, 8.0])
 
     def test_the_demising_wall_is_its_printed_28_4(self):
         p2 = [w for w in typed(self.r, "P2") if w["axis"] == "h"]
@@ -455,17 +478,29 @@ class FiledSecondFloor(unittest.TestCase):
         # 8'-0" bath + 6" P2 + 8'-0" bath = 16'-6" between the rooms' faces,
         # and at each end the 4" head it carries between the bath and the
         # bedroom doors (by eye, T1/ov_a101_bathtop.png): 16'-6" + 2 x 4"
+        # ONCE EACH (2026-12-24): the 6" crossing is the P2's own (its 28'-4" runs through it) and each head, 8" along the
+        # bedroom wall's line and 4" thick, is that wall's: this wall is the two 8'-0" rooms. Counting them in both put
+        # 1.31 sf of this floor in two walls (sum of length x thickness against the union)
+        from lib import plan_walls_area as area
+        got = area.identity(self.r["walls"], 1.5)
+        self.assertAlmostEqual(got["ratio"], 1.0, delta=0.0005)
+        self.assertLess(abs(got["double_sf"]) + abs(got["missing_sf"]), 0.1)
         p3v = sorted(round(w["lf"], 2) for w in typed(self.r, "P3") if w["axis"] == "v" and w["lf"] > 10)
-        self.assertEqual(p3v, [17.17, 17.17])
+        self.assertEqual(p3v, [16.0, 16.0])
 
     def test_a_bedroom_wall_stops_at_its_door_and_never_crosses_the_stair(self):
         # each bedroom's P3 wall runs 11'-2" from the W1 face to its door.
         # A doorway joins two pieces only across a gap no wider than the
         # widest scheduled door: unbounded, door strokes in the 29-foot gap
         # across the stair joined it to the far bedroom's wall (measured)
-        p3h = [w["lf"] for w in typed(self.r, "P3") if w["axis"] == "h"]
-        self.assertEqual(p3h.count(11.17), 4, p3h)
-        self.assertLess(max(p3h), 12)
+        # 2026-12-24: the bedroom's and the bath's doors stand side by side on this line, a head between them: one wall,
+        # its 11'-2", the 8" head and the 1'-10" past the doors, the two 3'-0" doorways in its openings and not in its
+        # length (they were in no figure). It ends at the shaft, long before the stair (1282 to 1399)
+        p3h = [w for w in typed(self.r, "P3") if w["axis"] == "h"]
+        self.assertEqual([(w["lf"], w["opening_lf"]) for w in p3h], [(13.67, 6.0)] * 4)
+        for w in p3h:
+            self.assertEqual(round(max(max(q[2] - q[0] for q in w["pieces"]) / 18, 0), 2), 11.17)
+            self.assertTrue(w["to_pt"] < 1282 or w["from_pt"] > 1399, (w["from_pt"], w["to_pt"]))
 
     def test_the_stairs_middle_wall_carries_no_tag_and_is_refused(self):
         un = [w for w in self.r["walls"] if w["status"] == "untyped"]
@@ -492,8 +527,12 @@ class FiledFirstFloor(unittest.TestCase):
         # runs from the left W1's face to the building's: 70'-0" less ONE W1
         # (10") = 69'-2". The corner square is read as the W2's end - and
         # 0.3" hatch strokes read as faces would block that (69'-0").
+        # EVERY CORNER SQUARE COUNTS EXACTLY ONCE (ruled 2026-12-23): both W1 run to the W2 faces, so each W2 takes
+        # the squares at both ends and runs the building's 70'-0" (was 69'-2": the left corner squares in no wall).
+        # Over W1 + W2 the sum of length x thickness is 182.22 sf against a union of 181.82 (ratio 1.0022).
         r = _boyland("AR - 3.28.25.pdf", 11)
-        self.assertEqual([w["lf"] for w in typed(r, "W2")], [69.17, 69.17])
+        # 2026-12-24: a 4'-0" window stands in one of them: solid and glass together are the 70'-0"
+        self.assertEqual([(w["lf"], w["opening_lf"]) for w in typed(r, "W2")], [(66.0, 4.0), (70.0, 0.0)])
 
     def test_the_stair_wall_is_cut_where_it_leaves_the_stair(self):
         # one 6" wall line tagged P1 along the stair and P2 past it, top and

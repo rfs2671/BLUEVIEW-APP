@@ -9,13 +9,14 @@ import HeaderBrand from './HeaderBrand';
 import { spacing, typography } from '../styles/theme';
 import { withAlpha } from '../styles/semanticColors';
 import { useTheme } from '../context/ThemeContext';
+import { backOr } from '../utils/goBack';
 
 /** The frame of Integrations → WhatsApp → Project groups / Personal assistant. */
 export default function WhatsAppScreen({ title, children }) {
   const { colors } = useTheme();
   const s = buildStyles(colors);
   const router = useRouter();
-  const back = () => (router.canGoBack() ? router.back() : router.push('/admin/integrations'));
+  const back = () => backOr(router, '/admin/integrations');
   return (
     <AnimatedBackground>
       <SafeAreaView style={s.container} edges={['top']}>

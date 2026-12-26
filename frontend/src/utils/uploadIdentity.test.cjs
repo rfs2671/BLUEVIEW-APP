@@ -35,13 +35,13 @@ const other = { response: { data: { detail: 'No' } } };
 ok(M.uploadTimeoutError(other) === other && other.response.data.detail === 'No', 'the server answer is left alone');
 
 const api = read('src/utils/api.js');
-const up = api.slice(api.indexOf('uploadFile: async (projectId, formData, file)'), api.indexOf('deleteFile: async (projectId, fileId)'));
+const up = api.slice(api.indexOf('uploadFile: async (projectId, formData, file, onSent)'), api.indexOf('deleteFile: async (projectId, fileId)'));
 ok(/formData\.append\('upload_id', uploadIdFor\(projectId, file\)\)/.test(up), 'the request carries the id');
 ok(/timeout: uploadTimeoutMs\(file && file\.size\)/.test(up) && !/timeout: 120000/.test(up), 'the wait is set by the size');
 ok(up.indexOf('uploadDone(projectId, file)') > up.indexOf('await apiClient.post'), 'the id is dropped only after the server answered');
 ok(/throw uploadTimeoutError\(e\)/.test(up), 'the screens are given the words');
 for (const screen of ['app/documents.jsx', 'app/projects/[id]/files.jsx']) {
-  ok(/dropboxAPI\.uploadFile\(\w+, [\s\S]{0,40}?, file\)/.test(read(screen)), `${screen} passes the file`);
+  ok(/dropboxAPI\.uploadFile\(\w+, [\s\S]{0,40}?, file[,)]/.test(read(screen)), `${screen} passes the file`);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

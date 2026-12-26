@@ -29,8 +29,11 @@
  * entry. Hiding the entry is a courtesy; the gate is the endpoint.
  */
 
+import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
+import { LABELS } from './planWords';
 import { stoppedWords } from './readingProgress';
+import { monthDay } from './plainDates';
 
 // ── who ──────────────────────────────────────────────────────────────────────
 
@@ -92,6 +95,19 @@ export function defaultSet(tracks) {
   return (tracks && tracks[0]) || null;
 }
 
+// A short stable fingerprint of a crop (page, box, outlines, marks): the same geometry always gives the same text.
+function cropFingerprint(crop) {
+  const sorted = (v) => {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (v && typeof v === 'object') return Object.keys(v).sort().reduce((o, k) => { o[k] = sorted(v[k]); return o; }, {});
+    return v;
+  };
+  const text = JSON.stringify(sorted(crop));
+  let h = 5381;
+  for (let n = 0; n < text.length; n += 1) h = ((h * 33) ^ text.charCodeAt(n)) >>> 0;
+  return `${h.toString(36)}-${text.length}`;
+}
+
 function cleanTracks(list) {
   const seen = new Set();
   const out = [];
@@ -110,8 +126,13 @@ function cleanTracks(list) {
       levels: cleanLevels(t.levels),
       notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
         .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+      // how many doors the drawings mark on each floor, and how many of them are drawn
+      doorMarks: (Array.isArray(t.door_marks) ? t.door_marks : []).filter((m) => m && m.level && Number(m.marked) >= 0)
+        .map((m) => ({ level: String(m.level), marked: Number(m.marked), drawn: Number(m.drawn) || 0 })),
       typical: (Array.isArray(t.typical) ? t.typical : []).filter((x) => typeof x === 'string' && x).map(String),
       scaleNote: typeof t.scale === 'string' ? t.scale : '',
+      floorPlans: (Array.isArray(t.floor_plans) ? t.floor_plans : []).filter((p) => p && p.level && p.url && p.box_ft),
+      bytes: Number(t.bytes) > 0 ? Number(t.bytes) : null,
     });
   }
   // The latest drawings first: they are the ones shown unless somebody switches.
@@ -123,6 +144,8 @@ function cleanTracks(list) {
 function cleanLevels(l) {
   const o = l && typeof l === 'object' ? l : {};
   return {
+    // the floors that ARE in the model, by the names the drawings give them
+    shown: (Array.isArray(o.shown) ? o.shown : []).filter((m) => m && m.level && m.label).map((m) => ({ level: String(m.level), label: String(m.label) })),
     missing: (Array.isArray(o.missing) ? o.missing : [])
       .filter((m) => m && m.level)
       .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || '') })),
@@ -132,7 +155,9 @@ function cleanLevels(l) {
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || '') }));
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
+      ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}),
+      ...(typeof r.style_note === 'string' && r.style_note ? { styleNote: r.style_note } : {}) }));
 }
 
 // ── reading a server answer ──────────────────────────────────────────────────
@@ -156,7 +181,21 @@ export function normalizeModel(body) {
   return { status: 'not_ready', reason: UNREADABLE, tracks: [] };
 }
 
-export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance' };
+export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
+
+// the number of the drawing a place's picture is cut from ("A-103"), for the line under it; '' when the list does not say
+function pictureSheet(i) {
+  const s = i && i.crop && typeof i.crop === 'object' ? i.crop.sheet : '';
+  return typeof s === 'string' ? s.trim().replace(/\.00$/, '') : '';
+}
+
+// The line under a picture: which drawing it is. A sketch is made from the numbers of the place and says so.
+export function pictureWords(item, sketch) {
+  const s = item && item.pictureSheet ? item.pictureSheet : '';
+  if (sketch) return `A sketch, not a drawing: it is made from the sizes and places the app read${s ? ` and laid out as on drawing ${s}` : ''}.`;
+  const key = item && item.pictureKey ? item.pictureKey : '';      // what each colour in it is
+  return [s ? `The picture is cut from drawing ${s}.` : '', key].filter(Boolean).join(' ');
+}
 
 /**
  * An item with a status this app does not know is kept as a FLAG: the cautious
@@ -172,36 +211,94 @@ export function normalizeClash(body) {
   if (b.status !== 'ready') {
     return { status: 'not_ready', reason: UNREADABLE, computedAt: null, summary: null, items: [], inconsistencies: [], notChecked: [] };
   }
-  const items = (Array.isArray(b.items) ? b.items : [])
-    .filter((i) => i && typeof i === 'object')
-    .map((i, n) => ({
+  const oneItem = (i, n) => ({
       id: String(i.id != null ? i.id : `item-${n}`),
       level: i.level == null || i.level === '' ? null : String(i.level),
       track: typeof i.track === 'string' ? i.track : null,
       a: String(i.a || ''),
       b: String(i.b || ''),
       where: String(i.where || ''),
-      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance : CLASH_STATUS.flag,
+      status: i.status === CLASH_STATUS.withinTolerance ? CLASH_STATUS.withinTolerance
+        : i.status === CLASH_STATUS.planDifference ? CLASH_STATUS.planDifference : CLASH_STATUS.flag,
       note: String(i.note || ''),
       overlapIn: Number.isFinite(Number(i.overlap_in)) && i.overlap_in !== null && i.overlap_in !== '' ? Number(i.overlap_in) : null,
       sheets: Array.isArray(i.sheets) ? i.sheets.map(String).filter(Boolean) : (i.sheets ? [String(i.sheets)] : []),
-      basis: String(i.pair_basis || ''),
-    }));
+      basis: basisWords(i.pair_basis),        // a sentence; an older server's record gives its sheet names
+      counts: i.counts && typeof i.counts === 'object' ? i.counts : null,
+      // CONCRETE: a pipe drawn as a symbol has no confirmed size, and a plan drawn once can stand for several floors.
+      floorsText: typeof i.floors_text === 'string' ? i.floors_text : '',
+      title: typeof i.title === 'string' ? i.title : '',
+      place: typeof i.place === 'string' ? i.place : '',
+      perFloor: Array.isArray(i.per_floor) ? i.per_floor.filter((p) => p && typeof p === 'object').map((p) => ({ floor: String(p.floor || ''), sheet: String(p.sheet || ''), text: String(p.text || '') })) : [],
+      lessCertain: Array.isArray(i.less_certain_floors) ? i.less_certain_floors.map(String) : [],
+      story: Array.isArray(i.story) ? i.story.map(String).filter(Boolean) : [],
+      detail: Array.isArray(i.detail) ? i.detail.filter((d) => d && typeof d === 'object').map((d) => ({ label: String(d.label || ''), value: String(d.value || '') })) : [],
+      hasCrop: !!(i.crop && typeof i.crop === 'object' && i.crop.page_id),
+      // the picture's own fingerprint: a rerun that moves an outline keeps the id and hasCrop, so the screen refetches on this
+      cropKey: i.crop && typeof i.crop === 'object' && i.crop.page_id ? cropFingerprint(i.crop) : '',
+      pictureSheet: pictureSheet(i),
+      pictureKey: typeof i.picture_key === 'string' ? i.picture_key : '',
+      spot: i.spot && typeof i.spot === 'object' && Array.isArray(i.spot.wall) ? i.spot : null,
+      sizeConfirmed: i.size_confirmed === false ? false : null,
+      // a long list: the server marks the places past the first ones, by consequence
+      more: i.more === true,
+      typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
+      // one line can hold several places of one sort: each keeps its own words and picture
+      places: (Array.isArray(i.places) ? i.places : []).filter((p) => p && typeof p === 'object').map((p, k) => oneItem({ ...p, places: null }, `${n}-${k}`)),
+    });
+  const items = (Array.isArray(b.items) ? b.items : []).filter((i) => i && typeof i === 'object').map(oneItem);
   const s = b.summary && typeof b.summary === 'object' ? b.summary : {};
   return {
     status: 'ready',
     reason: null,
     computedAt: madeOnIso(b),
-    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0,
-               sensitivity: typeof s.sensitivity === 'string' ? s.sensitivity : '' },
+    summary: { flags: Number(s.flags) || 0, withinTolerance: Number(s.within_tolerance) || 0, headline: typeof s.headline === 'string' ? s.headline : '',
+               closePlaces: Number.isInteger(s.sensitivity) && s.sensitivity > 0 ? s.sensitivity : 0,
+               headlineByTrack: s.headline_by_track && typeof s.headline_by_track === 'object' ? s.headline_by_track : null,
+               closeByTrack: s.sensitivity_by_track && typeof s.sensitivity_by_track === 'object' ? s.sensitivity_by_track : null },
+    // what the check had on each side, when the server says: {frames, pipes}, and a status per floor
+    compared: s.compared && typeof s.compared === 'object' ? s.compared : null,
+    noFloorChecked: Array.isArray(b.floors) && b.floors.length > 0 && b.floors.every((f) => f && f.status === 'not_checked'),
     items,
     inconsistencies: (Array.isArray(b.inconsistencies) ? b.inconsistencies : [])
       .filter((i) => i && typeof i === 'object')
       .map((i, n) => ({ id: String(i.id != null ? i.id : `inc-${n}`),
         level: i.level == null || i.level === '' ? null : String(i.level),
         track: typeof i.track === 'string' ? i.track : null,
-        where: String(i.where || ''), note: String(i.note || '') })),
-    notChecked: cleanReasons(b.not_checked),
+        where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || ''),
+        // what to do comes from the server with the line itself, never one sentence added to every line of the group
+        action: typeof i.action === 'string' ? i.action : '' })),
+    neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
+    floorSummary: (Array.isArray(b.floor_summary) ? b.floor_summary : []).filter((f) => f && f.line)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, line: String(f.line) })),
+    floorGroups: (Array.isArray(b.floor_groups) ? b.floor_groups : []).filter((f) => f && f.text)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, status: String(f.status || ''), text: String(f.text) })),
+    // Places where the drawing has concrete the app could not read, and a pipe or sleeve crosses it: each with its picture.
+    notChecked: cleanReasons((Array.isArray(b.not_checked) ? b.not_checked : []).filter((r) => !(r && r.crop && r.id))),
+    unreadPlaces: (Array.isArray(b.not_checked) ? b.not_checked : [])
+      .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
+      .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
+        hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), pictureKey: typeof r.picture_key === 'string' ? r.picture_key : '', spot: null, crosses: r.crosses === true,
+        count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
+    // one status for every floor with something to check: in full, partly, or not checked with the reason
+    floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
+      .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
+    unreadLines: (Array.isArray(s.unread_lines) ? s.unread_lines : []).filter((u) => u && u.text)
+      .map((u) => ({ track: typeof u.track === 'string' ? u.track : null, text: String(u.text) })),
+    sheetsLeftOut: (Array.isArray(b.sheets_compared) ? b.sheets_compared : [])
+      .filter((r) => r && r.state === 'not_compared' && ['plumbing', 'structural', 'sleeve'].includes(r.role))
+      .map((r) => ({ track: typeof r.track === 'string' ? r.track : null, sheet: String(r.sheet || r.title || '') })),
+    comparisons: (Array.isArray(b.comparisons) ? b.comparisons : []).filter((c) => c && typeof c === 'object')
+      .map((c) => ({ track: typeof c.track === 'string' ? c.track : null, done: (Array.isArray(c.done) ? c.done : []).map(String) })),
+    coverageCommon: (Array.isArray(b.coverage_common) ? b.coverage_common : []).map(String),
+    coverageCommonByTrack: b.coverage_common_by_track && typeof b.coverage_common_by_track === 'object'
+      ? Object.fromEntries(Object.entries(b.coverage_common_by_track).map(([t, l]) => [t, (Array.isArray(l) ? l : []).map(String)])) : null,
+    coverage: (Array.isArray(b.coverage) ? b.coverage : [])
+      .filter((c) => c && typeof c === 'object')
+      .map((c, n) => ({ id: `cov-${n}`, track: typeof c.track === 'string' && c.track ? c.track : null, level: c.level == null || c.level === '' ? null : String(c.level),
+        where: String(c.where || ''), typical: Array.isArray(c.typical_floors) ? c.typical_floors.map(String) : [],
+        checked: (Array.isArray(c.checked) ? c.checked : []).map(String),
+        notChecked: (Array.isArray(c.not_checked) ? c.not_checked : []).map(String) })),
   };
 }
 
@@ -223,6 +320,13 @@ export function settlePart(result) {
   return result === NOT_YET ? { loadState: 'loading', data: null } : { loadState: 'ok', data: result };
 }
 
+/** What a card may say of a part of the page. "Not read yet" is old the moment a reading has ended: while the new answer is on its
+ * way (lastKnown.showAgain) the card is being checked, it does not say that the drawings above it were never read. */
+export function loadOf(part) {
+  const p = part || {};
+  return p.again && p.loadState === 'ok' && p.data && isNotReadReason(p.data.reason) ? 'loading' : p.loadState;
+}
+
 /** What a part holds when a (re)load starts: only a REAL answer already showing is kept (no flicker on a refresh). */
 export function startPart(prev) {
   return prev && prev.loadState === 'ok' && prev.data != null ? prev : { loadState: 'loading', data: prev ? prev.data : null };
@@ -230,8 +334,23 @@ export function startPart(prev) {
 
 // ── the words ────────────────────────────────────────────────────────────────
 
+// THE WORDS OF THE LIST, the same as in the Excel file (plan_clash.py ACTION_SITE, PROBLEMS_MEANING, close_line). No place is ever judged fine.
+export const SITE_WORDS = 'Check on site';
+export const PROBLEMS_MEANING = 'Places where the drawings do not fit together, to check before the work is built.';
+
+/** The pill on a place that has a title. */
+export function placeStatusLabel(status) {
+  if (status === CLASH_STATUS.planDifference) return 'The plans differ';
+  return status === CLASH_STATUS.withinTolerance ? SITE_WORDS : 'Needs an engineer';
+}
+
+/** What the Problems card says it is about: one sentence that is true of every kind of place. */
+export function problemsMeaning() {
+  return PROBLEMS_MEANING;
+}
+
 export function clashStatusLabel(status) {
-  return status === CLASH_STATUS.withinTolerance ? 'Probably fine, check on site' : 'An engineer should look at this one';
+  return status === CLASH_STATUS.withinTolerance ? SITE_WORDS : 'An engineer should look at this one';
 }
 
 /** Words an app user should never read, swapped for plain ones in text the server wrote. */
@@ -300,9 +419,9 @@ export function fullReason(reason) {
 // drawings do not give it. Those are said as "cannot be made from these drawings", with the one next step.
 // The rules are generic (what the reading did not get), never a claim about what the drawings contain.
 const FINISHED_RULES = [
-  [/no level marks are printed|fewer than two level marks/i,
-    'The floor levels could not be read from them, so the floors cannot be stacked into a building.',
-    'To get one, add the drawing that shows the floor levels (a building section), then read the drawings again.'],
+  [/no level marks (?:are printed|with elevations)|fewer than two level marks/i,
+    'The app could not read the elevation of two floors from them, so the floors cannot be stacked into a building.',
+    'To get one, add a building section that prints the elevation of each floor (heights between floors alone are not enough), then read the drawings again.'],
   [/level marks do not agree/i,
     'The floor levels found on them do not match each other.',
     'Ask the office to check the floor levels.'],
@@ -312,31 +431,51 @@ const FINISHED_RULES = [
   [/structure step produced no rows|nothing to compare plumbing with/i,
     'The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
     'If the structural drawings are not in this job, add them and read the drawings again. Otherwise ask the office.'],
+  [/not run: no (structural|architect's) plan with a floor in its title was found: (.+)$/i,
+    (m) => `None of the ${m[1].toLowerCase()} plans says in its title which floor it is: ${m[2].replace(/\.$/, '')}.`,
+    'Ask the office to check the titles of these drawings.'],
+  [/not run: no architect's plan was found in this set/i,
+    "No architect's floor plan was found in this set, so the other drawings could not be laid on one.",
+    "Add the architect's floor plans and read the drawings again."],
+  [/not run: no structural plan could be put on its architect's plan/i,
+    "None of the structural plans could be laid on the architect's plan of the same floor.",
+    'Ask the office to check the floors in the titles of these drawings.'],
 ];
+// A structural drawing that lies on the floor plan and is not used, because it may be of another version of it
+// (backend lib/plan_parts.whose_words, lib/plan_model3d.unfit_framing): the place is right, the drawing may not be.
+const OTHER_VERSION = /([\w.-]+): the structure of ([^:;]+?) is not used, because [^;]*?it may show another version of this floor/gi;
+const otherVersions = (raw) => [...raw.matchAll(OTHER_VERSION)].map((m) =>
+  `The structure of ${/^(?:roof|bulkhead|cellar|basement)$/i.test(m[2]) ? 'the ' : ''}${m[2]} is not compared or drawn: ${m[1].replace(/\.00$/, '')} does not match the architect's plan and may show another version of that floor.`).join(' ');
+const said = (text, m) => (typeof text === 'function' ? text(m) : text);
 
 /** { why, next } when a finished reading gave this reason and waiting will not change it; otherwise null. */
 export function permanentReason(reason) {
   const raw = rawReason(reason);
   const hit = FINISHED_RULES.find(([re]) => re.test(raw));
-  return hit ? { why: hit[1], next: hit[2] } : null;
+  return hit ? { why: [said(hit[1], raw.match(hit[0])), otherVersions(raw)].filter(Boolean).join(' '), next: hit[2] } : null;
 }
 
 export const FALLBACK_REASON = 'This part could not be worked out from the drawings. Read the drawings again, or ask the office.';
 export const NOT_READ_BADGE = 'Waiting for the drawings to be read';
 const NOT_READ_REASON = 'The drawings have not been read yet.';
 
+// A reason the server already wrote in plain words, naming each trade: shown as written.
+const ALREADY_PLAIN = /^nothing (?:was compared|could be built)\b/i;
+
 // [pattern, plain sentence]. A reason can match several: the sentences are joined.
 const REASON_RULES = [
-  [/no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
+  [/^the drawings have not been read yet\.?$|no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
   // The pass's clash step had no walls or braces to work from (server.py: "the structure step produced no rows:
   // nothing to compare plumbing with"). That is about what the reading got, not about what the drawings hold
   // (a concrete building has shear walls, not steel), so it does not say "no steel".
   [/structure step produced no rows|nothing to compare plumbing with/i, 'The structural drawings could not be read for walls and braces, so there is nothing to check the pipes against yet.'],
+  // The step that failed, with the drawings, when their titles say it (plan_sheet_kind.no_structure_why).
+  ...FINISHED_RULES.filter(([re]) => /not run: no/.test(re.source)).map(([re, why]) => [re, why]),
   // Any other way the check stopped: the drawings were read, the problem check itself did not run.
-  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
+  [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with|not run: no (?:structural|architect's) plan))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
-  [/no level marks are printed|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
+  [/no level marks (?:are printed|with elevations)|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
   [/confirmed floor-to-floor/i, 'The saved height between floors does not match the floor levels found on the drawings, so the 3D building was not built. Ask the office.'],
   [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],
@@ -344,7 +483,9 @@ const REASON_RULES = [
   [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
   [/names no level|does not name one level|printed title/i, 'It could not be worked out which floor a drawing is.'],
   [/no level mark is printed for|no level elevation is printed/i, 'A height for one of the floors could not be found on the drawings.'],
-  [/no stored registration|does not register|registration to the (?:base|roof)|not placed|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
+  [/no stored registration|does not register|registration to the (?:base|roof)|not placed(?!.*may show another version of this floor)|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
+  [/is not used, because [^;]*may show another version of this floor/i, (m) => otherVersions(m.input)],
+  [/(?:not placed on the architectural plan|structure pair|is not compared): [^;]*may show another version of this floor/i, 'This drawing does not match the architect\'s plan and may show another version of this floor, so it was left out.'],
   [/no model of this kind/i, 'This kind of item is not drawn in 3D.'],
   [/a line, not an outline|not convex/i, 'A clear outline for it could not be found on the drawing.'],
   [/below the slab/i, 'It sits below the ground floor, and no level for that could be found on the drawings.'],
@@ -356,9 +497,18 @@ const REASON_RULES = [
   [/no plumbing sheet is placed|no shear wall or braced frame is placed/i, 'No matching drawing could be found to compare it with.'],
   [/not shown to be one floor|series offset|numbered plan sheet|not in the track's index/i, 'Two drawings could not be shown to be the same floor, so they were not compared.'],
   [/no sheet prints a wall height|different wall heights/i, 'One clear wall height could not be found on the drawings.'],
+  [/roof is checked only where/i, 'The roof is checked only where this list says so. Where it does not, no flag does not mean it is clear.'],
+  [/rebar/i, 'The steel bars inside the concrete are not read. A pipe near them is never marked.'],
+  [/slab penetrations|core or slab opening/i, 'We do not check whether each hole through a floor has been approved.'],
+  [/duct runs are not read/i, 'Ducts are not checked, except the duct openings the sleeve drawing shows.'],
+  [/scale could not be read/i, 'The scale of a drawing could not be found, so distances could not be worked out.'],
+  [/sleeve sheet is not read|sleeve sheet does not|sleeve reader failed|sleeves are not placed|exactly one floor|architectural plans are titled/i, 'A drawing of floor sleeves could not be read or matched to its floor plan, so it was left out.'],
   [/nothing on the roof is checked/i, 'Nothing on the roof is checked. No flag there does not mean it is clear.'],
-  [/sleeve through a concrete/i, 'Only plumbing against steel walls and braces is checked. Pipe sleeves through concrete are not looked at.'],
-  [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel walls. Only plumbing is.'],
+  [/could not tell[^.]*made of/i, 'The app could not tell from the drawings what the columns and walls are made of.'],
+  [/building of steel studs/i, 'In a building of steel studs, pipes are checked only against its braced walls, posts, beams and bearing walls. Pipe sleeves through concrete are not looked at.'],
+  [/mechanical duct runs are not read/i, 'Ducts are not checked against the steel. Only plumbing is.'],
+  [/no pipe is compared with them/i, 'The other walls and columns on the structural drawing are not checked against the pipes.'],
+  [/standing in one of them/i, 'At least one pipe stack is drawn inside one of them. Look at that by eye.'],
   [/plan-view comparison|height is proven/i, 'This compares the drawings from above. A pipe drawn through a wall may go above or below it, so every flag is for an engineer to look at.'],
   [/re-index is in progress|reindex/i, 'The drawings are still being sorted. Try again in a little while.'],
   [/already running/i, 'A reading is already running.'],
@@ -369,7 +519,7 @@ const REASON_RULES = [
 /** True when some rule above turns this reason into a plain sentence (the sentence then says everything). */
 export function isRecognizedReason(reason) {
   const raw = rawReason(reason);
-  return !!raw && REASON_RULES.some(([re]) => re.test(raw));
+  return !!raw && (ALREADY_PLAIN.test(raw) || REASON_RULES.some(([re]) => re.test(raw)));
 }
 
 /**
@@ -392,8 +542,13 @@ export function rawReason(reason) {
 export function plainReasons(reason) {
   const raw = rawReason(reason);
   if (!raw) return [];
+  // the engineer's note in brackets at the end is not part of the sentence
+  if (ALREADY_PLAIN.test(raw)) return [raw.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)$/, '')];
   const out = [];
-  for (const [re, text] of REASON_RULES) if (re.test(raw) && !out.includes(text)) out.push(text);
+  for (const [re, text] of REASON_RULES) {
+    const m = raw.match(re);
+    if (m && !out.includes(said(text, m))) out.push(said(text, m));
+  }
   return out.length ? out : [FALLBACK_REASON];
 }
 
@@ -444,12 +599,24 @@ export function plainReasonRows(rows) {
   }));
 }
 
-/** "Moving any wall 1 in would change 3 of the 24 items listed." ->"3 of these 24 depend on less than an inch. Check those on site." */
-export function marginLine(sensitivity) {
-  const t = String(sensitivity == null ? '' : sensitivity);
-  const m = t.match(/change\s+(\d+)\s+of\s+(?:the\s+)?(\d+)/i);
-  if (m) return `${m[1]} of these ${m[2]} depend on less than an inch. Check those on site.`;
-  return plain(t).trim();
+/**
+ * The clash list's "could not check" rows: the real reason first. A row the server worded is shown as worded; any other real
+ * reason replaces the generic sentence. Only a raw exception keeps the generic one, with its text behind "More detail".
+ */
+export function clashReasonRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    if (row && row.line) return { what: '', why: row.line, raw: row.line, office: '' };
+    const r = plainReasonRows([row])[0];
+    if (r.why !== FALLBACK_REASON || !r.office || /(?:Error|Exception)\b/.test(String(row && row.why))) return r;
+    return { ...r, why: r.office.charAt(0).toUpperCase() + r.office.slice(1), office: '' };
+  });
+}
+
+/** How many places rest on a distance smaller than the line-up error, in words. The server sends the NUMBER; any text it sends is the
+ *  program's own and is never shown. */
+export function marginLine(n) {
+  if (!Number.isInteger(n) || n < 1) return '';
+  return `${n} of these places ${n === 1 ? 'is' : 'are'} closer than the error of lining the drawings up. Measure ${n === 1 ? 'it' : 'them'} on site.`;
 }
 
 /** 3.5 -> "3 1/2 in", 18 -> "1 ft 6 in", 12 -> "1 ft". Feet and inches, to the nearest half inch. */
@@ -464,13 +631,9 @@ export function lengthWords(inches) {
   return inch === 0 ? `${ft} ft` : `${ft} ft ${frac(inch)} in`;
 }
 
-/** 'FLOOR_2' -> 'Floor 2', 'MEZZANINE' -> 'Mezzanine', '3' -> 'Level 3'. */
+/** 'FLOOR_2' -> '2nd floor', 'MEZZANINE' -> 'Mezzanine': the same name the 3D building gives the floor. */
 export function levelLabel(level) {
-  if (level == null || level === '') return 'No level';
-  const s = String(level).trim();
-  if (/^\d+$/.test(s)) return `Level ${s}`;
-  const t = s.replace(/[_-]+/g, ' ').toLowerCase();
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  return level == null || level === '' ? 'No level' : floorName(level);
 }
 
 function levelRank(level) {
@@ -499,6 +662,141 @@ export function clashTracks(items) {
  * The items for one drawing set and (optionally) one level. A set is always
  * chosen: the two sets are never listed together.
  */
+/** The floor coverage and its common lines for ONE set (a floor of the other set is never shown as this set's). A list whose rows carry
+ *  no track (an older list, or one track) is shown whole. */
+export function coverageFor(clash, set) {
+  const cov = (clash && clash.coverage) || [];
+  const mine = cov.filter((c) => !c.track || !set || c.track === set);
+  const by = clash && clash.coverageCommonByTrack;
+  const common = by && set && Array.isArray(by[set]) ? by[set] : ((clash && clash.coverageCommon) || []);
+  return { coverage: mine, common };
+}
+
+/** What could not be checked for ONE set: that set's own entries plus those that name no set (the standing limits). */
+export function limitsFor(clash, set) {
+  return ((clash && clash.notChecked) || []).filter((r) => !r.track || !set || r.track === set);
+}
+
+/** Which kinds of drawing the app looks for, sheet by sheet: "none found" never stands without it. */
+export function styleNotesFor(clash, set) {
+  return limitsFor(clash, set).filter((r) => r.styleNote);
+}
+
+/** The headline and the count of close places of ONE set. With two sets the server sends one of each per set (the all-sets ones add the two
+ *  sets' counts); a list with one set shows its own as before. */
+export function summaryFor(clash, set) {
+  const s = (clash && clash.summary) || {};
+  const hb = s.headlineByTrack;
+  const sb = s.closeByTrack;
+  return {
+    headline: hb && set ? (typeof hb[set] === 'string' ? hb[set] : '') : (s.headline || ''),
+    closePlaces: sb && set ? (Number.isInteger(sb[set]) ? sb[set] : 0) : (s.closePlaces || 0),
+  };
+}
+
+/** "S-200: 5 concrete shapes could not be read", for ONE set. A list with any of these is not complete. */
+export function unreadFor(clash, set) {
+  const mine = (r) => !r.track || !set || r.track === set;
+  return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
+    places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
+/** How many places have something going through a thing the app could not read or name: counted with the list, never left out. */
+export function openPlaces(clash, set) {
+  return unreadFor(clash, set).places.filter((p) => p.crosses).reduce((n, p) => n + (p.count || 1), 0);
+}
+
+export function floorsFor(clash, set) {
+  return ((clash && clash.floors) || []).filter((f) => !f.track || !set || f.track === set);
+}
+
+/** The one line under the headline: which floors were checked, checked in part, not checked. '' for an older list. */
+export function floorSummaryFor(clash, set) {
+  const hit = ((clash && clash.floorSummary) || []).find((f) => !f.track || !set || f.track === set);
+  return hit ? hit.line : '';
+}
+
+/** The floor lines with equal floors said once; an older list has one line per floor. */
+export function floorGroupsFor(clash, set) {
+  const mine = ((clash && clash.floorGroups) || []).filter((f) => !f.track || !set || f.track === set);
+  return mine.length ? mine : floorsFor(clash, set);
+}
+
+/** "2 floors not checked", or '' when every floor was looked at. */
+export function floorsNotChecked(clash, set) {
+  const n = floorsFor(clash, set).filter((f) => f.status === 'not_checked').length;
+  return n ? `${n} floor${n === 1 ? '' : 's'} not checked` : '';
+}
+
+/** "2 floors checked in part", or '' when no compared floor names a part that was left out (its sleeves, its steel, an unproven line-up). */
+export function floorsInPart(clash, set) {
+  const n = floorsFor(clash, set).filter((f) => f.status === 'partial').length;
+  return n ? `${n} floor${n === 1 ? '' : 's'} checked in part` : '';
+}
+
+/** "1 drawing not compared", or '': a pipe, sleeve or structural plan that no floor line speaks of (its title names no floor the check can place). */
+export function sheetsNotCompared(clash, set) {
+  const n = ((clash && clash.sheetsLeftOut) || []).filter((r) => !r.track || !set || r.track === set).length;
+  return n ? `${n} drawing${n === 1 ? '' : 's'} not compared` : '';
+}
+
+/** The kinds of comparison that were made on ONE set, in words. [] for an older list. */
+export function comparedFor(clash, set) {
+  return ((clash && clash.comparisons) || []).filter((c) => !c.track || !set || c.track === set).flatMap((c) => c.done);
+}
+
+/** The check had pipes and steel to compare, by its own count: a list from before the record of comparisons. */
+const bothSides = (clash) => !!(clash && clash.compared && clash.compared.frames && clash.compared.pipes);
+
+/** The list records no finished comparison of this set: rows with none made (a set that lacks a drawing gets such a row), or no record at
+ *  all (an older list). Nothing found there means nothing. */
+export function neverCompared(clash, set) {
+  const c = (clash && clash.comparisons) || [];
+  if (!c.length && bothSides(clash)) return false;
+  return !c.some((x) => (!x.track || !set || x.track === set) && x.done.length > 0);
+}
+
+/** An older list that does not say what it compared: what is on it stands, but nothing is known about the rest. */
+export function noRecord(clash) {
+  return !((clash && clash.comparisons) || []).length && !bothSides(clash);
+}
+
+/** The words of an empty list of ONE set, `label` being the set's name: never "no problems" about what was not compared, and never
+ *  without the places where a pipe goes through a thing the app could not name (openPlaces): they are listed under it. */
+export function nothingFoundLine(clash, set, label) {
+  const name = String(label || 'drawings').toLowerCase();
+  const spots = openPlaces(clash, set);
+  const see = spots ? ` ${spots === 1 ? 'One place' : `${spots} places`} to check on site ${spots === 1 ? 'is' : 'are'} listed below.` : '';
+  if (nothingCompared(clash)) return `${nothingCompared(clash)}.${see}`;
+  if (noRecord(clash)) return `This list does not say whether the ${name} were compared. Read the drawings again.${see}`;
+  if (neverCompared(clash, set)) {
+    const other = ((clash && clash.comparisons) || []).some((x) => x.track && x.track !== set && x.done.length > 0);
+    return `The ${name} were not compared.${other ? ' Pick the other set above to see its list.' : ' See what was not checked below.'}${see}`;
+  }
+  if (spots) return `Nothing found for certain in the ${name}.${see}`;
+  if (unreadFor(clash, set).lines.length) return `Nothing found in what could be read of the ${name}.`;
+  return floorsNotChecked(clash, set) || floorsInPart(clash, set) || sheetsNotCompared(clash, set) ? `Nothing found in what was checked of the ${name}.` : `${LABELS.noProblems} of the ${name}.`;
+}
+
+/** The list a person sees first: without the places the server put under "more", until they ask for them. */
+export function firstPlaces(items, all) {
+  const list = items || [];
+  const first = list.filter((i) => !i.more);
+  return all || !first.length ? list : first;
+}
+
+/** Every place of a list, the ones a folded line holds in its stead: what the counts count. */
+export function everyPlace(items) {
+  return (items || []).flatMap((i) => (i.places && i.places.length ? i.places : [i]));
+}
+
+/** "See the 5 places" / "Hide the places" on a line that holds several; '' on any other. */
+export function placesTap(item, open) {
+  const n = item && item.places ? item.places.length : 0;
+  if (!n) return '';
+  return open ? 'Hide the places' : `See the ${n} places`;
+}
+
 export function filterClash(items, { track, level } = {}) {
   return (items || []).filter((i) => (!track || i.track === track)
     && (!level || i.level === level));
@@ -507,10 +805,13 @@ export function filterClash(items, { track, level } = {}) {
 export function countClash(items) {
   let flags = 0;
   let within = 0;
-  for (const i of items || []) {
-    if (i.status === CLASH_STATUS.withinTolerance) within += 1; else flags += 1;
+  let diffs = 0;
+  for (const i of everyPlace(items)) {
+    if (i.status === CLASH_STATUS.withinTolerance) within += 1;
+    else if (i.status === CLASH_STATUS.planDifference) diffs += 1;
+    else flags += 1;
   }
-  return { flags, withinTolerance: within };
+  return { flags, withinTolerance: within, planDifferences: diffs };
 }
 
 function plural(n, one, many) {
@@ -522,39 +823,126 @@ export function toCheckLine(flags) {
   return flags > 0 ? `${flags} to check` : 'Nothing to check';
 }
 
-/** Where an item is, in words: its floor and the place, without the drawing sheet (that is a detail). */
-export function whereWords(item) {
-  const where = plain(item && item.where)
-    .replace(/,?\s*\bsheets?\s+[A-Z0-9][A-Z0-9.\-]*/gi, '')
+// The number of a drawing: letters, a dash or not, and three figures or more ("S-101.00"). "D-1" and "HD4" are marks of a part.
+const SHEET = '[A-Z]{1,3}-?\\d{3,}(?:\\.\\d+)?';
+
+/** The place on the floor, when the server named one: without the drawing's number, the floor again, or the set. */
+export function placeWords(item) {
+  const level = String((item && item.level) || '');
+  return plain(String((item && item.where) || '').replace(/\((?:filed|post_co)\)/gi, ''))
+    .replace(new RegExp(`,?\\s*(?:\\bsheets?\\s+[A-Z0-9][A-Z0-9.\\-]*|\\b${SHEET})`, 'gi'), '')
+    .split(level || '\n').join('')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
-  return [levelLabel(item && item.level), where].filter(Boolean).join(', ');
 }
 
-/** "Duct D-1 meets Beam B-4". */
+/** Where an item is, in words: its floor and the place. */
+export function whereWords(item) {
+  // a room's figure stays with its unit on a narrow screen (no-break space)
+  if (item && item.place) return plain(item.place).replace(/(\d) (SF|LF)\b/g, '$1\u00a0$2');
+  // no level is not a place: a line over several floors says its floors ("Floors 2 to 7"), never "No level"
+  const level = item && item.level ? levelLabel(item.level) : '';
+  const words = [level, placeWords(item)].filter(Boolean).join(', ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** "S-101.00 SW 1 (shear wall)" -> "shear wall SW 1"; "P-201.00 vent pipe" -> "a vent pipe". What it does not know stays as it is. */
+function plainThing(label) {
+  const t = plain(label).trim().replace(new RegExp(`^(?:${SHEET}\\s*,?\\s+)+`), '');
+  if (/^stacks?$/i.test(t)) return 'pipes going up through the floors';
+  const pipe = /^([a-z][a-z &/]*) pipes?$/i.exec(t);
+  if (pipe) return `${/^[aeiou]/i.test(pipe[1]) ? 'an' : 'a'} ${pipe[1].toLowerCase()} pipe`;
+  const wall = /^(.*?)\s*\(?\b((?:concrete )?shear wall|braced frame)\b\)?\s*(.*)$/i.exec(t);
+  if (!wall) return t;
+  const kind = wall[2].toLowerCase().replace('braced frame', 'steel brace');
+  return `${kind}${wall[1] ? ` ${wall[1]}` : ''}${/hold-down/i.test(wall[3]) ? ' (its tied-down end)' : ''}`;
+}
+
+/** "Shear wall SW 1 meets a vent pipe". */
 export function meetsLine(item) {
-  const a = plain(item && item.a).trim();
-  const b = plain(item && item.b).trim();
-  if (a && b) return `${a} meets ${b}`;
-  return a || b || 'Two things on the drawings meet';
+  if (item && item.title) return plain(item.title);
+  const a = plainThing(item && item.a);
+  const b = plainThing(item && item.b);
+  const line = a && b ? `${a} meets ${b}` : a || b || 'Two things on the drawings meet';
+  return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
-/** The lines under an item's "Details" tap. Only what the server sent. */
+/** Two drawings that put one pipe in two places, as a sentence; '' when the server's note is not that. */
+export function disagreeLine(item) {
+  const m = /^(\S+) drawn ([\d.]+) in off its stack position on (\S+?);/.exec(String((item && item.note) || ''));
+  if (!m) return '';
+  const ft = Math.round(Number(m[2]) / 12);
+  const far = Number(m[2]) >= 12 ? `about ${ft} ft` : lengthWords(Number(m[2]));
+  return `Pipe ${m[1]} is drawn ${far} away from where the other floors show it. See drawing ${m[3]}.`;
+}
+
+// The part of a place's note that its lines and its detail do not say already ('' when they say all of it).
+function noteLeft(i) {
+  let note = plain(i.note);
+  if (!i.title) return note;
+  const said = [...(i.story || []).map(plain), ...(i.detail || []).flatMap((d) => [`${d.label}: ${plain(d.value)}`, plain(d.value)]), i.title, plain(i.place)]
+    .map((t) => String(t || '').trim().replace(/[.]+$/, '')).filter((t) => t.length > 2).sort((a, b) => b.length - a.length);
+  for (const t of said) note = note.split(t).join(' ');
+  note = note.replace(/\s+/g, ' ').replace(/(?:\s*[.;:,])+(?=\s|$)/g, '.').replace(/^[.\s]+/, '').trim();
+  return note.split(/\s+/).filter((w) => /[a-z]{2}/i.test(w)).length >= 3 ? note : '';
+}
+
+/** The lines under an item's "Details" tap. Only what the server sent, and none of the engineers' own working notes. */
 export function itemDetails(item) {
   const rows = [];
   const i = item || {};
-  if (i.where) rows.push({ label: 'Where', value: plain(i.where) });
-  if (i.overlapIn != null) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
-  if (i.sheets && i.sheets.length) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
+  if (i.title && i.detail && i.detail.length) {
+    for (const d of i.detail) rows.push({ label: d.label, value: plain(d.value) });
+  }
+  if (i.title && i.perFloor && i.perFloor.length) {
+    for (const p of i.perFloor) rows.push({ label: `Floor ${p.floor}${p.sheet ? ` (${p.sheet})` : ''}`, value: plain(p.text) });
+  }
+  const c = i.counts || {};
+  const pipes = [c.runs > 0 ? `${c.runs} running across` : '', c.risers > 0 ? `${c.risers} going up` : ''].filter(Boolean).join(', ');
+  if (i.where && !i.title) rows.push({ label: 'Where', value: whereWords(i) });
+  if (pipes && !i.title) rows.push({ label: 'Pipes here', value: pipes });
+  if (i.overlapIn != null && i.overlapIn > 0) rows.push({ label: 'How far they overlap', value: lengthWords(i.overlapIn) });
+  if (i.sheets && i.sheets.length && !rows.some((r) => r.label === 'Sheets')) rows.push({ label: 'Drawings', value: i.sheets.join(', ') });
   if (i.basis) rows.push({ label: 'Based on', value: plain(i.basis) });
-  if (i.note) rows.push({ label: 'Note', value: plain(i.note) });
+  if (i.sizeConfirmed === false) rows.push({ label: 'Pipe size', value: 'Not known. This goes by where the middle of the pipe is.' });
+  if (i.typical && i.typical.length > 1) rows.push({ label: 'Same on several floors', value: `One drawing for floors ${i.typical.join(', ')}. It is listed once for each floor.` });
+  const note = noteLeft(i);
+  if (note && !/^flag for engineer|\bmargins?\b|->/i.test(i.note)) rows.push({ label: 'Note', value: note });
   return rows;
+}
+
+/** "To check: 1st floor 6, 2nd floor 8.": they add up to the number on the card. */
+export function floorsLine(groups) {
+  const some = (groups || []).filter((g) => g.flags);
+  return some.length ? `To check: ${some.map((g) => `${g.label.replace(/^[A-Z]/, (c) => c.toLowerCase())} ${g.flags}`).join(', ')}.` : '';
+}
+
+/** "1st floor: 4 for an engineer, 3 to check on site". A group that is no floor has its count in its own name. */
+export function floorCount(g) {
+  const n = [g.flags ? `${g.flags} for an engineer` : '', g.fine ? `${g.fine} to check on site` : '', g.differ ? `${g.differ} where the plans differ` : ''].filter(Boolean).join(', ');
+  return n ? `${g.label}: ${n}` : g.label;
 }
 
 /**
  * Items grouped by floor, lowest floor first; inside a floor the ones to check
- * come first. [{ level, label, items }]
+ * come first. [{ level, label, flags, fine, items }]. `building`: the floors of the 3D building from the bottom up, when it is there: it
+ * knows where a mezzanine really is. `every`: the whole list when `items` are only its first places, so that a heading says of how many.
  */
-export function groupByFloor(items) {
+export function groupByFloor(items, building = [], every) {
+  if ((items || []).length && items.every((i) => i.title)) {
+    // PLACES: engineer items first, then the ones to check on site; no floor headings (each place lists its own floors)
+    const eng = items.filter((i) => i.status === CLASH_STATUS.flag);
+    const site = items.filter((i) => i.status === CLASH_STATUS.withinTolerance);
+    const diff = items.filter((i) => i.status === CLASH_STATUS.planDifference);
+    // a heading over the first few says of how many: the rest are under "More places"
+    const count = (shown, status) => {
+      const n = everyPlace(shown).length;
+      const of = everyPlace((every || items).filter((i) => i.status === status)).length;
+      return of > n ? `${n} of ${of}` : `${n}`;
+    };
+    return [eng.length ? { level: null, label: `Needs an engineer (${count(eng, CLASH_STATUS.flag)})`, items: eng } : null,
+            site.length ? { level: null, label: `Check on site (${count(site, CLASH_STATUS.withinTolerance)})`, items: site } : null,
+            diff.length ? { level: null, label: `Where the plans differ (${count(diff, CLASH_STATUS.planDifference)})`, items: diff } : null].filter(Boolean);
+  }
   const by = new Map();
   for (const it of items || []) {
     const key = it.level == null ? '' : it.level;
@@ -562,11 +950,14 @@ export function groupByFloor(items) {
     by.get(key).push(it);
   }
   const keyed = [...by.keys()].filter((k) => k !== '');
-  const order = sortLevels(keyed);
+  const order = keyed.every((k) => building.includes(k)) ? [...keyed].sort((a, b) => building.indexOf(a) - building.indexOf(b)) : sortLevels(keyed);
   if (by.has('')) order.push('');
   return order.map((k) => ({
     level: k === '' ? null : k,
     label: k === '' ? 'Floor not stated' : levelLabel(k),
+    flags: countClash(by.get(k)).flags,
+    fine: countClash(by.get(k)).withinTolerance,
+    differ: countClash(by.get(k)).planDifferences,
     items: [...by.get(k)].sort((x, y) => (x.status === CLASH_STATUS.flag ? 0 : 1) - (y.status === CLASH_STATUS.flag ? 0 : 1)),
   }));
 }
@@ -585,8 +976,11 @@ export function pageGroups(groups, limit) {
 
 // ── the 3D model ─────────────────────────────────────────────────────────────
 
+// A name the program gave ("wall_stud_line", "duct-run") becomes words. A dash the drawings or a sentence print is part of
+// what is said: "floors 4-6", "S-110.00" and "W-15" stay as they are.
 function humanize(s) {
-  const t = String(s || '').replace(/[_-]+/g, ' ').trim();
+  const raw = String(s || '').replace(/_+/g, ' ').trim();
+  const t = /^[a-z]+(?:-[a-z]+)+$/.test(raw) ? raw.replace(/-/g, ' ') : raw;
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
 }
 
@@ -617,6 +1011,7 @@ export function plainPart(extras) {
 /**
  * What a failed request means for a part of the screen:
  *   offline      the request never reached a server
+ *                (one that ran out of time is not that: the server may be up and still counting)
  *   unavailable  404: the route is not on the server yet. NOT an error.
  *   forbidden    403: the server refuses this account
  *   failed       anything else, with a retry
@@ -630,6 +1025,7 @@ export function classifyFailure(error) {
     return { state: 'failed', status: status || null };
   }
   const bare = error ? { code: error.code, message: error.message, request: error.request } : null;
+  if (bare && (/^(?:ECONNABORTED|ETIMEDOUT)$/.test(bare.code || '') || /timeout|timed out/i.test(bare.message || ''))) return { state: 'failed', status: null, slow: true };
   return { state: isOfflineError(bare) ? 'offline' : 'failed', status: null };
 }
 
@@ -647,16 +1043,14 @@ export const PLAN_READING_TAKES = 'up to an hour and a half';
 function dateWords(iso) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, true);
 }
 
 /** "Dec 15" (this year) or "Dec 15, 2025"; null when there is no usable date. `now` is for tests. */
 export function shortDate(iso, now = new Date()) {
   const d = new Date(iso);
   if (!iso || Number.isNaN(d.getTime())) return null;
-  const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' }
-    : { month: 'short', day: 'numeric', year: 'numeric' });
+  return monthDay(d, d.getFullYear() !== now.getFullYear());
 }
 
 /**
@@ -839,12 +1233,10 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     return { label, action: 'run', disabled: false, why: '' };
   };
   if (r.running) {
-    const left = r.etaLine ? ` ${r.etaLine.charAt(0).toUpperCase()}${r.etaLine.slice(1)}.` : '';
+    // How far it is and how long it takes is the run's to say (readingProgress.js): one bar, one time.
     return {
-      kind: 'reading', title: 'Reading the drawings now',
-      body: r.total > 0 ? `${r.done} of ${r.total} sheets read.${left}` : 'Getting started. This can take a few minutes to show progress.',
-      note: 'You can leave this screen and come back. The reading keeps going.',
-      fraction: r.fraction, button: null,
+      kind: 'reading', title: 'Reading the drawings now', body: 'Getting how far it is.',
+      note: 'You can leave this screen and come back. The reading keeps going.', button: null,
     };
   }
   if (r.queued) {
@@ -905,9 +1297,15 @@ export function updateButton(hero) {
  * a whole plain sentence (never cut: the screen wraps it), the note is "Updated Dec 15" or '',
  * and `detail` is the server's own words, kept for the "More detail" tap.
  */
-function notReady(reason, finished) {
+// The drawings WERE read, and nothing of this kind is stored: that is not "waiting". What is true then, by what is missing.
+const NOTHING_CAME = {
+  model: 'Cannot be made from these drawings. No walls, structure, rooms or pipes could be read from them. '
+    + 'If the floor plans are not in this job, add them and read the drawings again. Otherwise ask the office.',
+  problems: 'The last reading made no list of problems. Read the drawings again, or ask the office.',
+};
+function notReady(reason, finished, kind) {
   const plainLine = plainReason(reason);
-  if (isNotReadReason(reason)) return { tone: 'idle', badge: NOT_READ_BADGE };
+  if (isNotReadReason(reason)) return finished ? { tone: 'stop', permanent: true, badge: NOTHING_CAME[kind] } : { tone: 'idle', badge: NOT_READ_BADGE };
   const perm = finished ? permanentReason(reason) : null;
   if (perm) return { tone: 'stop', permanent: true, badge: `Cannot be made from these drawings. ${perm.why} ${perm.next}` };
   return { tone: 'stop', badge: `Not ready yet: ${plainLine}` };
@@ -936,6 +1334,20 @@ function itemWords(n) {
   return `${n} ${n === 1 ? 'item' : 'items'}`;
 }
 
+/** The walls of a set without wall layers, floor by floor, as the server words them (the downloads print the same
+ * words): the length, who confirmed it or why there is none yet, and what was left out. */
+export function wallFloorLines(data) {
+  const floors = data && data.walls && Array.isArray(data.walls.floors) ? data.walls.floors : [];
+  return floors.map((f) => [f.line, f.left_out, f.check].filter(Boolean).join(' ')).filter(Boolean);
+}
+
+/** What the finished numbers are: read by the app, checked by a person, never one word for both. */
+function foundWords(checked, person) {
+  if (!person) return `${itemWords(checked)} read from the drawings`;
+  if (person >= checked) return `${itemWords(checked)} checked by a person`;
+  return `${itemWords(checked - person)} read from the drawings, ${person} checked by a person`;
+}
+
 export function quantitiesCard({ load, reading, now, takeoff }) {
   if (load !== 'ok') {
     const b = loadBadge(load);
@@ -952,41 +1364,56 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const when = shortDate(r.updatedAt, now);
   const note = when ? `Updated ${when}` : '';
   const t = takeoff || { load: 'unavailable', data: null };
-  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was checked...', note, canOpen: true };
+  if (t.load === 'loading') return { tone: 'wait', badge: 'Counting what was read...', note, canOpen: true };
   const d = t.load === 'ok' && t.data && typeof t.data === 'object' ? t.data : null;
   const checked = d ? Math.max(0, Math.floor(Number(d.checked) || 0)) : null;
   const left = d ? Math.max(0, Math.floor(Number(d.not_checked) || 0)) : null;
   if (checked === null) {
     // The counts could not be had: say only what is known. Nothing here is promised as checked.
-    return { tone: 'idle', badge: 'The list can be downloaded. It shows each item and whether it was checked.', note, canOpen: true };
+    if (t.load === 'failed' || t.load === 'offline') {
+      return { tone: 'idle', note, canOpen: true, retry: true,
+               badge: t.load === 'offline' ? 'You are offline, so the counts could not be loaded.'
+                 : 'The counts could not be loaded just now. Tap "Try again". The list can still be downloaded.' };
+    }
+    return { tone: 'idle', badge: 'The list can be downloaded. It says how each number was found, or that it is not finished.', note, canOpen: true };
   }
   const leftOut = leftOutList(d, left);
+  const person = Math.min(checked, Math.max(0, Math.floor(Number(d.checked_by_person) || 0)));
+  const byPerson = person ? ` ${person} of them ${person === 1 ? 'was' : 'were'} checked by a person.` : '';
   // One plain line per trade, each comparing like with like (types of types, rooms of rooms): from the server.
   const lines = tradeLines(d);
+  const wallLines = wallFloorLines(d);
   if (lines.length) {
     const anyCounted = d.by_trade.some((t) => t && Number(t.counted) > 0);
+    // a count that is "at least" is still a count: the list above shows it
+    const atLeast = d.by_trade.some((t) => t && Number(t.at_least) > 0);
+    if (!anyCounted && atLeast) {
+      return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
+               badge: 'No count is final yet. The ones that say "at least" are what could be read so far.'
+                 + `${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
+    }
     if (!anyCounted) {
-      return { tone: 'warn', canOpen: true, note, leftOut, lines,
+      return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
                badge: 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
     }
     if (left === 0 && checked > 0 && lines.every((l) => !/ left out| not counted|could not be matched|nothing could be counted/i.test(l))) {
-      return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut, lines };
+      return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut, lines, wallLines };
     }
-    return { tone: 'warn', canOpen: true, note, leftOut, lines,
+    return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
              badge: `Part of this could be counted. The lines below say how much, trade by trade.${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
   }
   if (checked === 0) {
     return { tone: 'warn', canOpen: true, note, leftOut,
-             badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
+             badge: left === 0 ? 'Nothing could be counted from these drawings. No tags, rooms or lists to count were found in them.'
                : 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
   }
-  if (left === 0) return { tone: 'ready', badge: `Ready: ${itemWords(checked)} checked`, note, canOpen: true, leftOut };
+  if (left === 0) return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut };
   const total = checked + left;
   // "Ready" is only for a list that is whole. Most of it left out is said first, in plain words.
   const badge = checked * 2 < total
     ? `Only some items could be counted: ${checked} counted, ${left} left out (rooms, tags and sheets, one by one). Open "What was left out" below to see what is missing and why.`
     : `${itemWords(checked)} counted. ${left} more (rooms, tags and sheets, one by one) were left out. Open "What was left out" below to see which and why.`;
-  return { tone: 'warn', badge, note, canOpen: true, leftOut };
+  return { tone: 'warn', badge: `${badge}${byPerson}`, note, canOpen: true, leftOut };
 }
 
 /**
@@ -1039,7 +1466,7 @@ export function downloadsWhy({ online, load, running }) {
  * way; a reading that gave nothing usable is a neutral note, never the success green.
  */
 export function readingTone({ quantities, model, problems }) {
-  const usable = (c) => !!(c && c.canOpen && (c.tone === 'ready' || c.tone === 'none' || c.tone === 'warn')
+  const usable = (c) => !!(c && c.canOpen && ['ready', 'none', 'info', 'warn'].includes(c.tone)
     && !/^Nothing could be/.test(c.badge || '') && !/^The list can be downloaded/.test(c.badge || ''));
   return usable(quantities) || usable(model) || usable(problems) ? 'ready' : 'info';
 }
@@ -1047,7 +1474,7 @@ export function readingTone({ quantities, model, problems }) {
 export function modelCard({ load, model, now, finished }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
   if (model.status !== 'ready') {
-    return { ...notReady(model.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(model.reason), canOpen: false };
+    return { ...notReady(model.reason || NOT_READ_REASON, finished, 'model'), note: '', detail: detailOf(model.reason), canOpen: false };
   }
   const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
   const when = shortDate(model.madeOn || dates[dates.length - 1], now);
@@ -1056,18 +1483,73 @@ export function modelCard({ load, model, now, finished }) {
            detail: model.note ? officeText(model.note) : '', canOpen: true };
 }
 
+/** What an item rests on, in words. The server sends the sheets and titles of its pair (or, for an older row, a line). */
+export function basisWords(b) {
+  if (!b) return '';
+  if (typeof b !== 'object') return String(b);
+  const sheets = (v) => (Array.isArray(v) ? v : [v]).filter(Boolean).map(String).join(', ');
+  return [sheets(b.s) ? `Structure: ${sheets(b.s)}` : '', sheets(b.p) ? `Pipes: ${sheets(b.p)}` : ''].filter(Boolean).join('. ');
+}
+
+/** "Nothing was compared: ..." when the check had nothing on one side and the list records no comparison at all, else ''. */
+export function nothingCompared(clash) {
+  if (((clash && clash.comparisons) || []).some((c) => c.done.length)) return '';
+  const got = clash && clash.compared;
+  if (got && !(got.frames && got.pipes)) {
+    const missing = [!got.pipes && 'no plumbing plans', !got.frames && 'no steel walls or braces'].filter(Boolean);
+    return `${LABELS.nothingCompared}: ${missing.join(' and ')} were read`;
+  }
+  return clash && clash.noFloorChecked ? `${LABELS.nothingCompared}: no floor could be checked` : '';
+}
+
+/** Under an empty list of ONE set: what was compared, or that the list proves nothing. */
+export function emptyClashLine(clash, set) {
+  const done = comparedFor(clash, set);
+  if (done.length) return `Compared: ${done.map(plain).join('; ')}.`;
+  return bothSides(clash) ? LABELS.comparedLine : LABELS.comparedUnknown;
+}
+
 /** `set`: the chosen drawing set; the count is for that set only. */
 export function problemsCard({ load, clash, set, now, finished }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
-    return { ...notReady(clash.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
+    // Written for the reader already: shown as it is, never reworded into a general "not ready".
+    if (String(clash.reason || '').startsWith(LABELS.nothingCompared)) {
+      return { tone: 'warn', badge: clash.reason, note: '', canOpen: false, count: 0 };
+    }
+    return { ...notReady(clash.reason || NOT_READ_REASON, finished, 'problems'), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
   const { flags } = countClash(mine);
   const when = shortDate(clash.computedAt, now);
   const note = when ? `Updated ${when}` : '';
-  if (mine.length === 0) return { tone: 'none', badge: 'None found', note, canOpen: true, count: 0 };
-  return { tone: flags > 0 ? 'warn' : 'none', badge: toCheckLine(flags), note, canOpen: true, count: flags };
+  // concrete the app could not read is said beside the count: the list is never shown as complete or clean over it
+  const styles = styleNotesFor(clash, set);
+  const unread = [floorsNotChecked(clash, set), unreadFor(clash, set).lines.length ? 'some concrete not read' : '',
+    styles.some((r) => r.styleNote === 'not looked') ? 'some shapes not looked at' : ''].filter(Boolean).join(', ');
+  const beside = (badge) => [badge, unread].filter(Boolean).join(', ');
+  // a place where a pipe goes into something the app could not name is counted beside the list, never left to an empty list
+  const spots = openPlaces(clash, set);
+  const toSee = spots ? `${spots} ${mine.length ? 'more ' : ''}place${spots === 1 ? '' : 's'} to check on site` : '';
+  if (mine.length === 0) {
+    if (neverCompared(clash, set)) return { tone: 'warn', badge: [nothingCompared(clash) || (noRecord(clash) ? 'Not known what was compared' : 'These drawings were not compared'), toSee].filter(Boolean).join(', '), note, canOpen: true, count: 0 };
+    const part = floorsInPart(clash, set) || (floorsNotChecked(clash, set) ? '' : sheetsNotCompared(clash, set));
+    const open = unread || toSee || part;
+    // Never the green of "all good": an empty list only speaks for what the app could check.
+    return { tone: open ? 'warn' : 'info', badge: beside([open ? 'Nothing found yet' : LABELS.noProblems, toSee, part].filter(Boolean).join(', ')),
+      note: [note, styles.length ? 'Shapes in a drawing style the app does not know are not listed' : ''].filter(Boolean).join('. '), canOpen: true, count: 0 };
+  }
+  if (mine.every((i) => i.title)) {
+    // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
+    const { withinTolerance, planDifferences } = countClash(mine);
+    const parts = [flags ? `${flags} for an engineer` : '', withinTolerance ? `${withinTolerance} to check on site` : '',
+                   planDifferences ? `${planDifferences} where the plans differ` : ''].filter(Boolean);
+    if (toSee) parts.push(toSee);
+    return { tone: 'warn', badge: beside(parts.join(', ')), note, canOpen: true, count: flags };
+  }
+  const { withinTolerance: site } = countClash(mine);
+  const plain_ = [flags ? toCheckLine(flags) : '', site ? `${site} to check on site` : ''].filter(Boolean).join(', ');
+  return { tone: 'warn', badge: beside([plain_, toSee].filter(Boolean).join(', ')), note, canOpen: true, count: flags };
 }
 
 // ── the takeoff ──────────────────────────────────────────────────────────────

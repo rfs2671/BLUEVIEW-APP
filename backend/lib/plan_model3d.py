@@ -51,6 +51,7 @@ glyph pass calls with its page opener while the PDFs are on disk.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -60,6 +61,8 @@ from collections import defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from lib import plan_parts as PARTS
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +83,10 @@ RECORD_DOORS = "model3d_doors"
 #: "door") are drawn at a gap in the walls only where the plan draws a swing there; a gap with no swing and no
 #: wall drawn across it is an "opening". Both come from the page's own drawing (`door_rows`), stored in this
 #: collection; a project whose pass ran before this has walls drawn the new way and no doors until it runs again.
-MODEL_VERSION = 4
+#: 5 (2026-12-24): a storey row records whether its position is proven, and so does every row drawn on it.
+MODEL_VERSION = 5
+#: a storey row from before this version says nothing of whether its position is proven
+PROOF_VERSION = 5
 
 TRACK_LABELS = {"filed": "Filed set", "post_co": "Owner's set after the CO"}
 
@@ -114,7 +120,7 @@ COLOURS: Dict[str, Tuple[float, float, float, float]] = {
 WALL_UNTYPED = (0.80, 0.80, 0.80, 1.0)
 
 #: the structural elements this module draws as SOLIDS level to level
-SOLID_STRUCTURE = ("shear_wall", "braced_frame", "bearing_wall", "post")
+SOLID_STRUCTURE = ("shear_wall", "braced_frame", "bearing_wall", "post", "column")
 #: and as FLAT outlines at the level line (no depth in any stored row)
 FLAT_STRUCTURE = ("beam", "header", "joist_bay", "hold_down")
 
@@ -256,6 +262,29 @@ def verified_stair_scales(stair_rows: Sequence[dict]) -> Dict[str, set]:
 # levels: printed marks only
 # ══════════════════════════════════════════════════════════════════════════
 
+#: the floors under the ground, by the word a drawing prints. The rest of the app files a basement under CELLAR; here each is a floor of its own.
+_UNDER = (("SUB_CELLAR", r"SUB[\s-]*CELLAR", "Sub-cellar"), ("SUB_BASEMENT", r"SUB[\s-]*BASEMENT", "Sub-basement"),
+          ("CELLAR", r"(?<!SUB)(?<!SUB[\s-])CELLAR", "Cellar"), ("BASEMENT", r"(?<!SUB)(?<!SUB[\s-])BASEMENT", "Basement"))
+_UNDER_LABEL = {tok: label for tok, _rx, label in _UNDER}
+
+
+def _under_name(text: Any) -> Optional[str]:
+    """The ONE floor under the ground a name or a sheet's title names, by its own word; None when it names none, two, or a floor above as well."""
+    t = str(text or "").upper()
+    hit = [tok for tok, rx, _label in _UNDER if re.search(rx, t)]
+    if len(hit) != 1:
+        return None
+    from lib.plans.level_suggestion import tokens_in
+    return hit[0] if set(tokens_in(t)[0]) <= {"CELLAR", "SUB_CELLAR"} else None
+
+
+def level_words(level: Any) -> str:
+    """A level's name, as a person reads it: "1st Floor", "Sub-cellar", "Basement"."""
+    from lib.plan_floor_to_floor import level_label
+    from lib.plans.level_suggestion import LABELS
+    return _UNDER_LABEL.get(str(level)) or level_label(level) or LABELS.get(level, str(level))
+
+
 def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     """{"ok": True, "levels": {token: {bottom, top, bottom_mark, top_mark,
     first_storey_from_datum}}, "marks": [...], "sheet": str, "basis": str} or
@@ -269,15 +298,20 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
     level of its own (ruling 48: "BASE PLANE to SECOND FLOOR", named as
     printed), and from nothing otherwise."""
     if not level_record:
-        return {"ok": False, "reason": "no level marks are printed in the project's drawings "
-                                       "(no section prints two named levels with elevations)"}
+        return {"ok": False, "reason": "no level marks with elevations could be read in the project's drawings (it takes a section that "
+                                       "prints the elevation of two named floors; heights between floors alone are not enough)"}
     p = level_record.get("payload") or {}
     if p.get("why"):
         return {"ok": False, "reason": "the printed level marks do not agree: " + str(p["why"])}
     marks = [m for m in p.get("levels") or [] if m.get("elevation_ft") is not None]
     if len(marks) < 2:
         return {"ok": False, "reason": "fewer than two level marks are printed"}
-    marks = sorted(marks, key=lambda m: float(m["elevation_ft"]))
+    marks = sorted((dict(m) for m in marks), key=lambda m: float(m["elevation_ft"]))
+    for i, m in enumerate(marks):
+        own = _under_name(m.get("name"))
+        # (a sub-cellar mark right under the 2nd floor is the lowest mark of a first storey, not a floor)
+        if own and (m.get("token") or (i + 1 < len(marks) and marks[i + 1].get("token") != "FLOOR_2")):
+            m["token"] = own
     sheet = str(level_record.get("sheet_number") or level_record.get("file_name") or "a section")
     out: Dict[str, Dict[str, Any]] = {}
     # a pair the section could not state (a printed level between them was not read): the lower level's
@@ -299,6 +333,7 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
             gapped[tok] = {"bottom": float(m["elevation_ft"]), "why": cut[m.get("name")]}
             continue
         out[tok] = {"bottom": float(m["elevation_ft"]), "top": float(nxt["elevation_ft"]),
+                    **({"datum": True} if str(m.get("name") or "") in NOT_A_STOREY else {}),
                     "bottom_mark": _mark_text(m), "top_mark": _mark_text(nxt),
                     "first_storey_from_datum": False}
     first = marks[0]
@@ -314,6 +349,7 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
             "sheet": sheet, "basis": basis, "gapped": gapped, "unplaced": unplaced}
 
 
+from lib.plan_isolation import sheet_failed
 from lib.plan_floor_to_floor import NOT_A_STOREY  # noqa: E402
 
 
@@ -359,6 +395,14 @@ def printed_wall_heights(records: Iterable[dict]) -> Dict[str, Any]:
 # geometry -> meshes
 # ══════════════════════════════════════════════════════════════════════════
 
+def _facing(p, q, r, n) -> float:
+    """(q - p) x (r - p) . n: above 0 when the triangle p, q, r faces along `n`. Plain arithmetic: numpy on three
+    numbers at a time was most of the time a real model took to build."""
+    ux, uy, uz = q[0] - p[0], q[1] - p[1], q[2] - p[2]
+    vx, vy, vz = r[0] - p[0], r[1] - p[1], r[2] - p[2]
+    return (uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2]
+
+
 class Mesh:
     """Triangles of one element: positions (n,3) float32, normals, indices."""
     __slots__ = ("pos", "nrm", "idx")
@@ -370,9 +414,7 @@ class Mesh:
 
     def quad(self, a, b, c, d, n):
         """A quad whose triangles face along `n` (winding fixed to it)."""
-        u = np.subtract(b, a)
-        v = np.subtract(c, a)
-        if float(np.dot(np.cross(u, v), n)) < 0:
+        if _facing(a, b, c, n) < 0:
             a, b, c, d = d, c, b, a
         k = len(self.pos)
         for p in (a, b, c, d):
@@ -409,8 +451,7 @@ class Mesh:
             for i in range(sides):
                 a, b = c + 1 + i, c + 1 + (i + 1) % sides
                 tri = (c, a, b)
-                p0, p1, p2 = (np.array(self.pos[j]) for j in tri)
-                if float(np.dot(np.cross(p1 - p0, p2 - p0), (0, ny, 0))) < 0:
+                if _facing(self.pos[tri[0]], self.pos[tri[1]], self.pos[tri[2]], (0, ny, 0)) < 0:
                     tri = (c, b, a)
                 self.idx += list(tri)
 
@@ -424,8 +465,7 @@ class Mesh:
                 self.nrm.append((0, ny, 0))
             for i in range(1, n - 1):
                 tri = (k, k + i, k + i + 1)
-                p0, p1, p2 = (np.array(self.pos[j]) for j in tri)
-                if float(np.dot(np.cross(p1 - p0, p2 - p0), (0, ny, 0))) < 0:
+                if _facing(self.pos[tri[0]], self.pos[tri[1]], self.pos[tri[2]], (0, ny, 0)) < 0:
                     tri = (k, k + i + 1, k + i)
                 self.idx += list(tri)
 
@@ -457,11 +497,40 @@ def _signed_volume(m: Mesh) -> float:
 # the GLB file (standard library + numpy)
 # ══════════════════════════════════════════════════════════════════════════
 
+#: A shape is stored in its own box, 0 to 1 a side, on a grid of this many steps: on a 100 ft long part a step is
+#: 0.03 mm, so the most a point moves is half that (test_plan_model3d_small_file measures it on every part).
+SHAPE_GRID = 1 << 20
+#: decimals (feet) of a part's place and size in the file: 0.0002 mm at most
+PLACE_DECIMALS = 6
+#: two parts are one shape when no point of either would move by more than this (feet: 0.03 mm). Two pipes of one kind
+#: differ by the last digits of their arithmetic, never by more
+SAME_SHAPE_FT = 1e-4
+
+
+def shape_of(m: Mesh) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[float], List[float]]:
+    """(positions, normals, indices, place, size): the mesh in its own box, so that place + positions * size is the
+    mesh again. Two walls of any length are then the SAME shape, stored once, each node carrying its place and size
+    (plain glTF translation and scale: every viewer reads it, and positions stay 32-bit floats because the app's own
+    viewer moves them into feet in place, which whole-number positions would not survive). An axis the mesh is flat
+    on keeps size 1: a size of 0 would leave the part without a facing."""
+    pos = np.array(m.pos, dtype=float)
+    lo = np.round(pos.min(0), PLACE_DECIMALS)
+    size = np.round(pos.max(0) - lo, PLACE_DECIMALS)
+    size[size <= 0] = 1.0
+    q = np.round((pos - lo) / size * SHAPE_GRID) / SHAPE_GRID
+    # a viewer divides a normal by the size: multiplied here, so that it comes back the way it was
+    n = np.array(m.nrm, dtype=float) * size
+    n /= np.maximum(np.sqrt((n * n).sum(1, keepdims=True)), 1e-12)
+    n = np.round(n * SHAPE_GRID) / SHAPE_GRID
+    idx = np.array(m.idx, dtype="<u2" if len(m.pos) < 65536 else "<u4")
+    return (q + 0.0).astype("<f4"), (n + 0.0).astype("<f4"), idx, [float(v) for v in lo], [float(v) for v in size]
+
+
 def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
               extras: Dict[str, Any]) -> bytes:
     """glTF 2.0 binary: one node per element (name and extras say what it is),
     grouped under one "LAYER <kind>" node per kind, one material per kind.
-    Units feet; X east, Y up (the printed elevation), Z south."""
+    Units feet; X east, Y up (the printed elevation), Z south. A shape that repeats is stored once (`shape_of`)."""
     # three shared buffer views (positions, normals, indices); every mesh's accessor is an offset into one of them.
     # (One view per accessor tripled the file's JSON: with a node for every wall read, that was most of its size.)
     parts = {34962: bytearray(), 34963: bytearray(), 1: bytearray()}     # positions+normals share one; indices another
@@ -511,18 +580,42 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
     nodes: List[dict] = []
     meshes_j: List[dict] = []
     groups: Dict[str, List[int]] = {}
+    stored: Dict[tuple, int] = {}          # the bytes of an array -> its accessor: an array is in the file once
+    shapes: Dict[tuple, List[tuple]] = {}  # about what a shape looks like -> the stored shapes that look like that
+    mesh_of: Dict[tuple, int] = {}         # (positions, normals, indices, material) -> its mesh
+
+    def once(arr: np.ndarray, *spec) -> int:
+        key = (spec[2], arr.tobytes())
+        if key not in stored:
+            stored[key] = add(arr, *spec)
+        return stored[key]
+
+    def shape_ids(m: Mesh) -> Tuple[Tuple[int, int, int], List[float], List[float]]:
+        """((positions, normals, indices), place, size): a shape already in the file when it IS this one at this size
+        (SAME_SHAPE_FT, and facing the same way), else this one, added."""
+        pos, nrm, idx, place, size = shape_of(m)
+        by = np.array(size)
+        like = shapes.setdefault((idx.tobytes(), np.round(pos * 4096).astype("<i4").tobytes()), [])
+        for p, n, ids in like:
+            if float((np.abs(p - pos) * by).max()) <= SAME_SHAPE_FT:
+                facing = n / by
+                facing /= np.maximum(np.sqrt((facing * facing).sum(1, keepdims=True)), 1e-12)
+                if float((facing * np.array(m.nrm)).sum(1).min()) > 1 - 1e-7:
+                    return ids, place, size
+        ids = (once(pos, 34962, 5126, "VEC3", True), once(nrm, 34962, 5126, "VEC3", False),
+               once(idx, 34963, 5123 if idx.dtype.itemsize == 2 else 5125, "SCALAR", False))
+        like.append((pos, nrm.astype(float), ids))
+        return ids, place, size
+
     for e, m in zip(elements, meshes):
-        pos = np.array(m.pos, dtype="<f4")
-        nrm = np.array(m.nrm, dtype="<f4")
-        small = len(m.pos) < 65536
-        idx = np.array(m.idx, dtype="<u2" if small else "<u4")
-        ap = add(pos, 34962, 5126, "VEC3", True)
-        an = add(nrm, 34962, 5126, "VEC3", False)
-        ai = add(idx, 34963, 5123 if small else 5125, "SCALAR", False)
-        mi = mat_of[mat_key(e)]
-        meshes_j.append({"name": e["name"], "primitives": [{
-            "attributes": {"POSITION": ap, "NORMAL": an}, "indices": ai, "material": mi}]})
-        nodes.append({"name": e["name"], "mesh": len(meshes_j) - 1, "extras": e["extras"]})
+        ids, place, size = shape_ids(m)
+        key = (*ids, mat_of[mat_key(e)])
+        if key not in mesh_of:
+            mesh_of[key] = len(meshes_j)
+            meshes_j.append({"name": f"shape {len(meshes_j) + 1}", "primitives": [{
+                "attributes": {"POSITION": key[0], "NORMAL": key[1]}, "indices": key[2], "material": key[3]}]})
+        nodes.append({"name": e["name"], "mesh": mesh_of[key], "translation": place, "scale": size,
+                      "extras": e["extras"]})
         groups.setdefault(e["extras"]["kind"], []).append(len(nodes) - 1)
     layer_ids = []
     for k in sorted(groups):
@@ -568,9 +661,28 @@ def element_nodes(js: dict) -> List[dict]:
 
 
 def node_bounds(js: dict, node: dict) -> Tuple[np.ndarray, np.ndarray]:
-    """(min, max) of one element node's positions, from its accessor."""
+    """(min, max) of one element node's positions in feet: its shape's box, at the node's own place and size."""
     acc = js["accessors"][js["meshes"][node["mesh"]]["primitives"][0]["attributes"]["POSITION"]]
-    return np.array(acc["min"]), np.array(acc["max"])
+    at, by = np.array(node.get("translation") or [0.0] * 3), np.array(node.get("scale") or [1.0] * 3)
+    return at + np.array(acc["min"]) * by, at + np.array(acc["max"]) * by
+
+
+def node_mesh(js: dict, blob: bytes, node: dict) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(positions in feet, facing of each point, triangles) of one element node, as a viewer reads them: the way the
+    checks compare two files part by part, whatever way each one stores its shapes."""
+    prim = js["meshes"][node["mesh"]]["primitives"][0]
+
+    def read(i: int) -> np.ndarray:
+        a = js["accessors"][i]
+        v = js["bufferViews"][a["bufferView"]]
+        wide = 3 if a["type"] == "VEC3" else 1
+        out = np.frombuffer(blob, {5126: "<f4", 5123: "<u2", 5125: "<u4"}[a["componentType"]], a["count"] * wide,
+                            v.get("byteOffset", 0) + a.get("byteOffset", 0))
+        return out.reshape(-1, 3)
+    at, by = np.array(node.get("translation") or [0.0] * 3), np.array(node.get("scale") or [1.0] * 3)
+    nrm = read(prim["attributes"]["NORMAL"]).astype(float) / by
+    nrm = nrm / np.maximum(np.sqrt((nrm * nrm).sum(1, keepdims=True)), 1e-12)
+    return at + read(prim["attributes"]["POSITION"]).astype(float) * by, nrm, read(prim["indices"])
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -590,6 +702,14 @@ def _page_of(row: dict) -> Optional[str]:
     return str(row.get("page_id") or "") or None
 
 
+def _read_sheet_of(row: dict) -> Optional[str]:
+    """The drawing a part was READ from when it is not the plan it stands on: the structural sheet of a beam, the plumbing sheet
+    of a pipe. It is the one a person opens to check the part."""
+    got = (row.get("s_sheet") or {}).get("sheet_number") if row.get("record_type") == "structure" else \
+        row.get("plumbing_sheet") if row.get("record_type") == "stack" else None
+    return str(got) if got and str(got) != _sheet_of(row) else None
+
+
 def _sheet_of(row: dict) -> str:
     rt = row.get("record_type")
     if rt == "structure":
@@ -599,8 +719,31 @@ def _sheet_of(row: dict) -> str:
     return str(row.get("sheet_number") or "")
 
 
+def _typical_of(row: dict) -> List[str]:
+    """The numbered floors a row read off ONE drawing titled for several stands on, wherever its writer put them (a wall's
+    or stair's payload.typical_levels, a door row's typical_levels, a stack row's typical_floors); [] for any other row."""
+    tl = (row.get("payload") or {}).get("typical_levels") or row.get("typical_levels") or row.get("typical_floors") or []
+    tl = [str(n).strip() for n in tl]
+    return [str(int(n)) for n in tl] if len(tl) > 1 and all(n.isdigit() for n in tl) else []
+
+
 def _level_of(row: dict) -> Optional[str]:
+    """The level a row stands on: its own, else the first of the floors its one drawing is titled for."""
+    many = _typical_of(row)
+    return _own_level_of(row) or (f"FLOOR_{many[0]}" if many else None)
+
+
+def _own_level_of(row: dict) -> Optional[str]:
+    """The floor a row stands on. A floor under the ground is the one its sheet's own title names: a basement is not the cellar."""
+    got = _stored_level(row)
+    if got in (None, "CELLAR", "SUB_CELLAR"):
+        return _under_name((row.get("a_sheet") or {}).get("sheet_title") or row.get("sheet_title")) or got
+    return got
+
+
+def _stored_level(row: dict) -> Optional[str]:
     from lib import plan_walls
+    from lib.plan_sheet_roles import title_levels
     rt = row.get("record_type")
     if rt == RECORD_DOORS:
         return row.get("level")
@@ -609,31 +752,42 @@ def _level_of(row: dict) -> Optional[str]:
     if rt == "stack":
         if row.get("level"):
             return row.get("level")
+        if row.get("floors"):
+            return row["floors"][0]
         return plan_walls.floor_of((row.get("a_sheet") or {}).get("sheet_title"))
-    if rt == "wall":
-        return (row.get("payload") or {}).get("floor") or plan_walls.floor_of(row.get("sheet_title"))
+    if rt in ("wall", "stair"):
+        pl = row.get("payload") or {}          # what the pass wrote knows the set's other plans; a row without it is read by its title
+        top = "floor" in pl and title_levels(row.get("sheet_title")) == ["bulkhead_top"]
+        return pl.get("floor") or (None if top else plan_walls.floor_of(row.get("sheet_title")))
     return plan_walls.floor_of(row.get("sheet_title"))
 
 
-TYPICAL_NOTE = "typical floor - drawn once, shown on floors {names}"
+TYPICAL_NOTE = "floors {names} share one drawing"
+
+
+def _names(xs: Sequence[Any]) -> str:
+    """5, 6 and 7."""
+    xs = [str(x) for x in xs]
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
 def _levels_of(row: dict) -> List[Optional[str]]:
-    """The model levels a row stands on. A row read off a typical-floor sheet (payload.typical_levels, one plan
+    """The model levels a row stands on. A row read off a typical-floor sheet (_typical_of, one plan
     titled for several floors) stands on EVERY floor the title names - one tag per floor, in the file's own
     level words; every other row stands on the one level its sheet names. A typical list that is not all plain
-    floor numbers is not expanded (the title's own level is kept)."""
-    tl = (row.get("payload") or {}).get("typical_levels")
-    if tl and all(str(n).strip().isdigit() for n in tl):
-        return [f"FLOOR_{int(str(n).strip())}" for n in tl]
-    return [_level_of(row)]
+    floor numbers is not expanded (the title's own level is kept). A stack read against a typical plan carries the
+    floors of ITS OWN sheet (plan_stacks.floor_marks): the 5th floor's stacks stand on floor 5 alone."""
+    if row.get("record_type") == "stack" and row.get("floors") and not row.get("level"):
+        return list(row["floors"])
+    tl = _typical_of(row)
+    return [f"FLOOR_{n}" for n in tl] if tl else [_level_of(row)]
 
 
 def _typical_note(row: dict) -> Optional[str]:
-    tl = (row.get("payload") or {}).get("typical_levels")
-    if tl and all(str(n).strip().isdigit() for n in tl):
-        return TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
-    return None
+    if row.get("record_type") == "stack" and row.get("floors") and not row.get("level"):
+        return TYPICAL_NOTE.format(names=_names([f[6:] for f in row["floors"]])) if len(row["floors"]) > 1 else None
+    tl = _typical_of(row)
+    return TYPICAL_NOTE.format(names=_names(tl)) if tl else None
 
 
 _COLLECTION_OF = {"wall": "plan_walls", "structure": "plan_structural", "stack": "plan_stacks",
@@ -649,23 +803,27 @@ def _rid(row: dict) -> str:
 
 
 class _Refusals:
-    """Refusals, grouped by (kind, why); the per-element detail is kept."""
+    """Refusals, grouped by (kind, why); the per-element detail is kept. `drawn`: the row makes no part of its own because the very same thing
+    IS drawn (a wall read twice, or an architect's wall where the strong wall stands), or it is no part of a building. It is in the
+    detail, never among what is missing. `n`: how many parts one row holds (a sheet's doors are one row)."""
 
     def __init__(self):
         self.items: List[Dict[str, Any]] = []
 
-    def add(self, kind: str, row_id: str, sheet: str, level: Optional[str], why: str, what: str = ""):
+    def add(self, kind: str, row_id: str, sheet: str, level: Optional[str], why: str, what: str = "", drawn: bool = False,
+            n: int = 1):
         self.items.append({"kind": kind, "id": row_id, "sheet": sheet, "level": level,
-                           "what": what or kind, "why": why})
+                           "what": what or kind, "why": why, **({"drawn": True} if drawn else {}), **({"n": n} if n != 1 else {})})
 
     def grouped(self) -> List[Dict[str, str]]:
         g: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
         for it in self.items:
-            g[(it["kind"], it["why"])].append(it)
+            if not it.get("drawn"):
+                g[(it["kind"], it["why"])].append(it)
         out = []
         for (kind, why), its in sorted(g.items()):
             sheets = sorted({str(i["sheet"]) for i in its if i["sheet"]})
-            out.append({"what": f"{len(its)} {plain(kind)}"
+            out.append({"what": f"{sum(i.get('n', 1) for i in its)} {plain(kind)}"
                                 + (f" on {', '.join(sheets)}" if sheets else ""),
                         "why": why})
         return out
@@ -700,6 +858,81 @@ def _rect_minus(r, b):
     if by1 < y1:
         out.append((mx0, by1, mx1, y1))
     return out
+
+
+#: how far a column that stands in a wall is drawn proud of it: about a sixteenth of an inch, never seen, never measured
+_PROUD_PT, _PROUD_FT = 0.08, 0.005
+
+
+def _one_column_each(elements: List[dict], refused: "_Refusals") -> None:
+    """A column the structural plan and the architect's plan both draw is ONE column: the structural one is drawn, the architect's
+    sheet is its second source, and what the two say differently is said on it. The architect's row is listed as that, not lost."""
+    def box(e):
+        pts = [p for sh in e["shapes"] for p in (((sh[1], sh[2]), (sh[3], sh[4])) if sh[0] == "rect" else sh[1] if sh[0] == "prism" else ())]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else None
+
+    def is_struct(e):
+        return e["row"].get("record_type") == "structure"
+    cols = [(e, box(e)) for e in elements if e["kind"] == "column"]
+    cols = [(e, b) for e, b in cols if b]
+    drop = set()
+    for e, b in cols:
+        if is_struct(e):
+            continue
+        best, share = None, 0.0
+        for s, c in cols:
+            if not is_struct(s) or s["level"] != e["level"]:
+                continue
+            both = max(0.0, min(b[2], c[2]) - max(b[0], c[0])) * max(0.0, min(b[3], c[3]) - max(b[1], c[1]))
+            got = both / max(min((b[2] - b[0]) * (b[3] - b[1]), (c[2] - c[0]) * (c[3] - c[1])), 1e-9)
+            if got > share:
+                best, share, at = s, got, c
+        if best is None or share < 0.5:
+            continue
+        said = f"also drawn on {e['sheet']}"
+        sides = [sorted((q[2] - q[0], q[3] - q[1])) for q in (b, at)]
+        inch = 12.0 / best["ppf"] if best.get("ppf") else None
+        if inch and any(abs(p - q) * inch > 1.0 for p, q in zip(*sides)):
+            said += " at {:.0f}x{:.0f} in, not {:.0f}x{:.0f} in".format(*(v * inch for v in sides[0] + sides[1]))
+        extra = best.setdefault("extra", {})
+        extra["read_text"] = "; ".join(x for x in (extra.get("read_text"), said) if x)
+        drop.add(id(e))
+        refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                    "the same column as the structural plan's: drawn once, from the structural plan", "column")
+    elements[:] = [e for e in elements if id(e) not in drop]
+
+
+def _columns_proud(elements: List[dict]) -> None:
+    """A column standing in a wall or another solid shares its faces (the floor and the top at least), and two faces in one
+    place flicker. The column is drawn whole and nothing is cut: it is only drawn a hair proud on every side."""
+    def box(sh):
+        if sh[0] == "rect":
+            return (min(sh[1], sh[3]), min(sh[2], sh[4]), max(sh[1], sh[3]), max(sh[2], sh[4]))
+        if sh[0] == "prism":
+            return (min(x for x, _y in sh[1]), min(y for _x, y in sh[1]), max(x for x, _y in sh[1]), max(y for _x, y in sh[1]))
+        return None
+    solid = [(e, box(sh)) for e in elements if e["kind"] in ("wall", "shear_wall", "braced_frame", "bearing_wall")
+             for sh in e["shapes"] if box(sh)]
+    for e in elements:
+        if e["kind"] != "column":
+            continue
+        mine = [box(sh) for sh in e["shapes"] if box(sh)]
+        if not any(o["level"] == e["level"] and a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+                   for a in mine for o, b in solid):
+            continue
+        out = []
+        for sh in e["shapes"]:
+            if sh[0] == "rect":
+                x0, y0, x1, y1 = box(sh)
+                out.append(("rect", x0 - _PROUD_PT, y0 - _PROUD_PT, x1 + _PROUD_PT, y1 + _PROUD_PT))
+            elif sh[0] == "prism":
+                cx = sum(x for x, _y in sh[1]) / len(sh[1])
+                cy = sum(y for _x, y in sh[1]) / len(sh[1])
+                out.append(("prism", [(x + math.copysign(_PROUD_PT, x - cx), y + math.copysign(_PROUD_PT, y - cy))
+                                      for x, y in sh[1]]))
+            else:
+                out.append(sh)
+        e["shapes"], e["z0"], e["z1"] = out, e["z0"] - _PROUD_FT, e["z1"] + _PROUD_FT
 
 
 def _trim_walls(elements: List[dict], refused: "_Refusals") -> None:
@@ -739,11 +972,47 @@ def _trim_walls(elements: List[dict], refused: "_Refusals") -> None:
             if not kept:
                 drop.add(i)
                 refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
-                            "wholly covered by other walls read at the same place: not drawn twice", "wall")
+                            "wholly covered by other walls read at the same place: not drawn twice", "wall", drawn=True)
                 continue
             e["shapes"] = kept
     if drop:
         elements[:] = [e for i, e in enumerate(elements) if i not in drop]
+
+
+#: a row of small equal pieces, evenly spaced: how many make one, how long a piece may be, how far apart they may stand, how even it is
+_ROW_OF, _ROW_PIECE_FT, _ROW_STEP_FT, _ROW_EVEN = 5, 1.0, 2.0, 0.1
+
+
+def _drop_rows_of_fittings(elements: List[dict], refused: "_Refusals", ppf: float) -> None:
+    """Mailboxes, lockers and shelves are drawn as small equal pieces side by side, and each one reads as a scrap of wall. Nobody can
+    stand between two walls a foot and a half apart: five or more pieces under a foot, in one line, evenly spaced and with no wall type
+    beside them, are no walls."""
+    lines: Dict[tuple, List[tuple]] = defaultdict(list)
+    for e in elements:
+        if e["kind"] != "wall" or e.get("status") != "untyped" or e.get("wall_type") or len(e["shapes"]) != 1 or e["shapes"][0][0] != "rect":
+            continue
+        _, xa, ya, xb, yb = e["shapes"][0]
+        lo, hi = (min(xa, xb) / ppf, min(ya, yb) / ppf), (max(xa, xb) / ppf, max(ya, yb) / ppf)
+        for along in (0, 1):
+            if max(hi[0] - lo[0], hi[1] - lo[1]) <= _ROW_PIECE_FT:
+                lines[(e["level"], e["z0"], along, round(lo[1 - along], 1), round(hi[1 - along], 1))].append(((lo[along] + hi[along]) / 2.0, e))
+    gone = set()
+    for line in lines.values():
+        line.sort(key=lambda q: q[0])
+        i = 0
+        while i + 1 < len(line):
+            step, j = line[i + 1][0] - line[i][0], i + 1
+            while j + 1 < len(line) and abs(line[j + 1][0] - line[j][0] - step) <= _ROW_EVEN * step:
+                j += 1
+            if j - i + 1 >= _ROW_OF and 0 < step <= _ROW_STEP_FT:
+                gone |= {id(e) for _at, e in line[i:j + 1]}
+            i = j
+    for e in elements:
+        if id(e) in gone:
+            refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                        "a row of small equal pieces, evenly spaced: a fitting such as mailboxes or shelves, not walls", "wall", drawn=True)
+    if gone:
+        elements[:] = [e for e in elements if id(e) not in gone]
 
 
 def floors_problem(rg: Optional[dict]) -> Optional[str]:
@@ -761,7 +1030,12 @@ def floors_problem(rg: Optional[dict]) -> Optional[str]:
     if not c["confident"]:
         return ("its source sheet's registration does not meet the confidence floors: " + "; ".join(c["reasons"])
                 + " (a row written before the floors stored no corner counts: run the pass again)")
-    return None
+    from lib.plan_align import not_proven
+    return not_proven(rg)
+
+
+#: the parts that stand on a floor plan as drawn lines: a floor's drawing must fit under them (lib/plan_floor_picture.lines_up)
+_STANDS = frozenset(("wall", "shear wall", "bearing wall", "braced frame", "column"))
 
 
 def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequence[dict],
@@ -769,7 +1043,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 level_record: Optional[dict], registrations: Sequence[dict],
                 wall_height: Optional[dict] = None, label: Optional[str] = None,
                 floor_to_floor: Optional[dict] = None, stair_rows: Sequence[dict] = (),
-                door_rows: Sequence[dict] = ()) -> Dict[str, Any]:
+                door_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (), opening_schedules: Sequence[dict] = (),
+                layer_answers: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     """One track's model: {"track", "label", "status": "ready"|"refused",
     "reason", "elements": [...], "refused": [...] (grouped), "refused_detail":
     [...], "counts": {kind: n}, "rows": {...}, "heights_basis", "glb": bytes}.
@@ -787,6 +1062,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # drawn in its own material and says so. A window band keeps "window". A wall drawn off the axes is drawn as
     # its own rotated shape (never the box round it). Nothing here is a quantity: no takeoff reads this file.
     walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
+    # ITS TYPE IS WORKED OUT IN ONE PLACE (2026-12-24, lib.plan_wall_type): the model states what the takeoff states, and a
+    # wall whose question is open says so
+    from lib import plan_wall_type
+    typed_by = plan_wall_type.Read(wall_rows, layer_answers)
     # wall rows the door step read as free-standing concrete columns: the stored row is a wall and stays one; only
     # the model's node says "column"
     col_keys = {(str(r.get("page_id")), tuple(round(float(v), 1) for v in c))
@@ -808,6 +1087,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     ftf_ok = ftf_check["state"] == "agrees"
     ltl = FLOOR_TO_FLOOR if ftf_ok else LEVEL_TO_LEVEL
     res["levels"] = lv["levels"]
+    # A section that prints one floor under the ground and a sheet that uses the other word mean the same floor.
+    under = [k for k in ("CELLAR", "BASEMENT") if k in lv["levels"] or k in (lv.get("gapped") or {})]
+    same_floor = {k: under[0] for k in ("CELLAR", "BASEMENT")} if len(under) == 1 else {}
     regs = {str(r.get("page_id")): r for r in registrations
             if r.get("record_type") == RECORD_REGISTRATION and r.get("track") == track}
     base = next((r for r in regs.values() if r.get("is_base")), None)
@@ -861,6 +1143,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     def place(row, kind, ppf_override=None, level=None):
         """(dx, dy, ppf, level_info) for a row, or None after recording why."""
         pid, sheet, level = _page_of(row), _sheet_of(row), level or _level_of(row)
+        level = same_floor.get(level, level)
         what = kind
         if level is None:
             refused.add(kind, _rid(row), sheet, None, "the sheet's title names no level", what)
@@ -919,15 +1202,39 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             hs = f"printed wall height {printed_h_in:g} in ({', '.join(wall_h.get('sheets') or [])})"
         else:
             z0, z1, hs = li["bottom"], li["top"], ltl
+        # A PARAPET stands its own printed height (lib.plan_walls.name_parapets), never a full floor (ruled 2026-12-23)
+        par = p.get("parapet") if w.get("status") == "parapet" else None
+        if par and par.get("height_in"):
+            z0, z1 = li["bottom"], li["bottom"] + float(par["height_in"]) / 12.0
+            hs = f"printed wall height {float(par['height_in']):g} in: a parapet, its note {par.get('note')!r}"
+        elif par:
+            hs = "a parapet whose note prints no height - drawn level to level, height not confirmed"
         _pcs = p.get("pieces") or [p.get("rect")]
         is_col = len(_pcs) == 1 and bool(_pcs[0]) and not p.get("quads") and (
             str(w.get("page_id")), tuple(round(float(v), 1) for v in _pcs[0])) in col_keys
+        said = typed_by.of(w)
+        # stated only while nothing about it is open; a parapet and an unproven wall keep their own status
+        stated = said.type if said.status == "typed" and not said.why else None
+        if (p.get("source") == "unlayered" and not p.get("tag_conflict")) or w.get("status") not in ("typed", "untyped", "ambiguous"):
+            stated = p.get("wall_type")
+        tagged = str(said.type) if said.why and said.type else ""
+        st = said.status if said.status != "typed" or stated else "untyped"
         wall_el = {"row": w, "kind": "column" if is_col else "wall", "shapes": shapes, "z0": z0, "z1": z1,
-                   "level": level, "sheet": _sheet_of(w), "status": w.get("status"),
-                   "height_status": hs, "wall_type": p.get("wall_type"),
-                   "label": "column" if is_col else f"{p.get('wall_type') or 'untyped'} wall", "ppf": ppf}
-        note = WALL_STATUS_NOTE.get(w.get("status"))
+                   "level": level, "sheet": _sheet_of(w), "status": st,
+                   "height_status": hs, "wall_type": stated,
+                   "label": "column" if is_col else "concrete wall" if p.get("material") == "concrete" else f"wall tagged {tagged}, not settled" if tagged
+                   else f"{stated or 'untyped'} wall", "ppf": ppf}
+        note = WALL_STATUS_NOTE.get(st)
         extra = {"read_text": note} if note else {}
+        if tagged:
+            held = said.held or {}
+            extra["type_note"] = (f"tagged {tagged}, " + ("being asked" if held.get("open") else "not settled")
+                                  + (f": {held['say']}" if held.get("say") else ""))
+            extra["read_text"] = extra["type_note"]
+        elif said.by_answer:
+            extra["type_note"] = extra["read_text"] = said.by_answer
+        if p.get("confirmed_by"):
+            extra["read_text"] = f"wall confirmed by {p['confirmed_by']} from the drawing"
         if is_col:
             extra["read_text"] = ("free-standing concrete column: a closed rectangle drawn with concrete hatch, "
                                   "standing clear of other walls")
@@ -936,17 +1243,24 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if extra:
             wall_el["extra"] = extra
         elements.append(wall_el)
+    _drop_rows_of_fittings(elements, refused, base_ppf)
     _trim_walls(elements, refused)
     # structure ------------------------------------------------------------
     for s in structure:
         kind = s.get("element")
         if kind not in SOLID_STRUCTURE + FLAT_STRUCTURE:
-            refused.add(str(kind), _rid(s), _sheet_of(s), s.get("level"),
-                        "no model of this kind of element exists", str(kind))
+            # a wall or a column of a structural drawing that does not fit the plans is left out for that, whatever is drawn of its kind
+            fits = s.get("placement") in (None, "placed") or not s.get("refused")
+            refused.add(str(kind), _rid(s), _sheet_of(s), s.get("level"), "no model of this kind of element exists" if fits
+                        else "not placed on the architectural plan: " + (PARTS.whose_words(s["refused"]) or str(s["refused"])), str(kind))
+            continue
+        if kind == "column" and (s.get("attrs") or {}).get("drawn_as") == "below":
+            refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
+                        "drawn broken: it ends below this floor's slab and is not drawn above it", kind)
             continue
         if s.get("placement") != "placed" or not s.get("polygon_a"):
             refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
-                        "not placed on the architectural plan: " + str(s.get("refused") or "no registered polygon"), kind)
+                        "not placed on the architectural plan: " + (PARTS.whose_words(s.get("refused")) or str(s.get("refused") or "no registered polygon")), kind)
             continue
         got = place(s, kind)
         if not got:
@@ -978,6 +1292,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         elements.append({"row": s, "kind": kind, "shapes": shapes, "z0": z0, "z1": z1,
                          "level": level, "sheet": _sheet_of(s), "status": s.get("placement"),
                          "height_status": hs, "tag": s.get("tag"), "size": (s.get("attrs") or {}).get("size"),
+                         **({"extra": {"typical_note": f"{_sheet_of(s)} draws this wall {PARTS.wall_words(s['attrs']['drawn_elsewhere'])}. Ask which is right."}}
+                            if (s.get("attrs") or {}).get("drawn_elsewhere") else {}),
                          "label": s.get("label") or kind, "ppf": ppf})
     # stacks ---------------------------------------------------------------
     for s in stacks:
@@ -994,18 +1310,24 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             refused.add("stack", _rid(s), _sheet_of(s), _level_of(s),
                         "not placed on the architectural plan: " + str(s.get("placement_refused") or "no footprint"), "stack")
             continue
-        got = place(s, "stack")
-        if not got:
+        if s.get("drawn_elsewhere"):
+            refused.add("stack", _rid(s), _sheet_of(s), _level_of(s), str(s["drawn_elsewhere"]), "stack")
             continue
-        pp = pair_problem(s)
-        if pp:
-            refused.add("stack", _rid(s), _sheet_of(s), got[4], pp, "stack")
-            continue
-        dx, dy, ppf, li, level = got
-        elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
-                         "z0": li["bottom"], "z1": li["top"], "level": level, "sheet": _sheet_of(s),
-                         "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
-                         "label": f"stack {s.get('tag_id')}", "ppf": ppf})
+        for lvl in _levels_of(s):
+            got = place(s, "stack", level=lvl)
+            if not got:
+                continue
+            pp = pair_problem(s)
+            if pp:
+                refused.add("stack", _rid(s), _sheet_of(s), got[4], pp, "stack")
+                break
+            dx, dy, ppf, li, level = got
+            note = _typical_note(s)
+            elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
+                             "z0": li["bottom"], "z1": li["top"], "level": level, "sheet": _sheet_of(s),
+                             "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
+                             "label": f"stack {s.get('tag_id')}", "ppf": ppf,
+                             **({"rid": f"{_rid(s)}@{level}", "extra": {"typical_note": note}} if note else {})})
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
@@ -1033,8 +1355,13 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                              "ppf": ppf, **({"rid": f"{_rid(a)}@{level}", "extra": {"typical_note": note}} if note else {})})
 
     # doors and openings: read off each plan's drawn swings (door_rows), drawn where the walls have a gap --------------
-    _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h)
+    marks_on = _opening_marks([r for r in opening_rows if ((r.get("payload") or {}).get("track") or track) == track])
+    _door_elements(elements, door_rows, refused, place, lv, printed_h_in, ltl, wall_h, marks_on, _printed_sizes(opening_schedules))
     _spread_typical(elements, lv)
+    _one_column_each(elements, refused)
+    _open_strong_walls(elements)
+    _strong_walls_win(elements, refused)
+    _columns_proud(elements)              # (last: a column is drawn over what is left of the walls)
     if not elements:
         res.update(reason="no element could be placed: " + "; ".join(
             f"{g['what']}: {g['why']}" for g in refused.grouped()[:3]),
@@ -1138,6 +1465,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     order_lv = sorted(lv["levels"], key=lambda k: lv["levels"][k]["bottom"])
     above = {x: y for x, y in zip(order_lv, order_lv[1:]) if abs(lv["levels"][x]["top"] - lv["levels"][y]["bottom"]) < 1e-6}
     top_of: Dict[int, int] = {}
+    run_open = set()                # the stairs drawn no higher only because the next floor has no plan in the model
     for q in stair_made:
         cur = top_of.get(q["col"])
         if cur is None or lv["levels"][cands[q["hi"]]["level"]]["bottom"] > lv["levels"][cands[cur]["level"]]["bottom"]:
@@ -1146,6 +1474,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         c = cands[i]
         nxt = above.get(c["level"])
         if nxt and nxt not in drawn_levels:
+            run_open.add(col)
             refused.add("stair", _rid(c["row"]), c["sheet"], c["level"],
                         f"{_floor_words(c['level'])} is the highest floor of this stair that has a plan in the model; "
                         f"{_floor_words(nxt)} has no plan in the model, so nothing above {_floor_words(c['level'])} is drawn", "stair")
@@ -1153,12 +1482,20 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # ── the origin: the base level's wall outline, SW corner ──────────────
     bw = [e for e in elements if e["kind"] == "wall" and _page_of(e["row"]) == str(base.get("page_id"))]
     pool = bw or [e for e in elements if _page_of(e["row"]) == str(base.get("page_id"))] or elements
+    # a part read far away from everything else says nothing about where the building ends
+    away = stray([_el_box(e) for e in elements], base_ppf, [id(e["row"]) for e in elements])
+    lost = {id(elements[i]) for i in away}
+    pool = [e for e in pool if id(e) not in lost] or pool
     xs = [v for e in pool for sh in e["shapes"] for v in _xs(sh)]
     ys = [v for e in pool for sh in e["shapes"] for v in _ys(sh)]
     x_min, x_max, y_min, y_max = min(xs), max(xs), min(ys), max(ys)
     ppf = base_ppf
     outline = {"x0": 0.0, "x1": (x_max - x_min) / ppf, "z0": (y_min - y_max) / ppf, "z1": 0.0,
                "from": "the base level's walls" if bw else "the base level's elements"}
+    # The ground the plan pictures cover: every floor's walls, columns and doors, for an upper floor can reach past the base floor.
+    all_of = [_el_box(e) for e in elements if id(e) not in lost and e["kind"] in ("wall", "shear_wall", "bearing_wall", "braced_frame", "column", "door", "opening")]
+    plan_ft = {"x0": min([0.0] + [(b[0] - x_min) / ppf for b in all_of]), "x1": max([outline["x1"]] + [(b[2] - x_min) / ppf for b in all_of]),
+               "z0": min([outline["z0"]] + [(b[1] - y_max) / ppf for b in all_of]), "z1": max([0.0] + [(b[3] - y_max) / ppf for b in all_of])}
 
     def _col_key(col):      # stairs are numbered from the lowest floor, west to east, then north to south
         c = min((cands[q["lo"]] for q in stair_made if q["col"] == col),
@@ -1184,6 +1521,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         shaft_rid = f"stair:{lo_c.get('rkey') or _rid(lo_c['row'])}+{hi_c.get('rkey') or _rid(hi_c['row'])}"
         extra = {"level_to": hi_c["level"], "stair_no": no, "printed_name": lo_c["name"], "stair_id": ident,
                  "run_from": order[0], "run_to": order[-1], "run_sheets": run_sheets, "proven_by": sh["basis"]}
+        if sh["col"] in run_open:
+            extra["run_open"] = True
         tn = next((c["typical_note"] for c in (lo_c, hi_c) if c.get("typical_note")), None)
         if tn:
             extra["typical_note"] = tn
@@ -1229,6 +1568,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
 
     meshes: List[Mesh] = []
     outs: List[Dict[str, Any]] = []
+    solids: Dict[str, List[List[float]]] = {}
     for e in elements:
         m = Mesh()
         fx = lambda x: (x - x_min) / ppf          # noqa: E731
@@ -1258,6 +1598,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             elif sh[0] == "flat":
                 m.flat([(fx(x), fz(y)) for x, y in sh[1]], y0)
         meshes.append(m)
+        if plain(e["kind"]) in _STANDS and e["status"] != "window" and not (e.get("extra") or {}).get("above_opening"):
+            xs, zs = [p[0] for p in m.pos], [p[2] for p in m.pos]
+            solids.setdefault(e["level"], []).append([round(v, 2) for v in (min(xs), min(zs), max(xs), max(zs))])
         row = e["row"]
         rid = e.get("rid") or _rid(row)
         status = e["status"] or ""
@@ -1268,6 +1611,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
               "wall_type": e.get("wall_type"),
               "z_bottom_ft": round(e["z0"], 4), "z_top_ft": None if e["z1"] is None else round(e["z1"], 4),
               "height_confirmed": e["height_status"].startswith("printed wall height")}
+        if _read_sheet_of(row):
+            ex["read_sheet"] = _read_sheet_of(row)
         ex.update(e.get("extra") or {})
         e["name"], e["extras"] = name, ex
         outs.append(e)
@@ -1279,10 +1624,11 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     for e in outs:
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
                                                       "label", "tag", "z_bottom_ft", "z_top_ft", "height_confirmed",
-                                                      "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to",
+                                                      "level_to", "stair_no", "stair_id", "tread_lines", "run_from", "run_to", "run_open",
                                                       "run_sheets", "outline_read", "read_text", "proven_by", "typical_note",
-                                                      "width_in", "swing", "swing_side", "hinge", "open_deg", "leaves",
-                                                      "above_opening", "shape") if k in e["extras"]})
+                                                      "width_in", "gap_in", "size_w_in", "size_h_in", "size_from", "size_sheet", "size_other_w_in",
+                                                      "size_other_h_in", "size_other_sheet", "door_type", "window_type", "swing", "swing_side", "hinge", "open_deg", "leaves",
+                                                      "above_opening", "shape", "type_note", "wall_type") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -1292,27 +1638,51 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows),
-                "typical": typical_sentences(outs),
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows),
+                "typical": typical_sentences(outs) + position_sentences(regs.values()),
+                "door_marks": door_marks(marks_on, outs, list(regs.values()), list(door_rows) + list(walls) + list(areas), same_floor),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
                            "tread_nodes": tread_nodes, "columns": len(cols)},
-                "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline,
+                "writing": {str(r.get("page_id")): r["writing"] for r in door_rows if r.get("record_type") == RECORD_DOORS and r.get("writing")},
+                "heights_basis": gmeta["heights_basis"], "glb": glb, "outline_ft": outline, "plan_ft": plan_ft, "solids": solids,
                 "origin_pt": {"x": x_min, "y": y_max, "pt_per_ft": ppf, "frame": f"{base.get('sheet_number')} display points"},
-                "registrations": [{k: r.get(k) for k in ("sheet_number", "level", "is_base", "usable", "dx", "dy",
-                                                         "anchors", "margin", "anchor_fraction", "refused")}
+                "registrations": [{k: r.get(k) for k in ("page_id", "created_at", "sheet_number", "level", "is_base", "usable", "dx", "dy",
+                                                         "anchors", "margin", "anchor_fraction", "refused",
+                                                         "position_not_proven") if k in r or k != "position_not_proven"}
                                   for r in regs.values()]})
     return res
 
 
 def typical_sentences(drawn: Sequence[dict]) -> List[str]:
     """One plain sentence per typical-floor sheet that is in the model: it is one drawing, shown on each floor it names."""
+    from lib.plan_sheet_roles import title_levels
     seen: Dict[str, List[str]] = {}
     for e in drawn:
         note = (e.get("extra") or {}).get("typical_note") or (e.get("extras") or {}).get("typical_note")
         if note and e.get("sheet") and e["sheet"] not in seen:
-            seen[e["sheet"]] = [str(n) for n in (e["row"].get("payload") or {}).get("typical_levels") or []]
-    return [f"Floors {', '.join(lv)} share one plan, {sh}: it is one drawing, shown on each of them." for sh, lv in seen.items() if lv]
+            named = _typical_of(e["row"])
+            # (a stack's note names its pipe sheet's floors, which may be fewer than the plan's)
+            if named and (e["row"].get("record_type") != "stack"
+                          or named == title_levels((e["row"].get("a_sheet") or {}).get("sheet_title"))):
+                seen[e["sheet"]] = named
+    return [f"Floors {_names(lv)} share one drawing, {sh}. It is shown on each of them." for sh, lv in seen.items() if lv]
+
+
+def position_sentences(regs: Iterable[dict]) -> List[str]:
+    """One plain sentence per storey whose plan was set over the base plan with no second reading to prove where it goes,
+    and per storey stored before that was asked."""
+    out = []
+    for r in regs:
+        if not r.get("usable") or r.get("is_base"):
+            continue
+        if r.get("position_not_proven"):
+            out.append(f"{r.get('sheet_number')} is set over {r.get('base_sheet')} by its own linework only: nothing else on the two "
+                       "sheets proves that position, so do not measure between these floors in this model.")
+        elif int(r.get("model_version") or 0) < PROOF_VERSION:
+            out.append(f"{r.get('sheet_number')} was set over {r.get('base_sheet')} before that position was proven by a second "
+                       "reading: read the plans again before measuring between these floors in this model.")
+    return out
 
 
 def scale_sentence(scale: Optional[dict]) -> str:
@@ -1325,26 +1695,38 @@ def scale_sentence(scale: Optional[dict]) -> str:
     return f"Sizes follow the {sc['text']} scale printed on {sc.get('sheet')}: {how}."
 
 
-def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows: Sequence[dict]) -> List[Dict[str, str]]:
+def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows: Sequence[dict],
+              stack_rows: Sequence[dict] = ()) -> List[Dict[str, str]]:
     """The kinds of part the model holds NONE of, each with the plain reason, so a model of stairs and room
-    labels alone is never taken for a whole building: [{"kind", "what", "why"}]. Said only for walls and the
-    structure (the two a person expects first); the reason is the one the stored rows give, never a guess."""
+    labels alone is never taken for a whole building: [{"kind", "what", "why"}]. The strong walls of the structure are
+    not the walls of the rooms: a model with only those says the rooms' are missing, and the doors and windows that
+    stand in them. The reason is the one the stored rows give, never a guess."""
     out: List[Dict[str, str]] = []
-    if not any(k in counts for k in ("wall", "shear wall", "bearing wall", "braced frame")):
+    if "wall" not in counts:
+        # the refusals only: a layer asked about or a legend question is no reason a wall is missing
         whys = sorted({str((r.get("payload") or {}).get("why") or "") for r in wall_rows
-                       if (r.get("payload") or {}).get("kind") != "wall"} - {""})
+                       if (r.get("payload") or {}).get("kind") not in ("wall", "unlisted_layer", "legend_issue",
+                                                                       "legend_full_height")} - {""})
         if not any((r.get("payload") or {}).get("kind") == "wall" for r in wall_rows) and whys \
                 and all("no wall layer" in w for w in whys):
-            why = "these drawings have no wall layers, so no wall is read from them"
+            why = "these drawings do not tell walls from other lines, so we could not read them"
         elif whys:
             why = "no wall could be read: " + "; ".join(whys)
         else:
-            why = "no wall was read from these drawings"
-        out.append({"kind": "wall", "what": "Walls", "why": why})
+            why = "no wall could be read from these drawings"
+        strong = any(k in counts for k in ("shear wall", "bearing wall", "braced frame"))
+        out.append({"kind": "wall", "what": "Room walls" if strong else "Walls", "why": why})
+        if "door" not in counts and "window" not in counts:
+            out.append({"kind": "door", "what": "Doors and windows",
+                        "why": "we place each one in its wall, and the room walls could not be read"})
     if not any(k in counts for k in ("structural post", "post", "beam", "header", "joist bay", "hold-down zone")) \
             and not structure_rows:
         out.append({"kind": "structure", "what": "Posts, beams and braces",
-                    "why": "no structural drawing was read into this model"})
+                    "why": "we have no drawing of them in this set"})
+    if "plumbing stack" not in counts:
+        out.append({"kind": "stack", "what": "Pipes",
+                    "why": "none of them could be placed on the floor plans" if stack_rows
+                    else "we have no plumbing drawing in this set"})
     return out
 
 
@@ -1359,13 +1741,10 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
      "note": str | None}. Levels bottom to top, as the marks print them. A
     level with no element and no row that names it is missing because no plan
     of it was read; one whose rows were all refused says that refusal."""
-    from lib.plan_floor_to_floor import level_label
-    from lib.plans.level_suggestion import LABELS
     drawn = {e.get("level") for e in elements if e.get("level")}
-    def label(tok: str) -> str:
-        return level_label(tok) or LABELS.get(tok, tok)
-    items = [(tok, info["bottom"], None, label(tok)) for tok, info in lv["levels"].items()]
-    items += [(tok, g["bottom"], g["why"], label(tok)) for tok, g in (lv.get("gapped") or {}).items()]
+    items = [(tok, info["bottom"], None, level_words(tok)) for tok, info in lv["levels"].items()
+             if tok in drawn or not info.get("datum")]            # a mark that is only a height is no missing floor
+    items += [(tok, g["bottom"], g["why"], level_words(tok)) for tok, g in (lv.get("gapped") or {}).items()]
     items += [(u["name"], u["bottom"], "no plan of this level was read: the drawings print its height, "
                                        "but no sheet for it has been read into the model",
                str(u["name"]).title()) for u in lv.get("unplaced") or []]
@@ -1392,8 +1771,8 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
     if missing:
         names = [m["label"] for m in missing]
         lst = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-        note = (f"The drawings print these levels, but they are not in this model: {lst}. "
-                "Only the levels shown were read from the plans.")
+        note = (f"The drawings show {'these floors, but they are' if len(names) > 1 else 'this floor, but it is'} not in this model: {lst}. "
+                "Only the floors shown could be read from the plans.")
     return {"shown": shown, "missing": missing, "note": note}
 
 
@@ -1603,7 +1982,8 @@ def _heights_basis(lv: dict, printed_in, wall_h, ftf=None) -> str:
              "Walls, posts, shear walls, braced frames, bearing walls and stacks are drawn the full floor to floor: "
              "that is not a clear wall height and is never a quantity. ")
     else:
-        s += ("No sheet prints a wall height: walls are drawn level to level and marked 'height not confirmed'; "
+        s += (("The printed wall heights could not be read just now" if (wall_h or {}).get("unread") else
+               "No sheet prints a wall height") + ": walls are drawn level to level and marked 'height not confirmed'; "
               "that drawn height is a full floor to floor, not a clear wall height, and is never a quantity. ")
     if not ftf:
         s += ("Posts, shear walls, braced frames, bearing walls and stacks are also drawn level to level, "
@@ -1645,7 +2025,9 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
               area_rows: Sequence[dict], level_records: Dict[str, Optional[dict]],
               registrations: Sequence[dict], wall_heights: Optional[Dict[str, dict]] = None,
               labels: Optional[Dict[str, str]] = None, floor_to_floor: Optional[dict] = None,
-              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = ()) -> Dict[str, Dict[str, Any]]:
+              stair_rows: Sequence[dict] = (), door_rows: Sequence[dict] = (), opening_rows: Sequence[dict] = (),
+              opening_schedules: Any = (),
+              layer_answers: Optional[Dict[str, dict]] = None) -> Dict[str, Dict[str, Any]]:
     """{track: build_track(...)} for every track that has a stored row. The
     tracks are built from their own rows only: a row is never read for a
     track that does not carry it. `level_records` / `wall_heights`: by track."""
@@ -1664,8 +2046,38 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             level_record=(level_records or {}).get(t), registrations=registrations,
             wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
             floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t],
-            door_rows=[r for r in door_rows if track_of(r) == t])
+            door_rows=[r for r in door_rows if track_of(r) == t],
+            opening_rows=[r for r in opening_rows if track_of(r) == t],
+            # {track: schedules}, or one list for all: a set's doors are sized by its own schedules
+            opening_schedules=opening_schedules.get(t, ()) if isinstance(opening_schedules, dict) else opening_schedules,
+            layer_answers=layer_answers)
+        out[t]["unfit"] = unfit_framing([r for r in structure_rows if track_of(r) == t])
     return out
+
+
+def unfit_framing(structure_rows: Sequence[dict]) -> List[str]:
+    """One sentence for each framing sheet that is read and not used because nothing says that it is of the architect's plan: a building
+    that cannot be drawn yet has no list of what is left out of it, and says it in its reason."""
+    why = {}
+    for s in structure_rows:
+        words = PARTS.whose_words(s.get("refused")) if not s.get("polygon_a") else None
+        if words:
+            why.setdefault((str((s.get("s_sheet") or {}).get("sheet_number") or "A structural drawing"), _floor_words(s.get("level"))), words)
+    return [f"{sheet}: the structure of {floor} is not used, because {words}" for (sheet, floor), words in sorted(why.items())]
+
+
+def file_name(model: Dict[str, Any]) -> str:
+    """A short name for exactly this model file."""
+    if not model.get("sha"):
+        model["sha"] = hashlib.sha256(model.get("glb") or b"").hexdigest()[:16]
+    return model["sha"]
+
+
+def floor_plans(model: Dict[str, Any], project_id: str) -> List[Dict[str, Any]]:
+    from lib.plan_floor_picture import address, placements
+    # `searched`: the picture reaches past the building and the viewer trims it to its plan; `known_ft` is the ground of what was read
+    return [{"level": p["level"], "sheet": p["sheet"], "box_ft": p["box_ft"], "url": address(project_id, p), "searched": True, "known_ft": p["core_ft"]}
+            for p in placements(model)]
 
 
 def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any]:
@@ -1679,14 +2091,22 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
     for t, m in models.items():
         if m["status"] != "ready":
             why.append(f"{m['label']}: {m['reason']}")
+            why += m.get("unfit") or []
             continue
         tracks.append({"track": t, "label": m["label"],
-                       "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb",
+                       # named after what is in the file, so a browser may keep it: another model has another name
+                       "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb?v={file_name(m)}",
                        "elements": m["counts"], "refused": m["refused"],
                        "heights_basis": m["heights_basis"],
                        "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
                        "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale")),
-                       "typical": m.get("typical") or []})
+                       "typical": m.get("typical") or [],
+                       # how many doors the drawing marks on each floor and how many of them are drawn here
+                       "door_marks": m.get("door_marks") or [],
+                       # the file's size, so a page can show honest progress while the file comes down squeezed
+                       "bytes": len(m.get("glb") or b""),
+                       # each floor's own plan drawing, for the floors whose sheet is proven to line up (lib/plan_floor_picture.py)
+                       "floor_plans": floor_plans(m, project_id)})
     if not tracks:
         return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
                 "tracks": []}
@@ -1704,13 +2124,14 @@ def _level_key(level: Optional[str]) -> Tuple[int, int]:
     n = floor_number(level)
     if n is not None:
         return (1, n)
-    return {"CELLAR": (0, 0), "GROUND": (0, 1), "MEZZANINE": (2, 0), "ROOF": (3, 0),
-            "BULKHEAD": (4, 0)}.get(level, (8, 0))
+    return {"SUB_BASEMENT": (-1, 0), "SUB_CELLAR": (-1, 1), "CELLAR": (0, 0), "BASEMENT": (0, 1), "GROUND": (0, 2), "MEZZANINE": (2, 0), "ROOF": (3, 0),
+            "BULKHEAD": (4, 0), "STAIR_BULKHEAD": (4, 1), "ELEVATOR_BULKHEAD": (4, 2)}.get(level, (8, 0))
 
 
 def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
     """{(track, page_id): page dict} - the architectural plan pages the
     stored rows stand on, with the level their title names."""
+    from lib import plan_sheet_kind as K
     out: Dict[Tuple[str, str], dict] = {}
     for r in rows:
         rt = r.get("record_type")
@@ -1728,7 +2149,9 @@ def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
             continue
         if not (track and pg.get("page_id") and pg.get("file_id") and pg.get("page_number")):
             continue
-        pg["level"] = _levels_of(r)[0]
+        # a typical plan is ONE page, whichever of its floors the first row read on it is for: its lowest floor
+        shared = [f for f in K.floors_of(pg.get("sheet_title")) if f.startswith("FLOOR_")] if rt in ("structure", "stack") else []
+        pg["level"] = min(shared, key=_level_key) if len(shared) > 1 else _levels_of(r)[0]
         pg["track"] = track
         out.setdefault((track, str(pg["page_id"])), pg)
     return out
@@ -1741,7 +2164,13 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
     plan_sheet.register_offset - the one offset rule, its confidence floors
     unchanged. One stored row per plan, usable or refused with the reason;
     the base plan's row is `is_base` with a zero offset. Heavy (it reads the
-    PDFs); the glyph pass holds the pages open."""
+    PDFs); the glyph pass holds the pages open.
+
+    Each offset goes through the checked door (plan_align.checked_shift): one the
+    drawings contradict is refused; one no second reading proves is used to set
+    the storeys on each other in the picture, and the row and the model say so
+    (`position_not_proven`, position_sentences) - no quantity stands on it."""
+    from lib import plan_align as AL
     from lib import plan_sheet as PS
     pages = level_pages(rows)
     by_track: Dict[str, List[dict]] = defaultdict(list)
@@ -1756,7 +2185,8 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         if key not in loaded:
             op = open_page(pg)
             try:
-                loaded[key] = PS.load_sheet(op)
+                loaded[key] = AL.describe(PS.load_sheet(op), op, pg)
+                AL._lazy(loaded[key]["pt_per_in"])          # read now: the page is closed below
             finally:
                 op.close()
         return loaded[key]
@@ -1770,11 +2200,22 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         if not pgs:
             continue
         base = pgs[0]
-        bsheet = sheet_of(base)
+        try:
+            bsheet = sheet_of(base)
+        except Exception as e:
+            why = sheet_failed([], base, "level", e)
+            out.extend(_reg_row(t, p, None, False, refused=why, project_id=project_id,
+                                company_id=company_id) for p in pgs)
+            continue
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
         for p in pgs[1:]:
-            r = PS.register_offset(bsheet, sheet_of(p))
+            try:
+                r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True, floors=True, picture=True)     # the base is read once
+            except Exception as e:                  # one plan never sinks the step
+                out.append(_reg_row(t, p, base, False, refused=sheet_failed([], p, "level", e),
+                                    project_id=project_id, company_id=company_id))
+                continue
             out.append(_reg_row(t, p, base, False, usable=bool(r.get("usable")), dx=r.get("dx"), dy=r.get("dy"),
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     return out
@@ -1790,6 +2231,7 @@ DOOR_LEAF_THICK_FT = 1.75 / 12.0
 #: an opening is marked on the floor by a strip this high (feet)
 OPENING_MARK_FT = 0.05
 DOOR_HEIGHT_PRINTED = "door height {h:g} in, as printed beside the door ({sheet})"
+DOOR_HEIGHT_SCHEDULE = "door height {h:g} in, as printed in the door schedule ({sheet})"
 DOOR_HEIGHT_NOMINAL = "nominal door height {h:g} in - " + HEIGHT_NOT_CONFIRMED
 OPENING_HEIGHT_NOMINAL = "nominal opening height {h:g} in - " + HEIGHT_NOT_CONFIRMED
 _SIDE_WORDS = {"h": {1: "south", -1: "north"}, "v": {1: "east", -1: "west"}}
@@ -1803,6 +2245,16 @@ def _clean(v, nd=2):
     if isinstance(v, dict):
         return {k: _clean(x, nd) for k, x in v.items()}
     return v
+
+
+def _words_round(boxes, rects, quads) -> str:
+    from lib.plan_floor_picture import pack_words
+    xs = [v for r in rects for v in (r[0], r[2])] + [p[0] for q in quads for p in q]
+    ys = [v for r in rects for v in (r[1], r[3])] + [p[1] for q in quads for p in q]
+    if not xs:
+        return ""
+    x0, y0, x1, y1 = min(xs) - 60, min(ys) - 60, max(xs) + 60, max(ys) + 60
+    return pack_words([b[1:5] for b in boxes if b[1] < x1 and b[3] > x0 and b[2] < y1 and b[4] > y0])
 
 
 def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project_id: str,
@@ -1853,6 +2305,8 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                 by_k = dict(pieces)
                 got["columns"] = [[round(v, 2) for v in by_k[k][0]] for k in PD.free_columns(pieces, drawings, ppi)]
                 got["apartments"] = PD.apartment_boxes(boxes)
+                # where the page's own words stand, on and round its walls: the plan printed under the 3D floor is cleaned of them
+                got["writing"] = _words_round(boxes, rects, quads)
             finally:
                 op.close()
         except Exception as e:      # a page that cannot be read says so; it never sinks the pass
@@ -1862,30 +2316,28 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
             continue
         base.update(pt_per_ft=ppf, doors=_clean(got["doors"]), openings=_clean(got["openings"]),
                     windows=_clean(got.get("windows") or []), columns=list(got.get("columns") or []),
-                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"])
+                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"], writing=got["writing"])
         out.append(base)
     return out
 
 
-_SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment")
+_SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment", "stack")
 
 
 def _spread_typical(elements: List[dict], lv: dict) -> None:
     """One plan titled for several floors is shown on EVERY floor its title names (the same rule the area labels
-    follow): each wall, header, window, column, door, opening and apartment label read off it is drawn again on
+    follow): each wall, header, window, column, door, opening, pipe stack and apartment label read off it is drawn again on
     each named floor, raised to that floor's level, with the same note. Floors the title does not name get
     nothing. A row drawn on three floors is still one row (the row counts see it once). An apartment box that
     lists one name per floor in order ("5M,6M,7M") gives each floor its own name."""
     out: List[dict] = []
     for e in elements:
         row = e["row"]
-        tl = (row.get("payload") or {}).get("typical_levels") or row.get("typical_levels")
-        if e["kind"] not in _SPREAD_KINDS or not tl or not all(str(n).strip().isdigit() for n in tl):
+        tl = _typical_of(row)
+        if e["kind"] not in _SPREAD_KINDS or not tl:
             continue
-        floors = [f"FLOOR_{int(str(n).strip())}" for n in tl]
-        if len(floors) < 2:
-            continue
-        note = TYPICAL_NOTE.format(names=", ".join(str(int(str(n).strip())) for n in tl))
+        floors = [f"FLOOR_{n}" for n in tl]
+        note = TYPICAL_NOTE.format(names=_names(tl))
         base_level = e["level"]
         rid = e.get("rid") or _rid(row)
         names = None
@@ -1914,8 +2366,107 @@ def _spread_typical(elements: List[dict], lv: dict) -> None:
     elements.extend(out)
 
 
+def _opening_marks(opening_rows: Sequence[dict]) -> Dict[str, List[Dict[str, Any]]]:
+    """{page_id: [{"label", "kind": "door"|"window", "x", "y"}]}: the door and window marks a plan prints, each once, where it stands."""
+    out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    seen = set()
+    for r in opening_rows:
+        p = r.get("payload") or {}
+        at = p.get("symbol_at") or p.get("label_at")
+        if p.get("kind") != "opening" or not at or len(at) != 2:
+            continue
+        kind = "window" if re.search(r"WINDOW", str(p.get("family") or ""), re.I) else "door"
+        key = (str(r.get("page_id")), kind, r.get("label"), round(float(at[0])), round(float(at[1])))
+        if key in seen:
+            continue
+        seen.add(key)
+        out[key[0]].append({"label": r.get("label"), "kind": kind, "x": float(at[0]), "y": float(at[1])})
+    return out
+
+
+def _printed_sizes(schedules: Sequence[dict]) -> Dict[Tuple[str, str], Tuple[float, float, str]]:
+    """{(kind, mark): (width in, height in, sheet)} from the door and window schedules, ONLY where the page's own text prints both figures
+    in the mark's row. A mark two schedules size differently has none here."""
+    from lib.plan_takeoff_trades import opening_sizes
+    found: Dict[Tuple[str, str], Dict[Tuple[float, float], str]] = defaultdict(dict)
+    for sc in schedules or ():
+        pl = sc.get("payload") if isinstance(sc.get("payload"), dict) else sc
+        name = str(pl.get("name") or "")
+        kind = "window" if re.search(r"WINDOW", name, re.I) else "door" if re.search(r"DOOR", name, re.I) else None
+        if kind is None:
+            continue
+        own = pl.get("sizes") if (sc.get("tier") or pl.get("tier")) == "text_layer" else None
+        got = dict(opening_sizes([sc]), **{k: v for k, v in (own or {}).items() if isinstance(v, (list, tuple)) and len(v) == 2})
+        for mark, (w, h) in got.items():
+            found[(kind, str(mark))].setdefault((float(w), float(h)), str(sc.get("sheet_number") or pl.get("sheet_number") or ""))
+    return {k: (*next(iter(v)), next(iter(v.values()))) for k, v in found.items() if len(v) == 1}
+
+
+#: a mark belongs to a door it stands within this many feet of, when no other door is nearer and no other mark is about as near (feet)
+_MARK_REACH_FT, _MARK_CLEAR_FT = 3.0, 0.5
+
+
+def _marks_of(items: Sequence[dict], marks: Sequence[dict], ppf: float) -> List[Optional[str]]:
+    """The mark that names each door (or window) of one page, or None."""
+    from lib import plan_doors as PD
+
+    def far(d, m):
+        x, y = PD._frame_fns(float(d.get("frame_deg") or 0.0))[0]((m["x"], m["y"]))
+        a, c = (x, y) if d["axis"] == "h" else (y, x)
+        return math.hypot(max(float(d["a0"]) - a, a - float(d["a1"]), 0.0), c - float(d["c"]))
+    dist = [[far(d, m) for m in marks] for d in items]
+    out: List[Optional[str]] = []
+    for i, row in enumerate(dist):
+        order = sorted(range(len(marks)), key=lambda k: row[k])
+        if not order or row[order[0]] > _MARK_REACH_FT * ppf:
+            out.append(None)
+            continue
+        k = order[0]
+        mine = [n for n, m in enumerate(marks) if m["label"] != marks[k]["label"] and row[n] - row[k] < _MARK_CLEAR_FT * ppf]
+        nearer = any(dist[j][k] < row[k] or (dist[j][k] == row[k] and j != i) for j in range(len(items)))
+        out.append(None if mine or nearer else marks[k]["label"])
+    return out
+
+
+def _size_said(d: dict, mark: Optional[str], kind: str, sheet: str, sizes: Dict[Tuple[str, str], Tuple[float, float, str]]) -> Dict[str, Any]:
+    """The size the DRAWINGS PRINT for a door or window, and where: beside it, or in the schedule's row of its mark. What the gap measures is
+    never one of them. When the two are printed and differ, both are here."""
+    out: Dict[str, Any] = {"door_type": mark} if mark and kind == "door" else {"window_type": mark} if mark else {}
+    row = sizes.get((kind, str(mark))) if mark else None
+    if d.get("width_label_in"):
+        out.update(size_w_in=float(d["width_label_in"]), size_from="beside", size_sheet=sheet)
+        if d.get("height_in"):
+            out["size_h_in"] = float(d["height_in"])
+        if row and (abs(row[0] - out["size_w_in"]) > 0.5 or ("size_h_in" in out and abs(row[1] - out["size_h_in"]) > 0.5)):
+            out.update(size_other_w_in=row[0], size_other_h_in=row[1], size_other_sheet=row[2])
+    elif row:
+        out.update(size_w_in=row[0], size_h_in=row[1], size_from="schedule", size_sheet=row[2])
+    return out
+
+
+def door_marks(marks_on: Dict[str, List[dict]], drawn: Sequence[dict], regs: Sequence[dict], rows: Sequence[dict],
+               same_floor: Dict[str, str]) -> List[Dict[str, Any]]:
+    """[{"level", "marked", "drawn"}]: how many doors the plan of a floor marks, and how many are drawn in the model. Only a floor whose
+    plan prints door marks is here: with none, nothing is known."""
+    typical = {str(r.get("page_id")): r for r in rows if (r.get("payload") or {}).get("typical_levels") or r.get("typical_levels")}
+    out: Dict[str, int] = defaultdict(int)
+    for reg in regs:
+        pid = str(reg.get("page_id"))
+        n = sum(1 for m in marks_on.get(pid, ()) if m["kind"] == "door")
+        if not n:
+            continue
+        row = typical.get(pid)
+        tl = ((row.get("payload") or {}).get("typical_levels") or row.get("typical_levels")) if row else None
+        for lvl in ([f"FLOOR_{int(str(q))}" for q in tl] if tl and all(str(q).strip().isdigit() for q in tl) else [reg.get("level")]):
+            out[same_floor.get(lvl, lvl)] += n
+    have = {e["level"] for e in drawn}
+    return [{"level": lvl, "marked": n, "drawn": sum(1 for e in drawn if e["kind"] == "door" and e["level"] == lvl)}
+            for lvl, n in out.items() if lvl in have]
+
+
 def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_Refusals", place, lv: dict,
-                   printed_h_in, ltl: str, wall_h: dict) -> None:
+                   printed_h_in, ltl: str, wall_h: dict, marks_on: Optional[Dict[str, List[dict]]] = None,
+                   sizes: Optional[Dict[Tuple[str, str], Tuple[float, float, str]]] = None) -> None:
     """Add the door, opening and header elements (in the base frame's points, like every element) for each stored
     door row whose page is placed. A door is its leaf, drawn open at the angle the plan draws it, hinged on the
     end the plan hinges it on, opening to the side the plan opens it to; above it the wall is drawn up to the
@@ -1926,11 +2477,21 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
         if row.get("record_type") != RECORD_DOORS or not (row.get("doors") or row.get("openings") or row.get("windows")
                                                           or row.get("apartments")):
             continue
+        before = len(refused.items)
         got = place(row, "door")
-        if not got:
+        if not got:           # one row holds every door, window and gap of its sheet: each is counted, not the sheet as one door
+            why = refused.items[before:]
+            del refused.items[before:]
+            for it in why:
+                for kind, held in (("door", "doors"), ("window", "windows"), ("opening", "openings"), ("apartment", "apartments")):
+                    if row.get(held):
+                        refused.add(kind, it["id"], it["sheet"], it["level"], it["why"], n=len(row[held]))
             continue
         dx, dy, ppf, li, level = got
         sheet = _sheet_of(row)
+        here = (marks_on or {}).get(str(row.get("page_id"))) or []
+        said = {k: [_size_said(d, m, k, sheet, sizes or {}) for d, m in zip(row.get(k + "s") or [], _marks_of(
+            row.get(k + "s") or [], [q for q in here if q["kind"] == k], ppf))] for k in ("door", "window")}
         if printed_h_in:
             wall_top = li["bottom"] + printed_h_in / 12.0
         else:
@@ -1960,7 +2521,7 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                              "z0": li["bottom"], "z1": wall_top, "level": level, "sheet": sheet, "ppf": ppf,
                              "derived": True, "status": "window", "wall_type": None, "rid": f"win:{row.get('page_id')}:{n}",
                              "height_status": ltl, "label": "window",
-                             "extra": {"width_in": round(float(d.get("width_in") or 0), 1), "above_opening": False,
+                             "extra": {**said["window"][n], "above_opening": False,
                                        "read_text": "window read where sash lines are drawn across a gap in the wall - display only"}})
         for kind, items in (("door", row.get("doors") or []), ("opening", row.get("openings") or [])):
             for n, d in enumerate(items):
@@ -1983,9 +2544,11 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                 rid = f"{kind}:{row.get('page_id')}:{n}"
                 width_in = float(d.get("width_in") or (a1 - a0) / ppf * 12.0)
                 if kind == "door":
-                    if d.get("height_in"):
-                        h_in = float(d["height_in"])
-                        hs = DOOR_HEIGHT_PRINTED.format(h=h_in, sheet=sheet)
+                    size = said["door"][n]
+                    if size.get("size_h_in") or d.get("height_in"):
+                        h_in = float(size.get("size_h_in") or d["height_in"])
+                        hs = DOOR_HEIGHT_PRINTED.format(h=h_in, sheet=sheet) if size.get("size_from") != "schedule" else \
+                            DOOR_HEIGHT_SCHEDULE.format(h=h_in, sheet=size["size_sheet"])
                     else:
                         h_in, hs = PD.NOMINAL_DOOR_IN, DOOR_HEIGHT_NOMINAL.format(h=PD.NOMINAL_DOOR_IN)
                 else:
@@ -2009,9 +2572,11 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                         shapes.append(("prism", [pos(ha + nx, c + ny), pos(ea + nx, ec + ny),
                                                  pos(ea - nx, ec - ny), pos(ha - nx, c - ny)]))
                     hinge_word = {"a0": "low end of the gap", "a1": "high end of the gap", "both": "both ends (a pair)"}[d.get("hinge") or "a0"]
-                    elements.append({**base_el, "kind": "door", "shapes": shapes, "z0": li["bottom"], "z1": top,
+                    elements.append({**base_el, "kind": "door", "gap": _bbox([pos(a_, c_) for a_ in (a0, a1) for c_ in (c - t / 2, c + t / 2)]),
+                                     "gap_axis": ax if abs(th) <= 8.0 else None, "shapes": shapes, "z0": li["bottom"], "z1": top,
                                      "status": "swing drawn", "height_status": hs, "rid": rid, "label": "door",
-                                     "extra": {"width_in": round(width_in, 1), "swing": "drawn",
+                                     # gap_in: what the gap between the wall ends measures. It is not the door's size and is never said as one.
+                                     "extra": {"gap_in": round(width_in, 1), **size, "swing": "drawn",
                                                "swing_side": _SIDE_WORDS[ax][side], "open_deg": d.get("open_deg"),
                                                "hinge": d.get("hinge"), "hinge_text": hinge_word, "leaves": leaves,
                                                "arc_drawn": bool(d.get("arc")),
@@ -2032,8 +2597,181 @@ def _door_elements(elements: List[dict], door_rows: Sequence[dict], refused: "_R
                                                "read_text": f"wall above a {kind}: drawn over the gap between the wall ends - length not confirmed"}})
 
 
+def _open_strong_walls(elements: List[dict]) -> None:
+    """A shear wall or a bearing wall is one long outline on the structural drawing, and runs straight through the doorways the plan draws in
+    it. Where a drawn door stands IN such a wall (the whole doorway within its length, its middle line within the wall's thickness or on its face) the wall is opened there,
+    and the piece over the door stays. A door beside the wall, across it or past its end opens nothing; no wall is moved or made longer."""
+    doors: Dict[Any, List[dict]] = defaultdict(list)
+    for e in elements:
+        if e["kind"] == "door" and e.get("gap_axis"):        # drawn along the wall, or a few degrees off it as a leaf's arc reads
+            doors[e["level"]].append(e)
+    over: List[dict] = []
+    for e in elements:
+        if e["kind"] not in ("shear_wall", "bearing_wall") or not doors.get(e["level"]):
+            continue
+        shapes: List[tuple] = []
+        for sh in e["shapes"]:
+            if sh[0] != "rect":
+                shapes.append(sh)
+                continue
+            pieces = [(min(sh[1], sh[3]), min(sh[2], sh[4]), max(sh[1], sh[3]), max(sh[2], sh[4]))]
+            for d in doors[e["level"]]:
+                gap = d["gap"]
+                k = 0 if d["gap_axis"] == "h" else 1
+                nxt: List[tuple] = []
+                for r in pieces:
+                    thick, mid, near = r[3 - k] - r[1 - k], (gap[1 - k] + gap[3 - k]) / 2, e["ppf"] / 6.0      # two inches
+                    if (r[k + 2] - r[k] <= thick or not r[1 - k] - near <= mid <= r[3 - k] + near
+                            or gap[k] < r[k] - 0.5 or gap[k + 2] > r[k + 2] + 0.5):
+                        nxt.append(r)
+                        continue
+                    cut = list(r)
+                    cut[k], cut[k + 2] = max(r[k], gap[k]), min(r[k + 2], gap[k + 2])
+                    nxt += [q for q in _rect_minus(r, tuple(cut)) if q[2] - q[0] >= _SLIVER_PT and q[3] - q[1] >= _SLIVER_PT]
+                    if e["z1"] - d["z1"] > 0.05:
+                        rid = e.get("rid") or _rid(e["row"])
+                        over.append({**e, "shapes": [("rect",) + tuple(cut)], "z0": d["z1"], "derived": True,
+                                     "rid": f"over:{rid}:{d.get('rid')}",
+                                     "extra": dict(e.get("extra") or {}, above_opening=True)})
+                pieces = nxt
+            shapes += [("rect",) + r for r in pieces]
+        if shapes:
+            e["shapes"] = shapes
+    elements.extend(over)
+
+
+#: what is left of a plain wall on the face of a strong one, thinner than this, is the strong wall's own finish and no wall
+_SKIN_FT = 1.0 / 3.0
+
+
+def _clip(poly: Sequence[Tuple[float, float]], k: int, at: float, above: bool) -> List[Tuple[float, float]]:
+    """The part of a convex shape on one side of the line where coordinate `k` is `at`."""
+    out: List[Tuple[float, float]] = []
+    inside = lambda q: q[k] >= at if above else q[k] <= at       # noqa: E731
+    for a, b in zip(poly, list(poly[1:]) + [poly[0]]):
+        if inside(a):
+            out.append(a)
+        if inside(a) != inside(b):
+            t = (at - a[k]) / (b[k] - a[k])
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+    return out
+
+
+def _span(poly, k):
+    return (min(q[k] for q in poly), max(q[k] for q in poly)) if poly else (0.0, 0.0)
+
+
+def _uncovered(poly: List[Tuple[float, float]], strong: Sequence[Tuple[float, float]], skin: float) -> Optional[List[List[Tuple[float, float]]]]:
+    """What is left of a plain wall's shape where a strong wall's outline stands, or None when the two are not in one place. Everything is
+    looked at along the strong wall: first past its two ends, then to either side of it."""
+    ends = list(zip(strong, list(strong[1:]) + [strong[0]]))
+    (ax, ay), (bx, by) = max(ends, key=lambda e: math.hypot(e[1][0] - e[0][0], e[1][1] - e[0][1]))
+    ln = math.hypot(bx - ax, by - ay) or 1.0
+    ux, uy = (bx - ax) / ln, (by - ay) / ln
+    turn = lambda q: (q[0] * ux + q[1] * uy, -q[0] * uy + q[1] * ux)            # noqa: E731
+    back = lambda q: (q[0] * ux - q[1] * uy, q[0] * uy + q[1] * ux)             # noqa: E731
+    p, s_ = [turn(q) for q in poly], [turn(q) for q in strong]
+    (s0, s1), (t0, t1), (u0, u1), (v0, v1) = _span(s_, 0), _span(s_, 1), _span(p, 0), _span(p, 1)
+    if min(s1, u1) - max(s0, u0) <= _SLIVER_PT or min(t1, v1) - max(t0, v0) <= _SLIVER_PT:
+        return None
+    mid = _clip(_clip(p, 0, s0, True), 0, s1, False) if len(p) > 2 else []
+    if len(mid) < 3:
+        return None
+    m0, m1 = _span(mid, 1)
+    along = u1 - u0 > v1 - v0
+    if along and min(t1, m1) - max(t0, m0) < 0.5 * (m1 - m0):                   # it runs beside the strong wall, not in it
+        return None
+    left = [_clip(p, 0, s0, False), _clip(p, 0, s1, True)]
+    left += [q for q in (_clip(mid, 1, t0, False), _clip(mid, 1, t1, True)) if len(q) > 2 and _span(q, 1)[1] - _span(q, 1)[0] >= skin]
+    return [[back(q) for q in part] for part in left
+            if len(part) > 2 and _span(part, 0)[1] - _span(part, 0)[0] >= 1.0 and _span(part, 1)[1] - _span(part, 1)[0] >= _SLIVER_PT]
+
+
+def _strong_walls_win(elements: List[dict], refused: "_Refusals") -> None:
+    """The architect draws a plain wall where the engineer draws a strong one: it is ONE wall, and it is the strong one. The plain wall is
+    taken away where a shear or bearing wall of the same floor covers it from bottom to top, and kept where it does not."""
+    strong: Dict[Any, List[dict]] = defaultdict(list)
+    for e in elements:
+        if e["kind"] in ("shear_wall", "bearing_wall"):
+            strong[e["level"]].append(e)
+    as_poly = lambda sh: [(sh[1], sh[2]), (sh[3], sh[2]), (sh[3], sh[4]), (sh[1], sh[4])] if sh[0] == "rect" else list(sh[1])      # noqa: E731
+    gone: List[dict] = []
+    for e in elements:
+        if e["kind"] != "wall" or e.get("status") == "window" or not strong.get(e["level"]):
+            continue
+        shapes, cut = list(e["shapes"]), False
+        for st in strong[e["level"]]:
+            if st["z0"] > e["z0"] + 0.1 or st["z1"] < e["z1"] - 0.1:
+                continue
+            for sh in st["shapes"]:
+                if sh[0] not in ("rect", "prism"):
+                    continue
+                nxt: List[tuple] = []
+                for q in shapes:
+                    left = _uncovered(as_poly(q), as_poly(sh), _SKIN_FT * e["ppf"]) if q[0] in ("rect", "prism") else None
+                    if left is None:
+                        nxt.append(q)
+                        continue
+                    cut = True
+                    nxt += [("rect",) + _bbox(w) if q[0] == "rect" and len(w) == 4 and _axis_rect(w) else ("prism", w) for w in left]
+                shapes = nxt
+        if cut:
+            e["shapes"] = shapes
+        if not shapes:
+            gone.append(e)
+    if gone:
+        lost = {id(e) for e in gone}
+        elements[:] = [e for e in elements if id(e) not in lost]
+        kept = {id(e["row"]) for e in elements if not e.get("derived")}
+        for e in gone:
+            if not e.get("derived") and id(e["row"]) not in kept:
+                refused.add("wall", _rid(e["row"]), e["sheet"], e["level"],
+                            "the same wall is on the engineer's drawing as a strong wall: it is drawn once, as the strong wall", "wall", drawn=True)
+
+
+def _el_box(e: dict) -> Tuple[float, float, float, float]:
+    xs = [v for sh in e["shapes"] for v in _xs(sh)]
+    ys = [v for sh in e["shapes"] for v in _ys(sh)]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def stray(boxes: Sequence[Tuple[float, float, float, float]], ppf: float = 1.0, rows: Optional[Sequence[Any]] = None) -> set:
+    """Which of many boxes stand far away from all the rest: at most two of them (or one in a hundred) together, across an empty strip wider
+    than 25 feet and a third of everything else. A second building on the plan is many boxes: it is none of these. `rows` says which boxes
+    are one drawn thing shown on several floors: it counts once."""
+    of = list(rows) if rows is not None else list(range(len(boxes)))
+    left = set(range(len(boxes)))
+    away: set = set()
+    if len(set(of)) < 8:
+        return away
+    few = max(2, len(set(of)) // 100)
+    more = True
+    while more:
+        more = False
+        for k in (0, 1):
+            order = sorted(left, key=lambda i: boxes[i][k])
+            groups, end = [[order[0]]], boxes[order[0]][k + 2]
+            for i in order[1:]:
+                if boxes[i][k] - end > 25.0 * ppf:
+                    groups.append([])
+                groups[-1].append(i)
+                end = max(end, boxes[i][k + 2])
+            if len(groups) < 2:
+                continue
+            big = max(groups, key=lambda g: len({of[i] for i in g}))
+            lo, hi = min(boxes[i][k] for i in big), max(boxes[i][k + 2] for i in big)
+            for g in groups:
+                gap = max(lo - max(boxes[i][k + 2] for i in g), min(boxes[i][k] for i in g) - hi)
+                if g is not big and len({of[i] for i in g}) <= few and gap > (hi - lo) / 3.0:
+                    away |= set(g)
+                    left -= set(g)
+                    more = True
+    return away
+
+
 def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=None, refused=None,
              project_id, company_id) -> dict:
+    from lib.plan_align import not_proven
     reg = reg or {}
     return {"record_type": RECORD_REGISTRATION, "model_version": MODEL_VERSION,
             "project_id": str(project_id), "company_id": company_id, "track": track,
@@ -2046,6 +2784,7 @@ def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=
             "anchors": reg.get("anchors"), "best_peak_anchors": reg.get("best_peak_anchors"),
             "second_peak_anchors": reg.get("second_peak_anchors"), "margin": reg.get("margin"),
             "anchor_fraction": reg.get("anchor_fraction"), "rms_in": reg.get("rms_in"),
+            **({"position_not_proven": not_proven(reg)} if usable and not is_base and not_proven(reg) else {}),
             "refused": refused}
 
 
@@ -2058,4 +2797,4 @@ def unavailable(error: BaseException, when, *, project_id: str) -> dict:
 
 __all__ = ["COLLECTION", "RECORD_REGISTRATION", "RECORD_DOORS", "door_rows", "floors_problem", "RECORD_UNAVAILABLE", "points_per_foot", "resolve_levels",
            "printed_wall_heights", "read_floor_to_floor", "check_floor_to_floor", "build_track", "build_all", "summary", "registration_rows", "write_glb",
-           "read_glb", "element_nodes", "node_bounds", "level_pages", "unavailable"]
+           "read_glb", "element_nodes", "node_bounds", "node_mesh", "shape_of", "level_pages", "unavailable"]

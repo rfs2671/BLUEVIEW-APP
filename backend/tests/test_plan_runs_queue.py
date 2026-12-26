@@ -56,6 +56,14 @@ class _Case(unittest.TestCase):
         H.forget_memory()
         self.passes = _Passes()
 
+        async def nothing(_pid):
+            return None
+        # the lists made ahead after a reading are not what is looked at here, and building the first takes seconds
+        for name in ("_warm_takeoff_summary", "_warm_model3d"):
+            away = patch.object(server, name, nothing)
+            away.start()
+            self.addCleanup(away.stop)
+
     def drive(self, db, go, env=None):
         async def main():
             try:
@@ -103,10 +111,10 @@ class OneQueueAcrossProjects(_Case):
             st = (await c.request("co-a@t.test", "GET", f"/api/projects/{c_}/plan-glyphs/status")).json()
             self.assertEqual(self.passes.started, [a], "more than one reading at once")
             self.passes.let_go(a)
-            await H.settle()
+            await H.until(lambda: len(self.passes.started) == 2)
             self.assertEqual(self.passes.started, [a, b])
             self.passes.let_go(b)
-            await H.settle()
+            await H.until(lambda: len(self.passes.started) == 3)
             return first, second, third, st
         first, second, third, st = self.drive(db, go)
         self.assertEqual(first, {"started": True})
@@ -153,9 +161,9 @@ class OneQueueAcrossProjects(_Case):
             for pid in (a1, a2, a3):
                 await self.run_for(c, "co-a", pid)
             await self.run_for(c, "co-b", b1)
-            for pid in (a1, b1, a2, a3):
+            for n, pid in enumerate((a1, b1, a2, a3), 2):
                 self.passes.let_go(pid)
-                await H.settle()
+                await H.until(lambda: len(self.passes.started) >= min(n, 4))
         self.drive(db, go)
         self.assertEqual(self.passes.started, [a1, b1, a2, a3])
 
@@ -212,7 +220,7 @@ class QuestionsHaveTheirOwnSlot(_Case):
             await self.prepare(c, "co-a", pid)
             early = list(self.prepared)
             self.passes.let_go(pid)
-            await H.settle()
+            await H.until(lambda: self.prepared)
             return early
         self.assertEqual(self.drive(db, go), [], "questions prepared while the drawings were being read")
         self.assertEqual(self.prepared, [pid])
@@ -226,9 +234,9 @@ class QuestionsHaveTheirOwnSlot(_Case):
             await self.prepare(c, "co-a", a1)
             await self.prepare(c, "co-a", a2)
             await self.prepare(c, "co-b", b1)
-            for pid in (a1, b1, a2):
+            for n, pid in enumerate((a1, b1, a2), 2):
                 self.gates.setdefault(pid, asyncio.Event()).set()
-                await H.settle()
+                await H.until(lambda: len(self.prepared) >= min(n, 3))
         self.drive(db, go)
         self.assertEqual(self.prepared, [a1, b1, a2])
         self.assertEqual(self.most, 1)

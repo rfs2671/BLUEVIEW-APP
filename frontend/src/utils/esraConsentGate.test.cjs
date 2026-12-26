@@ -182,7 +182,9 @@ console.log('\n6. A FIRST-CLASS SCREEN, AND NEVER A DEAD END BY ACCIDENT');
   // the half-filled log with it.
   ok(!/router\.replace\('\/consent'\)/.test(CODE(HOOK)),
     'and never REPLACES — push keeps the editor mounted, so his entry survives');
-  ok(/router\.back\(\)/.test(scr),
+  // (backOr: router.back(), and only where no screen is underneath, the home screen instead of a dead tap)
+  const back = CODE(read('src', 'utils', 'goBack.js'));
+  ok(/backOr\(router,/.test(scr) && /if \(router\.canGoBack\(\)\) router\.back\(\);/.test(back),
     'and it returns him with back(), to the screen still underneath');
 
   ok(/isAskable\(state, text\)/.test(scr),
@@ -353,7 +355,7 @@ console.log('\n8. AGREEING DOES NOT SIGN FOR HIM');
   ok(!/handleSubmit|onSubmit|\.submit\(/.test(scr),
     'the consent screen cannot reach a submit at all — a signature applied '
     + 'from a tap on a different button is not an intent to sign');
-  ok(/router\.back\(\);/.test(scr) && !/router\.back\(\);\s*[a-zA-Z]/.test(scr),
+  ok(/=== READY\) backOr\(router, '\/'\);/.test(scr) && !/backOr\(router, '\/'\);\s*[a-zA-Z]/.test(scr),
     'agreeing returns him to the editor and stops there; he taps Sign himself');
   ok(!/onAgree=\{[^}]*handleSubmit/.test(CODE(SCREEN)),
     'and the editor wires nothing into the agreement either');

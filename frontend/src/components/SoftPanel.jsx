@@ -22,7 +22,11 @@ export const TILE = 256;
 // the box. A picture fades slightly at its own edge when drawn on a fractional pixel, which is every phone whose density
 // is not a whole number; with the bleed the fade falls outside the clip and neighbouring pieces meet without a hairline.
 export const BLEED = 2;
-export function BleedImage({ src, width, height, style }) {
+//
+// PICTURES ARE DRAWN ONCE. Every card and button is about twenty of these pieces; none of them changes when the words on
+// the card do, so each piece is skipped unless its own picture or size is different (React.memo). Before, one tap on a
+// page drew all of them again.
+export const BleedImage = React.memo(function BleedImage({ src, width, height, style }) {
   return (
     <View style={[{ width, height, overflow: 'hidden' }, style]}>
       <Image
@@ -32,17 +36,17 @@ export function BleedImage({ src, width, height, style }) {
       />
     </View>
   );
-}
-export function TileRow({ src, height, count = 3 }) {
+});
+export const TileRow = React.memo(function TileRow({ src, height, count = 3 }) {
   const tiles = [];
   for (let i = 0; i < count; i += 1) tiles.push(<BleedImage key={i} src={src} width={TILE} height={height} />);
   return <View style={{ flex: 1, height, overflow: 'hidden', flexDirection: 'row' }}>{tiles}</View>;
-}
-function TileCol({ src, width, count = 3 }) {
+});
+const TileCol = React.memo(function TileCol({ src, width, count = 3 }) {
   const tiles = [];
   for (let i = 0; i < count; i += 1) tiles.push(<BleedImage key={i} src={src} width={width} height={TILE} />);
   return <View style={{ width, overflow: 'hidden' }}>{tiles}</View>;
-}
+});
 export function useTileCount() {
   const { width } = useWindowDimensions();
   return Math.ceil((width + 80) / TILE) + 0;
@@ -148,7 +152,7 @@ export function PanelSurface({ kind = 'card', anim, tone, baseOpacity }) {
   return <View pointerEvents="none" style={box}><NineSlice kind={kind} tone={tone} /></View>;
 }
 
-function NineSlice({ kind = 'card', tone }) {
+const NineSlice = React.memo(function NineSlice({ kind = 'card', tone }) {
   const { isDark } = useTheme();
   const t = tone || (isDark ? 'dark' : 'light');
   const set = SOFT_PANEL[t][kind];
@@ -167,7 +171,7 @@ function NineSlice({ kind = 'card', tone }) {
   }
   // Android and web: corners at natural size, the runs between them repeated tiles, the middle a flat colour.
   return <NineTiles set={set} c={c} plateau={SOFT_PLATEAU[t][kind]} />;
-}
+});
 
 function NineTiles({ set, c, plateau }) {
   // Only as many tiles as the run between the corners needs, measured: a typical card is one tile along each edge.
@@ -243,7 +247,7 @@ export function PillSurface({ anim, tone, baseOpacity }) {
   return <View pointerEvents="none" style={box}><PillLayer tone={tone} /></View>;
 }
 
-function PillLayer({ tone, state = '' }) {
+const PillLayer = React.memo(function PillLayer({ tone, state = '' }) {
   const { isDark } = useTheme();
   const t = tone || (isDark ? 'dark' : 'light');
   const set = SOFT_PILL[t + state];
@@ -259,7 +263,7 @@ function PillLayer({ tone, state = '' }) {
     );
   }
   return <PillTiles set={set} d={d} />;
-}
+});
 
 function PillTiles({ set, d }) {
   const [w, setW] = useState(0);

@@ -137,6 +137,7 @@ class PassProgress:
         self.units: Dict[str, int] = {}                   # what the stages work on (lib.plan_eta.units_from_pages)
         self.history: List[Dict[str, Any]] = []           # this project's earlier finished runs (newest last)
         self._sub: Optional[Dict[str, Any]] = None        # progress inside the open stage: done of total
+        self._moved = self._t0                            # when the reading last said that it got further
 
     # ── what the pass will do ────────────────────────────────────────────
     @_safe
@@ -179,6 +180,7 @@ class PassProgress:
         info = info or {}
         lines: List[str] = []
         with self._lock:
+            self._moved = self._clock()
             if kind == "plan":
                 self._set_plan(track, info.get("steps") or [])
                 self._track_state[track] = "running"
@@ -216,7 +218,7 @@ class PassProgress:
     def set_units(self, units: Dict[str, int]) -> None:
         """What the non-sheet stages work on (pages by discipline, tracks)."""
         with self._lock:
-            self.units = {str(k): int(v) for k, v in (units or {}).items()}
+            self.units = {str(k): (float(v) if k == "mb" else int(v)) for k, v in (units or {}).items()}
 
     @_safe
     def set_history(self, history: Sequence[Dict[str, Any]]) -> None:
@@ -231,12 +233,43 @@ class PassProgress:
             self._tick(stage, done, total)
         return tick
 
+    def looked(self, open_page: Callable[[Any], Any], what: str = "drawings looked at") -> Callable[[Any], Any]:
+        """`open_page`, counting the drawings opened in the step that runs: "7 drawings looked at". For the steps
+        whose loop is not told here (tick): a count of real work with no total. Another `what` counts from the
+        start again. The page is opened by the same function, with the same answer and the same errors."""
+        def opened(page: Any) -> Any:
+            got = open_page(page)
+            self._looked(what, page)
+            return got
+        return opened
+
+    def saw(self, what: str = "drawings looked at") -> Callable[[Any], None]:
+        """The same count for a step that works in a process of its own: told of a page once it was opened there."""
+        return lambda page: self._looked(what, page)
+
+    @_safe
+    def _looked(self, what: str, page: Any) -> None:
+        with self._lock:
+            sub, stage = self._sub, self.stage
+            if self.finished or stage is None or stage in SHEET_STAGES or (sub and sub["total"]):
+                return                              # counted by sheets, or by its own loop
+            if not sub or sub["stage"] != stage:
+                sub = self._sub = {"stage": stage, "done": 0, "total": 0, "t0": self._clock(), "seen": set()}
+            key = (what, str(page.get("page_id")) if isinstance(page, dict) else id(page))
+            if key not in sub["seen"]:
+                sub["seen"].add(key)
+                self._moved = self._clock()
+                sub["done"] = len(sub["seen"])
+                sub["what"], sub["of_what"] = what, sum(1 for w, _p in sub["seen"] if w == what)
+
     @_safe
     def _tick(self, stage: str, done: int, total: int) -> None:
         with self._lock:
             if self.stage != stage or self.finished:
                 return
-            first = self._sub["t0"] if self._sub and self._sub["stage"] == stage else self._clock()
+            if not self._sub or self._sub["stage"] != stage or int(done) != self._sub["done"]:
+                self._moved = self._clock()
+            first = self._sub["t0"] if self._sub and self._sub["stage"] == stage and self._sub["total"] else self._clock()
             self._sub = {"stage": stage, "done": max(0, int(done)), "total": max(0, int(total)),
                          "t0": first}               # t0: when the loop began (its rate is measured from here)
 
@@ -279,6 +312,11 @@ class PassProgress:
         self._log.info("glyph pass %s ended: %s in %.0fs%s", self.project_id, result,
                        self._duration or 0, f" - {self.error['error']}" if self.error else "")
 
+    def still_for(self) -> float:
+        """Seconds since the reading last got further: a new sheet, a new stage, or one more done inside a stage."""
+        with self._lock:
+            return max(0.0, self._clock() - self._moved)
+
     @property
     def finished(self) -> bool:
         return self.result is not None
@@ -311,7 +349,8 @@ class PassProgress:
         sub = None
         if self._sub and st:
             sub = {"stage": self._sub["stage"], "done": self._sub["done"], "total": self._sub["total"],
-                   "elapsed_s": round(self._clock() - self._sub["t0"], 1)}
+                   "elapsed_s": round(self._clock() - self._sub["t0"], 1),
+                   **({"what": self._sub["what"], "of_what": self._sub["of_what"]} if self._sub.get("what") else {})}
         return {"running": not self.finished,
                 "elapsed_s": self._duration if self._duration is not None
                 else round(self._clock() - self._t0, 1),
@@ -328,6 +367,11 @@ class PassProgress:
         except Exception as e:
             log.warning("glyph pass progress estimate_state failed: %r", e)
             return None
+
+    def last_state(self) -> Optional[Dict[str, Any]]:
+        """...and once it has ended, while its run still makes the lists people open first: no step runs any more."""
+        state = self.estimate_state()
+        return {**state, "stage_elapsed_s": 0.0, "sub": None} if state and self.finished else state
 
     def _totals(self) -> Tuple[int, int]:
         return (sum(self._done.values()),
@@ -410,14 +454,16 @@ class PassProgress:
         """How the pass ended, as GET .../plan-glyphs/status says it (and the
         server keeps it): result is "running" until it has ended."""
         with self._lock:
-            from lib.plan_eta import stage_units
+            from lib.plan_eta import revs, stage_units
             st = self._estimate_state()
             out = {"result": self.result or "running", "started_at": _iso(self.started_at),
                    "ended_at": _iso(self.ended_at), "duration_s": self._duration,
                    "summary": dict(self.summary),
                    # what the NEXT estimate is made from (lib.plan_eta), and where this run is
                    "stage_seconds": st["stage_seconds"],
-                   "stage_units": stage_units(st["planned"], st["units"]),
+                   "stage_units": stage_units(st["planned"], st["units"], st["stage_seconds"]),
+                   "stage_revs": revs(st["stage_seconds"]),
+                   "weighed": bool(st["units"].get("mb")),
                    "history": [dict(h) for h in self.history],
                    "stage": self.stage, "heartbeat_at": _iso(self._now())}
             if self.error:
