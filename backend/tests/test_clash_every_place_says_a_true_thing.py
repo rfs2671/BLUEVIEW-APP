@@ -192,6 +192,8 @@ def test_every_colour_of_a_picture_is_named():
     k = X.picture_key({"kind": "exit_width", "title": "A column narrows the corridor", "crop": dict(box, member=SQ(10, 10, 24, 24), runs=[[[34, 20], [90, 20]]])})
     assert "Blue line: the clear width" in k and "concrete column" in k
     assert "Pink ring: the circle" in X.picture_key({"kind": "place", "title": "1 circle that may be a pipe, drawn inside a concrete column", "crop": dict(box, marks=[[100, 15, 3]])})
+    three = {"kind": "pipes_in_open_floor", "title": "3 pipes drawn in the open", "crop": dict(box, marks=[[100, 15, 3], [100, 25, 3]])}
+    assert X.picture_key(three) == "Pink rings: the pipes that this drawing shows (2 of 3)."      # the third is on the other plumbing sheet
     k = X.picture_key({"what": "Shaded area", "crop": dict(box, tint=[SQ(10, 10, 20, 20)], marks=[[15, 15, 3]])})
     assert "could not read" in k and "Pink rings" in k
     own = "The structural plan S-1 draws the red outline; the architect's plan A-1 draws the concrete tinted orange."

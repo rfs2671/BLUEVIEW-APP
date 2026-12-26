@@ -2653,6 +2653,9 @@ def picture_key(it: dict) -> Optional[str]:
         holes = not pipes and ("hole" in about or "sleeve" in about)
         if crop.get("marks"):
             out.append(("Pink ring" if len(crop["marks"]) == 1 else "Pink rings") + ": the " + (("circle" if "circle" in about else "hole" if holes else "pipe") + ("" if len(crop["marks"]) == 1 else "s")))
+            told = re.match(r"(\d+) pipes?\b", about)
+            if told and int(told.group(1)) > len(crop["marks"]):      # the others are drawn on the other plumbing sheet
+                out[-1] += f" that this drawing shows ({len(crop['marks'])} of {told.group(1)})"
         if crop.get("hits"):
             what = "the bathtub" if "bathtub" in about else "the door" if "door" in about and kind == "pipes_in_open_floor" else "the window or door" if kind == "steel_openings" \
                 else "the opening" if "opening" in about or "opening" in kind else "the thing it meets"
