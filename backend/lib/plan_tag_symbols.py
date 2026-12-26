@@ -559,7 +559,9 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
                 pts += [it[1], it[2]]
             elif it[0] == "c":
                 ends += [it[1], it[4]]
-                pts += [it[1], it[4]]
+                # (along the curve too: from its two ends alone the round cap of one tag passes for corners and that of the next for a circle)
+                pts += [tuple(sum(k * p[j] for k, p in zip(((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3), it[1:5])) for j in (0, 1))
+                        for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
         if not ends:
             continue
         k = len(pieces)

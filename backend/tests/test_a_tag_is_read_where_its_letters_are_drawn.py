@@ -65,3 +65,26 @@ def test_without_its_letters_or_its_ring_nothing_is_read_into_it():
     assert read(tag("W-15", 300, 300, over=1.5, letters=False)) == []        # nothing shows where the word really is
     assert read(tag("W-15", 300, 300, over=1.5, drop=1)) == []               # a shape is missing: these may be another word's
     assert read(tag("W-15", 300, 300, over=1.5, ringed=False)) == []
+
+
+def test_a_round_ended_tag_is_one_shape_however_its_ends_are_cut_into_curves():
+    """Two curves to a round end, or three: from the ends of the curves alone the first passed for a hexagon and the other for a circle, and a mark with both
+    was not counted for being "drawn in different shapes"."""
+    def cap(x, cy, r, s, n):
+        import math
+        k = 4 / 3 * math.tan(math.pi / n / 4)
+        out = []
+        for i in range(n):
+            a, b = (-math.pi / 2 + math.pi * (i + j) / n for j in (0, 1))
+            p, q = ((x + s * r * math.cos(t), cy + r * math.sin(t)) for t in (a, b))
+            out.append(("c", p, (p[0] - s * k * r * math.sin(a), p[1] + k * r * math.cos(a)), (q[0] + s * k * r * math.sin(b), q[1] - k * r * math.cos(b)), q))
+        return _d(out)
+    tags = []
+    for i, n in enumerate((2, 3, 4, 2)):
+        cx, cy = 150 + 200 * i, 300
+        word, dr = tag("W-8", cx, cy, over=1.0, ringed=False)
+        a, b, r = cx - 8, cx + 8, 6.25
+        tags.append((word, dr + [_d([("l", (a, cy - r), (b, cy - r))]), _d([("l", (a, cy + r), (b, cy + r))]), cap(a, cy, r, -1, n), cap(b, cy, r, 1, n)]))
+    ws, dr = [t[0] for t in tags], [d for t in tags for d in t[1]]
+    got = pts.tag_symbols(SimpleNamespace(drawings=dr, width=2000.0, height=2000.0), boxes=ws)["symbols"]
+    assert [(s["text"], s["shape"]) for s in got] == [("W-8", "rect")] * 4, [(s["text"], s["shape"]) for s in got]
