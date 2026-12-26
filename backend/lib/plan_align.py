@@ -2352,17 +2352,24 @@ def at_another_scale(arch: dict, other: dict, load: Callable[[Any], dict], *, ce
 
 
 def checked_shift(arch: dict, other: dict, *, census: Callable[..., dict], keep_arch: bool = False, floors: bool = False,
-                  traces: bool = False, **census_kw) -> Dict[str, Any]:
+                  traces: bool = False, picture: bool = False, **census_kw) -> Dict[str, Any]:
     """THE DOOR FOR A READER THAT ONLY SHIFTS (a mechanical sheet or a sleeve sheet over its plan, one floor's plan over
     another's): `census`'s answer, and when it is usable the same check register_sheets makes of it. It never places a pair
     the census refused, so the reader needs no ratio and no turn. `independently_confirmed` False means the position rests
     on the shift-only rule alone: the reader says so (not_proven) and lets no number stand on it. `keep_arch`: more sheets are
     laid on this same plan, so what was read from it is kept. `floors`: two floors of one building are laid on each other.
-    `traces`: the sheet is drawn over this plan (align)."""
+    `traces`: the sheet is drawn over this plan (align). `picture`: the floors are only stood on each other to be looked at. One set draws
+    its floors one way round, so where a building as good as the same from the left and from the right leaves the hand open and
+    nothing else, the floor is shown as it is drawn, and the position is said to be not proven."""
     old = dict(census(arch, other, **census_kw))
+    hand = old.get("refused") if picture and floors and old.get("hand_open") and old.get("dx") is not None else None
+    if hand:
+        old.update(usable=True, refused=None)
     if not old.get("usable"):
         return old
     got = _checked(old, arch, other, floors, traces)
+    if hand and got is not None and got.get("usable"):
+        got.update(independently_confirmed=False, confirmation=hand)
     for s in ((other,) if keep_arch else (arch, other)):        # the verdict is kept (_VERDICTS); what it was read from is not needed again
         s.pop("_features", None)
     if got is None:

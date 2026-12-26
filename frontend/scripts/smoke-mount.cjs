@@ -586,7 +586,7 @@ const CHANGED_MUST_SHOW = {
 
 // The Bailey state: said, and never said.
 const PLAN_TOOLS_BAILY = ['Nothing could be counted from these drawings yet.',
-  'Cannot be made from these drawings. The floor levels could not be read from them, so the floors cannot be stacked into a building.',
+  'Cannot be made from these drawings. The app could not read the elevation of two floors from them, so the floors cannot be stacked into a building.',
   'Cannot be made from these drawings. The structural drawings could not be read for walls and braces, so pipes cannot be checked against them.',
   'Drawings read on Dec 3', 'The app could not read 1 file: Owners set.pdf. If it is a drawing, upload the original PDF.'];
 const PLAN_TOOLS_BAILY_NEVER = /Ready: |The drawings do not print|could not finish the problem check/;

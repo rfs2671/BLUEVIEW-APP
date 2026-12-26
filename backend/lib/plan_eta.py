@@ -195,6 +195,10 @@ def estimate(state: Dict[str, Any], own_runs: Sequence[dict] = (), other_runs: S
     cur, kind = state.get("stage"), state.get("stage_kind")
     cur_s = float(state.get("stage_elapsed_s") or 0.0)
     sub = state.get("sub") or None
+    if not planned and not any((state.get("units") or {}).values()) and not occ and not done:
+        # WHAT THERE IS TO READ IS NOT KNOWN YET (the drawings are being fetched): every stage would count nothing and the answer
+        # would be "about a minute" of an hour's reading (2026-12-26). Nothing is said until it is known.
+        return {"low_s": None, "high_s": None, "basis": "none", "fraction": None, "overrun": False, "overrun_stage": None, "partial": True}
     units_now = stage_units(planned, state.get("units") or {})
 
     lo = mid = hi = 0.0

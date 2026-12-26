@@ -86,7 +86,11 @@ def _rooms(ctx, a_pid) -> List[dict]:
 
 def _near(ctx, a_pid, x, y, ppi) -> Optional[str]:
     near = min(((math.hypot(l["x"] - x, l["y"] - y) / ppi, str(l["text"])) for l in _rooms(ctx, a_pid)), default=None)
-    return near[1].capitalize().replace("Living kitchen", "Living room and kitchen") if near and near[0] <= NEAR_ROOM_IN else None
+    if not near or near[0] > NEAR_ROOM_IN:
+        return None
+    # (a label the drawing breaks over two lines may end in the word that joins them: "ELECTRIC FURNACES AND")
+    return re.sub(r"(?:\s+(?:and|or|&|with|of|for)|[\s,;:/-]+)+$", "", near[1], flags=re.I).capitalize().replace(
+        "Living kitchen", "Living room and kitchen") or None
 
 
 def _part(x, y, box) -> str:

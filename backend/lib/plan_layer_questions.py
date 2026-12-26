@@ -28,6 +28,7 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib.plan_dates import day_words
+from lib.plan_words import entry_words
 
 COLLECTION = "plan_layer_answers"
 KIND = "layer_confirm"
@@ -1347,7 +1348,7 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
                            f"this set's own tags put on other walls drawn {t} thick - not the legend's: ")
                         if u.get("not_in_legend") else
                         ("The legend's " + ("type of that thickness is " if len(opts) == 1 else "types of that thickness are ")))
-                     + "; ".join(f"{k}: {v}" for k, v in opts.items())
+                     + "; ".join(f"{k}: {entry_words(k, v) or 'no words beside it'}" for k, v in opts.items())
                      + ("; the picture shows those entries of the legend" if u.get("places") else "")
                      + ". There is a picture of every plan they are on: look at each. Your answer is for all of them. "
                        "If none of these types is right, some are no walls, or they are not all one type, press None of these, or not all one type."),
@@ -1355,7 +1356,7 @@ def _thickness_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], n
                          "It is counted as your answer, never as a tag."),
             "plans": [{"sheet": pg.get("sheet"), "title": pg.get("title"), "lf": pg.get("paired_lf")} for pg in u["pages"]],
             "floors": sheets, "sheets": sheets, "thickness_in": u["thickness_in"], "lf": u["lf"],
-            "choices": [{"value": k, "text": f"All of them are type {k}: {v}"} for k, v in opts.items()],
+            "choices": [{"value": k, "text": f"All of them are type {k}" + (f": {w}" if (w := entry_words(k, v)) else "")} for k, v in opts.items()],
             # what the other floors' drawings tag at the same place: said, never copied, never a second question
             "evidence": _evidence_words(u.get("elsewhere") or []) + ([_suggested_words(u)] if u.get("suggested") else []),
             "prefill": _thick_prefill(u),

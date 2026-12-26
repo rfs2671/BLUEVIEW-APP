@@ -25,7 +25,7 @@ section('the names', () => {
 section('used on phone and web', () => {
   const tools = read('app/projects/[id]/plan-tools.jsx');
   // the sleeve drawing's files carry DRAFT in their name (sleeveDrawing.fileNameOf); every other file has the one rule's name
-  ok(/a\.download = own \|\| downloadName\(/.test(tools) && /cacheDirectory\}\$\{encodeURIComponent\(own \|\| downloadName\(/.test(tools)
+  ok(/a\.download = own \|\| downloadName\(projectName, name\)/.test(tools) && /cacheDirectory\}\$\{encodeURIComponent\(own \|\| downloadName\(projectName, name\)\)/.test(tools)
     && /const own = name\.startsWith\('sleeve-drawings\/'\) \? fileNameOf\(/.test(tools), 'web and phone use the same name');
   ok(!/levelog_\$\{/.test(tools) && /downloadName\(projectName, '3d'/.test(tools), 'the 3D file too');
   ok(!/Levelog_\$\{stem\}/.test(read('src/utils/api.js')), 'no internal file name is made');

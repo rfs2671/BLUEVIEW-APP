@@ -413,8 +413,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
             k = int(m.group(2))
             return (f"{who.group(1) + ' on ' if who else ''}{where}: these letters are printed {k} time{'s' if k > 1 else ''}, and "
                     f"not in one of its tags ({away.group(1)}), so nothing is counted there.")
-        return (f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows {m.group(2)} tag{'' if m.group(2) == '1' else 's'} but we could only read "
-                f"{m.group(1)} of them, so no number is given. Count them by hand." if m.group(2) != "1" else
+        return (f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows {m.group(2)} tag{'' if m.group(2) == '1' else 's'} but we could "
+                f"{'not read any' if m.group(1) == '0' else 'only read ' + m.group(1)} of them, so no number is given. Count them by hand." if m.group(2) != "1" else
                 f"{who.group(1) + ' on ' if who else ''}{where}: the plan shows 1 tag that we could not read, so no number is given. "
                 f"Count it by hand.")
     if re.search(r"one plan drawn for|not separated with proof", raw) and raw.startswith("a sheet on this floor could not be read"):
@@ -916,6 +916,12 @@ _NOT_APART = {"floors": ": the floors drawn on it could not be told apart",
               "captions": ": its drawings have no captions that say which is the roof and which the bulkhead"}
 
 
+def _sheets_said(sheets: Sequence[str]) -> str:
+    """"sheet A-1", "sheets A-1 and A-2"."""
+    its = list(dict.fromkeys(str(s) for s in sheets))
+    return f"sheet {its[0]}" if len(its) == 1 else f"sheets {', '.join(its[:-1])} and {its[-1]}"
+
+
 def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["Item"], List["NotChecked"]]:
     """A SHEET NOT READ IS NAMED WHERE THE TOTAL IS: every number it could have added to is "at least", and the trade's
     left-out list names it. The ledger's sheets (lib.plan_sheet_ledger) say which trades they may leave short, and their
@@ -979,7 +985,7 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
                               else ("sheet", "sheets"), places=tuple(places)))
     for i, why in short.items():
         said = [note.rstrip(".") if note.startswith(("No ", "no ", "A second set of floor plans ("))
-                else f"{note} (sheet {', '.join(sheets)})" if note else f"sheet {', '.join(sheets)} could not be read"
+                else f"{note} ({_sheets_said(sheets)})" if note else f"{_sheets_said(sheets)} could not be read"
                 for note, sheets in why.items()]
         cav = [f"{floors_phrase(sorted(f, key=_floor_order))}: {note}" for note, f in floored.get(i, {}).items()]
         # what already made the row "at least" stays said, in whichever words the row said it
@@ -1286,7 +1292,7 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
                     said += [why] if why not in said else []
                 d = (other.setdefault(l.item, OrderedDict()) if own else acc.setdefault(typ, OrderedDict()))
                 if not own:
-                    behind[("framed", typ)].append([])
+                    behind[("framed", typ)] += [_names_only(" and ".join(w)) for w in l.typed_who] or [[]]
                 # solid wall is what is ordered: a window, a door or a wide opening is in no length of wall
                 d[k] = d.get(k, 0.0) + float(l.qty or 0) - float(getattr(l, "openings_lf", None) or 0.0)
         keys.sort(key=_floor_order)
@@ -1520,7 +1526,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             if kind == "length" and which_set(l.track) in by_result and not l.item.startswith(TWO_MATERIALS):
                 continue                                        # the wall result's rows say the lengths
             d = wall.setdefault((which_set(l.track), l.item, kind), {"fl": OrderedDict(), "conf": False, "unit": l.unit, "meas": [],
-                                                                     "least": [], "open": 0.0})
+                                                                     "least": [], "open": 0.0, "who": []})
+            d["who"] += [_names_only(" and ".join(w)) for w in getattr(l, "typed_who", ())] or [[]]
             many = () if getattr(l, "typical", ()) else floors_in_title(l.level)
             if many:      # rows read before a typical plan was counted once per floor: short, and said to be
                 d.setdefault("once", OrderedDict())[l.sheet] = many
@@ -1589,7 +1596,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             some = bool(d["least"] or once)
             rows.append(Item(sk, TRADE_NAME["Walls"], what + (AT_LEAST_NAME if d["least"] else ""), _r(tot), _unit(d["unit"]),
                              not d["conf"] and not some, "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav,
-                             minimum=some, minimum_why=("At least this many - " + "; ".join(least)) if least else ""))
+                             minimum=some, minimum_why=("At least this many - " + "; ".join(least)) if least else "", **_checked_by(d["who"])))
         more, its = _floor_area_rows(takeoff, area_types, rows)
         rows += more
         area_types |= its
@@ -1919,7 +1926,7 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
             if total:
                 line = f"{label}: {len(exact)} of {_plural(total, 'type', 'types')} counted"
                 if least:
-                    line += f" exactly; {len(least)} more {'is' if len(least) == 1 else 'are'} \"at least\" counts"
+                    line += f" exactly; {len(least)} more " + ("is an \"at least\" count" if len(least) == 1 else "are \"at least\" counts")
                 if none:
                     line += f". Not counted: {_names([_not_counted_name(r) for r in none])}"
                 if pl_refused:
@@ -1980,7 +1987,7 @@ def _left_words(ns: Sequence["NotChecked"], has_rows: bool) -> str:
             head += f" on {len(g)} sheets (the list below says which)"
         elif all(n.what.startswith("sheet ") for n in g):
             names = list(dict.fromkeys(re.split(r": | could not be read|, so ", n.what[len("sheet "):])[0] for n in g))
-            head += f" on {len(names)} sheets ({', '.join(names[:8])}{f' and {len(names) - 8} more, listed below' if len(names) > 8 else ''})"
+            head += (f" on {len(names)} sheets" if (one, many) != ("sheet", "sheets") else "") + f" ({', '.join(names[:8])}{f' and {len(names) - 8} more, listed below' if len(names) > 8 else ''})"
         elif many == "sheets":      # some lines are of a floor with no plan, not of a sheet
             names = list(dict.fromkeys(re.split(r": | could not be read|, so ", n.what[len("sheet "):])[0] for n in g if n.what.startswith("sheet ")))
             head += f" ({', '.join(names[:8])}{'; ' if names else ''}the list below says {'the rest' if names else 'which'})"
@@ -2155,7 +2162,7 @@ def floor_notes(p: Plain, k: str) -> List[str]:
     for r in p.rows:
         if r.set_key == k and (r.floors or r.not_counted) and r.caveat and r.floors:
             by.setdefault(r.caveat, []).append(r.what)
-    return [f"{CAVEAT_TITLE}: {', '.join(names)} - {cav}." for cav, names in by.items()]
+    return [f"{CAVEAT_TITLE}: {', '.join(names)} - {cav.rstrip('.')}." for cav, names in by.items()]
 
 
 def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None,

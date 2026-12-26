@@ -33,6 +33,24 @@ PLAIN_LIMITS = {
 }
 
 
+def entry_words(tag: Any, says: Any) -> str:
+    """A legend entry's words beside its tag, as a person reads them: the tag is not said again ("type 3: type 3, ..."), words the
+    legend prints twice in a row are said once, and a list's own dash or a stop at the end is no word ("- MOLD RESIST.")."""
+    t = re.sub(r"\s+", " ", str(says or "")).strip()
+    k = re.escape(str(tag or ""))
+    t = re.sub(rf"^(?:type\s+{k}(?![\w'\"/.-])\s*[:,-]?|{k}\s*:)\s*", "", t, flags=re.I) if k else t
+    t = re.sub(r"^[\s\-\u2013\u2022:;,*]+|[\s\-\u2013:;,]+$", "", t)
+    t = re.sub(r"(?<![.])[.]$", "", t)
+    words = t.split(" ")
+    for n in range(len(words) // 2, 1, -1):                     # the longest run said twice in a row, once
+        k = next((k for k in range(len(words) - 2 * n + 1)
+                  if [w.upper() for w in words[k:k + n]] == [w.upper() for w in words[k + n:k + 2 * n]]), None)
+        if k is not None:
+            words = words[:k + n] + words[k + 2 * n:]
+            break
+    return " ".join(words)
+
+
 def nothing_compared(summary: Any) -> str:
     """The sentence when one side of the comparison had nothing in it (summary["compared"] = {frames, pipes}), else ""."""
     got = (summary or {}).get("compared")

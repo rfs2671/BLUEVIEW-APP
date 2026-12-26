@@ -534,7 +534,8 @@ _QTY_BEFORE = [
     ("filed", "Type E interior door", 4), ("filed", "Type G interior door", 3), ("filed", "PTAC-1 room AC unit", 3),
     ("filed", "PTAC-2 room AC unit", 3), ("filed", "PTAC-3 room AC unit", 3), ("filed", "Apartment 2A net area", 482),
     ("filed", "Apartment 2C net area", 467), ("filed", "Bike room", 113), ("filed", "Walls, type not shown (length)", 5),
-    ("filed", "Wall type P2 (length, 3 ft of openings left out)", 27),
+    # (5 ft of walls whose type is not shown may be P2 too: the same number, said to be the least, 2026-12-26)
+    ("filed", "Wall type P2 (length, 3 ft of openings left out) (at least)", 27),
     ("filed", "Wall square feet", None), ("filed", "Pipe stacks found (each numbered stack once)", 1),
     ("filed", "Pipe stack positions (every floor counted)", 1), ("filed", "Posts", 1),
 ]

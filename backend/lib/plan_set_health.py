@@ -656,7 +656,7 @@ def sheets_not_read(tracks: Dict[str, dict]) -> List[dict]:
 # list, the 3D model and the card's per-trade lines all read THAT list: a total never stands without the sheet's name.
 
 #: a sheet whose floor is not known for sure, or that nothing uses; said in place of "could not be read"
-NOTES = {"caption": "Floor name read from the drawing's caption", "title": "Title could not be read",
+NOTES = {"caption": "The sheet is used. Floor name read from the drawing's caption", "title": "Title could not be read",
          "conflict": "Its title is read two ways", "cut": "Part of its title could not be read",
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
          "floor": "Which floor it shows cannot be told", "one_set": "Its framing is not counted in every drawing set",
@@ -913,12 +913,24 @@ def unread_list(items: Iterable[dict]) -> List[dict]:
     return out
 
 
+def _named(u: dict) -> str:
+    """"sheet M-203.00", or what a line is about when that is no sheet: "the structural plans"."""
+    w = _what(u)
+    return w if w.startswith("the ") or u["step"] == "paper" else f"sheet {w}"
+
+
+def _why_of(u: dict) -> str:
+    """The reason beside the name: the name is not said again in it ("M-203.00: M-203.00: ...")."""
+    why, lead = str(u["why"]), f"{_what(u)}: "
+    return why[len(lead):len(lead) + 1].upper() + why[len(lead) + 1:] if why.startswith(lead) else why
+
+
 def add_to_clash(payload: dict, items: Iterable[dict]) -> dict:
     """The clash list as it is served (lib.plan_clash.route_payload), naming every sheet not read among what was not checked: its
     own entries' keys, which the screen and the workbook read."""
     out = dict(payload)
     said = [str(n) for n in out.get("not_checked") or []]
-    more = [{"what": f"sheet {_what(u)}", "why": u["why"], "track": u["track"], "level": None}
+    more = [{"what": _named(u), "why": _why_of(u), "track": u["track"], "level": None}
             for u in grouped(unread_list(items)) if u.get("note") or not any(u["sheet"] in n for n in said)]
     if more:
         out["not_checked"] = more + list(out.get("not_checked") or [])

@@ -254,6 +254,16 @@ const nobody = M.readByAppLines({ read_by_app: [{ tag: 'W4', noun: 'window', ans
 ok(nobody.length === 1 && nobody[0].line === 'The app now reads the W4 windows by itself.', 'no word of earlier answers where nobody gave one, and a window is not called a door');
 ok(M.tagTapHelp({ tags: 'window' }).startsWith('Tap the picture on every window tag that has no circle.') && M.tagTapHelp({ tags: 'door' }).includes('every door tag that') && M.tagTapHelp({}) === M.TAG_TAP_HELP && M.tagTapHelp(null) === M.TAG_TAP_HELP, 'the tap help asks about the tags the question is about');
 const jsxSrc = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-questions.jsx'), 'utf8');
+// an answer the drawings point to is not an answer somebody gave: the tick and "your saved answer" are for a saved one only
+ok(/\{selected && !offered \? <Check /.test(jsxSrc) && !/\{selected \? <Check /.test(jsxSrc) && /selected && !offered \? `\$\{said\}\. This is your saved answer/.test(jsxSrc)
+  && /offered=\{b\.selected && !b\.saved\}/.test(jsxSrc), 'the tick is only on a saved answer');
+for (const screen of ['plan-questions.jsx', 'plan-tools.jsx']) {
+  // a style written twice in one sheet silently loses the first
+  const src = read(`app/projects/[id]/${screen}`);
+  const sheets = src.split('StyleSheet.create({').slice(1).map((x) => x.split('\n});')[0]);
+  const twice = sheets.flatMap((x) => { const names = [...x.matchAll(/^ {2}(\w+): \{/gm)].map((m) => m[1]); return names.filter((n, k) => names.indexOf(n) !== k); });
+  ok(sheets.length > 0 && twice.length === 0, `${screen}: no style is written twice (${twice.join(', ')})`);
+}
 ok(jsxSrc.includes('<ReadByApp summary={data.summary}') && jsxSrc.split('<ReadByApp summary').length === 3 && jsxSrc.includes('More detail'), 'both screens use the one short line with a More detail tap');
 ok(!/read_by_app\) \|\| \[\]\)\.map\(\(r\) => \(/.test(jsxSrc), 'the screen no longer prints a sentence per floor');
 const sup = M.dropReadByApp([{ kind: 'spot_group', group_id: 'gA', members: [{ group_id: 'gA' }, { group_id: 'gB' }] }, { kind: 'spot_group', group_id: 'gC', members: [{ group_id: 'gC' }] }, { kind: 'complete', group_id: 'gB' }], { read_by_app: [{ group_id: 'gA' }, { group_id: 'gB' }] });

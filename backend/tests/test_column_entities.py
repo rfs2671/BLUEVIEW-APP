@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_walls_from_paint as T  # noqa: E402
-from test_column_proof import (PAGE, P3, BOX, answer, build, col_row, contradictions, count_lines, pieces,  # noqa: E402
+from test_column_proof import (PAGE, P3, BOX, answer, build, col_row, contradictions, count_lines, whole_counts, pieces,  # noqa: E402
                                refused_counts, s_col, skip, track_of)
 from test_walls_paint_columns import body  # noqa: E402
 from test_walls_paint_concrete_layers import more_columns  # noqa: E402
@@ -140,7 +140,7 @@ class AnAnswerIsBoundByOverlapNotByARoundedCoordinate(unittest.TestCase):
                 sr = S + [tr(moved)]
                 u2 = CQ.questions(rows, sr, a)[0]
                 self.assertIsNone(u2["state"])
-                self.assertEqual(count_lines(build(wall_rows=rows, structure_rows=sr, column_answers=a)), [])
+                self.assertEqual(whole_counts(build(wall_rows=rows, structure_rows=sr, column_answers=a)), [])
 
 
 class TheOnlySizeExclusionIsALongSideOver60In(unittest.TestCase):
@@ -151,7 +151,7 @@ class TheOnlySizeExclusionIsALongSideOver60In(unittest.TestCase):
         sr = S + [tr(skip(700, 800, (12.0, 30.0)))]
         self.assertEqual(len(CQ.questions(rows, sr, {})), 1)
         r = build(wall_rows=rows, structure_rows=sr)
-        self.assertEqual(count_lines(r), [])                       # refused until answered: never a "concrete piece"
+        self.assertEqual(whole_counts(r), [])                      # "at least" until answered: never a "concrete piece"
         self.assertEqual(pieces(r), [])
         r = build(wall_rows=rows, structure_rows=sr, column_answers=all_yes(rows, sr))
         self.assertEqual(counts(r), [("A-102", 'Columns 12" x 12" concrete', 2.0), ("A-102", NOT_MEASURED, 1.0)])
@@ -162,7 +162,7 @@ class TheOnlySizeExclusionIsALongSideOver60In(unittest.TestCase):
         why = "16x54 in is neither a column (sides <= 48 in, aspect <= 4) nor a wall (aspect >= 4, thickness <= 30 in)"
         sr = S + [tr(skip(700, 800, (16.0, 54.0), why=why))]
         self.assertEqual(len(CQ.questions(rows, sr, {})), 1)
-        self.assertEqual(count_lines(build(wall_rows=rows, structure_rows=sr)), [])
+        self.assertEqual(whole_counts(build(wall_rows=rows, structure_rows=sr)), [])
 
     def test_an_outline_over_60_in_is_left_out_and_named_with_its_size(self):
         rows, S = two()
@@ -272,7 +272,11 @@ class TheStructureAndConcreteTradesCountTheSameEntities(unittest.TestCase):
 
     def test_a_floor_the_concrete_trade_refuses_is_refused_in_the_structure_trade(self):
         rows, S = two()
-        for sr in (S + [tr(skip(700, 800))], S + [tr(skip(1000, 500, None, why="the sheet prints no single scale"))],
+        r = build(wall_rows=rows, structure_rows=S + [tr(skip(700, 800))])               # not answered: "at least" in both
+        self.assertEqual(whole_counts(r), [])
+        self.assertEqual(sum(l.qty for l in self.structure_count(r, TT.VERIFIED)), sum(l.qty for l in count_lines(r)))
+        self.assertTrue(all(l.note.startswith("at least") for l in self.structure_count(r, TT.VERIFIED)))
+        for sr in (S + [tr(skip(1000, 500, None, why="the sheet prints no single scale"))],
                    [s_col(1000, 500), s_col(1300, 500), s_col(1450, 700), s_col(1450, 900)] + [tr()]):
             with self.subTest(n=len(sr)):
                 r = build(wall_rows=rows, structure_rows=sr)

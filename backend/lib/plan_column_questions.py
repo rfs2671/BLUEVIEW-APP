@@ -37,6 +37,8 @@ COLLECTION = "plan_column_answers"
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
 ANSWERS = (YES, NO, NOT_SURE)
 BUTTONS = {YES: "Yes, it is a column", NO: "No, it is not a column", NOT_SURE: "Not sure"}
+#: ... under a question about several of them
+BUTTONS_MANY = {YES: "Yes, they are all columns", NO: "No, they are not columns", NOT_SURE: "Not sure"}
 SIZE_NOT_MEASURED = "size not measured"
 
 #: two skipped outlines on different floors' sheets are the SAME place when they lie this close on their architectural
@@ -350,7 +352,7 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                       f"({', '.join(fl_u)})." if many else "")),
             "finishes": ("Answering finishes the column count of " + (f"{len(fl_u)} floors" if many else floors[0])
                          + f". A Yes counts the column{'s' if these else ''}; size and formwork stay to be measured."),
-            "floors": floors, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS),
+            "floors": floors, "sheets": sheets, "geometry_hash": u["geometry_hash"], "buttons": dict(BUTTONS_MANY if these else BUTTONS),
             "rev": rev_of(u, answers), "evidence_hash": evidence_hash(u, answers),
             "answer": ans, "stale": stale,
             "answered_by": str((_the_answer(u, answers) or {}).get("answered_by_name") or "") if ans and not stale else "",

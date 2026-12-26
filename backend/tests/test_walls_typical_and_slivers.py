@@ -27,6 +27,10 @@ def rows():
             row(4, 2, "A-105.00", "PROPOSED 5TH, 6TH, 7TH FLOOR PLAN", None, 30.0, typical=["5", "6", "7"], status="untyped")]
 
 
+#: the walls with no type on the 5th to 7th floors are drawn as thick as P2: its number is the least there is (2026-12-26)
+P2 = "Wall type P2 (length) (at least)"
+
+
 class ATypicalSheetIsCountedOncePerNamedFloor(unittest.TestCase):
     def setUp(self):
         self.t = TX.build([], wall_rows=rows(), sources={})
@@ -40,7 +44,7 @@ class ATypicalSheetIsCountedOncePerNamedFloor(unittest.TestCase):
             self.assertEqual(sorted(f for l in lines if (l.item, l.basis) == item for f in l.typical), ["5", "6", "7"])
 
     def test_the_building_counts_the_sheet_for_floors_5_6_and_7(self):
-        r = [x for x in self.p.rows if x.what == "Wall type P2 (length)"][0]
+        r = [x for x in self.p.rows if x.what == P2][0]
         self.assertEqual(dict(r.floors), {"1": 100.0, "5": 200.0, "6": 200.0, "7": 200.0})
         self.assertEqual(r.qty, 700.0)
         ns = [x for x in self.p.rows if x.what.startswith("4 inch partitions")][0]
@@ -63,7 +67,7 @@ class ATypicalSheetIsCountedOncePerNamedFloor(unittest.TestCase):
         rs = rows()
         for r in rs:
             r["payload"].pop("typical_levels", None)
-        r = [x for x in PL.plain(TX.build([], wall_rows=rs, sources={})).rows if x.what == "Wall type P2 (length)"][0]
+        r = [x for x in PL.plain(TX.build([], wall_rows=rs, sources={})).rows if x.what == P2][0]
         self.assertEqual(r.qty, 300.0)
 
 
@@ -106,7 +110,7 @@ class ASliverIsNeverALine(unittest.TestCase):
                        row(10, 1, "A-101.00", "PROPOSED 1ST FLOOR PLAN", None, 3.0, thick=1.0, status="untyped")]
         t = TX.build([], wall_rows=rs, sources={})
         plain = PL.plain(t)
-        p2 = [x for x in plain.rows if x.what == "Wall type P2 (length)"][0]
+        p2 = [x for x in plain.rows if x.what == P2][0]
         self.assertEqual(dict(p2.floors)["1"], 100.0)                       # the 7 ft sliver is not in the type
         self.assertFalse([x for x in plain.rows if x.what.startswith("1 inch") or x.what.startswith("2 inch")])
         thin = [l for l in t.trades.lines if l.basis == "Thin paint pieces (LF)"]

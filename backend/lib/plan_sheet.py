@@ -842,11 +842,13 @@ def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = Non
     if how and wn >= MIN_MARGIN * bn and wn >= MIN_ANCHOR_FRACTION * min(len(A), len(B)):
         turned = how
     elif how and not refused and not LU.clearly_more(bn, wn):
+        out["hand_open"] = True                     # the one thing that is open (plan_align.checked_shift, `picture`)
         refused.append(f"which way round the sheet is drawn is not proven: {bn} anchors as drawn, {wn} when it is {how}")
     ta, tb = line_direction(arch.get("segs")), line_direction(other.get("segs"))
     if ta is not None and tb is not None and abs((ta - tb + 45.0) % 90.0 - 45.0) > TILT_MAX_DEG:
         turned = turned or "turned by a few degrees"
     if turned:
+        out.pop("hand_open", None)
         refused.insert(0, f"the sheet is drawn {turned} against the architect's plan")
         out["turned"] = turned
     out.update({"dx": float(dx), "dy": float(dy), "anchors": n,

@@ -95,6 +95,16 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
         self.assertLess(e["high_s"], total * 1.5)           # a run behind it is a tight range
         self.assertGreater(e["low_s"], total * 0.7)
 
+    def test_nothing_is_said_before_it_is_known_what_there_is_to_read(self):
+        """the first seconds of a reading fetch the drawings: "About a minute left" of an hour was said there (2026-12-26)"""
+        eta = _eta()
+        for own in ([], [LAST]):
+            for stage in (None, "opening"):
+                e = eta.estimate(_state(planned={}, units={}, stage=stage, elapsed_s=8.0), own, [])
+                self.assertEqual((e["low_s"], e["high_s"], e["fraction"]), (None, None, None), (own, stage))
+            # as soon as the pages are known it is said, on a set with no floor plan too
+            self.assertGreater(eta.estimate(_state(planned={}, elapsed_s=8.0), own, [])["high_s"], 60)
+
     def test_the_same_set_changed_in_size_scales_by_units(self):
         eta = _eta()
         half = dict(UNITS, p=8)                              # half the plumbing pages: stacks halves

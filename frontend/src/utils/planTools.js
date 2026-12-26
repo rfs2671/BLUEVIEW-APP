@@ -320,6 +320,13 @@ export function settlePart(result) {
   return result === NOT_YET ? { loadState: 'loading', data: null } : { loadState: 'ok', data: result };
 }
 
+/** What a card may say of a part of the page. "Not read yet" is old the moment a reading has ended: while the new answer is on its
+ * way (lastKnown.showAgain) the card is being checked, it does not say that the drawings above it were never read. */
+export function loadOf(part) {
+  const p = part || {};
+  return p.again && p.loadState === 'ok' && p.data && isNotReadReason(p.data.reason) ? 'loading' : p.loadState;
+}
+
 /** What a part holds when a (re)load starts: only a REAL answer already showing is kept (no flicker on a refresh). */
 export function startPart(prev) {
   return prev && prev.loadState === 'ok' && prev.data != null ? prev : { loadState: 'loading', data: prev ? prev.data : null };
@@ -412,9 +419,9 @@ export function fullReason(reason) {
 // drawings do not give it. Those are said as "cannot be made from these drawings", with the one next step.
 // The rules are generic (what the reading did not get), never a claim about what the drawings contain.
 const FINISHED_RULES = [
-  [/no level marks are printed|fewer than two level marks/i,
-    'The floor levels could not be read from them, so the floors cannot be stacked into a building.',
-    'To get one, add the drawing that shows the floor levels (a building section), then read the drawings again.'],
+  [/no level marks (?:are printed|with elevations)|fewer than two level marks/i,
+    'The app could not read the elevation of two floors from them, so the floors cannot be stacked into a building.',
+    'To get one, add a building section that prints the elevation of each floor (heights between floors alone are not enough), then read the drawings again.'],
   [/level marks do not agree/i,
     'The floor levels found on them do not match each other.',
     'Ask the office to check the floor levels.'],
@@ -463,7 +470,7 @@ const REASON_RULES = [
   // Any other way the check stopped: the drawings were read, the problem check itself did not run.
   [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with|not run: no (?:structural|architect's) plan))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
-  [/no level marks are printed|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
+  [/no level marks (?:are printed|with elevations)|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
   [/confirmed floor-to-floor/i, 'The saved height between floors does not match the floor levels found on the drawings, so the 3D building was not built. Ask the office.'],
   [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],

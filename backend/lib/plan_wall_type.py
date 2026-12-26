@@ -33,6 +33,7 @@ class Said(NamedTuple):
     note: str = ""
     two_materials: str = ""
     legend: Optional[Dict[str, Any]] = None
+    who: str = ""            # the person whose answer gave this wall its type
 
 
 def _track(r: Dict[str, Any]) -> str:
@@ -126,7 +127,7 @@ class Read:
         key = lq.mismatch_key(p)
         a = self.mismatch_says.get((track, str(tm["tag"]), lq.wall_sig(r))) or ("", "")
         if a[0] == "yes":
-            return Said("typed", str(tm["tag"]), by_answer=f"typed {tm['tag']} by {a[1] or 'a person'}'s answer: tagged so and drawn "
+            return Said("typed", str(tm["tag"]), who=a[1] or "a person", by_answer=f"typed {tm['tag']} by {a[1] or 'a person'}'s answer: tagged so and drawn "
                         f"{float(tm['drawn_in']):g} inches thick, the legend gives {float(tm['legend']['thick_in']):g}", legend=tm["legend"])
         if a[0] == "no":
             return Said("untyped", None, "", None, f"tagged {tm['tag']}, which a person said it is not (drawn {float(tm['drawn_in']):g} "
@@ -142,7 +143,7 @@ class Read:
         lq = self.lq
         p, track = r.get("payload") or {}, _track(r)
         wt, status = p.get("wall_type"), str(r.get("status") or "")
-        why = by = note = two = ""
+        why = by = note = two = who = ""
         held: Optional[Dict[str, Any]] = None
         legend, stored = p.get("legend"), wt
         if p.get("source") == "unlayered" and p.get("tag_conflict") and p.get("kind") == "wall" and status == "untyped":
@@ -167,18 +168,18 @@ class Read:
             why = f"two answers disagree ({sides}): not counted as any type until it is settled"
             held = {"key": "answers", "say": f"two answers disagree ({sides})", "open": True}
         elif bp:
-            wt, status = bp[0], "typed"
+            wt, status, who = bp[0], "typed", bp[1] or "a person"
             by = (f"typed {bp[0]} by {bp[1] or 'a person'}'s answer: a wall between walls tagged "
                   f"{' and '.join(p.get('between_types') or [])}, not tagged on the drawing")
         elif pick:
             # the person's pick for this very wall comes before the answer for every wall of its thickness
-            wt, status = pick[0], "typed"
+            wt, status, who = pick[0], "typed", pick[1] or "a person"
             by = (f"typed {pick[0]} by {pick[1] or 'a person'}'s answer to which wall tag {pick[0]} names "
                   f"(its leader ends where walls meet): not tagged on the drawing")
         elif status == "untyped" and p.get("thickness_options") and not p.get("struct_mark"):
             hit = self.thick_says.get((track, lq.thickness_key(p), sig))
             if hit:
-                wt, status = hit[0], "typed"
+                wt, status, who = hit[0], "typed", hit[1] or "a person"
                 drawn = p.get("drawn_in") if p.get("drawn_in") is not None else p["thickness_options"][0]["thick_in"]
                 by = (f"{lq._inches(drawn)} walls with no tag, typed {hit[0]} by {hit[1] or 'a person'}'s answer: not tagged on "
                       f"the drawing")
@@ -199,7 +200,7 @@ class Read:
         if lp:
             by = (f"typed {lp[0]} by {lp[1] or 'a person'}'s answer for the wall it is a part of: tagged {wt}, which the legend draws "
                   f"{_fi(float(off.get('thick_in') or 0))} thick, and drawn {_fi(float(p.get('thick_in') or 0))}")
-            wt = lp[0]
+            wt, who = lp[0], lp[1] or "a person"
         if status == "typed" and wt:
             wt = str(wt)
             k = (track, wt)
@@ -238,7 +239,9 @@ class Read:
             if p.get("legend_mismatch") and not why and not lp:
                 lg = p.get("legend") or {}
                 key = lq.mismatch_key(p)
-                a = (self.mismatch_says.get((track, wt, sig)) or ("",))[0]
+                a, *by_whom = self.mismatch_says.get((track, wt, sig)) or ("",)
+                if a == "yes":
+                    who = who or next(iter(by_whom), "") or "a person"
                 if a == "no":
                     # its drawing carries the tag all the same: named so, never "no tag reaches it"
                     status, by = "untyped", (f"tagged {wt}, which a person said it is not (drawn "
@@ -258,7 +261,7 @@ class Read:
                            f"gives {wt} as {_fi(float(lg.get('thick_in') or 0))}: "
                            + (f"type not known ({no_q})" if not_asked else f"not counted as {wt} until a person answers"))
                     held = {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked}
-        return Said(status, wt, why, held, by, note, two, legend)
+        return Said(status, wt, why, held, by, note, two, legend, who if status == "typed" else "")
 
 
 __all__ = ["Read", "Said", "LEGEND_KEYS"]
