@@ -1038,6 +1038,10 @@ def floors_problem(rg: Optional[dict]) -> Optional[str]:
 _STANDS = frozenset(("wall", "shear wall", "bearing wall", "braced frame", "column"))
 
 
+#: words that only say that a figure is an area ("UNIT AREA:"): no room is called that
+_AREA_HEADING = re.compile(r"\s*(?:(?:UNIT|ROOM|FLOOR|APARTMENT|APT\.?|NET|GROSS|TOTAL|USABLE)\s+)*AREA\s*[:=]?\s*", re.I)
+
+
 def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequence[dict],
                 stack_rows: Sequence[dict], area_rows: Sequence[dict],
                 level_record: Optional[dict], registrations: Sequence[dict],
@@ -1340,6 +1344,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if not box:
             refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],
                         "the sheet prints no area for it: there is no label position", "area")
+            continue
+        if not a.get("unit") and _AREA_HEADING.fullmatch(str((a.get("payload") or {}).get("name") or "")):
+            refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0], "it is the heading of a figure, not a room's name", "area", drawn=True)
             continue
         for lvl in _levels_of(a):
             got = place(a, "area", level=lvl)

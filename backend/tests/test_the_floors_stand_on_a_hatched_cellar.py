@@ -140,3 +140,16 @@ def test_a_missing_floor_gives_the_reason_of_most_of_its_parts():
     refused = [no("FLOOR_3", "drawn broken")] * 2 + [no("FLOOR_3", "a kind that is never drawn")] + [no("FLOOR_3", "the sheet does not register")] * 3
     assert M.level_coverage(LV, [{"level": "FLOOR_2"}], refused, [])["missing"][0]["why"] == "the sheet does not register"
     assert M.level_coverage(LV, [{"level": "FLOOR_2"}], refused + [no("FLOOR_3", "drawn broken", n=9)], [])["missing"][0]["why"] == "drawn broken"
+
+
+@pytest.mark.parametrize("name, drawn", [("UNIT AREA:", False), ("Area", False), ("NET ROOM AREA :", False), ("LIVING AREA", True), ("BEDROOM #2", True),
+                                         ("AREA WAY", True)])
+def test_the_heading_of_a_figure_is_not_a_rooms_name(name, drawn):
+    from tests.test_plan_model3d import build
+
+    def named(W, S, K, A):
+        A[0]["unit"] = None
+        A[0]["payload"]["name"] = name
+    m = build(mutate=named)
+    assert [e["label"] for e in m["elements"] if e["kind"] == "area label"] == ([f"area {name}"] if drawn else [])
+    assert not [r for r in m["refused"] if "area" in r["what"]], "nothing is missing"
