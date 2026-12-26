@@ -525,7 +525,7 @@ class TheNoteBesideATagIsNotRead(unittest.TestCase):
     def test_no_note_image_reaches_the_reader(self):
         PS = _ps("run_stacks", "note_strokes", "note_image")
         page, _pc = _sheet_with_one_stack()
-        note = {"top": [[(10.0, 10.0), (40.0, 14.0)]]}
+        note = {"left": [], "right": [[(10.0, 10.0), (40.0, 14.0)]]}      # (the two sides note_strokes returns)
         real, PS.note_strokes = PS.note_strokes, lambda *a, **k: dict(note)
         self.addCleanup(setattr, PS, "note_strokes", real)
         seen = []
@@ -538,7 +538,7 @@ class TheNoteBesideATagIsNotRead(unittest.TestCase):
         (row,) = [r for r in got["rows"] if r.get("record_type") == "stack"]
         self.assertEqual(row["tag_id"], "V-3")
         self.assertTrue(seen)
-        self.assertNotIn(PS.note_image(note["top"])[0], seen)
+        self.assertNotIn(PS.note_image(note["right"])[0], seen)
         self.assertNotIn("note_ocr", row)
 
 
