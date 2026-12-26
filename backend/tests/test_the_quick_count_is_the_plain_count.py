@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from lib import plan_align, plan_lineup, plan_search, plan_sheet, plan_stroke_text  # noqa: E402
+from lib import plan_align, plan_lineup, plan_search, plan_sheet  # noqa: E402
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -74,34 +74,3 @@ def test_what_is_held_of_the_records_is_only_for_that_list(monkeypatch):
         assert plan_search.source_citations(one) == plain[0]          # what another source added is not kept with the records
     read.clear()
     assert plan_search.source_citations(one) == plain[0] and read
-
-
-def test_a_letter_told_from_short_numbers_is_the_letter_the_full_ones_say(monkeypatch):
-    rng = np.random.default_rng(5)
-    T, asked = plan_stroke_text, []
-
-    def drawn(ch, bend, wide):
-        polys = [[(float(a), 21.0 - float(b)) for a, b in (q.split(",") for q in st.split())] for st in T._FONT[ch].split("|")]
-        return [[(x * wide + bend * math.sin(y / 5.0) + float(rng.normal(0, 0.12)), y) for x, y in pl] for pl in polys]
-    shapes = [drawn(ch, float(rng.uniform(-3, 3)), float(rng.uniform(0.6, 1.4))) for ch in T._FONT for _ in range(8)]
-    quick = [T.letter(s)[0] for s in shapes]
-    monkeypatch.setattr(T, "_told", lambda far: asked.append(1) or (False, None))
-    assert quick == [T.letter(s)[0] for s in shapes] and asked
-    assert None in quick and len(set(quick)) > 20
-    for s in shapes[::9]:
-        p, _ratio = T._unit(s)
-        near = [(ch, q) for ch, (q, _r) in T._letters().items()]
-        exact = T._far_all(p, near)
-        assert max(abs(a - exact[ch]) for a, (ch, _q) in zip(T._about(p, "".join(ch for ch, _q in near)), near)) < T.ROUGH / 10
-
-
-def test_two_letters_too_alike_for_short_numbers_are_left_to_the_full_ones():
-    T = plan_stroke_text
-    far = {"A": 0.030, "B": 0.2}
-    assert T._told(far) == (True, "A")
-    assert T._told({"A": 0.030, "B": 0.036}) == (True, None)
-    assert T._told({"A": 0.030, "B": 0.030 + T.ROUGH})[0] is False                      # which is nearer
-    assert T._told({"A": 0.030, "B": T.APART * 0.030 + 0.004})[0] is False              # alike or not
-    assert T._told({"A": 0.030, "B": 0.031, "C": 0.030 + T.ROUGH})[0] is False          # B is too near A, but C may be the nearest
-    assert T._told({"A": T.NEAR, "B": 0.5})[0] is False                                 # near enough or not
-    assert T._told({"A": T.NEAR + 0.001, "B": 0.5}) == (True, None)

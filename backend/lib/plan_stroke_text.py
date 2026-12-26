@@ -116,55 +116,8 @@ def _far_all(p: np.ndarray, near: Sequence[Tuple[str, np.ndarray]]) -> Dict[str,
     return {ch: float((a + b) / 2) for (ch, _x), a, b in zip(near, there, back)}
 
 
-@lru_cache(maxsize=256)
-def _points(letters: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The strokes of these letters one after another, in short numbers: (their points, where each begins, how many each has)."""
-    q = [_letters()[ch][0] for ch in letters]
-    n = np.array([len(x) for x in q])
-    return np.concatenate(q).astype(np.float32).T, np.concatenate([[0], np.cumsum(n)[:-1]]), n
-
-
-def _about(p: np.ndarray, letters: str) -> List[float]:
-    """_far_all to within ROUGH, at a tenth of the work: squares in short numbers, and a root only of the least of them."""
-    (qx, qy), at, n = _points(letters)
-    there, back = [], np.full(len(qx), np.inf, dtype=np.float32)
-    for k in range(0, len(p), 12):                      # a dozen points at a time stay in the processor's cache
-        x, y = p[k:k + 12].astype(np.float32).T
-        dx, dy = x[:, None] - qx, y[:, None] - qy
-        dx *= dx
-        dy *= dy
-        dx += dy
-        there.append(np.minimum.reduceat(dx, at, axis=1))
-        np.minimum(back, dx.min(0), out=back)
-    there = np.sqrt(np.concatenate(there)).mean(0, dtype=float)
-    return ((there + np.add.reduceat(np.sqrt(back).astype(float), at) / n) / 2).tolist()
-
-
-#: what _about may be off: both drawings lie in a cell 1 high, where short numbers are good to a millionth
-ROUGH = 1e-5
-
-
-def _told(far: Dict[str, float]) -> Tuple[bool, Optional[str]]:
-    """(whether _about's distances are enough to say what `letter` says, what it says)."""
-    best = min(far, key=far.get)
-    d = far[best]
-    if d > NEAR + ROUGH:
-        return True, None
-    if sum(v <= d + 2 * ROUGH for v in far.values()) > 1:       # which of them is nearest is not told
-        return False, None
-    sure, limit = d <= NEAR - ROUGH, APART * d + 0.004
-    for ch, v in far.items():
-        if ch == best:
-            continue
-        if v < limit + 3 * ROUGH and frozenset((ch, best)) not in _TWINS:
-            if sure and v < limit - 3 * ROUGH:
-                return True, None
-            sure = False
-    return sure, best if sure else None
-
-
 def letter(polys: Sequence[Poly], only: Optional[str] = None) -> Tuple[Optional[str], Dict[str, float]]:
-    """(the letter, {letter: how far, to ROUGH}) for one full-height character; None when none fits, or two fit alike."""
+    """(the letter, {letter: how far}) for one full-height character; None when none fits, or two fit alike."""
     x0, y0, x1, y1 = box(polys)
     h, w = y1 - y0, x1 - x0
     if h <= 0:
@@ -175,11 +128,7 @@ def letter(polys: Sequence[Poly], only: Optional[str] = None) -> Tuple[Optional[
     near = [(ch, q) for ch, (q, r) in _letters().items() if not (only and ch not in only or not 0.5 <= ratio / r <= 1.75)]
     if not near:
         return None, {}
-    far = dict(zip([ch for ch, _q in near], _about(p, "".join(ch for ch, _q in near))))
-    told, says = _told(far)
-    if told:
-        return says, far
-    far = _far_all(p, near)                             # too near a limit for short numbers
+    far = _far_all(p, near)
     best = min(far, key=far.get)
     if far[best] > NEAR:
         return None, far

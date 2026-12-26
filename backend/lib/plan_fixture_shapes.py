@@ -85,16 +85,16 @@ def polylines(drawings: Iterable[dict], longest: float) -> Tuple[List[np.ndarray
             runs.append(cur)
         k = pen.setdefault((str(d.get("layer") or ""), d.get("colour")), len(pen))
         for q in runs:
-            xs, ys = [float(p[0]) for p in q], [float(p[1]) for p in q]     # (a plain list: most lines have two points)
-            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
-            if max(x1 - x0, y1 - y0) > longest or max(x1 - x0, y1 - y0) < 1e-3:
+            a = np.array(q, float)
+            lo, hi = a.min(0), a.max(0)
+            if max(hi - lo) > longest or max(hi - lo) < 1e-3:
                 continue
-            e = sorted([(round(xs[0], 1), round(ys[0], 1)), (round(xs[-1], 1), round(ys[-1], 1))])
-            key = (e[0], e[1], len(q), round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1))
+            e = sorted([(round(float(a[0][0]), 1), round(float(a[0][1]), 1)), (round(float(a[-1][0]), 1), round(float(a[-1][1]), 1))])
+            key = (e[0], e[1], len(q), round(float(lo[0]), 1), round(float(lo[1]), 1), round(float(hi[0]), 1), round(float(hi[1]), 1))
             if key in seen:
                 continue
             seen.add(key)
-            out.append(np.array(q, float))
+            out.append(a)
             pens.append(k)
     return out, pens
 
