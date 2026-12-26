@@ -77,8 +77,47 @@ def bodies_of(polys: Sequence[Sequence[Sequence[float]]], ppi: float) -> List[Li
     out: List[List[Pt]] = []
     for p in polys:
         for g in _parts(solid([p], ppi)):
-            out.append(_corners([(float(x), float(y)) for x, y in g.simplify(0.05 * ppi).exterior.coords[:-1]], 0.05 * ppi))
+            g = g.simplify(0.05 * ppi)
+            rooms = [list(r.coords)[:-1] for r in g.interiors if not whole(list(r.coords)[:-1]).buffer(-ROOM_IN / 2.0 * ppi).is_empty]
+            out.append(with_rooms(_corners([(float(x), float(y)) for x, y in g.exterior.coords[:-1]], 0.05 * ppi), rooms))
     return out
+
+
+#: paper left free inside a fill is a room when it is this wide (inches): less is a bar, a dot or a letter drawn in white on the concrete
+ROOM_IN = 12.0
+
+
+def with_rooms(ring: Sequence[Pt], rooms: Sequence[Sequence[Pt]]) -> List[Pt]:
+    """One outline round a body with the rooms inside it left out: a cut without width runs from the outline to each room where they are nearest."""
+    from shapely.geometry import LinearRing
+    from shapely.ops import nearest_points
+    out = [(float(x), float(y)) for x, y in ring]
+    for room in rooms:
+        r = [(float(x), float(y)) for x, y in room]
+        a, b = nearest_points(_line(out), _line(r))
+        o, i = _opened_at(out, (a.x, a.y)), _opened_at(r, (b.x, b.y))
+        if (LinearRing(ring).is_ccw) == (LinearRing(r).is_ccw):
+            i = [i[0], *i[:0:-1]]
+        out = [*o, o[0], *i, i[0]]
+    return out
+
+
+def _line(ring: Sequence[Pt]):
+    from shapely.geometry import LineString
+    return LineString([*ring, ring[0]])
+
+
+def _opened_at(ring: List[Pt], p: Pt) -> List[Pt]:
+    """The ring begun at the point `p` that lies on it."""
+    best, at = math.inf, 0
+    for k, (a, b) in enumerate(zip(ring, [*ring[1:], ring[0]])):
+        L = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2
+        t = 0.0 if not L else min(1.0, max(0.0, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L))
+        d = math.hypot(p[0] - a[0] - t * (b[0] - a[0]), p[1] - a[1] - t * (b[1] - a[1]))
+        if d < best - 1e-9:
+            best, at = d, k
+    out = [*ring[at + 1:], *ring[:at + 1]]
+    return out if out and math.dist(out[0], p) < 1e-6 else out[-1:] + out[:-1] if math.dist(out[-1], p) < 1e-6 else [p, *out]
 
 
 def _corners(ring: List[Pt], tol: float) -> List[Pt]:

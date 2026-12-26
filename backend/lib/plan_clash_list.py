@@ -209,9 +209,17 @@ def _take_in(a: dict, b: dict, says: str) -> dict:
     """`a` with `b` said in it: in its lines, not only behind the tap, because `b` had a line of its own."""
     where = "" if b.get("place") in (None, "", a.get("place")) else f" ({str(b['place']).rstrip('. ')})"
     words = f"{str(b['title']).rstrip('.')}{where}. {' '.join(b.get('story') or [])}".strip()
-    return dict(a, rank=min(a.get("rank", 1), b.get("rank", 1)), joined=[*(a.get("joined") or []), b.get("id"), *(b.get("joined") or [])], story=[*(a.get("story") or []), f"Also here: {says}"],
+    return dict(a, rank=min(a.get("rank", 1), b.get("rank", 1)), joined=[*(a.get("joined") or []), b.get("id"), *(b.get("joined") or [])], story=[*(a.get("story") or []), *([f"Also here: {says}"] if says else [])],
                 detail=[*(a.get("detail") or []), {"label": "Also at this place", "value": words}], note=f"{a.get('note') or ''} Also at this place: {words}".strip(),
-                sheets=list(dict.fromkeys([*(a.get("sheets") or []), *(b.get("sheets") or [])])))
+                sheets=sheets_once([*(a.get("sheets") or []), *(b.get("sheets") or [])]))
+
+
+def sheets_once(sheets: Sequence[Any]) -> List[Any]:
+    """Each drawing once, as it is spelled first: "S-101.00" and "S-101" are one drawing."""
+    seen: Dict[str, Any] = {}
+    for s in sheets:
+        seen.setdefault(re.sub(r"\.00$", "", str(s)), s)
+    return list(seen.values())
 
 
 def one_line_a_member(items: Sequence[dict]) -> List[dict]:
@@ -231,6 +239,7 @@ def one_line_a_member(items: Sequence[dict]) -> List[dict]:
         big = lambda v: (max(p[0] for p in v) - min(p[0] for p in v)) * (max(p[1] for p in v) - min(p[1] for p in v))      # noqa: E731
         return any(_inside((x, y), o) and 0.8 <= big(m) / max(big(o), 1e-9) <= 1.25 for o in others)
     order = sorted(range(len(items)), key=lambda n: (_ORDER.get(items[n].get("status"), 0), items[n].get("rank", 1), -len(_floors(items[n])), n))
+    walls: Dict[int, List[dict]] = defaultdict(list)           # the walls of a core that are told in its line
     for k, n in enumerate(order):
         for m in order[k + 1:]:
             a, b = out[n], out[m]
@@ -241,8 +250,33 @@ def one_line_a_member(items: Sequence[dict]) -> List[dict]:
                 continue
             (p, ma), (q, mb) = bodies(a), bodies(b)
             if p and p == q and ma and mb and all(held(v, ma) for v in mb):
-                out[n], out[m] = _take_in(a, b, f"{str(b['title']).rstrip('.')}. {' '.join(_facts(b))}".strip()), None
+                if a.get("kind") == b.get("kind"):
+                    walls[n].append(b)
+                out[n], out[m] = _take_in(a, b, "" if a.get("kind") == b.get("kind") else _whole(b)), None
+    for n, bs in walls.items():
+        if out[n] is not None:
+            out[n] = dict(out[n], story=[*(out[n].get("story") or []), f"Also here: {_walls_said(bs)}"])
     return [i for i in out if i is not None]
+
+
+#: one more fact of this many letters is said in the line itself; more than that is in the details, and the line names it
+SAID_WHOLE = 170
+
+
+def _whole(b: dict) -> str:
+    return f"{str(b['title']).rstrip('.')}. {' '.join(_facts(b))}".strip()
+
+
+def _walls_said(bs: Sequence[dict]) -> str:
+    """What else differs in the walls of a core: one short fact as it stands, else which kinds of difference, their sizes being in the details."""
+    if len(bs) == 1 and len(_whole(bs[0])) <= SAID_WHOLE:
+        return _whole(bs[0])
+    kinds: Dict[str, int] = {}
+    for b in bs:
+        t = str(b["title"]).rstrip(".")
+        kinds[t] = kinds.get(t, 0) + 1
+    named = [f"{t[:1].lower() + t[1:]}" + (f" ({k} walls)" if k > 1 else "") for t, k in kinds.items()]
+    return f"{', '.join(named[:-1]) + ' and ' + named[-1] if len(named) > 1 else named[0]}. The sizes are in the details."
 
 
 def _facts(b: dict) -> List[str]:

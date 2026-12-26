@@ -138,7 +138,8 @@ def test_a_paint_in_a_concrete_row_and_in_another_row_is_not_concrete():
 def test_a_sheet_with_no_legend_is_not_compared_and_says_so():
     rows = four()
     out = run(rows, Page([body(400, 600, 12, 24)], []))
-    assert out["items"] == [] and out["not_checked"] and "legend" in out["not_checked"][0]["why"]
+    # three of the four columns he draws nothing of: that is told in one line, and no size or place of any column is
+    assert [(i["element"], i["count"]) for i in out["items"]] == [("not_shown", [3, 0])] and out["not_checked"] and "legend" in out["not_checked"][0]["why"]
 
 
 def test_a_swatch_table_elsewhere_on_the_sheet_is_not_the_legend():

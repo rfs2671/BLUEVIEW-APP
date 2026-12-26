@@ -89,6 +89,20 @@ def test_who_may_see_and_change_the_sleeve_drawing(who, ok):
     assert bool(db[S.ANSWERS].docs) == ok
 
 
+def test_a_session_token_in_the_address_opens_nothing():
+    """In the header only, as for the sheet tiles: an address is kept in logs and histories."""
+    db = db_with(held())
+
+    async def go():
+        with patch.object(server, "db", db):
+            server.auth_rate_limiter._hits.clear()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
+                token = (await c.post("/api/auth/login", json={"email": "admin@x.test", "password": "pw-made-up-1"})).json()["token"]
+                url = [("GET", p, None) for p in READS] + [("PUT", "/rule", {"add_in": 2}), ("PUT", "/2/answer", {"id": "ends:2", "value": "all"})]
+                return [(await c.request(m, BASE + p, params={"token": token}, json=body)).status_code for m, p, body in url]
+    assert set(asyncio.run(go())) == {401} and not db[S.ANSWERS].docs
+
+
 def test_a_floor_its_picture_and_its_files():
     db = db_with(held())
     lst, one, plan, sheet, ends, pdf, xlsx, dxf, allpdf, none, bad = ask(

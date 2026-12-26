@@ -1840,7 +1840,17 @@ def printed_size(note: str) -> Optional[str]:
     return (re.sub(r"\s+", " ", m.group(1)).strip() + '"') if m else None
 
 
+#: the start of the reason of every tag on a sheet with layers where no pipe was read
+NO_PIPE_LAYER = "no layer of the drawing could be proven to hold its pipes"
+
 # ── one sheet ──────────────────────────────────────────────────────────────
+
+def no_pipe_layer(page) -> str:
+    """Why no pipe of a sheet with layers was read: which layers look like pipes and were not taken for this sheet's own (lib.plan_pipe_layers)."""
+    seen = getattr(page, "unread_pipe_layers", None) or []
+    return NO_PIPE_LAYER + (": " + ", ".join(seen[:4]) + (f" and {len(seen) - 4} more" if len(seen) > 4 else "") + " could belong to another drawing under it"
+                            if seen else "")
+
 
 def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
     """{"tags": [...], "pipes": n} for one plumbing sheet: each split-circle
@@ -1849,6 +1859,8 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
     sheet = Sheet(page)
     tags = split_circle_tags(sheet)
     pipes = pipe_circles(sheet)
+    # an arrow may well end on a pipe where not one pipe of the sheet was read: that is then the reason, and no fault of the arrow
+    none_read = None if sheet.layerless or sheet.pipes or sheet.pipe_segs or sheet.pipe_curves else no_pipe_layer(page)
     for t in tags:
         t["leaders"] = []
         if sheet.layerless:
@@ -1860,6 +1872,7 @@ def locate(page, *, tags_only: bool = False) -> Dict[str, Any]:
                 st, why = stack_row_at(ld, symbol_rows(sheet))
             else:
                 st, why = stack_at(ld, pipes)
+                why = why if st else none_read or why
             t["leaders"].append({"path": ld["path"], "tip": ld["tip"], "layer": ld["layer"],
                                  "stack": st, "why": why, **({"reached": ld["reached"]} if ld.get("reached") else {})})
     for t in [] if tags_only else tags:
@@ -2837,7 +2850,9 @@ def ocr_boxes(png: bytes) -> List[Tuple[float, float, str, float]]:
 
 def _page_opened_once(open_page: Callable) -> Callable:
     """open_page, except a plumbing sheet is opened ONCE: locate() reads its
-    drawings and placement reads them again through a new PlanPage per pair."""
+    drawings and placement reads them again through a new PlanPage per pair.
+    Its pipe layers are called by their usual names (lib.plan_pipe_layers)."""
+    from lib import plan_pipe_layers
     opened: Dict[str, Any] = {}
 
     def open_(page):
@@ -2845,8 +2860,20 @@ def _page_opened_once(open_page: Callable) -> Callable:
             return open_page(page)
         key = str(page.get("page_id"))
         if key not in opened:
-            opened[key] = open_page(page)
+            opened[key] = plan_pipe_layers.named(open_page(page))
         return opened[key]
+
+    def by_the_habits_of_the_set(pages):
+        """The sheets whose pipe layers the sheet alone does not prove, read again with what the others prove about the office's names."""
+        got = []
+        for p in pages:
+            try:
+                got.append((str(p.get("page_id")), open_(p)))
+            except Exception:                       # said where the sheet is read
+                continue
+        habits = plan_pipe_layers.habits_of([pg for _k, pg in got])
+        opened.update({k: plan_pipe_layers.named(pg, habits) for k, pg in got if habits})
+    open_.by_the_habits_of_the_set = by_the_habits_of_the_set
     return open_
 
 
@@ -2881,6 +2908,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     p_pages = list({str(p.get("page_id")): p for ps in own.values() for p in ps}.values())
     located: Dict[str, Dict[str, Any]] = {}
     rows: List[Dict[str, Any]] = []
+    open_page.by_the_habits_of_the_set(p_pages)
     for p in p_pages:
         key = str(p.get("page_id"))
         try:

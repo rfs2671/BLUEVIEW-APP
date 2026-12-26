@@ -128,6 +128,8 @@ def symbols_done(floors: Sequence[dict], lines: Sequence[dict]) -> None:
 
 #: what these lines are about: the pipes against the structure. A floor whose line says less may still have places on the list from another comparison
 THE_CHECK = "Pipes compared with columns and walls"
+#: a floor of which only the sleeve drawing was compared
+HOLES_ONLY = "Only the pipe holes (sleeves) compared with columns and walls, not the pipes"
 NOT_SAID = "pipes NOT CHECKED against columns and walls."
 
 
@@ -162,9 +164,12 @@ def summarise(rows: Sequence[dict], never: str) -> Dict[str, Any]:
               if all(g in (r.get("gaps") or []) for r in compared[1:])]
     own = lambda r: [g for g in r.get("gaps") or [] if g not in shared]
     parts = []
+    holes = [r for r in compared if re.match(r"(?:sleeves|openings)\b", str(r.get("done")))]
+    compared = [r for r in compared if r not in holes]
     sure = [r for r in compared if not r.get("unconfirmed")]
     for head, pick in ((THE_CHECK, [r for r in sure if not own(r)]), (f"{THE_CHECK} in part", [r for r in sure if own(r)]),
-                       (f"{THE_CHECK}, line-up not independently confirmed", [r for r in compared if r.get("unconfirmed")])):
+                       (f"{THE_CHECK}, line-up not independently confirmed", [r for r in compared if r.get("unconfirmed")]),
+                       (HOLES_ONLY, holes)):
         if pick:
             parts.append(f"{head}: {C.floors_words([r['floor'] for r in pick])}.")
     missed = [r["floor"] for r in rows if r.get("status") == NOT_CHECKED]

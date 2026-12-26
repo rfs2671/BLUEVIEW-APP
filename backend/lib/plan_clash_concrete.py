@@ -1011,7 +1011,7 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
         crop = {"page_id": str(a_pid), "sheet": _plain_sheet_no(a_ref),
                 "box": [round(x - hw, 1), round(y - hh, 1), round(x + hw, 1), round(y + hh, 1)],
                 "member": [], "hits": [],
-                "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
+                "tint_of": "unread", "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
         crosses = sorted(f["labels"])
         what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
@@ -2604,6 +2604,16 @@ def clamp_box(box: Sequence[float], width: float, height: float) -> List[float]:
     return [max(float(box[0]), 0.0), max(float(box[1]), 0.0), min(float(box[2]), float(width)), min(float(box[3]), float(height))]
 
 
+#: ONE MEANING FOR EACH COLOUR, over all the pictures of a list: red is always the structural plan, orange always the architect's, yellow what could not
+#: be read, pink the pipe, the hole or the thing at issue, blue a pipe drawn sideways or a width, green the holes of the sleeve drawing
+STRUCTURAL_RED, ARCHITECT_ORANGE, UNREAD_YELLOW = (214, 40, 40), (255, 140, 0), (240, 215, 0)
+
+
+def tint_of(crop: dict) -> str:
+    """Whose concrete the picture tints: "architect", "structure", or "unread" for an area no drawing says the meaning of."""
+    return str(crop.get("tint_of") or ("structure" if "member" in crop else "architect"))
+
+
 def crop_key(project_id: str, item_id: str, crop: dict) -> tuple:
     """The cache key of one rendered crop: the project, the item and a fingerprint of the WHOLE crop (page, box, outlines, marks, tints). A
     rerun that moves one outline but leaves the item id and the box where they were is a different key, never the old picture."""
@@ -2674,7 +2684,7 @@ def picture_key(it: dict) -> Optional[str]:
     out = []
     if not kind:                                                   # an area the app could not read
         if crop.get("tint") or crop.get("member"):
-            out.append("Orange: the area the app could not read")
+            out.append("Yellow: the area the app could not read")
         if crop.get("marks"):
             out.append("Pink rings: the pipes or holes drawn at it")
         if crop.get("runs"):
@@ -2686,7 +2696,7 @@ def picture_key(it: dict) -> Optional[str]:
         if crop.get("member") or crop.get("members"):
             out.append(f"Red outline: the {body} of the structural plan")
         if crop.get("tint"):
-            out.append("Orange: concrete of the structural plan")
+            out.append("Orange: concrete of the architect's plan" if tint_of(crop) == "architect" else "Light red: concrete of the structural plan")
         pipes = re.search(r"\bpipes?\b(?! hole)", about)
         holes = not pipes and ("hole" in about or "sleeve" in about)
         if crop.get("marks"):
@@ -2707,7 +2717,7 @@ def picture_key(it: dict) -> Optional[str]:
 
 
 def draw_crop(img, crop: dict, dpi: float):
-    """The cut of the plan with the concrete tinted (orange), the member outlined (red), the pipes or holes ringed (magenta) and any ceiling
+    """The cut of the plan with the concrete tinted in the colour of the plan that draws it (tint_of), the member outlined (red), the pipes or holes ringed (magenta) and any ceiling
     pipe drawn as a blue line. `img` is the rendered box (RGB PIL image); returns an RGB image. Never raises on a short geometry."""
     from PIL import Image, ImageDraw
     sc = dpi / 72.0
@@ -2720,11 +2730,11 @@ def draw_crop(img, crop: dict, dpi: float):
     d = ImageDraw.Draw(lay)
     for poly in crop.get("tint") or []:
         if len(poly) >= 3:
-            d.polygon([px(q) for q in poly], fill=(255, 140, 0, 90))
+            d.polygon([px(q) for q in poly], fill={"architect": (*ARCHITECT_ORANGE, 90), "unread": (*UNREAD_YELLOW, 110)}.get(tint_of(crop), (*STRUCTURAL_RED, 55)))
     mems = [m_ for m_ in ([crop["member"]] if crop.get("member") else []) + list(crop.get("members") or []) if len(m_) >= 3]
     if crop.get("member"):
         for m_ in mems[:1]:
-            d.polygon([px(q) for q in m_], fill=(255, 140, 0, 120))
+            d.polygon([px(q) for q in m_], fill=(*UNREAD_YELLOW, 110) if tint_of(crop) == "unread" else (*STRUCTURAL_RED, 70))
     out = Image.alpha_composite(base, lay)
     d = ImageDraw.Draw(out)
     if crop.get("plans"):                              # two plans of one thing: the other plan's outline is drawn too, and each is named
@@ -2935,6 +2945,12 @@ def _by_number(place: str, near: Optional[dict]) -> str:
     if near.get("own"):
         return re.sub(r"^Column\b", f"Column {near['tag']}", place) if place.startswith("Column") else place
     return f"{place}, {MK.words(near)}"
+
+
+def _by_mark(place: str, marks: Sequence[Optional[str]]) -> str:
+    """"Wall SW1, by Bath": the mark printed at the wall, when every floor of the place prints that one or none."""
+    got = {m for m in marks if m}
+    return re.sub(r"^((?:[A-Z][a-z]+ )?[Ww]all)\b", lambda m: f"{m.group(1)} {next(iter(got))}", place) if len(got) == 1 else place
 
 
 def _signature(sd: Optional[dict]) -> Tuple:
@@ -3316,7 +3332,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     # where: the typical floors speak for the place (the ground floor names rooms that only it has)
     first = _typical_first(base)
     sd = first[0]["_geo"].get("sides")
-    place = f"{_by_number(side_phrase(sd, noun), first[0].get('near_column'))}. {ft[:1].upper() + ft[1:]}."
+    place = f"{_by_number(_by_mark(side_phrase(sd, noun), [m.get('wall_mark') for m in base]), first[0].get('near_column'))}. {ft[:1].upper() + ft[1:]}."
     sigs = {_signature(m["_geo"].get("sides")) for m in base}
     if len(sigs) > 1:
         seen_sheets = set()
@@ -3463,7 +3479,7 @@ def _crop_of_picture(pic: Optional[dict]) -> Optional[dict]:
         x0, y0, x1, y1 = b_
     return _plain_json({"page_id": str(pic["a_sheet"]["page_id"]), "sheet": _sheet_plain(pic["a_sheet"].get("sheet_number")),
                         "box": [round(v, 1) for v in (x0, y0, x1, y1)], "members": polys(pl.get("structural_a")),
-                        "tint": polys(pl.get("architect_a")), "hits": polys(pl.get("hits_a")), "marks": [], "runs": []})
+                        "tint_of": "architect", "tint": polys(pl.get("architect_a")), "hits": polys(pl.get("hits_a")), "marks": [], "runs": []})
 
 
 _ASK_BOTH = "The two plans differ: ask the engineer and the architect."
@@ -3510,6 +3526,8 @@ def _plan_status(it: dict) -> str:
     # or, for a core, a door size label printed beside the stretch (a set that prints sizes rather than tags)
     if any(h.get("what") in _FLAG_HITS for h in it.get("hits") or []):
         return "flag"
+    if it.get("element") == "not_shown":                             # a part of the structure the architect has not planned for
+        return "flag"
     if it.get("element") == "shear_wall_core":
         doors = [d for x in it.get("stretches") or [] if x.get("side") == "structural_only" for d in x.get("door_labels") or []]
         return "flag" if doors else "plan_difference"
@@ -3541,15 +3559,17 @@ def plan_compared(out: Dict[str, Any], rows: Sequence[dict], track: Optional[str
 
 def _too_small_to_show(limits: Dict[str, dict], compared: Sequence[dict]) -> str:
     """What "alike" cannot exclude, in inches: the limits of the sheets whose members were compared, each rounded up to a half inch."""
+    from lib.plan_concrete_left_over import LEFT_MIN_IN
     sheets = {str(e.get("a_sheet")) for e in compared}
     mine = [v for k, v in limits.items() if re.sub(r"\.00$", "", str(k)) in sheets and v.get("shift_in") and v.get("size_in")]
     if not mine:
         return ""
 
-    def span(k):
-        v = sorted({math.ceil(2 * float(m[k]) - 0.05) / 2 for m in mine})
+    def span(k, more=0.0):
+        v = sorted({math.ceil(2 * (float(m[k]) + more) - 0.05) / 2 for m in mine})
         return f"{v[0]:g} in" if len(v) == 1 else f"{v[0]:g} to {v[-1]:g} in, by the sheet"
-    return f". Alike means to within what the drawings can show: a difference in place under about {span('shift_in')}, or in size under about {span('size_in')} (2 in where a column is drawn against other concrete), is not seen"
+    return f". Alike means to within what the drawings can show: a difference in place under about {span('shift_in')}, or in size under about {span('size_in')} (2 in where a column is drawn against other concrete), " \
+           f"or a piece of wall shorter or narrower than about {span('shift_in', LEFT_MIN_IN)} that one plan alone draws, is not seen"
 
 
 def plan_ledger(out: Dict[str, Any], track: Optional[str]) -> List[dict]:
@@ -3612,6 +3632,8 @@ def differ_words(e: dict) -> str:
         said = f"{s_} draws it turned another way than {a_}" + (f", {off} away" if off else "")
     elif e.get("reason") == ML.DOTTED:
         return f"{a_} draws concrete there with a dotted pattern the app cannot measure, so look first whether both plans draw this {what} alike."
+    elif e["state"] == ML.NONE and e.get("reason") == ML.NOT_SHOWN:
+        return f"Only {s_} draws this {what}; {a_} shows no column or wall of that shape there. The engineer has to say first whether it stands there."
     elif e["state"] == ML.NONE:
         return f"Only {s_} draws this {what}; {a_} draws no concrete there. The engineer has to say first whether it stands there."
     else:
@@ -3705,6 +3727,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                 over = f"over about {_list_words(list(dict.fromkeys(bare)))} " if bare else ""
                 story = [f"The structural plan draws concrete walls {over}where the architect draws none.", _ASK_BOTH]
             core_where = "Core wall" if it.get("marks") or len((it.get("polygons") or {}).get("structural_a") or [0, 0]) > 1 else "Concrete wall"
+            if it.get("wall_marks"):                                 # a mark is printed at one wall of the core: that is where the core stands
+                core_where += (" " if core_where == "Concrete wall" else " at ") + _list_words(it["wall_marks"])
         elif el == "column":
             core_where = "Column"
             door = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
@@ -3735,13 +3759,24 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             title = ("Concrete wall drawn differently from floor to floor" if it.get("said") else "Concrete wall drawn in another place than the architect shows" if "shifted" in d_ else "Concrete wall the architect does not draw" if "not_drawn" in d_ else
                      "Concrete wall drawn another thickness" if "thickness" in d_ else "Concrete wall longer than the architect shows")
             body = V._wall_first(it).split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
+            core_where += f" {it['mark']}" if it.get("mark") else ""
             story = [it.get("said") or body[:1].upper() + body[1:], _ASK_BOTH]
-        elif el == "architect_column":
-            core_where = "Column"
-            title = "Column the structural plan does not draw"
-            size = V._fmt(it["arch_in"])
-            story = [f"The architect draws a {size} in column here, and the app read no column or wall there on the structural plan" +
-                     (f" {_sheet_plain(it['sheets']['structural'])}" if len(it.get("sheets_all") or []) < 2 and it["sheets"].get("structural") else "s" if len(it.get("sheets_all") or []) > 1 else "") + ".", _ASK_BOTH]
+        elif el in ("architect_column", "architect_wall"):
+            core_where = "Column" if el == "architect_column" else "Concrete wall"
+            if el == "architect_wall" and len(it.get("wall_marks") or []) == 1:      # the wall of the structural plan it runs on from
+                core_where += f" at {it['wall_marks'][0]}"
+            title = ("Column the structural plan does not draw" if el == "architect_column" else
+                     {("runs on",): "Concrete wall longer on the architect's plan", ("closes",): "Opening in a concrete wall that the architect draws solid",
+                      ("thicker",): "Concrete wall thicker on the architect's plan over part of its length"}.get(tuple(it["kinds"]), "Concrete wall the structural plan does not draw"))
+            story = [it["said"], _ASK_BOTH]
+        elif el == "not_shown":
+            c_, w_ = it["count"]
+            what_ = " and ".join(x for x in ("columns" if c_ > 1 else "a column" if c_ else "", "concrete walls" if w_ > 1 else "a concrete wall" if w_ else "") if x)
+            core_where = " and ".join(x for x in ("Columns" if c_ > 1 else "Column" if c_ else "", ("Concrete walls" if w_ > 1 else "Concrete wall") if w_ and not c_ else "concrete walls" if w_ > 1 else "a concrete wall" if w_ else "") if x)
+            title = f"{what_[:1].upper() + what_[1:]} that the architect's plan does not show as the structural plan draws {'it' if it['one'] else 'them'}"
+            story = [it["said"], _ASK_BOTH]
+            detail.append({"label": "What was not read", "value": "Which walls of the architect's plan are concrete could not be read, so what he draws in " + ("that place" if it["one"] else "those places")
+                           + " instead is not said" + (f", and the other {it['rest']} of the floor were not compared with his plan" if it["rest"] else "") + "."})
         elif el == "column_group":
             core_where = "Columns"
             first = V._group_first(it).replace(" " + _ASK_BOTH, "")
@@ -3776,7 +3811,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             core_where = "Column"
             title, story = "Plans differ", [V._col_first(it), _ASK_BOTH][:2]
         detail.append({"label": "Floors", "value": cap + "."})
-        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column"):
+        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column", "architect_wall", "not_shown"):
             if it.get("detail"):
                 detail.append({"label": "Plans", "value": "; ".join(it["detail"][:12])})
         elif el == "parking":
@@ -3784,11 +3819,12 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         pic = it.get("picture") or (it.get("pictures") or [None])[0]
         crop = _crop_of_picture(pic)
         s_no, a_no = (it.get("sheets") or {}).get("structural"), ((pic or {}).get("a_sheet") or {}).get("sheet_number") or (it.get("sheets") or {}).get("architectural")
-        only_s, only_a = it.get("differences") == ["not_drawn"], el == "architect_column"
-        if crop and s_no and a_no and el in ("column", "wall", "architect_column"):
-            crop["plans"] = [f"{_sheet_plain(s_no)}, the structural plan" + (": none here" if only_a else ""), f"{_sheet_plain(a_no)}, the architect's plan" + (": none here" if only_s else "")]
+        only_s, only_a = it.get("differences") == ["not_drawn"], el in ("architect_column", "architect_wall")
+        beside = only_a and bool((it.get("polygons") or {}).get("structural_a"))      # the wall both plans draw, that his runs on from
+        if crop and s_no and a_no and el in ("column", "wall", "architect_column", "architect_wall"):
+            crop["plans"] = [f"{_sheet_plain(s_no)}, the structural plan" + (": none here" if only_a and not beside else ""), f"{_sheet_plain(a_no)}, the architect's plan" + (": none here" if only_s else "")]
         s_said, a_said = f"the structural plan{' ' + _sheet_plain(s_no) if s_no else ''} draws", f"the architect's plan{' ' + _sheet_plain(a_no) if a_no else ''} draws"
-        said = f"{a_said} the concrete tinted orange; {s_said} none here." if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "the concrete tinted orange.")
+        said = f"{a_said} the concrete tinted orange; {s_said} " + ("only the red outline." if beside else "none here.") if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "no column or wall of that shape there." if el == "not_shown" else "the concrete tinted orange.")
         detail.append({"label": "In the picture", "value": said[:1].upper() + said[1:]})
         moved = V.MOVED & set(it.get("differences") or []) and el in ("column", "wall")
         place = (f"{core_where} {place_core}" if place_core and place_core not in ("parking", "marked on the picture") else
@@ -3801,7 +3837,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                                   **({"bare_at": [{"centre": x["centre"], "long_in": x["long_in"]} for x in it["stretches"]]} if el == "shear_wall_core" and it.get("stretches") and all(x.get("centre") for x in it["stretches"]) and not doors and not it.get("hits") else {}),
                                   "sheets": it.get("sheets_all") or [s for s in ((it["sheets"].get("structural") if moved else None), it["sheets"]["architectural"]) if s],
                                   **({"sort": "moved", "off_in": it.get("shift_in") or it.get("out_in") or (it.get("one_face") or {}).get("in")} if moved else
-                                     {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else {}),
+                                     {"sort": "walls", "off_in": it.get("bare_in") or (abs(it["arch_in"][0] - it["struct_in"][0]) if it.get("arch_in") else 0)} if el == "wall" else
+                                     {"sort": "walls", "off_in": it.get("over_in") or 0} if el == "architect_wall" else {}),
                                   "label": None, "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": "structure against architect"}))
     for n_, m in enumerate(out.get("minor") or []):
         ft = V._floors_text(m["floors"])

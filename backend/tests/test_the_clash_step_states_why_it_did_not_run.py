@@ -15,6 +15,7 @@ import asyncio
 import logging
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
@@ -28,9 +29,12 @@ os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 import server  # noqa: E402
 import tests.test_the_glyph_pass_says_where_it_is as G  # noqa: E402
 from lib import plan_clash as C  # noqa: E402
+from lib import plan_set_health as H  # noqa: E402
 
 
 class TheClashStepStatesItsRefusal(G._Route):
+    #: memory left, in GB. With room, the sleeve drawing is handed the drawings' files too: what it says of them is its own
+    ROOM = 64
 
     def _run(self, structure_pass, check_gated=None):
         async def go():
@@ -42,6 +46,9 @@ class TheClashStepStatesItsRefusal(G._Route):
         with ExitStack() as st:
             self._server_pass(st)
             st.enter_context(patch.object(C, "structure_pass", structure_pass))
+            st.enter_context(patch.object(H, "_memory_headroom_bytes", lambda *a: self.ROOM << 30))
+            st.enter_context(patch.object(H, "_make_pool", lambda n: ThreadPoolExecutor(n)))
+            st.enter_context(patch.object(H, "_stop_pool", lambda pool, fine: pool.shutdown()))
             if check_gated is not None:
                 st.enter_context(patch.object(C, "check_gated", check_gated))
             with self.assertLogs(level="INFO") as logs:

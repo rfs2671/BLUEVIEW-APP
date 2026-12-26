@@ -27,6 +27,7 @@ _LEVEL_WORD = re.compile(r"\b(?:FL|FLR|FLOORS?|LEVELS?|LVL|ROOF|CELLAR|BASEMENT|
 #: a reason that still carries words of the program, not of the trade, is replaced as a whole: this list is what never reaches the reader
 _PROGRAM = re.compile(r"\b(?:tracks?|tokens?|pars(?:er|ed?)|vocabulary|model|regist\w+|anchors?|offsets?|series|margins?|peaks?|page_id|footprints?|"
                       r"residuals?|polygons?|unparsed|NCS|(?-i:None)|null|FLOOR_\w+|rows? held)\b|[\[\]{}_=]|\d\.\d{2,}|\d\s?pt\b", re.I)
+NO_PIPE_LAYER = "no layer of the drawing could be proven to hold its pipes"
 NOT_LINED_UP = "it could not be lined up with the architect's plan with enough certainty"
 
 
@@ -70,6 +71,8 @@ def plain_reason(reason: Any) -> str:
         return "its sheet number and its title, or those of a sheet beside it, do not agree on the floor"
     if re.search(r"registration|anchor|best peak|margin \d|wall check|offset \(", low):
         return NOT_LINED_UP
+    if low.startswith(NO_PIPE_LAYER):                # (the layers' names are the drawing's own)
+        return t
     if "arrow points at no pipe" in low:
         return "the arrow of its tag does not end at a pipe that could be read on the drawing"
     if re.search(r"\bleaders?\b", low):
@@ -115,7 +118,7 @@ def refusal_line(n: dict) -> Optional[str]:
     if what == "plan" and re.search(r"scale could not be read", why):
         no = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
         return f"Plan {no} was not used for measuring: its scale could not be read, so no distance on it could be told." if no else None
-    if what not in _SUBJECT or not (is_program(why) or "no shear wall or braced frame is placed" in why.lower()):
+    if what not in _SUBJECT or not (is_program(why) or why.startswith(NO_PIPE_LAYER) or "no shear wall or braced frame is placed" in why.lower()):
         return None
     label = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
     if what == "pipes":
@@ -300,6 +303,11 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
             a_ = str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id"))
             if (r.get("track"), a_) in stopped and a_ not in laid_on[(r.get("track"), str(key(r)))]:
                 laid_on[(r.get("track"), str(key(r)))].append(a_)
+    lined: Dict[Tuple[Any, str], List[str]] = defaultdict(list)     # a structural plan -> the architect's plans it was lined up with
+    for r in structure:
+        a_, s_ = _no((r.get("a_sheet") or {}).get("sheet_number")), (r.get("track"), str((r.get("s_sheet") or {}).get("page_id")))
+        if r.get("placement") == "placed" and r.get("polygon_a") and a_ and a_ not in lined[s_]:
+            lined[s_].append(a_)
     out: List[dict] = []
     for p, t in _by_set(pages, page_tracks or {}, sleeve_ids):
         pid = str(p.get("page_id"))
@@ -345,7 +353,13 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
             m = re.search(r"made for another purpose \((.+?)\)", K.other_purpose_why(None, title) or "")
             why = f"it is a plan made for another purpose ({m.group(1)})" if m else ""
         if not why:
-            if not title:
+            met = lined.get((t, pid)) or [] if role == "structural" else []
+            if met:                                                # it WAS lined up: what stopped the comparison is on the other plan
+                no_ = " and ".join(met)
+                its = next((plain_reason(w) for a_ in met for w in told.get((t, "architect", a_)) or [] if w), "")
+                why = f"it was lined up with the architect's plan {no_}, " + (f"but the two could not be compared: {its}" if its else
+                                                                             "but nothing else that could be compared with it was lined up there")
+            elif not title:
                 why = "it has no title that could be read, so its floor is not known"
             elif not K.floors_of(title):
                 why = _title_why(title)
