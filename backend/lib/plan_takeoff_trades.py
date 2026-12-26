@@ -809,7 +809,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     pk["tags"].append(str(p["wall_type"]))
                 continue
             tc = p.get("tag_conflict")
-            if tc and not p.get("tag_mismatch"):       # (one that is asked is on its own line, with its feet: said.held)
+            if tc and not _lq.asks_type(p):       # (one that is asked is on its own line, with its feet: said.held)
                 wk_ = tc.get("wall_kind") or "concrete"
                 ck = (label, tc.get("tag"), tuple(tc.get("legend_in") or ()), tc.get("legend_kind"), round(float(tc.get("measured_in") or 0)),
                       "framed" if wk_ == "partition" else wk_)
@@ -837,7 +837,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                 if p.get("material"):
                     material, said_note = p["material"], p.get("material_note") or ""
                     said_type = p.get("wall_type") or said_type
-                if p.get("tag_mismatch") and material == "concrete":
+                if _lq.asks_type(p) and material == "concrete":
                     # its material is not in doubt, its type is asked (lib.plan_wall_type): counted as concrete, with where the question stands
                     a_ = typed_by.of(r)
                     said_note = a_.by_answer or a_.note or a_.why or said_note
@@ -864,6 +864,18 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
             layered = p.get("source") != "unlayered"
             status = r.get("status")
             said = typed_by.of(r)
+            if said.less[0] > 0 and lf and lf > 0:
+                # A STRETCH OF WALL IS COUNTED ONCE (2026-12-26, lib.plan_wall_once): the part that is another wall's is named with its
+                # feet, and only the rest is this wall's
+                off_ = min(lf, said.less[0])
+                hk = held_agg.setdefault((label, track, sheet, level, "", "once", ""), {
+                    "lf": 0.0, "n": 0, "say": said.less_say, "whys": [], "left": [], "tags": [], "file": first.get("file_name"),
+                    "page": first.get("page_number"), "scale": p.get("scale_text")})
+                hk["lf"] += off_
+                hk["n"] += 1
+                if said.less_why not in hk["whys"]:
+                    hk["whys"].append(said.less_why)
+                lf, open_lf = lf - off_, max(0.0, open_lf - said.less[1])
             wt, status, leg_note, by_answer = said.type, said.status, said.note, said.by_answer
             why = said.why or None
             if said.two_materials and why and lf and lf > 0:
