@@ -2465,8 +2465,12 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
     out: Dict[str, Any] = {"why": None, "page": page_row, "arch": arch_id if offset else None, "offset": offset, "reg": reg, "groups": [], "lines": None}
     if offset and int(reg.get("rotation") or 0):
         return {**out, "why": TURNED}
-    pg = ctx.open_page(page_row)
     from lib.plan_lineup import scale_of
+    from lib.plan_pipe_layers import named
+    pg = ctx.open_page(page_row)
+    layers = {str(l) for r in rows for l in (r.get("pipe_layers") or [])}
+    if layers and not any(str(d.get("layer") or "") in layers for d in pg.drawings):
+        pg = named(pg, ("bound", "short"))                         # the stacks reader read these pipes by the usual names of their layers
     k = scale_of(reg) if offset else 1.0
     if k != 1.0:                                                   # a sheet drawn at another scale is read at the architect's
         from lib.plan_lineup import ScaledPage
@@ -2481,7 +2485,6 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
         if not ppi:
             return {**out, "why": NO_SCALE}
         out["ppi"] = ppi = float(ppi)
-        layers = {str(l) for r in rows for l in (r.get("pipe_layers") or [])}
         pens = {_pen(d) for d in pg.drawings if d.get("colour") and str(d.get("layer") or "") in layers} or [("", (0, 0, 0))]
         bg = background(pg, sorted(pens, key=str), ppi=ppi)
         if bg["why"] and offset and arch_id in pages:

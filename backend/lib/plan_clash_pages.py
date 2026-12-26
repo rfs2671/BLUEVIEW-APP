@@ -27,6 +27,7 @@ _LEVEL_WORD = re.compile(r"\b(?:FL|FLR|FLOORS?|LEVELS?|LVL|ROOF|CELLAR|BASEMENT|
 #: a reason that still carries words of the program, not of the trade, is replaced as a whole: this list is what never reaches the reader
 _PROGRAM = re.compile(r"\b(?:tracks?|tokens?|pars(?:er|ed?)|vocabulary|model|regist\w+|anchors?|offsets?|series|margins?|peaks?|page_id|footprints?|"
                       r"residuals?|polygons?|unparsed|NCS|(?-i:None)|null|FLOOR_\w+|rows? held)\b|[\[\]{}_=]|\d\.\d{2,}|\d\s?pt\b", re.I)
+NO_PIPE_LAYER = "no layer of the drawing could be proven to hold its pipes"
 NOT_LINED_UP = "it could not be lined up with the architect's plan with enough certainty"
 
 
@@ -64,6 +65,8 @@ def plain_reason(reason: Any) -> str:
         return "its sheet number and its title do not agree on which architect's plan it belongs to"
     if re.search(r"registration|anchor|best peak|margin \d|wall check|offset \(", low):
         return NOT_LINED_UP
+    if low.startswith(NO_PIPE_LAYER):                # (the layers' names are the drawing's own)
+        return t
     if "arrow points at no pipe" in low:
         return "the arrow of its tag does not end at a pipe that could be read on the drawing"
     if re.search(r"\bleaders?\b", low):
@@ -109,7 +112,7 @@ def refusal_line(n: dict) -> Optional[str]:
     if what == "plan" and re.search(r"scale could not be read", why):
         no = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
         return f"Plan {no} was not used for measuring: its scale could not be read, so no distance on it could be told." if no else None
-    if what not in _SUBJECT or not (is_program(why) or "no shear wall or braced frame is placed" in why.lower()):
+    if what not in _SUBJECT or not (is_program(why) or why.startswith(NO_PIPE_LAYER) or "no shear wall or braced frame is placed" in why.lower()):
         return None
     label = re.sub(r"\b([A-Z]{1,4}-?\d+)\.00\b", r"\1", str(n.get("label") or "")).strip()
     if what == "pipes":
