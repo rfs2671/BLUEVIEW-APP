@@ -100,6 +100,23 @@ class PlansWithLayers(unittest.TestCase):
             self.assertEqual((self.said(res), held(res)), ([], [(33.3, 1)]), fill)
             self.assertEqual([m["what"] for m in res["not_measured"]], ["one wall or two"], fill)            # (not named a second time)
 
+    def test_a_held_wall_still_says_where_the_structure_stands(self):
+        # one wall or two is a question of feet and type; where wall is drawn is settled, and the structure's sheet is checked against it
+        from lib import plan_structural as ST
+        lay = (0.0, 3.625, 4.625, 12.625)
+        dr = [W.seg(L, *[s_ for q in (z * Q for z in lay) for s_ in (
+            (300 + q, 300 + q, 900 - q, 300 + q), (300 + q, 700 - q, 900 - q, 700 - q), (300 + q, 300 + q, 300 + q, 700 - q), (900 - q, 300 + q, 900 - q, 700 - q))])]
+        res = self.read(dr, [], **{"1": 3.625, "2": 8.0, "5": 12.625})
+        self.assertEqual(res["walls"], [])                                             # in no figure of the takeoff
+        bodies = dict(ST.bodies_of(res), ppi=Q)
+        self.assertIsNone(bodies["why"])
+        t = 12.625 * Q
+        rects = [(320, 300, 520, 300 + t), (640, 700 - t, 840, 700), (300, 340, 300 + t, 500), (900 - t, 460, 900, 640)]
+        S = [{"element": "shear_wall", "tag": None, "polygon": [[a, b], [c, b], [c, d], [a, d]]} for a, b, c, d in rects]
+        for dx, dy, ok in ((0, 0, True), (10, 0, False), (0, -8, False), (4, 4, False)):
+            got = ST.wall_check(S, {"bodies": bodies}, {"usable": True, "dx": dx * Q, "dy": dy * Q, "ratio": 1.0})
+            self.assertEqual(got["ok"], ok, (dx, dy, got["why"]))
+
     def test_a_held_wall_is_shown_over_all_its_feet(self):
         # a shell of brick, a cavity and an 8" wall round a room, no tag: its corners are in its feet, and in the places shown for them
         lay = (0.0, 3.625, 4.625, 12.625)

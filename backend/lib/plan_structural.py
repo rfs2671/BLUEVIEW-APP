@@ -484,7 +484,8 @@ def arch_bodies(page, set_legend: Sequence[Any] = (), sheet_title: str = "") -> 
 
 
 def bodies_of(got: Dict[str, Any]) -> Dict[str, Any]:
-    """floor_walls' answer as bodies; the plan's scale is the caller's to add."""
+    """floor_walls' answer as bodies; the plan's scale is the caller's to add. A wall whose feet are refused because the drawing does not
+    say whether it is one wall or two against each other stands where it is drawn all the same: it is a body here, and in no takeoff."""
     def poly(r):
         a = np.asarray(r, dtype=float)
         if a.ndim == 1 and len(a) == 4:
@@ -495,6 +496,9 @@ def bodies_of(got: Dict[str, Any]) -> Dict[str, Any]:
     out = {"ppi": None, "walls": [], "columns": [], "why": None}
     for w in got.get("walls") or ():
         out["walls"] += [poly(r) for r in (w.get("pieces") or ())]
+    for m in got.get("not_measured") or ():
+        if m.get("what") == "one wall or two":
+            out["walls"] += [poly(r) for r in (m.get("places") or ())]
     for c in got.get("columns") or ():
         r = c.get("quad") or c.get("poly") or c.get("rect")
         if r is not None:
