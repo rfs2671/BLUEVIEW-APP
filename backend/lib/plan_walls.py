@@ -5552,7 +5552,9 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
             w["struct_mark"] = on[0]
     # A PARAPET IS NAMED BY ITS OWN PRINTED NOTE, never by its look (ruled 2026-12-23)
     ppi_of = {v_.title: v_.pt_per_in for v_ in sheet.viewports if v_.pt_per_in}
-    mark_fill(out["walls"], concrete_points(page), lambda w: 12.0 * (ppi_of.get(w.get("viewport")) or 1.5))
+    poured = concrete_points(page)
+    mark_fill(out["walls"], poured, lambda w: 12.0 * (ppi_of.get(w.get("viewport")) or 1.5))
+    mark_concrete(out["walls"], poured, page, lambda w: ppi_of.get(w.get("viewport")) or 1.5)
     lines_beside(page, out["walls"], ppi_of)
     notes = name_parapets(page, out["walls"]) if out["walls"] else []
     spread_parapets(out["walls"])
@@ -5919,6 +5921,58 @@ def mark_fill(walls: Sequence[Dict[str, Any]], points: Sequence[Tuple[float, flo
             hit, n = hit + len(got), n + m
         if n and hit >= FILL_SHARE * n:
             w["fill"] = "concrete"
+
+
+#: the concrete's own face runs along this share of a piece, and the concrete between its faces is at least this thick
+CONCRETE_FACE_SHARE = 0.9
+CONCRETE_MIN_IN = 5.5
+
+
+def mark_concrete(walls: Sequence[Dict[str, Any]], points: Sequence[Tuple[float, float]], page, ppi_of) -> None:
+    """w["concrete"] = the concrete of a filled wall that is drawn with its lining, one rect a piece (2026-12-26). The wall of the
+    takeoff is the concrete and what is fixed to it (10 in poured and 4 in of insulation: 14 in); the engineer draws the 10 in alone.
+    The concrete's faces are the nearest lines on either side of all its fill that run along the whole piece. A wall one piece of
+    which shows no such pair, or whose concrete is the whole wall, is given none; a piece with no line inside stays as wide as it is."""
+    mine = [w for w in walls if w.get("fill") == "concrete" and w.get("pieces")]
+    if not mine or not points:
+        return
+    runs: Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]] = ([], [])       # along x, along y: (across, from, to)
+    for d in page.drawings:
+        for it in d["items"]:
+            if it[0] == "l":
+                ends = [(it[1], it[2])]
+            elif it[0] == "re":
+                x0, y0, x1, y1 = tuple(it[1])[:4]
+                ends = [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))]
+            else:
+                continue
+            for p, q in ends:
+                for k in (0, 1):
+                    if abs(p[1 - k] - q[1 - k]) <= EPS_PT < abs(p[k] - q[k]):
+                        runs[k].append(((p[1 - k] + q[1 - k]) / 2, min(p[k], q[k]), max(p[k], q[k])))
+    lines = [np.array(r, dtype=float).reshape(-1, 3) for r in runs]
+    spots = np.array(points, dtype=float).reshape(-1, 2)
+    for w in mine:
+        k, ppi, got, lined = (0 if w["axis"] == "h" else 1), ppi_of(w), [], False
+        for r in w["pieces"]:
+            lo, hi, s, e = r[k], r[k + 2], r[1 - k], r[3 - k]
+            fill = spots[(spots[:, k] > lo) & (spots[:, k] < hi) & (spots[:, 1 - k] > s) & (spots[:, 1 - k] < e)][:, 1 - k]
+            near = lines[k][(lines[k][:, 0] >= s - EPS_PT) & (lines[k][:, 0] <= e + EPS_PT) & (lines[k][:, 1] < hi) & (lines[k][:, 2] > lo)]
+            if not len(fill) or not len(near):
+                break
+
+            def whole(at: float) -> bool:
+                on = near[np.abs(near[:, 0] - at) <= EPS_PT]
+                return _span_len(_union((max(a, lo), min(b, hi)) for _c, a, b in on.tolist())) >= CONCRETE_FACE_SHARE * (hi - lo)
+            below = next((c for c in sorted(set(near[:, 0].tolist()), reverse=True) if c <= fill.min() + EPS_PT and whole(c)), None)
+            above = next((c for c in sorted(set(near[:, 0].tolist())) if c >= fill.max() - EPS_PT and whole(c)), None)
+            if below is None or above is None or above - below < CONCRETE_MIN_IN * ppi:
+                break
+            lined = lined or below - s > LAYER_GAP_IN * ppi or e - above > LAYER_GAP_IN * ppi
+            got.append([round(z, 2) for z in ((lo, below, hi, above) if k == 0 else (below, lo, above, hi))])
+        else:
+            if lined:
+                w["concrete"] = got
 
 
 def spread_parapets(walls: Sequence[Dict[str, Any]]) -> None:
