@@ -5,6 +5,7 @@ Run alone: python -m pytest tests/test_doors_with_a_tag_that_was_not_read.py"""
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -211,6 +212,31 @@ def test_a_dimension_over_the_outside_of_the_frame_is_no_doors_width(w, n, frame
 def test_a_dimension_over_the_clear_opening_is_the_width(w, n, words, what, ends, turn, tmp_path):
     got = _three(turn, tmp_path, w, n, 1.5, words, False, ends)
     assert _sure(got, what) == 3, (got.order, got.left)
+
+
+@pytest.mark.parametrize("turn", [0, 90])
+@pytest.mark.parametrize("ends", ["slash", "lines"])
+def test_a_doors_own_label_by_another_things_dimension_is_the_width(ends, turn, tmp_path):
+    """(2)24" is said of two leaves. The line by it, one leaf long, measures something else."""
+    s = Sheet("")
+    for k in range(3):
+        s.cell(400 + 500 * k, 600, turn).pair(24)
+        _dimension(s, 12, 36, -16, '(2)24"', ends)
+    got = Read(s.read(tmp_path))
+    assert _sure(got, PAIR24) == 3, (got.order, got.left)
+
+
+@pytest.mark.parametrize("off, more", [(0, False), (10, True)])
+def test_a_leaf_drawn_short_of_its_opening_has_the_openings_width(off, more):
+    """A leaf 22 wide drawn in an opening of 24, 27 with its frame: 24 between the jambs is its size, 24 off them is not."""
+    from lib import plan_door_leaves as dl
+    a = 100 + off
+    lines = [((a, 100), (a + 24, 100)), *(((x - 3, 103), (x + 3, 97)) for x in (a, a + 24))]
+    page = SimpleNamespace(drawings=[{"items": [("l", *q)]} for q in lines])
+    door = {"n": 1, "drawn_in": 22.0, "gaps": [24.0, 27.0], "hinges": None, "doorways": [((100, 112), (124, 112))],
+            "leaves": [{"a": (100, 112), "b": (100, 134), "hinge": (100, 112), "len": 22.0}], "centre": (100, 123)}
+    said = {"at": (a + 12, 92), "width": 24.0, "n": None, "box": (a + 7, 89, a + 17, 95)}
+    assert dl._measures_more(page, door, said, 1.0) is more
 
 
 # ── 3. a threshold is no wall ────────────────────────────────────────────────
