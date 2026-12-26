@@ -245,7 +245,7 @@ group('wired', () => {
   const read = (p) => fs.readFileSync(path.join(__dirname, '..', '..', p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '');
   const page = read('app/projects/[id]/plan-tools.jsx'); const web = read('src/components/ModelViewer.web.jsx'); const scene = read('src/components/modelViewerScene.js');
   ok(/doorMarks=\{track\.doorMarks\}/.test(page) && /learnFloors\(levels && levels\.shown\)/.test(web), 'the viewer is told how many doors are marked and what the floors are called');
-  ok((page.match(/\{panel3d\}/g) || []).length === 1 && !/isDesktop \? <>\{panel3d\}/.test(page) && !/!isDesktop \? panel3d/.test(page) && (page.match(/isDesktop && styles\.last/g) || []).length === 2 && (page.match(/styles\.last/g) || []).length === 2, 'the opened building has one place on the page, and only on a wide window does it go under all the cards');
+  ok((page.match(/\{panel3d\}/g) || []).length === 1 && !/isDesktop \? <>\{panel3d\}/.test(page) && !/!isDesktop \? panel3d/.test(page) && (page.match(/isDesktop && styles\.last/g) || []).length === 3 && (page.match(/styles\.last/g) || []).length === 3, 'the opened building has one place on the page, and only on a wide window does it go under all the cards');
   ok(/backOr\(router, /.test(page), 'Back works on a page that was opened from a link');
   // a column of words in a row never shrinks under its longest word: every flexible text style on these screens says so
   for (const f of ['app/projects/[id]/plan-tools.jsx', 'src/components/ModelViewer.web.jsx', 'src/components/PlanUI.jsx', 'src/components/PlanQuestionsBanner.jsx', 'src/components/DrawingsDisagree.jsx', 'src/components/ReadingProgress.jsx']) {

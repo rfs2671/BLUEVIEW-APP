@@ -24,7 +24,9 @@ section('the names', () => {
 });
 section('used on phone and web', () => {
   const tools = read('app/projects/[id]/plan-tools.jsx');
-  ok(/a\.download = downloadName\(/.test(tools) && /cacheDirectory\}\$\{encodeURIComponent\(downloadName\(/.test(tools), 'web and phone use the same name');
+  // the sleeve drawing's files carry DRAFT in their name (sleeveDrawing.fileNameOf); every other file has the one rule's name
+  ok(/a\.download = own \|\| downloadName\(/.test(tools) && /cacheDirectory\}\$\{encodeURIComponent\(own \|\| downloadName\(/.test(tools)
+    && /const own = name\.startsWith\('sleeve-drawings\/'\) \? fileNameOf\(/.test(tools), 'web and phone use the same name');
   ok(!/levelog_\$\{/.test(tools) && /downloadName\(projectName, '3d'/.test(tools), 'the 3D file too');
   ok(!/Levelog_\$\{stem\}/.test(read('src/utils/api.js')), 'no internal file name is made');
   ok(/encodeURIComponent\(name\)/.test(read('src/components/ModelViewer.jsx')), 'the phone does not rewrite the 3D name');
