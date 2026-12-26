@@ -328,10 +328,10 @@ def test_the_pairs_of_plans_are_told_after_the_sheets_read_for_columns(monkeypat
     pages = [{"sheet_number": f"S-10{k}", "page_id": str(k)} for k in range(3)]
     monkeypatch.setattr(ST, "pair_by_level", lambda *a, **k: {"offset": 0, "refused": [], "pairs": [
         {"s": pages[k], "a": pages[k], "level": f"FLOOR_{k + 1}"} for k in range(2)]})
-    monkeypatch.setattr(ST, "_corroborate_below", lambda staged: staged.clear())
+    monkeypatch.setattr(ST, "_corroborate_below", lambda staged, *a: staged.clear())
     monkeypatch.setattr(ST.PS, "load_sheet", lambda pg: {"att": []})
-    monkeypatch.setattr(ST, "register_pair", lambda a, b: {})
-    monkeypatch.setattr(ST, "read_structure", lambda pg: {})
+    monkeypatch.setattr(ST, "register_pair", lambda a, b, **k: {})
+    monkeypatch.setattr(ST, "read_structure", lambda pg, *a: {})
 
     class Pg:
         drawings = [{"layer": "x"}]
