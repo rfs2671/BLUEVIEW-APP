@@ -6400,14 +6400,16 @@ def _legend_says(legend: Dict[str, Any], tag: Any) -> Dict[str, Any]:
 
 def tag_mismatch(c: Dict[str, Any], page: Dict[str, Any]) -> Dict[str, Any]:
     """The question of a painted wall whose tag is drawn otherwise (lib.plan_layer_questions MISMATCH_Q), or {}: a tag of
-    another KIND of wall is the architect's to settle, and an entry with several thicknesses gives none to ask about."""
-    if not c.get("wall_kind") or (c["wall_kind"] == "concrete") != (c.get("legend_kind") == "concrete") or len(c.get("legend_in") or ()) != 1:
+    another KIND of wall is the architect's to settle, and an entry with several thicknesses gives none to ask about. A
+    CONCRETE wall is counted by the thickness it is drawn, whatever its type is called: Yes and No would give the same feet, so
+    nobody is asked (2026-12-26); its line says the legend and the drawing differ and to ask the architect."""
+    if (not c.get("wall_kind") or "concrete" in (c["wall_kind"], c.get("legend_kind")) or len(c.get("legend_in") or ()) != 1):
         return {}
     t = round(float(c["measured_in"]) * 2) / 2.0
     return {"tag_mismatch": {"tag": c["tag"], "drawn_in": c["measured_in"],
                              "legend": {"sheet": page.get("sheet_number"), "page": page.get("page_number"), "thick_in": c["legend_in"][0],
                                         "thick_from": "the legend printed on that sheet"}},
-            "mismatch_key": f"MISMATCH:{c['tag']}:{t:g}" + (":concrete" if c["wall_kind"] == "concrete" else "")}
+            "mismatch_key": f"MISMATCH:{c['tag']}:{t:g}"}
 
 
 def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,

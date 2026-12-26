@@ -112,7 +112,8 @@ function AnswerWords({ text, color, size = 20 }) {
 }
 
 // An answer button. Yes and No are built from this one part, so they cannot differ in size, weight or colour: nothing
-// on the screen leans toward Yes. A button that holds the question's saved answer is marked with a tick and a rim.
+// on the screen leans toward Yes. A button that holds the question's saved answer is marked with a tick and a rim. One the
+// drawings point to (`offered`) has a rim and says so: nothing nobody tapped ever looks answered.
 // `note`: a second, smaller line under its words. `onHeight`: how tall it came out.
 function AnswerButton({ text, note, onPress, busy, disabled, selected, offered, minHeight = 56, grow = 1, small, tight, name, fill, onHeight }) {
   const { colors, isDark } = useTheme();
@@ -136,7 +137,7 @@ function AnswerButton({ text, note, onPress, busy, disabled, selected, offered, 
       {busy ? <ActivityIndicator color={fg} />
         : (
           <View style={styles.ansRow}>
-            {selected ? <Check size={22} color={colors.primary} strokeWidth={3} /> : null}
+            {selected && !offered ? <Check size={22} color={colors.primary} strokeWidth={3} /> : null}
             {small ? <Text style={[styles.btnWord, { color: fg, fontSize: tight ? 16 : 17 }]}>{text}</Text> : <AnswerWords text={text} color={fg} size={note ? 24 : 20} />}
           </View>
         )}
@@ -1523,7 +1524,7 @@ export default function PlanQuestionsScreen() {
     </View>);
   const pickButtons = typeQ ? typeButtons(q).map((b) => (
     <View key={b.value} style={styles.pairRow}>
-      <AnswerButton small={phone} text={b.text} selected={b.selected} offered={b.selected && !b.saved} busy={saving && savingKey === b.value}
+      <AnswerButton small={phone} text={b.text} selected={b.selected} offered={b.selected && !b.saved} note={b.selected && !b.saved ? 'The drawings point to this one' : undefined} busy={saving && savingKey === b.value}
                     disabled={saving || blind} onPress={() => answer(b.value)} />
     </View>)) : null;
   // too many or too long for the row at the bottom of a phone: these stand under the picture (pickBlock)
@@ -2152,9 +2153,6 @@ const styles = StyleSheet.create({
   lowBody: { paddingHorizontal: PAD, paddingBottom: PAD },
   lowDock: { paddingTop: 8, paddingBottom: 8 },
   picGap: { marginTop: 6 },
-  planRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
-  planName: { textAlign: 'center' },
-  planRowPhone: { justifyContent: 'space-between', marginBottom: 2 },
   afterPic: { marginTop: 8 },
   dock: { paddingHorizontal: PAD, paddingTop: PAD, paddingBottom: PAD, borderTopWidth: 1 },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 2, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14 },

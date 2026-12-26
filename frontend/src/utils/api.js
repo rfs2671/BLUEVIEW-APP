@@ -2182,9 +2182,12 @@ function answerVersion(version) {
   return out;
 }
 
+// The first look after a reading or an answer is counted then and there, and a big set takes more than the usual 25 seconds.
+const PLAN_BUILD_MS = 120000;
+
 export const planToolsAPI = {
   model: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}/plan-model3d`);
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-model3d`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
   // The model file, as bytes for the web viewer. `url` is the track's own
@@ -2205,7 +2208,7 @@ export const planToolsAPI = {
     return response.data;
   },
   clash: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`);
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-clash`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
   // What each drawing file says about itself, and whether the set changed after the last reading
@@ -2216,7 +2219,7 @@ export const planToolsAPI = {
   },
   // { checked, not_checked }: what the takeoff list holds (items checked / lines that could not be).
   takeoffSummary: async (projectId) => {
-    const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`);
+    const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
   // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob }. The screen names the file (planWords.downloadName).

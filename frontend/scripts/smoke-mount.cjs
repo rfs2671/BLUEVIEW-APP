@@ -730,7 +730,7 @@ async function slabAskChecks(page, errors, tag, whyText) {
     return { body, vh: window.innerHeight, first: first && first.getBoundingClientRect().bottom, dockTop: back ? back.getBoundingClientRect().top : window.innerHeight,
              lead: lead ? lead.textContent.trim() : null, pic: pic || null };
   });
-  if (!/: how thick is the slab\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
+  if (!/: how thick is the slab over (?:it|each)\?/.test(g.body)) errors.push(`${tag}: the title does not ask the slab thickness`);
   if (/full-height walls there/.test(g.body)) errors.push(`${tag}: the title still asks the wall height`);
   if (!g.lead) errors.push(`${tag}: the two short lines are missing`);
   else if (g.lead.length > 220) errors.push(`${tag}: the reasons on the screen are too long: ${g.lead}`);
@@ -1192,7 +1192,7 @@ function apiHandler(req, res) {
     } else if (!/deck-height/.test(url)) body = { state: 'none', questions: [], summary: {} };
     else {
       const q = PLAN_TOOLS.deck_height.questions.find((x) => x.id === 'dk1');
-      const one = (id, floor, keys, more) => ({ ...q, id, spot_id: id, floor, question: `${floor}: how thick is the slab?`, floor_keys: keys, evidence: id, split: null, floor_revs: Object.fromEntries(keys.map((k) => [k, 0])), ...more });
+      const one = (id, floor, keys, more) => ({ ...q, id, spot_id: id, floor, question: `${floor}: how thick is the slab over ${keys.length > 1 ? 'each' : 'it'}?`, floor_keys: keys, evidence: id, split: null, floor_revs: Object.fromEntries(keys.map((k) => [k, 0])), ...more });
       const bo = { answer: 'yes', picked_option: 'o2', where: 'Saved: 8.5" slab (Bo, Dec 22, 2026).', help: 'This is saved. To change it, tap another answer.', finishes: '' };
       body = { state: 'ready', no_slab: [], questions: [
         ...(f.taken ? [one('s3', 'The 3rd floor', ['FLOOR_3'], bo), one('s8', 'The 8th floor', ['FLOOR_8'], bo)] : [one('s38', 'Floors 3 and 8', ['FLOOR_3', 'FLOOR_8'])]),
@@ -1634,7 +1634,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await bannedWords(page, errors, `real conflict notes open (${theme})`);
           }
           // the first slab question also lists the notes of the sheets that cover every floor
-          if (await until(/how thick is the slab\?[\s\S]*general slab notes? for every floor/)) {
+          if (await until(/how thick is the slab over (?:it|each)\?[\s\S]*general slab notes? for every floor/)) {
             await page.waitForTimeout(1500);
             await firstVisible('real first slab question');
             await grab('real-first-closed');
@@ -1651,12 +1651,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await grab('real-first-also');
           }
           // floor 1 and floors 4 to 6 are two questions, each opening on its own structural sheet
-          for (const [name, re, sheet] of [['real-floor-1', /^The 1st floor: how thick is the slab\?$/, 'S-201.00'], ['real-floors-4-to-6', /^Floors 4 to 6: how thick is the slab\?$/, 'S-204.00']]) {
+          for (const [name, re, sheet] of [['real-floor-1', /^The 1st floor: how thick is the slab over it\?$/, 'S-201.00'], ['real-floors-4-to-6', /^Floors 4 to 6: how thick is the slab over each\?$/, 'S-204.00']]) {
             const mine = REAL_DECK.before.questions.find((q) => re.test(q.question));
             if (!mine) continue;                                        // another variant of the captured data
             if ((mine.pictures[0] || {}).sheet !== sheet) errors.push(`${name}: opens on ${(mine.pictures[0] || {}).sheet}, not ${sheet}`);
             if (name === 'real-floors-4-to-6') {
-              if (!(await until(/Floors 4 to 6: how thick is the slab\?/))) { errors.push('real: floors 4 to 6 never showed'); continue; }
+              if (!(await until(/Floors 4 to 6: how thick is the slab over each\?/))) { errors.push('real: floors 4 to 6 never showed'); continue; }
               await page.waitForTimeout(1500);
               if (!(await page.evaluate(() => document.body.innerText || '')).includes('These floors are different')) errors.push('real floors 4 to 6: no way to take the floors apart');
               await grab(name);
@@ -1722,7 +1722,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1500);
           // the very next screen is the ask for those floors (no clicking through): "then how thick is it?"
           const nowNo = await page.evaluate(() => document.body.innerText || '');
-          if (!/Floors 2 and 3: how thick is the slab\?/.test(nowNo) || !nowNo.includes('said 8" was not right.') || /You said/.test(nowNo)) errors.push('real: after a No the next screen is not the ask for those floors');
+          if (!/Floors 2 and 3: how thick is the slab over each\?/.test(nowNo) || !nowNo.includes('said 8" was not right.') || /You said/.test(nowNo)) errors.push('real: after a No the next screen is not the ask for those floors');
           await grab('real-after-no-first-screen');
           await page.waitForTimeout(1500);
           await grab('real-after-no-ask');
@@ -1820,14 +1820,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the slab questions (the wall heights) come after the tag questions: answer those "Not sure" to reach them
           for (let i = 0; i < 6; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
-            if (now.includes('Floors 3 and 8: how thick is the slab?')) break;
+            if (now.includes('Floors 3 and 8: how thick is the slab over each?')) break;
             await ready();
             await page.getByText('Not sure', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(500);
           }
           const dt = await page.evaluate(() => document.body.innerText || '');
           await bannedWords(page, errors, 'wall height question');
-          for (const w of ['Floors 3 and 8: how thick is the slab?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00']) {
+          for (const w of ['Floors 3 and 8: how thick is the slab over each?', 'These floors are different', 'Another thickness', 'Walls would be 9\'-8" tall.', 'See it on sheet A-501.00']) {
             if (!dt.includes(w)) errors.push(`deck question did not show: ${w}`);
           }
           if (process.env.SMOKE_SHOT_DIR) {
@@ -1836,7 +1836,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByText('Go back one question', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(500);
           const back = await page.evaluate(() => document.body.innerText || '');
-          if (!back.includes('The 2nd floor: how thick is the slab?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
+          if (!back.includes('The 2nd floor: how thick is the slab over it?') || !back.includes('height picked by Roy, Admin, Dec 18, 2026')) errors.push('an answered floor did not show who picked its height');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `deck-answered-${theme}.png`), fullPage: true });
           }
@@ -1868,7 +1868,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the ask for the thickness (what is asked when the app could not be sure, or after a No)
           for (let i = 0; i < 4; i += 1) {
             const now = await page.evaluate(() => document.body.innerText || '');
-            if (/: how thick is the slab\?/.test(now)) break;
+            if (/: how thick is the slab over (?:it|each)\?/.test(now)) break;
             await page.waitForTimeout(500);
           }
           await page.waitForTimeout(1200);
@@ -2249,10 +2249,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const until = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 12000 }).then(() => page.waitForTimeout(900)).catch(() => errors.push(`floors: the screen never showed ${w}`));
           const tap = (w) => page.getByRole('button', { name: w, exact: true }).first().click({ timeout: 6000 }).catch(() => errors.push(`floors: could not tap ${w}`));
           const grab = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${name}-${theme}.png`), fullPage: false }); };
-          await until('Floors 3 and 8: how thick is the slab?');
+          await until('Floors 3 and 8: how thick is the slab over each?');
           await tap('8" slab');
           // refused: what is saved for these floors is shown, though that question has another name now, with the way on that keeps it
-          await until('The 3rd floor: how thick is the slab?');
+          await until('The 3rd floor: how thick is the slab over it?');
           const no = await body();
           for (const w of ['Someone else just answered this, so your answer was not saved.', 'Saved: 8.5" slab (Bo, Dec 22, 2026).', 'Leave it as it is']) if (!no.includes(w)) errors.push(`floors: after a refusal the screen did not show ${w}`);
           if (/All done|no longer open/.test(no)) errors.push('floors: a refused tap is told as done, or as a question that is gone');
@@ -2264,7 +2264,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await bannedWords(page, errors, 'floors: refused');
           await grab('floors-1-refused');
           await tap(leave ? 'Leave it as it is' : 'Skip this one');
-          await until('The 5th floor: how thick is the slab?');
+          await until('The 5th floor: how thick is the slab over it?');
           if (/Someone else just answered/.test(await body())) errors.push('floors: the refusal is still said over the next question');
           // left "Not sure": it comes back under another name, and is not asked a second time
           await tap('Not sure');
@@ -2274,7 +2274,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (!/1 left as Not sure/.test(end) || /how thick is the slab/.test(end.split('See or change your answers')[0])) errors.push(`floors: the end is not the end (${end.slice(0, 200)})`);
           if (!leave && /All done/.test(end)) errors.push('floors: says All done over a change that was lost');
           await grab('floors-2-end');
-          if (!leave) { await tap('Change it now'); await until('The 3rd floor: how thick is the slab?'); }
+          if (!leave) { await tap('Change it now'); await until('The 3rd floor: how thick is the slab over it?'); }
           if (f.sent.join() !== 's38=o1,s5=not_sure') errors.push(`floors: sent ${f.sent.join()}`);
         }
         // ONE NUMBER, WALKED TO THE DONE SCREEN. The fixture asks 2 tag questions, 1 floor question, 3 slab questions (the 2nd floor's
@@ -2312,7 +2312,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const yes = page.getByText(/^(Yes|Same as the)/).first();
             await page.waitForTimeout(800);
             if (await yes.count()) await yes.click().catch(() => null);
-            else if (/how thick is the slab\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
+            else if (/how thick is the slab over (?:it|each)\?/.test(cur.body)) await page.getByText('8" slab', { exact: true }).first().click().catch(() => null);
             else await page.getByText('9\'-8"', { exact: true }).first().click().catch(() => null);
             await page.waitForTimeout(1000);
             after = await readN();
@@ -2577,7 +2577,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `refused-floor-new-question-${theme}.png`), fullPage: false });
           await page.getByText('Answer it', { exact: true }).first().click().catch(() => errors.push('refused floor: could not tap Answer it'));
           await page.waitForTimeout(800);
-          if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab?')) errors.push('refused floor: Answer it did not open the new question');
+          if (!(await page.evaluate(() => document.body.innerText || '')).includes('how thick is the slab over')) errors.push('refused floor: Answer it did not open the new question');
         }
         if (route === '/projects/p1/plan-tools?pt=noslab_retry') {
           await page.getByText('See why', { exact: true }).first().click().catch(() => errors.push('retry: could not tap See why'));
@@ -2590,7 +2590,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(1500);
           const r = await page.evaluate(() => document.body.innerText || '');
           if (/All done/.test(r)) errors.push('retry: says All done over an open question');
-          if (!/how thick is the slab\?|Answer it|Go to the questions/.test(r)) errors.push('retry: the open question cannot be reached');
+          if (!/how thick is the slab over (?:it|each)\?|Answer it|Go to the questions/.test(r)) errors.push('retry: the open question cannot be reached');
           if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `retry-after-failed-read-${theme}.png`), fullPage: false });
         }
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];

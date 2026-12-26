@@ -27,6 +27,8 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_dates import day_words
+
 COLLECTION = "plan_layer_answers"
 KIND = "layer_confirm"
 
@@ -298,6 +300,8 @@ def _same_tag(u: Dict[str, Any], a: Dict[str, Any]) -> bool:
     if a.get("kind") != TAG_Q or (str(a.get("track")), str(a.get("tag"))) != (str(u.get("track")), str(u.get("tag"))):
         return False
     on = lambda d, pg: {str(s) for s in d.get("covers") or () if str(s).split("|")[1:2] == [pg]}               # noqa: E731
+    if int(u.get("tags_n") or 1) > int(a.get("tags_n") or 1) and a.get("answer") != YES:
+        return False                    # "None" said of one tag says nothing of the other tag asked with it now
     return any(p == q and (max(abs(x[0] - y[0]), abs(x[1] - y[1])) <= SAME_TAG_PT if x and y else bool(on(u, p)) and on(u, p) == on(a, p))
                for p, x in _tag_places(u) for q, y in _tag_places(a))
 
@@ -518,12 +522,7 @@ def role_name(role: Any) -> str:
 
 
 def provenance(a: Dict[str, Any]) -> str:
-    when = a.get("answered_at")
-    try:
-        w = when.strftime("%b %d, %Y").replace(" 0", " ")
-    except Exception:
-        w = str(when or "")[:10]
-    return f"answered by {a.get('answered_by_name')}, {role_name(a.get('answered_by_role'))}, {w}"
+    return f"answered by {a.get('answered_by_name')}, {role_name(a.get('answered_by_role'))}, {_day(a.get('answered_at'))}"
 
 
 def _legend_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
@@ -676,6 +675,7 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
                 "covers": [x for x in u["covers"] if answer != NO or x not in (u.get("own") or ())], "options": dict(u["options"]),
                 **({"choice_covers": {k: list(v) for k, v in u["choice_covers"].items()}} if u.get("choice_covers") else {}),
                 **({"tag_places": [list(x) for x in u["tag_places"]]} if u.get("tag_places") else {}),
+                **({"tags_n": u["tags_n"]} if u.get("tags_n") else {}),
                 "settles": settles, "history": hist,
                 "evidence": [{"sheet": pg.get("sheet"), "file_hash": pg.get("file_hash"), "page_number": pg.get("page_number"),
                               "lf": pg.get("paired_lf")} for pg in u["pages"]],
@@ -737,8 +737,7 @@ def render_crop(tiles: Sequence[Tuple[Any, Dict[str, Any]]], *, width_px: int = 
             y0, y1 = sorted((float(q[1]), float(q[3])))
             d.rectangle(((x0 - clip[0]) * k - 1, (y0 - clip[1]) * k - 1, (x1 - clip[0]) * k + 1, (y1 - clip[1]) * k + 1),
                         fill=RED + (110,), outline=RED + (255,), width=2)
-        if t.get("box"):
-            x0, y0, x1, y1 = t["box"]
+        for x0, y0, x1, y1 in t.get("boxes") or ([t["box"]] if t.get("box") else []):
             d.rectangle(((x0 - clip[0]) * k - 6, (y0 - clip[1]) * k - 6, (x1 - clip[0]) * k + 6, (y1 - clip[1]) * k + 6),
                         outline=RED + (255,), width=5)
         imgs.append(Image.alpha_composite(img.convert("RGBA"), over).convert("RGB"))
@@ -1200,10 +1199,7 @@ def wall_says(answers: Dict[str, Dict[str, Any]], kind: str):
 
 
 def _day(when: Any) -> str:
-    try:
-        return when.strftime("%b %d, %Y").replace(" 0", " ")
-    except Exception:
-        return str(when or "")[:10]
+    return day_words(when)
 
 
 def thickness_state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -1395,7 +1391,7 @@ TAG_ALL = "*"
 def _same_tag_look(a: Dict[str, Any], b: Dict[str, Any], off: Tuple[float, float]) -> Optional[List[int]]:
     """b is a's question on another floor - the same tag, its box at a's shifted by off, and each wall offered on the
     same place, of the same thickness and length (to 0.1 ft): b's candidate for each of a's (in a's order), else None."""
-    if a["tag"] != b["tag"] or len(a["candidates"]) != len(b["candidates"]) or a["track"] != b["track"]:
+    if a["tag"] != b["tag"] or len(a["candidates"]) != len(b["candidates"]) or a["track"] != b["track"] or a.get("tags_n") != b.get("tags_n"):
         return None
     if abs(a["at"][0] + off[0] - b["at"][0]) > SAME_PLACE_PT or abs(a["at"][1] + off[1] - b["at"][1]) > SAME_PLACE_PT:
         return None
@@ -1410,12 +1406,34 @@ def _same_tag_look(a: Dict[str, Any], b: Dict[str, Any], off: Tuple[float, float
     return got
 
 
+def _one_per_walls(one: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """TAGS OF ONE TYPE THAT REACH THE SAME WALLS ARE ONE QUESTION (2026-12-26): the walls offered and what an answer counts are
+    the same for each of them, so nobody is asked twice. Every one of the tags is boxed in the picture."""
+    by: Dict[Tuple, List[Dict[str, Any]]] = {}
+    for u in one:
+        by.setdefault((u["track"], u["tag"], str(u["pages"][0]["page_id"]), tuple(u["covers"])), []).append(u)
+    out = []
+    for us in by.values():
+        u = us[0]
+        if len(us) > 1:
+            us = sorted(us, key=lambda x: x["key"])
+            key = us[0]["key"] + "".join("&" + x["key"].rsplit(":", 1)[1] for x in us[1:])
+            boxes = [x["tiles"][0]["box"] for x in us]
+            around = lambda rc: [f(rc[i], *(b[i] for b in boxes)) for i, f in enumerate((min, min, max, max))]        # noqa: E731
+            u = dict(us[0], id=question_id(us[0]["track"], key), key=key, tags_n=len(us), tags_at=[x for v in us for x in v["tags_at"]],
+                     tag_places=[x for v in us for x in v["tag_places"]],
+                     tiles=[dict(t, boxes=boxes, rect=around(t["rect"])) for t in us[0]["tiles"]],
+                     geometry_hash=hashlib.sha1(repr([key, us[0]["covers"]]).encode()).hexdigest()[:16])
+        out.append(u)
+    return sorted(out, key=lambda u: (-u["lf"], u["key"]))
+
+
 def tag_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One question per tag that names no wall and reaches at least one wall without a type. With two or more walls
     offered, "every one of them" (TAG_ALL) is an answer too. THE SAME LOOK ON OTHER FLOORS (the same tag at the same place,
     the same walls of the same sizes, the floors registered by their walls - floor_offset) is one question: an answer
     covers that wall on every one of those floors."""
-    one = _tag_units_each(wall_rows)
+    one = _one_per_walls(_tag_units_each(wall_rows))
     if len(one) < 2:
         return one
     walls_on: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -1516,6 +1534,8 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
     by = st["event"] if not st["stale"] else None
     cs = u["candidates"]
     one = len(cs) == 1
+    n_tags = int(u.get("tags_n") or 1)
+    it, boxed = ("it reaches", "the tag boxed") if n_tags == 1 else ("they reach", f"the {n_tags} tags boxed")
     sheets = list(dict.fromkeys(str(pg.get("sheet") or "") for pg in u["pages"]))
     many = len(sheets) > 1
     where = sheet + (f" (the same tag and walls on {', '.join(sheets[1:])})" if many else "")
@@ -1528,13 +1548,15 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
                         + f": {sum(float(c['lf']) for c in cs):,.0f} ft" + (" on each floor" if many else "")})
     return {"kind": TAG_Q, "id": u["id"], "group_id": "layers", "spot_id": u["id"], "number": number, "of": of,
             "title": f"tag {tag} on {sheet}", "layer": "", "track": u["track"], "tag": tag,
-            "question": f"Which wall does tag {tag} name? Its leader ends where walls meet on {where}.",
+            "question": (f"Which wall does tag {tag} name? Its leader ends where walls meet on {where}." if n_tags == 1 else
+                         f"Which wall do the {n_tags} tags {tag} name? Their leaders end where walls meet on {where}."),
             "where": where,
-            "help": ("The tag's leader ends where walls meet, so the drawing does not say which wall it names. "
-                     + ("The picture shows the wall it reaches in red, the tag boxed. " if one else
-                        f"Each of the {len(cs)} pictures shows one wall it reaches in red, the tag boxed. ")
+            "help": (("The tag's leader ends where walls meet, so the drawing does not say which wall it names. "
+                      if n_tags == 1 else "Each tag's leader ends where the same walls meet, so the drawing does not say which wall they name. ")
+                     + (f"The picture shows the wall {it} in red, {boxed}. " if one else
+                        f"Each of the {len(cs)} pictures shows one wall {it} in red, {boxed}. ")
                      + ("Until it is answered none of them is counted as any type. " if not one else "")
-                     + "Pick the wall the tag names" + (", or both" if len(cs) == 2 else ", or all of them" if not one else "")
+                     + ("Pick the wall the tag names" if n_tags == 1 else "Pick the wall the tags name") + (", or both" if len(cs) == 2 else ", or all of them" if not one else "")
                      + ", or press None of these walls."
                      + (f" The same tag reaches the same walls on {', '.join(sheets[1:])}: your answer counts there too."
                         if many else "")),

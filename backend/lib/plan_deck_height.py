@@ -3397,6 +3397,10 @@ def _by_earlier(floors: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, A
     return list(by.values())
 
 
+#: a floor's elevation in feet (36.39', +12.5'): it differs from floor to floor and is no slab thickness
+_ELEVATION_FIGURE = re.compile(r"[+-]?\d+\.\d+ ?['\u2019\u2032](?!\s*-?\s*\d)")
+
+
 def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """Who is asked what, from the floors (build_questions) and the stored answers:
       asks       conflicts first (a pick that differs from the structural plan: one question for the floors with the same pick against
@@ -3434,8 +3438,13 @@ def plan_asks(project_id: Any, questions: Sequence[Dict[str, Any]], answers: Dic
         Ruled 2026-12-22: floors no structural sheet says anything for are never one question because their choices match: with nothing
         read, only an unread floor or framing plan (`plan`) joins them, never a notes sheet or a plan with neither floor nor note read."""
         sheets = [u for u in q.get("unread_structural") or [] if u.get("structural", True)]
-        unread = tuple(sorted({str(u.get("page_id")) for u in sheets}))
         read = tuple({x["slab_in"] for x in q.get("struct") or []})
+        # A FLOOR'S OWN PLAN WHOSE THICKNESS WAS READ, with another note on it that was not: floors whose plans print that note in
+        # the same words look the same (only the elevation of each floor's slab differs in it), so they are one question. A plan
+        # nothing was read from keeps its floor apart, as before
+        here = {str(f.get("page_id")) for o in q["options"] for f in o.get("facts") or [] if f.get("structural") and not f.get("seen_only")}
+        unread = tuple(sorted({_ELEVATION_FIGURE.sub("#'", norm_text(u.get("full") or u["quote"]))
+                               if str(u.get("page_id")) in here and u.get("quote") else str(u.get("page_id")) for u in sheets}))
         # a bare TYPICAL plan's figure, read: the same sheet for every floor it is put on
         typical = tuple(sorted({(o["slab_in"], str(f.get("page_id"))) for o in q["options"] for f in o.get("facts") or []
                                 if f.get("proposed") and not f.get("seen_only")}))
@@ -3939,7 +3948,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                  "Not sure leaves it open; nothing is counted until you answer.")
     elif q.get("group"):
         many = len(q["floor_keys"]) > 1
-        question = f"{_the(q['floor'])}: how thick is the slab?"
+        question = f"{_the(q['floor'])}: how thick is the slab over it?"
         if has_struct:
             # the structural slab IS printed; what keeps it from settling is named (a picture-read floor-to-floor, ...)
             figs = "; ".join(dict.fromkeys(f"{', '.join(dict.fromkeys(str(f['sheet']) for f in o['facts'] if f.get('structural')))} "
@@ -3957,7 +3966,7 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
         finishes = "Until you answer, no wall square feet are shown for " + q["floor"] + "."
         help_ = ""
     else:
-        question = f"{_the(q['floor'])}: how thick is the slab?"
+        question = f"{_the(q['floor'])}: how thick is the slab over it?"
         where = f"The drawings print {q['floor_to_floor']} floor to floor and no ceiling height."
         if unread:
             where = f"{_unread_words(unread)} {where}"
@@ -3998,7 +4007,8 @@ def person_question(q: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
     if slab_ask:
         many_ = len(q.get("floor_keys") or []) > 1
         scope_ = q["floor"] if many_ else _the(q["floor"])
-        question = f"{scope_[:1].upper() + scope_[1:]}: how thick is the slab?"
+        # (the walls of a floor run up to the slab OVER it: "the slab" alone could be the one it stands on)
+        question = f"{scope_[:1].upper() + scope_[1:]}: how thick is the slab over {'each' if many_ else 'it'}?"
         why = where
         # how a figure was read (from a picture, not the sheet's own text) is disclosed here, behind the tap, in plain words
         pic = sorted({str(f["sheet"]) for o in q["options"] for f in o.get("facts") or [] if not is_proof(f)}, key=_sheet_key)

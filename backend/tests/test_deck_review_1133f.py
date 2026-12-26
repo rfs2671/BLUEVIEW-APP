@@ -228,7 +228,7 @@ def _ask_after_no():
 
 def test_13_the_ask_after_a_no_asks_the_slab_in_two_short_lines():
     pq = _ask_after_no()
-    assert pq["slab_ask"] is True and pq["question"].endswith(": how thick is the slab?") and "full-height" not in pq["question"]
+    assert pq["slab_ask"] is True and pq["question"].endswith((": how thick is the slab over it?", ": how thick is the slab over each?")) and "full-height" not in pq["question"]
     # ruled 2026-12-22: the reason is said in the drawings' own terms, sheet by sheet
     assert pq["where"] == ('S-202.00 and S-203.00 print 8". The architect\'s A-401.00 prints 8.5".') and pq["changed"] == 'Ann did not confirm 8".'
     assert "The app read" in pq["why"]

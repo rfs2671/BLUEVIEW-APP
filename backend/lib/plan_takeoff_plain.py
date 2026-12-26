@@ -646,6 +646,17 @@ def _r(q):
 
 WALL_AREA_ITEM = "Wall square feet"
 WALL_HEIGHT_WHY = "Not given – the ceiling height is not on the drawings"
+#: a type the drawings run from slab to slab has its height the moment somebody says how thick the slab is
+WALL_SLAB_WHY = "Not given – nobody has said yet how thick the slab is, which gives the height of these walls"
+
+
+def _no_area_why(items: Iterable[str], full: set) -> str:
+    """Why these wall types have no square feet, each kind with its own types named: "Wall type 3" stops at a ceiling the
+    drawings give no height for; "Wall type 2" runs from slab to slab and waits for the slab."""
+    wait = {x for x in items if str(x).removeprefix("Wall type ") in full}
+    rest = set(items) - wait
+    said = [f"{why} ({_type_names(who)})" for why, who in ((WALL_HEIGHT_WHY, rest), (WALL_SLAB_WHY, wait)) if who]
+    return "; ".join([said[0], *(s.replace("Not given – ", "") for s in said[1:])])
 
 
 def is_sf_refusal(reason: str) -> bool:
@@ -687,6 +698,9 @@ def _at_least_why(lns) -> str:
     named = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (tags? .*|a tag .*|.* is printed on the plan(?: and is not in the schedule|, and the app could not read the marks of the .*?): .*)", c)] if m]
     if named:
         return f"At least this many - {named[0]}"
+    once = [m.group(1) for c in checks for m in [re.search(r"at least this many: (sheet \S+ is drawn for .*? and each one on it is counted once)", c)] if m]
+    if once:
+        return f"At least this many - {'; '.join(dict.fromkeys(once))}"
     twice = [m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many, (unless some are (?:drawn twice|not on every floor of the sheet): .*)", c)] if m]
     if twice:
         return f"At least this many, {twice[0]}"
@@ -1134,6 +1148,65 @@ def _wall_area_rows(takeoff, sk: str, fs: Sequence[dict]) -> Tuple[List[Item], s
     return rows, spoken
 
 
+def _floor_area_rows(takeoff, spoken: set, rows: Sequence[Item]) -> Tuple[List[Item], set]:
+    """WALL SQUARE FEET OF THE SHEETS THE WALL RESULT DOES NOT HOLD (a sheet with CAD layers): the lines lib.plan_takeoff_trades made
+    from the wall's length and the height a person's slab answer gave (_deck_lines), added up like every other figure. -> (rows,
+    {(set, "Wall type X")} they speak for). A floor with no height, or a length that is itself "at least", makes them so."""
+    tr = takeoff.trades
+    got: "OrderedDict[tuple, dict]" = OrderedDict()
+    for l in tr.lines if tr is not None else ():
+        name = next((n for n in ("Framing wall area", "Sheetrock") if l.basis.startswith(n)), None)
+        if l.trade != "Walls" or l.unit != "SF" or l.qty is None or not name or (which_set(l.track), l.item) in spoken:
+            continue
+        d = got.setdefault((which_set(l.track), l.item, "sheetrock board" if name == "Sheetrock" else "framing wall area"),
+                           {"fl": OrderedDict(), "who": [], "notes": OrderedDict()})
+        for f in [str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]:
+            d["fl"][f] = round(d["fl"].get(f, 0.0) + float(l.qty), 2)
+            d["notes"][f"floor {f}: {l.note}"] = None
+        d["who"].append(_height_people(l.note))
+    made: List[Item] = []
+    for (sk, item, basis), d in got.items():
+        none = sorted({f for l in tr.refused if l.trade == "Walls" and l.unit == "SF" and (which_set(l.track), l.item) == (sk, item)
+                       and is_sf_refusal(l.reason) and (l.basis.startswith("Net SF") == (basis == "sheetrock board"))
+                       for f in floor_keys(l.level) if f not in d["fl"]}, key=_floor_order)
+        length = next((r for r in rows if r.set_key == sk and r.what.startswith(f"{item} (length") and r.minimum), None)
+        why = ([f"no wall height yet for {floors_phrase(none)}"] if none else []) + \
+              ([f"the length of these walls is at least what it says: {length.minimum_why.split(' - ', 1)[-1]}"] if length else [])
+        qty = round(sum(d["fl"].values()), 2)
+        made.append(Item(sk, TRADE_NAME["Walls"], f"{item} {basis}" + (AT_LEAST_NAME if why else ""), _r(qty), "SF", not why, "",
+                         tuple((f, _r(v)) for f, v in d["fl"].items()), minimum=bool(why), total=True, not_counted=tuple(none),
+                         caveat="Wall length x wall height" + (" x layers of board" if basis == "sheetrock board" else "")
+                                + f" ({'; '.join(d['notes'])}), door and window openings " + ("taken out" if basis == "sheetrock board" else "not taken out"),
+                         minimum_why=f"At least this many - {'; '.join(why)}" if why else "", **_checked_by([*d["who"], []])))
+    return made, {k[:2] for k in got}
+
+
+#: two walls drawn within an inch of each other can be of one type (a finish drawn or not)
+SAME_THICK_IN = 1.0
+
+
+def may_be_of(its: Iterable[float], loose: Iterable[Tuple[float, float]]) -> float:
+    """OF THE WALLS THE DRAWING GIVES NO TYPE, the feet that can be of a type whose own walls are drawn `its` inches thick. A
+    type's number is not the whole of it while there are any: a floor drawn with no tag at all has that type's walls too. A
+    thickness that was not read rules nothing out."""
+    own = [t for t in its if t]
+    return round(sum(lf for t, lf in loose if not t or not own or any(abs(t - x) <= SAME_THICK_IN + 0.05 for x in own)), 2)
+
+
+def _loose_words(feet: float) -> str:
+    return f"{_ft(feet)} more has no type on the drawing and may be of this type"
+
+
+def _loose_line(l) -> bool:
+    return l.trade == "Walls" and l.basis == "Gross LF (type not shown)" and not l.item.endswith("not in the legend")
+
+
+def _thick_feet(l) -> List[Tuple[float, float]]:
+    """(inches, feet) of a line's walls, on every floor the line is for."""
+    n = len(getattr(l, "typical", ()) or ()) or 1
+    return [(t, lf * n) for t, lf in getattr(l, "thicks", ())] or [(0.0, float(l.qty or 0) * n)]
+
+
 def _held_lines(tr, covered: set) -> list:
     """The lines of wall feet held back (lib.plan_takeoff_trades held_lf) a list says itself. A wall of a sheet the wall result
     covers is in that result, under the tag it carries: it is not said twice."""
@@ -1252,9 +1325,17 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         tagged = sorted(t for t in acc if t.startswith(wc.TAGGED))
         kinds = sorted(t for t in acc if t not in (TYPE_NOT_SHOWN, "furring") and t not in tagged)
 
+        entries = [(f, e) for f in fs if not f.get("floors_none") for e in f.get("counted") or [] if e.get("material") not in
+                   (wc.BLOCK, wc.CONCRETE, wc.CONFLICT) and not e.get("furring")]
+        loose = [(float(e.get("thick_in") or 0), float(e.get("lf") or 0) * wc.floor_count(f)) for f, e in entries if e["type"] == TYPE_NOT_SHOWN] \
+            + [x for l in layered if _loose_line(l) for x in _thick_feet(l)]
+
         def waits(t: str) -> List[str]:
-            """Why type `t`'s row is not all of it: feet that carry its tag and are not counted as it."""
-            return [f"{_ft(sum(acc[x].values()))} more is {x}" for x in tagged if x[len(wc.TAGGED):].rsplit(", ", 1)[0] == t] \
+            """Why type `t`'s row is not all of it: feet that carry its tag and are not counted as it, and walls with no type
+            that are drawn as thick as it is."""
+            feet = may_be_of([float(e.get("thick_in") or 0) for _f, e in entries if e["type"] == t]
+                             + [x for l in layered if l.item == f"Wall type {t}" for x, _lf in getattr(l, "thicks", ())], loose)
+            return ([_loose_words(feet)] if feet > 0.05 else []) + [f"{_ft(sum(acc[x].values()))} more is {x}" for x in tagged if x[len(wc.TAGGED):].rsplit(", ", 1)[0] == t] \
                 + [_held_words(l) for l in held_here if t in str(l.held_tag or "").split(", ")]
         type_notes = list(dict.fromkeys(x for f in fs for x in f.get("type_notes") or []))
         picks = [p for p in result.get("type_picks") or [] if _wall_set(p["track"]) == sk]
@@ -1481,6 +1562,13 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             rows.append(Item(sk, TRADE_NAME["Walls"], f"{item} (length)", None, "LF", False, f"{NOT_COUNTED} - " + "; ".join(
                 f"tagged {tag}, {_ft(sum(h.values()))}: {why}" for tag, why, h in hs),
                 not_counted=tuple(sorted({f for _t, _w, h in hs for f in h}, key=_floor_order))))
+        # WALLS WITH NO TYPE THAT MAY BE OF THIS ONE (2026-12-26): a type's number is no whole number while there are any
+        for sk, item, kind in [k for k in wall if k[2] == "length" and k[1].startswith("Wall type ") and k[1] != "Wall type furring"]:
+            own_ = [l for l in tr.lines if l.trade == "Walls" and which_set(l.track) == sk]
+            feet = may_be_of([t for l in own_ if l.item == item and l.basis.startswith("Gross LF") for t, _lf in getattr(l, "thicks", ())],
+                             [x for l in own_ if _loose_line(l) for x in _thick_feet(l)])
+            if feet > 0.05:
+                wall[(sk, item, kind)]["least"].append(_loose_words(feet))
         for (sk, item, kind), d in wall.items():
             tot = sum(d["fl"].values())
             if kind == "area":
@@ -1502,6 +1590,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             rows.append(Item(sk, TRADE_NAME["Walls"], what + (AT_LEAST_NAME if d["least"] else ""), _r(tot), _unit(d["unit"]),
                              not d["conf"] and not some, "", tuple((f, _r(v)) for f, v in d["fl"].items()), caveat=cav,
                              minimum=some, minimum_why=("At least this many - " + "; ".join(least)) if least else ""))
+        more, its = _floor_area_rows(takeoff, area_types, rows)
+        rows += more
+        area_types |= its
         # concrete walls of a set the wall result does not hold: their own lines, under Concrete
         made: "OrderedDict[tuple, Dict[str, float]]" = OrderedDict()
         for l in tr.lines:
@@ -1529,6 +1620,17 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 what += " (from the city-filed drawings)"
             # a member count the trade sheet says is missing a refused part is a partial sum. (A stack total is
             # labelled "located": it says what it holds, and the stacks not located are named beside it.)
+            if t.missing and t.trade == "Structure" and t.item == "Columns" and t.qty:
+                # the columns of the floors that could be said: "at least" those, with what is not in it
+                its = [l for l in tr.lines if (l.trade, l.track, l.item, l.basis) == (t.trade, t.track, t.item, t.basis)]
+                fl: Dict[str, float] = OrderedDict()
+                for l in its:
+                    for f in [str(x) for x in getattr(l, "typical", ())] or [floor_key(l.level)]:
+                        fl[f] = fl.get(f, 0.0) + float(l.qty or 0)
+                rows.append(Item(sk, TRADE_NAME[t.trade], what + AT_LEAST_NAME, _r(t.qty), _unit(t.unit), False, "",
+                                 tuple((f, _r(v)) for f, v in fl.items()), minimum=True, minimum_why=f"At least this many - {t.missing}",
+                                 least_floors=tuple(dict.fromkeys(floor_key(l.level) for l in its if str(l.note or "").startswith("at least")))))
+                continue
             if t.missing and t.trade == "Structure":
                 rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what, None, _unit(t.unit), False,
                                  f"{NOT_COUNTED} - part of it could not be counted (see the Not checked list)"))
@@ -1621,8 +1723,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             names = [w for w, _k in who]
             nc[(sk, tn, f"{', '.join(names[:-1])} and {names[-1]} are in the {noun} schedule, but no {noun} tag of any of them was "
                         f"found on {floors_}")] = sum(nc.pop(k) for _w, k in who)
+    full = {str(tag) for t in (getattr(takeoff, "deck", None) or {}).get("types") or [] for tag in t.get("tags") or []}
     for sk in sf_types:
-        why_ = f"{WALL_HEIGHT_WHY} ({_type_names(sf_types[sk])})"
+        why_ = _no_area_why(sf_types[sk], full)
         rows = [r._replace(why=why_) if r.set_key == sk and r.what == WALL_AREA_ITEM else r for r in rows]
         if not any(r.set_key == sk and r.what == WALL_AREA_ITEM for r in rows):
             rows.append(Item(sk, TRADE_NAME["Walls"], WALL_AREA_ITEM, None, "SF", False, why_))
@@ -1649,7 +1752,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], "Wall square feet: " + why.replace("Square feet not given: ", ""), 1, "sf"))
     for sk in sorted(sf_types, key=lambda k: rank[k]):
         n = len(sf_types[sk])
-        notc.append(NotChecked(sk, TRADE_NAME["Walls"], f"Wall square feet: {WALL_HEIGHT_WHY[0].lower() + WALL_HEIGHT_WHY[1:]} ({_type_names(sf_types[sk])})", n, "sf"))
+        notc.append(NotChecked(sk, TRADE_NAME["Walls"], "Wall square feet: " + (lambda w: w[0].lower() + w[1:])(_no_area_why(sf_types[sk], full)), n, "sf"))
     # what IS in the numbers and worth a look stands apart from what is not, and so does what was settled as something else
     apart = {s: tuple(dict.fromkeys((which_set(l.track), TRADE_NAME.get(l.trade, l.trade), str(l.reason))
                                     for l in (tr.refused if tr is not None else []) if l.status == s)) for s in (CHECK, SETTLED)}
@@ -1771,8 +1874,8 @@ def area_words(t: Dict[str, Any]) -> str:
 
 def _not_counted_name(r: "Item") -> str:
     """A row's name in "Not counted: ...": wall square feet says which wall types it means."""
-    m = re.search(r"\(([^()]*)\)\s*$", str(r.why or "")) if r.what == WALL_AREA_ITEM else None
-    return f"{r.what} for {m.group(1)}" if m else r.what
+    named = re.findall(r"\(([^()]*)\)(?=;|\s*$)", str(r.why or "")) if r.what == WALL_AREA_ITEM else []
+    return f"{r.what} for {', '.join(sorted(', '.join(named).split(', ')))}" if named else r.what
 
 
 def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
@@ -1909,7 +2012,8 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
             "left_out": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.not_checked],
             # in the numbers, and worth a look: never among what was left out
             "to_check": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.please_check() + p.may_be_more()],
-            "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"]}
+            "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"],
+                          "at_least": t.get("at_least", 0)}
                          for t in tallies(p, heights)],
             "room_areas": areas}
 

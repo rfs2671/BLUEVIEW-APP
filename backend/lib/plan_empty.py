@@ -71,15 +71,24 @@ def why_by_trade(pages: Sequence[dict], wall_refusals: Sequence[str] = (), read:
     return {_pl.TRADE_NAME[k]: v for k, v in out.items()}
 
 
+#: a trade whose numbers are read together with another's: it has a line only when something of its own was found, and the
+#: other's line says what was looked at
+_PART_OF = {"Concrete": ("Structure",), "Masonry": ("Walls",), "Sheetrock": ("Walls",)}
+
+
 def takeoff_summary(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] = (), read: bool = True) -> dict:
     """The takeoff-summary answer; when it counted nothing, one line per trade
     saying why (a trade that already has a line keeps it)."""
-    if out.get("checked") or any(t.get("counted") for t in out.get("by_trade") or []):
+    if out.get("checked") or any(t.get("counted") or t.get("at_least") for t in out.get("by_trade") or []):
         return out
     have = {t.get("trade") for t in out.get("by_trade") or []}
+    have |= {_pl.TRADE_NAME[t] for t, of in _PART_OF.items() if have & {_pl.TRADE_NAME[o] for o in of}}
     lines = [{"trade": t, "text": f"{t}: nothing counted - {why}.", "counted": 0, "of": 0, "unit": "lines"}
              for t, why in why_by_trade(pages, wall_refusals, read).items() if t not in have]
     return dict(out, by_trade=list(out.get("by_trade") or []) + lines)
+
+
+NOT_READ = "The drawings have not been read yet."
 
 
 def model_has_no_rows(out: dict) -> bool:
@@ -92,6 +101,8 @@ def model_answer(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] 
     """The 3D model route's answer when nothing was stored to build from."""
     if not model_has_no_rows(out):
         return out
+    if not read:                      # nobody has looked yet: that is all there is to say, and nothing to go and look at
+        return dict(out, reason=NOT_READ)
     why = why_by_trade(pages, wall_refusals, read)
     parts = [f"{t}: {why[t]}" for t in (_pl.TRADE_NAME["Walls"], _pl.TRADE_NAME["Areas"],
                                        _pl.TRADE_NAME["Structure"], _pl.TRADE_NAME["Plumbing stacks"])]
