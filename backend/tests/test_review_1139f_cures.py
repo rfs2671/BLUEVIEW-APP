@@ -136,7 +136,7 @@ def test_a_remark_is_never_guessed(cells, read):
 
 def test_a_schedule_the_app_could_not_read_is_not_said_to_have_no_numbers():
     why = PL.short_reason("Doors & windows", "the schedule has no identifier column: its items cannot be counted")
-    assert "could not read" in why and "has no item numbers" not in why
+    assert "could be read in this schedule" in why and "has no item numbers" not in why
 
 
 # ── one tag, more than one door ──────────────────────────────────────────────────────────────────────────────────────────
@@ -220,9 +220,10 @@ def windows_in_a_row():
     return World([s], [schedule("DOOR", ["D3"]), schedule("WINDOW", ["W1", "W2"])]).prepare()
 
 
-def test_round_tags_in_a_row_are_asked_about_and_counted():
+def test_round_tags_in_a_row_are_counted():
+    """Circles in a row are a grid's only where the grid says so (its lines run out of them, or their labels run on): these say W1 and W2 in
+    turn, so they are the windows' tags and nobody has to be asked."""
     w = windows_in_a_row()
-    assert w.open(), "six windows are drawn, and nobody is asked"
     for _ in range(6):
         q = next((q for q in w.open() if q["kind"] != "complete" and q["verdicts"]["yes"] != "all_marked"), None)
         if q is None:
@@ -234,7 +235,7 @@ def test_round_tags_in_a_row_are_asked_about_and_counted():
 def test_no_sentence_says_there_is_nothing_to_count():
     raw = "W1 (WINDOW SCHEDULE): in the schedule, but not counted - no plan prints it in a tag symbol"
     why = PL.short_reason("Doors & windows", raw)
-    assert "nothing to count" not in why and "found no window tag it can read" in why
+    assert "nothing to count" not in why and "no window tag for it could be read" in why
 
 
 # ── two floors on one sheet ──────────────────────────────────────────────────────────────────────────────────────────────
