@@ -4,6 +4,8 @@ test_columns_shown."""
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -12,6 +14,7 @@ pytest.importorskip("fitz")
 from tests import test_columns_by_mark_any as A  # noqa: E402
 from tests import test_columns_shown as S  # noqa: E402
 from lib import plan_column_views as V  # noqa: E402
+from lib import plan_columns_by_mark as CM  # noqa: E402
 from lib import plan_structural_concrete as SC  # noqa: E402
 
 CASES = {}
@@ -23,10 +26,11 @@ def case(f):
     return f
 
 
-def flush(s, sh, corner=False, beams=False, style=None):
+def flush(s, sh, corner=False, beams=False, style=None, edge=True):
     """A plan with its outer columns against the slab's edge, as they are framed, and the marks beside them; `corner`: an L."""
     x0, y0, x1, y1, xc, yc = XS[0], YS[0], XS[-1], YS[-1], XS[3], YS[1]
-    sh.path([[(x0, y0), (xc, y0), (xc, yc), (x1, yc), (x1, y1), (x0, y1)] if corner else S.rect(x0, y0, x1, y1)], w=1.0)
+    if edge:
+        sh.path([[(x0, y0), (xc, y0), (xc, yc), (x1, yc), (x1, y1), (x0, y1)] if corner else S.rect(x0, y0, x1, y1)], w=1.0)
     boxes = []
     for j, y in enumerate(YS):
         for i, x in enumerate(XS):
@@ -89,7 +93,7 @@ def a_detail_in_the_closed_corner_of_a_flat_plate(s):
     sh, got = base(s, corner=True)
     sh.path([S.rect(XS[0] - 14, YS[0] - 14, XS[-1] + 14, YS[-1] + 14)], w=0.5)
     thing(s, sh, 1000, 385)
-    return {"count": 19, "exact": False, "says": "nothing shows to be this floor's slab"}
+    return {"count": 19, "exact": False, "says": "nothing shows to be a part of this floor's slab"}
 
 
 @case
@@ -461,15 +465,399 @@ def the_halves_of_a_section_sign(s):
     return {"count": 20, "exact": True}
 
 
+# ── drawn like the plan, and not shown to stand in it ─────────────────────
+
+def lot(sh, x0=XS[0], y0=YS[0], x1=XS[-1], y1=YS[-1], w=0.6):
+    sh.path([S.rect(x0, y0, x1, y1)], w=w)
+
+
+def in_the_corner(s, sh):
+    """The detail of C2 in the closed corner of an L, in line with the plan's columns both ways, as if it were the one more."""
+    a, b = (v * s.ppi / 2 for v in s.size["C2"])
+    return thing(s, sh, XS[-1] - a, YS[0] + b)
+
+
+@case
+def a_detail_in_line_with_the_plan_in_the_corner_of_the_lot(s):
+    sh, got = base(s, corner=True)
+    lot(sh)
+    p = in_the_corner(s, sh)
+    return {"count": 19, "exact": False, "open": [p]}
+
+
+@case
+def a_detail_with_the_centre_lines_of_the_plan_through_it(s):
+    sh, got = base(s, corner=True)
+    lot(sh)
+    x, y = in_the_corner(s, sh)
+    sh.line((x, YS[0] - 90), (x, YS[-1] + 40), 0.25)
+    sh.line((XS[0] - 90, y), (XS[-1] + 40, y), 0.25)
+    return {"count": 19, "exact": False, "open": [(x, y)]}
+
+
+@case
+def a_detail_in_line_in_a_yard_that_runs_the_length_of_the_plan(s):
+    sh, got = base(s, beams=True)
+    lot(sh, y1=YS[-1] + 170)
+    a, b = (v * s.ppi / 2 for v in s.size["C2"])
+    p = [thing(s, sh, x, YS[-1] + 170 - b) for x in (XS[1], XS[2])]
+    return {"count": 20, "exact": False, "open": p}
+
+
+@case
+def a_detail_that_its_words_name(s):
+    sh, got = base(s, corner=True, beams=True)
+    lot(sh)
+    x, y = in_the_corner(s, sh)
+    sh.text(x - 40, y + 60, "DETAIL AT C2 N.T.S.", 7)
+    return {"count": 19, "exact": False, "open": [(x, y)]}
+
+
+@case
+def columns_of_the_house_next_door_in_line_with_the_plan(s):
+    sh, got = base(s)
+    lot(sh, x0=XS[-1], x1=XS[-1] + 250)
+    p = [thing(s, sh, XS[-1] + 120, y) for y in YS[1:3]]
+    return {"count": 20, "exact": False, "open": p}
+
+
+@case
+def two_lines_from_a_column_to_its_detail_in_the_yard(s):
+    sh, got = base(s)
+    lot(sh, y1=YS[-1] + 170)
+    b = next(q for q in got if q[0] < XS[1] < q[2] and q[3] > YS[-1] - 2)
+    x, y = (b[0] + b[2]) / 2, YS[-1] + 100
+    m = b[4]
+    thing(s, sh, x, y, m)
+    for g in (-5, 5):
+        sh.line((x + g, b[3]), (x + g, y - 20), 0.25)
+    return {"count": 20, "exact": False, "open": [(x, y)]}
+
+
+@case
+def a_mark_that_the_plan_has_once_where_others_repeat(s):
+    """one mark that is there once is no set that numbers its columns one by one"""
+    S.plain(s)
+    s.size = dict(s.size, C5=(12, 24), C3=(14, 20), C9=(12, 24))
+    s.stories["C9"] = s.stories["C2"]
+    s.schedule(marks=[*s.marks, "C9"])
+    sh = s.plan(slab=False)
+    flush(s, sh, corner=True)
+    lot(sh)
+    p = thing(s, sh, 1000, 385, "C9")
+    return {"count": 19, "exact": False, "open": [p]}
+
+
+@case
+def a_yard_that_one_line_cuts_from_the_plan(s):
+    """the line that ends the slab has columns flush against it: no joint, and what stands beyond it is not shown to stand in the slab"""
+    S.plain(s)
+    s.size = dict(s.size, C5=(12, 24), C3=(14, 20))
+    s.schedule()
+    sh = s.plan(slab=False)
+    flush(s, sh, edge=False)
+    lot(sh, y1=YS[-1] + 170, w=1.0)
+    sh.line((XS[0], YS[-1]), (XS[-1], YS[-1]), 1.0)
+    a, b = (v * s.ppi / 2 for v in s.size["C2"])
+    p = [thing(s, sh, x, YS[-1] + 170 - b) for x in (XS[0] + a, XS[-1] - a)]
+    return {"exact": False, "most": 20, "open": p}
+
+
+def open_corner(s, beams=False, closed=True):
+    """A plan with no column in one corner of its slab, where no edge of the slab is proven, and a yard under it."""
+    S.plain(s)
+    s.size = dict(s.size, C5=(12, 24), C3=(14, 20))
+    s.schedule()
+    sh = s.plan(slab=False)
+    flush(s, sh, corner=True, edge=False, beams=beams)
+    if closed:
+        sh.path([S.rect(XS[0], YS[0], XS[-1], YS[-1])], w=1.0)
+    else:
+        for a, b in (((XS[0], YS[0]), (XS[-1], YS[0])), ((XS[0], YS[-1]), (XS[-1], YS[-1]))):
+            sh.line(a, b, 1.0)
+    lot(sh, y1=YS[-1] + 170)
+    return sh
+
+
+@case
+def beams_on_the_inner_lines_and_no_edge_found(s):
+    """each outer column hangs on one beam, and stands inside the closest line round the plan; the three at the corners have none and are asked"""
+    open_corner(s, beams=True)
+    return {"count": 16, "exact": False, "says": "no beam runs from it to a counted column"}
+
+
+@case
+def two_lines_to_a_detail_through_the_edge_of_a_slab_in_a_lot(s):
+    """the slab's edge is no closed line of its own: the lot's is the closest, and holds the detail"""
+    sh = open_corner(s, beams=True, closed=False)
+    x, y = thing(s, sh, XS[2], YS[-1] + 90)
+    for g in (-6, 6):
+        sh.line((x + g, YS[-1]), (x + g, y - s.size["C2"][1] * s.ppi / 2), 0.3)
+    return {"exact": False, "most": 19, "open": [(x, y)]}
+
+
+@case
+def two_lines_to_a_detail_where_no_edge_is_found(s):
+    """lines drawn over from a column of the plan look like a beam: where nothing shows the slab's edge they alone tie nothing to it"""
+    sh = open_corner(s)
+    x, y = thing(s, sh, XS[2], YS[-1] + 90)
+    for g in (-6, 6):
+        sh.line((x + g, YS[-1]), (x + g, y - s.size["C2"][1] * s.ppi / 2), 0.3)
+    return {"exact": False, "most": 19, "open": [(x, y)]}
+
+
+@case
+def a_detail_between_a_slab_and_the_lot_line_round_it(s):
+    """the slab has a corner without a column, the lot line runs all round it close by and has columns along every side: it is not the slab's edge"""
+    S.plain(s)
+    s.size = dict(s.size, C5=(12, 24), C3=(14, 20))
+    s.schedule()
+    sh = s.plan(slab=False)
+    x1, y1, xa, xb, yb = XS[-1], YS[-1], XS[2], XS[3], YS[2]
+    sh.path([[(XS[0], YS[0]), (x1, YS[0]), (x1, y1), (xb, y1), (xb, yb), (xa, yb), (xa, y1), (XS[0], y1)]], w=1.0)
+    lot(sh, XS[0] - 40, YS[0] - 40, x1 + 40, y1 + 40)
+    n = 0
+    for j, y in enumerate(YS):
+        for i, x in enumerate(XS):
+            if (i, j) == (2, 3):
+                continue
+            s.col(sh, x, y, s.marks[n % 7])
+            n += 1
+    p = thing(s, sh, (xa + xb) / 2, (yb + y1) / 2 + 20)
+    return {"exact": False, "most": n, "open": [p]}
+
+
+@case
+def a_titled_detail_in_the_open_part_of_the_slab(s):
+    """in the slab's own space, and its title a little way under it"""
+    sh = open_corner(s)
+    x, y = thing(s, sh, 1000, 385)
+    sh.text(1000, 430, "DETAIL C2", 8)
+    return {"exact": False, "most": 19, "open": [(x, y)]}
+
+
+@case
+def a_column_struck_through_with_a_cross(s):
+    sh, got = base(s)
+    x, y = thing(s, sh, 800, 580)
+    for g in (-1, 1):
+        sh.line((x - 24, y - 24 * g), (x + 24, y + 24 * g), 1.0)
+    return {"count": 20, "exact": False, "open": [(x, y)], "says": "struck through"}
+
+
+# ── and shown to stand in it ──────────────────────────────────────────────
+
+def _between(words, inset):
+    def f(s, words=words, inset=inset):
+        """an outline of its own between four columns, with none in it"""
+        sh, got = base(s)
+        sh.path([S.rect(XS[1] + inset, YS[1] + inset, XS[2] - inset, YS[2] - inset)], w=0.8)
+        sh.text((XS[1] + XS[2]) / 2, (YS[1] + YS[2]) / 2, words, 8)
+        return {"count": 20, "exact": True, "gone": "more than one place"}
+    f.__name__ = f"{words.lower().replace(' ', '_')}_between_four_columns_at_{inset}"
+    return case(f)
+
+
+for _w, _i in (("STAIR A", 0), ("OPEN TO BELOW", 0), ("OPEN TO BELOW", 20), ("ELEV. CORE", 12)):
+    _between(_w, _i)
+
+
+@case
+def a_column_off_the_grid_in_a_bay_between_beams(s):
+    sh, got = base(s, beams=True)
+    thing(s, sh, 800, 580)
+    return {"count": 21, "exact": True}
+
+
+@case
+def a_column_in_a_court_is_asked_for_a_true_reason(s):
+    sh, got = base(s, beams=True)
+    sh.path([S.rect(XS[1] + 20, YS[1] + 20, XS[2] - 20, YS[2] - 20)], w=0.8)
+    p = thing(s, sh, 590, 580)
+    return {"count": 20, "exact": False, "open": [p], "says": "stands in a closed space", "gone": "more than one place"}
+
+
+@case
+def a_joint_of_two_lines_across_the_slab(s):
+    sh, got = base(s)
+    for x in (597, 603):
+        sh.line((x, YS[0]), (x, YS[-1]), 0.6)
+    return {"count": 20, "exact": True}
+
+
+def crossings(s, yard=False, hole=()):
+    """A flat plate whose columns stand where dashed lines cross, in from the slab's edge: no space holds any of them."""
+    S.plain(s)
+    s.schedule()
+    sh = s.plan(slab=False)
+    sh.path([S.rect(XS[0] - 45, YS[0] - 45, XS[-1] + 45, YS[-1] + 45)], w=1.0)
+    ys = YS + ((YS[-1] + 170,) if yard else ())
+    if yard:
+        lot(sh, XS[0] - 45, YS[0] - 45, XS[-1] + 45, YS[-1] + 260)
+    for x in XS:
+        sh.line((x, ys[0]), (x, ys[-1]), 0.4, dashes="[8 4] 0")
+    for y in ys:
+        sh.line((XS[0], y), (XS[-1], y), 0.4, dashes="[8 4] 0")
+    n = 0
+    for y in YS:
+        for x in XS:
+            if (x, y) not in hole:
+                s.col(sh, x, y, s.marks[n % 7])
+                n += 1
+    return sh, n
+
+
+@case
+def columns_at_the_crossings_of_dashed_lines(s):
+    """one corner without a column: no edge is proven, and the columns are still one plan's"""
+    _sh, n = crossings(s, hole=((XS[-1], YS[0]),))
+    return {"count": n}
+
+
+@case
+def columns_at_all_the_crossings(s):
+    _sh, n = crossings(s)
+    return {"count": n, "exact": True}
+
+
+@case
+def a_row_of_details_on_the_same_dashed_lines_in_the_yard(s):
+    """drawn on beyond the slab's edge to a row of details: they are none of the plan's"""
+    sh, n = crossings(s, yard=True, hole=((XS[-1], YS[0]),))
+    p = [thing(s, sh, x, YS[-1] + 170) for x in XS]
+    return {"exact": False, "most": n, "open": p}
+
+
+@case
+def beams_along_every_edge_in_long_lines(s):
+    """the sides of a beam drawn as one line through several columns look like lines of the grid, but end at a column"""
+    sh, got = base(s, beams=True)
+    half = {m: [v * s.ppi / 2 for v in (z * 2 if len(z) == 1 else z)] for m, z in s.size.items()}
+    for y, way in ((YS[0], 1), (YS[-1], -1)):
+        for g in (5, 15):
+            sh.line((XS[0] + 2 * half["C1"][0], y + way * g), (XS[-1] - 10, y + way * g), 0.4)
+    for x, way in ((XS[0], 1), (XS[-1], -1)):
+        for g in (5, 15):
+            sh.line((x + way * g, YS[0] + 20), (x + way * g, YS[-1] - 20), 0.4)
+    return {"count": 20, "exact": True}
+
+
+@case
+def a_footing_round_every_column(s):
+    sh, got = base(s)
+    for b in got:
+        sh.path([S.rect(b[0] - 14, b[1] - 14, b[2] + 14, b[3] + 14)], w=0.4)
+    return {"count": 20, "exact": True}
+
+
+@case
+def drop_panels_that_the_edge_and_the_columns_cut(s):
+    """at the slab's edge a panel goes round the part of its column that is in the slab, and a column across it cuts it in two"""
+    sh, got = base(s)
+    x0, y0, x1, y1 = XS[0], YS[0], XS[-1], YS[-1]
+    for b in got:
+        side, over = b[0] <= x0 + 2 or b[2] >= x1 - 2, b[1] <= y0 + 2 or b[3] >= y1 - 2
+        p, q = (0 if side and not over else 20), (0 if over and not side else 20)      # along the edge only, as deep as the column
+        sh.path([S.rect(max(b[0] - p, x0), max(b[1] - q, y0), min(b[2] + p, x1), min(b[3] + q, y1))], w=0.4)
+    return {"count": 20, "exact": True}
+
+
+@case
+def the_title_of_the_plan_right_under_a_column(s):
+    sh, got = base(s)
+    b = got[17]
+    sh.text((b[0] + b[2]) / 2, b[3] + 14, "2ND FLOOR FRAMING PLAN", 16)
+    return {"count": 20, "exact": True}
+
+
+@case
+def a_detail_with_its_own_outline_round_it_in_the_corner(s):
+    """a frame that few of the columns have is no drop panel"""
+    sh, got = base(s, corner=True)
+    lot(sh)
+    x, y = thing(s, sh, 1000, 385)
+    sh.path([S.rect(x - 40, y - 40, x + 40, y + 40)], w=0.5)
+    return {"count": 19, "exact": False}
+
+
+@case
+def every_bay_ruled_by_one_line(s):
+    """beams drawn as one line each, from column to column: at an inner column four bays meet, and no space holds the most of the columns"""
+    sh, got = base(s)
+    for x in XS:
+        sh.line((x, YS[0] + 1), (x, YS[-1] - 1), 0.6, dashes="[14 4] 0")
+    for y in YS:
+        sh.line((XS[0] + 1, y), (XS[-1] - 1, y), 0.6, dashes="[14 4] 0")
+    return {"count": 20, "exact": True}
+
+
+# ── words at a mark: whatever is not known to be harmless ─────────────────
+
+def _worded(words, where):
+    def f(s, words=words, where=where):
+        sh, got = base(s)
+        x, y = thing(s, sh, 800, 580, "C3", "dark", f"C3 {words}" if where == "in line" else "C3")
+        a, b = (v * s.ppi / 2 for v in s.size["C3"])
+        if where == "under":
+            sh.text(x + a + 8 + len(words) * 2.0, y + 10, words, 7)
+        elif where == "leader":
+            sh.line((x - a, y + b), (x - a - 24, y + b + 24), 0.3)
+            sh.text(x - a - 28 - len(words) * 2.0, y + b + 24, words, 7)
+        elif where == "beside":
+            sh.text(x + a + 36 + len(words) * 2.0, y, words, 7)
+        return {"count": 20, "exact": False, "open": [(x, y)]}
+    f.__name__ = "_".join(("the", "words", re.sub(r"[^a-z0-9]+", "_", words.lower()).strip("_"), where.replace(" ", "_")))
+    return case(f)
+
+
+for _w, _at in (("FUTURE", "in line"), ("N.I.C.", "under"), ("TEMP. SHORE", "leader"), ("BY OTHERS", "beside"), ("(E)", "in line"), ("DN", "under"), ("GRIFFIN", "under"),
+                ("STARTS THIS LEVEL", "leader"), ("PHASE 2", "beside")):
+    _worded(_w, _at)
+
+
+@case
+def harmless_words_at_the_marks(s):
+    """sizes, bars, elevations, tags of beams and walls: none says anything against the column it stands at"""
+    sh, got = base(s)
+    for (x0, y0, x1, y1, m), words in zip([b for b in got if b[0] < XS[3]], ("12x24", "8-#8 VERT.", "EL. +10'-4\"", "B-12", "SW1", "#3@12 TIES", "TYP.", "(12x24)", "CONC. COL.",
+                                                                              "T.O.S. +10.33'", "W12x26", "2'-0\"")):
+        sh.text(x1 + 10 + len(words) * 2.0, y0 + 5, words, 7)
+    return {"count": 20, "exact": True}
+
+
+@case
+def a_post_right_under_the_heading_of_a_legend(s):
+    """with nothing but its mark beside it, it is a column until somebody says it is a sample"""
+    sh, got = base(s)
+    sh.line((XS[-1], 560), (1200, 560), 0.5)
+    sh.text(1212, 505, "LEGEND", 9)
+    p = thing(s, sh, 1200, 570)
+    return {"exact": False, "most": 21, "open": [p]}
+
+
+@case
+def a_post_with_words_beside_it_under_the_heading_of_a_legend(s):
+    """clear of the slab, of no scheduled size, and its words are no line of a key"""
+    sh, got = base(s)
+    sh.text(1212, 505, "LEGEND", 9)
+    a = 14 * s.ppi / 2
+    sh.path([S.rect(1200 - a, 565 - a, 1200 + a, 565 + a)], fill=A_FILL["dark"])
+    words = "CANOPY POST ABOVE ENTRANCE"
+    sh.text(1200 + a + 8 + len(words) * 2.2, 565, words, 7)
+    return {"count": 20, "exact": False, "open": [(1200, 565)]}
+
+
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_column_is_shown_to_stand_in_the_plan(tmp_path, name):
     s = A.Set(A.name_number(name) * 100)
     S.holds(s, dict(CASES[name](s), judge=False), tmp_path)
 
 
-def _slabs(boxes, near):
+def _slabs(boxes, near, lines=()):
+    """The spaces round these columns, as shares of the outline of each, on a sheet with no more on it than `lines`."""
     slabs = V.Slabs.__new__(V.Slabs)
-    slabs.boxes, slabs.near, slabs.paper, slabs.round = boxes, near, set(), set()
+    slabs.boxes, slabs.near, slabs.paper, slabs.round, slabs.own, slabs.edges, slabs.grid, slabs.one = boxes, near, set(), set(), {}, list(lines), [], set()
+    slabs.faces, slabs.slices = np.zeros((500, 600), dtype=np.int32), []
     return slabs
 
 
@@ -477,12 +865,27 @@ def test_a_column_that_shares_no_space_of_the_slab_is_not_shown_to_be_in_it():
     box = lambda x, y: (x - 5.0, y - 9.0, x + 5.0, y + 9.0)                                            # noqa: E731
     five = [box(100, 100), box(220, 110), box(330, 190), box(140, 290), box(290, 330)]
     slab = [{1: 1.0}] * 5
-    assert _slabs(five + [box(400, 60)], slab + [{2: 1.0}]).by_themselves([1] * 6) == [5]              # a closed space of its own
-    assert _slabs(five + [box(400, 60)], slab + [{2: 0.7, 1: 0.3}]).by_themselves([1] * 6) == [5]      # and leaning on the rim of the slab
-    assert _slabs(five + [box(400, 60), box(450, 75)], slab + [{2: 1.0}] * 2).by_themselves([1] * 7) == [5, 6]        # two in one space
-    assert _slabs(five + [box(330, 110)], slab + [{2: 1.0}]).by_themselves([1] * 6) == []              # on the lines of others, both ways
-    assert _slabs(five + [box(330, 60)], slab + [{2: 1.0}]).by_themselves([1] * 6) == [5]              # one way
-    assert _slabs(five + [box(400, 60)], slab + [{2: 0.5, 3: 0.5}]).by_themselves([1] * 6) == []       # a beam runs into it
+    out = lambda boxes, near, marks=(), lines=(): sorted(_slabs(boxes, near, lines).by_themselves([1] * len(boxes), marks or ["C1"] * len(boxes)))      # noqa: E731
+    assert out(five + [box(400, 60)], slab + [{2: 1.0}]) == [5]                                        # a closed space of its own
+    assert out(five + [box(400, 60)], slab + [{2: 0.7, 1: 0.3}]) == [5]                                # and leaning on the rim of the slab
+    assert out(five + [box(400, 60), box(450, 75)], slab + [{2: 1.0}] * 2) == [5, 6]                   # two in one space
+    assert out(five + [box(330, 110)], slab + [{2: 1.0}]) == [5]                                       # in line with others, both ways
+    assert out(five + [box(330, 110)], slab + [{2: 0.5, 3: 0.5}], lines=[(330, 0, 330, 400)]) == [5]   # and with a line through it
+    beam = [(225, y, 325, y) for y in (106, 114)]
+    down = [(x, 119, x, 181) for x in (326, 334)]
+    assert out(five + [box(330, 110)], slab + [{2: 0.5, 3: 0.5}], lines=beam + down) == []             # beams run from it to two columns of the slab
+    assert out(five + [box(330, 110)], slab + [{2: 0.5, 3: 0.5}], lines=beam) == [5]                   # one may be drawn over from that column, with no edge found
+    assert out(five + [box(330, 110)], slab + [{2: 0.5, 3: 0.5}], lines=beam[:1]) == [5]               # one line is no beam
     marks = ["C1", "C2", "C3", "C4", "C5", "C6"]
-    assert _slabs(five + [box(400, 60)], slab + [{2: 1.0}]).by_themselves([1] * 6, marks) == []        # each mark names one column
-    assert _slabs(five + [box(400, 60)], slab + [{2: 1.0}]).by_themselves([1] * 6, marks[:5] + ["C2"]) == [5]
+    assert out(five + [box(400, 60)], slab + [{2: 1.0}], marks) == []                                  # each mark names one column
+    assert out(five + [box(400, 60)], slab + [{2: 1.0}], marks[:5] + ["C2"]) == [5]
+    assert out(five + [box(400, 60)], slab + [{2: 1.0}], ["C1", "C1", "C2", "C2", "C1", "C3"]) == [5]  # a mark that is there once among some that repeat
+
+
+@pytest.mark.parametrize("text, ok", [
+    ("12X24", True), ("8-#8 VERT", True), ("#3@12\" TIES", True), ("EL. +10'-4\"", True), ("C2", True), ("SW-3", True), ("W12X26", True), ("TYP.", True), ("(12X24)", True),
+    ("SEE DETAIL 4/S-501", True), ("CONC. COLUMN", True), ("SEE COLUMN SCHEDULE", True),
+    ("ABOVE", False), ("FUTURE", False), ("N.I.C.", False), ("(E)", False), ("DN", False), ("VERT", False), ("DETAIL", False), ("PHASE 2", False), ("GRIFFIN", False), ("SIM. OPP. HAND", False),
+    ("C2 UP", False), ("EXISTING", False), ("8-#8 BELOW", False)])
+def test_every_word_at_a_mark_is_known_to_be_harmless_or_is_asked(text, ok):
+    assert CM._harmless(text, {"C2"}) == ok
