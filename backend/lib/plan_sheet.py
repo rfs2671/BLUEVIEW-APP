@@ -874,14 +874,18 @@ def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = Non
         refused.extend("registration not confident: " + r for r in _c["reasons"])
     out["anchor_fraction"] = _c["fraction"]
     turned = None
-    wn, how = LU.other_ways(A, B, r_pt, floor=max(int(bn / 1.5), reg.MIN_ANCHORS))
+    ta, tb = line_directions(arch.get("segs")), line_directions(other.get("segs"))
+    apart = sorted((b - a) % 90.0 for a in ta for b in tb)
+    slanted = [d for d in apart if TILT_MAX_DEG < d < 90.0 - TILT_MAX_DEG]
+    # a sheet with hatching shares a direction with a plan that really is turned the hatching's way: laid out by each of those turns too
+    tilts = [] if len(slanted) == len(apart) else [d for i, d in enumerate(slanted) if not i or d - slanted[i - 1] > TILT_MAX_DEG]
+    wn, how = LU.other_ways(A, B, r_pt, floor=max(int(bn / 1.5), reg.MIN_ANCHORS), tilts=tilts)
     if how and wn >= MIN_MARGIN * bn and wn >= MIN_ANCHOR_FRACTION * min(len(A), len(B)):
         turned = how
     elif how and not refused and not LU.clearly_more(bn, wn):
         out["hand_open"] = True                     # the one thing that is open (plan_align.checked_shift, `picture`)
         refused.append(f"which way round the sheet is drawn is not proven: {bn} anchors as drawn, {wn} when it is {how}")
-    ta, tb = line_directions(arch.get("segs")), line_directions(other.get("segs"))
-    if ta and tb and all(abs((a - b + 45.0) % 90.0 - 45.0) > TILT_MAX_DEG for a in ta for b in tb):
+    if apart and len(slanted) == len(apart):
         turned = turned or "turned by a few degrees"
     if turned:
         out.pop("hand_open", None)

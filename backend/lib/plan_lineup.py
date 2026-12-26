@@ -196,13 +196,15 @@ def places(P, Q, r: float, *, h: float = 1.0, apart: float = 6.0, n: int = 2, fl
     return out
 
 
-def other_ways(A, B, r: float, *, h: float = 2.0, floor: int = 0) -> Tuple[int, str]:
+def other_ways(A, B, r: float, *, h: float = 2.0, floor: int = 0, tilts: Sequence[float] = ()) -> Tuple[int, str]:
     """(most corners of A matched, how it is drawn) over the seven ways round that are not B as drawn, at any place; (floor, "") when none
-    matches more than `floor`."""
+    matches more than `floor`. `tilts`: degrees between the quarter turns by which the drawings' own lines say B could be turned as well."""
     A, B = np.asarray(A, float).reshape(-1, 2), np.asarray(B, float).reshape(-1, 2)
     best, how = int(floor), ""
     kept: dict = {}
-    for name, m in WAYS[1:]:
+    slanted = [(f"turned by {t + q:.0f} degrees", ((math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))))
+               for t in tilts for q in (0, 90, 180, 270) for a in (math.radians(t + q),)]
+    for name, m in (*WAYS[1:], *slanted):
         got = places(A, B @ np.asarray(m, float).T, r, h=h, n=1, floor=best, looks=12, kept=kept)
         if got and got[0][0] > best:
             best, how = got[0][0], name

@@ -63,7 +63,21 @@ def test_a_plan_that_is_turned_is_never_used_however_much_of_it_is_hatched(deg):
     for one, two in ((sheet(a, hatch()), sheet(turn(a, deg))), (sheet(a, hatch()), sheet(turn(a, deg), turn(hatch(), deg)))):
         got = PS.register_offset(one, two)
         assert not got["usable"]
-        assert deg == 45.0 or got["turned"] == "turned by a few degrees"
+        assert got["turned"] == ("turned by a few degrees" if deg != 45.0 else "turned by 45 degrees")
+
+
+@pytest.mark.parametrize("hatched", [30.0, 45.0, 60.0])
+@pytest.mark.parametrize("deg", [30.0, 45.0, 60.0, 90.0, 135.0, 180.0, 210.0, 270.0])
+def test_nor_when_its_hatching_runs_the_way_the_other_plan_does(deg, hatched):
+    """a plan turned by 30 degrees and hatched at 30 shares a direction with the plan it is turned against: the count of corners tells"""
+    a, h = plan(1), hatch(hatched)
+    for one, two in ((sheet(a, h), sheet(turn(a, deg))), (sheet(a), sheet(turn(a, deg), turn(h, deg))), (sheet(a, h), sheet(turn(a, deg), turn(h, deg)))):
+        got = PS.register_offset(one, two)
+        assert not got["usable"] and got["turned"], (deg, hatched, got["refused"])
+        shifted = AL.checked_shift(dict(one, pt_per_in=1.5), dict(two, pt_per_in=1.5), census=PS.register_offset, floors=True, picture=True)
+        assert not shifted.get("usable")
+        if deg in (90.0, 180.0, 270.0):
+            assert got["turned"] == ("turned upside down" if deg == 180.0 else "turned a quarter")
 
 
 def reg(dx, dy, usable=True, proven=True, **more):
