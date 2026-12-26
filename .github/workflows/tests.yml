@@ -132,9 +132,17 @@ jobs:
           echo "frontend=$fe" >> "$GITHUB_OUTPUT"
           echo "-> backend=$be frontend=$fe"
 
-  backend-tests:
-    name: backend suite (pytest)
+  # THE SUITE IN PARTS, SIDE BY SIDE (2026-12-26). With the tests that draw their own plans
+  # the one job took more than two hours. Each part runs its own share of the files;
+  # scripts/ci_test_parts.py deals them out and a test holds that every file is in one part.
+  backend-parts:
+    name: backend part ${{ matrix.part }}
     needs: changes
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    timeout-minutes: 90
     # DOCS-ONLY CHANGES SKIP EVERY SUITE: neither flag is set, so all three
     # heavy jobs are skipped and only `changes` runs. DRAFTS SKIP TOO -- a draft
     # is work in progress by definition, and marking it ready re-runs this,
@@ -170,12 +178,33 @@ jobs:
       - name: Install the plan-drawing library (tests only)
         run: pip install PyMuPDF==1.27.1
 
-      # Full suite, not a subset. Runs from backend/ so conftest's sys.path
-      # insert resolves sibling imports the same way it does locally.
-      # No env block on purpose — see the header note.
-      - name: Run backend suite
+      # The parts together are the full suite, not a subset. Runs from backend/ so
+      # conftest's sys.path insert resolves sibling imports the same way it does
+      # locally. No env block on purpose — see the header note.
+      # A test that stands still for 15 minutes prints where it stands.
+      - name: Run this part of the backend suite
         working-directory: backend
-        run: python -m pytest tests/ -q
+        run: |
+          set -euo pipefail
+          files=$(python ../scripts/ci_test_parts.py ${{ matrix.part }} 16)
+          echo "$files" | wc -l
+          python -m pytest $files -q --durations=15 -o faulthandler_timeout=900
+
+  # ONE NAME FOR THE WHOLE SUITE: the release reads this check. Green only when every part is.
+  backend-tests:
+    name: backend suite (pytest)
+    needs: [changes, backend-parts]
+    if: |
+      always()
+      && needs.changes.outputs.backend == 'true'
+      && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        run: |
+          echo "the parts: ${{ needs.backend-parts.result }}"
+          [ "${{ needs.backend-parts.result }}" = "success" ]
 
   frontend-tests:
     name: frontend suite (node)

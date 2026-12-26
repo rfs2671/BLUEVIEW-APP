@@ -2041,7 +2041,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             seen.wallFail = 409;
             await ready();
             await page.getByText('Yes, all walls are there', { exact: false }).first().click();
-            await page.waitForTimeout(500);
+            // until it is said, not for a fixed time: on a busy machine the answer is sent later than half a second
+            await page.waitForFunction(() => /walls of .* changed/.test(document.body.innerText || ''), null, { timeout: 15000 }).catch(() => null);
+            await page.waitForTimeout(300);   // let the notice settle before it is measured
             seen.wallFail = 0;
             const er = await page.evaluate(() => {
               const e = [...document.querySelectorAll('div,span')].find((x) => x.children.length === 0 && /walls of .* changed/.test(x.textContent || ''));
