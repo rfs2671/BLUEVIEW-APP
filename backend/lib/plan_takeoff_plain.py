@@ -2155,6 +2155,11 @@ def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
     return [cell(f) for f in floors] + [whole]
 
 
+def caveat_said(caveat: str) -> str:
+    """A caveat as sentences: one stop at the end of each, whatever the parts it was put together from ended in."""
+    return re.sub(r"\.; (?=\S)", ". ", caveat).rstrip(". ") + "."
+
+
 def floor_notes(p: Plain, k: str) -> List[str]:
     """The yellow "Check this line" sentence under a by-floor table: the rows whose per-floor numbers are counts
     from tag symbols, grouped by what is said of them."""
@@ -2162,7 +2167,7 @@ def floor_notes(p: Plain, k: str) -> List[str]:
     for r in p.rows:
         if r.set_key == k and (r.floors or r.not_counted) and r.caveat and r.floors:
             by.setdefault(r.caveat, []).append(r.what)
-    return [f"{CAVEAT_TITLE}: {', '.join(names)} - {cav.rstrip('.')}." for cav, names in by.items()]
+    return [f"{CAVEAT_TITLE}: {', '.join(names)} - {caveat_said(cav)}" for cav, names in by.items()]
 
 
 def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None,
@@ -2211,7 +2216,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
                     if r.caveat:
-                        out.append(f"<tr><td colspan='4'><div class='hdrnote'><b>{CAVEAT_TITLE}:</b> {e(r.what)} - {e(r.caveat)}.</div></td></tr>")
+                        out.append(f"<tr><td colspan='4'><div class='hdrnote'><b>{CAVEAT_TITLE}:</b> {e(r.what)} - {e(caveat_said(r.caveat))}</div></td></tr>")
             if trs:
                 out.append("</table>")
             for line in not_in_totals_lines(p, k, tname):

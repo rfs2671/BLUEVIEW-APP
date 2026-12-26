@@ -249,10 +249,10 @@ class TheListGoesStaleWhenAPassCannotRefreshIt(unittest.TestCase):
 
     def test_the_workbook_carries_the_lists_own_date(self):
         out, _ = self._run(["good"])
-        ca = out[0]["computed_at"][:10]
+        self.assertEqual(out[0]["computed_at"][:10], "2026-12-14")       # midnight in London: the evening before in New York
         wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[0], project_name="p", generated="2030-01-01 00:00 UTC")))
         text = " ".join(str(c) for row in wb["Details - Items"].iter_rows(values_only=True) for c in row if c)
-        self.assertIn(f"List made on {ca}", text)
+        self.assertIn("List made on 2026-12-13", text)
 
 
 if __name__ == "__main__":
