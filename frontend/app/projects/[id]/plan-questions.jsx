@@ -33,7 +33,7 @@ import {
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
   isColumnQuestion, COLUMN_ANSWER_NOTES, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
-  TAG_TAP_TITLE, TAG_TAP_HELP, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
+  TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
   pictureKey, SKIP, SETTLE_MS, skippedOpen, skippedWords, skippedLine, pictureFailedWords, NO_PICTURE, NO_PICTURE_HELP, notTakenWords,
   notTakenBrief, mergeLists, wasRead, isWaiting, notAllWords, LOOKING, openWords, openFailWords, prepareFailWords, goneWords, goneDone, placesFailWords,
@@ -1849,7 +1849,7 @@ export default function PlanQuestionsScreen() {
   const tapWordsBlock = following ? (
     <View>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{follow.floor ? TAG_TAP_TITLE : TAP_TITLE}</Text>
-      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? TAG_TAP_HELP : TAP_HELP}</Text>
+      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? tagTapHelp(q) : TAP_HELP}</Text>
       <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(follow.taps.length)}</Text>
     </View>) : null;
   const tapButtons = following ? (

@@ -486,13 +486,16 @@ export function readByAppLines(summary) {
   const by = new Map();
   for (const r of ((summary && summary.read_by_app) || [])) {
     if (!r || !r.tag) continue;
-    if (!by.has(r.tag)) by.set(r.tag, []);
-    if (r.says) by.get(r.tag).push(r.says);
+    if (!by.has(r.tag)) by.set(r.tag, { details: [], noun: r.noun === 'door' || r.noun === 'window' ? r.noun : 'tag', answered: false });
+    const it = by.get(r.tag);
+    if (r.says) it.details.push(r.says);
+    it.answered = it.answered || !!r.answered;
   }
-  return [...by.entries()].map(([tag, details]) => ({
+  // answers are only spoken of where somebody gave one (the server's `answered`)
+  return [...by.entries()].map(([tag, it]) => ({
     tag,
-    line: `The app now reads the ${tag} doors by itself. Your earlier answers are kept on record.`,
-    details,
+    line: `The app now reads the ${tag} ${it.noun}s by itself.${it.answered ? ' The earlier answers are kept on record.' : ''}`,
+    details: it.details,
   }));
 }
 
@@ -596,6 +599,9 @@ export const TAP_TITLE = 'Tap where a wall is missing';
 export const TAG_TAP_TITLE = 'Tap each tag with no circle';
 export const TAG_TAP_HELP = 'Tap the picture on every door or window tag that has no circle. You are then asked which mark '
   + 'each one is. Make sure to tap the tag itself.';
+/** The same, for a floor whose question is only about the door tags or only about the window tags (the server's `tags`). */
+export const tagTapHelp = (q) => (q && (q.tags === 'door' || q.tags === 'window')
+  ? TAG_TAP_HELP.replace('door or window', q.tags) : TAG_TAP_HELP);
 
 /** What came of the places a person tapped (server: `added`, `reopened`, `already`). A tap that changed nothing says so and
  * why, so nobody taps the same place again and wonders. */

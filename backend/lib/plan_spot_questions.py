@@ -599,6 +599,7 @@ def answer_spot(group: Dict[str, Any], spot: str, answer: str, *, user_id: str, 
             else:
                 s.pop("redecided", None)
             s.pop("unsure_look", None)
+            s.pop("named", None)
             s.update(answer=answer, **who)
             if isinstance(out.get("completeness"), dict) and out["completeness"].get("answer") in (YES, NO):
                 out["earlier_completeness"] = out["completeness"]       # kept on record: a spot's change reopens the floor
@@ -798,7 +799,7 @@ def tap_spot(group: Dict[str, Any], spot: str, now: Any) -> Dict[str, Any]:
         if s["id"] == spot:
             if s.get("answer") in ANSWERS:
                 s["said_before"] = {k: s[k] for k in ("answer", "answered_by_name", "answered_at") if s.get(k)}
-            for k in ("answered_by", "answered_by_name", "answered_by_role", "answered_at", "verdict", "via", "group_size",
+            for k in ("answered_by", "answered_by_name", "answered_by_role", "answered_at", "verdict", "via", "group_size", "named",
                       "redecided", "unsure_look", "rev"):
                 s.pop(k, None)
             s.update(answer=None, tapped=True)
@@ -854,7 +855,8 @@ def carry(group: Dict[str, Any], said: Callable[[Dict[str, Any]], Optional[Dict[
     return out
 
 
-_SAID = ("answer", "verdict", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "via", "group_size", "redecided")
+_SAID = ("answer", "verdict", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "via", "group_size", "redecided",
+         "named")               # the other mark the person gave this place: that is what they said, not "no" (plan_sheet_check.said_of)
 
 
 def said_at(spots: Iterable[Dict[str, Any]], sp: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1009,6 +1011,15 @@ def superseded_groups(groups: Sequence[Dict[str, Any]], health: Iterable[Dict[st
     if not (raw or reading_finished(health)):
         return []
     return [g for g in groups if g.get("status") == READY and not refusal_current(g, raw)]
+
+
+def on_the_picture(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]], health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The groups of one sheet whose tags its floor picture circles. A CIRCLE IS A COUNTED TAG: a question whose refusal is gone
+    counts nothing any more, and what the last reading counts is on the sheet's own check."""
+    if check is None or not groups:
+        return list(groups)
+    gone = {g["_id"] for g in superseded_groups(groups, health)}
+    return [g for g in groups if g["_id"] not in gone]
 
 
 def unparseable_refusals(health: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1219,15 +1230,23 @@ def unread_places(groups: Sequence[Dict[str, Any]]) -> int:
 def read_by_app_sentence(group: Dict[str, Any], read_n: Optional[int] = None) -> str:
     """What to tell the people whose answers a later reading made unnecessary. Their answers are kept; none is changed."""
     spots = group.get("spots") or []
-    yes = len([s for s in spots if s.get("answer") == YES])
     c = _completeness(group)
     floor = floor_range_words(floor_name(group.get("sheet_title"), group.get("sheet_number")))
-    said = f"{yes} yes" + (", and \"some are missing\" to the last question" if c == NO else "")
+    many = [(len([s for s in spots if s.get("answer") == a]), w) for a, w in ((YES, "yes"), (NO, "no"), (NOT_SURE, "not sure"))]
+    said = ", ".join([f"{n} {w}" for n, w in many if n] + (['"some are missing" to the last question'] if c == NO else []))
+    kept = (f" The answers given here ({said}) are kept on record and not changed." if said
+            else " The answers given here are kept on record and not changed." if was_answered(group) else "")
     no = [s for s in list(spots) + list(group.get("earlier_spots") or []) if s.get("answer") == NO]
     clash = (f" {len(no)} place{'s were' if len(no) != 1 else ' was'} answered no, and the app's own reading may count "
              f"{'them' if len(no) != 1 else 'it'}: where the app and a person disagree, check it on the drawing.") if no else ""
     return (f"{group['tag']} on the {floor}: the app now reads every one itself from the tag outline and the drawing's "
-            f"text, so nobody has to count them. Your answers ({said}) are kept on record and not changed.{clash}")
+            f"text, so nobody has to count them.{kept}{clash}")
+
+
+def was_answered(group: Dict[str, Any]) -> bool:
+    """did anybody answer a question about this tag on this sheet"""
+    return _completeness(group) in ANSWERS or any(s.get("answer") in ANSWERS for s in list(group.get("spots") or [])
+                                                  + list(group.get("earlier_spots") or []))
 
 
 # ── what a person is asked: few, ranked by what they finish ─────────────────
@@ -1321,9 +1340,10 @@ def question_text(group: Dict[str, Any], spot: Optional[Dict[str, Any]] = None) 
         where = floor_name(group.get("sheet_title"), group.get("sheet_number"))
         by = str(spot.get("answered_by_name") or "a team member")
         return {
-            "question": f"You said this is not {article(tag)} {tag} {n}; the app reads one here. Look again:",
+            "question": (f"This place was named {spot['named']}; the app reads {article(tag)} {tag} {n} here. Look again:" if spot.get("named")
+                         else f"You said this is not {article(tag)} {tag} {n}; the app reads one here. Look again:"),
             "where": f"{where} (sheet {group.get('sheet_number')})",
-            "help": (f"{by} answered No for this place ({when(spot.get('answered_at'))}). The app's own reading now finds a {tag} "
+            "help": (f"{by} {'named this place ' + str(spot['named']) if spot.get('named') else 'answered No for this place'} ({when(spot.get('answered_at'))}). The app's own reading now finds a {tag} "
                      f"tag symbol on it (the green box); the yellow box marks the printed word {tag}. Look at the drawing: is "
                      f"this {article(tag)} {tag} {n}? Your answer now is the one that counts, and the earlier one stays on record."),
             "yes": f"Yes, it is {article(tag)} {tag} {n}", "no": "No, it is not (keep my no)", "not_sure": "Not sure",
@@ -1913,7 +1933,7 @@ def floor_marks(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]
         if p_.get("answer") == YES and p_.get("mark"):
             if any(abs(p_["x"] - x) < 2 and abs(p_["y"] - y) < 2 for x, y, _n in counted):
                 continue
-            counted.append((float(p_["x"]), float(p_["y"]), noun((check.get("marks") or {}).get(p_["mark"]))))
+            counted.append((float(p_["x"]), float(p_["y"]), noun((check.get("marks") or {}).get(p_["mark"]) or p_.get("mark_family"))))
         elif p_.get("answer") != NO:
             other.append((float(p_["x"]), float(p_["y"])))
     return counted, other

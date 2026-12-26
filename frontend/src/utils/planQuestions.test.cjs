@@ -77,6 +77,10 @@ const changed409 = M.failWords({ response: { status: 409, data: { detail: 'the q
 ok(/not saved/.test(changed409) && !/Going back|drawings may have changed/.test(changed409), 'answers that changed under a floor look are said as that, not as a changed drawing');
 ok(/response\.status === 409\) \{[\s\S]{0,420}setFollow\(null\)[\s\S]{0,420}await load\(\{ quiet: true, turn \}\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the tap step is closed and the list read again when the floor changed under it');
 ok(/const again = [^\n]*answersMany\(q\) \|\| \(!isFloorQuestion\(q\) && questions\.some\(isFloorQuestion\)\)/.test(screen) && /if \(again\) \{ await load\(\{ quiet: true, turn \}\); if \(passed\(\)\) return; \}\s*await goOn\(key\);/.test(screen), 'an answer that moves a circle on a floor reads the list again before that floor is looked at');
+{ // the list read again can be the very same list: the screen goes on to the next open question, not back to the one just answered
+  const same = [{ spot_id: 'a', answer: 'yes' }, { spot_id: 'b', answer: null }, { spot_id: 'c', answer: null }];
+  ok(M.nextToAnswer(same, 0) === 1, 'the question after the one just answered');
+}
 const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
 ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen, mark\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
@@ -241,11 +245,14 @@ ok(!/by itself/.test(M.leftWords(list)) && !/read all/i.test(JSON.stringify(M.do
 ok(M.unreadWords({ unread_places: 4 }) === 'The app could not read 4 tags by itself. The takeoff lists them.' && M.unreadWords({ unread_places: 1 }).includes('1 tag by itself') && M.unreadWords({}) === '' && M.unreadWords(null) === '', 'it says how many tags could not be read, and nothing when none');
 ok(M.doneWords({ summary: { unread_places: 2, not_asked: [] } }).extra.includes('could not read 2 tags'), 'the done screen says the same');
 ok(M.doneWords({ summary: { unread_places: 0, read_by_app: [{ tag: 'G2', says: 'G2 on the 3rd floor: x.' }] } }).extra === '', 'the done screen text holds nothing per floor');
-const rl = M.readByAppLines({ read_by_app: [{ tag: 'G2', says: 'G2 on the 2nd floor: a' }, { tag: 'G2', says: 'G2 on the 3rd floor: b' }, { tag: 'G2', says: 'G2 on the 5th to 7th floor: c' }, { tag: 'S36', says: 'S36 on the 2nd floor: d' }] });
-ok(rl.length === 2 && rl[0].line === 'The app now reads the G2 doors by itself. Your earlier answers are kept on record.', 'one short line per tag, however many floors');
+const rl = M.readByAppLines({ read_by_app: [{ tag: 'G2', noun: 'door', answered: true, says: 'G2 on the 2nd floor: a' }, { tag: 'G2', says: 'G2 on the 3rd floor: b' }, { tag: 'G2', says: 'G2 on the 5th to 7th floor: c' }, { tag: 'S36', says: 'S36 on the 2nd floor: d' }] });
+ok(rl.length === 2 && rl[0].line === 'The app now reads the G2 doors by itself. The earlier answers are kept on record.', 'one short line per tag, however many floors');
 ok(rl[0].details.length === 3 && rl[0].details[0].includes('2nd') && rl[0].details[2].includes('5th to 7th'), 'the per-floor sentences are kept for More detail, in the server order');
 ok(rl[1].tag === 'S36' && rl[1].details.length === 1, 'the same rule for any tag');
 ok(M.readByAppLines({}).length === 0, 'nothing read by the app, no line');
+const nobody = M.readByAppLines({ read_by_app: [{ tag: 'W4', noun: 'window', answered: false, says: 'x' }] });
+ok(nobody.length === 1 && nobody[0].line === 'The app now reads the W4 windows by itself.', 'no word of earlier answers where nobody gave one, and a window is not called a door');
+ok(M.tagTapHelp({ tags: 'window' }).startsWith('Tap the picture on every window tag that has no circle.') && M.tagTapHelp({ tags: 'door' }).includes('every door tag that') && M.tagTapHelp({}) === M.TAG_TAP_HELP && M.tagTapHelp(null) === M.TAG_TAP_HELP, 'the tap help asks about the tags the question is about');
 const jsxSrc = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-questions.jsx'), 'utf8');
 ok(jsxSrc.includes('<ReadByApp summary={data.summary}') && jsxSrc.split('<ReadByApp summary').length === 3 && jsxSrc.includes('More detail'), 'both screens use the one short line with a More detail tap');
 ok(!/read_by_app\) \|\| \[\]\)\.map\(\(r\) => \(/.test(jsxSrc), 'the screen no longer prints a sentence per floor');
