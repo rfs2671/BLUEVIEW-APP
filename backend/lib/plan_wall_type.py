@@ -68,11 +68,10 @@ class Read:
         # an answer about one tag or one wall stands only while its question is still raised: it can always be changed
         live = self.asked.ids | self.asked.left_out
         # (a wall between two tags is in a question whose id changes with its walls: raised while any of them is asked about)
-        a = {q: d for q, d in a.items() if d.get("kind") not in (lq.TAG_Q, lq.BETWEEN_Q)
+        # (an answer about a tag: while that very tag is on the drawing, for the walls its question shows - tag_answers_now)
+        a = {q: d for q, d in lq.tag_answers_now(a, self.asked.tag_units).items() if d.get("kind") != lq.BETWEEN_Q
              or lq.question_id(d.get("track"), d.get("key")) in live
-             or d.get("kind") == lq.BETWEEN_Q and any(self.asked.of_wall(str(d.get("track")), str(s)) for s in d.get("covers") or ())
-             or d.get("kind") == lq.TAG_Q and any((str(d.get("track")), str(d.get("tag")), str(s)) in self.asked.tag_walls
-                                                  for s in d.get("covers") or ())}
+             or any(self.asked.of_wall(str(d.get("track")), str(s)) for s in d.get("covers") or ())}
         self.legend_answers = {(str(d.get("track")), str(d.get("key"))): d for d in a.values()
                                if str(d.get("key") or "").startswith(("CONFLICT:", "STUD:"))}
         self.thick_says = lq.thickness_says(a)

@@ -302,6 +302,22 @@ def _same_tag(u: Dict[str, Any], a: Dict[str, Any]) -> bool:
                for p, x in _tag_places(u) for q, y in _tag_places(a))
 
 
+def tag_answers_now(answers: Dict[str, Dict[str, Any]], units: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The stored answers, those about a tag as far as that tag is still on the drawing (2026-12-25): one whose tag no question of
+    `units` is about - a revised sheet moved it, or has it no more - says nothing now, and one says nothing of a wall its tag's
+    question does not show. It stays stored; the tag, where it stands now, is asked."""
+    out = {}
+    for q, a in (answers or {}).items():
+        if a.get("kind") == TAG_Q:
+            on = {str(s) for u in units if u.get("kind") == TAG_Q and _same_tag(u, a) for s in u.get("covers") or ()}
+            if not on:
+                continue
+            here = lambda e: dict(e, covers=[s for s in e.get("covers") or () if str(s) in on])                # noqa: E731
+            a = dict(here(a), **({"history": [here(e) for e in a["history"]]} if a.get("history") else {}))
+        out[q] = a
+    return out
+
+
 def _named(e: Dict[str, Any]) -> frozenset:
     """The walls an answer of "which wall does this tag name?" names."""
     return frozenset(map(str, (e.get("choice_covers") or {}).get(str(e.get("choice"))) or [e.get("choice")])) \
@@ -802,6 +818,9 @@ def _ranked(wall_rows, answers, evidence):
     """(the questions asked, [(feet, a question not asked)])"""
     us = (layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows, evidence=evidence)
           + tag_units(wall_rows) + between_units(wall_rows))
+    if answers and any(u["kind"] == TAG_Q for u in us):
+        two = tag_disputes(tag_answers_now(answers, us))
+        us = [dict(u, two_types=two) if u["kind"] == TAG_Q else u for u in us]
     by: Dict[str, List[Tuple[float, Dict[str, Any]]]] = defaultdict(list)
     for u in us:
         by[str(u.get("track"))].append((feet(u, wall_rows), u))
@@ -830,9 +849,8 @@ class Asked:
         self.waits = {u["id"] for u in keep if state(u, answers or {}) not in (YES, NO)}
         self._walls: Dict[Tuple[str, str], List[str]] = defaultdict(list)
         self._tags: Dict[Tuple[str, str, str, Tuple[int, int]], str] = {}
-        #: (track, tag, wall place) of every wall a tag's question shows
-        self.tag_walls = {(str(u.get("track")), str(u.get("tag")), str(s)) for u in keep + [u for _f, u in left] if u["kind"] == TAG_Q
-                          for s in u.get("covers") or ()}
+        #: every question about a tag that is raised, asked or not
+        self.tag_units = [u for u in keep + [u for _f, u in left] if u["kind"] == TAG_Q]
         for u in keep + [u for _f, u in left]:
             for page, at in u.get("tags_at") or ():
                 self._tags[(str(u.get("track")), str(u.get("tag")), page, at)] = u["id"]
@@ -1491,7 +1509,7 @@ def _tag_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number:
     elif st["stale"] and st["said"]:
         callout.append(_stale_words(st))
     elif st["answer"] == YES and st["event"]:
-        two = tag_disputes(answers)
+        two = u["two_types"] if "two_types" in u else tag_disputes(answers)
         callout += [f"{'; '.join(x)[:1].upper()}{'; '.join(x)[1:]}. Tags of two types on one wall disagree, so that wall is counted as "
                     "no type until one of the answers is changed." for x in dict.fromkeys(
                         tuple(two[k]) for k in ((u["track"], x) for x in sorted(_named(st["event"]))) if k in two)]
@@ -1720,7 +1738,7 @@ def _between_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], num
             **({"callout": " ".join(callout)} if callout else {})}
 
 
-__all__ = ["MISMATCH_Q", "mismatch_says", "standing", "events_of", "state_of", "legend_state", "is_answered", "BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "tag_disputes", "MAX_PER_SET", "asked", "Asked", "NOT_ASKED_WHY", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
+__all__ = ["MISMATCH_Q", "mismatch_says", "standing", "events_of", "state_of", "legend_state", "is_answered", "BETWEEN_Q", "between_units", "between_says", "TAG_Q", "TAG_ALL", "tag_units", "tag_says", "tag_disputes", "tag_answers_now", "MAX_PER_SET", "asked", "Asked", "NOT_ASKED_WHY", "feet", "unit_words", "not_asked_ids", "THICK", "thickness_units", "floor_offset", "same_place", "thickness_key", "wall_sig", "thickness_state", "thickness_says",
            "COLLECTION", "KIND", "YES", "NO", "NOT_SURE", "ANSWERS", "BUTTONS", "question_id", "answer_doc_id", "units",
            "state", "rev_of", "evidence_hash", "by_track", "lookup", "floor_hold", "person_question", "make_answer",
            "render_crop", "crop_targets", "layer_key", "legend_units", "layer_units", "mismatch_key"]
