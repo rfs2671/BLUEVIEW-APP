@@ -311,7 +311,7 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             if r.get("unreadable"):
                 why_s.append(f"{no} {r['unreadable']}")
             elif not (r.get("registration") or {}).get("usable", True):
-                not_of_it = whose_words((r.get("registration") or {}).get("verdict"))
+                not_of_it = whose_words(r["registration"].get("refused") or r["registration"].get("verdict"))     # as the reading says it, as a row keeps it
                 why_s.append(f"{no} is not compared: {not_of_it}" if not_of_it else f"{no} could not be lined up with the architect's plan")
             elif r.get("elements") == 0:
                 why_s.append(f"{no} could not be read")

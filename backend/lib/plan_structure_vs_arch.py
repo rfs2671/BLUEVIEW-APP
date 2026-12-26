@@ -1915,6 +1915,29 @@ def _place_on_every_sheet(found: Sequence[dict], top: dict) -> str:
     return f"{one} on the {_floor_name(sorted(top['floors'], key=_lv_key)[0])}"
 
 
+def _openings_at(found: Sequence[dict]) -> List[dict]:
+    """The architect's openings that a core's item was made from, each where it lies on his page: the stretches without his concrete with a
+    door or a window size beside them, and the doors and windows he draws there. `told`: a door or an opening, which the item names."""
+    out = []
+    for f in found:
+        pid = str((f["members"][0].get("a_sheet") or {}).get("page_id") or "")
+        for x in f["cmp"].get("stretches") or []:
+            if x["side"] != "structural_only" or not (x.get("door_labels") or x.get("window_labels")):
+                continue
+            for w in f["members"]:                                   # it lies along the wall its middle stands in
+                if _in_poly(w["polygon_a"], tuple(x["centre"])):
+                    a, half = math.radians(min_rect(w["polygon_a"])["angle"]), x["long_in"] * f["ppi"] / 2
+                    out.append({"page_id": pid, "at": list(x["centre"]), "to": [half * math.cos(a), half * math.sin(a)],
+                                "kind": "doors" if x.get("door_labels") else "windows", "told": bool(x.get("door_labels"))})
+        for h in f["cmp"].get("hits") or []:
+            if h["what"] in ("exit door", "door", "opening", "window") and h.get("polygon"):
+                mr = min_rect(h["polygon"])
+                a = math.radians(mr["angle"])
+                out.append({"page_id": pid, "at": list(_centre(h["polygon"])), "to": [mr["long"] / 2 * math.cos(a), mr["long"] / 2 * math.sin(a)],
+                            "kind": "windows" if h["what"] == "window" else "doors", "told": h["what"] != "window"})
+    return out
+
+
 def _by_floor(found: Sequence[dict]) -> Optional[str]:
     """"1st floor: 2 doors F2 (A-101); roof: 2 doors FE2 and 2 windows W0 (A-106)" when a core differs on several architect's plans."""
     if len({f["sheet"] for f in found}) < 2:
@@ -3282,7 +3305,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                                  "architect_a": c.get("near_polygons"), "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
             item["wall_marks"] = _marks_of(w for f in bad for w in f["members"])
             item["pictures"] = [_picture(core[0]["a_sheet"], floors, [w["polygon_a"] for w in core], c.get("near_polygons"), [])]
-            item["by_floor"] = _by_floor(differ)
+            item["by_floor"], item["openings_at"] = _by_floor(differ), _openings_at(differ)
             item["sheets_all"] = list(dict.fromkeys(f["sheet"] for f in sorted(differ, key=lambda f: _lv_key(sorted(f["floors"], key=_lv_key)[0]))))
             item["sentence"] = _core_first(item)
             item["detail"] = _core_detail(item)

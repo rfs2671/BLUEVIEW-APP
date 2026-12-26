@@ -187,16 +187,49 @@ def _items(found: List[dict]) -> List[dict]:
 WALLS_KIND = "wall_drawn_elsewhere"
 
 
+def told_openings(views: Iterable[dict]) -> List[dict]:
+    """The openings that the structure-against-architect items were made from (`openings_at` of plan_clash_concrete.plan_difference_views,
+    taken off them here: it is for the lines below and not for the list), as [{"page_id", "at", "to", "kind", "told"}]."""
+    return [o for v in views for o in v.pop("openings_at", None) or ()]
+
+
+def with_openings(structure: Iterable[dict], openings: Dict[str, List[dict]]) -> List[dict]:
+    """The structure's rows with each wall that stands in no wall of the plan told by the doors, openings and windows the architect draws in
+    it (plan_parts.with_openings): on the line-up, in its remarks, and on the wall itself, so that no line says a wall is missing where he has it."""
+    made: Dict[int, dict] = {}
+    out = []
+    for r in structure:
+        reg, here = r.get("registration") or {}, openings.get(_pid(r.get("a_sheet"), r)) or ()
+        if not here or not reg.get("walls_apart"):
+            out.append(r)
+            continue
+        if id(reg) not in made:
+            walls = [P.with_openings(g, here) for g in reg["walls_apart"]]
+            words = {f"the structure has {a['name']} {P.wall_words(a)}": f"the structure has {b['name']} {P.wall_words(b)}" for a, b in zip(reg["walls_apart"], walls)}
+            made[id(reg)] = dict(reg, walls_apart=walls, remarks=[words.get(x, x) for x in reg.get("remarks") or ()])
+        r = dict(r, registration=made[id(reg)])
+        mine = (r.get("attrs") or {}).get("drawn_elsewhere")
+        if mine and r.get("polygon_a"):
+            at = {tuple(round(float(v), 1) for q in g["drawn"] for v in q): g for g in made[id(reg)]["walls_apart"]}
+            now = at.get(tuple(round(float(v), 1) for q in r["polygon_a"] for v in q))
+            if now:
+                r["attrs"] = dict(r["attrs"], drawn_elsewhere=dict(mine, **{k: now[k] for k in ("bare_in", "whole", "bare_at", "openings") if k in now}))
+        out.append(r)
+    return out
+
+
 def walls_apart(structure: Iterable[dict]) -> List[dict]:
     """One item for each framing sheet and plan whose core or shear walls stand elsewhere on the plan, wall by wall, each with its distance."""
     from lib.plan_clash import _flag_id, floors_words
     found: Dict[Tuple, dict] = {}
     for r in structure:
         reg = r.get("registration") or {}
-        if not reg.get("walls_apart") or not reg.get("usable"):
+        # a wall with the architect's openings in it is there; where the line on doors drawn through solid walls names it, that says it all
+        walls = [w for w in reg.get("walls_apart") or () if not w.get("told")]
+        if not walls or not reg.get("usable"):
             continue
         g = found.setdefault((r.get("track"), str((r.get("s_sheet") or {}).get("page_id") or _sheet_of(r)), _pid(r.get("a_sheet"), r)),
-                             {"walls": reg["walls_apart"], "s": _sheet_of(r), "a": r.get("a_sheet") or {}, "track": r.get("track"), "floors": set()})
+                             {"walls": walls, "s": _sheet_of(r), "a": r.get("a_sheet") or {}, "track": r.get("track"), "floors": set()})
         g["floors"].update(_floors(r))
     out = []
     for g in found.values():
@@ -205,19 +238,22 @@ def walls_apart(structure: Iterable[dict]) -> List[dict]:
         ft = floors_words([f if f.isdigit() else f.lower() for f in floors]) if floors else ""
         one = len(walls) == 1
         # a wall that stands in no wall of the plan has no other place there that is known to be its own: nothing says how far off it is
-        away, bare = [w for w in walls if w.get("by_in") is not None], [w for w in walls if w.get("by_in") is None]
+        away, bare, cut = [w for w in walls if w.get("by_in") is not None], [w for w in walls if w.get("by_in") is None and not w.get("openings")], [w for w in walls if w.get("openings")]
         count = lambda ws: "a wall" if len(ws) == 1 else f"{len(ws)} walls"                                             # noqa: E731
         story = ([f"The framing plan {s_no} draws {count(away)} of the core or the frame away from where the architect has {'it' if len(away) == 1 else 'them'}."]
                  if away else []) + ([f"The framing plan {s_no} {'also ' if away else ''}draws {count(bare)} of the core or the frame, whole or in part, where the "
-                                      f"architect's plan has no wall."] if bare else []) + ["One of the two may be drawn on an older plan. Ask which is right."]
+                                      f"architect's plan has no wall."] if bare else []) + ([f"The framing plan {s_no} {'also ' if away or bare else ''}draws {count(cut)} of the core or the frame solid "
+                                                                              f"where the architect draws openings in {'it' if len(cut) == 1 else 'them'}."] if cut else []) + [
+                      "One of the two may be drawn on an older plan. Ask which is right." if away or bare else "Ask which is right."]
         detail = [{"label": f"Wall {k + 1}" if not one else "The wall", "value": f"{w['name'][:1].upper() + w['name'][1:]}: {P.wall_words(w)}."} for k, w in enumerate(walls)]
-        detail.append({"label": "Compared all the same", "value": f"pipes are held against {'this wall' if one else 'these walls'} where {s_no} has "
-                       f"{'it' if one else 'them'}. If the architect is right, that comparison is of the wrong place."})
+        if away or bare:
+            detail.append({"label": "Compared all the same", "value": f"pipes are held against {'this wall' if one else 'these walls'} where {s_no} has "
+                           f"{'it' if one else 'them'}. If the architect is right, that comparison is of the wrong place."})
         pts = [q for w in walls for k in ("drawn", "plan") for q in w[k]]
         (x0, y0), (x1, y1) = ([f(q[i] for q in pts) for i in (0, 1)] for f in (min, max))
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         w2, h2 = max(x1 - x0 + 2 * AROUND_PT, LEAST_BOX[0]) / 2, max(y1 - y0 + 2 * AROUND_PT, LEAST_BOX[1]) / 2
-        where = "does not have there" if bare else "has elsewhere"
+        where = "does not have there" if bare else "has elsewhere" if away else "draws openings in"
         title = f"A wall of the structure that the architect {where}" if one else f"Walls of the structure that the architect {where}"
         place = f"Marked on {a_no}" + (f", {ft}" if ft else "") + "."
         out.append({"id": f"partdiff-{_flag_id(g['track'], g['a'].get('page_id'), g['s'], WALLS_KIND, *(round(v / 12) for v in (x0, y0, x1, y1)))}",
@@ -264,7 +300,7 @@ def say_beside(items: Iterable[dict], rows: Iterable[dict], structure: Iterable[
         poly = (it.get("frame") or {}).get("polygon_a")
         wall = apart.get((a, at(poly))) if poly and apart else None
         if wall:
-            got["the structure"][f"{_number(wall[0])} draws this wall {P.wall_words(wall[1])}: one of the two drawings has it in the wrong place"] += 1
+            got["the structure"][f"{_number(wall[0])} draws this wall {P.wall_words(wall[1])}: {'ask which is right' if wall[1].get('openings') else 'one of the two drawings has it in the wrong place'}"] += 1
         if got:
             it["part_says"] = [c.most_common(1)[0][0] for c in got.values()]
 
@@ -338,4 +374,4 @@ def structure_not_held(rows: Iterable[dict]) -> List[dict]:
     return out
 
 
-__all__ = ["hold_apart", "walls_apart", "say_beside", "not_held", "structure_not_held", "KIND"]
+__all__ = ["hold_apart", "walls_apart", "told_openings", "with_openings", "say_beside", "not_held", "structure_not_held", "KIND"]

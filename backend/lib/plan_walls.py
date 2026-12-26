@@ -2527,9 +2527,9 @@ def part_at_doorways(pieces: Sequence["Piece"], run_of: List[int], joints: List[
                      tag_leaders: Sequence[Tuple[str, Sequence[Sequence[float]], str]], windows: Sequence[tuple]) -> None:
     """In place, on `run_of` and `joints`. A TAG PAST A DOOR IS A GUESS WHERE ANOTHER TAG STANDS: a doorway joins two
     stretches of one line into one wall, and the tag of one types them all. A stretch between doorways with no tag of its
-    own, reached by a leader that guess_never_beats_a_tag would hold against a guess (a tag that names no wall, one the
-    legend does not define, another type), is parted from the wall at its doorways: a wall by itself, untyped and asked,
-    exactly as where the doors' widths are not known. A window parts nothing: a wall goes on over and under it."""
+    own, reached by the leader of a tag of another type than the wall's own tags (it names no wall, or another, or the
+    legend does not define it), is parted from the wall at its doorways: a wall by itself, untyped and asked, exactly as
+    where the doors' widths are not known. A window parts nothing: a wall goes on over and under it."""
     def doorway(jn):
         i, j, why, _g = jn
         p, q = pieces[i], pieces[j]
@@ -2556,9 +2556,12 @@ def part_at_doorways(pieces: Sequence["Piece"], run_of: List[int], joints: List[
             stretch[sum(a <= pieces[i].a + EPS_PT for a in after)].append(i)
         own = {}
         for k, ix in stretch.items():
-            bx = _box([pieces[i].rect() for i in ix])
+            rects = [pieces[i].rect() for i in ix]
+            # (a tag that names a wall of its own may stand between two pieces, on the column wrap there: it says nothing of
+            # them. One that names none is held against all of the stretch, the joint where a wall meets it included)
             own[k] = not any(tag_at.get(i) for i in ix) and any(
-                (st != "named" or t not in types) and any(_segment_meets_box(ld, bx, LEADER_REACH_PT) for ld in lds)
+                t not in types and any(_segment_meets_box(ld, bx, LEADER_REACH_PT) for ld in lds
+                                       for bx in (rects if st == "named" else [_box(rects)]))
                 for t, lds, st in tag_leaders)
         if not any(own.values()):
             continue

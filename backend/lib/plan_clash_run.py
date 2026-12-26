@@ -77,9 +77,13 @@ def _one_numbering(job: Dict[str, Any], *more):
 def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
     """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read."""
     from lib import plan_clash as C
+    from lib import plan_parts as P
     job, skips = _one_numbering(job, skips)
+    openings = P.openings_drawn(job.get("doors"))
+    for o in job.get("told_openings") or ():
+        openings.setdefault(o["page_id"], []).append(o)
     return C.check_gated(job["structure"], job["plumbing"], job["pages"], sleeves=job["sleeves"], scales=job["scales"], sleeve_sheets=job["sleeve_sheets"],
-                         redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"])
+                         redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"], openings=openings)
 
 
 def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
@@ -102,13 +106,21 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     except Exception as e:
         logger.exception("plan clash scales failed: %r", e)
         trouble.append(("scales", repr(e)))
-    res = gated(job, job["skips"])
-    # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list
+    # structural plan against the architect's plan (lib.plan_structure_vs_arch): its own group in the same list. First, because the doors it finds
+    # in a wall say that the wall is not missing there
+    differ = None
     try:
-        res["plan_differences"] = C.plan_differences(job["structure_results"], job["by_track"], open_page, job["facts"])
+        differ = C.plan_differences(job["structure_results"], job["by_track"], open_page, job["facts"])
+        from lib import plan_clash_parts as PT
+        job = dict(job, told_openings=PT.told_openings(differ))
     except Exception as e:
         logger.exception("plan structure-vs-architect failed: %r", e)
         trouble.append(("structure-vs-architect", repr(e)))
+    res = gated(job, job["skips"])
+    if differ is not None:
+        res["plan_differences"] = differ
+    if job.get("told_openings"):                         # for the same comparison made again with more marks read (server, clash_again)
+        res["told_openings"] = job["told_openings"]
     # what the other checks add, and every page and kind of comparison that was or was not made (lib.plan_clash_more)
     try:
         res["more"] = C.more_checks(

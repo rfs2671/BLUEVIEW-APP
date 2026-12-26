@@ -12,15 +12,17 @@ import random
 
 LETTERS = ("a", "a", "s", "p", "m", "p", "a", "s")
 #: seconds one unit of a reading step took, by sheet, page or megabyte: the middle of the four sets, each set the middle
-#: of its runs (pipes 96, 44, 30 and 27 s a page; structure 29, 19, 16 and 12; sleeves 46, 37, 28 and 18; clash 15, 5.7, 4.6 and 0.7)
+#: of its runs. From the health of the set on, the whole readings of 2026-12-26 after those steps were made faster (pipes 47, 28, 17 and 12 s
+#: a page; structure 11, 7.4, 5 and 4.7; sleeves 16, 15, 10 and 8.9; clash 5.9, 2.3, 2.2 and 0.4; 3D 13, 4.6, 2.9 and 1.4;
+#: walls 26, 13, 12 and 6.6)
 LIVE = {"door": 3, "sheet_scope": 13, "floors": 15, "openings": 25, "takeoff": 9, "plan_only": 6,
-        "areas": 1.9, "wall_legend": 2.1, "walls": 6.5, "stairs": .8, "voids": 3, "set_questions": 1.0,
-        "set_health": 0.8, "stacks": 44, "plumbing": .4, "structure": 18.8, "model3d": 8, "clash": 4.1, "sleeves": 31,
+        "areas": 1.9, "wall_legend": 2.1, "walls": 12, "stairs": .8, "voids": 3, "set_questions": 1.0,
+        "set_health": 0.53, "stacks": 22.8, "plumbing": .17, "structure": 6.5, "model3d": 3.7, "clash": 2.25, "sleeves": 12.3,
         "writing": 0.03}
 #: the steps that take longer the more is drawn on a sheet, all of them on the same sets; and how far one set's step
 #: lies from the others beside that (of the logarithm): what there is to compare is a set's own
 DRAWN = ("floors", "openings", "walls", "voids", "stacks", "structure", "model3d", "clash", "sleeves")
-DENSE, MOOD = .25, {"clash": .8, "model3d": .45, "plumbing": .6, "sheet_scope": .8, "floors": .6, "wall_legend": .55, "walls": .75,
+DENSE, MOOD = .25, {"clash": .8, "model3d": .8, "plumbing": .6, "sheet_scope": .8, "floors": .6, "wall_legend": .55, "walls": .55,
                     "stairs": .8, "voids": 1.0}
 
 

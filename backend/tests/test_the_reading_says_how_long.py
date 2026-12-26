@@ -120,10 +120,11 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
 
     def test_the_first_run_uses_other_projects_seconds_per_unit_and_a_wide_range(self):
         eta = _eta()
-        other = _run({k: v * 2 for k, v in LAST["stage_seconds"].items()})   # a slower project, same units
+        # a slower project, same units (1.8 times, and not 2, since the steps got faster: one run so far above the table counts less beside it)
+        other = _run({k: v * 1.8 for k, v in LAST["stage_seconds"].items()})
         e = eta.reading_only(_state(), [], [other])
         self.assertEqual(e["basis"], "other_projects")
-        total = 2 * sum(LAST["stage_seconds"].values())
+        total = 1.8 * sum(LAST["stage_seconds"].values())
         self.assertLess(e["low_s"], total)
         self.assertGreater(e["high_s"], total)
         self.assertGreater(e["high_s"] / e["low_s"], 2.0)      # nothing says how far one run strays
@@ -139,15 +140,15 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
         self.assertIsNotNone(e["low_s"])
         self.assertGreater(e["high_s"], e["low_s"] * 2)
 
-    #: whole readings of four real sets, 2026-12-25 and 26: units, the seconds of the steps timed, and the shortest and the
-    #: longest reading
+    #: whole readings of four real sets, 2026-12-26, after the steps from the health of the set on were made faster: units, the
+    #: seconds of the steps timed, and the shortest and the longest reading
     REAL = {"173 pages": ({"a": 28, "m": 14, "p": 45, "s": 37, "all": 173, "tracks": 1},
-                          {"stacks": 5462, "sleeves": 1688, "structure": 1238, "clash": 376, "set_health": 218, "model3d": 171}, 11454, 11454),
-            "110 pages": (dict(UNITS), {"stacks": 654, "sleeves": 829, "structure": 391, "clash": 675, "set_health": 266, "model3d": 259}, 3921, 5575),
+                          {"stacks": 2132, "sleeves": 670, "structure": 423, "clash": 192, "set_health": 79, "model3d": 83}, 4922, 4922),
+            "110 pages": (dict(UNITS), {"stacks": 442, "sleeves": 255, "structure": 200, "clash": 256, "set_health": 173, "model3d": 265}, 3472, 3472),
             "59 pages": ({"a": 12, "m": 9, "p": 11, "s": 21, "all": 59, "tracks": 1},
-                         {"stacks": 298, "sleeves": 326, "structure": 273, "clash": 31, "set_health": 112, "model3d": 37}, 1267, 1389),
+                         {"stacks": 184, "sleeves": 112, "structure": 106, "clash": 12, "set_health": 42, "model3d": 17}, 717, 717),
             "49 pages": ({"a": 6, "m": 7, "p": 20, "s": 16, "all": 49, "tracks": 1},
-                         {"stacks": 667, "sleeves": 411, "structure": 405, "clash": 260, "set_health": 81, "model3d": 131}, 1130, 2447)}
+                         {"stacks": 243, "sleeves": 177, "structure": 75, "clash": 79, "set_health": 19, "model3d": 28}, 749, 749)}
 
     def test_the_figures_are_the_measured_readings(self):
         eta = _eta()

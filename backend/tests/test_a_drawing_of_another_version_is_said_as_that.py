@@ -49,16 +49,17 @@ def test_every_member_of_it_in_the_ledger():
         assert (SAID in reason) is there and ("lined up" in reason) is not there
 
 
-def _floor(why):
+def _floor(why, said_as="refused"):
     return FL.floor_statuses(structure=[_row(why)], plumbing=[], sleeves=[], sleeve_sheets=[], coverage=[], not_checked=[], pair_refusals=[],
                              pages=[{"page_id": "p9", "sheet_number": "P-9", "sheet_title": "ROOF PLUMBING PLAN", "track": "filed"}],
-                             reads=[{"track": "filed", "levels": ["ROOF"], "s_sheet": {"sheet_number": "S-9.00"}, "registration": {"usable": False, "verdict": why}}])
+                             reads=[{"track": "filed", "levels": ["ROOF"], "s_sheet": {"sheet_number": "S-9.00"}, "registration": {"usable": False, said_as: why}}])
 
 
-def test_the_floor_says_it():
-    roof = [f for f in _floor(BEHIND) if f["floor"] == "roof"][0]
+@pytest.mark.parametrize("said_as", ["refused", "verdict"])          # a sheet of the reading itself, and a stored row (2026-12-26: only the row was heard)
+def test_the_floor_says_it(said_as):
+    roof = [f for f in _floor(BEHIND, said_as) if f["floor"] == "roof"][0]
     assert roof["status"] == FL.NOT_CHECKED and "S-9 is not compared: " in roof["text"] and SAID in roof["text"]
-    assert "could not be lined up" in [f for f in _floor(PLACE) if f["floor"] == "roof"][0]["text"]
+    assert "could not be lined up" in [f for f in _floor(PLACE, said_as) if f["floor"] == "roof"][0]["text"]
 
 
 def test_a_building_that_cannot_be_drawn_names_it_too():

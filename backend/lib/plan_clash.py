@@ -1826,7 +1826,8 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
                 tol_in: float = TOL_IN, sleeves: Iterable[dict] = (), scales: Optional[Dict[str, float]] = None,
                 sleeve_sheets: Iterable[dict] = (), redraw: Iterable[dict] = (),
                 facts: Optional[Dict[str, Any]] = None, pair_refusals: Iterable[dict] = (),
-                skips: Iterable[dict] = (), page_tracks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                skips: Iterable[dict] = (), page_tracks: Optional[Dict[str, Any]] = None,
+                openings: Optional[Dict[str, List[dict]]] = None) -> Dict[str, Any]:
     """THE ENTRY POINT THE ROUTE AND THE PASS USE. `pair_refusals` are the structure pairing's own refusals
     ([{"track", "sheet", "reason"}], run_track's summary "refused"): every one reaches not_checked with its reason, never dropped.
 
@@ -1837,9 +1838,10 @@ def check_gated(structure: Iterable[dict], plumbing: Iterable[dict], pages: Iter
     lib.plan_clash_concrete, the rest through the steel path, and the two lists are merged. `scales` is {A page id:
     paper points per real inch} for every plan the concrete rules measure on (a 3/16" plan is not the 1/4"
     default); `sleeve_sheets` are plan_sleeves' sheet rows (what each sheet read, or why not); `redraw` the structure
-    redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on."""
+    redrawn on the sleeve sheets, used only on a plan no structural sheet is placed on; `openings` the architect's doors, openings
+    and windows by page (plan_parts.openings_drawn): a wall of his with one in it is not missing there."""
     from lib import plan_clash_parts as PT
-    structure, plumbing, pages, skips = list(structure), list(plumbing), list(pages), list(skips or ())
+    structure, plumbing, pages, skips = PT.with_openings(structure, openings or {}), list(plumbing), list(pages), list(skips or ())
     sleeves, sleeve_sheets, pair_refusals = list(sleeves or []), list(sleeve_sheets or []), list(pair_refusals or ())
     # a part of a sheet that stands elsewhere on the plan is not compared as if it stood right: it is one difference between the plans
     plumbing, sleeves, redraw, apart = PT.hold_apart(of_their_files(plumbing, pages), sleeves, redraw)

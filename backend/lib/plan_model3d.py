@@ -1071,6 +1071,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     col_keys = {(str(r.get("page_id")), tuple(round(float(v), 1) for v in c))
                 for r in door_rows if r.get("record_type") == RECORD_DOORS for c in (r.get("columns") or [])}
     structure = [r for r in structure_rows if r.get("record_type") == "structure"]
+    drawn_open = PARTS.openings_drawn([r for r in door_rows if r.get("record_type") == RECORD_DOORS])
     stacks = [r for r in stack_rows if r.get("record_type") == "stack"]
     areas = [r for r in area_rows if r.get("record_type") == "area"]
     if not (walls or structure or stacks or areas):
@@ -1292,7 +1293,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         elements.append({"row": s, "kind": kind, "shapes": shapes, "z0": z0, "z1": z1,
                          "level": level, "sheet": _sheet_of(s), "status": s.get("placement"),
                          "height_status": hs, "tag": s.get("tag"), "size": (s.get("attrs") or {}).get("size"),
-                         **({"extra": {"typical_note": f"{_sheet_of(s)} draws this wall {PARTS.wall_words(s['attrs']['drawn_elsewhere'])}. Ask which is right."}}
+                         **({"extra": {"typical_note": f"{_sheet_of(s)} draws this wall {PARTS.wall_words(PARTS.with_openings(dict(s['attrs']['drawn_elsewhere'], drawn=s['polygon_a']), drawn_open.get(str((s.get('a_sheet') or {}).get('page_id'))) or ()))}. Ask which is right."}}
                             if (s.get("attrs") or {}).get("drawn_elsewhere") else {}),
                          "label": s.get("label") or kind, "ppf": ppf})
     # stacks ---------------------------------------------------------------
