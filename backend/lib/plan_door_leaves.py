@@ -2253,6 +2253,7 @@ SMEARED_AT = 0.7
 EITHERS = 1.35
 MAY_BE_ANOTHERS = "the width printed near this door may be the one of another door beside it"
 TEXT_NOT_READ = "a length is printed at this door and could not be read as its width"
+MEASURES_MORE = "the dimension at this door does not end at its clear opening, so it is not the door's width"
 
 
 def _widths_drawn(o: Dict[str, Any]) -> List[float]:
@@ -2263,6 +2264,44 @@ def _widths_drawn(o: Dict[str, Any]) -> List[float]:
     return [*each, sum(each), *(math.dist(*w) / ppi for w in o.get("doorways") or [])]
 
 
+#: a dimension measures the clear opening when it is this near the drawn leaves (inches each), and its ends this near their ends
+CLEAR_IN, AT_JAMB_IN = 1.0, 2.5
+
+
+def _ways_of(o: Dict[str, Any]) -> List[Point]:
+    """The directions the door's own doorway may run: from hinge to hinge, as its leaf shuts, or as its doorways do."""
+    spans = [o["hinges"]] if o.get("hinges") else []
+    spans += [w for lf in o["leaves"] if (w := _closed_line(lf))] + list(o.get("doorways") or [])
+    out = [((b[0] - a[0]) / d, (b[1] - a[1]) / d) for a, b in spans if (d := math.dist(a, b)) > 0]
+    # (a leaf with no swing stands square to its wall, or aslant at one of the common angles)
+    for lf in o["leaves"] if not out else ():
+        ux, uy = (lf["b"][0] - lf["a"][0]) / lf["len"], (lf["b"][1] - lf["a"][1]) / lf["len"]
+        out += [(ux * math.cos(a) - uy * math.sin(a), ux * math.sin(a) + uy * math.cos(a)) for a in map(math.radians, (90, 45, 135, 30, 150, 60, 120, 0))]
+    return out
+
+
+def _measures_more(page, o: Dict[str, Any], t: Dict[str, Any], ppi: float) -> bool:
+    """THE TEXT IS A DIMENSION, AND ITS ENDS DO NOT STAND AT THE DOOR'S CLEAR OPENING: they stand at the outside of its frame, at the
+    rough opening, at the ends of its wall. What it measures is then no door's size, however near it comes to one."""
+    from lib import plan_door_sizes as pds
+    # ((2)18" is said of two leaves: a door's own label, and no dimension)
+    drawn = pds.dimension_ends(page, t, ppi, _ways_of(o)) if t.get("box") and t.get("n") is None else []
+    if not drawn:
+        return False
+    one = o["n"] == 2 and abs(t["width"] - o["drawn_in"]) <= CLEAR_IN          # (over one leaf of a pair)
+    # (the clear opening: the leaves as drawn, or the narrowest gap they stand in, the frame being in the wider ones)
+    clear = [o["drawn_in"], *([min(o["gaps"])] if o.get("gaps") else [])]
+    if not one and all(abs(t["width"] - o["n"] * w) > CLEAR_IN * o["n"] for w in clear):
+        return True
+    at = o.get("hinges") or [lf["hinge"] for lf in o["leaves"] if lf.get("hinge")]
+
+    def off(p: Point, ends) -> float:                       # along the line, from the nearer of its ends
+        d = math.dist(*ends)
+        u = ((ends[1][0] - ends[0][0]) / d, (ends[1][1] - ends[0][1]) / d)
+        return min(abs((p[0] - e[0]) * u[0] + (p[1] - e[1]) * u[1]) for e in ends)
+    return bool(at) and all((min if one else max)(off(h, ends) for h in at) > AT_JAMB_IN * ppi for ends in drawn)
+
+
 def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
             tags: Sequence[Dict[str, Any]] = (), page=None) -> None:
     """One printed width to one opening, nearest first (a pair may also carry one width over each leaf, or the width of
@@ -2270,7 +2309,7 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
     names its own door only: it is not also the printed width of a door beside it. A door whose leaf could not be read
     ("unread") competes for the text at it as any other and keeps it from its neighbour; its width is not settled by
     it. A text that is a width in one place and a dimension in the next (3'-0") counts only at a door drawn so wide,
-    and never where a dimension's line and its ends are drawn at it."""
+    never where a dimension's line and its ends are drawn along it, and never where such ends stand off the clear opening."""
     from lib import plan_door_sizes as pds
     sizes, blurred = pds.sheet_sizes(page, boxes) if page is not None else pds.door_sizes(boxes)
 
@@ -2289,6 +2328,7 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
     def at_pair(o, t) -> float:
         """A text that says TWO leaves stands at the middle of the pair's opening, as far from each leaf as it can be."""
         return min(off(o, t["at"]), _seg_dist(t["at"], *o["hinges"]) if t["n"] == 2 == o["n"] and o.get("hinges") else math.inf)
+    more: set = set()                               # the doors at a dimension that measures more than their clear opening
     for i, o in enumerate(found):
         c, here = (int(o["centre"][0] // cell), int(o["centre"][1] // cell)), []
         for k in sorted(k for a in (-1, 0, 1) for b in (-1, 0, 1) for k in grid.get((c[0] + a, c[1] + b), ())):
@@ -2297,7 +2337,8 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
         for d, k in here:
             t = texts[k]
             says = [(t["n"] or 1, t["width"], (k,))]
-            made = (lambda w: t["sure"] or w % 2 != 1 or w in pds.ODD_WIDTHS)      # 5'-10" alone is no two 35" leaves
+            # 5'-10" alone is no two 35" leaves, and 4'-3" no two 25 1/2" ones
+            made = (lambda w: t["sure"] or w % 2 == 0 or w in pds.ODD_WIDTHS)
             if o["n"] == 2 and t["n"] is None:
                 other = sorted((d2, k2) for d2, k2 in here if k2 != k and texts[k2]["n"] is None
                                and texts[k2]["width"] == t["width"])
@@ -2309,6 +2350,9 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
                 near.append((0, d, i, (k,), 1, t["width"]))         # (it says no more than whose text it is)
                 continue
             agree = [x for x in says if x[0] == o["n"] and made(x[1]) and (_drawn_so(x[1], o) if t.get("room") else _agrees(x[1], o))]
+            if agree and page is not None and not o.get("unread") and _measures_more(page, o, t, ppi):
+                more.add(i)
+                continue
             if agree:                       # (a size a room's could be comes after every plain width)
                 near.append((0.5 if t.get("room") else 0, d, i, agree[0][2], agree[0][0], agree[0][1]))
             elif t["sure"] and says[0][1] <= LEAF_IN[1]:
@@ -2362,7 +2406,9 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
             o["why"] = KINDS[o["kind"]][1]
             continue
         if i not in got:
-            if i in smeared:
+            if i in more:
+                o["why"] = MEASURES_MORE
+            elif i in smeared:
                 o["why"] = TEXT_NOT_READ
             else:
                 o["why"], o["unprinted"] = "no width is printed at this door", True
@@ -2397,19 +2443,39 @@ def settle_widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: fl
 WALL_LEAST_IN = 2.5
 
 
-def wall_between(p: Point, o: Dict[str, Any], walls: _Walls) -> bool:
+def wall_between(p: Point, o: Dict[str, Any], walls: _Walls, another: bool = False) -> bool:
     """A wall line stands between the place `p` and the door `o`: across the way to the middle of its leaves AND to the
     middle of its doorway (a label on the far side of a door's own wall still sees the door through its doorway). A wall is
     crossed at its two faces, a wall's thickness apart: one line alone is a closet's rod, a floor's edge or a label's box. A
-    line that runs across the whole of the door's own doorway, in the thickness of its wall, is its sill."""
+    line that runs across the whole of the door's own doorway, in the thickness of its wall, is its sill. `another`: only a wall
+    that the door does not stand in (the next room's), so what stands at the back of its own wall is not parted from it."""
     ppi, weight = walls.ppi, getattr(walls, "leaf_weight", 0.0)
+    at = [*(o.get("hinges") or [lf["hinge"] for lf in o["leaves"] if lf.get("hinge")]), *(q for w in o.get("doorways") or [] for q in w)] \
+        or [q for lf in o["leaves"] for q in (lf["a"], lf["b"])]
 
     def side(u, v, w) -> float:
         return (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
 
     own = [w for w in o.get("doorways") or [] if math.dist(*w) > 0]
+    # (a pair whose doorway was not found shuts from hinge to hinge: a line that ends where it does)
+    shut = [o["hinges"]] if o.get("hinges") and math.dist(*o["hinges"]) > 0 else []
 
     def its_sill(a: Point, b: Point) -> bool:
+        for w0, w1 in shut:
+            wide = math.dist(w0, w1)
+            (sa, ta), (sb, tb) = _along(a, w0, w1), _along(b, w0, w1)
+            if abs(ta - tb) <= 0.05 * math.dist(a, b) and max(abs(ta), abs(tb)) <= WALL_THICK_IN * ppi \
+                    and abs(min(sa, sb)) <= 4.0 * ppi and abs(max(sa, sb) - wide) <= 4.0 * ppi:
+                return True
+        # (and a single door from its hinge: a line as long as the leaf that the wall goes on from at both ends)
+        for lf in o["leaves"] if o["n"] == 1 and not own and not o["sliding"] else ():
+            n, h = math.dist(a, b), lf.get("hinge")
+            if h and abs(n - lf["len"]) <= 4.0 * ppi:
+                (s, t), (_sl, tl) = _along(h, a, b), _along(lf["b"] if h == lf["a"] else lf["a"], a, b)
+                u = ((b[0] - a[0]) / n, (b[1] - a[1]) / n)
+                if min(abs(s), abs(s - n)) <= 4.0 * ppi and abs(t) <= WALL_THICK_IN * ppi and abs(tl - t) >= 0.4 * lf["len"] \
+                        and walls._face(a, (-u[0], -u[1]), weight) and walls._face(b, u, weight):
+                    return True
         for w0, w1 in own:
             wide = math.dist(w0, w1)
             (sa, ta), (sb, tb) = _along(a, w0, w1), _along(b, w0, w1)
@@ -2429,6 +2495,8 @@ def wall_between(p: Point, o: Dict[str, Any], walls: _Walls) -> bool:
             if any(_seg_dist(a, lf["a"], lf["b"]) < 3 * ppi and _seg_dist(b, lf["a"], lf["b"]) < 3 * ppi
                    for lf in o["leaves"]):
                 continue                                # the leaf's own side
+            if another and any(abs(_along(h, a, b)[1]) <= WALL_THICK_IN * ppi for h in at):
+                continue
             if side(p, q, a) * side(p, q, b) < 0 and side(a, b, p) * side(a, b, q) < 0 and not walls.is_dimension(a, b) and not its_sill(a, b):
                 for c, e in faces:
                     (_s, tc), (_r, te) = _along(c, a, b), _along(e, a, b)
