@@ -107,8 +107,9 @@ def _in_process(job_file: str) -> Dict[str, Any]:
     return out
 
 
-def _hand_over(job: Dict[str, Any], fetch, folder: str) -> str:
-    """The job in one file of the reading's own folder; `fetch(page)` opens a page of each file. Raises when it cannot be written."""
+def _hand_over(job: Dict[str, Any], fetch, folder: str, of: str = "plan clash") -> str:
+    """The job in one file of the reading's own folder; `fetch(page)` opens a page of each file. Raises when it cannot be written. `of`: whose
+    job it is, for the log."""
     from lib import plan_page as pp
     paths, words = {}, []
     for page in job["pages"]:
@@ -119,7 +120,7 @@ def _hand_over(job: Dict[str, Any], fetch, folder: str) -> str:
                 paths[fid] = pg.path
                 pg.close()
             except Exception as e:                   # the checks say which drawing could not be opened
-                logger.warning("plan clash: %s not fetched: %r", page.get("file_name"), e)
+                logger.warning("%s: %s not fetched: %r", of, page.get("file_name"), e)
                 paths[fid] = None
         key = pp._words_key(paths[fid], page["page_number"]) if paths[fid] else None
         got = pp._WORDS.get(key)

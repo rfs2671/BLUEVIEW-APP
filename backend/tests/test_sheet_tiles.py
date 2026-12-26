@@ -346,8 +346,16 @@ class Routes(unittest.TestCase):
 
     def test_routes_exist_and_use_the_header_only_dependency(self):
         import server
-        paths = {r.path: r for r in server.api_router.routes if "/sheets" in getattr(r, "path", "")}
+        # the sheets of a file; the sleeve drawing's print file (/sleeve-drawings/all/sheets.pdf) is a plan tool, held to its own rule below
+        paths = {r.path: r for r in server.api_router.routes if "/files/{file_id}/sheets" in getattr(r, "path", "")}
         self.assertTrue(any(p.endswith("/tiles/{z}/{x}/{y}") for p in paths))
+        self.assertGreaterEqual(len(paths), 5)
+        others = {r.path: [d.call for d in r.dependant.dependencies] for r in server.api_router.routes
+                  if "/sheets" in getattr(r, "path", "") and r.path not in paths}
+        self.assertEqual(set(others), {"/api/projects/{project_id}/sleeve-drawings/all/sheets.pdf"})
+        for path, deps in others.items():
+            self.assertIn(server.get_project_admin_user, deps, path)
+            self.assertIn(server.require_project_access, deps, path)
         for r in paths.values():
             deps = [d.call for d in r.dependant.dependencies]
             self.assertIn(server.get_current_user_header_only, deps, r.path)

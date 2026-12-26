@@ -10,6 +10,7 @@ import logging
 import sys
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -113,6 +114,24 @@ class AnotherFileNeverThrowsTheReadingAway(unittest.TestCase):
         async def happens(w, _fid, other):
             await _delete(w, other)
         self.kept(happens)
+
+    def test_a_permit_deleted_while_the_sleeves_are_drawn_in_a_process_of_their_own(self):
+        """With memory to spare the sleeve drawing is made in another process, and the files handed to it are not files the reading used."""
+        from lib import plan_set_health as SH, plan_sleeve_store as SV
+        started = []
+
+        def pool(n):
+            started.append(n)
+            return ThreadPoolExecutor(n)
+
+        async def happens(w, _fid, other):
+            await _delete(w, other)
+        with patch.object(SH, "_memory_headroom_bytes", lambda *a: 64 << 30), patch.object(SH, "_make_pool", pool), \
+                patch.object(SH, "_stop_pool", lambda p, _fine=False: p.shutdown()), \
+                patch.object(SV, "job_of", lambda by_track, *_a: {"tracks": [{"track": "filed", "plumbing": [], "structure": [], "holes": []}],
+                                                                  "pages": [p for _t, ps in by_track for p in ps]}):
+            self.kept(happens)
+        self.assertTrue(started)
 
     def test_a_permit_replaced(self):
         async def happens(w, _fid, other):
