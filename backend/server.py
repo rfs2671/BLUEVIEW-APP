@@ -93014,6 +93014,7 @@ async def tap_missing_tags(project_id: str, body: SpotMissing, current_user=Depe
         check = await db[sc.COLLECTION].find_one({"_id": check["_id"], "project_id": pid}) or check
         groups = (await _floor_parts(pid, g))[0]
         circled = [(s_["x"], s_["y"], x["tag"]) for x in groups for s_ in list(x.get("read_symbols") or []) + psq._counted_yes(x)]
+        circled += [(t_["x"], t_["y"], t_["text"]) for t_ in check.get("widths") or []]      # (a door counted by its width)
         others = [dict(s_, tag=x["tag"], group=x["_id"]) for x in groups for s_ in x.get("spots") or [] if s_.get("answer") != psq.YES]
         places, said, fresh = list(check["places"]), {"added": 0, "reopened": 0, "already": 0}, []
         for x_, y_, box_ in taps:
