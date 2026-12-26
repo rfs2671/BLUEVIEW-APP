@@ -2604,7 +2604,7 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
                         findings.append({"kind": "core", "members": core, "cmp": c, "sheet": sheet, "ppi": arch["ppi"], "lim": lim, "arch": arch,
                                          "floors": sorted({lv for w in core for lv in w["levels"]}, key=_lv_key),
                                          "centre": tuple(np.mean([_centre(w["polygon_a"]) for w in core], axis=0))})
-            if again and (ck[1] or arch.get("ppi")):
+            if again and rs and (ck[1] or arch.get("ppi")):          # a floor of round columns only has nothing here to look for
                 pg = open_page(every[0]["a_sheet"])
                 ppi = ck[1] or arch["ppi"]
                 lim = limits(regs.get(rs[0]["level"]), ppi)
