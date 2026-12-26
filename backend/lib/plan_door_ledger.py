@@ -179,6 +179,13 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
                     if not taken[door[last]]:
                         del taken[door[last]]               # (its door is a door with no tag again)
                 break
+    for k, e in enumerate(entries):                         # (read twice from one print: lib.plan_mark_account.one_place_each)
+        if e.get("again") and k not in doubt:
+            doubt[k] = "again"
+            if door[k] is not None and door[k] >= 0:
+                taken[door[k]] = [j for j in taken[door[k]] if j != k]
+                if not taken[door[k]]:
+                    del taken[door[k]]
     held: Dict[Tuple[Any, ...], List[str]] = defaultdict(list)      # row -> why it is a minimum all the same
     items: List[Dict[str, Any]] = []
 
@@ -238,6 +245,21 @@ def of_sheet(found: Optional[Sequence[Dict[str, Any]]], entries: Sequence[Dict[s
         n = len(ks)
         name([entries[k]["at"] for k in ks], words,
              f"{words} ({n}): {_s(n, 'this mark is', 'these marks are')} drawn as the wall types of this sheet are, with a line to a wall, so "
+             f"{_s(n, 'it is', 'they are')} not in the count of the doors")
+    # ── a mark on the layer of the windows' tags, where its others are on the doors' ──
+    panes: Dict[str, List[int]] = defaultdict(list)
+    for k, e in enumerate(entries):
+        if e.get("window") and k not in doubt:
+            doubt[k] = "window"
+            panes[e["words"]].append(k)
+            if door[k] is not None and door[k] >= 0:        # (it holds no door against its own tag)
+                taken[door[k]].remove(k)
+                if not taken[door[k]]:
+                    del taken[door[k]]
+    for words, ks in sorted(panes.items()):
+        n = len(ks)
+        name([entries[k]["at"] for k in ks], words,
+             f"{words} ({n}): {_s(n, 'this mark stands', 'these marks stand')} on the layer of the window tags, so "
              f"{_s(n, 'it is', 'they are')} not in the count of the doors")
     # ── two entries at one drawn door ──
     twice: Dict[Tuple[Any, ...], List[int]] = defaultdict(list)
@@ -693,6 +715,8 @@ def _why(kind: str, n: int) -> str:
             "view": f"{n} more {_s(n, 'is', 'are')} in a plan that draws a part of the floor again",
             "off": f"{n} more {_s(n, 'stands', 'stand')} outside the plans of this sheet's floors",
             "twice": f"{n} more of the marks may be the second at one door",
+            "again": f"{n} more {_s(n, 'was', 'were')} read from a mark that is counted already",
+            "window": f"{n} more {_s(n, 'is', 'are')} on the layer of the window tags",
             "shared": f"{n} more {_s(n, 'is', 'are')} at a door with another mark too",
             "unread tag": f"{n} more {_s(n, 'door has', 'doors have')} this mark printed in a way that is not read as a tag",
             "frame": f"{n} more {_s(n, 'door has a tag', 'doors have tags')} that could not be read",

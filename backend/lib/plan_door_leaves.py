@@ -1310,20 +1310,26 @@ def _read_openings(page, boxes: Sequence[Any], ppi: float) -> List[Dict[str, Any
     # A LEAF ALONE is a door off the door layer when a swing is drawn round it, or it stands open in a wall gap
     alone = [lf for lf in rest if layers or lf["hinge"]
              or gaps_of({"leaves": [lf], "sliding": False}, walls, weight)]
-    # (at the end of a wall drawn as one heavy stroke no opening can be measured: a leaf there with its own width printed
-    # at it is no nothing, and is named)
-    if not layers and (heavy := [(a, b) for a, b, w, _n in walls.segs if HEAVY_IN * ppi <= w < math.inf]):
+    by_words: List[Dict[str, Any]] = []
+    # (at the end of a wall drawn as one heavy stroke no opening can be measured, and at another its jambs may not be read: a leaf
+    # at a wall's end with its own width printed at it is no nothing, and is named)
+    if not layers and (heavy := [(a, b) for a, b, w, n in walls.segs if HEAVY_IN * ppi <= w < math.inf or w >= weight and n >= 12.0 * ppi]):
         from lib import plan_door_sizes as pds
         said = [t for t in pds.sheet_sizes(page, boxes)[0] if t["sure"] and not t.get("room")]
-        alone += [lf for lf in rest if not any(lf is x for x in alone) and any(
+        by_words = [lf for lf in rest if not any(lf is x for x in alone) and any(
             abs(t["width"] - lf["len"] / ppi) <= AGREE_IN and _seg_dist(t["at"], lf["a"], lf["b"]) <= SMEARED_AT * lf["len"] for t in said)
             and any(math.dist(p, e) <= 7.0 * ppi for p in (lf["a"], lf["b"]) for s in heavy for e in s)]
+        alone += by_words
     walls.loose = [lf for lf in rest if not any(lf is x for x in alone)]
     groups += [(g, {"kind": k}) for g, k in together] + [([lf], {}) for lf in alone]
     out = [_opening(g, ppi, **how) for g, how in groups]
     for o in out:
         if o["n"] == 1 and any(o["leaves"][0] is lf for lf in halves):
             o["half"] = True
+        if o["n"] == 1 and any(o["leaves"][0] is lf for lf in by_words) \
+                and not any(HEAVY_IN * ppi <= s[2] < math.inf and math.dist(p, e) <= 7.0 * ppi for lf in o["leaves"] for p in (lf["a"], lf["b"])
+                            for s in walls.segs for e in s[:2]):
+            o["by_words"] = True
         if o["kind"] is None and not o["sliding"] and o["n"] == 2 \
                 and abs(o["leaves"][0]["len"] - o["leaves"][1]["len"]) > UNEVEN_IN * ppi:
             o["kind"] = "uneven"                            # one wide leaf and one narrow: no pair of any one width
@@ -2655,11 +2661,18 @@ def _is_one_line(a: Point, b: Point, walls: _Walls, weight: float) -> bool:
 STARTS_PT, POINTS_AT_IN = 3.0, 8.0
 
 
+def learn_weight(page, found: Sequence[Dict[str, Any]], ppi: float) -> None:
+    """On a sheet whose leaves are all single lines no leaf's weight was read: a leader is told from a wall by the weight of these."""
+    walls = _walls_of(page, ppi)
+    its = sorted(w for o in found for lf in o["leaves"] if not getattr(walls, "leaf_weight", 0.0) and (w := _weight_of(lf, walls)) > 0)
+    walls.line_weight = 0.95 * its[len(its) // 2] if its else 0.0
+
+
 def _leader_lines(page, ppi: float):
     """Every line that may be a leader's, and their ends by cell: drawn lighter than a door, or on the tags' own layer,
     or one line alone (a wall and a leaf have two faces). Read once a page."""
     walls = _walls_of(page, ppi)
-    weight = getattr(walls, "leaf_weight", 0.0)
+    weight = getattr(walls, "leaf_weight", 0.0) or getattr(walls, "line_weight", 0.0)
     kept = getattr(page, "_door_leaders", None)
     if kept is None or kept[0] is not page.drawings or kept[1] != (ppi, weight):
         lines: List[Tuple[Point, Point, bool]] = []
@@ -2738,6 +2751,18 @@ def _leaves_tag(page, t: Dict[str, Any], ppi: float) -> List[Tuple[int, Point]]:
     return out
 
 
+def line_ends(page, t: Dict[str, Any], ppi: float, steps: int = 3) -> List[Point]:
+    """The far end of every line that starts at the tag's outline, and of every line that goes on from such an end, `steps` lines long."""
+    lines, grid, _walls, _weight = _leader_lines(page, ppi)
+    at, gone, out = _leaves_tag(page, t, ppi), set(), []
+    for _step in range(steps):
+        gone |= {k for k, _f in at}
+        out += [f for _k, f in at]
+        at = [(m, b if math.dist(a, f) <= 1.0 else a) for _k, f in at for m in grid.get((int(f[0] // 32), int(f[1] // 32)), ())
+              if m not in gone for a, b in (lines[m][:2],) if min(math.dist(a, f), math.dist(b, f)) <= 1.0]
+    return out
+
+
 def has_leader(page, tags: Sequence[Dict[str, Any]], ppi: float) -> bool:
     return any(_leaves_tag(page, t, ppi) for t in tags)
 
@@ -2792,26 +2817,60 @@ def led(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], p
 
 #: a leader to a wall is no longer than this (inches), and ends this near the wall's face (points)
 TO_WALL_IN, ON_WALL_PT = 72.0, 1.5
+#: a leader that ends this near a doorway or a leaf (inches) ends on it
+ON_IT_IN = 2.0
 
 
-def led_to_a_wall(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float) -> List[int]:
+def _runs_through(e: Point, f: Point, c: Point, found: Sequence[Dict[str, Any]], walls: _Walls, weight: float, ppi: float) -> bool:
+    """The line from `e`, which points at `c`, crosses both faces of a wall on its way to `f`, and at no door's leaf or doorway."""
+    n = math.dist(e, f)
+    if n <= 0 or n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0:
+        return False
+    u = ((f[0] - e[0]) / n, (f[1] - e[1]) / n)
+    at = []
+    for a, b, w, m in walls.near(((e[0] + f[0]) / 2, (e[1] + f[1]) / 2), n / 2):
+        across = ((b[0] - a[0]) * u[1] - (b[1] - a[1]) * u[0])
+        if w < weight or m < 18.0 * ppi or abs(across) < 0.87 * m:
+            continue
+        s = ((a[0] - e[0]) * (b[1] - a[1]) - (a[1] - e[1]) * (b[0] - a[0])) / (u[0] * (b[1] - a[1]) - u[1] * (b[0] - a[0]))
+        x = (e[0] + s * u[0], e[1] + s * u[1])
+        if -1.0 <= s <= n + ON_WALL_PT and _seg_dist(x, a, b) <= 1.0:
+            at.append((s, x))
+    return any(WALL_LEAST_IN * ppi <= t - s <= WALL_THICK_IN * ppi and not any(_at_door(o, x, ppi) <= ON_IT_IN * ppi for o in found)
+               for s, x in at for t, _y in at)
+
+
+def led_to_a_wall(page, found: Sequence[Dict[str, Any]], tags: Sequence[Dict[str, Any]], ppi: float, beside: bool = False) -> List[int]:
     """A LEADER THAT ENDS IN A WALL SAYS THE TAG IS THE WALL'S (its type), not a door's: the places in `tags` of those that stand in
     no doorway and have one line, and one only, that leaves them: it points at the tag's middle, runs from its outline across to a
-    wall's face, and ends at no door."""
+    wall's face, and ends at no door. `beside` (for tags in an outline that no door's tag has): such a line that ends in the wall right
+    beside a door's doorway too, and one of several lines, where it runs in at one face of the wall and out at the other."""
+    near = ON_IT_IN if beside else POINTS_AT_IN
     lines, _grid, walls, weight = _leader_lines(page, ppi)
     out = []
     for j, t in enumerate(tags):
         c, off = (t["x"], t["y"]), _leaves_tag(page, t, ppi)
-        if len(off) != 1 or any(_at_door(o, c, ppi) <= POINTS_AT_IN * ppi for o in found):
+        if not beside and (len(off) != 1 or any(_at_door(o, c, ppi) <= near * ppi for o in found)):
+            continue
+        if beside and any(_runs_through(e, f, c, found, walls, weight, ppi) for k, f in off
+                          for e in (max(lines[k][:2], key=lambda p: math.dist(p, f)),)):
+            out.append(j)
+            continue
+        if len(off) != 1:
             continue
         for k, f in off:
             e = max(lines[k][:2], key=lambda p: math.dist(p, f))
             n = math.dist(e, f)
             u = ((f[0] - e[0]) / n, (f[1] - e[1]) / n)
-            if n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0 or any(_at_door(o, f, ppi) <= POINTS_AT_IN * ppi for o in found):
+            if n > TO_WALL_IN * ppi or abs(_along(c, e, f)[1]) > 2.0 or any(_at_door(o, f, ppi) <= near * ppi for o in found):
                 continue
-            faces = [(a, b) for a, b, w, m in walls.near(f, WALL_THICK_IN * ppi) if w >= weight and m >= 18.0 * ppi
-                     and abs((b[0] - a[0]) * u[0] + (b[1] - a[1]) * u[1]) <= 0.5 * m]
+            its = [(a, b, w) for a, b, w, m in walls.near(f, WALL_THICK_IN * ppi) if w >= weight and m >= 18.0 * ppi
+                   and abs((b[0] - a[0]) * u[0] + (b[1] - a[1]) * u[1]) <= 0.5 * m]
+            faces = [(a, b) for a, b, _w in its]
+            # (a wall drawn as one stroke as thick as the wall: its face is half the stroke off)
+            if any(w >= WALL_LEAST_IN * ppi and abs(_seg_dist(f, a, b) - w / 2) <= ON_WALL_PT for a, b, w in its):
+                out.append(j)
+                break
             at = [w for w in faces if _seg_dist(f, *w) <= ON_WALL_PT]
             if any(WALL_LEAST_IN * ppi <= abs(_along(f, *w)[1]) <= WALL_THICK_IN * ppi and _seg_dist(f, *w) <= (WALL_THICK_IN + 1) * ppi
                    and abs((w[1][0] - w[0][0]) * (v[1][1] - v[0][1]) - (w[1][1] - w[0][1]) * (v[1][0] - v[0][0])) <= 0.07 * math.dist(*w) * math.dist(*v)

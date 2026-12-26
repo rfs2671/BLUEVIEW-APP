@@ -143,12 +143,13 @@ def _under_a_name(size: Sequence[Any], names: Sequence[Any]) -> bool:
     return False
 
 
-def named_there(boxes: Sequence[Any], outline: Sequence[float]) -> bool:
-    """A name is written right over or right under this outline: the number in it is that room's."""
+def named_there(boxes: Sequence[Any], outline: Sequence[float], entry: bool = False) -> bool:
+    """A name is written right over or right under this outline: the number in it is that room's. `entry`: the name may be ENTRY,
+    which is a room's and a door's (for a number that is in no tag)."""
     x0, y0, x1, y1 = outline
     for w in boxes:
         t = str(w[0]).strip().upper()
-        if not _NAME.match(t) or len(t) < 3 or _DOOR_WORD.match(t):
+        if not _NAME.match(t) or len(t) < 3 or _DOOR_WORD.match(t) and not (entry and t == "ENTRY"):
             continue
         tall = max(min(w[3] - w[1], w[4] - w[2]), 1.0)
         if min(w[3], x1) - max(w[1], x0) > 0 and -0.3 * tall <= max(y0 - w[4], w[2] - y1) <= 1.0 * tall:

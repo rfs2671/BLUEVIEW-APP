@@ -390,18 +390,21 @@ def test_a_mark_that_stands_on_a_door_is_its_tag_whatever_the_other_tags_look_li
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_letter_that_stands_beside_a_door_and_not_on_it_is_not_its_tag(mode, tmp_path):
-    """A letter past the jamb, by the wall: another thing's. The door's own printed width counts it."""
+def test_a_letter_that_stands_beside_a_door_and_not_on_it_is_not_settled(mode, tmp_path):
+    """A letter past the jamb, by the wall. That it stands beside the door says neither that it is its tag nor that it is another
+    thing's: type A and the doors counted by their printed width are both "at least", and the letter is named."""
     s = Sheet(mode)
     _place(s, [lambda: (s.door(36), s.box(18, 24, "A", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "B", shape="circle"))] * 3
            + [lambda: (s.door(36, '36"'), s.text(-22, 16, "A", 7))] * 2)
     got = Read(s.read(tmp_path), [_marks(A=36, B=30)])
-    assert _sure(got, "Type A door") == 3 and _sure(got, "Type B door") == 3, (got.order, got.left)
+    assert _sure(got, "Type A door") is None and _least(got, "Type A door") == 3, (got.order, got.left)
+    assert _sure(got, "Type B door") == 3 and _said(got, "A (2)") and _sure(got, W36) is None, (got.order, got.left)
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_number_in_a_diamond_in_the_swing_is_not_the_doors_where_door_tags_are_circles(mode, tmp_path):
-    """Doors 1 and 2 in circles; a door with its width printed and, in its swing, a wall type's 1 in a diamond."""
+def test_a_number_in_a_diamond_in_the_swing_is_not_counted_where_door_tags_are_circles(mode, tmp_path):
+    """Doors 1 and 2 in circles; a door with its width printed and, in its swing, a 1 in a diamond with no line to a wall: it is not
+    counted as a door 1, and that it looks unlike the others does not settle it."""
     s = Sheet(mode)
 
     def other():
@@ -411,27 +414,29 @@ def test_a_number_in_a_diamond_in_the_swing_is_not_the_doors_where_door_tags_are
     _place(s, [lambda: (s.door(36), s.box(18, 24, "1", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "2", shape="circle"))] * 3
            + [other])
     got = Read(s.read(tmp_path), [_marks(**{"1": 36, "2": 30})])
-    assert _sure(got, "Type 1 door") == 3 and _sure(got, "Type 2 door") == 3, (got.order, got.left)
+    assert _sure(got, "Type 1 door") is None and _least(got, "Type 1 door") == 3, (got.order, got.left)
+    assert _sure(got, "Type 2 door") == 3 and _said(got, "1 (1): "), (got.order, got.left)
     assert not _said(got, "1 (1): the door at this tag"), got.left
 
 
-def test_a_number_in_an_outline_that_stands_on_door_after_door_is_the_doors():
-    """The same box on three doors and one elsewhere is the doors'; on one door and three walls it is the walls'."""
-    from unittest import mock
+@pytest.mark.parametrize("doors, walls, theirs", [(3, 1, True), (1, 3, False)])
+def test_a_number_in_an_outline_that_stands_on_door_after_door_is_the_doors(doors, walls, theirs, tmp_path):
+    """The door tags are circles. The same diamond on three doors and one elsewhere is a door's tag too; on one door and at three
+    walls it is not shown to be."""
+    s = Sheet("")
 
-    from lib import plan_plan_tags as ppt
-    doors = [{"tags": [], "at": (100.0 * k, 0.0)} for k in range(3)]
-
-    def look(places):
-        found = [dict(d) for d in doors]
-        marks = [{"text": "1", "x": x, "y": y, "look": "look 0", "strange": 0} for x, y in places]
-        with mock.patch.object(ppt, "_printed_marks", return_value=marks), mock.patch.object(ppt.dl, "_reach", return_value=0.0), \
-                mock.patch.object(ppt.dl, "on_the_door", side_effect=lambda o, p, _ppi: math.dist(o["at"], p) < 5):
-            ppt._last_look(None, found, found, ["1"], [], [], 1.0)
-        return [o.get("text_marks") for o in found]
-    assert look([(0, 0), (100, 0), (200, 0), (900, 0)]) == [["1"]] * 3
-    assert look([(0, 0), (700, 0), (800, 0), (900, 0)]) == [None] * 3
-    assert look([(0, 0)]) == [None] * 3
+    def diamond(door):
+        if door:
+            s.door(36)
+        else:
+            s.wall(-30, 60)
+        s.outline([(9, 24), (18, 15), (27, 24), (18, 33)], "note")
+        s.text(18, 24, "1", 7)
+    _place(s, [lambda: (s.door(36), s.box(18, 24, "1", shape="circle"))] * 3 + [lambda: (s.door(30), s.box(15, 24, "2", shape="circle"))] * 3
+           + [lambda: diamond(True)] * doors + [lambda: diamond(False)] * walls)
+    got = Read(s.read(tmp_path), [_marks(**{"1": 36, "2": 30})])
+    assert _sure(got, "Type 1 door") is None and _sure(got, "Type 2 door") == 3, (got.order, got.left)
+    assert bool(_said(got, f"1 ({doors}): the door at ")) == theirs, got.left
 
 
 # ── 6. two tags that touch ───────────────────────────────────────────────────
