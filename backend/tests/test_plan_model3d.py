@@ -548,7 +548,7 @@ class Refusals(unittest.TestCase):
         lv["payload"]["levels"] = lv["payload"]["levels"][:3]       # the roof mark is gone: no top for FLOOR_3
         m = build(level=lv)
         self.assertFalse([e for e in m["elements"] if e["level"] == "FLOOR_3"])
-        self.assertTrue([r for r in m["refused"] if "no level mark" in r["why"]])
+        self.assertTrue([r for r in m["refused"] if "no height was read on the drawings for the 3rd floor" in r["why"]])
 
     def test_a_below_slab_stack_and_a_refused_placement_are_listed(self):
         def mut(W, S, K, A):

@@ -1151,7 +1151,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             return None
         if level not in lv["levels"]:
             refused.add(kind, _rid(row), sheet, level,
-                        f"no level mark is printed for {level} (or none above it)", what)
+                        f"no height was read on the drawings for the {level_words(level).lower()} and the level above it", what)
             return None
         reg = regs.get(pid or "")
         if reg is None:
@@ -1741,7 +1741,9 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
     {"shown": [{"level", "label"}], "missing": [{"level", "label", "why"}],
      "note": str | None}. Levels bottom to top, as the marks print them. A
     level with no element and no row that names it is missing because no plan
-    of it was read; one whose rows were all refused says that refusal."""
+    of it was read; one whose rows were all refused says the refusal of most of
+    them. A floor whose plan WAS read and whose height was not is missing too: a
+    building shown from its 2nd floor up says where its first floor is."""
     drawn = {e.get("level") for e in elements if e.get("level")}
     items = [(tok, info["bottom"], None, level_words(tok)) for tok, info in lv["levels"].items()
              if tok in drawn or not info.get("datum")]            # a mark that is only a height is no missing floor
@@ -1749,6 +1751,12 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
     items += [(u["name"], u["bottom"], "no plan of this level was read: the drawings print its height, "
                                        "but no sheet for it has been read into the model",
                str(u["name"]).title()) for u in lv.get("unplaced") or []]
+    known = {it[0] for it in items} | drawn
+    low = min((_level_key(t) for t in lv["levels"]), default=(9, 0))
+    for tok in sorted({i["level"] for i in refused_items if i.get("level") and not i.get("drawn")} - known, key=_level_key):
+        if _level_key(tok)[0] == 8:                             # no floor of a building: the pipes under the slab
+            continue
+        items.append((tok, (-1e6 if _level_key(tok) < low else 1e6) + 100 * _level_key(tok)[0] + _level_key(tok)[1], None, level_words(tok)))
     ordered = sorted(items, key=lambda it: it[1])
     shown, missing = [], []
     for tok, _bottom, fixed_why, lab in ordered:
@@ -1758,10 +1766,13 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
         if fixed_why is not None:
             missing.append({"level": tok, "label": lab, "why": fixed_why})
             continue
-        whys = sorted({str(i["why"]) for i in refused_items if i.get("level") == tok and i.get("why")})
+        whys: Dict[str, int] = defaultdict(int)
+        for i in refused_items:
+            if i.get("level") == tok and i.get("why") and not i.get("drawn"):
+                whys[str(i["why"])] += int(i.get("n") or 1)
         bad = [r for r in regs if r.get("level") == tok and not r.get("usable") and not r.get("is_base")]
         if whys:
-            why = whys[0] if len(whys) == 1 else "; ".join(whys[:2])
+            why = min(whys, key=lambda w: (-whys[w], w))
         elif bad:
             why = "the sheet does not register to the base plan: " + str(bad[0].get("refused") or "refused")
         else:
@@ -1773,7 +1784,7 @@ def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: 
         names = [m["label"] for m in missing]
         lst = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
         note = (f"The drawings show {'these floors, but they are' if len(names) > 1 else 'this floor, but it is'} not in this model: {lst}. "
-                "Only the floors shown could be read from the plans.")
+                "Only the floors shown could be drawn from the plans.")
     return {"shown": shown, "missing": missing, "note": note}
 
 
@@ -2158,6 +2169,24 @@ def level_pages(rows: Iterable[dict]) -> Dict[Tuple[str, str], dict]:
     return out
 
 
+def _through_a_floor(r: dict, page: dict, held: Sequence[Tuple[dict, dict]], lay: Callable[[dict, dict], dict], ppi: Optional[float]) -> dict:
+    """The registration again where the base plan holds too little of this floor to say its place by itself (a cellar filled with
+    hatching under ten floors of apartments): the floor is laid on the nearest floor that is proven on the base plan. Used only when that
+    one is proven too and both lead to the place this sheet's own count on the base plan came to (plan_align.SISTER_IN); else as it was. A
+    sheet that is drawn another way round is never settled so."""
+    from lib import plan_align as AL
+    if r.get("turned") or r.get("dx") is None or not held or not ppi:
+        return r
+    floor, on_base = held[-1]
+    got = lay(floor, page)
+    if not (got.get("usable") and got.get("independently_confirmed") is True):
+        return r
+    dx, dy = on_base["dx"] + got["dx"], on_base["dy"] + got["dy"]
+    if max(abs(dx - r["dx"]), abs(dy - r["dy"])) > AL.SISTER_IN * ppi:
+        return r
+    return dict(got, dx=dx, dy=dy, through=floor.get("sheet_number"))
+
+
 def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
                       project_id: str, company_id: Optional[str]) -> List[dict]:
     """THE PASS STEP: for each track, load each level's architectural plan
@@ -2202,7 +2231,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
             continue
         base = pgs[0]
         try:
-            bsheet = sheet_of(base)
+            sheet_of(base)
         except Exception as e:
             why = sheet_failed([], base, "level", e)
             out.extend(_reg_row(t, p, None, False, refused=why, project_id=project_id,
@@ -2210,9 +2239,15 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
             continue
         out.append(_reg_row(t, base, base, True, usable=True, dx=0.0, dy=0.0,
                             project_id=project_id, company_id=company_id))
+        lay = lambda a, b: AL.checked_shift(sheet_of(a), sheet_of(b), census=PS.register_offset, keep_arch=True, floors=True, picture=True)  # noqa: E731
+        held: List[Tuple[dict, dict]] = []                      # the floors proven on the base plan itself, lowest first
         for p in pgs[1:]:
             try:
-                r = AL.checked_shift(bsheet, sheet_of(p), census=PS.register_offset, keep_arch=True, floors=True, picture=True)     # the base is read once
+                r = lay(base, p)                                # the base is read once
+                if r.get("usable") and r.get("independently_confirmed") is True:
+                    held.append((p, r))
+                elif not r.get("usable"):
+                    r = _through_a_floor(r, p, held, lay, AL._lazy(sheet_of(p)["pt_per_in"]))
             except Exception as e:                  # one plan never sinks the step
                 out.append(_reg_row(t, p, base, False, refused=sheet_failed([], p, "level", e),
                                     project_id=project_id, company_id=company_id))
@@ -2785,6 +2820,7 @@ def _reg_row(track, page, base, is_base, *, usable=False, dx=None, dy=None, reg=
             "anchors": reg.get("anchors"), "best_peak_anchors": reg.get("best_peak_anchors"),
             "second_peak_anchors": reg.get("second_peak_anchors"), "margin": reg.get("margin"),
             "anchor_fraction": reg.get("anchor_fraction"), "rms_in": reg.get("rms_in"),
+            **({"through": reg["through"]} if reg.get("through") else {}),        # the floor it was laid on, itself proven on the base plan
             **({"position_not_proven": not_proven(reg)} if usable and not is_base and not_proven(reg) else {}),
             "refused": refused}
 

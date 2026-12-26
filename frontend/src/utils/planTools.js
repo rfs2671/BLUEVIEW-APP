@@ -482,6 +482,7 @@ const REASON_RULES = [
   [/no single scale|prints no scale|sheet's scale|no length can be stated/i, 'One clear scale could not be found on the drawings, so lengths could not be worked out.'],
   [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
   [/names no level|does not name one level|printed title/i, 'It could not be worked out which floor a drawing is.'],
+  [/no height was read on the drawings for/i, 'No height could be read on the drawings for this floor and the one above it, so it is not drawn.'],
   [/no level mark is printed for|no level elevation is printed/i, 'A height for one of the floors could not be found on the drawings.'],
   [/no stored registration|does not register|registration to the (?:base|roof)|not placed(?!.*may show another version of this floor)|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
   [/is not used, because [^;]*may show another version of this floor/i, (m) => otherVersions(m.input)],

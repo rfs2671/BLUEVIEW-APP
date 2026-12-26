@@ -16,7 +16,7 @@ import math
 import os
 import re
 from collections import defaultdict, deque
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -765,23 +765,28 @@ def peak_census(A, B, span_pt: float = 360.0, radius_in: float = 1.0,
 TILT_MAX_DEG = 0.1
 
 
-def line_direction(segs) -> Optional[float]:
-    """The direction (degrees, 0 to 90) most of a drawing's line length runs in, or square to; None when no direction leads."""
+def line_directions(segs) -> List[float]:
+    """The directions (degrees, 0 to 90; square to it is the same) that each hold a quarter of a drawing's line length, the longest
+    first; none when no direction leads. A plan filled with slanted hatching has two: its hatching's and its walls'."""
     s = np.asarray(segs if segs is not None else (), dtype=float).reshape(-1, 4)
     d = s[:, 2:] - s[:, :2]
     ln = np.hypot(d[:, 0], d[:, 1])
     ok = ln >= 6.0                              # a short stroke's direction is its rounding
     if int(ok.sum()) < 20:
-        return None
+        return []
     ang, w = np.degrees(np.arctan2(d[ok, 1], d[ok, 0])) % 90.0, ln[ok]
     h = np.bincount(np.rint(ang / 0.05).astype(int) % 1800, weights=w, minlength=1800)
     near = h + np.roll(h, 1) + np.roll(h, -1)
-    k = int(np.argmax(near))
-    if near[k] < 0.25 * w.sum():
-        return None
-    off = (ang - k * 0.05 + 45.0) % 90.0 - 45.0
-    m = np.abs(off) <= 0.1
-    return float((k * 0.05 + np.average(off[m], weights=w[m])) % 90.0)
+    out: List[float] = []
+    for _ in range(4):
+        k = int(np.argmax(near))
+        if near[k] < 0.25 * w.sum():
+            break
+        off = (ang - k * 0.05 + 45.0) % 90.0 - 45.0
+        m = np.abs(off) <= 0.1
+        out.append(float((k * 0.05 + np.average(off[m], weights=w[m])) % 90.0))
+        near[(k + np.arange(-20, 21)) % 1800] = 0.0         # the next one is another direction, a degree away or more
+    return out
 
 
 def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = None,
@@ -875,8 +880,8 @@ def register_offset(arch: dict, other: dict, *, coarse_pt: Optional[float] = Non
     elif how and not refused and not LU.clearly_more(bn, wn):
         out["hand_open"] = True                     # the one thing that is open (plan_align.checked_shift, `picture`)
         refused.append(f"which way round the sheet is drawn is not proven: {bn} anchors as drawn, {wn} when it is {how}")
-    ta, tb = line_direction(arch.get("segs")), line_direction(other.get("segs"))
-    if ta is not None and tb is not None and abs((ta - tb + 45.0) % 90.0 - 45.0) > TILT_MAX_DEG:
+    ta, tb = line_directions(arch.get("segs")), line_directions(other.get("segs"))
+    if ta and tb and all(abs((a - b + 45.0) % 90.0 - 45.0) > TILT_MAX_DEG for a in ta for b in tb):
         turned = turned or "turned by a few degrees"
     if turned:
         out.pop("hand_open", None)

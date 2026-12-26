@@ -416,6 +416,7 @@ const CENSUS = [
   'no element could be placed: 3 wall on A-101: the sheet\'s title names no level',
   'the sheet\'s title names no level',
   'no level mark is printed for FLOOR_9 (or none above it)',
+  'no height was read on the drawings for the 1st floor and the level above it',
   'this sheet has no stored registration to the base plan',
   'the sheet does not register to the base plan: refused',
   'the sheet prints no single scale',
