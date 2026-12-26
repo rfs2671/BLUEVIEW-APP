@@ -826,6 +826,9 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             fl["reason"] = other + (f"; the structural read also skipped {_n(k_skip, 'outline')} it could not measure "
                                     f"({'; '.join(whys)})" if k_skip else "")
         elif k_skip:
+            # THE COLUMNS READ ARE THERE whatever the outlines nobody could measure turn out to be: the floor's number is
+            # "at least" those, never nothing (2026-12-26)
+            fl["least"] = f"{_n(k_skip, 'outline')} the app could not measure {'is' if k_skip == 1 else 'are'} not in it"
             k_q = len({e.get("unit") for e in fl["skipped"]})
             fl["reason"] = (f"the structural read skipped {_n(k_skip, 'outline')} it could not measure ({'; '.join(whys)}): "
                             f"structural columns may be missing from the read" +

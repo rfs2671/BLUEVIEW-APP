@@ -131,6 +131,7 @@ from lib import plan_empty
 from lib import plan_registration as reg
 from lib import plan_words as _W
 from lib.plan_align import position_basis, position_words
+from lib.plan_dates import local_day
 from lib.plan_parts import wall_words
 from lib.plan_sheet import PT_PER_INCH
 
@@ -2521,7 +2522,7 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if fail is not None:
         ft, ct = _when(fail.get("failed_at")), _when((summ or {}).get("computed_at"))
         if summ is None or (ft and (ct is None or ft > ct)):
-            day = str(fail.get("failed_at") or "")[:10]
+            day = local_day(fail.get("failed_at")) or str(fail.get("failed_at") or "")[:10]
             tail = "; the earlier list is out of date" if summ is not None else ""
             return {"status": "not_ready", "reason": f"the last pass on {day} could not compare plumbing "
                     f"with structure: {failure_words(fail.get('reason'))}{tail}", "failed_at": fail.get("failed_at"),
@@ -2835,7 +2836,7 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     ws.append([f"{FLAG_LABEL}; never a pass or fail. File made {generated}".strip()])
     ca = payload.get("computed_at")
     ws.append([(payload.get("reason") or "") if payload.get("status") != "ready" else
-               f"List made on {str(ca)[:10]}. "
+               f"List made on {local_day(ca) or str(ca)[:10]}. "
                + close_line((payload.get("summary") or {}).get("sensitivity"))])
     ws.append([])
     head = ["Status", "Drawings", "Level", "Where", "A", "B", "Overlap (in)", "Drawings line up within (in)", "Note"]

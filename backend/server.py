@@ -73539,6 +73539,7 @@ SHEET_TILES_OFF = os.environ.get("SHEET_TILES_OFF", "").strip().lower() in ("1",
 SHEET_TILE_IDLE_SECONDS = 5
 _SHEET_TILE_WORKER_TASK = None
 _PLAN_WARM_TASK = None
+_PLAN_LIBRARIES_TASK = None
 
 
 async def get_current_user_header_only(
@@ -90845,8 +90846,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
                                   summary["count_failed"])
     except asyncio.CancelledError as e:     # the server shutting down, or the time limit
         if job.get("timed_out"):
-            e = RunTookTooLong(
-                f"This reading ran for more than {int(_run_time_limit() // 60)} minutes and was stopped.")
+            e = RunTookTooLong(job["timed_out"])
         tracker.finish(FAILED, error=e, summary={"reason": str(e)} if job.get("timed_out") else None)
         raise
     except Exception as e:
@@ -90929,9 +90929,14 @@ async def _run_beat(jid: str, slot: str) -> None:
             logger.warning("plan run %s: lease not renewed: %r", jid, e)
 
 
-#: A reading or question preparation running longer than this is stopped. The
-#: longest full reading measured took about 25 minutes.
-RUN_TIME_LIMIT_SECONDS = 90 * 60
+#: A HUNG RUN IS ONE THAT DOES NOT GET FURTHER, not one that is long. A ten-story set takes about two hours to read (7,410 s
+#: measured 2026-12-25) and was stopped at 90 minutes, every time, with nothing kept. So a run is stopped when it has not
+#: finished a sheet, a stage or a part of one for RUN_STILL_LIMIT_SECONDS (every long step says how far it is:
+#: lib.plan_pass_progress), and in any case after RUN_TIME_LIMIT_SECONDS.
+RUN_STILL_LIMIT_SECONDS = 90 * 60
+RUN_TIME_LIMIT_SECONDS = 8 * 60 * 60
+#: how often a run is looked at while it goes on
+RUN_LOOK_SECONDS = 30
 #: how long a stopped run is given to end before the queue goes on without it
 RUN_STOP_SECONDS = 30
 
@@ -90944,13 +90949,20 @@ def _run_time_limit() -> float:
         return RUN_TIME_LIMIT_SECONDS
 
 
+def _run_still_limit() -> float:
+    try:
+        return float(os.environ.get("PLAN_RUN_STILL_LIMIT_SECONDS", "").strip() or RUN_STILL_LIMIT_SECONDS)
+    except ValueError:
+        return RUN_STILL_LIMIT_SECONDS
+
+
 class RunTookTooLong(Exception):
     pass
 
 
 async def _run_capped(job: dict) -> Tuple[str, Optional[str]]:
-    """The run, stopped after _run_time_limit so that one hung run does not
-    hold every company's.
+    """The run, stopped when it does not get further for _run_still_limit, or after _run_time_limit, so that one hung run
+    does not hold every company's. (The questions say nothing while they are made: they have the shorter time in all.)
 
     STOPPED, NOT KILLED. Cancelling ends the run where it waits: no later step
     starts and nothing more is written. A step already working in a thread
@@ -90959,16 +90971,28 @@ async def _run_capped(job: dict) -> Tuple[str, Optional[str]]:
     kind, pid = job["kind"], job["project_id"]
     task = asyncio.create_task(
         _run_reading(pid, job) if kind == "read" else _run_questions(pid))
+    began = _monotonic()
+
+    def left() -> float:
+        ran = _monotonic() - began
+        tracker = _GLYPH_PASS_PROGRESS.get(pid) if kind == "read" else None
+        still = min(ran, tracker.still_for()) if tracker is not None else ran
+        return min(_run_time_limit() - ran, _run_still_limit() - still)
     try:
-        done, _ = await asyncio.wait({task}, timeout=_run_time_limit())
+        done: set = set()
+        while not done and (wait_for := left()) > 0:
+            done, _ = await asyncio.wait({task}, timeout=min(wait_for, RUN_LOOK_SECONDS))
     except asyncio.CancelledError:          # the server shutting down
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         raise
     if done:
         return task.result()
-    logger.error("plan run %s ran longer than %ss and is stopped", job["_id"], _run_time_limit())
-    job["timed_out"] = True
+    ran = _monotonic() - began
+    job["timed_out"] = (f"This reading ran for more than {int(_run_time_limit() // 60)} minutes and was stopped."
+                        if ran >= _run_time_limit() else
+                        f"This reading did not get any further for {int(_run_still_limit() // 60)} minutes and was stopped.")
+    logger.error("plan run %s is stopped after %ds: %s", job["_id"], ran, job["timed_out"])
     task.cancel()
     await asyncio.wait({task}, timeout=RUN_STOP_SECONDS)
     return "failed", RunTookTooLong.__name__
@@ -91568,6 +91592,10 @@ async def _spot_current_items(pid: str) -> Tuple[List[dict], Dict[Tuple[str, str
     return items, page_of, files
 
 
+#: local path -> the fetch under way
+_SPOT_PDF_FETCH: Dict[str, Any] = {}
+
+
 async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str:
     """The drawing file on this server's disk (fetched once per content hash)."""
     import tempfile as _tf
@@ -91589,11 +91617,26 @@ async def _spot_pdf(files: Dict[str, dict], file_id: str, file_hash: Any) -> str
                 import hashlib
                 if hashlib.md5(data).hexdigest() != want:
                     raise FileNotFoundError("the drawing file was replaced")
-            tmp = path + f".{os.getpid()}.part"
-            with open(tmp, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp, path)
-        await asyncio.to_thread(_fetch)
+            # A NAME OF ITS OWN FOR EVERY WRITER: the list asks for eight pictures at once, and on one shared name the
+            # first to finish took the file away from the others, whose pictures then answered 503
+            tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex}.part"
+            try:
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
+                try:
+                    os.replace(tmp, path)
+                except OSError:                 # (Windows: the copy another request put there is open: it is the same bytes)
+                    if not os.path.exists(path):
+                        raise
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        # ... and one fetch a file: whoever asks meanwhile waits for that one
+        task = _SPOT_PDF_FETCH.get(path)
+        if task is None or task.done():
+            task = _SPOT_PDF_FETCH[path] = asyncio.create_task(asyncio.to_thread(_fetch))
+            task.add_done_callback(lambda _t: _SPOT_PDF_FETCH.pop(path, None))
+        await asyncio.shield(task)              # (a picture nobody waits for any more does not stop the others')
     return path
 
 
@@ -94060,11 +94103,24 @@ async def _store_answer(coll, doc_id: str, rev: int, doc: dict):
     return True, {**doc, "_id": doc_id, "rev": rev + 1}
 
 
-def _answered_since(cur: Optional[dict], what: str) -> dict:
+#: an answer in the words of its button
+_ANSWER_WORDS = {"yes": "Yes", "no": "No", "not_sure": "Not sure"}
+
+
+def _same_save_again(cur: Optional[dict], rev: Any, user_id: str, **said) -> bool:
+    """THE SAME PRESS, SENT TWICE (a slow connection sends a save again): the stored answer is this person's, it says the
+    same, and it is the one written over what the screen saw. It is saved, not refused."""
+    return bool(cur and user_id and rev is not None and str(cur.get("answered_by") or "") == user_id
+                and int(cur.get("rev") or 0) == int(rev) + 1 and all((cur.get(k) or None) == (v or None) for k, v in said.items()))
+
+
+def _answered_since(cur: Optional[dict], what: str, me: str = "") -> dict:
     """The 409 a stale screen gets: who answered the place since its picture was made, and what."""
     who = (cur or {}).get("answered_by_name") or "another person"
     ans = (cur or {}).get("answer")
-    msg = (f"{who} answered this {what} since your screen loaded" + (f" ({ans})" if ans else "") +
+    if cur and me and str(cur.get("answered_by") or "") == me:
+        who = "You have"
+    msg = (f"{who} answered this {what} since your screen loaded" + (f" ({_ANSWER_WORDS.get(str(ans), ans)})" if ans else "") +
            ". Look at the question again, then answer.") if cur else \
         f"this {what}'s answers changed since your screen loaded: look at the question again, then answer."
     return {"message": msg, "answered_by_name": (cur or {}).get("answered_by_name"), "answer": ans}
@@ -94209,12 +94265,25 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     question_id = u["id"]                 # the answer is filed under the stored id, whichever of the two was sent
     # A STALE SCREEN NEVER OVERWRITES ANOTHER PERSON'S ANSWER (ruling 2026-12-22, P1-8): the rev and the evidence hash it
     # saw must be the place's now; a missing one is a screen from before revisions
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    taps = [[round(t.x, 4), round(t.y, 4)] for t in (body.missing_taps or [])] if body.answer == wc.NO and u["kind"] != wc.WALL_TYPE else None
+    said = {"answer": body.answer, "geometry_hash": body.geometry_hash,
+            **({"choice": body.choice if body.answer == wc.YES else None} if u["kind"] == wc.WALL_TYPE else {"missing_taps": taps})}
+
+    def saved_already(cur):
+        return {"id": question_links.link_id(question_id), "answer": body.answer,
+                **({"choice": cur.get("choice")} if u["kind"] == wc.WALL_TYPE else {}),
+                "provenance": wc.provenance(cur) if u["kind"] == wc.WALL_TYPE or body.answer == wc.YES else "",
+                "reason": "" if u["kind"] == wc.WALL_TYPE or body.answer == wc.YES
+                else wc.REASON[wc.MISSING if body.answer == wc.NO else wc.NOT_CONFIRMED],
+                "rev": int(cur.get("rev") or 1), "evidence_hash": wc.evidence_hash(u), "places_not_written": []}
     if body.rev is None or body.evidence_hash is None or int(body.rev) != int(u.get("rev") or 0) \
             or body.evidence_hash != wc.evidence_hash(u):
+        if _same_save_again(inp["answers"].get(question_id), body.rev, who, **said):
+            return saved_already(inp["answers"][question_id])
         raise HTTPException(status_code=409, detail=_answered_since(inp["answers"].get(question_id) if body.rev is not None
                                                                     and int(body.rev) != int(u.get("rev") or 0) else None,
-                                                                    "question"))
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+                                                                    "question", who))
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     if u["kind"] == wc.WALL_TYPE:
         if body.answer == wc.YES and body.choice not in u["options"]:
@@ -94223,8 +94292,11 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
                                   role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
                                   previous=inp["answers"].get(question_id))
         ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, question_id), int(u.get("rev") or 0), doc)
+        if not ok and _same_save_again(cur, body.rev, who, **said):
+            u = next((x for x in (await _wall_inputs(pid))["built"]["questions"] if x["id"] == question_id), u)
+            return saved_already(cur)
         if not ok:
-            raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+            raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
         await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
                         {"project_id": pid, "answer": body.answer, "choice": cur.get("choice"),
                          "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
@@ -94247,7 +94319,10 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
         ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, doc["question_id"]),
                                       revs.get(doc["question_id"], 0), doc)
         if not ok and doc["question_id"] == question_id:
-            raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+            if _same_save_again(cur, body.rev, who, **said):
+                u = next((x for x in (await _wall_inputs(pid))["built"]["questions"] if x["id"] == question_id), u)
+                return saved_already(cur)
+            raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
         if ok:
             stored[doc["question_id"]] = cur
         else:
@@ -94422,24 +94497,31 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or its outlines changed since the picture was made")
     question_id = u["id"]                 # the answer is filed under the stored id, whichever of the two was sent
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+
+    def saved(cur, answers):
+        return {"id": question_links.link_id(question_id), "answer": body.answer, "provenance": cq.provenance(cur), "rev": cur["rev"],
+                "evidence_hash": cq.evidence_hash({**u, "answer_doc": cur}, {**answers, question_id: cur})}
     # A STALE SCREEN NEVER OVERWRITES ANOTHER PERSON'S ANSWER (ruling 2026-12-22, P1-8)
     cur_rev = cq.rev_of(u, inp["answers"])
     if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev \
             or body.evidence_hash != cq.evidence_hash(u, inp["answers"]):
+        if _same_save_again(u.get("answer_doc"), body.rev, who, answer=body.answer, geometry_hash=body.geometry_hash):
+            return saved(u["answer_doc"], inp["answers"])
         raise HTTPException(status_code=409, detail=_answered_since(
-            u.get("answer_doc") if body.rev is not None and int(body.rev) != cur_rev else None, "question"))
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+            u.get("answer_doc") if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     doc = cq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
                          role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
     ok, cur = await _store_answer(db[cq.COLLECTION], cq.answer_doc_id(pid, question_id), cur_rev, doc)
+    if not ok and _same_save_again(cur, body.rev, who, answer=body.answer, geometry_hash=body.geometry_hash):
+        return saved(cur, inp["answers"])
     if not ok:
-        raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
     await audit_log("plan_column_confirmed", who, cq.COLLECTION, question_id,
                     {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "places": doc["places"],
                      "rev": cur["rev"]})
-    return {"id": question_links.link_id(question_id), "answer": body.answer, "provenance": cq.provenance(doc), "rev": cur["rev"],
-            "evidence_hash": cq.evidence_hash({**u, "answer_doc": cur}, {**inp["answers"], question_id: cur})}
+    return saved(cur, inp["answers"])
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -94557,11 +94639,21 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
         raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
     question_id = u["id"]                 # the answer is filed under the stored id, whichever of the two was sent
     cur_rev = lq.rev_of(u, inp["answers"])
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    same = {"answer": body.answer, "geometry_hash": body.geometry_hash,
+            **({"choice": body.choice} if body.answer == lq.YES and u.get("kind") in (lq.THICK, lq.TAG_Q, lq.BETWEEN_Q) else {})}
+
+    def saved(cur):
+        now_ = {**inp["answers"], question_id: cur}
+        return {"id": question_links.link_id(question_id), "answer": body.answer, "rev": cur["rev"],
+                # who the standing answer is by: a "Not sure" never renames another person's
+                "provenance": lq.provenance(lq.state_of(u, now_)["event"] or cur), "evidence_hash": lq.evidence_hash(u, now_)}
     if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev \
             or body.evidence_hash != lq.evidence_hash(u, inp["answers"]):
+        if _same_save_again(lq.answer_of(u, inp["answers"]), body.rev, who, **same):
+            return saved(lq.answer_of(u, inp["answers"]))
         raise HTTPException(status_code=409, detail=_answered_since(
-            lq.answer_of(u, inp["answers"]) if body.rev is not None and int(body.rev) != cur_rev else None, "question"))
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+            lq.answer_of(u, inp["answers"]) if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     try:
         doc = lq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
@@ -94570,17 +94662,15 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     ok, cur = await _store_answer(db[lq.COLLECTION], lq.answer_doc_id(pid, question_id), cur_rev, doc)
+    if not ok and _same_save_again(cur, body.rev, who, **same):
+        return saved(cur)
     if not ok:
-        raise HTTPException(status_code=409, detail=_answered_since(cur, "question"))
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
     await audit_log("plan_layer_confirmed", who, lq.COLLECTION, question_id,
                     {"project_id": pid, "answer": body.answer, "layer": u["layer"], "track": u["track"],
                      "geometry_hash": u["geometry_hash"], "rev": cur["rev"],
                      **({"choice": doc.get("choice"), "kind": u["kind"]} if u.get("kind") in (lq.THICK, lq.TAG_Q, lq.BETWEEN_Q, lq.MISMATCH_Q) else {})})
-    said = lq.state_of(u, {**inp["answers"], question_id: cur})
-    return {"id": question_links.link_id(question_id), "answer": body.answer, "rev": cur["rev"],
-            # who the standing answer is by: a "Not sure" never renames another person's
-            "provenance": lq.provenance(said["event"] or doc),
-            "evidence_hash": lq.evidence_hash(u, {**inp["answers"], question_id: cur})}
+    return saved(cur)
 
 
 async def _takeoff_settings_inputs(project_id: str) -> dict:
@@ -94715,6 +94805,38 @@ async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fie
     return [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)]
 
 
+#: what the plan screens and downloads are built with: these pull in the drawing libraries, seconds of loading
+_PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.plan_takeoff_trades", "lib.plan_takeoff_cache",
+                   "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
+                   "lib.plan_set_health", "lib.plan_stacks", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
+                   "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions",
+                   "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_model3d", "lib.plan_clash")
+_PLAN_LIBRARIES_LOADED = False
+
+
+async def _plan_libraries() -> None:
+    """The drawing libraries, loaded in a thread. An import inside a request ran on the server's main loop, and the first
+    person to open the takeoff after a restart held everybody else for about three seconds. Started with the server; whoever
+    comes before it is done waits here, and nobody else does."""
+    global _PLAN_LIBRARIES_LOADED
+    if _PLAN_LIBRARIES_LOADED:
+        return
+
+    def load() -> None:
+        import importlib
+        for name in _PLAN_LIBRARIES:
+            importlib.import_module(name)
+    await asyncio.to_thread(load)
+    _PLAN_LIBRARIES_LOADED = True
+
+
+async def _load_plan_libraries_at_start() -> None:
+    try:
+        await _plan_libraries()
+    except Exception as e:
+        logger.warning("drawing libraries not loaded ahead: %r", e)
+
+
 async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = True) -> str:
     """A hash of EVERY stored input _takeoff_for reads, from cheap reads only. Input -> what changes it:
 
@@ -94735,6 +94857,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
 
     A reading that only began, or failed, changes none of them: with it, the same takeoff was built again.
     """
+    await _plan_libraries()
     from lib import plan_takeoff_cache as _tc
     from lib.plan_areas import COLLECTION as AREAS
     from lib.plan_legend_symbols import COLLECTION as LEGEND
@@ -94876,7 +94999,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
     health = await _spot_health_docs(str(project_id))
     checks, _unbuilt = await _sheet_checks_now(str(project_id), health)
     content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha(), only=only,
+                                      generated=eastern_date(now), code_sha=_code_sha(), only=only,
                                       not_counted=sc.left_out(sc.with_twins(checks), sc.items_of(health),
                                                               await _spot_groups_now(str(project_id))))
     content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
@@ -94885,7 +95008,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 _plan_words.attachment(name, "Takeoff", now.strftime("%Y-%m-%d"), "xlsx")},
+                 _plan_words.attachment(name, "Takeoff", eastern_date(now), "xlsx")},
     )
 
 
@@ -94900,7 +95023,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
     page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
-                    generated=now.strftime("%Y-%m-%d"), only=only, walls=_pl.wall_floors(takeoff, only), code_sha=_code_sha())
+                    generated=eastern_date(now), only=only, walls=_pl.wall_floors(takeoff, only), code_sha=_code_sha())
     page = drawing_files.stamp_page(page, await _drawings_changed_sentence(project_id))
     from weasyprint import HTML  # type: ignore
 
@@ -94911,7 +95034,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(content=content, media_type="application/pdf",
                     headers={"Content-Disposition":
-                             _plan_words.attachment(name, "Takeoff", now.strftime("%Y-%m-%d"), "pdf")})
+                             _plan_words.attachment(name, "Takeoff", eastern_date(now), "pdf")})
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -95414,7 +95537,10 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     out = served["summary"]
     from lib import plan_empty as _pe, plan_set_health as _health
     if _pe.model_has_no_rows(out):
-        out = _pe.model_answer(out, *(await _plan_sheet_index(pid)))
+        pages, refused, read = await _plan_sheet_index(pid)
+        out = _pe.model_answer(out, pages, refused, read)
+        if not read and pages:
+            return out                    # the first reading has not ended: no sheet is "not read" yet, they all wait for it
     return _health.add_to_model(out, await _sheets_not_read_kept(pid))
 
 
@@ -95678,14 +95804,14 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
     now = datetime.now(timezone.utc)
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
-                                      generated=now.strftime("%Y-%m-%d"), code_sha=_code_sha())
+                                      generated=eastern_date(now), code_sha=_code_sha())
     content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 _plan_words.attachment(name, "Problems to check", now.strftime("%Y-%m-%d"), "xlsx")},
+                 _plan_words.attachment(name, "Problems to check", eastern_date(now), "xlsx")},
     )
 
 
@@ -98583,6 +98709,9 @@ async def startup_event():
 
     global _SHEET_TILE_WORKER_TASK
     _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
+
+    global _PLAN_LIBRARIES_TASK
+    _PLAN_LIBRARIES_TASK = asyncio.create_task(_load_plan_libraries_at_start())
 
     # held in a name so it is not collected half way (asyncio keeps only a weak reference)
     global _PLAN_WARM_TASK

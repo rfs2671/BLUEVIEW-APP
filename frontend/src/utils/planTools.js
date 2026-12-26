@@ -426,7 +426,7 @@ const ALREADY_PLAIN = /^nothing (?:was compared|could be built)\b/i;
 
 // [pattern, plain sentence]. A reason can match several: the sentences are joined.
 const REASON_RULES = [
-  [/no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
+  [/^the drawings have not been read yet\.?$|no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
   // The pass's clash step had no walls or braces to work from (server.py: "the structure step produced no rows:
   // nothing to compare plumbing with"). That is about what the reading got, not about what the drawings hold
@@ -913,8 +913,11 @@ export function pageGroups(groups, limit) {
 
 // ── the 3D model ─────────────────────────────────────────────────────────────
 
+// A name the program gave ("wall_stud_line", "duct-run") becomes words. A dash the drawings or a sentence print is part of
+// what is said: "floors 4-6", "S-110.00" and "W-15" stay as they are.
 function humanize(s) {
-  const t = String(s || '').replace(/[_-]+/g, ' ').trim();
+  const raw = String(s || '').replace(/_+/g, ' ').trim();
+  const t = /^[a-z]+(?:-[a-z]+)+$/.test(raw) ? raw.replace(/-/g, ' ') : raw;
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
 }
 
@@ -945,6 +948,7 @@ export function plainPart(extras) {
 /**
  * What a failed request means for a part of the screen:
  *   offline      the request never reached a server
+ *                (one that ran out of time is not that: the server may be up and still counting)
  *   unavailable  404: the route is not on the server yet. NOT an error.
  *   forbidden    403: the server refuses this account
  *   failed       anything else, with a retry
@@ -958,6 +962,7 @@ export function classifyFailure(error) {
     return { state: 'failed', status: status || null };
   }
   const bare = error ? { code: error.code, message: error.message, request: error.request } : null;
+  if (bare && (/^(?:ECONNABORTED|ETIMEDOUT)$/.test(bare.code || '') || /timeout|timed out/i.test(bare.message || ''))) return { state: 'failed', status: null, slow: true };
   return { state: isOfflineError(bare) ? 'offline' : 'failed', status: null };
 }
 
@@ -1298,6 +1303,11 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   const left = d ? Math.max(0, Math.floor(Number(d.not_checked) || 0)) : null;
   if (checked === null) {
     // The counts could not be had: say only what is known. Nothing here is promised as checked.
+    if (t.load === 'failed' || t.load === 'offline') {
+      return { tone: 'idle', note, canOpen: true, retry: true,
+               badge: t.load === 'offline' ? 'You are offline, so the counts could not be loaded.'
+                 : 'The counts could not be loaded just now. Tap "Try again". The list can still be downloaded.' };
+    }
     return { tone: 'idle', badge: 'The list can be downloaded. It says how each number was found, or that it is not finished.', note, canOpen: true };
   }
   const leftOut = leftOutList(d, left);

@@ -363,7 +363,7 @@ ok(/leftUnsure\(x, visit\.unsure\)\) visit\.seen\.set\(pictureKey\(x\), 'not_sur
 const sheets2 = { kind: 'deck_height', pictures: [{ sheet: 'S-204', floors: 'the 3rd floor' }, { sheet: 'S-205', floors: 'the 4th floor' }] };
 ok(!!M.picCaption && M.picCaption(sheets2) === 'Sheet S-204, the 3rd floor. The other sheet is under the answers.', 'the first picture is named with its floors when it is not for all of them');
 const oneSheet = (question, sheet = 'S-204') => M.picCaption({ kind: 'deck_height', question, pictures: [{ sheet, floors: '' }] });
-ok(oneSheet('Floors 3 to 8: 8.5" slab, read from A-601. Correct?') === 'Sheet S-204.' && oneSheet('The 3rd floor: how thick is the slab?') === 'Sheet S-204.',
+ok(oneSheet('Floors 3 to 8: 8.5" slab, read from A-601. Correct?') === 'Sheet S-204.' && oneSheet('The 3rd floor: how thick is the slab over it?') === 'Sheet S-204.',
   'the picture is named when the question names another sheet, or none');
 ok(oneSheet('Floors 3 to 8: 8" slab, read from S-204. Correct?') === '' && oneSheet('The roof: 8" slab, read from S-206.00. Correct?', 'S-206.00') === ''
   && oneSheet('Floors 2 and 3: 8" slab, read from S\u2011203 and S\u2011204. Correct?') === '', 'and not a second time when the question names it');

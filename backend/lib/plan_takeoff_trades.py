@@ -165,6 +165,9 @@ class TLine(NamedTuple):
     # the tag they carry is a type: that type's total is not the whole of it while these feet are held
     # A GROSS LINE'S OPENINGS (2026-12-25): the feet of windows, doors and wide openings inside `qty`, no solid wall
     openings_lf: Optional[float] = None
+    #: on a wall's length: the thicknesses its walls are drawn, ((inches, feet of wall), ...). Walls with no type can only be of a
+    #: type that is drawn as thick as they are (lib.plan_takeoff_plain.may_be_of)
+    thicks: Tuple[Tuple[float, float], ...] = ()
 
 
 class Total(NamedTuple):
@@ -890,6 +893,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     ut.setdefault("notes", defaultdict(float))[said.note] += lf
                 ut["lf"] += lf
                 ut["n"] += 1
+                _thick(ut, p, lf)
                 o_, d_, n_ = _openings_left_out(p, open_lf)
                 ut["open"] += o_
                 ut["door"] += d_
@@ -1003,6 +1007,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                     a["door_left_n"] = None if nd is None or a.get("door_left_n", 0) is None else a.get("door_left_n", 0) + nd
                 a["window_left"] = a.get("window_left", 0.0) + max(0.0, net - solid - door_ft)
                 a["n"] += 1
+                _thick(a, p, solid)
                 if p.get("confirmed_by"):
                     a.setdefault("people", defaultdict(float))[p["confirmed_by"]] += lf
                 a["tags"] += len(p.get("tags") or [])
@@ -1053,14 +1058,15 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            VERIFIED,
                            "; ".join(x for x in ("part of the floor's wall total; not any type's figure"
                                                  + (" until the tag's question is answered" if wait else ""), _left_out_words(ut["open"], ut["door"], ut["nd"]), *_noted(ut))
-                                     if x), ""))
+                                     if x), "", thicks=_thicks(ut)))
     for (label_, track_, sheet_, level_), ut in sorted(said_no.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Walls, type not shown", "walls whose tag a person said is not their type",
                            "Gross LF (type not shown)", level_, sheet_, label_, _r2(ut["lf"]), "LF",
                            "wall-layer faces (plan_walls); scale " + str(ut["scale"]) + " verified for the drawing",
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); " + "; ".join(ut["whys"][:4]), VERIFIED,
                            "; ".join(x for x in ("part of the floor's wall total",
-                                                 _left_out_words(ut["open"], ut["door"], ut["nd"]), *_noted(ut)) if x), ""))
+                                                 _left_out_words(ut["open"], ut["door"], ut["nd"]), *_noted(ut)) if x), "",
+                           thicks=_thicks(ut)))
     for (label_, track_, sheet_, level_, tg_), ut in sorted(no_def.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4])):
         lines.append(TLine(WALLS, f"Walls tagged {tg_}, not in the legend", f"walls tagged {tg_}: no legend of the set defines "
                            "that tag, so what they are is not known",
@@ -1077,7 +1083,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            _src(sheet_, ut["file"], ut["page"]), f"{ut['n']} wall run(s); no tag names their type", VERIFIED,
                            "; ".join(x for x in ("part of the floor's wall total; the type of these walls is not shown on "
                                                  "the drawing", _left_out_words(ut["open"], ut["door"], ut["nd"]), *_noted(ut)) if x),
-                           ""))
+                           "", thicks=_thicks(ut)))
     for (label_, track_, sheet_, level_, h_), pk in sorted(parapets.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][4] or 0)):
         notes_ = "; ".join(f'"{x}"' for x in pk["notes"])
         lines.append(TLine(WALLS, f"Parapet, {_pw.feet_inches(h_)} high" if h_ else "Parapet, height not printed",
@@ -1121,7 +1127,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
                            _src(sheet_, ns["file"], ns["page"]), f"{ns['n']} wall run(s); no tag, no rule gave them a type", VERIFIED,
                            "; ".join(x for x in (said_, ("legend: " + "; ".join(f"{t} {ns['opts'][t]}".strip() for t in tags_)) if tags_ else "no legend entry has this thickness",
                                                  _left_out_words(ns.get("open", 0.0), ns.get("door", 0.0), ns.get("nd", 0))) if x),
-                           ""))
+                           "", thicks=((t_, _r2(ns["lf"])),)))
     for (label_, track_, sheet_, level_), tn in sorted(thin.items(), key=lambda kv: (kv[0][1], kv[0][2])):
         lines.append(TLine(WALLS, "Paint pieces too thin to be a wall", f"painted pieces under {MIN_WALL_IN:g} inches thick",
                            "Thin paint pieces (LF)", level_, sheet_, label_, _r2(tn["lf"]), "LF",
@@ -1195,7 +1201,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
         a["gross_basis"] = gross_basis
         lines.append(TLine(detail="whole runs, doorways bridged inside them included",
                            basis=gross_basis, qty=_r2(a["gross"]), header_lf=_r2(a.get("header", 0.0)),
-                           openings_lf=_r2(max(0.0, a["gross"] - a.get("solid", 0.0))),
+                           openings_lf=_r2(max(0.0, a["gross"] - a.get("solid", 0.0))), thicks=_thicks(a),
                            note="; ".join(note + gnote + [SF_REFUSED_NOTE]), **common))
         for mat_, basis_, said_ in (("studs", "Framing LF (plus headers)", "the studs the legend entry lists beside the concrete"),
                                     ("furring", "Furring LF", "the furring or channel the legend entry lists")):
@@ -1346,6 +1352,14 @@ def _tag_counts(items: Sequence[str]) -> str:
     for i in items:
         c[i] = c.get(i, 0) + 1
     return ", ".join(f"{k} x{n}" for k, n in sorted(c.items()))
+
+
+def _thicks(d: Dict[str, Any]) -> Tuple[Tuple[float, float], ...]:
+    return tuple((t, round(v, 2)) for t, v in sorted((d.get("thick") or {}).items()))
+
+
+def _thick(d: Dict[str, Any], p: Dict[str, Any], lf: float) -> None:
+    d.setdefault("thick", defaultdict(float))[round(float(p.get("thick_in") or 0), 1)] += lf
 
 
 def _say(line: "TLine", more: Optional[str], **over) -> "TLine":
@@ -2511,8 +2525,12 @@ def proven_column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], dec
         loc = dict(level=level, sheet=sheet, track=label, source=src, typical=typ)
         mult = len(typ) or 1
         _furring_lines(fl, loc, label, sheet, level, deck_height, lines, refused, furring_missing)
+        # `gone`: no number of this floor can be said. A floor whose only fault is outlines nobody could measure has one, "at least"
+        least = fl.get("least") if fl["reason"] and (fl["columns"] or fl.get("person_cols")) else None
+        gone = fl["reason"] if not least else None
+        at_least = f"{AT_LEAST}: {least}" if least else ""
         if fl["reason"]:
-            track_missing[label].append((f"floor refused: {fl['reason']}", sheet))
+            track_missing[label].append((least or f"floor refused: {gone}", sheet))
         elif how == "open":
             track_missing[label].append((words, sheet))
         outside = fl.get("outside") or []
@@ -2599,13 +2617,13 @@ def proven_column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], dec
                        f"not measure, that a person said is a column ({_cq.SIZE_NOT_MEASURED})")
             common_pc = dict(item="Columns, size not measured", method=meth + "; a person answered \"Is this a column?\"",
                              **loc)
-            if fl["reason"]:
+            if gone:
                 refused.append(TLine(trade=CONCRETE, detail=said_pc, basis="Count", qty=None, unit="ea", evidence=said_pc,
                                      status=REFUSED, reason=fl["sentence"], **common_pc))
             else:
                 of_cols[(label, common_pc["item"])][1] += k_pc * mult
                 lines.append(TLine(trade=CONCRETE, detail=said_pc, basis="Count", qty=float(k_pc), unit="ea",
-                                   evidence=said_pc, status=VERIFIED, note="a person confirmed; size not measured",
+                                   evidence=said_pc, status=VERIFIED, note="; ".join(x for x in (at_least, "a person confirmed; size not measured") if x),
                                    **common_pc))
                 why_pc = (f"{_cq.SIZE_NOT_MEASURED}: the structural reader could not measure the outline - measure it on "
                           f"the structural drawing")
@@ -2623,19 +2641,19 @@ def proven_column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], dec
         # a floor refused here is refused there
         k_ent = len(fl["columns"]) + len(fl.get("person_cols") or [])
         # ... unless the set's column schedule was read: the count by its marks is then the Structure trade's (column_lines)
-        if fl["has_plan"] and (k_ent or fl["reason"]) and track not in marked:
+        if fl["has_plan"] and (k_ent or gone) and track not in marked:
             ssh_ = "/".join(fl.get("structural_sheets") or []) or "the structural plan"
             said_s = (f"{_cp._n(k_ent, 'column')} on {ssh_}, registered to {sheet}: the same columns as the Concrete trade's "
                       f"count of this floor")
-            if fl["reason"]:
+            if gone:
                 refused.append(TLine(trade=STRUCTURE, item="Columns", detail=fl["sentence"], basis="Count", qty=None,
                                      unit="ea", method=meth, evidence=fl["sentence"], status=REFUSED,
                                      reason=fl["sentence"], **loc))
             else:
                 lines.append(TLine(trade=STRUCTURE, item="Columns", detail=said_s, basis="Count", qty=float(k_ent),
-                                   unit="ea", method=meth, evidence=fl["sentence"], status=VERIFIED, **loc))
+                                   unit="ea", method=meth, evidence=fl["sentence"], status=VERIFIED, note=at_least, **loc))
         if not groups:
-            if fl["reason"]:
+            if gone:
                 refused.append(TLine(trade=CONCRETE, item="Columns", detail=fl["sentence"], basis="Count", qty=None,
                                      unit="ea", method=meth, evidence=fl["sentence"], status=REFUSED, reason=fl["sentence"],
                                      **loc))
@@ -2672,14 +2690,14 @@ def proven_column_lines(wall_rows: Sequence[dict], sources: Dict[str, dict], dec
                   (f" ({by_mass} matched through the concrete mass: part of the column painted as one with a concrete "
                    f"wall, its faces there buried)" if by_mass else ""))
             common = dict(item=item, method=meth, **loc)
-            if fl["reason"]:
+            if gone:
                 refused.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=None, unit="ea", evidence=ev,
                                      status=REFUSED, reason=fl["sentence"], **common))
                 continue
             of_cols[(label, item)][0] += N * mult
             of_cols[(label, item)][1] += M * mult
             lines.append(TLine(trade=CONCRETE, detail=said, basis="Count", qty=float(M), unit="ea", evidence=ev,
-                               status=VERIFIED, note=(out_say + "; not counted here: check") if out_say else "",
+                               status=VERIFIED, note="; ".join(x for x in (at_least, (out_say + "; not counted here: check") if out_say else "") if x),
                                **common))
             lines.append(TLine(trade=CONCRETE, detail=said, basis="Around (LF, formwork length)", qty=_r2(per_ft), unit="LF",
                                evidence=ev, status=VERIFIED, **common))

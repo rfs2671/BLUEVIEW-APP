@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from lib.plan_dates import local_day
+
 #: a floor-to-floor outside this is a typing slip, not a building (6'-0" .. 20'-0")
 MIN_FLOOR_TO_FLOOR_IN = 72.0
 MAX_FLOOR_TO_FLOOR_IN = 240.0
@@ -86,4 +88,4 @@ def for_takeoff(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if c["floor_to_floor_in"] is None:
         return None
     return {"inches": float(c["floor_to_floor_in"]), "by": c["confirmed_by"] or "(unnamed)",
-            "at": str(c["confirmed_at"] or "")[:10]}
+            "at": str(local_day(c["confirmed_at"]) or c["confirmed_at"] or "")[:10]}

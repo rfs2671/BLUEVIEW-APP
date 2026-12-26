@@ -27,3 +27,9 @@ def local_day(moment: Any, tz: Optional[str] = None) -> Optional[date]:
             zone = ZoneInfo(NEW_YORK)
         return moment.astimezone(zone).date()
     return moment if isinstance(moment, date) else None
+
+
+def day_words(moment: Any, tz: Optional[str] = None) -> str:
+    """That day as a person reads it: "Dec 5, 2026"."""
+    day = local_day(moment, tz)
+    return day.strftime("%b %d, %Y").replace(" 0", " ") if day else str(moment or "")[:10]

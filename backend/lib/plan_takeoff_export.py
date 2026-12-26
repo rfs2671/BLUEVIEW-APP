@@ -248,13 +248,31 @@ def _join_check(*parts: str) -> str:
 
 
 def _floor_word(lv: str) -> str:
-    return f"{_ordinal(int(lv))} floor"
+    """A level in words, whatever the title calls it: "5th floor", "Cellar", "Roof", "Elevator bulkhead"."""
+    s = str(lv).strip()
+    return f"{_ordinal(int(s))} floor" if s.isdigit() else s.replace("_", " ").capitalize()
+
+
+def _each_floor(levels: Sequence[str]) -> List[str]:
+    """The floors one drawing is counted on, once each (the typical floor ruling): two or more NUMBERED floors, else none. A
+    sheet of the roof and its bulkhead, or of the cellar and the first floor, shows its levels side by side or together:
+    what is on it is counted once, on a line of the sheet's own."""
+    got = [str(lv) for lv in levels or ()]
+    return got if len(got) > 1 and all(lv.isdigit() for lv in got) else []
+
+
+def _counted_once(sheet: str, levels: Sequence[str]) -> str:
+    """Why such a line is "at least": "" for the roof and what stands on it, which is one place."""
+    from lib.plan_sheet_roles import roof_and_bulkhead
+    got = [str(lv) for lv in levels or ()]
+    return "" if len(got) < 2 or _each_floor(got) or roof_and_bulkhead(got) else \
+        f"{SHORT}sheet {sheet} is drawn for {_level_words(got)} and each one on it is counted once"
 
 
 def _typical_subject(book: S.GlyphBook, k: str, lv: str) -> str:
     """How a sentence names typical floor `lv` of sheet k so the gate reads
     it as k: the floor, where no other sheet also names it, else the sheet."""
-    if {kk for kk, ns in book.levels.items() if int(lv) in ns} == {k}:
+    if str(lv).isdigit() and {kk for kk, ns in book.levels.items() if int(lv) in ns} == {k}:
         return f"the {_floor_word(lv)}"
     sheets = book.sheets.get(k) or []
     return f"sheet {sheets[0]}" if sheets else ""
@@ -1090,7 +1108,7 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                         if str(lv) in zero_levels:
                             continue
                         zero_levels.add(str(lv))
-                        level = _floor_word(str(lv)) if len(h.get("levels") or []) > 1 else str(h.get("sheet_title") or h.get("sheet"))
+                        level = _floor_word(lv) if len(h.get("levels") or []) > 1 else str(h.get("sheet_title") or h.get("sheet"))
                         said = f"0 on {_level_words([str(lv)])}, checked by {h.get('by') or 'a person'}"
                         ctx.out.append(Line(DOORS_WINDOWS, name, S._type_name(tag), FLOOR, level, 0, "ea", label,
                                             str(h.get("sheet") or ""), "", said, said, ""))
@@ -1303,8 +1321,7 @@ def _floors_left_out(ctx: _Ctx, records: Sequence[Dict[str, Any]], left_out: Seq
             k = ppt.as_wide(h.get("sizes") or [], *_size_of(its[0]))
             if not k and not blind:
                 continue
-            levels = [str(lv) for lv in h.get("levels") or []]
-            for lv in levels if len(levels) > 1 else [""]:
+            for lv in _each_floor(h.get("levels")) or [""]:
                 got = more.setdefault((sheet, _floor_word(lv) if lv else str(h.get("floor") or "") or sheet), [0, False])
                 got[0], got[1] = got[0] + k, got[1] or blind
         for (sheet, level), (k, blind) in sorted(more.items()):
@@ -1366,13 +1383,15 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         levels = list(h.get("levels") or [])
         level = str(h.get("floor") or "") or sheet
         if h.get("counted") and levels:
-            for lv in levels:
-                ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level if len(levels) == 1 else _floor_word(lv),
-                                    n, "ea", label, sheet, sheet, said,
+            floors = _each_floor(levels)
+            once = _counted_once(sheet, levels)
+            for lv in floors or levels[:1]:
+                ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, _floor_word(lv) if floors else level,
+                                    n, "ea", label, sheet, sheet, _join_check(once, said),
                                     f'{n} drawn on {sheet}' if h.get("kind_of") == "elevator door"
                                     else f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
                                     else f'{n} drawn on {sheet}' if h.get("class") == "sliding"
-                                    else f'{n} tags reading {tag} on {sheet}'))
+                                    else f'{n} tags reading {tag} on {sheet}', minimum=bool(once)))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "

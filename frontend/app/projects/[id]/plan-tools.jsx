@@ -138,7 +138,7 @@ function usePart(load, online, keep) {
   loadStateRef.current = part.checkFailed || part.loadState;
   const was = useRef(online);
   useEffect(() => {
-    if (online && !was.current && loadStateRef.current === 'offline') run();
+    if (online && !was.current && ['offline', 'failed'].includes(loadStateRef.current)) run();
     was.current = online;
   }, [online, run]);
   return [part.data == null && part.loadState === 'loading' && peeked ? peeked : part, run];
@@ -1303,6 +1303,7 @@ export default function ProjectPlanToolsScreen() {
                 </View>
                 )}
               >
+                {cardQ.retry ? <PlanButton title="Try again" onPress={() => reloadSummary()} /> : null}
                 {!downloadsReady ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
                 {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
                 {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}

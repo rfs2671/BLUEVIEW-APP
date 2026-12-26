@@ -30,6 +30,8 @@ import hashlib
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_dates import day_words
+
 COLLECTION = "plan_column_answers"
 
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
@@ -300,12 +302,7 @@ def role_name(role: Any) -> str:
 
 
 def provenance(a: Dict[str, Any]) -> str:
-    when = a.get("answered_at")
-    try:
-        w = when.strftime("%b %d, %Y").replace(" 0", " ")
-    except Exception:
-        w = str(when or "")[:10]
-    return f"answered by {a.get('answered_by_name')}, {role_name(a.get('answered_by_role'))}, {w}"
+    return f"answered by {a.get('answered_by_name')}, {role_name(a.get('answered_by_role'))}, {day_words(a.get('answered_at'))}"
 
 
 #: why the reader could not measure it, in plain words (the reader's own reason is kept on the stored answer's places)
