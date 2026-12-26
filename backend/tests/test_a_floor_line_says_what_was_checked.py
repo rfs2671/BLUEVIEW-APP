@@ -228,8 +228,8 @@ def test_every_floor_is_in_exactly_one_list_and_a_gap_of_its_own_is_in_part(seed
         if not m:
             return set()
         t = m.group(1)
-        span = re.match(r"floors (\d+) to (\d+)", t)
-        return {str(n) for n in range(int(span[1]), int(span[2]) + 1)} if span else set(re.findall(r"\d+", t))
+        spans = re.findall(r"(\d+) to (\d+)", t)               # "floors 1 to 3 and 5"
+        return set(re.findall(r"\d+", t)) | {str(n) for lo, hi in spans for n in range(int(lo), int(hi) + 1)}
     for x in rows:
         head = "Pipes not compared with columns and walls" if x["status"] == F.NOT_CHECKED else ("Pipes compared with columns and walls in part" if set(x["gaps"]) - shared else "Pipes compared with columns and walls")
         assert x["floor"] in named(head), (got["line"], x)

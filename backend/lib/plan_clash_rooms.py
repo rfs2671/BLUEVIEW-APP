@@ -1548,7 +1548,11 @@ def _straight_tub(drains: np.ndarray, hs: Dict[float, list], vs: Dict[float, lis
 #: what a printed room name may be made of: anything else on the line makes it a note
 _NAME_WORDS = {"MAIN", "ROOM", "RM", "AREA", "SPACE", "INDOOR", "OUTDOOR", "PRIVATE", "PUBLIC", "COMMON", "BIKE", "BICYCLE", "PACKAGE", "PARKING",
                "GARAGE", "REFUSE", "RECYCLING", "METER", "SERVICE", "ELEVATOR", "EXIT", "ENTRY", "ENTRANCE", "TENANT", "HALLWAY", "PASSAGE",
-               "PASSAGEWAY", "EGRESS", "FIRE", "RATED", "COMPACTOR", "TRASH", "DWELLING", "OPEN", "BOILER", "PUMP", "WATER", "GAS", "ROOF", "TERRACE", "LOT", "&", "/"}
+               "PASSAGEWAY", "EGRESS", "FIRE", "RATED", "COMPACTOR", "TRASH", "DWELLING", "OPEN", "BOILER", "PUMP", "WATER", "GAS", "ROOF", "TERRACE", "LOT", "&", "/",
+               "MASTER", "PRIMARY", "GUEST", "FACILITY", "SUITE", "CL", "CLO", "CLOS", "WALK-IN", "TEL", "DATA", "MACHINE", "CHUTE", "DECK", "STORE"}
+#: names that need a second word: alone each is a machine, a trade or a word of a note
+_ROOM_OF = {"ROOM", "RM", "CLOSET", "CL", "CLO", "SPACE", "AREA", "LOUNGE"}
+_NOT_ALONE = {"POWDER", "PUMP", "COMPACTOR", "TELECOM", "JANITOR", "JANITOR'S", "AMENITY", "ELECTRICAL"}
 
 
 def clean_name(text: Any) -> str:
@@ -1561,9 +1565,11 @@ def clean_name(text: Any) -> str:
 
 def is_room_name(name: str) -> bool:
     from lib.plan_sleeves import ROOM_WORDS
-    words = [w for w in re.split(r"[\s/&]+", name.upper().strip(" .,:-")) if w]
+    words = [w for w in (v.strip(".,") for v in re.split(r"[\s/&]+", name.upper().strip(" .,:-"))) if w]
+    if len(words) == 1 and words[0] in _NOT_ALONE:
+        return False
     known = {str(w).upper() for w in ROOM_WORDS}
-    return bool(words) and all(w in known or w in _NAME_WORDS for w in words) and any(w in known or EXIT_NAME.search(w) or w in ("GARAGE", "PARKING") for w in words) \
+    return bool(words) and all(w in known or w in _NAME_WORDS for w in words) and any(w in known and (w not in _NOT_ALONE or _ROOM_OF & set(words)) or EXIT_NAME.search(w) or w in ("GARAGE", "PARKING") for w in words) \
         and words[0] not in ("APT", "UNIT")
 
 
@@ -1958,7 +1964,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     elif g.get("stair"):
         title, place = f"{word} drawn in the open by a stair", "In sight of a flight of stairs" + by
     else:
-        nowhere = f"{part.capitalize()} of sheet {_sheet_of(page)}, where no room name could be read" if part else "Where no room name could be read"
+        nowhere = f"{part.capitalize()} of sheet {_sheet_of(page)}, where the app could not tell the room" if part else "Where the app could not tell the room"
         title, place = f"{word} drawn in the open", by.lstrip(", ").capitalize() or nowhere
         if not exit_:
             rank = M.OTHER if g.get("names") else M.FIXTURE        # without a name it may be the way out as well as a room
@@ -1973,7 +1979,7 @@ def pipe_item(grp: Sequence[Dict[str, Any]], track: Any) -> dict:
     if g["kind"] != "tub":
         detail.append(("Nearest line of the plan", f"{round(g['clear_in'])} in from the middle of the nearest pipe"))
     if g["kind"] in ("door", "passage", "stair", "room") and not g.get("names"):
-        detail.append(("Room name", "could not be read here: check whether this is the way out"))
+        detail.append(("Room name", "the app could not tell it: check whether this is the way out"))
     detail.append(("What the pipe note says", " / ".join(notes) or (_names(picture) + " (read from the picture of the drawing)" if picture else "not read")))
     named = tags
     if not tags:
@@ -2465,8 +2471,12 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
     out: Dict[str, Any] = {"why": None, "page": page_row, "arch": arch_id if offset else None, "offset": offset, "reg": reg, "groups": [], "lines": None}
     if offset and int(reg.get("rotation") or 0):
         return {**out, "why": TURNED}
-    pg = ctx.open_page(page_row)
     from lib.plan_lineup import scale_of
+    from lib.plan_pipe_layers import named
+    pg = ctx.open_page(page_row)
+    layers = {str(l) for r in rows for l in (r.get("pipe_layers") or [])}
+    if layers and not any(str(d.get("layer") or "") in layers for d in pg.drawings):
+        pg = named(pg, ("bound", "short"))                         # the stacks reader read these pipes by the usual names of their layers
     k = scale_of(reg) if offset else 1.0
     if k != 1.0:                                                   # a sheet drawn at another scale is read at the architect's
         from lib.plan_lineup import ScaledPage
@@ -2481,7 +2491,6 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
         if not ppi:
             return {**out, "why": NO_SCALE}
         out["ppi"] = ppi = float(ppi)
-        layers = {str(l) for r in rows for l in (r.get("pipe_layers") or [])}
         pens = {_pen(d) for d in pg.drawings if d.get("colour") and str(d.get("layer") or "") in layers} or [("", (0, 0, 0))]
         bg = background(pg, sorted(pens, key=str), ppi=ppi)
         if bg["why"] and offset and arch_id in pages:

@@ -43,15 +43,19 @@ def _the(floor: Any) -> str:
 
 
 def words(floors: Sequence[Any]) -> str:
-    """['2','3','4','5','6','7'] -> 'floors 2 to 7'; ['2','4'] -> 'floors 2 and 4'; ['roof'] -> 'the roof'."""
+    """['2','3','4','5','6','7'] -> 'floors 2 to 7'; ['2','4'] -> 'floors 2 and 4'; ['1','4','5','6'] -> 'floors 1 and 4 to 6'; ['roof'] -> 'the roof'."""
     ks = {key(f) for f in floors}
     nums = sorted(int(f) for f in ks if f.isdigit())
     parts = []
     if nums:
-        if len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1)):
-            parts.append(f"floors {nums[0]} to {nums[-1]}")
-        else:
-            parts.append(("floor " if len(nums) == 1 else "floors ") + (", ".join(map(str, nums[:-1])) + " and " + str(nums[-1]) if len(nums) > 1 else str(nums[0])))
+        runs: List[List[int]] = []
+        for n in nums:
+            if runs and n == runs[-1][-1] + 1:
+                runs[-1].append(n)
+            else:
+                runs.append([n])
+        said = [v for r in runs for v in ([f"{r[0]} to {r[-1]}"] if len(r) > 2 else map(str, r))]
+        parts.append(("floor " if len(nums) == 1 else "floors ") + (", ".join(said[:-1]) + " and " + said[-1] if len(said) > 1 else said[0]))
     parts += [_the(f) for f in ordered([f for f in ks if not f.isdigit()])]
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1] if parts else ""
 

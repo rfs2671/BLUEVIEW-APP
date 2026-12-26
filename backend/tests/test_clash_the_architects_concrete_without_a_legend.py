@@ -52,7 +52,8 @@ def test_the_one_fill_under_nearly_all_the_members_is_the_concrete():
 ])
 def test_a_fill_that_does_not_match_the_members_is_not_taken_and_the_reason_is_true(why, rows, drawings):
     out = check(rows, {"A14": Page(drawings)})
-    assert out["items"] == [], why
+    # the columns he draws nothing of are told as one line of their own (3 of the second case); no size or place is told of any
+    assert [(i["element"], i["count"]) for i in out["items"]] == ([("not_shown", [3, 0])] if why == "covers too few" else []), why
     gap, = X.plan_difference_gaps(out, "t")
     assert "no one fill matches the structural columns and walls" in gap["line"]
 

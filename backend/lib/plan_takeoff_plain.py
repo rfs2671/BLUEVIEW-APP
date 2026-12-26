@@ -1786,13 +1786,13 @@ h1 { font-size: 18pt; margin: 0 0 1mm 0; }
 .intro { font-size: 10pt; margin: 0 0 2mm 0; color: #333; }
 h2 { font-size: 12.5pt; margin: 2.5mm 0 1mm 0; background: #e8eef5; padding: 1.2mm 2.5mm; break-after: avoid; }
 h4 { font-size: 10.5pt; margin: 1.5mm 0 0 0; break-after: avoid; }
-h3 { font-size: 11.5pt; margin: 2.2mm 0 0.3mm 0; break-after: avoid; }
+h3 { font-size: 11.5pt; margin: 1.8mm 0 0.3mm 0; break-after: avoid; }
 table { width: 100%; border-collapse: collapse; }
 td.i { overflow-wrap: break-word; }
 .beta { font-size: 11pt; font-weight: bold; color: #5c3900; background: #fdf3dc; border: 1pt solid #c98a00; margin: 0 0 1.5mm 0; padding: 1mm 2.5mm; }
 td.g, th.g { border-left: 1.2pt solid #888; }
-th { text-align: left; font-size: 10pt; border-bottom: 1.2pt solid #333; padding: 0.8mm 1.6mm; }
-td { padding: 0.5mm 1.6mm; border-bottom: 0.4pt solid #ccc; vertical-align: top; }
+th { text-align: left; font-size: 10pt; border-bottom: 1.2pt solid #333; padding: 0.6mm 1.6mm; }
+td { padding: 0.35mm 1.6mm; border-bottom: 0.4pt solid #ccc; vertical-align: top; }
 tr { break-inside: avoid; }
 td.n, th.n { text-align: right; white-space: nowrap; }
 .no { color: #8a1c1c; font-weight: bold; }
@@ -2211,8 +2211,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                                   if r else f"<td class='{g.strip()}'></td><td></td><td></td>")
                     out.append(f"<tr>{cells}</tr>")
             else:
-                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:44%'><col style='width:11%'><col style='width:7%'>"
-                           f"<col style='width:38%'></colgroup><tr><th width='44%'>Item</th><th width='11%' class='n'>How many</th><th width='7%'>Unit</th><th width='38%'>{e(_W.LABELS['howWeKnow'])}</th></tr>")
+                out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:37%'><col style='width:10%'><col style='width:7%'>"
+                           f"<col style='width:46%'></colgroup><tr><th width='37%'>Item</th><th width='10%' class='n'>How many</th><th width='7%'>Unit</th><th width='46%'>{e(_W.LABELS['howWeKnow'])}</th></tr>")
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
                     if r.caveat:

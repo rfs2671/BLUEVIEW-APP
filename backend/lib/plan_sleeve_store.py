@@ -105,35 +105,44 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
     return [d for d in out if len(d["data"]) <= MOST_BYTES]
 
 
-def _in_process(job_file: str) -> List[Dict[str, Any]]:
-    """IN THE PROCESS: the job read back, its pages opened from the files on this disk."""
+def _in_process(job_file: str) -> Dict[str, Any]:
+    """IN THE PROCESS: the job read back, its pages opened from the files on this disk. {"docs", "opened", "unfetched"}, as `make` gives them."""
     from lib import plan_page as pp
     with open(job_file, "rb") as fh:
         held = pickle.load(fh)
     for key, words in held["words"]:
         pp._WORDS.put(key, words)
+    opened, unfetched = set(), set()
 
     def open_page(page):
         path = held["paths"].get(str(page.get("file_id")))
+        opened.add(str(page.get("page_id")))
         if not path:
+            unfetched.add(str(page.get("file_id")))
             raise FileNotFoundError(f"no file for {page.get('file_name')}")
         return pp.PlanPage(path, int(page["page_number"]), cache_dir=held["cache_dir"])
-    return read(held["job"], open_page)
+    docs = read(held["job"], open_page)
+    return {"docs": docs, "opened": sorted(opened), "unfetched": sorted(unfetched)}
 
 
-async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, make_pool: Optional[Callable] = None) -> List[Dict[str, Any]]:
-    """`read`, off the web server's own work: in one process at a lower priority, or in a thread when there is no memory for a second reader."""
+async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, look: Callable[[dict], Any],
+               make_pool: Optional[Callable] = None) -> Dict[str, Any]:
+    """`read`, off the web server's own work: in one process at a lower priority, or in a thread when there is no memory for a second reader.
+
+    {"docs"} and WHICH PAGES IT USED, as the clash comparison says it (lib.plan_clash_run.run): a reading is judged only by those, so the process
+    says which it opened ("opened", and "unfetched": the files it wanted and did not get). Handing the files over is no use of a page: `look`
+    opens one without counting it. In a thread `open_page` counts them itself."""
     from lib import plan_clash_run as R, plan_set_health as H
     if not job["tracks"]:
-        return []
+        return {"docs": []}
     job_file = None
     if H._workers_for_headroom(H._memory_headroom_bytes()) >= 1:
         try:
-            job_file = await asyncio.to_thread(R._hand_over, job, open_page, folder)
+            job_file = await asyncio.to_thread(R._hand_over, job, look, folder, what="sleeve drawing")
         except Exception as e:
             logger.warning("sleeve drawing: read in the web process, the job could not be handed over: %r", e)
     if job_file is None:
-        return await asyncio.to_thread(read, job, open_page)
+        return {"docs": await asyncio.to_thread(read, job, open_page)}
     pool, fine = None, False
     try:
         pool = (make_pool or H._make_pool)(1)

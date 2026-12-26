@@ -10,6 +10,7 @@ import logging
 import sys
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -25,7 +26,7 @@ import test_beta_plan_files_followup as F  # noqa: E402
 import lib.plan_glyph_pass  # noqa: E402
 import lib.plan_page  # noqa: E402
 from lib import drawing_files, plan_derive, plan_only, plan_pass_progress, plan_sheet_roles  # noqa: E402
-from lib import plan_clash, plan_openings, plan_plumbing_fixtures, plan_sleeves, plan_stacks, plan_structural  # noqa: E402
+from lib import plan_clash, plan_openings, plan_plumbing_fixtures, plan_set_health, plan_sleeve_store, plan_sleeves, plan_stacks, plan_structural  # noqa: E402
 from lib import run_queue  # noqa: E402
 from lib.plan_walls import COLLECTION as WALLS  # noqa: E402
 
@@ -56,9 +57,21 @@ async def _delete(w, fid):
     assert r.status_code == 200, r.text
 
 
-def during_a_reading(test, happens, *, before=None, also=()):
+def _room(gb):
+    """The machine as it is (None), or one with this much memory left. With room for a second reader the clash and the
+    sleeve drawing are handed their files and read them apart; without it they are read in the web server's own thread.
+    What a reading used must not depend on it. (The second reader is a thread here: its work is the same.)"""
+    if gb is None:
+        return []
+    return [patch.object(plan_set_health, "_memory_headroom_bytes", lambda *a: gb << 30),
+            patch.object(plan_set_health, "_make_pool", lambda n: ThreadPoolExecutor(n)),
+            patch.object(plan_set_health, "_stop_pool", lambda pool, fine: pool.shutdown())]
+
+
+def during_a_reading(test, happens, *, before=None, also=(), sleeves=None):
     """What one reading ended with when `happens` came while it ran:
-    (last_result, walls stored, World facts)."""
+    (last_result, walls stored, World facts). `sleeves`: what the sleeve drawing's own process says it used,
+    given (the drawing's file id, the other's, World)."""
     got = {}
 
     async def body(w):
@@ -68,7 +81,11 @@ def during_a_reading(test, happens, *, before=None, also=()):
         extra = await before(w) if before else None
         gate = (threading.Event(), threading.Event())
         patches = [patch.object(lib.plan_page, "PlanPage", T._Page),
-                   patch.object(lib.plan_glyph_pass, "run_pass", reading(gate, also))]
+                   patch.object(lib.plan_glyph_pass, "run_pass", reading(gate, also)), *_room(test.ROOM)]
+        if sleeves:
+            async def make(*_a, **_k):
+                return {"docs": [], **sleeves(w, fid, other if extra is None else extra)}
+            patches.append(patch.object(plan_sleeve_store, "make", make))
         for p in patches:
             p.start()
         try:
@@ -95,6 +112,7 @@ def during_a_reading(test, happens, *, before=None, also=()):
 
 
 class AnotherFileNeverThrowsTheReadingAway(unittest.TestCase):
+    ROOM = None
 
     def kept(self, happens, **kw):
         got = during_a_reading(self, happens, **kw)
@@ -169,7 +187,16 @@ class AnotherFileNeverThrowsTheReadingAway(unittest.TestCase):
         self.kept(happens)
 
 
+class AnotherFileNeverThrowsItAwayWithRoomForASecondReader(AnotherFileNeverThrowsTheReadingAway):
+    ROOM = 64
+
+
+class AnotherFileNeverThrowsItAwayWithNoRoom(AnotherFileNeverThrowsTheReadingAway):
+    ROOM = 0
+
+
 class AUsedPageThatWentSavesNothing(unittest.TestCase):
+    ROOM = 64
 
     REPLACED = "A newer version of a drawing was put in place while the drawings were being read, so nothing was saved."
     DELETED = "A drawing was deleted while the drawings were being read, so nothing was saved."
@@ -222,6 +249,25 @@ class AUsedPageThatWentSavesNothing(unittest.TestCase):
         async def happens(w, _fid, other):
             await _delete(w, other)
         self.thrown(happens, self.DELETED, also=("BUILDING PERMIT",))
+
+    def test_a_page_only_the_sleeve_drawing_opened(self):
+        async def happens(w, _fid, other):
+            await _delete(w, other)
+        self.thrown(happens, self.DELETED, sleeves=lambda w, _fid, other: {"opened": [self.page]},
+                    before=self.page_of_the_permit)
+
+    async def page_of_the_permit(self, w):
+        """The permit there from the start, and its page's id, which the deletion takes with it."""
+        (fid,) = {r["file_id"] for r in w.db["document_page_index"].docs if r["file_name"] == "DOB permit.pdf"}
+        self.page = str(w.rows(fid)[0]["_id"])
+        return fid
+
+    def test_a_file_only_the_sleeve_drawing_wanted(self):
+        async def happens(w, _fid, other):
+            rec = w.file(other)
+            w.r2.objects.pop(rec["r2_key"])
+            rec.update(r2_key=rec["r2_key"] + "+2", read_r2_key=None)
+        self.thrown(happens, self.REPLACED, sleeves=lambda w, _fid, other: {"opened": [], "unfetched": [str(other)]})
 
     def test_read_again_in_place(self):
         async def happens(w, fid, _other):

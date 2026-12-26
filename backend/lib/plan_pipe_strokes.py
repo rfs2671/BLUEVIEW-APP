@@ -5,7 +5,8 @@ line is a pipe that runs. So here:
   * a round loop of pipe size that closes, or nearly closes, is an UPRIGHT pipe, whatever other stroke touches it;
   * strokes that stand together in a gap of a dashed line, between two dashes of that one straight line, are its LETTERS, and the line goes on
     through the gap;
-  * a short stroke across a longer line, with nothing of its own at its free end, is a TICK;
+  * a stroke squarely across the pipe, its middle on it and as long as the pipe's own circles are wide, is the COLLAR of a fitting: pipe, at its full width;
+  * any other short stroke across a longer line, with nothing of its own at its free end, is a TICK;
   * what is left is the RUN, its dashes joined into the lines they are.
 What a run crosses, how deep and how often is measured on the joined line, so a letter or a tick never makes a place, moves a depth or takes a place
 away. All sizes are points on the paper."""
@@ -29,6 +30,8 @@ LINE_PT, LINE_DEG = 0.6, 1.5
 #: a gap without letters is a gap of the pattern when it is no longer than this and the line has another like it
 BARE_GAP_PT = 9.0
 TICK_PT = 6.0
+#: a collar is as long as a circle of its pipe is wide, within this share; its middle is on the line, within this share of it; it stands square to it (cosine)
+COLLAR_LIKE, COLLAR_MID, COLLAR_SQUARE = 0.06, 0.1, 0.1
 
 
 def _circum(a: Pt, b: Pt, c: Pt) -> Optional[Tuple[float, float, float]]:
@@ -105,8 +108,9 @@ def _straight(p: List[Pt]) -> bool:
 
 
 def split(segs: Sequence[Sequence[Any]], curves: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
-    """[{"what": "straight" | "curved" | "upright", "index", "points", "name"}]: the pipes of one sheet. `segs` [x1, y1, x2, y2, name], `curves`
-    [[points], name]; the pieces of two names are never joined. "upright" carries its circle's outline. Letters and ticks are not in it."""
+    """[{"what": "straight" | "curved" | "upright" | "collar", "index", "points", "name"}]: the pipes of one sheet. `segs` [x1, y1, x2, y2, name], `curves`
+    [[points], name]; the pieces of two names are never joined. "upright" carries its circle's outline; a "straight" of several dashes the dashes
+    themselves as "dashes". Letters and ticks are not in it."""
     P: List[List[Pt]] = [[(float(s[0]), float(s[1])), (float(s[2]), float(s[3]))] for s in segs] + [[(float(q[0]), float(q[1])) for q in c[0]] for c in curves]
     names = [s[4] if len(s) > 4 else None for s in segs] + [c[1] if len(c) > 1 else None for c in curves]
     n_s = len(segs)
@@ -122,18 +126,62 @@ def split(segs: Sequence[Sequence[Any]], curves: Sequence[Sequence[Any]]) -> Lis
     found = _loops(P, names)
     loops = {i: n for n, (got, (_x, _y, r), _nm) in enumerate(found) if r <= LETTER_HALF_PT for i in got}      # an O among other letters is a letter
     uprights([v for v in found if not v[0] & set(loops)])
+    # an open circle shows the width of the pipes too; a sheet draws all its pipes with one set of symbols
+    seen = [c for _got, c, _nm in found] + [c for _got, c, _nm in _loops(P, names, gone | set(loops), OPEN_TURN)]
+    collars = _collars(P[:n_s], names, seen, gone | set(loops))
+    gone |= collars
+    out += [{"what": "collar", "index": i, "name": names[i], "points": P[i]} for i in sorted(collars)]
     lines = [i for i in range(n_s) if i not in gone and i not in loops and math.dist(P[i][0], P[i][1]) >= DASH_MIN_PT]
     chains, letters = _join(P, names, lines, gone, loops)
     uprights([v for v in found if v[0] & set(loops) and not v[0] & letters])
     gone |= letters
     inside = {i for c in chains for i in c["of"]}
     uprights(_loops(P, names, gone | inside, OPEN_TURN))
-    runs = [dict(c, what="straight", index=min(c["of"])) for c in chains]
+    runs = [dict(c, what="straight", index=min(c["of"]), **({"dashes": [P[i] for i in c["of"]]} if len(c["of"]) > 1 else {})) for c in chains]
     runs += [{"what": "straight" if i < n_s else "curved", "index": i if i < n_s else i - n_s, "points": P[i], "name": names[i], "of": [i]}
              for i in range(len(P)) if i not in gone and i not in inside]
     ticks = _ticks(runs)
+    if ticks:                                                        # a collar in a gap of the dashes stands on the joined line only
+        lined = [n for n, r in enumerate(runs) if r["what"] == "straight"]
+        for m in _collars([runs[n]["points"] for n in lined], [runs[n]["name"] for n in lined], seen, set()):
+            if lined[m] in ticks:
+                ticks.discard(lined[m])
+                runs[lined[m]]["what"] = "collar"
     out += [r for n, r in enumerate(runs) if n not in ticks]
     return [{k: v for k, v in r.items() if k != "of"} for r in out]
+
+
+def _collars(P: Sequence[List[Pt]], names: Sequence[Any], circles: Sequence[Tuple[float, float, float]], skip: set) -> set:
+    """The strokes that are the collar of a fitting. The pipe has to go on at both sides of its middle, in one stroke or in two that meet there, or to
+    come to its middle from a circle of the pipe or in a stroke much longer than the collar: the bar of a letter does neither."""
+    import numpy as np
+    wide = sorted({round(2 * r, 1) for _x, _y, r in circles})
+    some = [i for i in range(len(P)) if i not in skip and any(abs(math.dist(*P[i]) - w) <= COLLAR_LIKE * w for w in wide)]
+    if not some:
+        return set()
+    long_ = np.array([i for i in range(len(P)) if i not in skip and math.dist(*P[i]) > 0.1])
+    A, B = np.array([P[i][0] for i in long_], float), np.array([P[i][1] for i in long_], float)
+    lo, hi = np.minimum(A, B) - END_PT, np.maximum(A, B) + END_PT
+    out = set()
+    for i in some:
+        (ax, ay), (bx, by) = P[i]
+        L = math.dist(*P[i])
+        mx, my, ux, uy = (ax + bx) / 2, (ay + by) / 2, (bx - ax) / L, (by - ay) / L
+        off = max(COLLAR_MID * L, 0.2)
+        sides, circle = set(), False
+        for k in np.nonzero((lo[:, 0] <= mx) & (hi[:, 0] >= mx) & (lo[:, 1] <= my) & (hi[:, 1] >= my))[0].tolist():
+            j = int(long_[k])
+            if j == i or names[j] != names[i] or _near((mx, my), *P[j]) > off:
+                continue
+            M = math.dist(*P[j])
+            if abs(ux * (P[j][1][0] - P[j][0][0]) + uy * (P[j][1][1] - P[j][0][1])) > COLLAR_SQUARE * M:
+                continue
+            away = [-(q[0] - mx) * uy + (q[1] - my) * ux for q in P[j]]
+            sides |= {v > 0 for v in away if abs(v) > END_PT}
+            circle = circle or M >= 1.5 * L or any(abs(math.dist(q, (x, y)) - r) <= END_PT or math.dist(q, (x, y)) <= END_PT for q in P[j] for x, y, r in circles)
+        if len(sides) == 2 or sides and circle:
+            out.add(i)
+    return out
 
 
 def _join(P, names, lines: Sequence[int], gone: set, loops: Dict[int, int]) -> Tuple[List[dict], set]:
@@ -207,7 +255,7 @@ def _join(P, names, lines: Sequence[int], gone: set, loops: Dict[int, int]) -> T
 def _without_bars(P, names, grid, row: list, nm: Any, gone: set, loops: Dict[int, int]) -> Tuple[list, Dict[Tuple[int, int], List[int]]]:
     """The dashes of one straight line without the bars of the letters that stand in it (the middle bar of an S lies on the line itself), and the
     letters of each gap found that way, by its two dashes."""
-    touches = lambda i: any(j != i and j not in gone and names[j] == nm and min(math.dist(p, q) for p in P[i] for q in (P[j][0], P[j][-1])) <= 0.2      # noqa: E731
+    touches = lambda i: any(j != i and j not in gone and names[j] == nm and min(_near(p, a, b) for p in P[i] for a, b in zip(P[j], P[j][1:] or P[j])) <= 0.2      # noqa: E731
                             for j in _near_grid(grid, P[i]))
     bar = {i for t0, t1, i in row if t1 - t0 <= LETTER_HALF_PT and touches(i)}
     found: Dict[Tuple[int, int], List[int]] = {}

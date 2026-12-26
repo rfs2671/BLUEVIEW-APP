@@ -1184,6 +1184,44 @@ def _untied_marks(page, elements: Sequence[dict], ppi: Optional[float]) -> List[
             for f in got["untied"]]
 
 
+#: a shear wall's mark as engineers print it: SW1, SW-2, SW-3B, CSW4
+WALL_MARK = re.compile(r"(?:C?SW|S\.W\.|RCW)-?\d{1,3}[A-Z]?")
+#: a mark is a wall's when it is printed on it, or beside it within this (inches) and along it; any other wall or column then stands this much farther off
+MARK_BESIDE_IN, MARK_ALONE_IN = 10.0, 36.0
+
+
+def wall_marks(page, elements: Sequence[dict], ppi: Optional[float]) -> Dict[int, str]:
+    """{the place of a wall in `elements`: the mark printed at it}, only where the mark surely belongs to that wall: it stands on it or close along it, no other
+    column or wall is nearly as near, it is printed once on the sheet, and no second mark stands there."""
+    if not ppi:
+        return {}
+    seen: Dict[str, List[Tuple]] = defaultdict(list)
+    for b in getattr(page, "directed_word_boxes", None) or []:
+        t = str(b[0]).strip().upper()
+        if WALL_MARK.fullmatch(t):
+            seen[t].append(b)
+    solid = [(n, np.array(e["polygon"], dtype=float)) for n, e in enumerate(elements) if e.get("element") in ("shear_wall", "column") and e.get("polygon")]
+    given: Dict[int, List[str]] = defaultdict(list)
+    for t, bs in seen.items():
+        if len(bs) != 1 or not solid:
+            continue
+        x, y, stands = (bs[0][1] + bs[0][3]) / 2, (bs[0][2] + bs[0][4]) / 2, len(bs[0]) > 5 and bs[0][5] in ("btt", "ttb")
+        far = []
+        for n, P in solid:
+            sides = np.roll(P, -1, axis=0) - P
+            u = sides[int(np.argmax(np.hypot(*sides.T)))]
+            u = u / (np.hypot(*u) or 1.0)
+            along, across = (P - (x, y)) @ u, (P - (x, y)) @ np.array([-u[1], u[0]])
+            gap = lambda v: max(v.min(), -v.max(), 0.0) / ppi        # noqa: E731
+            far.append((math.hypot(gap(along), gap(across)), n, gap(along), abs(u[1]) > abs(u[0])))
+        far.sort()
+        off, n, past, upright = far[0]
+        if elements[n]["element"] != "shear_wall" or past > 0 or off > MARK_BESIDE_IN or off > 0 and upright != stands or len(far) > 1 and far[1][0] - off < MARK_ALONE_IN:
+            continue
+        given[n].append(t)
+    return {n: ts[0] for n, ts in given.items() if len(ts) == 1}
+
+
 def read_openings(page, ink: Optional[dict] = None, taken: Sequence[dict] = ()) -> Dict[str, Any]:
     """Slab openings: a closed rectangle in the plain pen with BOTH diagonals drawn across it."""
     ink = ink or _ink(page)
@@ -1892,6 +1930,8 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
                              [e["polygon"] for e in els if e.get("polygon") and e.get("element") != "slab_opening"] + more, seen)
     if left is not None:
         fills = plan_fill_styles.drawn(fills, seen)
+    for n, mark in wall_marks(page, els, mem.get("ppi")).items():
+        els[n]["attrs"]["wall_mark"] = mark
     return {"elements": els, "unassigned_tags": [], "fill_areas": fills, "ink_areas": left, "ink_named": named,
             "skipped": skipped,
             "viewport": [0.0, 0.0, round(float(edge), 1), round(float(page.height), 1)],

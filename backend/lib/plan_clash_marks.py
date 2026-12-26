@@ -31,12 +31,22 @@ class Columns:
     def __init__(self, structure: Iterable[dict], scales: Dict[str, float]):
         self.scales = {str(k): float(v) for k, v in (scales or {}).items() if v}
         self.by: Dict[Tuple[Any, str], List[Tuple[str, Sequence]]] = defaultdict(list)
+        #: the marks printed at the walls (plan_structural_concrete.wall_marks), by plan and floor
+        self.walls: Dict[Tuple[Any, str], List[Tuple[str, Sequence]]] = defaultdict(list)
         for r in structure or ():
             tag, pid = str(r.get("tag") or "").strip(), str((r.get("a_sheet") or {}).get("page_id") or "")
+            mark = str((r.get("attrs") or {}).get("wall_mark") or "")
+            if r.get("element") == "shear_wall" and mark and pid and r.get("polygon_a"):
+                self.walls[(r.get("track"), pid)].append((mark, r["polygon_a"]))
             if r.get("element") == "column" and tag and pid and r.get("polygon_a"):
                 self.by[(r.get("track"), pid)].append((tag, r["polygon_a"]))
                 if r.get("scale_pt_per_in"):
                     self.scales.setdefault(pid, float(r["scale_pt_per_in"]))
+
+    def wall(self, track: Any, pid: Any, poly: Optional[Sequence[Sequence[float]]]) -> Optional[str]:
+        """The mark printed at this very wall of that plan, None when none is, or when two floors on the plan print another."""
+        got = {m for m, p in self.walls.get((track, str(pid)), ()) if poly and len(p) == len(poly) and all(math.dist(a, b) <= 1.0 for a, b in zip(p, poly))}
+        return got.pop() if len(got) == 1 else None
 
     def near(self, track: Any, pid: Any, at: Optional[Sequence[float]]) -> Optional[dict]:
         """{"tag", "ft"} of the numbered column nearest to a point of that plan, None when none is within REACH_FT."""
@@ -84,6 +94,9 @@ def locate(result: Dict[str, Any], rows: Sequence[dict], columns: Columns) -> No
         if near:
             own = fr.get("element") == "column" and bool(fr.get("polygon_a")) and columns.near(i.get("track"), pid, _middle(fr["polygon_a"]))
             i["near_column"] = {"tag": own["tag"], "ft": 0.0, "own": True} if own and own["ft"] == 0 else near
+        mark = columns.wall(i.get("track"), pid, fr.get("polygon_a")) if fr.get("element") == "shear_wall" else None
+        if mark:
+            i["wall_mark"] = mark
     for r in rows:
         if r.get("record_type") != "clash_more_item" or not r.get("place") or str(r["place"]).startswith("All over"):
             continue

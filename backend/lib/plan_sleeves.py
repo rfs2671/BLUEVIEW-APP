@@ -750,10 +750,16 @@ ROOM_WORDS = {"BATHROOM", "KITCHEN", "LIVING", "BEDROOM", "CORRIDOR", "LOBBY", "
               "LAUNDRY", "TRASH", "BIKE", "ELEC", "ELECTRIC", "MECH", "MECHANICAL", "UTILITY", "ENTRY", "FOYER", "DINING", "OFFICE",
               "STORAGE", "SUPER", "GYM", "LOUNGE", "RECREATION", "PANTRY", "TERRACE", "BALCONY", "COURT", "COURTYARD", "METER", "BOILER",
               "VEST", "FOYER", "WC", "KITCHENETTE", "STAIRS", "ELEVATORS", "BICYCLE", "REFUSE", "TOILET", "LIBRARY", "STUDIO", "RESIDENTIAL", "COMMUNITY", "PLAYROOM", "FITNESS", "SHAFT", "DUCT",
-              "PARKING", "GARAGE", "PACKAGE", "HALLWAY", "PASSAGE", "PASSAGEWAY", "EGRESS", "BATH", "WATER", "SPRINKLER"}
+              "PARKING", "GARAGE", "PACKAGE", "HALLWAY", "PASSAGE", "PASSAGEWAY", "EGRESS", "BATH", "WATER", "SPRINKLER",
+              "POWDER", "PUMP", "COMPACTOR", "TELECOM", "JANITOR", "JANITOR'S", "AMENITY", "ELECTRICAL", "RETAIL"}
+_A_ROOM, _A_CLOSET = {"ROOM", "RM"}, {"ROOM", "RM", "CLOSET", "CL", "CLO"}
 #: a word that names a room only with one of these after it: alone it is a pipe, a head or the rule itself
 ROOM_WITH = {"WATER": {"ROOM", "RM", "METER", "SERVICE", "ENTRY", "HEATER", "PUMP"}, "SPRINKLER": {"ROOM", "RM", "VALVE", "SERVICE", "CONTROL", "PUMP"},
-             "EGRESS": {"PASSAGE", "PASSAGEWAY", "CORRIDOR", "HALL", "HALLWAY", "PATH", "AISLE", "COURT", "STAIR", "STAIRS"}}
+             "EGRESS": {"PASSAGE", "PASSAGEWAY", "CORRIDOR", "HALL", "HALLWAY", "PATH", "AISLE", "COURT", "STAIR", "STAIRS"},
+             "POWDER": _A_ROOM, "PUMP": _A_ROOM, "COMPACTOR": _A_ROOM, "TELECOM": _A_CLOSET, "JANITOR": _A_CLOSET, "JANITOR'S": _A_CLOSET, "ELECTRICAL": _A_CLOSET,
+             "AMENITY": {"ROOM", "RM", "SPACE", "AREA", "LOUNGE", "TERRACE"}, "RETAIL": {"SPACE", "STORE", "AREA", "UNIT"}}
+#: room words that are often printed short, with a point ("MECH. RM"): with a room's word after them only
+SHORT_WORDS = {"MECH.": "MECH", "ELEC.": "ELEC", "VEST.": "VEST"}
 #: the words a room's name goes on with. Any other ("PEEP HOLE", "RATING") belongs to a note about the room and is not taken into its name
 NAME_WORDS = ROOM_WORDS | {"ROOM", "ROOMS", "RM", "RMS", "AREA", "SPACE", "SPACES", "CHUTE", "MACHINE", "FACILITY", "SUITE", "UNIT", "LEVEL", "MAIN", "PUBLIC", "ENTRANCE", "EXIT",
                            "HEATER", "PUMP", "SERVICE", "VALVE", "CENTER", "COMPACTOR", "COMPACTION", "RECYCLING", "RECYCLE", "YARD", "ROOF", "DECK", "EQUIPMENT", "EQUIP", "METERS", "PANEL", "CLO", "CLOS",
@@ -839,25 +845,26 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                     if nxt and any(re.fullmatch(r"\d{1,2}[A-Z]{1,2}", n_[1].upper()) for n_ in nxt):
                         labs.append({"text": " ".join([str(t).upper().rstrip(".")] + [n_[1].upper() for n_ in nxt]), "x": round(float(x), 1), "y": round(float(y), 1)})
                     continue
-                if str(t).upper() not in ROOM_WORDS or (str(t), round(float(x), 1), round(float(y), 1)) in noted:
+                head = SHORT_WORDS.get(str(t).upper(), str(t).upper())
+                if head not in ROOM_WORDS or (str(t), round(float(x), 1), round(float(y), 1)) in noted:
                     continue
                 beside = [(str(t2).upper(), y2 - y) for t2, x2, y2 in words if abs(x2 - x) <= 70 and 5 < abs(y2 - y) <= 16]
                 if any(dy < 0 and re.match(r"OCC(UP|\.?$)|LOAD$", w) for w, dy in beside) and any(dy > 0 and re.fullmatch(r"PER|S\.?F\.?|GROSS|NET|S\.?F\.?/\w+", w) for w, dy in beside):
                     continue                                        # "OCCUPANT LOAD / STORAGE / 300 PER SF" is a count of people, no name of a room
-                parts = [str(t).upper()]
+                parts = [head]
                 cx, on_ = x, True
                 for t2, x2, y2 in words:
                     if on_ and abs(y2 - y) <= 3 and 0 < x2 - cx <= 70 and re.fullmatch(r"[A-Z][A-Z/&.-]{2,}|RM|\d+\s?SF", str(t2).upper()) and len([w for w in parts if w != "RM"]) < 3:
                         on_ = str(t2).upper().strip(".,") in NAME_WORDS or str(t2)[0].isdigit()
                         if on_:
                             parts.append(str(t2).upper()); cx = x2
-                with_ = ROOM_WITH.get(parts[0])
+                with_ = ROOM_WITH.get(parts[0]) or (_A_CLOSET if head != str(t).upper() else None)
                 if with_ and not (len(parts) > 1 and parts[1].strip(".,") in with_ or any(w.strip(".,") in with_ and dy > 0 for w, dy in beside)):
                     continue
                 if with_ and len(parts) == 1:                    # the word that makes it a room stands on the next line
                     parts.append(next(w.strip(".,") for w, dy in beside if w.strip(".,") in with_ and dy > 0))
                 # "WATER RM" is the water room; "LIVING RM / KITCHEN" and "REFUSE RM" are named by their own words
-                parts = [w if w != "RM" else "ROOM" for w in parts if w != "RM" or with_]
+                parts = [w if w.strip(".,") != "RM" else "ROOM" for w in parts if w.strip(".,") != "RM" or with_]
                 labs.append({"text": " ".join(parts), "x": round(float(x), 1), "y": round(float(y), 1)})
             out[pid] = labs
     return out

@@ -31,6 +31,7 @@ PART_SHOWN = "another symbol is drawn over the architect's column, and only piec
 HIDDEN_WALL = "the architect draws them inside a wider piece of concrete that hides both of their faces"
 DOTTED = "the architect draws concrete there with a dotted pattern and not with the fill of his other concrete, and the app cannot measure it"
 LEFT_OUT = "the comparison left it out"
+NOT_SHOWN = "the architect's plan shows no column or wall of that shape there"
 
 
 def drawn(rows: Iterable[dict]) -> List[dict]:
@@ -48,7 +49,7 @@ def _no(sheet: Any) -> str:
 
 def entry(row: dict, state: str, *, reason: str = "", do: str = "", **more: Any) -> dict:
     at = row.get("attrs") or {}
-    return {"element": "column" if row.get("element") in COLUMNS else "wall", "of": row.get("element"), "level": row.get("level"), "tag": row.get("tag"),
+    return {"element": "column" if row.get("element") in COLUMNS else "wall", "of": row.get("element"), "level": row.get("level"), "tag": row.get("tag") or at.get("wall_mark"),
             "a_sheet": _no((row.get("a_sheet") or {}).get("sheet_number")), "s_sheet": _no((row.get("s_sheet") or {}).get("sheet_number")),
             "a_page_id": str((row.get("a_sheet") or {}).get("page_id")), "s_page_id": str((row.get("s_sheet") or {}).get("page_id")),
             "size_in": [round(float(at[k]), 1) for k in ("thickness_in", "length_in") if at.get(k)] or None, "polygon_a": row.get("polygon_a"),
@@ -92,8 +93,8 @@ def of_member(row: dict, c: dict) -> dict:
     return entry(row, st, reason=said, do="" if st == SAME else ASK, **more)
 
 
-def of_body(body: dict, ref: dict, s_ref: Optional[dict], level: str, state: str = ONLY_ARCH, reason: str = "the app read no column or wall there on the structural plan") -> dict:
-    return {"element": "column", "of": "architect's column", "level": level, "tag": None, "a_sheet": _no(ref.get("sheet_number")), "s_sheet": _no((s_ref or {}).get("sheet_number")),
+def of_body(body: dict, ref: dict, s_ref: Optional[dict], level: str, state: str = ONLY_ARCH, reason: str = "the app read no column or wall there on the structural plan", element: str = "column") -> dict:
+    return {"element": element, "of": f"architect's {element}", "level": level, "tag": None, "a_sheet": _no(ref.get("sheet_number")), "s_sheet": _no((s_ref or {}).get("sheet_number")),
             "a_page_id": str(ref.get("page_id")), "s_page_id": str((s_ref or {}).get("page_id")), "size_in": None, "arch_in": [round(body["short_in"]), round(body["long_in"])],
             "polygon_a": body["polygon"], "state": state, "reason": reason, "do": ASK}
 
@@ -134,11 +135,11 @@ def words(entries: Sequence[dict]) -> str:
         return ""
     say = ((SAME, "drawn alike on both plans"), (OFF, "in another place or reaching out of the architect's concrete"), (SIZE, "of another size"), (TURNED, "turned"),
            (NONE, "not drawn by the architect"), (UNTOLD, "could not be told"))
-    more = sum(1 for e in entries if e["state"] == ONLY_ARCH)
+    more = how_many([e for e in entries if e["state"] == ONLY_ARCH])
     hid = sum(1 for e in entries if e["state"] == SAME and e.get("side_hidden"))
     unseen = f" ({hid:,} of them with a side that runs into other concrete, so that side was not measured)" if hid else ""
     return f"{who}, counted on each floor: " + _list([f"{c[s]:,} {w}{unseen if s == SAME else ''}" for s, w in say if c[s]]) + (
-        f"; {_n(more, 'column', 'columns')} more only on the architect's plans" if more else "")
+        f"; {more} more only on the architect's plans" if more else "")
 
 
 __all__ = ["SAME", "OFF", "SIZE", "TURNED", "NONE", "UNTOLD", "ONLY_ARCH", "STATES", "drawn", "entry", "of_member", "of_body", "state_of", "missing", "counts", "how_many", "words", "key"]
