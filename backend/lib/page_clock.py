@@ -233,6 +233,8 @@ class Away:
     before STEADY others, nothing is known until so many were given (`unsteady`)."""
 
     FIRST_S, MOST_S, GAP_S, LOOK_S, PAUSED_S = 5.0, 60.0, 2.0, 5.0, 300.0
+    #: the first and the longest pause while no answer comes at all: such an ask may be billed, a refused one is not
+    SILENT_S = (30.0, 900.0)
     GIVE_UP_S, ERROR_S, ALONE_S, OWN_MOST, PROOF, STALE_S = 12 * 3600.0, 1200.0, 7200.0, 5, 2, 900.0
     #: nobody answered for so long is an outage; so many answers without one, and it is back
     QUIET_S, STEADY = 20.0, 3
@@ -348,7 +350,8 @@ class Away:
         elif beside := sum(t > call.mark for t in self._sent):
             call.own, call.in_all, call.mark = call.own + 1, call.in_all + beside, now
         call.times += 1
-        grown = lambda n: min(self.FIRST_S * 2 ** min(n - 1, 10), self.MOST_S) * (0.8 + 0.4 * self.rand())
+        first, longest = self.SILENT_S if silent else (self.FIRST_S, self.MOST_S)
+        grown = lambda n: min(first * 2 ** min(n - 1, 10), longest) * (0.8 + 0.4 * self.rand())
         call.until = now + grown(call.times)
         its_own = self.of_pages()
         most = (self.ERROR_S if error else self.ALONE_S) if its_own else max(

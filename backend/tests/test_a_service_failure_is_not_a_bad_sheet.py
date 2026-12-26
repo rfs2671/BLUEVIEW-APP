@@ -186,6 +186,28 @@ class NothingIsLost(_Days):
                 self.paid_once(d)
                 self.assertEqual(d.readings[-1][2], 20, "the plans are read once more, with them")
 
+    def test_a_service_that_says_nothing_is_asked_seldom(self):
+        """An ask that gets no answer at all may be billed: some in the first hour, then further and further apart."""
+        asked = []
+
+        def answer(p, n, now):
+            if away(p, n, now) is OK:
+                return OK
+            asked.append(now)
+            return ("timeout", {}, 180)
+        away = Away(20, 1, None)
+
+        async def then(d, a, view):
+            self.assertEqual(view["words"], "Ready, but 1 sheet waits for the reading service")
+            hour = len(asked)
+            await asyncio.sleep(48 * 60 * MIN)
+            self.assertLessEqual(hour, 8)
+            self.assertGreater(len(asked), hour, "it is asked for by itself all the same")
+            self.assertLessEqual(len(asked), 18)
+            self.assertGreater(asked[-1] - asked[-2], 6 * 60 * MIN)
+            return view
+        self.day(answer, then=then)
+
     def test_asked_again_with_the_button(self):
         async def then(d, a, view):
             r = (await d.ask("co-a", "POST", f"/api/projects/{a}/plan-glyphs/run")).json()

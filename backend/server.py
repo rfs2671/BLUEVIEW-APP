@@ -73047,6 +73047,8 @@ async def _run_plan_index_job(job: dict, worker: str) -> str:
 #: sheets that wait for the service are asked for again after a sixth of the time they wait already, within these two, for
 #: so many days; and as soon as anybody is answered again
 SERVICE_ASK_SECONDS, SERVICE_ASK_MOST_SECONDS, SERVICE_ASK_DAYS = 900, 4 * 3600, 7
+#: ...while no answer comes at all (that ask may be billed, a refused one is not): after half of the time, within these two
+SERVICE_SILENT_SECONDS, SERVICE_SILENT_MOST_SECONDS = 3600, 24 * 3600
 #: so often, this far apart, a sheet is refused while others are answered: then it is the sheet
 SERVICE_BESIDE, SERVICE_BESIDE_SECONDS = 3, 1800
 
@@ -73061,8 +73063,10 @@ def _asked_again_later(job: dict, pages: int, paused: bool, now: datetime) -> di
     beside = bool(answered) and now.timestamp() - answered < page_clock.Away.STALE_S and (
         not last or (now - last).total_seconds() >= SERVICE_BESIDE_SECONDS)
     first = (run_queue.as_utc(job.get("service_first")) if asks > 1 else None) or now
+    part, least, most = (2, SERVICE_SILENT_SECONDS, SERVICE_SILENT_MOST_SECONDS) if page_clock.SERVICE.silent else (
+        6, SERVICE_ASK_SECONDS, SERVICE_ASK_MOST_SECONDS)
     return {"service_pages": pages, "service_paused": paused, "service_asks": asks, "ask_again": False, "quiet": False, "service_first": first,
-            "service_again": now + min(max((now - first) / 6, timedelta(seconds=SERVICE_ASK_SECONDS)), timedelta(seconds=SERVICE_ASK_MOST_SECONDS)),
+            "service_again": now + min(max((now - first) / part, timedelta(seconds=least)), timedelta(seconds=most)),
             **({"service_beside": int(job.get("service_beside") or 0) + 1, "beside_at": now} if beside else {})}
 
 
