@@ -155,8 +155,9 @@ _CALLS: contextvars.ContextVar = contextvars.ContextVar("plan_page_calls", defau
 
 def count_calls() -> List[float]:
     """Begin counting this page's [calls, calls that were turned away or timed out, seconds waited for a service that
-    turned us away]. Each page is read in its own task, so the counts of two pages never mix."""
-    box = [0, 0, 0.0]
+    turned us away, 1 when it was turned away in an outage]. Each page is read in its own task, so the counts of two
+    pages never mix."""
+    box = [0, 0, 0.0, 0]
     _CALLS.set(box)
     return box
 
@@ -172,6 +173,13 @@ def turned_away() -> None:
     box = _CALLS.get()
     if box is not None:
         box[1] += 1
+
+
+def came_back(times: int) -> None:
+    """Those refusals were of an outage that is over (Away.of_an_outage): no sign that we ask for too much at once."""
+    box = _CALLS.get()
+    if box is not None:
+        box[1], box[3] = max(0, box[1] - times), 1
 
 
 def paused(seconds: float) -> None:
@@ -190,7 +198,8 @@ class Refused:
         self.own, self.since, self.times, self.until, self.mark = 0, None, 0, 0.0, None
         self.in_all = 0                     # ...and how many calls those were, over every time it stepped back
         self.beside = (0, 0)                # Away's (clean, came_back) at its first refusal
-        self.sent_at = 0.0
+        self.sent_at = self.last = 0.0      # when it was sent, and refused, the last time
+        self.ends: Optional[float] = None   # when it is given up at the latest, once it is proven that it is the page
         #: refused() said no. `later`: it may be asked again later (the service is busy). `of_page`: it is the page that is
         #: wrong, and that is proven; neither: it was asked for as long as we ask, and nobody knows
         self.later = self.of_page = False
@@ -240,7 +249,8 @@ class Away:
         self._out: Dict[int, float] = {}            # the calls on their way now, and since when
         self.unsteady: Optional[float] = None       # it comes and goes, since then
         self._calm: Optional[int] = None            # answers since the last outage; None: there was none
-        self._before, self._answered = 0.0, 0.0     # when that one began, and the last answer
+        self._before = self._ended = 0.0            # when that one began and ended
+        self._answered = 0.0                        # the last answer
         self._lost: Dict[str, tuple] = {}           # given up as bad: {number and bytes of a page: (since, when)}
         self._sent: deque = deque(maxlen=64)        # when the last calls that were answered had been sent
         self.clean = self.came_back = 0             # calls answered at once, and after they had been refused
@@ -265,6 +275,10 @@ class Away:
     def answered_since(self, call: Refused) -> bool:
         """Somebody sent after `call` was answered: the service is there."""
         return any(t > call.sent_at for t in self._sent)
+
+    def of_an_outage(self, call: Refused) -> bool:
+        """`call` is answered, and was refused in the last outage only, one that is really over."""
+        return call.since is not None and self.unsteady is None and self._before <= call.last <= self._ended
 
     def answered_at(self) -> Optional[float]:
         """The last answer to anybody, on the wall clock."""
@@ -299,7 +313,7 @@ class Away:
                 and call.sent_at > self.since:          # an outage ends: this very call was refused in it
             again = self._calm is not None and self._calm < self.STEADY
             self.unsteady = (self._before if self.unsteady is None else self.unsteady) if again else None
-            self._before, self._calm = self.since, 0
+            self._before, self._ended, self._calm = self.since, now, 0
         if self._calm is not None:
             self._calm += 1
             if self._calm >= self.STEADY:
@@ -321,6 +335,7 @@ class Away:
         if self._long_ago():
             self._over()
         self.last, self.since = now, now if self.since is None else self.since
+        call.last = now
         self.paused, self.silent = paused, silent
         self._met[call.page] = call
         if call.since is None:
@@ -339,6 +354,7 @@ class Away:
         most = (self.ERROR_S if error else self.ALONE_S) if its_own else max(
             self.GIVE_UP_S, min((self.named or 0.0) - call.since + self.STALE_S, 2 * self.GIVE_UP_S))
         left = most - (now - call.since)
+        call.ends = call.since + (self.ERROR_S if error else self.ALONE_S) if self.proven(call) else None
         enough = call.own >= self.OWN_MOST and self.proven(call)
         if left <= 0 or call.own >= self.OWN_MOST:
             call.of_page = its_own if left <= 0 else error and enough
@@ -421,12 +437,14 @@ async def refusal_kept(db, file_id: str, page: int, file_hash: str) -> Optional[
 
 
 async def keep_refusal(db, file_id: str, page: int, file_hash: str, call: Optional[Refused]) -> None:
-    """Since when a page is refused, for the server that may come after this one; None: it is answered, or given up.
+    """Since when a page is refused, for the server that may come after this one, and until when it is asked for once it is
+    proven to be the page (`until`), for the time that is told; None: it is answered, or given up.
     Never raises."""
     field = f"refused.{int(page)}"
     try:
         await db[COLLECTION].update_one({"_id": str(file_id)}, {"$unset": {field: ""}} if call is None else {"$set": {field: {
-            "hash": file_hash, "since": round(time.time() - (SERVICE.clock() - call.since), 1), "in_all": call.in_all}}})
+            "hash": file_hash, "since": round(time.time() - (SERVICE.clock() - call.since), 1), "in_all": call.in_all,
+            "until": None if call.ends is None else round(time.time() + call.ends - SERVICE.clock(), 1)}}})
     except Exception as e:
         log.warning("a refusal was not kept: %r", e)
 
@@ -571,7 +589,7 @@ def file_facts(row: Optional[dict], *, state: str, size: float, now: float) -> D
         out["open_wall_s"] = over or max(0.0, float(row.get("opened_at") or 0) - float(row["begun_at"]))
         out["opening"] = not over
     if state == "over":
-        return dict(out, over=True, to_open=[], to_read=[], going=[])
+        return dict(out, over=True, to_open=[], to_read=[], going=[], not_opened=0)
     here = state == "running" and bool(row.get("begun_at"))
     todo = [int(p) for p in row["todo"]] if here and row.get("todo") is not None else list(range(1, n + 1))
     hints = row.get("hints") or {} if here else {}
@@ -583,5 +601,8 @@ def file_facts(row: Optional[dict], *, state: str, size: float, now: float) -> D
     calls = lambda p: float(hints.get(str(p), weight[p - 1][1] if p <= n else plan_eta.CALLS_GUESS))
     out["to_read"] = [{"calls": calls(p)} for p in todo if p not in going and p not in ended]
     out["going"] = [{"calls": calls(p), "spent_s": max(0.0, now - t)} for p, t in going.items()]
+    out["not_opened"] = n - sum(1 for p in once if 0 < p <= n)
     out["step"] = row.get("step") if here else None
+    if out["step"] == "open" and not out["not_opened"]:
+        out["step"] = "pages"
     return out

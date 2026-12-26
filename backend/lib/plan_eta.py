@@ -126,6 +126,8 @@ LAST_PAGE = 0.2
 CALLS_GUESS = 1.6
 #: how many of a set's pages are looked at again for the picture questions, before the reading says which
 QUESTION_S, QUESTION_SPREAD, QUESTION_SHARE = WEIGHTS["question"].seconds, WEIGHTS["question"].spread, 0.04
+#: ...and the late end leaves room for this many until then: nobody knows if there are any
+QUESTION_LEAST = 3
 #: the upload's speed before the first bytes are timed (bytes a second)
 UPLOAD_BPS, UPLOAD_SPREAD = 1 / WEIGHTS["upload"].seconds, WEIGHTS["upload"].spread
 
@@ -610,7 +612,8 @@ def estimate(facts: dict) -> Dict[str, Any]:
     to_read [{calls}], going [{calls, spent_s}], timed [{calls, wait_s, draw_s, at}], read_units, over}],
     upload {sent, seconds}, workers, pages_at_once, ahead_calls, ahead_mb, wait_s (a known wait: the
     company's page limit until midnight), away_s (how long the service has turned us away), back_s (in how long it is
-    back by its own word, when that is known: page_clock.Away.named), reading {state, pass, units, ahead_s, ahead_var},
+    back by its own word, when that is known: page_clock.Away.named), stuck_s (how long a sheet is still asked for that
+    gets no answer while the others do), reading {state, pass, units, ahead_s, ahead_var},
     questions {state, pages, done, spent_s}, paces {call_s, open_s, draw_s, question_s, own_runs, other_runs},
     again: a second reading after the one that runs, for drawings that came in meanwhile ({state, units}).
 
@@ -625,7 +628,9 @@ def estimate(facts: dict) -> Dict[str, Any]:
     reading, r_pieces, basis, ratio = reading_pieces(facts, cpu)
     ahead = Rest(float(rd.get("ahead_s") or 0.0), float(rd.get("ahead_var") or (float(rd.get("ahead_s") or 0.0) * 0.35) ** 2))
     away, end_known = outage(facts) if index.mean > 0 else (Rest(0.0, 0.0), True)
-    until = Rest(index.mean + wait + away.mean, index.var + away.var)
+    # a sheet that gets no answer while the others do is asked for until then: known, and nothing is read before it
+    stuck = max(0.0, float(facts.get("stuck_s") or 0) - index.mean - wait - away.mean) if index.mean > 0 else 0.0
+    until = Rest(index.mean + wait + away.mean + stuck, index.var + away.var)
     # another project's reading runs while our pages are read: only what outlasts them is waited for
     if ahead.mean > until.mean:
         until = Rest(ahead.mean, max(ahead.var, until.var))
@@ -636,13 +641,14 @@ def estimate(facts: dict) -> Dict[str, Any]:
         reading, r_pieces, basis, _r = reading_pieces({**facts, "reading": facts["again"]}, cpu)
         r_pieces = first + [p._replace(again=True) for p in r_pieces]
     q = facts.get("questions") or {}
-    qr = Rest(0.0, 0.0)
+    qr, room = Rest(0.0, 0.0), 0.0
     if q.get("state") in ("later", "running"):
         each, sp = _from_history((facts.get("paces") or {}).get("question_s") or [], 0.3) or (QUESTION_S, QUESTION_SPREAD)
         each *= ratio ** 0.75
         n, d = float(q.get("pages") or 0), float(q.get("done") or 0)
         if not q.get("known") and not n:
             n = QUESTION_SHARE * float((rd.get("units") or (rd.get("pass") or {}).get("units") or {}).get("all") or 0)
+            room = QUESTION_LEAST * each
         if d >= 1 and q.get("spent_s"):
             each, sp = pull(each, sp, float(q["spent_s"]) / d, 0.4 / math.sqrt(d) + 0.08)
         left = max(n - d, 0.5 if q.get("state") == "running" else 0.0)
@@ -653,7 +659,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
     whole = Rest(until_read.mean + qr.mean, until_read.var + qr.var)
     # nothing is read before a wait we know of is over: the range is of what comes after it, and the wait itself can
     # only last longer
-    fixed = wait + away.mean
+    fixed = wait + away.mean + stuck
     did = sum(p.done * p.unit_s for p in pieces)
     more = sum(max(p.total - p.done, 0.0) * p.unit_s for p in pieces)
     to_come = more / (did + more) if did + more > 0 else 0.0
@@ -664,6 +670,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
         return fixed + low, fixed + work.mean + math.hypot(high - work.mean, RANGE_Z * math.sqrt(away.var))
     r_lo, r_hi = ends(until_read)
     lo, hi = ends(whole)
+    hi = max(hi, until_read.mean + room)
     i_lo, i_hi = ends(until)
     needs: Dict[str, float] = {}
     for p in pieces:
@@ -674,7 +681,7 @@ def estimate(facts: dict) -> Dict[str, Any]:
             "slow": next((p.key for p in pieces if p.slow), None),
             "paces": {"call_s": seen["call"].value, "call_was": seen["call"].prior,
                       "open_s": opens.value, "open_was": opens.prior, "server": ratio},
-            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait - away.mean), "wait": wait, "away": away.mean,
+            "needs": {"ahead": seen["ahead_s"] + max(0.0, ahead.mean - index.mean - wait - away.mean - stuck), "wait": wait, "away": away.mean, "stuck": stuck,
                       **needs}}
 
 

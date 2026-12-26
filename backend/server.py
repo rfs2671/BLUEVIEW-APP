@@ -71497,10 +71497,10 @@ async def _index_single_page(
         "page_complete": False,
         # a new reading clears a re-index mark and an earlier failure
         "reread": False,
+        "waits_for": None,
         "index_state": "read",
         "index_error": None,
         "kept_reading": False,
-        "waits_for": None,
     }
 
     # A new version is written under ids no reader knows; what is paid for and
@@ -71917,6 +71917,8 @@ async def _index_single_page(
             if not never_left and not unheard and not _away_status(status):
                 if resp is not None:
                     page_clock.SERVICE.answered(refusals)
+                    if page_clock.SERVICE.of_an_outage(refusals):
+                        page_clock.came_back(refusals.times)
                     if refusals.since is not None:
                         await page_clock.keep_refusal(db, drawing_files.real_id(file_id), page_number, file_hash, None)
                 break
@@ -73128,18 +73130,19 @@ async def _enough_is_read(project_id: str) -> bool:
     return any(read.values()) and (sum(read.values()) * 2 >= of or len(lacking) <= 1)
 
 
+async def _without_them_at(project_id: str, since: datetime) -> datetime:
+    """When the work goes on without the sheets that the service does not answer (PLAN_INDEX_WAIT_SECONDS)."""
+    if await _enough_is_read(project_id):
+        return since + timedelta(seconds=PLAN_INDEX_WAIT_SECONDS)
+    at, named = since + timedelta(seconds=PLAN_INDEX_WAIT_MOST_SECONDS), (page_clock.SERVICE.said() or {}).get("named")
+    return max(at, min(datetime.fromtimestamp(named, timezone.utc), since + timedelta(days=1))) if named else at
+
+
 async def _waited_enough(project_id: str, job: dict, since: datetime, this_turn_s: float) -> bool:
-    """The work goes on without the sheets that the service does not answer (PLAN_INDEX_WAIT_SECONDS)."""
     if job.get("ask_again"):
         return this_turn_s >= PLAN_INDEX_ASK_SECONDS
     now = datetime.now(timezone.utc)
-    waited = (now - since).total_seconds()
-    if waited < PLAN_INDEX_WAIT_SECONDS:
-        return False
-    named = (page_clock.SERVICE.said() or {}).get("named")
-    if waited >= PLAN_INDEX_WAIT_MOST_SECONDS and not (named and now.timestamp() < named and waited < 86400):
-        return True
-    return await _enough_is_read(project_id)
+    return (now - since).total_seconds() >= PLAN_INDEX_WAIT_SECONDS and now >= await _without_them_at(project_id, since)
 
 
 async def _mark_sheet_unanswered(base: dict, page_num: int, *, of_page: bool) -> None:
@@ -73754,6 +73757,8 @@ async def _index_pdf_file(project_id: str, company_id: str, file_record: dict,
                 finally:
                     if calls[1]:
                         troubled.add(page_num)
+                    elif calls[3]:                      # it stepped back in an outage
+                        troubled.discard(page_num)
                     times.page_ended(page_num, calls=calls[0], draw_s=spent[0], read=read,
                                      wait_s=max(0.0, _time.monotonic() - t0 - spent[0] - calls[2]))
 
@@ -91052,7 +91057,8 @@ async def _set_run_situation(pid: str, run: dict, now: datetime) -> dict:
     return await plan_set_run.gather(
         db, pid, run, now, pass_state=state, question_pages=_question_pages, paces=await _set_run_paces(pid),
         workers=max(1, open_pages.workers_for(99)), readings_at_once=run_queue.concurrency(),
-        service=page_clock.SERVICE.for_the_bar(), set_units=lambda: _set_units(pid), reading_left=_reading_ahead_left)
+        service=page_clock.SERVICE.for_the_bar(), set_units=lambda: _set_units(pid), reading_left=_reading_ahead_left,
+        without_at=lambda since: _without_them_at(pid, since))
 
 
 async def _set_run_read(pid: str, run: dict) -> Tuple[bool, Optional[str]]:
@@ -91279,7 +91285,7 @@ async def _set_run_step(pid: str, run: dict) -> None:
             n = len(missing)
             if silent > timedelta(hours=12):
                 await _set_run_over(pid, run, "stopped", "Some files were not sent",
-                                    f"{', '.join(missing[:3])}{' and more' if n > 3 else ''} did not arrive. Send them again, "
+                                    f"{', '.join(missing[:3])}{' and more' if n > 3 else ''} did not arrive. Send {'it' if n == 1 else 'them'} again, "
                                     "or read the drawings that are here.")
                 return
             view.update(state="waiting", needs_you="", words=f"Waiting for {n} {'file' if n == 1 else 'files'}", step="send",
@@ -93787,8 +93793,8 @@ async def _drawing_states(pid: str, *, admin: Optional[bool] = None,
     files = await _drawing_rows(pid)
     jobs = {str(j["_id"]): j for j in await db[PLAN_INDEX_JOBS].find(
         {"project_id": str(pid)},
-        {"status": 1, "error": 1, "resume": 1, "pages_total": 1,
-         "tried_out": 1, "service_pages": 1, "service_paused": 1}).to_list(5000)}
+        {"status": 1, "error": 1, "resume": 1, "pages_total": 1, "service_pages": 1, "service_paused": 1,
+         "tried_out": 1}).to_list(5000)}
     count = await _page_counts(pid, files, summary)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"dropbox_folder_path": 1})
     linked = bool((project or {}).get("dropbox_folder_path"))

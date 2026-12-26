@@ -37,6 +37,9 @@ RUNS, PACES = "plan_set_runs", "plan_run_paces"
 OPEN = "open"
 #: a sending with no sign of life for this long has stopped (the app was closed while it sent)
 UPLOAD_SILENT_S = 150
+#: ...and, when some of the file had come, as long again as twice the rest of it takes at the speed it came with, to this
+#: much: a locked phone goes on sending, and says nothing
+UPLOAD_SILENT_MOST_S = 900
 #: ...and this long (six of the phone's words) when a file of its name was sent after it: it is the one sent again
 SENT_AGAIN_S = 30
 #: a view older than this is not live: the server is starting
@@ -162,6 +165,7 @@ LATER_WHY = {
     "away": "The service that reads the sheets is busy. We ask again by ourselves until it answers. Nothing is lost.",
     "was_away": "The service that reads the sheets was busy for a while, so this takes longer.",
     "no_answer": "The service that reads the sheets gave no answer for some of them for a while, so this takes longer.",
+    "stuck": "The service that reads the sheets gives no answer for some of them. We keep trying for a while, then go on without them.",
     "open": "These drawings take longer to open than expected.",
     "ahead": "Other drawings are being read first.",
     "limit": "Your company has reached today's limit of drawing pages. Reading goes on by itself after midnight "
@@ -190,15 +194,31 @@ def _in_about(seconds: float) -> str:
     return f"about {_n(m if m <= 10 else min(60, -(-m // 5) * 5), 'minute', 'minutes')}"
 
 
-def _busy_words(est: dict, idx: dict) -> str:
-    """The reading service is away: until when, by its own word, or that nobody can say. `refused`: it answers, and
-    only so many sheets get nothing."""
+def _by_clock(at: datetime, now: datetime) -> str:
+    """"7:50 PM", "12:05 AM tomorrow": New York time, to the next 5 minutes."""
+    from lib import page_budget
+    ny = page_budget.new_york()
+    here = datetime.fromtimestamp(-(-at.timestamp() // 300) * 300, ny)
+    days = (here.date() - now.astimezone(ny).date()).days
+    return f"{here.hour % 12 or 12}:{here:%M %p}{'' if days <= 0 else ' tomorrow' if days == 1 else f' on {here:%A}'}"
+
+
+def _busy_words(est: dict, idx: dict, now: Optional[datetime] = None) -> str:
+    """The reading service is away: until when, by its own word, or that nobody can say, and when the work goes on without
+    those sheets at the latest. `refused`: it answers, and only so many sheets get nothing."""
+    at = _when(idx.get("without_at"))
+    latest = f" With no answer by {_by_clock(at, now)}, we go on without the sheets that wait, and ask for them again later." if at and now else ""
     if idx.get("paused"):
-        return PAUSED
+        return PAUSED + latest
+    stuck = _when(idx.get("stuck_at"))
+    if stuck and now:
+        n = max(1, idx.get("refused") or 0)
+        return (f"The reading service gives no answer for {_n(n, 'sheet', 'sheets')}. We keep trying until {_by_clock(stuck, now)}, "
+                f"then we go on without {'it' if n == 1 else 'them'}.")
     if est.get("no_end"):
-        return NO_END if not idx.get("refused") else (
+        return (NO_END if not idx.get("refused") else (
             f"The reading service gives no answer for {_n(idx['refused'], 'sheet', 'sheets')}. We keep trying. "
-            "We cannot say yet when it will be ready.")
+            "We cannot say yet when it will be ready.")) + latest
     return (f"The reading service is busy and asked us to come back in {_in_about(est['needs']['away'])}. "
             "We try again by ourselves. Nothing is lost.")
 
@@ -221,6 +241,8 @@ def _why_later(was: dict, est: dict, facts: dict) -> str:
     grew = {k: v - float(before.get(k) or 0) for k, v in needs.items()}
     if grew.get("wait", 0) > 0 and needs["wait"] > 60:
         return "limit"
+    if grew.get("stuck", 0) > 60 or (grew.get("away", 0) > 60 and facts.get("stuck_s")):
+        return "stuck"
     if grew.get("away", 0) > 60:
         return "away"
     top = max(grew, key=grew.get) if grew else ""
@@ -246,7 +268,7 @@ def _why_later(was: dict, est: dict, facts: dict) -> str:
 
 # ── what the screen says ────────────────────────────────────────────────────
 
-def _now_words(sit: dict, est: dict) -> Tuple[Optional[str], str, str]:
+def _now_words(sit: dict, est: dict, now: Optional[datetime] = None) -> Tuple[Optional[str], str, str]:
     """(step, words, detail) of what runs now."""
     up, idx, rd, q = sit["upload"], sit["index"], sit["facts"]["reading"], sit["facts"]["questions"]
     if sit.get("limit_until"):
@@ -273,7 +295,7 @@ def _now_words(sit: dict, est: dict) -> Tuple[Optional[str], str, str]:
         n = int(q.get("pages") or 0)
         return "questions", WORDS["questions"], f"{min(int(q.get('done') or 0), n)} of {_n(n, 'page', 'pages')} looked at" if n else ""
     if idx["open"] and idx.get("away"):     # whatever file is opened meanwhile, its sheets wait for the service
-        return "sheets", "Reading is paused" if idx.get("paused") else "Waiting for the reading service", f"{idx['read']} of {_n(idx['all_pages'], 'sheet', 'sheets')} read. {_busy_words(est, idx)}"
+        return "sheets", "Reading is paused" if idx.get("paused") else "Waiting for the reading service", f"{idx['read']} of {_n(idx['all_pages'], 'sheet', 'sheets')} read. {_busy_words(est, idx, now)}"
     if idx["open"]:
         where = f"{idx['name']}: " if idx.get("name") else ""
         if idx.get("step") == "open":
@@ -370,7 +392,9 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
     """(view, fields of the run to keep). `sit` is gather()'s."""
     facts = sit["facts"]
     est = plan_eta.estimate(facts)
-    notes: List[dict] = [dict(n) for n in run.get("notes") or []]
+    # A FILE THAT CAME IS NOT MISSING: what was said of it goes
+    away = f"missing:{'|'.join(sorted(sit['upload']['missing']))}"[:200]
+    notes: List[dict] = [dict(n) for n in run.get("notes") or [] if not n["key"].startswith("missing:") or n["key"] == away]
     said = {n["key"] for n in notes}
     went_back = False
 
@@ -415,7 +439,7 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
         base = here
     elif not held and mid > told + timedelta(seconds=min(max(LATER_LEAST_S, LATER_SHARE * (mid - now).total_seconds()), LATER_MOST_S)):
         kind = _why_later({**base, "gone": (now - (_when(base.get("at")) or now)).total_seconds()}, est, facts)
-        if not first_look or kind in ("limit", "ahead", "was_away", "no_answer"):
+        if not first_look or kind in ("limit", "ahead", "was_away", "no_answer", "stuck"):
             later = {"key": f"later:{kind}:{_iso(now)}", "words": LATER_WHY[kind], "at": _iso(now)}
             if notes and notes[-1]["key"].startswith(f"later:{kind}:"):
                 notes[-1] = later
@@ -429,8 +453,8 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
     start, end = (start, end) if timed else (None, None)
     promise = None if held else {"from": _iso(start), "to": _iso(end), "base": base}
 
-    key, words, detail = _now_words(sit, est)
-    busy = _busy_words(est, sit["index"]) if no_end else ""
+    key, words, detail = _now_words(sit, est, now)
+    busy = _busy_words(est, sit["index"], now) if no_end else ""
     if busy not in detail:                  # the floor plans are read while the sheets of a later drawing wait
         detail = f"{detail}. {busy}" if detail else busy
     by_step: Dict[str, List[plan_eta.Piece]] = {}
@@ -446,6 +470,7 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
         over = (facts["reading"].get("state") == "done" if s in READ_STEPS
                 else facts["questions"]["state"] == "done" if s == "questions"
                 else not (sit["upload"]["sending"] or sit["upload"]["missing"]) if s == "send"
+                else not sit["upload"]["sending"] and all(f.get("not_opened") == 0 for f in facts["files"]) if s == "open"
                 else not (sit["index"]["open"] or sit["upload"]["sending"]))
         if not over and ps and s in READ_STEPS and facts["reading"].get("state") == "running" and key in READ_STEPS:
             over = order.index(s) < order.index(key)
@@ -455,7 +480,8 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
             "ready_from": _iso(start), "ready_to": _iso(end), "no_end": no_end, "rough": first_look,
             "sending": sit["upload"]["sending"], "needs_you": needs_you(held), "files_here": sit.get("files_here"),
             "basis": est["basis"], "parts": _parts(est, sit, now),
-            "notes": [{"words": n["words"], "at": n["at"]} for n in notes[-NOTES_KEPT:]],
+            "notes": [{"words": n["words"], "at": n["at"]} for i, n in enumerate(notes)     # the same words once: the last time
+                      if all(n["words"] != m["words"] for m in notes[i + 1:])][-NOTES_KEPT:],
             "missing": sit["upload"]["missing"], "unread": sit.get("unread") or [],
             "reads_after": facts["reading"].get("state") != "off"}
     shown = list(run.get("shown") or [])
@@ -731,7 +757,7 @@ def _names(names: List[str], most: int = 3) -> str:
 
 
 def _still_out(chosen: Dict[str, dict], here: dict, came: Dict[str, int], kept_as: dict, names: List[str],
-               seen_at: Any, now: datetime) -> Tuple[List[dict], List[dict], int]:
+               seen_at: Any, now: datetime, bps: float = 0.0) -> Tuple[List[dict], List[dict], int]:
     """(the chosen files that are not here, those of them that stopped coming, how many files were chosen in all).
 
     A FILE SENT AGAIN IS THE SAME FILE. The id of an upload lives in the memory of the screen that sends it, so
@@ -767,7 +793,10 @@ def _still_out(chosen: Dict[str, dict], here: dict, came: Dict[str, int], kept_a
                 came[_key(f["name"])] -= 1      # it came, and the screen that sent it did not get to say so
                 gone.add(id(f))
     waiting = [f for f in waiting if id(f) not in gone]
-    return waiting, [f for f in waiting if f.get("over") or silent_s(f) > UPLOAD_SILENT_S], len(files) - len(gone)
+    rest = sum(f["size"] - f["sent"] for f in waiting if not f.get("over"))
+    on_its_way = 2 * rest / bps if bps > 0 and any(0 < f["sent"] < f["size"] for f in waiting if not f.get("over")) else 0.0
+    silent = min(UPLOAD_SILENT_S + on_its_way, max(UPLOAD_SILENT_S, UPLOAD_SILENT_MOST_S))
+    return waiting, [f for f in waiting if f.get("over") or silent_s(f) > silent], len(files) - len(gone)
 
 
 async def _ahead(db, pid: str, company_id: str, ours: List[dict], left_pages: int, clocks_of) -> Tuple[float, float]:
@@ -831,10 +860,11 @@ def _twins(jobs: List[dict], clocks: Dict[str, dict], older: Dict[str, dict], ke
 
 async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: Optional[dict] = None,
                  question_pages=None, paces: Optional[dict] = None, workers: int = 1, readings_at_once: int = 1,
-                 service: Optional[dict] = None, set_units=None, reading_left=None) -> dict:
+                 service: Optional[dict] = None, set_units=None, reading_left=None, without_at=None) -> dict:
     """Everything look() needs, read from the queues and the page clocks. `service`: page_clock.SERVICE.said(), the
     reading service while it turns everybody away. `set_units()`: {file id: what the floor-plan reading works on in it}
-    of the sheets already read. `reading_left(queue row)`: (seconds, variance) left of another job's reading."""
+    of the sheets already read. `reading_left(queue row)`: (seconds, variance) left of another job's reading. `without_at(since)`: when the work
+    goes on without the sheets that were not answered since then."""
     from lib import page_budget, page_clock
     pid, company_id = str(project_id), str(run.get("company_id") or "")
     opened = _when(run.get("opened_at")) or now
@@ -881,7 +911,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
     index = {"open": False, "waiting": False, "name": None, "step": None, "opened": 0, "pages": 0, "read": 0, "all_pages": 0}
     limit_until = None
     deleted_names: List[str] = []
-    left_pages, side = 0, plan_eta.PAGES_AT_ONCE
+    left_pages, not_begun, side = 0, 0, plan_eta.PAGES_AT_ONCE
     for j in jobs:
         fid, name = str(j["_id"]), str(j.get("file_name") or "")
         clock = clocks.get(fid) or {}
@@ -934,6 +964,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         if state != "over":
             index["open"] = True
             left_pages += len(f["to_read"]) + len(f["going"])
+            not_begun += len(f["to_read"])
         if state == "running":
             side = int(clock.get("side") or side)
             index.update(name=name, step=f.get("step"), opened=f["opened_pages"], pages=n)
@@ -943,7 +974,9 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
     # what the phone says it is sending and is not here yet
     up = run.get("upload") or {}
     chosen = _keyed(up.get("files") or [])
-    waiting, stopped, n_up = _still_out(chosen, run.get("here") or {}, run.get("came") or {}, kept_as, names, up.get("seen_at"), now)
+    began, seen, went = _when(up.get("since")), _when(up.get("seen_at")), sum(f["sent"] for f in up.get("files") or [])
+    waiting, stopped, n_up = _still_out(chosen, run.get("here") or {}, run.get("came") or {}, kept_as, names, up.get("seen_at"), now,
+                                        went / max((seen - began).total_seconds(), 5.0) if began and seen else 0.0)
     missing, coming = [f["name"] for f in stopped], [f for f in waiting if not any(f is g for g in stopped)]
     # a file of exactly the bytes' number of another one is taken for its copy until it is here (its content says then)
     sizes = {int(r.get("size") or 0) for r in kept.values() if not r.get("is_deleted")}
@@ -967,19 +1000,13 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
     calls, mb = await _ahead(db, pid, company_id, [j for j in jobs if j.get("status") in ("queued", "running")],
                              left_pages, clocks_of)
     index["waiting"] = calls > 0 and not any(j.get("status") == "running" for j in jobs)
-    if limit_until is None and left_pages:
+    later = None                            # a page that is being read has its place in today's limit already
+    if not_begun:
         try:
-            room = await page_budget.pages_left(db, company_id)
-        except Exception:
-            room = None
-        short = room is not None and room < left_pages
-    else:
-        short = False
-    wait_s = 0.0
-    if limit_until:
-        wait_s = (limit_until - now).total_seconds()
-    elif short:
-        wait_s = max(0.0, (page_budget.next_day_start(now) - now).total_seconds())
+            later = page_budget.wait_for(not_begun, await page_budget.pages_left(db, company_id), await page_budget.limit_for(db, company_id), now)
+        except Exception as e:
+            log.warning("today's pages were not counted: %r", e)
+    wait_s = max([0.0] + [(t - now).total_seconds() for t in (limit_until, later) if t])
 
     # the reading of the plans
     # THE READING TAKES EVERY DRAWING OF THE JOB, not only the ones this run brought in
@@ -1069,12 +1096,22 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         service = away[0] if away else None
     away_s = back_s = 0.0
     at = now.timestamp()
+    # a sheet that is proven to be the one: asked for until then, and a moment more (page_clock.keep_refusal)
+    stuck = max((float(r["until"]) + 60 for j in jobs if j.get("status") in active
+                 for r in ((clocks.get(str(j["_id"])) or {}).get("refused") or {}).values() if r.get("until")), default=0.0)
     if service and left_pages and not service.get("others") and not limit_until and at - float(service["since"]) >= OUTAGE_S:
         index["away"], index["refused"] = float(service["since"]), int(service.get("pages") or 0)
         index["paused"] = bool(service.get("paused"))
         away_s = at - index["away"]
         named = service.get("named")        # a moment past it, we are only just asking again
         back_s = max(30.0, float(named) - at) if named and at < float(named) + 60 else 0.0
+        unanswered = [_when(j["service_since"]) for j in jobs if j.get("status") in active and j.get("service_since")]
+        if unanswered and without_at is not None:
+            index["without_at"] = await without_at(min(unanswered))
+            stuck = min(stuck, index["without_at"].timestamp()) if stuck else 0.0
+            back_s = min(back_s, max(30.0, (index["without_at"] - now).total_seconds())) if back_s else 0.0
+        if index["refused"] and stuck:
+            index["stuck_at"], back_s = datetime.fromtimestamp(stuck, timezone.utc), max(30.0, stuck - at)
     # ...and the floor plans wait for a file that did not arrive, until a person does something
     asked_now = mine.get("status") in active
     held = missing if missing and run.get("read_after") and reading["state"] == "queued" and not asked_now else []
@@ -1082,7 +1119,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         events.append((f"deleted:{len(deleted_names)}:{_names(deleted_names)}"[:200],
                        f"{_names(deleted_names)} {'was' if len(set(deleted_names)) == 1 else 'were'} deleted, so {'it is' if len(set(deleted_names)) == 1 else 'they are'} not read."))
     emptied = _names(deleted_names) if deleted_names and not (there or before or missing or coming or unread) else ""
-    facts = {"files": files, "away_s": away_s, "back_s": back_s, "upload": {"sent": sent, "seconds": (_when(up.get("seen_at")) - since).total_seconds() if since and up.get("seen_at") else 0},
+    facts = {"files": files, "away_s": away_s, "back_s": back_s, "stuck_s": max(0.0, stuck - at) if stuck else 0.0, "upload": {"sent": sent, "seconds": (_when(up.get("seen_at")) - since).total_seconds() if since and up.get("seen_at") else 0},
              "workers": page_clock.side_by_side_opened(files, workers), "pages_at_once": side, "ahead_calls": calls, "ahead_mb": mb, "wait_s": wait_s, "reading": reading,
              "questions": questions, "paces": paces or {}, "again": again}
     unread = list(dict.fromkeys(unread))

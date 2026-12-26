@@ -16,14 +16,14 @@ const long = (m) => {
 /**
  * "about 50 minutes to 1 hour 10" from a range of seconds. The low end is rounded DOWN and the high end UP, so the
  * words never leave out the real range: to the minute up to 10 minutes, to 5 minutes up to 3 hours, to the half
- * hour after that. '' when there is no range.
+ * hour up to 10 hours, to the hour after that. '' when there is no range.
  */
 export function rangeWords(lowS, highS) {
   const lo = Number(lowS);
   const hi = Number(highS);
   if (lowS == null || highS == null || !Number.isFinite(lo) || !Number.isFinite(hi) || lo < 0 || hi < lo) return '';
   if (hi <= 90) return 'about a minute';
-  const grid = (m) => (m <= 10 ? 1 : m <= 180 ? 5 : 30);
+  const grid = (m) => (m <= 10 ? 1 : m <= 180 ? 5 : m <= 600 ? 30 : 60);
   const b = Math.ceil(hi / 60 / grid(hi / 60)) * grid(hi / 60);
   const g = Math.min(grid(hi / 60), grid(lo / 60));
   const a = Math.min(b, Math.max(1, Math.floor(lo / 60 / g) * g));
