@@ -70795,6 +70795,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 _t_clash = _time.monotonic()
                 clash_run = await _clash_run.run(clash_job, open_page, tmp, look=look_at, saw=saw)
                 clash_res = clash_run["result"]
+                clash_job["told_openings"] = clash_res.pop("told_openings", None)      # what a second comparison (clash_again) is told as well
                 opened.update(clash_run.get("opened") or ())        # what its own process opened (_pages_used)
                 unfetched.update(clash_run.get("unfetched") or ())
                 for what, err in clash_run["trouble"]:

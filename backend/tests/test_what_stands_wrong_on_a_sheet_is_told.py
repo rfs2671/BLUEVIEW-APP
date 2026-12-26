@@ -200,6 +200,103 @@ def test_a_wall_the_reader_missed_on_the_plan_is_held_by_the_plans_own_lines(see
     assert not rg.get("walls_apart") and "none that was read there" not in " ".join(rg.get("remarks") or ())
 
 
+# -- a wall of the structure with the architect's openings in it ---------------
+
+def door_row(at, long_in=36.0, way="v", ppi=1.125, page="a"):
+    """A door the architect's plan was read with: its middle and its width along the wall."""
+    x, y = at
+    a = y if way == "v" else x
+    return {"record_type": "model3d_doors", "page_id": page, "pt_per_ft": ppi * 12, "doors": [
+        {"kind": "door", "axis": way, "c": x if way == "v" else y, "t": 2.0, "a0": a - long_in * ppi / 2, "a1": a + long_in * ppi / 2, "frame_deg": 0.0}]}
+
+
+def wall_row(bare_at, long_in=120.0, thick_in=12.0, ppi=1.125, **more):
+    """A structural wall that runs down the page from (100, 100), with these shares of its length in no wall of the plan."""
+    L, t = long_in * ppi, thick_in * ppi
+    drawn = [[100 + t, 100.0], [100 + t, 100 + L], [100.0, 100 + L], [100.0, 100.0]]
+    g = {"tag": None, "name": "a 12 in shear wall 10 ft long", "by_in": None, "way": None, "element": 0, "drawn": drawn, "plan": [],
+         "bare_in": round(sum(b - a for a, b in bare_at) * long_in), "whole": False, "bare_at": [list(q) for q in bare_at], **more}
+    reg = {"usable": True, "walls_apart": [g], "remarks": [f"the structure has {g['name']} {PARTS.wall_words(g)}", "another remark"]}
+    return {"registration": reg, "s_sheet": {"page_id": "s", "sheet_number": "S-101.00"}, "track": "t", "polygon_a": drawn, "levels": ["FLOOR_1"],
+            "a_sheet": {"page_id": "a", "sheet_number": "A-101.00", "sheet_title": "FIRST FLOOR PLAN"},
+            "attrs": {"drawn_elsewhere": {k: g[k] for k in ("by_in", "way", "bare_in", "whole", "bare_at")}}}
+
+
+def at_share(s, long_in=120.0, ppi=1.125):
+    return (100 + 6 * ppi, 100 + s * long_in * ppi)
+
+
+def told(row, doors=(), more=()):
+    openings = PARTS.openings_drawn(doors)
+    for o in more:
+        openings.setdefault(o["page_id"], []).append(o)
+    (r,) = CP.with_openings([row], openings)
+    return r, CP.walls_apart([r])
+
+
+def test_a_wall_whose_bare_part_is_the_architects_door_is_not_missing():
+    r, (item,) = told(wall_row([(0.0, 0.35)]), [door_row(at_share(0.175))])
+    assert "draws openings in" in item["title"] and "solid where the architect draws openings in it" in item["story"][0]
+    assert "no wall" not in item["note"] and "does not have" not in item["title"] and "wrong place" not in item["note"]
+    assert r["registration"]["remarks"] == ["the structure has a 12 in shear wall 10 ft long solid where the architect draws an opening in it", "another remark"]
+    flag = {"track": "t", "a_sheet": {"page_id": "a"}, "frame": {"polygon_a": r["polygon_a"]}}
+    CP.say_beside([flag], [], [r])
+    assert flag["part_says"] == ["S-101 draws this wall solid where the architect draws an opening in it: ask which is right"]
+
+
+def test_it_is_not_said_twice_where_the_line_on_doors_through_solid_walls_names_the_wall():
+    named = {"page_id": "a", "at": list(at_share(0.175)), "to": [0.0, 21 * 1.125], "kind": "doors", "told": True}
+    r, items = told(wall_row([(0.0, 0.35)]), [door_row(at_share(0.175))], [named])
+    assert items == [] and "no wall" not in " ".join(r["registration"]["remarks"])
+    _r, (item,) = told(wall_row([(0.0, 0.35)]), [], [dict(named, kind="windows", told=False)])       # a window only: no line says it
+    assert "draws openings in" in item["title"]
+    _r, (item,) = told(wall_row([(0.0, 0.35)]), [], [dict(named, page_id="another floor")])
+    assert "does not have there" in item["title"]
+
+
+@pytest.mark.parametrize("why, bare, door", [
+    ("the door stands in the part he does have", (0.0, 0.35), door_row(at_share(0.8))),
+    ("across the wall", (0.0, 0.35), door_row(at_share(0.175), way="h")),
+    ("beside the wall", (0.0, 0.35), door_row((100 - 12, at_share(0.175)[1]))),
+    ("on another page", (0.0, 0.35), door_row(at_share(0.175), page="b")),
+])
+def test_a_door_that_is_not_in_the_missing_part_changes_nothing(why, bare, door):
+    row = wall_row([bare])
+    r, (item,) = told(row, [door])
+    assert "does not have there" in item["title"] and "3 ft 6 in of it where the architect's plan has no wall" in item["note"], why
+    assert r["registration"]["walls_apart"] == row["registration"]["walls_apart"]
+
+
+def test_what_is_missing_beside_a_door_is_still_named_and_only_that_much():
+    _r, (item,) = told(wall_row([(0.0, 0.9)]), [door_row(at_share(0.175))])
+    assert "does not have there" in item["title"] and "5 ft" in item["note"] and "9 ft" not in item["note"]
+    # a door in a thin partition that runs through a wall he does not draw at all: more is missing than is there
+    _r, (item,) = told(wall_row([(0.0, 1.0)], long_in=72.0), [door_row(at_share(0.3, 72.0))])
+    assert "does not have there" in item["title"]
+
+
+def test_a_wall_with_no_known_place_of_its_gaps_or_drawn_elsewhere_stays_as_it_was():
+    door = door_row(at_share(0.175))
+    old = wall_row([(0.0, 0.35)])
+    del old["registration"]["walls_apart"][0]["bare_at"]
+    moved = wall_row([(0.0, 0.35)], by_in=[14.0, 0.0])
+    for row, title in ((old, "does not have there"), (moved, "has elsewhere")):
+        _r, (item,) = told(row, [door])
+        assert title in item["title"]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_reading_says_which_part_of_a_wall_is_missing(seed):
+    P = I.tower(seed, seed + 1)
+    Q = P.copy()
+    x, y = P.W * 0.75, P.D * 0.12
+    Q.conc = P.conc + [(x, y, x + 10, y + 120.0)]
+    _c, rg, used, why = framed(P, Q, seed + 1, P)
+    assert used, why
+    (g,) = rg["walls_apart"]
+    assert abs(sum(b - a for a, b in g["bare_at"]) * 120.0 - g["bare_in"]) <= 2.0 and all(0 <= a < b <= 1 for a, b in g["bare_at"])
+
+
 # -- which floor ---------------------------------------------------------------
 
 NTH = {1: "1ST", 2: "2ND", 3: "3RD"}

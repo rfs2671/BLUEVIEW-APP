@@ -590,9 +590,69 @@ def way_words(part: dict) -> str:
     return f"about {length_words(float(np.hypot(dx, dy)))} from where the architect has it ({' and '.join(dirs)})"
 
 
+#: a wall that stands on the plan is said to be missing from this much of it on (plan_structural.NAMED_BARE_IN); a door's frame, each side (in)
+NAMED_BARE_IN, FRAME_IN = 48.0, 3.0
+
+
+def openings_drawn(door_rows: Any) -> Dict[str, List[dict]]:
+    """{page id: [{"at": middle, "to": its other end from the middle, frame and all, "kind"}]} of the doors, openings and windows that the
+    architect's plans were read with (plan_model3d.RECORD_DOORS rows), in page points."""
+    from lib.plan_structure_vs_arch import _door_geometry
+    out: Dict[str, List[dict]] = {}
+    for r in door_rows or ():
+        ppi = float(r.get("pt_per_ft") or 0.0) / 12.0
+        for kind in ("doors", "openings", "windows") if ppi else ():
+            for d in r.get(kind) or ():
+                if not isinstance(d, dict) or any(d.get(k) is None for k in ("axis", "a0", "a1", "c")):
+                    continue
+                q = np.array(_door_geometry(dict(d, kind="opening"), ppi)[0])
+                half = (q[1] - q[0]) / 2
+                n = float(np.hypot(*half))
+                if n:
+                    out.setdefault(str(r.get("page_id")), []).append({"at": q.mean(0).tolist(), "to": (half * (1 + FRAME_IN * ppi / n)).tolist(), "kind": kind})
+    return out
+
+
+def with_openings(g: dict, openings: Sequence[dict]) -> dict:
+    """One wall of the structure that stands in no wall of the plan for some of its length (registration `walls_apart`), told by what the
+    architect draws in line with it: where he has a door, an opening or a window (`openings` of that page) his wall is not missing. What is
+    left bare is named as before when it is much, or more than what he has of the wall; else `openings` says that he draws his openings in
+    this wall, and `told` that the line on doors drawn through solid walls names one of them already. A wall whose bare parts are not known
+    (`bare_at`), or that lies in no opening of his, stays as it is."""
+    bare, drawn = [tuple(map(float, q)) for q in g.get("bare_at") or ()], g.get("drawn") or ()
+    share = sum(b - a for a, b in bare)
+    if g.get("by_in") is not None or len(drawn) != 4 or share <= 0 or not g.get("bare_in"):
+        return g
+    q = np.array(drawn, dtype=float)
+    long_, u = float(np.hypot(*(q[1] - q[0]))), q[1] - q[0]
+    thick, mid, whole_in = float(np.hypot(*(q[2] - q[1]))), q.mean(0), float(g["bare_in"]) / share
+    if not long_ or not whole_in:
+        return g
+    u, slack = u / long_, 2.0 * long_ / whole_in
+    left, used = list(bare), []
+    for o in openings:
+        d, half = np.array(o["at"], dtype=float) - mid, np.array(o["to"], dtype=float)
+        n = float(np.hypot(*half))
+        if not n or abs(half @ u) < 0.985 * n or abs(d @ np.array([-u[1], u[0]])) > thick / 2 + slack:
+            continue
+        a, b = (float(d @ u) - n) / long_ + 0.5, (float(d @ u) + n) / long_ + 0.5
+        if not any(min(b, y) - max(a, x) > 0 for x, y in bare):
+            continue
+        used.append(o)
+        left = [p for x, y in left for p in ((x, min(y, a)), (max(x, b), y)) if p[1] > p[0]]
+    if not used:
+        return g
+    left_in, held_in = sum(b - a for a, b in left) * whole_in, (1.0 - share) * whole_in
+    if left_in >= NAMED_BARE_IN or left_in > max(held_in, 2 * FRAME_IN):        # more of it missing than there: a door in a partition is no opening of it
+        return dict(g, bare_in=round(left_in), whole=left_in >= 0.9 * whole_in, bare_at=[[round(v, 4) for v in p] for p in left])
+    return dict(g, openings=len(used), told=any(o.get("told") for o in used), bare_in=0, whole=False, bare_at=[])
+
+
 def wall_words(g: dict) -> str:
     """The same for one wall of the structure (registration `walls_apart`): a wall in the opposite hand says how far off it is as well, and
     one with no `by_in` stands in no wall of the plan, and nothing says where it belongs."""
+    if g.get("openings"):
+        return f"solid where the architect draws {'an opening' if g['openings'] == 1 else 'openings'} in it"
     if g.get("by_in") is None:
         return ("where the architect's plan has no wall" if g.get("whole", True) else
                 f"with {length_words(g['bare_in'])} of it where the architect's plan has no wall")
@@ -645,5 +705,5 @@ def beside(registration: Optional[dict], x: float, y: float, sheet: str) -> Opti
     return f"in this part {sheet} draws too little that the plan has too to be checked by itself: this stands where the sheet as a whole puts it"
 
 
-__all__ = ["held", "stored", "of_the_plan", "part_at", "says", "beside", "elsewhere_why", "way_words", "wall_words", "length_words", "drawn_elsewhere",
+__all__ = ["held", "stored", "of_the_plan", "part_at", "says", "beside", "elsewhere_why", "way_words", "wall_words", "openings_drawn", "with_openings", "length_words", "drawn_elsewhere",
            "not_told_words", "move_words", "AGREES", "ELSEWHERE", "NOT_THE_PLANS", "NOTHING_THERE", "NOT_TOLD"]

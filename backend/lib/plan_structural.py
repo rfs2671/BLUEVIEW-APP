@@ -889,10 +889,11 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
     [member] - inside the building and in no wall of the plan, "stand_in": inches of the walls inside that stand, "lone_in": of those that
     touch no other, "weak": [member] - of all that touch no other, those that stand in none or only in one thinner than they are,
     "untold": [member] - between loose lines of the plan only, "ends": [member] - in a wall of the plan that does not show where along
-    it they begin and end, "out": {member: inches} - in a wall of the plan and out of its face by more than a finish}."""
+    it they begin and end, "out": {member: inches} - in a wall of the plan and out of its face by more than a finish, "bare_at": {member:
+    [[from, to]]} - which parts of its length those are, as shares of it}."""
     walls = [k for k, m in enumerate(members) if not _is_post(m)]
     B = [b for b in boxes if not _is_post(b)]
-    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": [], "untold": [], "ends": [], "out": {}}
+    out: Dict[str, Any] = {"apart": [], "bare": {}, "rooms": [], "stand_in": 0.0, "lone_in": 0.0, "weak": [], "untold": [], "ends": [], "out": {}, "bare_at": {}}
     if not walls or not B:
         return out
     in_ = {k: [b for b in B if _stand_in(members[k], b)] for k in walls}
@@ -1002,6 +1003,8 @@ def _walls_apart(members: Sequence[tuple], stands: np.ndarray, boxes: Sequence[t
         bare = members[k][2] * (1.0 - float(beside[k].mean()))          # where the plan has lines, it is not said to have no wall
         if k not in said and k not in untold and members[k][2] >= APART_LEAST_IN and bare >= (NAMED_BARE_IN if up[k] else 0.0):
             out["bare"][k] = bare
+            at = np.flatnonzero(np.diff(np.r_[0, ~beside[k], 0].astype(int))).reshape(-1, 2) / len(beside[k])
+            out["bare_at"][k] = [[round(float(v), 4) for v in q] for q in at]
     return out
 
 
@@ -1484,7 +1487,7 @@ def _wall_check(elements: Sequence[dict], arch_sheet: dict, registration: dict, 
                             "element": next(i for i, e in enumerate(elements) if e is whose[k]),
                             "drawn": _corners(placed[k], ppi), "plan": _corners(to, ppi) if to else [], **more}
                 out["walls_apart"] = [named(g["at"], g["by"], g["way"], g["to"]) for g in each["apart"]] + [
-                    named(k, None, None, None, bare_in=round(v), whole=v >= 0.9 * placed[k][2]) for k, v in sorted(each["bare"].items())]
+                    named(k, None, None, None, bare_in=round(v), whole=v >= 0.9 * placed[k][2], bare_at=each["bare_at"].get(k) or []) for k, v in sorted(each["bare"].items())]
             doubt = max(out["doubt_in"] or 0.0, slip, off[0] if off and not said else 0.0)
             if doubt:
                 out.update(doubt_in=round(doubt, 3), doubt_paper_in=round(doubt * ppi / PS.PT_PER_INCH, 3))
@@ -3070,7 +3073,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
             rg = with_wall_check(rg, asked.get(i) or checks[i])
             for g in rg.get("walls_apart") or ():       # by its place among the elements the check read: before the columns are put among them
                 got["elements"][g["element"]]["attrs"] = dict(got["elements"][g["element"]].get("attrs") or {}, drawn_elsewhere={
-                    k: g[k] for k in ("by_in", "way", "bare_in", "whole") if k in g})
+                    k: g[k] for k in ("by_in", "way", "bare_in", "whole", "bare_at") if k in g})
             els = CM.merge(got["elements"], columns, s)
             els += hold_down_zones(els, [{"text": h["text"], "detail": h["detail"], "sheet": h["sheet"]}
                                          for h in hold_notes])

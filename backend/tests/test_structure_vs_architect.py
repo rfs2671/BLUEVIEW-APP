@@ -458,10 +458,22 @@ def test_a_door_in_the_architects_gap_is_named_from_its_size_label():
     words = words + [('36"', 214.0, 300 + 50 * PPI, 224.0, 300 + 56 * PPI, "ltr"), ("x", 226.0, 300 + 50 * PPI, 232.0, 300 + 56 * PPI, "ltr"),
                      ('84"', 234.0, 300 + 50 * PPI, 244.0, 300 + 56 * PPI, "ltr"), ("F2", 218.0, 300 + 60 * PPI, 230.0, 300 + 66 * PPI, "ltr")]
     pg = Page(d + [body(400 + 60 * i, 600, 12, 24) for i in range(4)] + pieces, words)
-    it = [i for i in run(four() + [w], pg)["items"] if i["element"] == "shear_wall_core"][0]
+    out = run(four() + [w], pg)
+    it = [i for i in out["items"] if i["element"] == "shear_wall_core"][0]
     assert it["stretches"][0]["door_labels"] == [{"tag": "F2", "size_in": [36, 84]}]
     assert "36 x 84 door (F2)" in it["sentence"] and "ask the engineer and the architect" in it["sentence"]
     assert "must approve" not in it["sentence"]
+    # ... and it goes to the line on walls that the architect does not have, where it lies: the wall is there, with this door in it
+    from lib import plan_clash_concrete as X, plan_clash_parts as CP
+    views = X.plan_difference_views(out, "t")
+    (o,) = CP.told_openings(views)
+    assert o["told"] and o["page_id"] == str(w["a_sheet"]["page_id"]) and not any("openings_at" in v for v in views)
+    g = {"name": "a wall", "by_in": None, "drawn": w["polygon_a"], "plan": [], "bare_in": 36, "whole": False, "bare_at": [[40 / 120, 76 / 120]]}
+    q = g["drawn"]
+    if abs(q[1][0] - q[0][0]) > abs(q[1][1] - q[0][1]):                            # its first side runs along the wall
+        g["drawn"] = q[1:] + q[:1]
+    r = {"registration": {"usable": True, "walls_apart": [g]}, "a_sheet": w["a_sheet"], "s_sheet": w["s_sheet"], "track": "t"}
+    assert len(CP.walls_apart([r])) == 1 and CP.walls_apart(CP.with_openings([r], {o["page_id"]: [o]})) == []
 
 
 def test_columns_that_differ_alike_are_one_item_not_one_each():
