@@ -305,8 +305,9 @@ def _left(at, sub=None, own=(), others=()):
 
 
 def test_the_first_reading_of_a_set_allows_for_its_columns():
-    assert _left(5)["high_s"] >= 600                                   # 26 structural sheets: minutes, not half a minute
-    assert not _left(60)["slow"] and not _left(300)["slow"]
+    # 26 structural sheets: minutes, not half a minute (4 to 8 s a sheet since the step was made faster, 15 to 26 before: 2026-12-26)
+    assert _left(5)["high_s"] >= 240
+    assert not _left(60)["slow"] and not _left(150)["slow"]
 
 
 def test_a_reading_made_before_columns_were_counted_says_nothing_of_how_long_they_take():

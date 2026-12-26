@@ -58,14 +58,14 @@ class Weight(NamedTuple):
 #: Units: "sheet" the sheets the step works on; "tracks" once a drawing set; "a" "p" "s" the architectural, plumbing,
 #: structural pages; "sp" both; "mb" megabytes of page content; "all" every page.
 #:
-#: Measured 2026-12-26 on whole readings of four real sets (173 pages: 28 A 45 P 37 S; 110: 20 A 16 P 27 S, 3,472 s; 59:
+#: Measured 2026-12-26 on whole readings of four real sets (173 pages: 28 A 45 P 37 S, 4,922 s; 110: 20 A 16 P 27 S, 3,472 s; 59:
 #: 12 A 11 P 21 S, 717 s; 49: 6 A 20 P 16 S, 749 s), after the steps from the health of the set to the sleeve drawing were
-#: made faster; the steps of the floor plans as measured before that, which these readings agree with. On a busy PC.
-#: `seconds` is the middle of the sets, `spread` how far they lie from it: a big plan with much on it takes many times
-#: what a small one does, and the run finds that out for itself (reading_pieces: the steps done, and the sheets done
-#: of the step that runs). Rooms, walls and doors were timed together and are shared by the times in the logs. The
-#: sheets nobody planned for yet and the steps before the plans are as measured live on 2026-12-17; one call to the
-#: service: two live sets, about 30 and about 80 s.
+#: made faster; the walls from the clock of the same readings; the other steps of the floor plans as
+#: measured before that, which these readings agree with. On a busy PC. `seconds` is the middle of the sets, `spread`
+#: how far they lie from it: a big plan with much on it takes many times what a small one does, and the run finds that
+#: out for itself (reading_pieces: the steps done, and the sheets done of the step that runs). Rooms, walls and doors
+#: were timed together and are shared by the times in the logs. The sheets nobody planned for yet and the steps before
+#: the plans are as measured live on 2026-12-17; one call to the service: two live sets, about 30 and about 80 s.
 WEIGHTS: Dict[str, Weight] = {
     # before the floor plans
     "upload": Weight("byte", 1 / 2.5e6, 0.8),
@@ -76,13 +76,13 @@ WEIGHTS: Dict[str, Weight] = {
     "door": Weight("tracks", 3.0, 0.5),
     "sheet_scope": Weight("sheet", 12.0, 0.9),  # nothing on three sets, 94 on the fourth
     "floors": Weight("sheet", 15.0, 0.7),       # 6 to 27
-    "openings": Weight("sheet", 25.0, 0.6, 2),
+    "openings": Weight("sheet", 25.0, 0.6, 2),  # not timed by itself since; a drawing without layers takes several times this
     "takeoff": Weight("sheet", 8.0, 0.5),
     "plan_only": Weight("sheet", 6.0, 0.6),
     "seeding": Weight("a", 0.05, 0.8),
     "areas": Weight("a", 1.75, 0.45),
     "wall_legend": Weight("all", 2.0, 0.6),     # 0.9 to 3.4: the set's wall legend is read from EVERY sheet
-    "walls": Weight("a", 7.0, 0.8, 2),          # 2.4 to 15
+    "walls": Weight("a", 12.0, 0.6, 2),         # 7 to 26
     "stairs": Weight("a", 0.8, 0.8),
     "voids": Weight("a", 3.0, 1.0, 2),          # 0.1 to 13
     "set_questions": Weight("tracks", 1.0, 0.8),
@@ -93,7 +93,7 @@ WEIGHTS: Dict[str, Weight] = {
     "structure": Weight("s", 6.5, 0.3, 2),      # 6 to 8: the columns are counted
     "model3d": Weight("a", 4.0, 0.8, 2),        # 1.4 to 13: with the floor heights, the doors and the sleeves read
     "clash": Weight("sp", 2.3, 0.9, 2),         # 0.4 to 6: what there is to compare, not how many sheets
-    "sleeves": Weight("p", 13.0, 0.4, 2),       # 12 to 14: the sleeve drawing of each floor
+    "sleeves": Weight("p", 12.5, 0.4, 2),       # 11 to 14: the sleeve drawing of each floor
     "writing": Weight("all", 0.03, 0.6),
     # after them
     "question": Weight("page", 30.0, 0.4),      # a page looked at again for the picture questions

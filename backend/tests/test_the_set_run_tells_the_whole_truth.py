@@ -385,8 +385,10 @@ class AnOldRunHasItsClashInTheModelStep(unittest.TestCase):
         units = {"model3d": 20, "clash": 43, "structure": 27, "stacks": 16}
         old = {"stage_seconds": {"model3d": 500.0}, "stage_units": {k: v for k, v in units.items() if k != "clash"}}
         got = [plan_eta.expected(s, units[s], [old, old], [])[0] for s in ("model3d", "clash")]
-        # (the comparison has other code since, so its share is the table's, not that run's)
-        self.assertAlmostEqual(sum(got), 500.0, delta=100)
+        # (both steps have other code since, so their time is the table's and not that run's: the comparison is not in it twice)
+        table = [plan_eta.expected(s, units[s], [], [])[0] for s in ("model3d", "clash")]
+        self.assertEqual(got, table)
+        self.assertLess(sum(got), 500.0)
         new = {"stage_seconds": {"model3d": 100.0, "clash": 400.0}, "stage_units": units, "stage_revs": plan_eta.revs(["model3d", "clash"])}
         self.assertAlmostEqual(plan_eta.expected("model3d", 20, [new, new], [])[0], 100.0, delta=12)
 

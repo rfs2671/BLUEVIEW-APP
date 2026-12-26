@@ -91,13 +91,13 @@ class TheRealEndIsInsideTheRange(unittest.TestCase):
         self.assertTrue(all(taken[m] < learned[m] for m in learned), (taken, learned))
 
     def test_a_step_with_nothing_to_do_does_not_make_the_server_fast(self):
-        """a set with no wall legend was through its six floor sheets in no time: "one to six minutes left" of 37 (2026-12-26)"""
+        """a set with no wall legend was through its six floor sheets in no time: "one to six minutes left" of 37 (2026-12-26; the same set takes 749 s since the steps were made faster)"""
         st = {"running": True, "units": {"a": 6, "m": 7, "p": 20, "s": 16, "all": 49, "tracks": 1}, "planned": {"floors": 6, "takeoff": 6},
               "tracks_total": 1, "elapsed_s": 5.0, "stage": "wall_legend", "stage_elapsed_s": 5.0, "occurrences": {}, "done": {}, "stage_seconds": {}}
         before = plan_eta.reading_only(st)
         after = plan_eta.reading_only({**st, "done": {"floors": 6, "takeoff": 6}, "stage_seconds": {"floors": 0.1, "takeoff": 0.1}})
         self.assertGreater(after["low_s"], .7 * before["low_s"])
-        self.assertGreater(after["high_s"], 2200)
+        self.assertGreater(after["high_s"], 749)
 
     def test_time_a_page_so_far_does_not_pass(self):
         def naive(f):
