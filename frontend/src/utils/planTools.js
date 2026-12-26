@@ -441,13 +441,18 @@ const FINISHED_RULES = [
     "None of the structural plans could be laid on the architect's plan of the same floor.",
     'Ask the office to check the floors in the titles of these drawings.'],
 ];
+// A structural drawing that lies on the floor plan and is not used, because it may be of another version of it
+// (backend lib/plan_parts.whose_words, lib/plan_model3d.unfit_framing): the place is right, the drawing may not be.
+const OTHER_VERSION = /([\w.-]+): the structure of ([^:;]+?) is not used, because [^;]*?it may show another version of this floor/gi;
+const otherVersions = (raw) => [...raw.matchAll(OTHER_VERSION)].map((m) =>
+  `The structure of ${/^(?:roof|bulkhead|cellar|basement)$/i.test(m[2]) ? 'the ' : ''}${m[2]} is not compared or drawn: ${m[1].replace(/\.00$/, '')} does not match the architect's plan and may show another version of that floor.`).join(' ');
 const said = (text, m) => (typeof text === 'function' ? text(m) : text);
 
 /** { why, next } when a finished reading gave this reason and waiting will not change it; otherwise null. */
 export function permanentReason(reason) {
   const raw = rawReason(reason);
   const hit = FINISHED_RULES.find(([re]) => re.test(raw));
-  return hit ? { why: said(hit[1], raw.match(hit[0])), next: hit[2] } : null;
+  return hit ? { why: [said(hit[1], raw.match(hit[0])), otherVersions(raw)].filter(Boolean).join(' '), next: hit[2] } : null;
 }
 
 export const FALLBACK_REASON = 'This part could not be worked out from the drawings. Read the drawings again, or ask the office.';
@@ -478,7 +483,9 @@ const REASON_RULES = [
   [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
   [/names no level|does not name one level|printed title/i, 'It could not be worked out which floor a drawing is.'],
   [/no level mark is printed for|no level elevation is printed/i, 'A height for one of the floors could not be found on the drawings.'],
-  [/no stored registration|does not register|registration to the (?:base|roof)|not placed|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
+  [/no stored registration|does not register|registration to the (?:base|roof)|not placed(?!.*may show another version of this floor)|no polygon|no footprint|no registered polygon|placed on no plan/i, 'It could not be matched to the floor plan, so it was left out.'],
+  [/is not used, because [^;]*may show another version of this floor/i, (m) => otherVersions(m.input)],
+  [/(?:not placed on the architectural plan|structure pair|is not compared): [^;]*may show another version of this floor/i, 'This drawing does not match the architect\'s plan and may show another version of this floor, so it was left out.'],
   [/no model of this kind/i, 'This kind of item is not drawn in 3D.'],
   [/a line, not an outline|not convex/i, 'A clear outline for it could not be found on the drawing.'],
   [/below the slab/i, 'It sits below the ground floor, and no level for that could be found on the drawings.'],

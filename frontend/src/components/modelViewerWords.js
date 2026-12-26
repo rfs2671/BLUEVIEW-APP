@@ -176,6 +176,7 @@ export function whyText(why, noun = '') {
   if (/apartment table|no position in the room/.test(t)) return 'its size is printed in a table, not on the room itself, so it has no place to draw';
   if (/no pipe circle/.test(t)) return 'we could not follow the pipe from its tag to the pipe itself';
   if (/below the slab/.test(t)) return 'they are under the lowest floor, and the drawings give no height there';
+  if (/may show another version of this floor/.test(t)) return 'this drawing does not match the architect\'s plan and may show another version of this floor';
   if (/does not register|not placed on the architectural plan|registration not/.test(t)) return 'we could not line this drawing up with the floors under it';
   if (/no model of this kind/.test(t)) return 'we do not draw this kind of part yet';
   if (/names no level/.test(t)) return 'the drawing does not say which floor it is';

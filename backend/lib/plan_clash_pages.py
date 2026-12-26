@@ -12,6 +12,7 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_sheet_kind as K
+from lib.plan_parts import whose_words
 
 ROLES = (("P", "plumbing"), ("S", "structural"), ("A", "architect"))
 ROLE_WORD = {"plumbing": "Plumbing plan", "structural": "Structural plan", "architect": "Architect's plan", "sleeve": "Sleeve drawing"}
@@ -69,6 +70,8 @@ def plain_reason(reason: Any) -> str:
         return f"its title and its number do not agree on the floor beside {by}: one of these titles or numbers is wrong, so ask which"
     if re.search(r"contradicts its (?:title|number)|two numbers cross", low):
         return "its sheet number and its title, or those of a sheet beside it, do not agree on the floor"
+    if whose_words(t):
+        return whose_words(t)
     if re.search(r"registration|anchor|best peak|margin \d|wall check|offset \(", low):
         return NOT_LINED_UP
     if low.startswith(NO_PIPE_LAYER):                # (the layers' names are the drawing's own)

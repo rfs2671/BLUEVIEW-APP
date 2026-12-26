@@ -26,6 +26,7 @@ from lib import plan_clash_concrete as X
 from lib import plan_clash_match
 from lib import plan_clash_more as M
 from lib import plan_stacks_symbols as Y
+from lib.plan_parts import whose_words
 
 KIND = "unread_pipe_symbols"
 
@@ -138,6 +139,16 @@ def _elements(ctx, track, a_pid, floor) -> List[dict]:
         return [e for e in real if e.get("level") is None or str(e["level"]) == X.level_name(floor)]
     return [e for e in ctx.redraw if e.get("element") in X.TINTED and e.get("polygon_a") and e.get("track") == track
             and _pid(e.get("a_sheet")) == a_pid and str(e.get("level")) == str(floor)]
+
+
+def _refused_concrete(ctx, track, a_pid, floor) -> Optional[Tuple[str, str]]:
+    """(the framing sheet, why it is not compared) where a sheet draws this floor's concrete and is not used on the plan; None where none does."""
+    for e in ctx.structure or ():
+        if e.get("refused") and not e.get("polygon_a") and e.get("track") == track and str(e.get("level")) == X.level_name(floor) \
+                and e.get("element") in X.TINTED and X.is_concrete_row(e) and _pid(e.get("a_sheet")) == a_pid:
+            sheet = re.sub(r"\.00$", "", str((e.get("s_sheet") or {}).get("sheet_number") or "the structural drawing"))
+            return sheet, whose_words(e["refused"]) or "it could not be lined up with the architect's plan"
+    return None
 
 
 def _holes(ctx, track, a_pid, floor) -> List[dict]:
@@ -1035,6 +1046,11 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
                 ([f"{_names(through + maybe)} against {' and '.join(measured)}"] if measured else []) + ([f"{_names(met)} against the architect's drains"] if met else [])))
             used[track].append(sh.a_pid)
         bare, gaps = [f for f in floors if f not in concrete], [f for f in floors if f not in sleeved]
+        drawn = {f: got for f in bare if (got := _refused_concrete(ctx, track, sh.a_pid, f))}       # read, and not laid on the plan: not "no concrete was read"
+        for sheet, why in dict.fromkeys(drawn.values()):
+            at = [f for f in bare if drawn.get(f) == (sheet, why)]
+            not_done(f"{_names(through + maybe)} against concrete", f"{sheet} draws the concrete of {C.floors_words(at)}, and it is not compared: {why}")
+        bare = [f for f in bare if f not in drawn]
         if gaps and gaps == bare:
             not_done(f"{_names(through + maybe)} against concrete and sleeves", "no concrete and no sleeve plan was read for " + C.floors_words(gaps))
             bare = gaps = []

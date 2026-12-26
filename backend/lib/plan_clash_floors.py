@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_align
+from lib.plan_parts import whose_words
 from lib import plan_clash as C
 from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
@@ -310,7 +311,8 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             if r.get("unreadable"):
                 why_s.append(f"{no} {r['unreadable']}")
             elif not (r.get("registration") or {}).get("usable", True):
-                why_s.append(f"{no} could not be lined up with the architect's plan")
+                not_of_it = whose_words((r.get("registration") or {}).get("verdict"))
+                why_s.append(f"{no} is not compared: {not_of_it}" if not_of_it else f"{no} could not be lined up with the architect's plan")
             elif r.get("elements") == 0:
                 why_s.append(f"{no} could not be read")
         if not compared and not why_s:

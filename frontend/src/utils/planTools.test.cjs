@@ -418,6 +418,8 @@ const CENSUS = [
   'the row stores no geometry',
   'no model of this kind of element exists',
   'not placed on the architectural plan: no registered polygon',
+  'not placed on the architectural plan: the walls of that drawing lie in the architect\'s walls, but most of the building drawn behind them is not the one on the architect\'s plan, so it may show another version of this floor',
+  'S-9.00: the structure of roof is not used, because the walls of that drawing lie in the architect\'s walls, but most of the building drawn behind them is not the one on the architect\'s plan, so it may show another version of this floor',
   'a line, not an outline',
   'the outline is not convex',
   'no pipe circle was found for the tag: no circle',
@@ -467,6 +469,10 @@ ok(CENSUS.every((r) => M.plainReason(r) !== M.FALLBACK_REASON || /^The server se
   'no known backend reason falls through to the safe sentence');
 ok(M.plainReason('zork the quux: frobnicated 3 rows of glyph track') === M.FALLBACK_REASON
   && !/zork|frobnic|glyph|rows/.test(M.plainReason('zork the quux: frobnicated 3 rows of glyph track')), 'an unknown reason gets the safe plain sentence, never its own words');
+const OTHER = 'S-9.00: the structure of roof is not used, because the walls of that drawing lie in the architect\'s walls, but most of the building drawn behind them is not the one on the architect\'s plan, so it may show another version of this floor';
+ok(M.plainReason(OTHER).includes('The structure of the roof is not compared or drawn: S-9 does not match') && !/could not be matched/.test(M.plainReason(OTHER)), 'a drawing of another version is not said to be out of place');
+const NO3D = M.permanentReason(`Filed set: no level marks with elevations could be read in the project's drawings; ${OTHER}`);
+ok(/elevation of two floors/.test(NO3D.why) && /structure of the roof is not compared or drawn/.test(NO3D.why), 'a building that cannot be drawn still names the structure that was left out');
 ok(M.plainReason('') === '' && M.plainReason(null) === '', 'no reason, no sentence');
 ok(M.isNotReadReason('no plan rows are stored for this project') && !M.isNotReadReason('the printed level marks do not agree: x'), 'which reasons only mean "not read yet"');
 ok(M.plainWhat('3 wall on A-101, A-102') === '3 walls on A-101, A-102' && M.plainWhat('the roof') === 'The roof' && M.plainWhat('frame F-1') === 'Steel frame F-1'

@@ -14,6 +14,7 @@ answer is the `parts` of the registration, and every reader of a position (clash
 Points are of the architect's sheet, in its display pt; lengths in this module are real inches."""
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -596,6 +597,22 @@ def wall_words(g: dict) -> str:
         return ("where the architect's plan has no wall" if g.get("whole", True) else
                 f"with {length_words(g['bare_in'])} of it where the architect's plan has no wall")
     return way_words(g) + (f", about {length_words(float(np.hypot(*g['by_in'])))} away" if g["way"] else "")
+
+
+#: a framing sheet that lies on the plan and is not used, because nothing says that it is of this plan (plan_structural, the wall check): the check's
+#: own words -> what a person is told. "Could not be lined up" would send him to the wrong fault: the place is right, the drawing may not be
+_WHOSE = (
+    (re.compile(r"drawn behind the structure agree with the plan's: that its walls stand"),
+     "the walls of that drawing lie in the architect's walls, but most of the building drawn behind them is not the one on the architect's plan, "
+     "so it may show another version of this floor"),
+    (re.compile(r"may be another building's framing"),
+     "some walls of that drawing stand where the architect's plan has no wall that would hold them, so it may show another version of this floor or another building"),
+)
+
+
+def whose_words(why: Any) -> Optional[str]:
+    """Why a framing sheet that lies on the plan is not compared with it; None where it was refused for anything else, its place among them."""
+    return next((said for rx, said in _WHOSE if rx.search(str(why or ""))), None)
 
 
 def says(sheet: str, kind: str, part: dict, what: str = "part") -> str:

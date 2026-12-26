@@ -66,6 +66,7 @@ from lib import plan_fill_styles
 from lib import plan_member_marks
 from lib import plan_clash_more
 from lib.plan_align import position_basis
+from lib.plan_parts import whose_words
 from lib.plan_sheet import PT_PER_INCH
 
 CONCRETE = "concrete"
@@ -3901,7 +3902,7 @@ def _plain_line(what: str, why: str, level: Any) -> Optional[str]:
     if what.startswith("structure pair"):
         sheet = what[len("structure pair"):].strip().replace(".00", "")
         m = re.search(r"is titled ([A-Z0-9 ]+?) \(", why)
-        reason = (f"no architect's floor plan is titled {m.group(1).lower()}" if m else _NOT_LINED if any(w in why for w in _LINE_UP_WHY)
+        reason = (f"no architect's floor plan is titled {m.group(1).lower()}" if m else whose_words(why) or _NOT_LINED if whose_words(why) or any(w in why for w in _LINE_UP_WHY)
                   else "it could not be matched to an architect's floor plan")
         return f"Structural drawing {sheet} was not compared: {reason}."
     if what.startswith("plumbing pair"):

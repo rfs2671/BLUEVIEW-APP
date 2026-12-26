@@ -1252,7 +1252,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             # a wall or a column of a structural drawing that does not fit the plans is left out for that, whatever is drawn of its kind
             fits = s.get("placement") in (None, "placed") or not s.get("refused")
             refused.add(str(kind), _rid(s), _sheet_of(s), s.get("level"), "no model of this kind of element exists" if fits
-                        else "not placed on the architectural plan: " + str(s["refused"]), str(kind))
+                        else "not placed on the architectural plan: " + (PARTS.whose_words(s["refused"]) or str(s["refused"])), str(kind))
             continue
         if kind == "column" and (s.get("attrs") or {}).get("drawn_as") == "below":
             refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
@@ -1260,7 +1260,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             continue
         if s.get("placement") != "placed" or not s.get("polygon_a"):
             refused.add(kind, _rid(s), _sheet_of(s), s.get("level"),
-                        "not placed on the architectural plan: " + str(s.get("refused") or "no registered polygon"), kind)
+                        "not placed on the architectural plan: " + (PARTS.whose_words(s.get("refused")) or str(s.get("refused") or "no registered polygon")), kind)
             continue
         got = place(s, kind)
         if not got:
@@ -2051,7 +2051,19 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
             # {track: schedules}, or one list for all: a set's doors are sized by its own schedules
             opening_schedules=opening_schedules.get(t, ()) if isinstance(opening_schedules, dict) else opening_schedules,
             layer_answers=layer_answers)
+        out[t]["unfit"] = unfit_framing([r for r in structure_rows if track_of(r) == t])
     return out
+
+
+def unfit_framing(structure_rows: Sequence[dict]) -> List[str]:
+    """One sentence for each framing sheet that is read and not used because nothing says that it is of the architect's plan: a building
+    that cannot be drawn yet has no list of what is left out of it, and says it in its reason."""
+    why = {}
+    for s in structure_rows:
+        words = PARTS.whose_words(s.get("refused")) if not s.get("polygon_a") else None
+        if words:
+            why.setdefault((str((s.get("s_sheet") or {}).get("sheet_number") or "A structural drawing"), _floor_words(s.get("level"))), words)
+    return [f"{sheet}: the structure of {floor} is not used, because {words}" for (sheet, floor), words in sorted(why.items())]
 
 
 def file_name(model: Dict[str, Any]) -> str:
@@ -2079,6 +2091,7 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
     for t, m in models.items():
         if m["status"] != "ready":
             why.append(f"{m['label']}: {m['reason']}")
+            why += m.get("unfit") or []
             continue
         tracks.append({"track": t, "label": m["label"],
                        # named after what is in the file, so a browser may keep it: another model has another name

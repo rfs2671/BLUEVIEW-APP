@@ -49,6 +49,7 @@ import numpy as np
 from lib import plan_concrete_left_over as LO
 from lib import plan_member_fit as MF
 from lib import plan_member_ledger as ML
+from lib import plan_parts as PARTS
 from lib import plan_structural_concrete as SC
 
 KIND = "structure_vs_architect"
@@ -2428,7 +2429,7 @@ def close_ledger(out: Dict[str, Any], rows: Sequence[dict], ledger: Dict[int, di
             why, do = (("the structure is framed in steel studs, and only poured concrete is compared here" if T.material_of([r]) == T.STEEL_STUDS else
                         "what it is made of could not be told"), "Compare the two plans by eye before framing.")
         elif r.get("placement") != "placed" or not r.get("polygon_a"):
-            why = "the structural drawing could not be lined up with the architect's plan with enough certainty"
+            why = PARTS.whose_words(r.get("refused")) or "the structural drawing could not be lined up with the architect's plan with enough certainty"
         elif at.get("shape") == "round":
             why = "a round column is not compared with the architect's concrete"
         elif sheet in sheets or given:
