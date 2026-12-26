@@ -763,6 +763,8 @@ def sheet_facts(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[d
 REDRAW_COL = re.compile(r"CON[-_ ]*COL|^S[-_ ]*COL[-_ ]*CON", re.I)
 REDRAW_WALL = re.compile(r"WALCO|SHEAR[-_ ]*WAL", re.I)
 REDRAW_SOURCE = "sleeve_sheet_redraw"
+#: a column of the redrawn background is 6 to 90 paper points a side: it is no hole, so no hole's size limits it
+REDRAW_COLUMN = Limits((0.0, 0.0), (6.0, 90.0), True)
 
 
 def _closed_chain(d: dict) -> Optional[List[Tuple[float, float]]]:
@@ -787,7 +789,7 @@ def read_redraw(page) -> Dict[str, Any]:
     for d in page.drawings:
         layer = str(d.get("layer") or "")
         if REDRAW_COL.search(layer):
-            c = _rect_corners(d)
+            c = _rect_corners(d, REDRAW_COLUMN)
             tgt = cols
         elif REDRAW_WALL.search(layer):
             c = _closed_chain(d)
