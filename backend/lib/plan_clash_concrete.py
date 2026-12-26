@@ -2632,7 +2632,7 @@ def picture_key(it: dict) -> Optional[str]:
     if own:
         own = own[:1].upper() + own[1:].rstrip(". ") + "."
         return f"{own} {ring}" if ring else own
-    kind, title = str(it.get("kind") or ""), str(it.get("title") or it.get("what") or "").lower()
+    kind, about = str(it.get("kind") or ""), str(it.get("title") or it.get("what") or "").lower()
     out = []
     if not kind:                                                   # an area the app could not read
         if crop.get("tint") or crop.get("member"):
@@ -2642,19 +2642,20 @@ def picture_key(it: dict) -> Optional[str]:
         if crop.get("runs"):
             out.append("Blue: the pipes drawn across it")
     else:
-        thing = next((w for w in ("wall", "beam", "column", "door", "stair") if re.search(rf"\b{w}s?\b", title)), None)
-        steel = "steel" in kind or "steel" in title
+        thing = next((w for w in ("wall", "beam", "column", "door", "stair") if re.search(rf"\b{w}s?\b", about)), None)
+        steel = "steel" in kind or "steel" in about
         body = ("steel " if steel else "concrete ") + (thing if thing in ("wall", "beam", "column") else "member" if steel else "column or wall")
         if crop.get("member") or crop.get("members"):
             out.append(f"Red outline: the {body} of the structural plan")
         if crop.get("tint"):
             out.append("Orange: concrete of the structural plan")
-        holes = bool(re.search(r"hole|sleeve", title)) and not re.search(r"\bpipes?\b(?! hole)", title)
+        pipes = re.search(r"\bpipes?\b(?! hole)", about)
+        holes = not pipes and ("hole" in about or "sleeve" in about)
         if crop.get("marks"):
-            out.append(("Pink ring" if len(crop["marks"]) == 1 else "Pink rings") + ": the " + (("hole" if holes else "pipe") + ("" if len(crop["marks"]) == 1 else "s")))
+            out.append(("Pink ring" if len(crop["marks"]) == 1 else "Pink rings") + ": the " + (("circle" if "circle" in about else "hole" if holes else "pipe") + ("" if len(crop["marks"]) == 1 else "s")))
         if crop.get("hits"):
-            what = "the bathtub" if "bathtub" in title else "the door" if "door" in title and kind == "pipes_in_open_floor" else "the window or door" if kind == "steel_openings" \
-                else "the opening" if "opening" in title or "opening" in kind else "the thing it meets"
+            what = "the bathtub" if "bathtub" in about else "the door" if "door" in about and kind == "pipes_in_open_floor" else "the window or door" if kind == "steel_openings" \
+                else "the opening" if "opening" in about or "opening" in kind else "the thing it meets"
             out.append(f"Pink outline: {what}")
         if crop.get("holes"):
             out.append("Green: the holes of the sleeve drawing")
@@ -2812,7 +2813,7 @@ def engineer_numbers(members: Sequence[dict], noun: str) -> str:
     out = []
     on = f" on {C.floors_words(up)}" if less else ""
     if deep >= 0.05:
-        mid = _by_middle(ents(top))
+        mid = _by_middle(ents(top)) and max(_circles(ents(sure[f])) for f in up)      # one pipe on two floors is one pipe
         out.append((f"The middle of the {'pipe' if mid == 1 else 'deepest pipe'} is drawn {deep:.1f} in inside the {noun}{on}" if mid else f"Up to {deep:.1f} in into the {noun}{on}") + (f"; the two drawings line up within {err:.1f} in" if err is not None else "") + ".")
     if less:
         low = [m for f in less for m in by[f]]
@@ -2839,7 +2840,11 @@ def _by_middle(ents: Sequence[dict]) -> int:
     """How many circles there are when the worst depth is that of a circle's middle (a pipe whose size could not be read reaches farther than that), else 0."""
     d = _deepest(ents)
     middle = max((float(e.get("centre_depth_in") or 0) for e in ents), default=0.0) >= d - 1e-9 and max((float(e.get("overlap_in") or 0) for e in ents), default=0.0) < d
-    return sum(1 for e in ents if e.get("what") == "riser" or e.get("centre_depth_in")) or 1 if d and middle else 0
+    return _circles(ents) if d and middle else 0
+
+
+def _circles(ents: Sequence[dict]) -> int:
+    return sum(1 for e in ents if e.get("what") == "riser" or e.get("centre_depth_in")) or 1
 
 
 def _up_to(ents: Sequence[dict]) -> str:

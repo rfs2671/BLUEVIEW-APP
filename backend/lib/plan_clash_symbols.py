@@ -449,7 +449,7 @@ def _maybe_items(sh: _Sheet, floor: str) -> List[dict]:
             crop["member"] = [[round(q[0], 1), round(q[1], 1)] for q in poly]
             out.append({"kind": "unread circles", "with": "concrete", "x": x, "y": y, "sheet": sh, "floors": [floor], "symbols": g, "member": member, "args": dict(
                 title=f"{_s(n, 'circle')} that may be {'a pipe' if n == 1 else 'pipes'}, drawn inside a concrete {noun}",
-                story=[f"{sh.p_no} draws {'a circle' if n == 1 else f'{n} circles'} inside a concrete {member}. The app could not read what {'it is' if n == 1 else 'they are'}.",
+                story=[f"{sh.p_no} draws {'a circle' if n == 1 else f'{n} circles'} inside {'' if e.get('tag') else 'a '}concrete {member}. The app could not read what {'it is' if n == 1 else 'they are'}.",
                        f"Find out from the plumber whether {'it is a pipe' if n == 1 else 'they are pipes'}. If so, the engineer has to approve a hole there before pouring."],
                 status=M.SITE, rank=M.STRUCTURE, crop=crop, sheets=[row.get("plumbing_sheet"), row.get("arch_sheet"), _no((e.get("s_sheet") or {}).get("sheet_number"))],
                 detail=[("Concrete", member), ("Drawn", "with its middle inside the concrete" if n == 1 else "with their middles inside the concrete")] + sh.why_site())})

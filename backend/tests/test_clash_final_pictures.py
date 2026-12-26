@@ -58,4 +58,4 @@ def test_the_text_of_the_place_says_what_the_ring_is(monkeypatch):
     res = R.run([R.struct("shear_wall", R.box(100, 100, 40, 4))], [R.stack(120, 102, 0.3), row])
     pay = C.route_payload(C.pass_rows(res, project_id="p", company_id=None, now=datetime.now(timezone.utc)))
     it = next(i for i in pay["items"] if i.get("crop"))
-    assert any(d["label"] == "Picture" and "pink ring" in d["value"] for d in it["detail"])
+    assert "pink ring" in it["picture_key"].lower(), it["picture_key"]

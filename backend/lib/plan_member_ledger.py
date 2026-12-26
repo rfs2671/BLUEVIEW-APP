@@ -72,7 +72,7 @@ def state_of(c: dict) -> str:
 
 def of_member(row: dict, c: dict) -> dict:
     st = state_of(c)
-    more = {k: c[k] for k in ("arch_in", "way", "from_wall") if c.get(k)}
+    more = {k: c[k] for k in ("arch_in", "way", "from_wall", "side_hidden") if c.get(k)}
     one = c.get("one_face") if "one_face" in (c.get("differences") or []) else None
     off = one["in"] if one else c.get("shift_in") if "stands_out" not in (c.get("differences") or []) else c.get("out_in")
     if off is not None and st not in (SAME, UNTOLD, NONE):
@@ -134,7 +134,9 @@ def words(entries: Sequence[dict]) -> str:
     say = ((SAME, "drawn alike on both plans"), (OFF, "in another place or reaching out of the architect's concrete"), (SIZE, "of another size"), (TURNED, "turned"),
            (NONE, "not drawn by the architect"), (UNTOLD, "could not be told"))
     more = sum(1 for e in entries if e["state"] == ONLY_ARCH)
-    return f"{who}, counted on each floor: " + _list([f"{c[s]:,} {w}" for s, w in say if c[s]]) + (
+    hid = sum(1 for e in entries if e["state"] == SAME and e.get("side_hidden"))
+    unseen = f" ({hid:,} of them with a side that runs into other concrete, so that side was not measured)" if hid else ""
+    return f"{who}, counted on each floor: " + _list([f"{c[s]:,} {w}{unseen if s == SAME else ''}" for s, w in say if c[s]]) + (
         f"; {_n(more, 'column', 'columns')} more only on the architect's plans" if more else "")
 
 

@@ -425,7 +425,7 @@ def _ink(page, by_layer: bool = True) -> Dict[str, Any]:
     named: Dict[tuple, str] = {}
     outlines, speckle, hatch, segs = [], [], [], []
     rounds, unread, kinds, left_open, tiny = [], [], [], [], []
-    ppi = sheet_pt_per_in(page)
+    ppi = sheet_pt_per_in(page) if hasattr(page, "directed_words") else None
     for d in page.drawings:
         col = d.get("colour")
         lum = _lum(col)

@@ -19,6 +19,8 @@ from lib import plan_clash_list as L  # noqa: E402
 from lib import plan_clash_pages as P  # noqa: E402
 from lib import plan_clash_rooms as R  # noqa: E402
 from lib import plan_clash_symbols as Z  # noqa: E402
+from lib import plan_member_fit as MF  # noqa: E402
+from lib import plan_member_ledger as ML  # noqa: E402
 from lib import plan_sleeves as SL  # noqa: E402
 from lib import plan_stacks as PS  # noqa: E402
 from lib import plan_structural as ST  # noqa: E402
@@ -46,6 +48,7 @@ def test_the_name_of_a_way_or_a_bath_is_a_room(name):
 def test_water_sprinkler_and_egress_name_a_room_only_with_the_word_that_makes_them_one():
     assert "WATER METER" in _labels(("WATER", 100, 100), ("METER", 140, 100))
     assert _labels(("SPRINKLER", 100, 100), ("ROOM", 150, 100)) == ["SPRINKLER ROOM"]
+    assert _labels(("SPRINKLER", 100, 100), ("ROOM", 100, 111)) == ["SPRINKLER ROOM"]
     assert _labels(("WATER", 100, 100)) == _labels(("SPRINKLER", 100, 100), ("HEAD", 150, 100)) == _labels(("EGRESS", 100, 100)) == []
 
 
@@ -188,6 +191,7 @@ def test_every_colour_of_a_picture_is_named():
     assert "Red outline: the concrete wall" in k and "Orange:" in k and "Pink ring: the pipe" in k
     k = X.picture_key({"kind": "exit_width", "title": "A column narrows the corridor", "crop": dict(box, member=SQ(10, 10, 24, 24), runs=[[[34, 20], [90, 20]]])})
     assert "Blue line: the clear width" in k and "concrete column" in k
+    assert "Pink ring: the circle" in X.picture_key({"kind": "place", "title": "1 circle that may be a pipe, drawn inside a concrete column", "crop": dict(box, marks=[[100, 15, 3]])})
     k = X.picture_key({"what": "Shaded area", "crop": dict(box, tint=[SQ(10, 10, 20, 20)], marks=[[15, 15, 3]])})
     assert "could not read" in k and "Pink rings" in k
     own = "The structural plan S-1 draws the red outline; the architect's plan A-1 draws the concrete tinted orange."
@@ -216,6 +220,8 @@ def test_no_apartment_is_named_from_a_distance():
 def test_the_depth_of_a_circles_middle_is_called_that():
     m = lambda **e: [{"floor": "2", "status": "flag", "residual_in": 1.0, "_geo": {"measures": [dict({"what": "riser"}, **e)]}}]      # noqa: E731
     assert X.engineer_numbers(m(centre_depth_in=2.9), "column") == "The middle of the pipe is drawn 2.9 in inside the column; the two drawings line up within 1.0 in."
+    two = m(centre_depth_in=2.9) + [dict(m(centre_depth_in=2.9)[0], floor="3")]
+    assert "middle of the pipe is" in X.engineer_numbers(two, "wall")                # one pipe on two floors is one pipe
     assert X.engineer_numbers(m(overlap_in=2.9), "column").startswith("Up to 2.9 in into the column")
 
 
@@ -290,6 +296,17 @@ def test_a_bigger_column_in_a_wall_is_told_by_the_faces_that_show():
     assert re.search(r"about 4 inches", said), (out["items"], out["minor"])
 
 
+@pytest.mark.parametrize("walls", [[SQ(28, -180, 10, 400)], [SQ(28, -200, 10, 218), SQ(-300, 8, 338, 10)]])
+def test_a_column_cast_into_a_wall_is_not_moved_by_the_far_face_of_that_wall(walls):
+    """Its near end shows on too little of its width to be believed there; the far face of the wall 2 in past its other end is no end of the column."""
+    col, k = SQ(0, 0, 36, 18), T.PPI
+    note = SQ(-6, 0, 6, 11)                                                # something drawn against its near end hides most of that end
+    at = lambda q: [(x * k, y * k) for x, y in q]                          # noqa: E731
+    U = MF.solid([at(q) for q in [col, note, *walls]], k)
+    got = MF.fit((18 * k, 9 * k), 0.0, 36.0, 18.0, U, k, 1.5, 24.0)
+    assert got is None or got["off_in"] < 1.0, got
+
+
 def test_an_outline_the_architect_does_not_draw_is_said_so():
     rows = [T.col_row("FLOOR_1", 400, 600, 12, 24), T.col_row("FLOOR_1", 700, 600, 12, 24)]
     drawn = [T.shape(400, 600, 400 + 12 * T.PPI, 600 + 24 * T.PPI, (255, 255, 255), filled=False)]
@@ -306,7 +323,19 @@ def test_a_corner_column_only_the_architect_draws_is_listed_though_it_stands_out
 
 def test_alike_says_how_small_a_difference_is_not_seen():
     out = T.run(T.four(), T.page_for(T.body(400, 600, 12, 24)))
-    assert re.search(r"Alike means to within .* is not seen", X.plan_ledger(out, "t")[-1]["line"])
+    assert re.search(r"Alike means to within .* is not seen$", X.plan_ledger(out, "t")[-1]["line"])
+
+
+def test_a_side_that_runs_into_other_concrete_is_counted_as_not_shown():
+    d, w = T.legend()
+    joined = T.poly_shape([(400, 600), (400 + 90 * T.PPI, 600), (400 + 90 * T.PPI, 600 + 24 * T.PPI), (400, 600 + 24 * T.PPI)], T.CONC)      # his concrete goes on to the right of the 12 in column
+    top = T.poly_shape([(400, 590), (400 + 90 * T.PPI, 590), (400 + 90 * T.PPI, 600), (400, 600)], T.CONC)
+    for extra in ([joined], [T.body(400, 600, 12, 24)]):
+        out = T.run(T.four(), T.Page(d + [T.body(400 + 160 * i, 600, 12, 24) for i in range(1, 4)] + extra, w))
+        n = sum(1 for e in out["ledger"] if e["state"] == "same" and e.get("side_hidden"))
+        assert ("runs into other concrete" in X.plan_ledger(out, "t")[-1]["line"]) == bool(n)
+    es = [{"element": "column", "state": "same", "side_hidden": k < 2} for k in range(5)]
+    assert ML.words(es) == "5 columns, counted on each floor: 5 drawn alike on both plans (2 of them with a side that runs into other concrete, so that side was not measured)"
 
 
 def test_columns_that_stand_to_the_inch_settle_a_doubt_of_one_long_wall():

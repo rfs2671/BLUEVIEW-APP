@@ -253,6 +253,9 @@ def fit(centre: Pt, angle: float, long_in: float, short_in: float, U, ppi: float
                 # both long faces run on past the open side: the end of a wall as thick as the column, and no column that shows
                 if len(seen) == 3 and (_runs_on(va, vb, u0, u1) if va and vb else _runs_on(ua, ub, v0, v1)):
                     continue
+                # moved, and told so by one face alone that goes on past the column: that is where the wall it is cast into stands, not the column
+                if (abs(du) > ONE_FACE_IN and bool(ua) != bool(ub) and _goes_on(ua or ub, v0, v1)) or (abs(dv) > ONE_FACE_IN and bool(va) != bool(vb) and _goes_on(va or vb, u0, u1)):
+                    continue
                 su, sv = (u1 - u0) if ua and ub else None, (v1 - v0) if va and vb else None
                 d = max(abs((su if su is not None else lu) - lu), abs((sv if sv is not None else lv) - lv))
                 own_box = (-long_in / 2, -short_in / 2, long_in / 2, short_in / 2)
@@ -277,6 +280,11 @@ def fit(centre: Pt, angle: float, long_in: float, short_in: float, U, ppi: float
 def _runs_on(a, b, lo: float, hi: float, by: float = 4.0) -> bool:
     """Whether two opposite faces both go on past the same side of (lo, hi)."""
     return (a[1] < lo - by and b[1] < lo - by) or (a[2] > hi + by and b[2] > hi + by)
+
+
+def _goes_on(a, lo: float, hi: float, by: float = 4.0) -> bool:
+    """Whether a face goes on past an end of (lo, hi)."""
+    return a[1] < lo - by or a[2] > hi + by
 
 
 def _share_box(a, b) -> float:

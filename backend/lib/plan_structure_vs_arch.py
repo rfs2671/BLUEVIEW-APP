@@ -1097,6 +1097,8 @@ def compare_member(member: dict, bodies: Sequence[dict], lim: dict, ppi: float, 
             diffs.append("inside")                               # all of it is concrete on the architect's plan; where it ends there does not show
             out["shows"] = ["along"] * shown[0] + ["across"] * shown[1]
     out["differences"] = diffs or ["same"]
+    if not diffs and own is None and face and any(v is None for v in face.values()):
+        out["side_hidden"] = True                                # alike on the sides that show
     if out.get("_away") and diffs:
         out["way"] = MF.side_words(*out["_away"])
     if diffs != ["inside"] and float(ex.sum()) * unit > band:

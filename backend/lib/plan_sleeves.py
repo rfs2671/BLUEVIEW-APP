@@ -854,6 +854,8 @@ def sheet_labels(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable[[
                 with_ = ROOM_WITH.get(parts[0])
                 if with_ and not (len(parts) > 1 and parts[1].strip(".,") in with_ or any(w.strip(".,") in with_ and dy > 0 for w, dy in beside)):
                     continue
+                if with_ and len(parts) == 1:                    # the word that makes it a room stands on the next line
+                    parts.append(next(w.strip(".,") for w, dy in beside if w.strip(".,") in with_ and dy > 0))
                 labs.append({"text": " ".join(parts), "x": round(float(x), 1), "y": round(float(y), 1)})
             out[pid] = labs
     return out
