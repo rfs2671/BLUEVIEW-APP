@@ -821,8 +821,8 @@ def _outside(outline, at, ppi: float) -> float:
     return 0.0 if inside else d / ppi
 
 
-def _outline(members: Sequence[dict]):
-    if len(members) < YARD_MEMBERS:
+def _outline(members: Sequence[dict], least: int = YARD_MEMBERS):
+    if len(members) < least:
         return None
     from scipy.spatial import ConvexHull, QhullError
     P = np.array([p for m in members for p in m["polygon_pt"]], float)

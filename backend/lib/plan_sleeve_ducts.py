@@ -552,6 +552,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
     here_used = bool(T.used.get((f, trade)))
     sh = S.shift(S.page_of[f], S.page_of[b]) if b and S.page_of.get(f) and S.page_of.get(b) else None
     outline = P._outline(doc["frame_members"])
+    few = P._outline(doc["frame_members"], 3) if outline is None else None     # too few to say where the slab ends, enough to ask
     known = any(sh_["trade"] == trade for sh_ in T.sheets)
     if not known:
         return
@@ -700,6 +701,10 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
             if off > P.YARD_IN:                          # the slab of a bulkhead or of a floor that steps back does not reach there
                 out(q.tag, what(q), q.sheet, q.sheet_at, at, f"{q.sheet}, the floor below, says {_ways(q.says)} at a place {P.feet(off)} outside the columns and walls of this floor: this slab may not reach there, and no {trade} plan of this floor "
                     "could be used to tell")
+                continue
+            if P._outside(few, at, ppi) > P.YARD_IN:
+                query(q, at, f"{q.sheet}, the floor below, says {_ways(q.says)}", f", and no {trade} plan of this floor could be used. The few columns and walls read on this floor end {P.feet(P._outside(few, at, ppi))} from here, "
+                      "so this slab may not reach there", None, q, sh)
                 continue
             go.append({"m": None, "q": q, "at": at, "basis": "up_note", "text": f"{q.sheet}, the floor below, says {_ways(q.says)}", "sh": sh,
                        "doubt": [f"only {q.sheet}, the floor below, shows it: no {trade} plan of this floor could be used, and the {what(q)} may step aside above the ceiling"]

@@ -385,6 +385,21 @@ def test_a_hole_only_the_floor_below_shows_is_not_drawn_where_this_floor_does_no
         assert f"are NOT in this drawing: no {what} plan" in said
 
 
+@pytest.mark.parametrize("off, drawn", [(-60, True), (30, True), (240, False)])
+def test_four_walls_are_too_few_to_say_where_a_slab_ends_and_enough_to_ask(off, drawn):
+    """A bulkhead of four walls whose roof plan could not be laid under it: a duct far beside them is no hole until a person says so."""
+    walls = [F.member(f, "shear_wall", *q) for f in "12" for q in ((700, 200, 900, 208), (700, 342, 900, 350), (700, 200, 708, 350), (892, 200, 903, 350))] + [F.member("2", "beam", 700, 200, 900, 206, tag="B-1")]
+    up = [sheet("1", [mark(700 - off, 270, "12X8 UP", 12, 8)])]
+    d = floors(up, structure=walls)["2"]
+    asked = [q for q in d["questions"] if q["id"].startswith("duct:2:")]
+    assert len(d["ducts"]) == drawn and len(asked) == (not drawn)
+    if not drawn:
+        assert "end 20'-" in asked[0]["why"] and "may not reach there" in asked[0]["why"] and any("may not reach there" in t for t in reasons(d))
+        assert len(floors(up, structure=walls, answers={asked[0]["id"]: "yes"})["2"]["ducts"]) == 1
+        no = floors(up, structure=walls, answers={asked[0]["id"]: "no"})["2"]
+        assert not no["ducts"] and not [q for q in no["questions"] if q["id"] == asked[0]["id"]]
+
+
 def test_a_floor_with_no_plumbing_sheet_takes_its_rooms_from_the_duct_or_sprinkler_plan():
     from lib import plan_sleeve_under as U
     d = floors([sheet("1", [mark(300, 60, "12X8 UP", 12, 8)]), sheet("2", [mark(300, 60, "12X8 DN", 12, 8)], scale=2.0)])["2"]
