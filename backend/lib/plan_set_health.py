@@ -267,6 +267,13 @@ def _workers_for_headroom(headroom: Optional[int]) -> int:
     return max(0, int((headroom - _RESERVE_BYTES) // _WORKER_BUDGET_BYTES))
 
 
+def room_for_a_reader() -> bool:
+    """Whether one more process that reads drawings fits beside what is promised to the others."""
+    from lib import work_memory
+    free = _memory_headroom_bytes()
+    return _workers_for_headroom(free if free is None else free - work_memory.promised()) >= 1
+
+
 def _worker_count(n_pages: int) -> int:
     """Processes for the bubble read: SET_HEALTH_WORKERS if set (0 or 1 = the serial loop; an operator's
     choice, taken as given), else the cores this process may use, capped, by the page count, and by the memory
@@ -282,7 +289,11 @@ def _worker_count(n_pages: int) -> int:
         cores = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         cores = os.cpu_count() or 1
-    return max(0, min(cores - 1, _MAX_WORKERS, n_pages, _workers_for_headroom(_memory_headroom_bytes())))
+    from lib import work_memory
+    free = _memory_headroom_bytes()
+    if free is not None:
+        free -= work_memory.promised(but="set_health")
+    return max(0, min(cores - 1, _MAX_WORKERS, n_pages, _workers_for_headroom(free)))
 
 
 _MAX_WORKERS = 4
@@ -308,11 +319,13 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
                     "SET_HEALTH_WORKERS or the core count allows fewer than 2" if workers < 2 else "too few pages")
         return None
     from lib import plan_page as _pp
+    from lib import work_memory
     try:
         pool = _make_pool(workers)
     except Exception as e:
         logger.warning("set_health bubble read: serial (the worker pool could not start: %r)", e)
         return None
+    work_memory.promise("set_health", workers * _WORKER_BUDGET_BYTES)
     futures: List[Any] = []
     keys: List[Any] = []
     out: List[Any] = []
@@ -382,6 +395,8 @@ def _bubble_refs_parallel(pages: Sequence[dict], open_page: Callable[[dict], Any
     except BaseException:
         _stop_pool(pool)
         raise
+    finally:
+        work_memory.give_back("set_health")
 
 
 class _Unread:

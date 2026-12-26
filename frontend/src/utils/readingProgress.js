@@ -1,120 +1,36 @@
-// While the drawings are being read: the step in plain words, a bar, and how long is left.
+// The one progress bar of a set of drawings: from the tap on Upload to the last result, in words.
 //
-// Everything here is a pure function of what GET .../plan-glyphs/status says (progress, estimate,
-// last_result), so it is tested without a screen (readingProgress.test.cjs) and the screen only
-// draws it. The server measures the time: `estimate.low_s` .. `estimate.high_s` is a RANGE of seconds
-// made from the stage times of earlier readings (lib/plan_eta.py). This file never makes a number up:
-//   - no estimate  -> it says we do not know yet, never a guess;
-//   - a stage past its usual time (`estimate.overrun`) -> "taking longer than usual", never a countdown
-//     that reaches zero while the work goes on;
-//   - the bar only ever moves forward inside one reading (see `keepForward`).
+// The SERVER works it out and keeps it (backend/lib/plan_set_run.py, GET .../plan-set-run): the step in plain
+// words, the share of the work done, the time the results should be there (two times: a range), what moved it and
+// why, and which result is ready when. So a closed app, a second person and every screen show the same. This file
+// only turns it into words, as pure functions tested without a screen (readingProgress.test.cjs). It never makes a
+// number up and never counts down by itself: between two answers of the server nothing moves.
 
-/** The steps a person sees, in the order the reading does them. */
-export const STEPS = [
-  { key: 'plans', title: 'Reading the floor plans' },
-  { key: 'agree', title: 'Checking that the drawings agree with each other' },
-  { key: 'pipes', title: 'Finding pipes that run through floors' },
-  { key: 'structure', title: 'Reading the structure' },
-  { key: 'model', title: 'Building the 3D model' },
-  { key: 'saving', title: 'Saving the results' },
-];
-
-/** The server's stage name -> the step it belongs to (every sheet stage is part of reading the floor plans). */
-const STAGE_STEP = {
-  set_health: 'agree', stacks: 'pipes', structure: 'structure', model3d: 'model', writing: 'saving',
-};
-
-export function stepKey(stage) {
-  if (!stage) return null;
-  return STAGE_STEP[stage] || 'plans';
-}
-
-const sheetsWord = (n) => (n === 1 ? 'sheet' : 'sheets');
-
-/**
- * { key, title, detail } for the stage the reading is in. `detail` is a count where the server knows one:
- * pipe tags read out of the total, drawings checked out of the total, or sheets done.
- */
-export function stepWords(stage, sub, sheets) {
-  const key = stepKey(stage);
-  if (!key) return { key: null, title: 'Getting started', detail: '' };
-  const title = STEPS.find((s) => s.key === key).title;
-  const total = Number(sub && sub.total) || 0;
-  const done = Math.min(Number(sub && sub.done) || 0, total);
-  let detail = '';
-  if (sub && total > 0 && sub.stage === stage) {
-    if (stage === 'stacks') detail = `Pipe tags read: ${done} of ${total}`;
-    else if (stage === 'set_health') detail = `Drawings checked: ${done} of ${total}`;
-  } else if (key === 'plans' && sheets && Number(sheets.total) > 0) {
-    detail = `${Math.min(Number(sheets.done) || 0, Number(sheets.total))} of ${sheets.total} ${sheetsWord(sheets.total)} done`; // the server can count a step its plan did not list
-  }
-  return { key, title, detail };
-}
-
-/** Each step as done / now / next, from the step the reading is in. */
-export function stepList(stage) {
-  const here = stepKey(stage);
-  const at = here ? STEPS.findIndex((s) => s.key === here) : -1;
-  return STEPS.map((s, i) => ({ key: s.key, title: s.title, state: at < 0 ? 'next' : i < at ? 'done' : i === at ? 'now' : 'next' }));
-}
-
-const halves = (h) => {
-  const whole = Math.floor(h);
-  if (h % 1 === 0) return String(h);
-  return whole === 0 ? 'half' : `${whole} and a half`;
+const min = (m) => `${m} ${m === 1 ? 'minute' : 'minutes'}`;
+const long = (m) => {
+  if (m < 60) return min(m);
+  const h = Math.floor(m / 60);
+  return `${h} ${h === 1 ? 'hour' : 'hours'}${m % 60 ? ` ${m % 60}` : ''}`;
 };
 
 /**
- * "about 20 to 30 minutes" from a range of seconds. The low end is rounded DOWN and the high end UP, so the
- * words never leave out the real range; to the minute up to 10 minutes, to 5 minutes up to 75, to the half hour
- * after that. '' when there is no range.
+ * "about 50 minutes to 1 hour 10" from a range of seconds. The low end is rounded DOWN and the high end UP, so the
+ * words never leave out the real range: to the minute up to 10 minutes, to 5 minutes up to 3 hours, to the half
+ * hour up to 12 hours, to the hour after that. '' when there is no range.
  */
 export function rangeWords(lowS, highS) {
   const lo = Number(lowS);
   const hi = Number(highS);
   if (lowS == null || highS == null || !Number.isFinite(lo) || !Number.isFinite(hi) || lo < 0 || hi < lo) return '';
-  const hm = hi / 60;
-  if (hm <= 1.5) return 'about a minute';
-  if (hm <= 75) {
-    const g = hm <= 10 ? 1 : 5;
-    const a = Math.max(1, Math.floor(lo / 60 / g) * g);
-    const b = Math.max(a, Math.ceil(hm / g) * g);
-    if (a === b) return `about ${a} ${a === 1 ? 'minute' : 'minutes'}`;
-    return `about ${a} to ${b} minutes`;
-  }
-  const b = Math.max(1, Math.ceil(hi / 1800) / 2);
-  if (lo < 3600) {                       // the low end stays in minutes (to the minute under 10, else to 5), never 0
-    const g = lo < 600 ? 1 : 5;
-    const m = Math.max(1, Math.floor(lo / 60 / g) * g);
-    return `about ${m} ${m === 1 ? 'minute' : 'minutes'} to ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
-  }
-  const a = Math.floor(lo / 1800) / 2;
-  if (a === b) return `about ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
-  return `about ${halves(a)} to ${halves(b)} ${b === 1 ? 'hour' : 'hours'}`;
-}
-
-const CAVEAT = {
-  this_project: 'Worked out from the last time this job was read.',
-  other_projects: 'First time for this job, so this is a rough guess. It gets better as we go.',
-  built_in: 'First time for this job, so this is a rough guess. It gets better as we go.',
-};
-
-/**
- * What the time-left area says. { line, overrunLine, caveat } - each '' when it has nothing true to say.
- * `estimate` is the status route's { low_s, high_s, basis, overrun, partial }.
- */
-export function timeLeftWords(estimate) {
-  const e = estimate && typeof estimate === 'object' ? estimate : null;
-  const range = e ? rangeWords(e.low_s, e.high_s) : '';
-  if (!range) {
-    return { line: 'We will tell you how long it takes after the first steps are done.', overrunLine: '', caveat: '' };
-  }
-  const caveat = e.basis === 'this_project' && !e.partial ? CAVEAT.this_project
-    : e.basis === 'other_projects' ? CAVEAT.other_projects : (e.basis === 'built_in' || e.partial ? CAVEAT.built_in : CAVEAT.this_project);
-  if (e.overrun) {
-    return { line: `Still ${range} left, maybe more.`, overrunLine: 'This step is taking longer than usual. We are still working on it.', caveat };
-  }
-  return { line: `${range.charAt(0).toUpperCase()}${range.slice(1)} left`, overrunLine: '', caveat };
+  if (hi <= 90) return 'about a minute';
+  const grid = (m) => (m <= 10 ? 1 : m <= 180 ? 5 : m <= 720 ? 30 : 60);
+  const b = Math.ceil(hi / 60 / grid(hi / 60)) * grid(hi / 60);
+  const g = Math.min(grid(hi / 60), grid(lo / 60));
+  const a = Math.min(b, Math.max(1, Math.floor(lo / 60 / g) * g));
+  if (a === b) return `about ${long(a)}`;
+  if (b < 60) return `about ${a} to ${min(b)}`;
+  if (a >= 60 && a % 60 === 0 && b % 60 === 0) return `about ${a / 60} to ${long(b)}`;
+  return `about ${long(a)} to ${long(b)}`;
 }
 
 /** "4:31 PM" for an ISO time; '' when it is not one. */
@@ -124,42 +40,111 @@ export function clockWords(iso) {
   return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 }
 
+const dayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
 /**
- * The reading is running: everything the progress block draws.
- *   { key, pct, fraction, step, steps, timeLine, overrunLine, caveat, leaveLine, startedAt }
- * `key` changes with each new reading (its start time): the bar may move back only then.
- * fraction comes from the server's time-based estimate; when there is none it falls back to sheets done of total,
- * and with neither the bar is "unknown" (fraction null) and the screen draws it as waiting, not as 0 percent.
+ * "between 3:40 and 4:05 PM", "tomorrow between ...", "on Friday between ...": when a result should be there, by the
+ * clock on the wall. Rounded to 5 minutes, outwards. '' without both times.
  */
-export function runningView(status) {
-  const s = status && typeof status === 'object' ? status : {};
-  const p = s.progress && typeof s.progress === 'object' ? s.progress : {};
-  const est = s.estimate && typeof s.estimate === 'object' ? s.estimate : null;
-  const total = Number(p.sheets_total) || 0;
-  const done = Number(p.sheets_done) || 0;
-  let fraction = est && est.fraction != null && Number.isFinite(Number(est.fraction)) ? Number(est.fraction) : null;
-  if (fraction == null && total > 0) fraction = done / total;
-  if (fraction != null) fraction = Math.max(0, Math.min(0.99, fraction));
-  const t = timeLeftWords(est);
-  return {
-    key: p.started_at || (s.last_result && s.last_result.started_at) || 'reading',
-    fraction,
-    pct: fraction == null ? null : Math.round(fraction * 100),
-    step: stepWords(p.stage, p.sub, { done, total }),
-    steps: stepList(p.stage),
-    timeLine: t.line,
-    overrunLine: t.overrunLine,
-    caveat: t.caveat,
-    leaveLine: 'You can leave this screen. We will keep going.',
-    startedAt: p.started_at || null,
+export function betweenWords(fromIso, toIso, nowIso) {
+  const a = new Date(fromIso);
+  const b = new Date(toIso);
+  const now = nowIso ? new Date(nowIso) : new Date();
+  if (!fromIso || !toIso || Number.isNaN(a.getTime()) || Number.isNaN(b.getTime()) || Number.isNaN(now.getTime())) return '';
+  const FIVE = 300000;
+  const wide = b - a > 10 * 60000;
+  const from = wide ? new Date(Math.max(Math.floor(a / FIVE) * FIVE, Math.min(+a, +now))) : a;
+  const to = wide ? new Date(Math.ceil(b / FIVE) * FIVE) : b;
+  const day = (d) => {
+    const days = Math.round((dayOf(d) - dayOf(now)) / 86400000);
+    return days <= 0 ? '' : days === 1 ? 'tomorrow' : `on ${d.toLocaleDateString('en-US', { weekday: 'long' })}`;
   };
+  const x = clockWords(from);
+  const y = clockWords(to);
+  if (day(from) !== day(to)) return `between ${x}${day(from) ? ` ${day(from)}` : ''} and ${y} ${day(to)}`;
+  const lead = day(to) ? `${day(to)} ` : '';
+  if (x === y) return `${lead}at about ${x}`;
+  return `${lead}between ${x.slice(-2) === y.slice(-2) ? x.slice(0, -3) : x} and ${y}`;
 }
 
-/** The bar never goes back inside one reading: a new estimate may be lower, the bar stays where it got to. */
-export function keepForward(prev, key, fraction) {
-  if (fraction == null) return prev && prev.key === key ? prev : { key, fraction: null };
-  const best = prev && prev.key === key && prev.fraction != null ? Math.max(prev.fraction, fraction) : fraction;
-  return { key, fraction: best };
+const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+
+/** Is there a bar to show: the work goes on, or waits for a file. */
+export function isLive(run) {
+  return !!run && (run.state === 'working' || run.state === 'waiting');
+}
+
+/** A run that ended is told about on the Files screen for a day. */
+export function justEnded(run) {
+  if (!run || (run.state !== 'done' && run.state !== 'stopped') || !run.ended_at) return false;
+  const now = run.server_time ? new Date(run.server_time) : new Date();
+  return now - new Date(run.ended_at) < 86400000;
+}
+
+/**
+ * What stands beside "Read the drawings when all files are uploaded". `known`: the position of the switch means something:
+ * somebody chose, or the server said whether the drawings of this job were read before. Until then no switch is drawn.
+ */
+export function readAfterChoice({ on, choice, readBefore, asked }) {
+  if (on) return { known: true, hint: 'The lists, the 3D building, the problems to check and the picture questions are made by themselves.' };
+  if (choice === null && readBefore == null) {
+    return asked ? { known: true, hint: 'We could not check if the drawings of this job were read before. Turn this on to have them read when all files are in.' }
+      : { known: false, hint: 'Checking if the drawings of this job were read before.' };
+  }
+  if (choice === null && readBefore) return { known: true, hint: 'Off, because the drawings of this job were read already. Turn it on, and they are read again together with the files you send.' };
+  return { known: true, hint: 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.' };
+}
+
+/** "Ready between 3:40 and 4:05 PM" for one result of the run ('sheets' | 'results' | 'questions'), '' when it is there or not known. */
+export function partWhen(run, key) {
+  const p = isLive(run) && Array.isArray(run.parts) ? run.parts.find((x) => x.key === key) : null;
+  if (!p || p.ready || run.asleep) return '';
+  return cap(betweenWords(p.ready_from, p.ready_to, run.server_time) && `ready ${betweenWords(p.ready_from, p.ready_to, run.server_time)}`);
+}
+
+/**
+ * Everything the block draws, from the server's `run`:
+ *   { title, words, detail, pct, needsLine, timeLine, clockLine, roughLine, asleepLine, notes, steps, parts, leaveLine, state, live, gaps }
+ * `sendingHere`: THIS screen is sending files. Nobody is told they can leave while files are still being sent.
+ * `no_end`: the reading service is away and nobody can say how long. The server's `detail` says it, and no time is made up.
+ * `gaps`: ready, but something that was sent is not in it. The server's words name it and are the title.
+ */
+export function progressView(run, job, sendingHere) {
+  const r = run && typeof run === 'object' ? run : {};
+  const live = isLive(r);
+  const share = Number(r.bar);
+  const pct = !Number.isFinite(share) ? null : r.state === 'done' ? 100 : Math.max(0, Math.min(99, Math.floor(share * 100)));
+  const now = r.server_time ? new Date(r.server_time) : null;
+  const left = (iso) => (iso && now ? (new Date(iso) - now) / 1000 : null);
+  const range = live && r.ready_from && r.ready_to ? rangeWords(Math.max(0, left(r.ready_from)), left(r.ready_to)) : '';
+  const when = range ? betweenWords(r.ready_from, r.ready_to, r.server_time) : '';
+  // a file did not arrive, and the floor plans wait for a person: the server names it, and no time is known
+  const needs = r.state === 'working' ? String(r.needs_you || '') : '';
+  const sending = r.state === 'working' && !needs && (r.sending || r.step === 'send');
+  return {
+    live,
+    state: r.state || 'working',
+    gaps: r.state === 'done' && !!r.gaps,
+    title: r.state === 'done' && r.gaps ? r.words : r.state === 'done' ? `The drawings${job ? ` for ${job}` : ''} are ready`
+      : r.state === 'stopped' ? 'The reading stopped' : `Reading the drawings${job ? ` for ${job}` : ''}`,
+    words: r.words || 'Getting started',
+    detail: r.detail || '',
+    pct: live || r.state === 'done' ? pct : null,
+    needsLine: needs,
+    timeLine: r.asleep || needs || r.no_end ? '' : range ? `${cap(range)} left` : r.state === 'working' ? 'We will say how long it takes in a moment.' : '',
+    clockLine: r.asleep || !when ? '' : `Everything should be ready ${when}.`,
+    roughLine: !r.asleep && range && r.rough ? 'This is a first estimate. It gets closer as more is done.' : '',
+    asleepLine: r.asleep ? r.asleep_words || '' : '',
+    notes: (Array.isArray(r.notes) ? r.notes : []).map((n) => ({ words: String(n.words || ''), at: clockWords(n.at) })).filter((n) => n.words),
+    steps: (Array.isArray(r.steps) ? r.steps : []).map((s) => ({ key: s.key, title: s.words, state: r.state === 'waiting' && s.state === 'now' ? 'next' : s.state })),
+    parts: (Array.isArray(r.parts) ? r.parts : []).map((p) => ({
+      key: p.key, words: p.words, ready: !!p.ready,
+      line: p.ready ? 'Ready. You can open it now.' : partWhen(r, p.key) || (live && p.waits ? 'Waits until every file is here.' : live ? 'Not ready yet.' : 'Not ready.'),
+    })),
+    leaveLine: !live ? '' : sendingHere ? 'Keep this screen open until all files are sent. After that you can leave.'
+      : sending ? 'Files are still being sent. Keep the screen that sends them open until all are in.'
+      : r.state === 'waiting' || needs ? '' : 'You can leave this screen. We will keep going and tell you when it is ready.',
+  };
 }
 
 /**

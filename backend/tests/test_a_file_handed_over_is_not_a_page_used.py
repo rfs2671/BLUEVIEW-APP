@@ -76,3 +76,15 @@ def test_the_log_says_whose_file_was_not_fetched(monkeypatch, tmp_path, caplog):
         made(monkeypatch, tmp_path, ("pg1",))
     said = [r.getMessage() for r in caplog.records if "not fetched" in r.getMessage()]
     assert len(said) == 1 and said[0].startswith("sleeve drawing: lost.pdf not fetched")
+
+
+@pytest.mark.parametrize("memory", [64 << 30, 0])
+def test_a_page_the_drawing_opens_moves_the_bar_and_counts_as_used(memory, monkeypatch, tmp_path):
+    counted, heard = [], []
+    monkeypatch.setattr(H, "_memory_headroom_bytes", lambda *a: memory)
+    monkeypatch.setattr(H, "_stop_pool", lambda pool, _fine: pool.shutdown())
+    monkeypatch.setattr(plan_page, "PlanPage", Page)
+    monkeypatch.setattr(SV, "read", read(("pg1", "pg2")))
+    out = asyncio.run(SV.make(JOB, fetch(counted), str(tmp_path), make_pool=ThreadPoolExecutor, look=fetch([]), saw=lambda p: heard.append(p["page_id"])))
+    assert heard == ["pg1", "pg2"]                           # pg3 was handed over and never opened: the bar does not move for it
+    assert (out.get("opened") or counted) == ["pg1", "pg2"]

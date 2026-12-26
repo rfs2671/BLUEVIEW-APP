@@ -245,10 +245,12 @@ ok(unlinkArgs.length === 1 && unlinkArgs[0] && unlinkArgs[0].type === 'NullLiter
 ok(!unlinkArgs.some((a) => a && a.type === 'StringLiteral'),
   'unlink passes NO string -- \'\' and \'/\' both link to root');
 
-// No Switch decides linked-ness. The field does.
+// No Switch decides linked-ness. The field does. The one Switch on the screen says whether the
+// drawings are read after an upload (value={readAfter}); any other is refused.
 let hasSwitch = false;
 walk(filesTree, (n) => {
-  if (n.type === 'JSXOpeningElement' && n.name && n.name.name === 'Switch') hasSwitch = true;
+  if (n.type === 'JSXOpeningElement' && n.name && n.name.name === 'Switch'
+    && !n.attributes.some((x) => x.name && x.name.name === 'value' && x.value.expression && x.value.expression.name === 'readAfter')) hasSwitch = true;
 });
 ok(!hasSwitch, 'no Switch stands in for bool(dropbox_folder_path)');
 

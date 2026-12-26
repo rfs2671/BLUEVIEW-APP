@@ -56,6 +56,14 @@ class _Case(unittest.TestCase):
         H.forget_memory()
         self.passes = _Passes()
 
+        async def nothing(_pid):
+            return None
+        # the lists made ahead after a reading are not what is looked at here, and building the first takes seconds
+        for name in ("_warm_takeoff_summary", "_warm_model3d"):
+            away = patch.object(server, name, nothing)
+            away.start()
+            self.addCleanup(away.stop)
+
     def drive(self, db, go, env=None):
         async def main():
             try:

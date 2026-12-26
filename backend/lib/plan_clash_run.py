@@ -22,6 +22,49 @@ WORTH_A_PROCESS = 300
 CEILING_S = 3600.0
 #: PLAN_CLASH_WORKER=0 keeps the comparison in the web server's process
 SWITCH = "PLAN_CLASH_WORKER"
+#: a process of its own writes down each drawing it opens in this file of the reading's folder, and who waits for it looks this often: so the
+#: progress bar moves, and a reading that works is not taken for one that hangs
+TOLD, LOOK_S = "opened.txt", 5.0
+
+
+def tells(folder: str) -> Callable[[dict], None]:
+    """IN THE PROCESS: `tell(page)`, one line for a drawing opened."""
+    def tell(page: dict) -> None:
+        try:
+            with open(os.path.join(folder, TOLD), "a", encoding="utf-8") as fh:
+                fh.write(f"{page.get('page_id')}\n")
+        except OSError:                                  # only the bar would have read it
+            pass
+    return tell
+
+
+def _told(folder: str) -> List[str]:
+    try:
+        with open(os.path.join(folder, TOLD), encoding="utf-8") as fh:
+            return [x[:-1] for x in fh if x.endswith("\n")]          # a line still being written is read the next time
+    except OSError:
+        return []
+
+
+async def followed(work, ceiling_s: float, folder: str, saw: Optional[Callable[[dict], None]] = None):
+    """The answer of `work` (a future of another process), asyncio.TimeoutError after `ceiling_s`. `saw(page)` hears of each drawing it opened."""
+    clock = asyncio.get_running_loop().time
+    end, heard, done = clock() + ceiling_s, 0, set()
+    try:
+        while not done:
+            left = end - clock()
+            if left <= 0:
+                raise asyncio.TimeoutError
+            done, _ = await asyncio.wait({work}, timeout=min(left, LOOK_S))
+            if saw is not None:
+                told = await asyncio.to_thread(_told, folder)
+                for pid in told[heard:]:
+                    saw({"page_id": pid})
+                heard = len(told)
+        return work.result()
+    finally:
+        if not work.done():
+            work.cancel()
 
 
 def _one_numbering(job: Dict[str, Any], *more):
@@ -92,11 +135,12 @@ def _in_process(job_file: str) -> Dict[str, Any]:
     for key, words in held["words"]:
         pp._WORDS.put(key, words)
     paths, cache_dir = held["paths"], held["cache_dir"]
-    opened, unfetched = set(), set()
+    opened, unfetched, tell = set(), set(), tells(cache_dir)
 
     def open_page(page):
         path = paths.get(str(page.get("file_id")))
         opened.add(str(page.get("page_id")))
+        tell(page)
         if not path:
             unfetched.add(str(page.get("file_id")))
             raise FileNotFoundError(f"no file for {page.get('file_name')}")
@@ -126,6 +170,8 @@ def _hand_over(job: Dict[str, Any], fetch, folder: str, *, what: str = "plan cla
         got = pp._WORDS.get(key)
         if got is not None:
             words.append((key, got))
+    if os.path.exists(os.path.join(folder, TOLD)):       # what the process before this one told
+        os.remove(os.path.join(folder, TOLD))
     out = os.path.join(folder, "clash_job.pkl")
     with open(out, "wb") as fh:
         pickle.dump({"job": job, "paths": paths, "cache_dir": folder, "words": words}, fh, protocol=pickle.HIGHEST_PROTOCOL)
@@ -139,16 +185,29 @@ def own_process(job: Dict[str, Any]) -> bool:
     if len(job["structure"]) + len(job["plumbing"]) + len(job["sleeves"]) < WORTH_A_PROCESS:
         return False
     from lib import plan_set_health as H
-    return H._workers_for_headroom(H._memory_headroom_bytes()) >= 1
+    return H.room_for_a_reader()
+
+
+def seen_by(open_page: Callable[[dict], Any], saw: Optional[Callable[[dict], None]]) -> Callable[[dict], Any]:
+    """`open_page`, telling `saw` of each page it opened."""
+    if saw is None:
+        return open_page
+
+    def opened(page):
+        got = open_page(page)
+        saw(page)
+        return got
+    return opened
 
 
 async def run(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, make_pool: Optional[Callable] = None,
-              ceiling_s: Optional[float] = None, look: Optional[Callable[[dict], Any]] = None) -> Dict[str, Any]:
+              ceiling_s: Optional[float] = None, look: Optional[Callable[[dict], Any]] = None,
+              saw: Optional[Callable[[dict], None]] = None) -> Dict[str, Any]:
     """`compare`, off the web server's own work. An error of the comparison itself is raised as it is.
 
     WHICH PAGES IT USED: a reading is judged only by those, so the process says which it opened ("opened", and "unfetched": the files it
     wanted and did not get). Handing over the files is no use of a page: `look` opens one without counting it. In a thread `open_page`
-    counts them itself."""
+    counts them itself. `saw(page)` hears of each as it is opened, wherever the comparison runs (the progress bar)."""
     job_file = None
     if own_process(job):
         try:
@@ -156,12 +215,13 @@ async def run(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str
         except Exception as e:
             logger.warning("plan clash: compared in the web process, the job could not be handed over: %r", e)
     if job_file is None:
-        return await asyncio.to_thread(compare, job, open_page)
-    from lib import plan_set_health as H
+        return await asyncio.to_thread(compare, job, seen_by(open_page, saw))
+    from lib import plan_set_health as H, work_memory
     pool, fine = None, False
     try:
+        work_memory.promise("compare", H._WORKER_BUDGET_BYTES)
         pool = (make_pool or H._make_pool)(1)
-        out = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), ceiling_s or CEILING_S)
+        out = await followed(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), ceiling_s or CEILING_S, folder, saw)
         fine = True
         return out
     except asyncio.TimeoutError:
@@ -169,3 +229,4 @@ async def run(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str
     finally:
         if pool is not None:
             await asyncio.to_thread(H._stop_pool, pool, fine)
+        work_memory.give_back("compare")

@@ -112,11 +112,13 @@ def _in_process(job_file: str) -> Dict[str, Any]:
         held = pickle.load(fh)
     for key, words in held["words"]:
         pp._WORDS.put(key, words)
-    opened, unfetched = set(), set()
+    from lib import plan_clash_run as R
+    opened, unfetched, tell = set(), set(), R.tells(held["cache_dir"])
 
     def open_page(page):
         path = held["paths"].get(str(page.get("file_id")))
         opened.add(str(page.get("page_id")))
+        tell(page)
         if not path:
             unfetched.add(str(page.get("file_id")))
             raise FileNotFoundError(f"no file for {page.get('file_name')}")
@@ -126,27 +128,29 @@ def _in_process(job_file: str) -> Dict[str, Any]:
 
 
 async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, look: Callable[[dict], Any],
-               make_pool: Optional[Callable] = None) -> Dict[str, Any]:
+               make_pool: Optional[Callable] = None, saw: Optional[Callable[[dict], None]] = None) -> Dict[str, Any]:
     """`read`, off the web server's own work: in one process at a lower priority, or in a thread when there is no memory for a second reader.
 
     {"docs"} and WHICH PAGES IT USED, as the clash comparison says it (lib.plan_clash_run.run): a reading is judged only by those, so the process
     says which it opened ("opened", and "unfetched": the files it wanted and did not get). Handing the files over is no use of a page: `look`
-    opens one without counting it. In a thread `open_page` counts them itself."""
-    from lib import plan_clash_run as R, plan_set_health as H
+    opens one without counting it. In a thread `open_page` counts them itself. `saw(page)` hears of each drawing as it is opened, wherever the
+    drawing is read (the progress bar)."""
+    from lib import plan_clash_run as R, plan_set_health as H, work_memory
     if not job["tracks"]:
         return {"docs": []}
     job_file = None
-    if H._workers_for_headroom(H._memory_headroom_bytes()) >= 1:
+    if H.room_for_a_reader():
         try:
             job_file = await asyncio.to_thread(R._hand_over, job, look, folder, what="sleeve drawing")
         except Exception as e:
             logger.warning("sleeve drawing: read in the web process, the job could not be handed over: %r", e)
     if job_file is None:
-        return {"docs": await asyncio.to_thread(read, job, open_page)}
+        return {"docs": await asyncio.to_thread(read, job, R.seen_by(open_page, saw))}
     pool, fine = None, False
     try:
+        work_memory.promise("sleeves", H._WORKER_BUDGET_BYTES)
         pool = (make_pool or H._make_pool)(1)
-        out = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), CEILING_S)
+        out = await R.followed(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), CEILING_S, folder, saw)
         fine = True
         return out
     except asyncio.TimeoutError:
@@ -154,6 +158,7 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
     finally:
         if pool is not None:
             await asyncio.to_thread(H._stop_pool, pool, fine)
+        work_memory.give_back("sleeves")
 
 
 # ── a person's rule and answers ────────────────────────────────────────────

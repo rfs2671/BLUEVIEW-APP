@@ -20,6 +20,8 @@ import HeaderBrand from '../../../src/components/HeaderBrand';
 import { useWordBackRoom } from '../../../src/components/CornerInset';
 import { planToolsAPI, isRefusal } from '../../../src/utils/api';
 import { StaleNotice } from '../../../src/components/DrawingFiles';
+import ReadingProgress from '../../../src/components/ReadingProgress';
+import useSetRun from '../../../src/hooks/useSetRun';
 import { useAuth } from '../../../src/context/AuthContext';
 import { useTheme } from '../../../src/context/ThemeContext';
 import { useIsDesktop } from '../../../src/hooks/useIsDesktop';
@@ -28,7 +30,7 @@ import { withAlpha } from '../../../src/styles/semanticColors';
 import { canUsePlanTools, canRunPlanReading } from '../../../src/utils/planTools';
 import {
   progressShare, nextOpen, inOrder, unsureCount, preparingWords, preparingShare, doneWords, withAnswer, isFloorQuestion,
-  NOTHING_TO_ASK, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, questionForFloors,
+  NOTHING_TO_ASK, NOT_READ_YET, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, questionForFloors,
   withSaved, answeredRows, answerWords, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
   isColumnQuestion, COLUMN_ANSWER_NOTES, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
@@ -485,6 +487,15 @@ export default function PlanQuestionsScreen() {
     if (listNow.current) put({ ...listNow.current, checking: true, came: {} });      // and none of the old ones is kept for one that does not come
     load({ turn: -1 });
   }, [ends, load, put, reads]);
+
+  // the reading of the drawings these questions are made by: the same bar as on the other screens
+  const setRun = useSetRun(projectId, allowed);
+  const making = setRun.live && !!setRun.run.reads_after && !(setRun.run.parts || []).some((p) => p.key === 'questions' && p.ready);
+  const wasMaking = useRef(false);
+  useEffect(() => {
+    if (wasMaking.current && !making) load({ turn: -1 });         // they are there now
+    wasMaking.current = making;
+  }, [making, load]);
 
   // The app is finding the places on the drawings: ask again every few seconds, say what is happening.
   useEffect(() => {
@@ -1335,8 +1346,10 @@ export default function PlanQuestionsScreen() {
       cards.push({ ...notAllWords(data.lost, failSaid), buttons: [['Try again', lookAgain]] });
     }
     if (!cards.length && !waiting) {
-      const words = sizeDone ? { ...doneWords(data), ...sizeDone } : data.state === 'none' ? NOTHING_TO_ASK : doneWords(data);
-      cards.push({ ...words, done: true });
+      // "nothing to ask" is said only when the reading that makes the questions is over
+      if (sizeDone || data.state !== 'none') cards.push({ ...doneWords(data), ...(sizeDone || {}), done: true });
+      else if (!setRun.asked) cards.push({ title: 'Opening the questions...', busy: true });
+      else if (!making) cards.push(setRun.readBefore === false ? NOT_READ_YET : { ...NOTHING_TO_ASK, done: true });
     } else if (cards.length && !pending && !looking && data.sizes_left_out) {
       cards[cards.length - 1].extra = [cards[cards.length - 1].extra, data.sizes_left_out].filter(Boolean).join(' ');
     }
@@ -1364,6 +1377,7 @@ export default function PlanQuestionsScreen() {
             {!preparing && data.problem ? <Text style={[styles.small, { color: colors.status.error }]}>{data.problem}</Text> : null}
             {note.text ? <Text style={[styles.small, { color: colors.status.error }]}>{note.text}</Text> : null}
           </GlassCard>) : null}
+        {making && data.state === 'none' ? <ReadingProgress run={setRun.run} /> : null}
         {cards.map((c, i) => (
           <GlassCard key={c.title} style={styles.cardGap} contentStyle={styles.pad} hoverEffect={false}>
             <View style={styles.row}>

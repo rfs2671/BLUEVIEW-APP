@@ -184,6 +184,12 @@ ok(M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reas
   && M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'no level marks are printed in the project\'s drawings' }) }).badge
     === 'Not ready yet: The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'
   && !M.modelCard({ load: 'ok', model: M.normalizeModel({ status: 'not_ready', reason: 'x' }) }).canOpen, '3D card: not ready is one plain sentence and does not open');
+// after a finished reading nothing is "waiting": the card says what is true when nothing came of it
+const gone = { status: 'not_ready', reason: 'no plan rows are stored for this project' };
+const mGone = M.modelCard({ load: 'ok', model: M.normalizeModel(gone), finished: true });
+const pGone = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: 'no clash list is stored for this project' }), finished: true });
+ok(/^Cannot be made from these drawings\. No walls, structure, rooms or pipes could be read/.test(mGone.badge) && !mGone.canOpen
+  && /^The last reading made no list of problems\./.test(pGone.badge) && !/Waiting/.test(mGone.badge + pGone.badge), '3D and problems: read, and nothing came of it, is not "waiting"');
 const cl = M.normalizeClash({ status: 'ready', computed_at: '2026-12-03T15:00:00Z', items: [
   { id: 'a', track: 'post_co', status: 'flag' }, { id: 'b', track: 'post_co', status: 'flag' }, { id: 'c', track: 'post_co', status: 'within_tolerance' }, { id: 'd', track: 'filed', status: 'flag' }] });
 const pc = M.problemsCard({ load: 'ok', clash: cl, set: 'post_co', now: NOW });
@@ -493,9 +499,8 @@ const hUnread = hc({ reading: rd(none) });
 ok(hUnread.kind === 'unread' && hUnread.button.label === 'Read the drawings' && hUnread.button.action === 'run' && !hUnread.button.disabled
   && /up to an hour and a half/.test(hUnread.body) && /leave this screen/.test(hUnread.body), 'not read: one big button, what it does, how long, and that you can leave');
 const hRun = hc({ reading: rd({ running: true, progress: { sheets_done: 12, sheets_total: 35, eta_s: 1200 } }) });
-ok(hRun.kind === 'reading' && hRun.body === '12 of 35 sheets read. About 20 minutes left.' && hRun.button === null && /leave this screen and come back/.test(hRun.note)
-  && Math.abs(hRun.fraction - 12 / 35) < 1e-9, 'reading: plain progress, time left, and that you can leave and come back');
-ok(hc({ reading: rd({ running: true }) }).body.startsWith('Getting started'), 'reading with no numbers yet says so');
+ok(hRun.kind === 'reading' && hRun.button === null && /leave this screen and come back/.test(hRun.note) && !/\d/.test(hRun.body) && hRun.fraction === undefined,
+  'reading: how far and how long is the one progress bar\'s to say (readingProgress.js), no second number here');
 const hFail = hc({ reading: rd({ running: false, last_result: { result: 'failed', error: 'boom' } }) });
 ok(hFail.kind === 'failed' && hFail.title === 'The last reading did not finish' && hFail.button.label === 'Try again' && /tell the LeveLog office/.test(hFail.body), 'failed: a plain sentence and what to do');
 ok(M.describePlanReading({ running: false, last_result: { result: 'failed', error: 'boom' } }).technical === 'boom', 'the engineer\'s error text is kept for More detail');
@@ -511,7 +516,8 @@ for (const m of ends.matchAll(/^([A-Z]+(?:, [A-Z]+)*) = (".*")$/gm)) m[1].split(
 const ENDS = /^ENDS = \((.*)\)$/m.exec(ends)[1].split(', ').map((k) => names[k]);
 ok(ENDS.length >= 4 && ENDS.every(Boolean) && ENDS.includes('aborted: re-index during the pass') && ENDS[0] === 'ok', 'the ends are read from the server\'s own list');
 const TOLD = [undefined, {}, { summary: {} }, { summary: { reason: 'AR.pdf was read again while the drawings were being read, so nothing was saved.' } }, { interrupted: true }, { interrupted: true, gave_up: true },
-  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 90 minutes and was stopped.' } }];
+  { summary: { reason: 'AR.pdf could not be read. Add it again.', refused: true } }, { summary: { reason: 'This reading ran for more than 9 hours and was stopped.' } },
+  { summary: { reason: 'Nothing more of this reading got done for 90 minutes, so it was stopped.' } }];
 const silent = [];
 const wrongButton = [];
 for (const end of [...ENDS.slice(1), 'unknown']) for (const more of TOLD) for (const before of [null, '2026-12-01T00:00:00Z']) for (const mayRun of [true, false]) {

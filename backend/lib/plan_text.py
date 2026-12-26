@@ -42,6 +42,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time as _time
 from collections import Counter
 from statistics import median
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
@@ -820,7 +821,81 @@ def text_lines_at(pdf_path: str, page_number: int) -> List[Tuple[str, Tuple[floa
             for t, bb in zip(b.get("lines") or [], b.get("line_bboxes") or [])]
 
 
-def file_context(pdf_path: str) -> Dict[str, Any]:
+def page_facts(page, number: int, pdf_path: str = "") -> Dict[str, Any]:
+    """What one OPEN page gives to the facts of its whole file (join_facts). A page whose text cannot be read gives
+    none, and does not take the others with it. `block`: its words as lines, for the sheet number and title the sheet
+    itself prints (lib.plan_title_block); None where the page would not read."""
+    from lib import plan_outlined_sheet as _pos
+    try:
+        L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
+                             height=float(page.height), page_number=number)
+        _note_origin(L, page)
+    except MemoryError:
+        raise
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("page %d of %s has no readable text: %r", number, pdf_path, e)
+        return {"number": number, "text": "", "profile": None, "vocab": set(), "index": {}, "title": "", "origin": False,
+                "titles": {}, "block": None}
+    block = None
+    try:
+        from lib import plan_title_block as _ptb
+        block = _ptb.page_text(page)
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("title block: page %d of %s unread: %r", number, pdf_path, e)
+    return {"number": number, "text": L["text"], "profile": file_sheet_profile([L]), "vocab": set(tag_vocabulary([L])),
+            "index": drawing_list_index([L]), "title": title_region(L), "origin": bool(L.get("origin")),
+            "titles": _pos.drawing_list_titles([L]), "block": block}
+
+
+def page_facts_at(pdf_path: str, number: int) -> Dict[str, Any]:
+    with _open_pdf(pdf_path) as pdf:
+        page = pdf.pages[number - 1]
+        try:
+            return page_facts(page, number, pdf_path)
+        finally:
+            page.close()
+
+
+def join_facts(facts: List[Dict[str, Any]], pdf_path: str = "") -> Dict[str, Any]:
+    """The whole file's facts from its pages', in page order: the first page to name a thing keeps it."""
+    title_prefixes: set = set()
+    text_prefixes: set = set()
+    vocab: set = set(SEED_TAGS)
+    drawing_index: Dict[str, int] = {}
+    drawing_titles: Dict[str, str] = {}
+    profiles = [f["profile"] for f in facts if f["profile"]]
+    for f in facts:
+        title_prefixes |= set((f["profile"] or {}).get("title_prefixes") or ())
+        text_prefixes |= set((f["profile"] or {}).get("text_prefixes") or ())
+        vocab |= f["vocab"]
+        for sid, n in f["index"].items():
+            drawing_index.setdefault(sid, n)
+        for sid, t in f["titles"].items():
+            drawing_titles.setdefault(sid, t)
+    try:
+        from lib import plan_title_block as _ptb
+        sheet_reads = _ptb.read_set([f["block"] for f in facts], drawing_titles)
+    except Exception as e:                                              # noqa: BLE001
+        logging.getLogger(__name__).warning("title block: %s unread: %r", pdf_path, e)
+        sheet_reads = {}
+    return {
+        "page_count": len(facts),
+        "texts": [f["text"] for f in facts],
+        "profile": {"vector_pages": sum(p["vector_pages"] for p in profiles),
+                    "title_id_pages": sum(p["title_id_pages"] for p in profiles),
+                    "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
+        "tag_vocab": frozenset(vocab),
+        "drawing_index": drawing_index,
+        # The two facts lib.plan_outlined_sheet needs from the same pass: each page's title strip as
+        # text (to know which pages the text left without a number) and the drawing list's titles.
+        "title_texts": [f["title"] for f in facts],
+        "origin_pages": [f["number"] for f in facts if f["origin"]],
+        "drawing_titles": drawing_titles,
+        "sheet_reads": sheet_reads,
+    }
+
+
+def file_context(pdf_path: str, opened=None) -> Dict[str, Any]:
     """Whole-file facts from a PDF on disk, one page parsed and released at a
     time. Tables are not read here (they are read per page at index time).
 
@@ -829,85 +904,20 @@ def file_context(pdf_path: str) -> Dict[str, Any]:
     588 Boyland SET_UPDATED 130 MB vs 22 MB, AR 391 MB vs 287 MB. pdfplumber
     keeps parser state across pages of an open document that page.close()
     does not release; reopening costs no measurable time."""
-    texts: List[str] = []
-    vector = title_pages = 0
-    title_prefixes: set = set()
-    text_prefixes: set = set()
-    vocab: set = set(SEED_TAGS)
-    drawing_index: Dict[str, int] = {}
-    # The two facts lib.plan_outlined_sheet needs from the same pass: each
-    # page's title strip as text (to know which pages the text left without a
-    # number) and the drawing list's titles. Additions only: nothing here
-    # changes what validate_sheet_number is given.
-    title_texts: List[str] = []
-    origin_pages: List[int] = []
-    drawing_titles: Dict[str, str] = {}
-    # Each page's words as lines, for the sheet number and title the sheet
-    # itself prints (lib.plan_title_block). None where a page would not read.
-    block_pages: List[Optional[Dict[str, Any]]] = []
+    facts: List[Dict[str, Any]] = []
     with _open_pdf(pdf_path) as pdf:
         count = len(pdf.pages)
     for i in range(1, count + 1):
+        t0 = _time.monotonic()
         with _open_pdf(pdf_path) as pdf:
             page = pdf.pages[i - 1]
             try:
-                try:
-                    L = layout_from_dict(page_dict_from_chars(page.chars), width=float(page.width),
-                                         height=float(page.height), page_number=i)
-                    _note_origin(L, page)
-                except MemoryError:
-                    raise
-                except Exception as e:                                  # noqa: BLE001
-                    logging.getLogger(__name__).warning("page %d of %s has no readable text: %r",
-                                                        i, pdf_path, e)
-                    L = None
-                if L is None:
-                    block_pages.append(None)
-                    texts.append("")
-                    title_texts.append("")
-                    continue
-                try:
-                    from lib import plan_title_block as _ptb
-                    block_pages.append(_ptb.page_text(page))
-                except Exception as e:                                  # noqa: BLE001
-                    logging.getLogger(__name__).warning("title block: page %d of %s unread: %r", i, pdf_path, e)
-                    block_pages.append(None)
+                facts.append(page_facts(page, i, pdf_path))
             finally:
                 page.close()
-            texts.append(L["text"])
-            p = file_sheet_profile([L])
-            vector += p["vector_pages"]
-            title_pages += p["title_id_pages"]
-            title_prefixes |= set(p["title_prefixes"])
-            text_prefixes |= set(p["text_prefixes"])
-            vocab |= tag_vocabulary([L])
-            for sid, n in drawing_list_index([L]).items():
-                drawing_index.setdefault(sid, n)
-            title_texts.append(title_region(L))
-            if L.get("origin"):
-                origin_pages.append(i)
-            from lib import plan_outlined_sheet as _pos
-            for sid, t in _pos.drawing_list_titles([L]).items():
-                drawing_titles.setdefault(sid, t)
-            del L
-    try:
-        from lib import plan_title_block as _ptb
-        sheet_reads = _ptb.read_set(block_pages, drawing_titles)
-    except Exception as e:                                              # noqa: BLE001
-        logging.getLogger(__name__).warning("title block: %s unread: %r", pdf_path, e)
-        sheet_reads = {}
-    return {
-        "page_count": count,
-        "texts": texts,
-        "profile": {"vector_pages": vector, "title_id_pages": title_pages,
-                    "title_prefixes": sorted(title_prefixes), "text_prefixes": sorted(text_prefixes)},
-        "tag_vocab": frozenset(vocab),
-        "drawing_index": drawing_index,
-        "title_texts": title_texts,
-        "origin_pages": origin_pages,
-        "drawing_titles": drawing_titles,
-        "sheet_reads": sheet_reads,
-    }
+        if opened is not None:
+            opened(i, _time.monotonic() - t0)
+    return join_facts(facts, pdf_path)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1015,8 +1025,9 @@ def _note_origin(L: Dict[str, Any], page) -> None:
         L["origin"] = [ox, oy]
 
 
-def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) -> Dict[str, Any]:
-    """One page's full layout, tables included, from a PDF on disk.
+def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True, first=None) -> Dict[str, Any]:
+    """One page's full layout, tables included, from a PDF on disk. `first(page)` is called on the open page
+    before anything else (lib.open_pages takes the file's facts from the same parse).
 
     `ocr_grids` are the ruled grids with no characters inside them — printed
     schedules the text layer cannot read. They carry rectangles only; nothing
@@ -1024,6 +1035,8 @@ def page_layout_at(pdf_path: str, page_number: int, with_tables: bool = True) ->
     with _open_pdf(pdf_path) as pdf:
         page = pdf.pages[page_number - 1]
         try:
+            if first is not None:
+                first(page)
             tables: List[Dict[str, Any]] = []
             blind: List[Dict[str, Any]] = []
             if with_tables:

@@ -88,7 +88,7 @@ class TheClashStepStatesItsRefusal(G._Route):
         from lib import plan_clash_run as RUN, plan_stacks as S
         jobs = []
 
-        async def run(job, open_page, tmp, look=None):
+        async def run(job, open_page, tmp, look=None, saw=None):
             jobs.append(job)
             return {"result": C.check_gated(job["structure"], job["plumbing"], job["pages"]), "trouble": []}
         with patch.object(RUN, "run", run), patch.object(S, "run_stacks", lambda *a, **k: {"rows": [row], "summary": {}}), patch.object(S, "crosscheck_row", lambda got: {"record_type": "stack_crosscheck"}):

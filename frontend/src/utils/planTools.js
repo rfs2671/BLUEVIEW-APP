@@ -1233,12 +1233,10 @@ export function readingHero({ load, reading, mayRun, online, starting, now, know
     return { label, action: 'run', disabled: false, why: '' };
   };
   if (r.running) {
-    const left = r.etaLine ? ` ${r.etaLine.charAt(0).toUpperCase()}${r.etaLine.slice(1)}.` : '';
+    // How far it is and how long it takes is the run's to say (readingProgress.js): one bar, one time.
     return {
-      kind: 'reading', title: 'Reading the drawings now',
-      body: r.total > 0 ? `${r.done} of ${r.total} sheets read.${left}` : 'Getting started. This can take a few minutes to show progress.',
-      note: 'You can leave this screen and come back. The reading keeps going.',
-      fraction: r.fraction, button: null,
+      kind: 'reading', title: 'Reading the drawings now', body: 'Getting how far it is.',
+      note: 'You can leave this screen and come back. The reading keeps going.', button: null,
     };
   }
   if (r.queued) {
@@ -1299,9 +1297,15 @@ export function updateButton(hero) {
  * a whole plain sentence (never cut: the screen wraps it), the note is "Updated Dec 15" or '',
  * and `detail` is the server's own words, kept for the "More detail" tap.
  */
-function notReady(reason, finished) {
+// The drawings WERE read, and nothing of this kind is stored: that is not "waiting". What is true then, by what is missing.
+const NOTHING_CAME = {
+  model: 'Cannot be made from these drawings. No walls, structure, rooms or pipes could be read from them. '
+    + 'If the floor plans are not in this job, add them and read the drawings again. Otherwise ask the office.',
+  problems: 'The last reading made no list of problems. Read the drawings again, or ask the office.',
+};
+function notReady(reason, finished, kind) {
   const plainLine = plainReason(reason);
-  if (isNotReadReason(reason)) return { tone: 'idle', badge: NOT_READ_BADGE };
+  if (isNotReadReason(reason)) return finished ? { tone: 'stop', permanent: true, badge: NOTHING_CAME[kind] } : { tone: 'idle', badge: NOT_READ_BADGE };
   const perm = finished ? permanentReason(reason) : null;
   if (perm) return { tone: 'stop', permanent: true, badge: `Cannot be made from these drawings. ${perm.why} ${perm.next}` };
   return { tone: 'stop', badge: `Not ready yet: ${plainLine}` };
@@ -1400,7 +1404,7 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
   }
   if (checked === 0) {
     return { tone: 'warn', canOpen: true, note, leftOut,
-             badge: left === 0 ? 'Nothing could be counted from the drawings yet.'
+             badge: left === 0 ? 'Nothing could be counted from these drawings. No tags, rooms or lists to count were found in them.'
                : 'Nothing could be counted from these drawings yet. Open "What was left out" below to see what and why.' };
   }
   if (left === 0) return { tone: 'ready', badge: `Ready: ${foundWords(checked, person)}`, note, canOpen: true, leftOut };
@@ -1470,7 +1474,7 @@ export function readingTone({ quantities, model, problems }) {
 export function modelCard({ load, model, now, finished }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
   if (model.status !== 'ready') {
-    return { ...notReady(model.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(model.reason), canOpen: false };
+    return { ...notReady(model.reason || NOT_READ_REASON, finished, 'model'), note: '', detail: detailOf(model.reason), canOpen: false };
   }
   const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
   const when = shortDate(model.madeOn || dates[dates.length - 1], now);
@@ -1513,7 +1517,7 @@ export function problemsCard({ load, clash, set, now, finished }) {
     if (String(clash.reason || '').startsWith(LABELS.nothingCompared)) {
       return { tone: 'warn', badge: clash.reason, note: '', canOpen: false, count: 0 };
     }
-    return { ...notReady(clash.reason || NOT_READ_REASON, finished), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
+    return { ...notReady(clash.reason || NOT_READ_REASON, finished, 'problems'), note: '', detail: detailOf(clash.reason), canOpen: false, count: 0 };
   }
   const mine = filterClash(clash.items, { track: set });
   const { flags } = countClash(mine);

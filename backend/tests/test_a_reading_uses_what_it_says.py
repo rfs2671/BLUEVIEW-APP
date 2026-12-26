@@ -24,7 +24,7 @@ import test_beta_plan_files_followup as F  # noqa: E402
 
 import lib.plan_glyph_pass  # noqa: E402
 import lib.plan_page  # noqa: E402
-from lib import drawing_files, plan_extract, rate_limits, run_queue  # noqa: E402
+from lib import drawing_files, page_clock, plan_extract, rate_limits, run_queue  # noqa: E402
 from lib.plan_walls import COLLECTION as WALLS  # noqa: E402
 
 PERMIT, ADDED, ASIDE, ASIDE2 = b"permit", b"added", b"aside", b"aside2"
@@ -474,8 +474,16 @@ class TheScreenAsksOnlyForWhatCanWork(unittest.TestCase):
 class ACallThatWentOutIsATry(unittest.TestCase):
 
     def test_a_timeout_beside_a_refusal(self):
+        """While the service answers others it is a try, as before. While it answers nobody (2026-12-26) it is none: the
+        sheet waits for the service, and is asked for seldom, for such a call may be billed."""
+        for others in (True, False):
+            with self.subTest(others_are_answered=others), \
+                    patch.object(page_clock.Away, "answered_since", lambda self, call: others):
+                self.timeout_beside_a_refusal(others)
+
+    def timeout_beside_a_refusal(self, others):
         class Http:
-            calls = 0
+            calls = 0                           # that went out and may be billed; a refused one is not
 
             def __init__(self, *a, **k):
                 pass
@@ -487,8 +495,8 @@ class ACallThatWentOutIsATry(unittest.TestCase):
                 return False
 
             async def post(self, *a, **k):
-                Http.calls += 1
                 if "too-slow" in str(k):
+                    Http.calls += 1
                     raise httpx.ReadTimeout("slow")
                 return await Q.refusing(503)().post()
 
@@ -511,8 +519,15 @@ class ACallThatWentOutIsATry(unittest.TestCase):
                 await w.until_idle()
             tries = [r["n"] for r in w.db[server.PAGE_TRIES].docs
                      if r["_id"].startswith(fid) and r["_id"].endswith(Q.md5(Q.V2))]
-            self.assertEqual(tries, [drawing_files.MAX_TRIES] * PAGES[Q.V2])
-            self.assertEqual(Http.calls, 2 * drawing_files.MAX_TRIES * PAGES[Q.V2])
+            if others:
+                self.assertEqual(len(tries), PAGES[Q.V2])
+                self.assertTrue(all(1 <= n <= drawing_files.MAX_TRIES for n in tries), tries)
+                self.assertEqual(Http.calls, sum(tries), "every call that went out")
+                return
+            self.assertEqual(tries, [0] * PAGES[Q.V2])
+            self.assertLessEqual(Http.calls, 12 * PAGES[Q.V2])
+            waits = [r for r in w.db.document_page_index.docs if r.get("waits_for") == server.SERVICE_WAIT]
+            self.assertEqual(len(waits), PAGES[Q.V2])
         play(body)
 
 

@@ -277,7 +277,7 @@ async def settle(n=200):
 def forget_memory():
     """Everything a process holds that a restart loses."""
     for name in ("_GLYPH_PASS_RUNNING", "_GLYPH_PASS_PROGRESS", "_SPOT_RUNNING", "_SPOT_TASKS",
-                 "_SPOT_BLOCKERS", "_RUN_LOCAL"):
+                 "_SPOT_BLOCKERS", "_RUN_LOCAL", "_KEPT_PAGES"):
         held = getattr(server, name, None)
         if held is not None:
             held.clear()
@@ -371,7 +371,8 @@ def indexer_patches(paid: PaidCalls, r2: FakeR2, pages_in):
     is {file bytes: page count}."""
     from unittest.mock import patch
 
-    from lib import plan_extract, plan_text
+    from lib import page_clock, plan_extract, plan_text
+    from quick_away import quick_away
 
     def total(path):
         with open(path, "rb") as fh:
@@ -389,7 +390,7 @@ def indexer_patches(paid: PaidCalls, r2: FakeR2, pages_in):
     async def nothing(*a, **k):
         return None
 
-    def no_text(path):
+    def no_text(path, *_a):
         raise ValueError("no text layer in the test file")
 
     import asyncio as _a
@@ -397,6 +398,7 @@ def indexer_patches(paid: PaidCalls, r2: FakeR2, pages_in):
     fresh = [patch.object(server, name, _a.Semaphore(getattr(server, name)._value))
              for name in ("_PDF_INDEX_FILE_SEMAPHORE", "_PLAN_PAGE_PREP_SEMAPHORE")]
     return fresh + [
+        patch.object(page_clock, "SERVICE", quick_away()),
         patch.object(server, "_r2_client", r2),
         patch.object(server, "QWEN_API_KEY", "test-key"),
         patch.object(server, "ServerHttpClient", paid.client),

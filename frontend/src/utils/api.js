@@ -1048,7 +1048,8 @@ export const dropboxAPI = {
     return { ...data, url: data.path ? `${API_BASE_URL}${data.path}` : data.url };
   },
 
-  uploadFile: async (projectId, formData, file) => {
+  // `onSent(bytes)`: how much of it has gone out, while it goes.
+  uploadFile: async (projectId, formData, file, onSent) => {
     // Web:   axios auto-sets `multipart/form-data; boundary=...` when the body
     //        is a browser FormData, BUT only if the header is absent. Our default
     //        `Content-Type: application/json` would otherwise stick, so we pass
@@ -1069,6 +1070,7 @@ export const dropboxAPI = {
         timeout: uploadTimeoutMs(file && file.size),
         headers,
         transformRequest: (data) => data,
+        ...(onSent ? { onUploadProgress: (e) => onSent(Number(e && e.loaded) || 0) } : {}),
       });
     } catch (e) {
       throw uploadTimeoutError(e);
@@ -2282,6 +2284,17 @@ export const planToolsAPI = {
   //   progress, last_result }
   planReadingStatus: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-glyphs/status`);
+    return response.data;
+  },
+  // { run, read_before }: how far this job's drawings are, from the tap on Upload to the last result
+  // (src/utils/readingProgress.js). The same answer for every person and screen.
+  setRun: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-set-run`);
+    return response.data;
+  },
+  // What this screen is sending: { files: [{ name, size, sent, over }], read_after } (src/utils/setSending.js)
+  setRunSending: async (projectId, body) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/plan-set-run/sending`, body, { timeout: 15000 });
     return response.data;
   },
   // Starts the plan reading (about an hour). { started, reason? }

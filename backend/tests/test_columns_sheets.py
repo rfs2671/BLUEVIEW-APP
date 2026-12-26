@@ -299,20 +299,20 @@ def test_an_architects_plan_is_read_whole_only_where_it_has_columns_to_compare(t
 # ── how long it takes ─────────────────────────────────────────────────────
 
 def _left(at, sub=None, own=(), others=()):
-    return ETA.estimate({"running": True, "elapsed_s": 900.0 + at, "stage": "structure", "stage_kind": "stage", "stage_elapsed_s": at, "planned": {}, "done": {},
+    return ETA.reading_only({"running": True, "elapsed_s": 900.0 + at, "stage": "structure", "stage_kind": "stage", "stage_elapsed_s": at, "planned": {}, "done": {},
                          "stage_seconds": {}, "occurrences": {s: 1 for s in ETA.ALL_STAGES if s not in ("structure", "model3d", "writing")}, "tracks_total": 1,
                          "units": {"a": 20, "m": 0, "p": 0, "s": 26, "all": 60, "tracks": 1}, "sub": sub}, own, others)
 
 
 def test_the_first_reading_of_a_set_allows_for_its_columns():
     assert _left(5)["high_s"] >= 600                                   # 26 structural sheets: minutes, not half a minute
-    assert not _left(60)["overrun"] and not _left(300)["overrun"]
+    assert not _left(60)["slow"] and not _left(300)["slow"]
 
 
 def test_a_reading_made_before_columns_were_counted_says_nothing_of_how_long_they_take():
     old = {"stage_seconds": {"structure": 0.4}, "stage_units": {"structure": 26}}
     assert _left(5, own=[old]) == _left(5) == _left(5, others=[old])
-    new = {"stage_seconds": {"structure": 300.0}, "stage_units": {"structure": 26}}
+    new = {"stage_seconds": {"structure": 300.0}, "stage_units": {"structure": 26}, "stage_revs": ETA.revs(["structure"])}
     assert _left(5, own=[old, new])["low_s"] == _left(5, own=[new])["low_s"] != _left(5)["low_s"]
 
 

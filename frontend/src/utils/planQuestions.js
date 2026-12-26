@@ -502,10 +502,11 @@ export function readByAppLines(summary) {
 /** The screen when nothing is left to ask. */
 export function doneWords(data) {
   const notAsked = ((data && data.summary && data.summary.not_asked) || []).length;
-  return {
-    title: 'All done. Thank you.',
-    body: 'Your answers are saved with your name and the date. The counts they finish now say '
-      + '"Checked by" with your name.',
+  const answered = ((data && data.questions) || []).some((q) => q && q.answer) || ((data && data.answered) || []).length > 0;
+  return {                                   // nobody is thanked for answers nobody gave
+    title: answered ? 'All done. Thank you.' : NOTHING_TO_ASK.title,
+    body: answered ? 'Your answers are saved with your name and the date. The counts they finish now say '
+      + '"Checked by" with your name.' : notAsked ? 'There is no question for you here now.' : NOTHING_TO_ASK.body,
     // one paragraph each: what could not be turned into a question, what could not be read, then each tag the app now reads
     extra: [
       notAsked ? `${notAsked} count${notAsked === 1 ? '' : 's'} could not be turned into a question here, `
@@ -519,6 +520,12 @@ export const NOTHING_TO_ASK = {
   title: 'Nothing to ask right now.',
   body: 'The takeoff shows what was counted, and says what could not be. If new drawings are read later and something is '
     + 'unclear, the question will show up here.',
+};
+
+/** Before a reading ever finished there is nothing to be sure about. */
+export const NOT_READ_YET = {
+  title: 'The drawings are not read yet.',
+  body: 'When they are, anything the app is not sure about is shown here as a picture question.',
 };
 
 /** What a button does to the count, in one plain sentence under the buttons. */
