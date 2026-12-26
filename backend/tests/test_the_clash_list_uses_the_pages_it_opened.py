@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib import plan_clash_run as run  # noqa: E402
 from lib import plan_set_health as H  # noqa: E402
@@ -40,6 +41,37 @@ def test_the_process_says_which_pages_it_opened(missing, tmp_path, monkeypatch):
     assert out["result"]["flags"] and "permit" in looked
     assert out["opened"] and "permit" not in out["opened"] and set(out["opened"]) <= {p["page_id"] for p in job["pages"]}
     assert out["unfetched"] == (["x"] if missing else [])
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_the_sleeve_drawings_process_says_it_too(missing, tmp_path, monkeypatch):
+    import test_sleeve_shop_drawing_places as M
+    from lib import plan_sleeve_store as S
+    from lib.plan_page import PlanPage
+    pdf = tmp_path / "x.pdf"
+    doc = pymupdf.open()
+    doc.new_page(width=800, height=600)
+    doc.save(str(pdf))
+    pages = [{"page_id": p + f, "file_id": "x", "page_number": 1, "file_name": "x.pdf"} for p, fs in (("A", "123"), ("P-10", "123"), ("S", "2")) for f in fs]
+    pages.append({"page_id": "permit", "file_id": "other", "page_number": 1, "file_name": "permit.pdf", "sheet_number": None, "sheet_title": "BUILDING PERMIT"})
+    monkeypatch.setattr(H, "_memory_headroom_bytes", lambda *a: 64 << 30)
+    looked = []
+
+    def look(page):
+        looked.append(page["page_id"])
+        if missing and page["file_id"] == "x":
+            raise FileNotFoundError("gone")
+        return PlanPage(str(pdf), 1, cache_dir=str(tmp_path))
+    job = S.job_of([("filed", pages)], M.building(), M.columns("2"), None)
+    out = asyncio.run(S.make(job, lambda p: pytest.fail("handing the files over is no use of a page"), str(tmp_path), look=look))
+    assert "permit" in looked and out["docs"] and out["docs"][0]["record_type"] == S.R_INPUT
+    assert out["opened"] and set(out["opened"]) <= {p["page_id"] for p in pages if p["file_id"] == "x"}
+    assert out["unfetched"] == (["x"] if missing else [])
+    # no room for a second reader: its pages are opened, and counted, by the reading's own
+    monkeypatch.setattr(H, "_memory_headroom_bytes", lambda *a: 0)
+    used = []
+    asyncio.run(S.make(job, lambda p: used.append(p["page_id"]) or look(p), str(tmp_path), look=lambda p: pytest.fail("nothing is handed over")))
+    assert set(used) == set(out["opened"])
 
 
 class _Page:

@@ -70792,11 +70792,10 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         sleeve_docs, sleeve_failure = [], None
         try:
             _t_slv = _time.monotonic()
-
-            def drawn_from(pages_, files_):                             # what its own process opened (_pages_used)
-                opened.update(pages_)
-                unfetched.update(files_)
-            sleeve_docs = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp, look=look_at, used=drawn_from)
+            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp, look=look_at)
+            sleeve_docs = slv_run["docs"]
+            opened.update(slv_run.get("opened") or ())              # what its own process opened (_pages_used)
+            unfetched.update(slv_run.get("unfetched") or ())
             logger.info("plan sleeve drawing %s: %d rows in %.1fs", pid, len(sleeve_docs), _time.monotonic() - _t_slv)
         except Exception as e:
             logger.exception("plan sleeve drawing %s failed: %r", pid, e)
@@ -95955,8 +95954,10 @@ def _signed_name(user: Any) -> str:
     return who
 
 
+# Every sleeve route takes the session token from the header only, as the sheet tiles do: one in the address would stay in logs and
+# histories, and no screen sends it there.
 @api_router.get("/projects/{project_id}/sleeve-drawings",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floors that have a sleeve drawing, the rule for the size of the holes, and what needs a decision. `status` is "not_ready" until a reading has
     kept what the drawing is made from. A DRAFT FOR ENGINEER REVIEW, never more."""
@@ -95970,7 +95971,7 @@ async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, curren
 
 
 @api_router.put("/projects/{project_id}/sleeve-drawings/rule",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=Depends(get_project_admin_user)):
     """How much larger than the pipe the hole is, for the whole project; null goes back to the drawings' own rule. The one it replaces stays on `history`."""
     from lib import plan_sleeve_store as _slv
@@ -95978,7 +95979,7 @@ async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=De
 
 
 @api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """One question of one floor answered, or asked again (null)."""
     from lib import plan_sleeve_store as _slv
@@ -96012,7 +96013,7 @@ async def _sleeve_person(project_id: str, change, user) -> dict:
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/all/sheets.pdf",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_sheets_pdf(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """Every floor's sheets in one file, the list of the floors without one last. Floor by floor, so that other people's screens get their turn in between."""
     from lib import plan_sleeve_store as _slv
@@ -96027,7 +96028,7 @@ async def get_sleeve_sheets_pdf(project_id: str, set: Optional[str] = None, curr
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/all/schedule.xlsx",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """Every floor's sleeves in one workbook."""
     got = await _sleeve_floors(project_id, set)
@@ -96037,7 +96038,7 @@ async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, cu
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """One floor in words: what the engineer must decide, what is not placed and why, the questions, the schedule."""
     from lib import plan_sleeve_store as _slv
@@ -96046,7 +96047,7 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|beside)$"), page: int = Query(1, ge=1, le=40),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
@@ -96093,7 +96094,7 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/sheet.pdf",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_sheet_pdf(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floor's sheets at the plan's own scale."""
     got, doc = await _sleeve_floor(project_id, floor, set)
@@ -96101,7 +96102,7 @@ async def get_sleeve_sheet_pdf(project_id: str, floor: str, set: Optional[str] =
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/schedule.xlsx",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_schedule(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floor's sleeves as a workbook."""
     got, doc = await _sleeve_floor(project_id, floor, set)
@@ -96109,7 +96110,7 @@ async def get_sleeve_schedule(project_id: str, floor: str, set: Optional[str] = 
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/drawing.dxf",
-                dependencies=[Depends(require_approved), Depends(require_project_access)])
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_dxf(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floor for a CAD program: grid lines, sleeves, tags and dimensions on their own layers, one unit to the inch."""
     from lib import plan_sleeve_dxf as _dxf

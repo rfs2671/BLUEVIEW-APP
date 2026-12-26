@@ -48,14 +48,14 @@ def read(wanted):
 
 
 def made(monkeypatch, tmp_path, wanted, memory=64 << 30):
-    counted, looked, told = [], [], []
+    counted, looked = [], []
     monkeypatch.setattr(H, "_memory_headroom_bytes", lambda *a: memory)
     monkeypatch.setattr(H, "_stop_pool", lambda pool, _fine: pool.shutdown())
     monkeypatch.setattr(plan_page, "PlanPage", Page)
     monkeypatch.setattr(SV, "read", read(wanted))
-    docs = asyncio.run(SV.make(JOB, fetch(counted), str(tmp_path), make_pool=ThreadPoolExecutor, look=fetch(looked), used=lambda *a: told.append(a)))
-    assert docs == ["a document"]
-    return counted, looked, told
+    out = asyncio.run(SV.make(JOB, fetch(counted), str(tmp_path), make_pool=ThreadPoolExecutor, look=fetch(looked)))
+    assert out.pop("docs") == ["a document"]
+    return counted, looked, out
 
 
 @pytest.mark.parametrize("wanted, files", [((), []), (("pg1",), []), (("pg1", "pg3"), ["f3"]), (("pg1", "pg2", "pg3"), ["f3"])])
@@ -63,12 +63,12 @@ def test_in_a_process_the_pages_it_opened_are_told_and_no_other(wanted, files, m
     counted, looked, told = made(monkeypatch, tmp_path, wanted)
     assert counted == []                                     # nothing was counted by handing the files over
     assert looked == ["pg1", "pg2", "pg3"]
-    assert told == [(list(wanted), files)]
+    assert told == {"opened": list(wanted), "unfetched": files}
 
 
 def test_in_a_thread_the_pages_count_themselves(monkeypatch, tmp_path):
     counted, looked, told = made(monkeypatch, tmp_path, ("pg1",), memory=0)
-    assert (counted, looked, told) == (["pg1"], [], [])
+    assert (counted, looked, told) == (["pg1"], [], {})
 
 
 def test_the_log_says_whose_file_was_not_fetched(monkeypatch, tmp_path, caplog):

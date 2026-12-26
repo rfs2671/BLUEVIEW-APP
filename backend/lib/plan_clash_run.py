@@ -107,9 +107,9 @@ def _in_process(job_file: str) -> Dict[str, Any]:
     return out
 
 
-def _hand_over(job: Dict[str, Any], fetch, folder: str, of: str = "plan clash") -> str:
-    """The job in one file of the reading's own folder; `fetch(page)` opens a page of each file. Raises when it cannot be written. `of`: whose
-    job it is, for the log."""
+def _hand_over(job: Dict[str, Any], fetch, folder: str, *, what: str = "plan clash") -> str:
+    """The job in one file of the reading's own folder; `fetch(page)` opens a page of each file. Raises when it cannot be written.
+    `what`: the step it is for, as the log names it (the sleeve drawing hands its job over here too)."""
     from lib import plan_page as pp
     paths, words = {}, []
     for page in job["pages"]:
@@ -120,7 +120,7 @@ def _hand_over(job: Dict[str, Any], fetch, folder: str, of: str = "plan clash") 
                 paths[fid] = pg.path
                 pg.close()
             except Exception as e:                   # the checks say which drawing could not be opened
-                logger.warning("%s: %s not fetched: %r", of, page.get("file_name"), e)
+                logger.warning("%s: %s not fetched: %r", what, page.get("file_name"), e)
                 paths[fid] = None
         key = pp._words_key(paths[fid], page["page_number"]) if paths[fid] else None
         got = pp._WORDS.get(key)
