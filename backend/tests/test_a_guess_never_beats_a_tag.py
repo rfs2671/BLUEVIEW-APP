@@ -56,7 +56,7 @@ def door(x0, x1, y):
                    G._seg(x1, y + T6 - 2, x0, y + T6 - 2), G._seg(x0, y + T6 - 2, x0, y + 2))
 
 
-def scene(kind, rng):
+def scene(kind, rng, widths=(42.0, 48.0)):
     """(drawings, words, leaders [(text, (x0, y0, x1, y1), (tag x, tag y))]) in the base frame.
 
     The upper wall runs west from a door; past the door its line goes on as a wall with its own tag 2 (so the upper
@@ -66,7 +66,7 @@ def scene(kind, rng):
       cross_two  - it crosses the upper wall and the wall below and ends past both (names neither)
       same       - as cross_end, but tagged 2: the tag the line already gives (no conflict)."""
     east = rng.choice([1150.0, 1180.0])
-    dw = rng.choice([42.0, 48.0]) * Q
+    dw = rng.choice(widths) * Q
     dr, words, leaders = [], [], []
     if kind == "T":
         dr.append(G._draw("A-WALL", G._seg(700, Y0, XA, Y0), G._seg(XB, Y0, east, Y0),
@@ -152,6 +152,60 @@ class NoGuessTypesAWallAForeignLeaderReaches(unittest.TestCase):
               and min(r[0] for r in w["pieces"]) < 800]
         self.assertEqual([w["status"] for w in up], ["untyped"])
         self.assertIn("tag 2A's leader reaches this wall, and it is not settled which wall it names", up[0]["why"])
+
+
+class ADoorNoWiderThanTheSchedulesIsStillAGuess(unittest.TestCase):
+    """2026-12-26, layered set B: once the widest scheduled door was known (40 in), a doorway joined the crossed wall to
+    the walls tagged 2 beyond its doors, so it stood as tagged itself: 10 ft a floor of type 2 across which tag 2A's
+    leader runs, and the tag's question no longer offered that wall."""
+    WIDTHS = (30.0, 36.0, 40.0)
+
+    def test_the_same_over_invented_ts_crosses_and_door_runs(self):
+        rng = random.Random(202612261)
+        held = {"T": 0, "cross_end": 0, "cross_two": 0, "same": 0}
+        for _case in range(6):
+            for kind in held:
+                dr, words, leaders = scene(kind, rng, self.WIDTHS)
+                for f in M.turns():
+                    d2, w2, l2 = moved(dr, words, leaders, f, rng)
+                    res = G.read(d2, w2, widest_door_in=40.0, legend_tags=LEGEND)
+                    x, y = f(720.0, Y0 + T6 / 2)                       # in the crossed wall, far from the tag past the door
+                    w = next(w for w in res["walls"] if any(r[0] - 1 <= x <= r[2] + 1 and r[1] - 1 <= y <= r[3] + 1 for r in w["pieces"]))
+                    self.assertEqual((w["status"], w.get("type")), ("typed", "2") if kind == "same" else ("untyped", None), (kind, w))
+                    held[kind] += 1
+        self.assertEqual(set(held.values()), {48})
+
+    def test_between_two_doors_only_the_crossed_stretch_is_asked_with_the_wall_below(self):
+        dr = [door(560, 560 + 40 * Q, Y0), band(300, 560, Y0)]
+        x0 = 560 + 40 * Q
+        dr += [G._draw("A-WALL", G._seg(x0, Y0, 1150, Y0), G._seg(x0, Y0 + T6, XA, Y0 + T6), G._seg(XB, Y0 + T6, 1150, Y0 + T6)),
+               G._draw("A-WALL", G._seg(XA, Y0 + T6, XA, 1000), G._seg(XB, Y0 + T6, XB, 1000)),
+               door(1150, 1150 + 40 * Q, Y0), band(1150 + 40 * Q, 1500, Y0)]
+        words = []
+        for text, x, end in (("2", 400.0, Y0 + T6 / 2), ("2", 1400.0, Y0 + T6 / 2), ("2A", 1000.0, Y0 + T6 + 5)):
+            d, w = G.tag(text, x, Y0 - 60, leader_to=(x, end))
+            dr.append(d)
+            words.append(w)
+        res = G.read(dr, words, widest_door_in=40.0, legend_tags=LEGEND)
+        flat = sorted((min(r[0] for r in w["pieces"]), max(r[2] for r in w["pieces"]), w["status"], w.get("type"), w["lf"])
+                      for w in res["walls"] if w["axis"] == "h")
+        self.assertEqual([(round(a), round(b), s_, t) for a, b, s_, t, _lf in flat],
+                         [(300, 560, "typed", "2"), (round(x0), 1150, "untyped", None), (round(1150 + 40 * Q), 1500, "typed", "2")])
+        for a, b, _s, _t, lf in flat:
+            self.assertAlmostEqual(lf, (b - a) / Q / 12, delta=0.05)         # its own feet, no more and no less
+        u = [u for u in res["unattached"] if u["text"] == "2A"]
+        self.assertEqual(sorted(c["axis"] for c in u[0]["candidates"]), ["h", "v"])
+
+    def test_a_window_parts_nothing_and_a_wall_with_its_own_tag_stands(self):
+        from lib import plan_walls as pw
+        pieces = [pw.Piece("h", 0, 9, a, b, 0, False) for a, b in ((0, 100), (150, 250), (300, 400))]
+        joints = [(0, 1, "opening", 33.0), (1, 2, "opening", 33.0)]
+        lead = [("2A", [(200, -40, 200, 12)], "unattached")]
+        for windows, tags, want in (([], {0: [(50, "2")]}, 3), ([(100, 0, 150, 9), (250, 0, 300, 9)], {0: [(50, "2")]}, 1),
+                                    ([(250, 0, 300, 9)], {0: [(50, "2")]}, 2), ([], {0: [(50, "2")], 1: [(180, "2")]}, 1), ([], {}, 1)):
+            run_of, js = [0, 0, 0], list(joints)
+            pw.part_at_doorways(pieces, run_of, js, tags, lead, windows)
+            self.assertEqual((len(set(run_of)), len(js)), (want, 3 - want), (windows, tags))
 
 
 # ── 2. the T: one question, both walls ───────────────────────────────────────────────────────────────────────────────

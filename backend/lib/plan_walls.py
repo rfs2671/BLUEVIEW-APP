@@ -2522,6 +2522,57 @@ def guess_never_beats_a_tag(walls: List[Dict[str, Any]], tag_leaders: Sequence[T
                                 "asked in that tag's question")
 
 
+def part_at_doorways(pieces: Sequence["Piece"], run_of: List[int], joints: List[tuple],
+                     tag_at: Dict[int, List[Tuple[float, str]]],
+                     tag_leaders: Sequence[Tuple[str, Sequence[Sequence[float]], str]], windows: Sequence[tuple]) -> None:
+    """In place, on `run_of` and `joints`. A TAG PAST A DOOR IS A GUESS WHERE ANOTHER TAG STANDS: a doorway joins two
+    stretches of one line into one wall, and the tag of one types them all. A stretch between doorways with no tag of its
+    own, reached by a leader that guess_never_beats_a_tag would hold against a guess (a tag that names no wall, one the
+    legend does not define, another type), is parted from the wall at its doorways: a wall by itself, untyped and asked,
+    exactly as where the doors' widths are not known. A window parts nothing: a wall goes on over and under it."""
+    def doorway(jn):
+        i, j, why, _g = jn
+        p, q = pieces[i], pieces[j]
+        lo, hi = min(p.s, q.s), max(p.e, q.e)
+        gap = (p.b, lo, q.a, hi) if p.axis == "h" else (lo, p.b, hi, q.a)
+        return why == "opening" and not any(_overlaps(b, gap, 0.5) for b in windows)
+    doors: Dict[int, List[tuple]] = defaultdict(list)
+    for jn in joints:
+        if doorway(jn):
+            doors[run_of[jn[0]]].append(jn)
+    if not doors or not tag_leaders:
+        return
+    members: Dict[int, List[int]] = defaultdict(list)
+    for i, r in enumerate(run_of):
+        members[r].append(i)
+    n = len(pieces)
+    for r, jns in doors.items():
+        types = {t for i in members[r] for _x, t in tag_at.get(i, ())}
+        if not types:
+            continue
+        after = sorted(pieces[j].a for _i, j, _why, _g in jns)       # each doorway's far side, along the line
+        stretch: Dict[int, List[int]] = defaultdict(list)
+        for i in members[r]:
+            stretch[sum(a <= pieces[i].a + EPS_PT for a in after)].append(i)
+        own = {}
+        for k, ix in stretch.items():
+            bx = _box([pieces[i].rect() for i in ix])
+            own[k] = not any(tag_at.get(i) for i in ix) and any(
+                (st != "named" or t not in types) and any(_segment_meets_box(ld, bx, LEADER_REACH_PT) for ld in lds)
+                for t, lds, st in tag_leaders)
+        if not any(own.values()):
+            continue
+        # each parted stretch is a wall by itself, and so is each row of stretches left between them
+        label, before = r, None
+        for k in sorted(stretch):
+            if before is not None and (own[k] or own[before]):
+                label = n + min(stretch[k])
+            for i in stretch[k]:
+                run_of[i] = label
+            before = k
+    joints[:] = [jn for jn in joints if run_of[jn[0]] == run_of[jn[1]]]
+
+
 def _holds(box, ax: str, lo: float, hi: float, g0: float, g1: float, tol: float) -> bool:
     """Does the wall in `box` hold the band lo..hi across (within tol) and lie along inside the gap g0..g1."""
     x0, y0, x1, y1 = box
@@ -5401,6 +5452,7 @@ def _read_floor(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                     j = corner_mate(dict(t, leader=ld, end=(ld[2], ld[3])) if ld else t, i_, pieces, ppi)
                     if j is not None and run_of[j] not in mine:      # a leg a leader reaches is typed, not suggested
                         mates.append((j, t["text"]))
+        part_at_doorways(pieces, run_of, joints, tag_at, vp_leaders, vp_windows)
         # A TAG TYPES ONLY THE WALL ITS LEADER ENDS IN OR CROSSES (see CORNER_TAG_IN): the other leg of its corner is
         # only SUGGESTED that type, for the question of its thickness
         suggest_on: Dict[int, set] = defaultdict(set)
