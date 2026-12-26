@@ -134,6 +134,14 @@ def test_a_column_cast_with_a_wall_only_the_architect_draws_is_told_by_itself(co
     assert not any("column here" in s for _t, s in told(compare(walls(W), [W, *ring])))
 
 
+def test_no_hair_of_a_wall_beside_a_column_is_told_as_a_piece_of_wall():
+    """The structural column stands an inch beside the one the architect casts with a wall of his own: the inch of wall between them is no wall."""
+    out = compare(walls(W) + [("column", (100, 200, 112, 230))], [W, (-300, 220, 500, 228), (113, 198, 129, 232)])
+    thin = [e["arch_in"] for e in out["ledger"] if e["state"] == ML.ONLY_ARCH and min(e["arch_in"]) < 3]
+    assert [e for e in out["ledger"] if e["state"] == ML.ONLY_ARCH] and not thin
+    assert not any("about 1 to" in s for _t, s in told(out))
+
+
 def test_a_ring_of_wall_round_a_floor_does_not_fill_the_floor():
     """A wall that closes on itself is one path with a room in it: the wall inside the room is still compared."""
     ring = [(-300, -300, 700, -290), (-300, -300, -290, 500), (690, -300, 700, 500), (-300, 490, 700, 500)]

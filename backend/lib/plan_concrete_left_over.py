@@ -199,7 +199,9 @@ def left_over(bodies: Sequence[dict], members: Sequence[dict], ppi: float, tol_i
         for g, blind in _apart_from(g, dim, half):
             g = MF.whole([tuple(q) for q in g.simplify(0.1 * ppi).exterior.coords[:-1]]) if not g.interiors else g
             cols = _columns_on(g, ppi)
-            whole.append((g.difference(unary_union(cols)) if cols else g, blind, False))
+            if cols:                                                 # beside the column a hair of the wall may be left: narrower than anything that is told
+                g = unary_union([q for q in MF._parts(g.difference(unary_union(cols))) if not _grow(q, -0.95 * half).is_empty])
+            whole.append((g, blind, False))
             whole += [(c, blind, True) for c in cols]
     for g, blind, is_column in whole:
         for g in MF._parts(g):
