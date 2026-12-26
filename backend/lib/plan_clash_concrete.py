@@ -2909,6 +2909,12 @@ def _by_number(place: str, near: Optional[dict]) -> str:
     return f"{place}, {MK.words(near)}"
 
 
+def _by_mark(place: str, marks: Sequence[Optional[str]]) -> str:
+    """"Wall SW1, by Bath": the mark printed at the wall, when every floor of the place prints that one or none."""
+    got = {m for m in marks if m}
+    return re.sub(r"^((?:[A-Z][a-z]+ )?[Ww]all)\b", lambda m: f"{m.group(1)} {next(iter(got))}", place) if len(got) == 1 else place
+
+
 def _signature(sd: Optional[dict]) -> Tuple:
     sd = sd or {}
     return (sd.get("kind"), tuple(sorted(re.sub(r"\s*\d+ SF", "", b["text"]) for b in sd.get("by") or [])))
@@ -3284,7 +3290,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     # where: the typical floors speak for the place (the ground floor names rooms that only it has)
     first = _typical_first(base)
     sd = first[0]["_geo"].get("sides")
-    place = f"{_by_number(side_phrase(sd, noun), first[0].get('near_column'))}. {ft[:1].upper() + ft[1:]}."
+    place = f"{_by_number(_by_mark(side_phrase(sd, noun), [m.get('wall_mark') for m in base]), first[0].get('near_column'))}. {ft[:1].upper() + ft[1:]}."
     sigs = {_signature(m["_geo"].get("sides")) for m in base}
     if len(sigs) > 1:
         seen_sheets = set()
@@ -3679,6 +3685,8 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                 over = f"over about {_list_words(list(dict.fromkeys(bare)))} " if bare else ""
                 story = [f"The structural plan draws concrete walls {over}where the architect draws none.", _ASK_BOTH]
             core_where = "Core wall" if it.get("marks") or len((it.get("polygons") or {}).get("structural_a") or [0, 0]) > 1 else "Concrete wall"
+            if it.get("wall_marks"):                                 # a mark is printed at one wall of the core: that is where the core stands
+                core_where += (" " if core_where == "Concrete wall" else " at ") + _list_words(it["wall_marks"])
         elif el == "column":
             core_where = "Column"
             door = next((h for h in it["hits"] if h["what"] in ("exit door", "door", "opening", "window")), None)
@@ -3709,9 +3717,12 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             title = ("Concrete wall drawn differently from floor to floor" if it.get("said") else "Concrete wall drawn in another place than the architect shows" if "shifted" in d_ else "Concrete wall the architect does not draw" if "not_drawn" in d_ else
                      "Concrete wall drawn another thickness" if "thickness" in d_ else "Concrete wall longer than the architect shows")
             body = V._wall_first(it).split(": ", 1)[-1].replace(" " + _ASK_BOTH, "")
+            core_where += f" {it['mark']}" if it.get("mark") else ""
             story = [it.get("said") or body[:1].upper() + body[1:], _ASK_BOTH]
         elif el in ("architect_column", "architect_wall"):
             core_where = "Column" if el == "architect_column" else "Concrete wall"
+            if el == "architect_wall" and len(it.get("wall_marks") or []) == 1:      # the wall of the structural plan it runs on from
+                core_where += f" at {it['wall_marks'][0]}"
             title = ("Column the structural plan does not draw" if el == "architect_column" else
                      {("runs on",): "Concrete wall longer on the architect's plan", ("closes",): "Opening in a concrete wall that the architect draws solid",
                       ("thicker",): "Concrete wall thicker on the architect's plan over part of its length"}.get(tuple(it["kinds"]), "Concrete wall the structural plan does not draw"))

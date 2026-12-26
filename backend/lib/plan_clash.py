@@ -1902,6 +1902,8 @@ def item_view(it: dict) -> Dict[str, Any]:
             extra["plans_differ"] = it["plans_differ"]
         if it.get("near_column"):
             extra["near_column"] = it["near_column"]
+        if it.get("wall_mark"):
+            extra["wall_mark"] = it["wall_mark"]
     if it.get("concrete"):
         extra["same_place_key"] = repr((it.get("track"), d["b"], _status_of(it), kind, it.get("system"), tuple(sorted(
             (e.get("what"), str(e.get("system")), str(e.get("size")), round(float(e.get("x", 0)) / 12.0), round(float(e.get("y", 0)) / 12.0))

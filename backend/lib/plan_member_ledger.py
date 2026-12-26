@@ -49,7 +49,7 @@ def _no(sheet: Any) -> str:
 
 def entry(row: dict, state: str, *, reason: str = "", do: str = "", **more: Any) -> dict:
     at = row.get("attrs") or {}
-    return {"element": "column" if row.get("element") in COLUMNS else "wall", "of": row.get("element"), "level": row.get("level"), "tag": row.get("tag"),
+    return {"element": "column" if row.get("element") in COLUMNS else "wall", "of": row.get("element"), "level": row.get("level"), "tag": row.get("tag") or at.get("wall_mark"),
             "a_sheet": _no((row.get("a_sheet") or {}).get("sheet_number")), "s_sheet": _no((row.get("s_sheet") or {}).get("sheet_number")),
             "a_page_id": str((row.get("a_sheet") or {}).get("page_id")), "s_page_id": str((row.get("s_sheet") or {}).get("page_id")),
             "size_in": [round(float(at[k]), 1) for k in ("thickness_in", "length_in") if at.get(k)] or None, "polygon_a": row.get("polygon_a"),

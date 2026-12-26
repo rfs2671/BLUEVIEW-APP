@@ -2969,7 +2969,7 @@ def _architect_only(alone: Sequence[dict]) -> List[dict]:
                     "arch_in": [round(top["pieces"][0]["short_in"]), round(top["pieces"][0]["long_in"])] if what == "column" else None, "shift_in": None, "over_in": round(over_in),
                     "kinds": sorted({p["kind"] for p in top["pieces"]}), "sheets": {"architectural": top["sheet"], "structural": (top["s_sheet"] or {}).get("sheet_number")}, "sheets_all": sheets,
                     "place": place_of(top["arch"], top["centre"], []), "hits": [], "rank": 5, "per_floor": [], "limits": top["lim"], "note": NOTE, "said": by_floor or said,
-                    "polygons": {"structural_a": [m["polygon_a"] for m in touch], "architect_a": polys, "hits_a": []},
+                    "polygons": {"structural_a": [m["polygon_a"] for m in touch], "architect_a": polys, "hits_a": []}, "wall_marks": _marks_of(touch),
                     "pictures": [_picture(top["a_sheet"], floors, [m["polygon_a"] for m in touch], polys, [])], "_a_sheet": top["a_sheet"], "sentence": f"{by_floor or said} {ASK}",
                     "detail": [f"{_floors_text(h['floors'])}: " + ", ".join(f"{_fmt([round(p['short_in']), round(p['long_in'])])} in" if p["kind"] == "column" else
                                                                             f"{_n_in(p['thick_in'])} thick and {_ft_in(p['run_in'])} long" for p in h["pieces"]) + f" on {h['sheet']}" for h in g]}
@@ -2999,7 +2999,7 @@ def _not_shown(found: Sequence[dict]) -> List[dict]:
         g.append(h) if g else groups.append([h])
     items = []
     for g in groups:
-        top, (_at, polys, cols, walls) = g[0], g[0]["_s"]
+        top, (_places, polys, cols, walls) = g[0], g[0]["_s"]
         floors = sorted({r["level"] for h in g for r in h["rows"]}, key=_lv_key)
         s_no_ = lambda v: re.sub(r"\.00$", "", str(v or ""))      # noqa: E731
         s_no, a_no = (list(dict.fromkeys(s_no_(v) for v in vs)) for vs in
@@ -3009,10 +3009,12 @@ def _not_shown(found: Sequence[dict]) -> List[dict]:
         one = cols + walls == 1
         tags = sorted({str(r["tag"]) for r in top["rows"] if r["element"] == "column" and r.get("tag")}, key=lambda t: (len(t), t))
         named = f" ({_and(tags)})" if cols and len(tags) == cols and cols <= 6 else ""
-        said = _and([x for x in ((f"{cols} columns" if cols > 1 else "a column" if cols else "") + named, f"{walls} concrete walls" if walls > 1 else "a concrete wall" if walls else "") if x])
+        marks = _marks_of(top["rows"])
+        his = f" ({_and(marks)})" if walls and len(marks) == walls and walls <= 6 else ""
+        said = _and([x for x in ((f"{cols} columns" if cols > 1 else "a column" if cols else "") + named, (f"{walls} concrete walls" if walls > 1 else "a concrete wall" if walls else "") + his) if x])
         first = f"{_and(s_no)} draw{'s' if len(s_no) == 1 else ''} {said} where {_and(a_no)} show{'s' if len(a_no) == 1 else ''} no column or wall of that shape."
         detail = [f"{_floors_text(sorted({r['level'] for r in h['rows']}, key=_lv_key))}: " + ", ".join(
-            f"{'column' if r['element'] == 'column' else 'wall'}" + (f" {r['tag']}" if r.get("tag") else "") + f" {_size_said(r, h['ppi'])}"
+            f"{'column' if r['element'] == 'column' else 'wall'}" + (f" {r.get('tag') or (r.get('attrs') or {}).get('wall_mark')}" if r.get("tag") or (r.get("attrs") or {}).get("wall_mark") else "") + f" {_size_said(r, h['ppi'])}"
             for r in {json.dumps(r["polygon_a"]): r for r in h["rows"]}.values()) + f" ({s_no_(h['sheet'])})" for h in g]
         pic = _picture(top["a_sheet"], floors, polys, [], [])
         items.append({"kind": KIND, "element": "not_shown", "floors": floors, "differences": ["not_shown"], "struct_in": None, "arch_in": None, "shift_in": None, "count": [cols, walls],
@@ -3022,14 +3024,15 @@ def _not_shown(found: Sequence[dict]) -> List[dict]:
     return items
 
 
-def _and(xs: Sequence[str]) -> str:
-    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
-
-
 def _size_said(r: dict, ppi: float) -> str:
     P = np.array(r["polygon_a"], dtype=float)
     a, b = sorted(np.round((P.max(0) - P.min(0)) / ppi).astype(int).tolist())
     return f"{a}x{b} in" if r["element"] == "column" else f"{a} in thick and {_ft_in(b)} long"
+
+
+def _marks_of(walls: Iterable[dict]) -> List[str]:
+    """The marks the structural plan prints at these walls (plan_structural_concrete.wall_marks)."""
+    return sorted({str(w["attrs"]["wall_mark"]) for w in walls if (w.get("attrs") or {}).get("wall_mark")}, key=lambda t: (len(t), t))
 
 
 def _nearly_alike(g: Sequence[dict]) -> bool:
@@ -3118,6 +3121,8 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                     "place": place, "hits": [], "rank": 6, "per_floor": per_floor, "limits": top["lim"], "note": NOTE,
                     "polygons": {"structural_a": m0["polygon_a"], "structural_s": m0["polygon_s"], "architect_a": c.get("near_polygons"), "hits_a": []}}
             item["pictures"] = [_picture(m0["a_sheet"], floors, m0["polygon_a"], c.get("near_polygons"), [])]
+            marks = _marks_of(f["member"] for f in bad)
+            item["mark"] = marks[0] if len(marks) == 1 else None
             _say_each(item, bad, weight, _wall_first)
             item["detail"], item["_a_sheet"] = _wall_detail(item), m0["a_sheet"]
         else:
@@ -3134,6 +3139,7 @@ def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] =
                     "hits": hits, "rank": -1 if (doors_found or any(h["what"] in ("exit door", "door", "opening") for h in hits)) else 3, "per_floor": per_floor, "limits": top["lim"], "note": NOTE,
                     "polygons": {"structural_a": [w["polygon_a"] for w in core], "structural_s": [w["polygon_s"] for w in core],
                                  "architect_a": c.get("near_polygons"), "hits_a": [h["polygon"] for h in hits if h.get("polygon")]}}
+            item["wall_marks"] = _marks_of(w for f in bad for w in f["members"])
             item["pictures"] = [_picture(core[0]["a_sheet"], floors, [w["polygon_a"] for w in core], c.get("near_polygons"), [])]
             item["by_floor"] = _by_floor(differ)
             item["sheets_all"] = list(dict.fromkeys(f["sheet"] for f in sorted(differ, key=lambda f: _lv_key(sorted(f["floors"], key=_lv_key)[0]))))
