@@ -89,9 +89,11 @@ def _reads_as_a_mechanical_plan(page: dict) -> bool:
 def _may_be_an_architects_plan(page: dict) -> bool:
     """A sheet of the A-1xx.yy numbers that can be a floor's plan: its title says so, or it prints none. A set whose floor plans are
     numbered A-0xx puts its schedules and legends on A-1xx, and those are no mechanical plan's partner."""
-    from lib import plan_sheet_roles as _roles
+    from lib import plan_sheet_kind as _kind, plan_sheet_roles as _roles, plan_title_floors as _floors
     title = str(page.get("sheet_title") or "")
-    return not title.strip() or bool(PLAN_TITLE.search(title)) or bool(_roles.classify_sheet(page)["plan"])
+    if not title.strip() or PLAN_TITLE.search(title) or _roles.classify_sheet(page)["plan"]:
+        return True
+    return bool(_kind.floors_of(title)) and _floors.sheet_role(title) == "plan"        # (2ND FLOOR & SITE PLAN draws the floor)
 
 
 #: The sheets whose stored schedules the pass reads, by number: the equipment's (server._schedules_and_notes), and where the
