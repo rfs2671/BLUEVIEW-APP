@@ -31,6 +31,7 @@ PART_SHOWN = "another symbol is drawn over the architect's column, and only piec
 HIDDEN_WALL = "the architect draws them inside a wider piece of concrete that hides both of their faces"
 DOTTED = "the architect draws concrete there with a dotted pattern and not with the fill of his other concrete, and the app cannot measure it"
 LEFT_OUT = "the comparison left it out"
+NOT_SHOWN = "the architect's plan shows no column or wall of that shape there"
 
 
 def drawn(rows: Iterable[dict]) -> List[dict]:

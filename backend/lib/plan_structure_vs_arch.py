@@ -2225,11 +2225,17 @@ NO_OUTLINE = "the architect's plan draws no outline of a column or wall where th
 OUTLINE_SHARE, OUTLINE_NEAR_IN, OUTLINE_ALONG_DEG = 0.6, 1.5, 8.0
 
 
-def _no_outline_there(drawings: Sequence[dict], rows: Sequence[dict], ppi: float) -> List[dict]:
-    """The structural columns and walls the architect draws no outline of: asked where nothing says which of his fills is concrete. That he draws
-    nothing there is a truer word to the reader than that his fills could not be told apart."""
-    segs = []
+#: how near the architect has to draw something for his plan to be a plan of that place at all (inches)
+HIS_PLAN_NEAR_IN = 480.0
+
+
+def _no_outline_there(drawings: Sequence[dict], rows: Sequence[dict], ppi: float, near_in: float = OUTLINE_NEAR_IN, on_his_plan: bool = False) -> List[dict]:
+    """The structural columns and walls the architect draws no outline of within `near_in`: asked where nothing says which of his fills is concrete. That
+    he draws nothing there is a truer word to the reader than that his fills could not be told apart. `on_his_plan`: only where he draws something near."""
+    segs, painted = [], []
     for d in drawings or ():
+        if on_his_plan and d.get("filled") and d.get("colour") and max(d["colour"]) < PAPER:
+            painted.append(d)
         for it in d.get("items") or ():
             if it[0] == "l":
                 segs.append((*it[1], *it[2]))
@@ -2237,10 +2243,14 @@ def _no_outline_there(drawings: Sequence[dict], rows: Sequence[dict], ppi: float
                 x0, y0, x1, y1 = it[1]
                 segs += [(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)]
     S = np.array(segs, dtype=float).reshape(-1, 4)
-    near, step, out = OUTLINE_NEAR_IN * ppi, 1.0 * ppi, []
+    near, step, out = near_in * ppi, 1.0 * ppi, []
     lo, hi = np.minimum(S[:, :2], S[:, 2:]), np.maximum(S[:, :2], S[:, 2:])
     for r in rows:
         P = np.array(r["polygon_a"], dtype=float)
+        if on_his_plan and _in_a_fill(painted, P):                   # a mass that may be his concrete, and hides where the member ends
+            continue
+        if on_his_plan and not ((lo <= P.max(0) + HIS_PLAN_NEAR_IN * ppi) & (hi >= P.min(0) - HIS_PLAN_NEAR_IN * ppi)).all(1).any():
+            continue
         T = S[((lo <= P.max(0) + near) & (hi >= P.min(0) - near)).all(1)]
         d = T[:, 2:] - T[:, :2]
         n = np.hypot(d[:, 0], d[:, 1])
@@ -2263,9 +2273,41 @@ def _no_outline_there(drawings: Sequence[dict], rows: Sequence[dict], ppi: float
         # a column with fewer than three of its sides drawn is no outline of a column: the two that are may be the faces of the wall it stands in
         long_ = max((q[0] for q in sides), default=0.0)
         need, of = (3, sides) if r.get("element") == "column" else (2, [q for q in sides if q[0] >= 0.5 * long_])
+        if on_his_plan and r.get("element") == "column" and len(sides) == 4 and any(min(sides[k][1], sides[k + 2][1]) >= OUTLINE_SHARE for k in (0, 1)):
+            continue                                                 # both faces along a wall of its own thickness: it may stand in that wall
         if sides and sum(share >= OUTLINE_SHARE for _l, share in of) < need:
             out.append(r)
     return out
+
+
+#: a fill lighter than this in every colour is paper; a member covered by one fill over this share of it may be hidden in it
+PAPER, IN_A_FILL = 250, 0.95
+
+
+def _in_a_fill(painted: Sequence[dict], P: np.ndarray) -> bool:
+    """Whether one filled shape of the architect's covers the member as good as whole."""
+    from shapely.geometry import Polygon
+    p, (x0, y0), (x1, y1) = Polygon(P), P.min(0), P.max(0)
+    for d in painted:
+        a, b, c, e = d["rect"]
+        if min(c, x1) - max(a, x0) < 0.9 * (x1 - x0) or min(e, y1) - max(b, y0) < 0.9 * (y1 - y0):
+            continue
+        rings: List[List[tuple]] = []                               # each closed line of the path; one inside another is paper (a frame round the sheet)
+        for it in d["items"]:
+            if it[0] == "re":
+                q = it[1]
+                rings.append([(q[0], q[1]), (q[2], q[1]), (q[2], q[3]), (q[0], q[3])])
+            elif it[0] in ("l", "c"):
+                if not rings or rings[-1][-1] != tuple(it[1]):
+                    rings.append([tuple(it[1])])
+                rings[-1].append(tuple(it[-1]))
+        shape = Polygon()
+        for ring in rings:
+            if len(ring) >= 3:
+                shape = shape.symmetric_difference(Polygon(ring).buffer(0))
+        if p.intersection(shape).area >= IN_A_FILL * p.area:
+            return True
+    return False
 
 
 def close_ledger(out: Dict[str, Any], rows: Sequence[dict], ledger: Dict[int, dict], only: Sequence[dict] = (), why: Optional[str] = None) -> Dict[str, Any]:
@@ -2465,8 +2507,13 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
                                          "centre": tuple(np.mean([_centre(w["polygon_a"]) for w in core], axis=0))})
             if again and (ck[1] or arch.get("ppi")):
                 pg = open_page(every[0]["a_sheet"])
+                ppi = ck[1] or arch["ppi"]
+                lim = limits(regs.get(rs[0]["level"]), ppi)
                 try:
-                    bare_ = _no_outline_there(pg.drawings, rs, ck[1] or arch["ppi"])
+                    bare_ = _no_outline_there(pg.drawings, rs, ppi)
+                    # a DIFFERENCE between the plans, whatever his fills mean: past all the drawings can be off, he draws no column or wall of that shape. His
+                    # roof is seen from above, and shows no wall that ends under it
+                    gone_ = [r for r in _no_outline_there(pg.drawings, bare_, ppi, max(OUTLINE_NEAR_IN, lim["shift_in"] + lim["size_in"]), True) if r["level"] != "ROOF"]
                 finally:
                     try:
                         pg.close()
@@ -2475,6 +2522,13 @@ def _check(result: dict, open_page: Callable[[dict], Any], ledger: Dict[int, dic
                 for r in rs:
                     none_ = any(r is b for b in bare_)
                     ledger[ML.key(r)] = ML.entry(r, ML.UNTOLD, reason=NO_OUTLINE if none_ else why, do=ML.ASK if none_ else "Compare the two plans by eye at each of them before the forms are set.")
+                for r in gone_:
+                    ledger[ML.key(r)] = ML.entry(r, ML.NONE, reason=ML.NOT_SHOWN, do=ML.ASK)
+                if gone_:
+                    out.setdefault("not_shown", []).append({"rows": gone_, "of": rs, "sheet": sheet, "ppi": ppi, "lim": lim, "a_sheet": every[0]["a_sheet"]})
+                bare_ = [r for r in bare_ if not any(r is g for g in gone_)]
+                if gone_:
+                    why += "; what the architect's plan does not show at all is in the list"
                 if bare_:
                     one_ = {(r["element"], json.dumps(r["polygon_a"])) for r in bare_}
                     said_ = ML.how_many([{"element": "column" if e == "column" else "wall"} for e, _p in one_])
@@ -2924,6 +2978,60 @@ def _architect_only(alone: Sequence[dict]) -> List[dict]:
     return items
 
 
+def _not_shown(found: Sequence[dict]) -> List[dict]:
+    """One item for the columns and walls of a floor that the architect draws no outline of, where his concrete could not be told from his other walls;
+    floors on which the same ones are missing are one item."""
+    def shapes(h):
+        q = sorted({(r["element"] != "column", json.dumps(r["polygon_a"])) for r in h["rows"]})
+        P = [np.array(json.loads(p), dtype=float) for _w, p in q]
+        at = np.array(sorted([(w, *np.round((p.min(0) + p.max(0)) / 2, 1), *np.round(p.max(0) - p.min(0), 1)) for (w, _j), p in zip(q, P)]), dtype=float)
+        return at, [p.tolist() for p in P], sum(1 for w, _p in q if not w), sum(1 for w, _p in q if w)
+
+    def alike(a, b, ppi):
+        if a.shape != b.shape or (a[:, 0] != b[:, 0]).any() or np.abs(a[:, 3:] - b[:, 3:]).max() > 2.0 * ppi:
+            return False
+        d = a[:, 1:3] - b[:, 1:3]                                    # another sheet of the set may hold the plan a little elsewhere
+        return bool(np.abs(d - np.median(d, axis=0)).max() <= 3.0 * ppi)
+    groups: List[List[dict]] = []
+    for h in sorted(found, key=lambda h: _lv_key(h["rows"][0]["level"])):
+        h = dict(h, _s=shapes(h))
+        g = next((g for g in groups if alike(g[0]["_s"][0], h["_s"][0], h["ppi"])), None)
+        g.append(h) if g else groups.append([h])
+    items = []
+    for g in groups:
+        top, (_at, polys, cols, walls) = g[0], g[0]["_s"]
+        floors = sorted({r["level"] for h in g for r in h["rows"]}, key=_lv_key)
+        s_no_ = lambda v: re.sub(r"\.00$", "", str(v or ""))      # noqa: E731
+        s_no, a_no = (list(dict.fromkeys(s_no_(v) for v in vs)) for vs in
+                      ([(r.get("s_sheet") or {}).get("sheet_number") for h in g for r in h["rows"]], [h["sheet"] for h in g]))
+        of = {(r["element"], json.dumps(r["polygon_a"])) for r in top["of"]}
+        rest = ML.how_many([{"element": "column" if e == "column" else "wall"} for e, p in of if p not in {json.dumps(r["polygon_a"]) for r in top["rows"]}])
+        one = cols + walls == 1
+        tags = sorted({str(r["tag"]) for r in top["rows"] if r["element"] == "column" and r.get("tag")}, key=lambda t: (len(t), t))
+        named = f" ({_and(tags)})" if cols and len(tags) == cols and cols <= 6 else ""
+        said = _and([x for x in ((f"{cols} columns" if cols > 1 else "a column" if cols else "") + named, f"{walls} concrete walls" if walls > 1 else "a concrete wall" if walls else "") if x])
+        first = f"{_and(s_no)} draw{'s' if len(s_no) == 1 else ''} {said} where {_and(a_no)} show{'s' if len(a_no) == 1 else ''} no column or wall of that shape."
+        detail = [f"{_floors_text(sorted({r['level'] for r in h['rows']}, key=_lv_key))}: " + ", ".join(
+            f"{'column' if r['element'] == 'column' else 'wall'}" + (f" {r['tag']}" if r.get("tag") else "") + f" {_size_said(r, h['ppi'])}"
+            for r in {json.dumps(r["polygon_a"]): r for r in h["rows"]}.values()) + f" ({s_no_(h['sheet'])})" for h in g]
+        pic = _picture(top["a_sheet"], floors, polys, [], [])
+        items.append({"kind": KIND, "element": "not_shown", "floors": floors, "differences": ["not_shown"], "struct_in": None, "arch_in": None, "shift_in": None, "count": [cols, walls],
+                      "sheets": {"architectural": top["sheet"], "structural": (top["rows"][0].get("s_sheet") or {}).get("sheet_number")}, "sheets_all": list(dict.fromkeys(h["sheet"] for h in g)),
+                      "place": "", "hits": [], "rank": 3, "per_floor": [], "limits": top["lim"], "note": NOTE, "said": first, "one": one, "rest": rest,
+                      "polygons": {"structural_a": polys, "architect_a": [], "hits_a": []}, "pictures": [pic], "_a_sheet": top["a_sheet"], "sentence": f"{first} {ASK}", "detail": detail})
+    return items
+
+
+def _and(xs: Sequence[str]) -> str:
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def _size_said(r: dict, ppi: float) -> str:
+    P = np.array(r["polygon_a"], dtype=float)
+    a, b = sorted(np.round((P.max(0) - P.min(0)) / ppi).astype(int).tolist())
+    return f"{a}x{b} in" if r["element"] == "column" else f"{a} in thick and {_ft_in(b)} long"
+
+
 def _nearly_alike(g: Sequence[dict]) -> bool:
     """Whether the floors of one place show the same pieces of the same size, to within an inch or two of reading."""
     def of(h):
@@ -2947,7 +3055,7 @@ def _same_places(alone: Sequence[dict]) -> List[List[dict]]:
 
 
 def _items(out: Dict[str, Any], findings: List[dict], sections: Sequence[dict] = (), notes: Sequence[dict] = (), alone: Sequence[dict] = ()) -> Dict[str, Any]:
-    items: List[dict] = _architect_only(alone)
+    items: List[dict] = _architect_only(alone) + _not_shown(out.pop("not_shown", None) or [])
     members: List[dict] = []
     said_core = {repr(w["polygon_a"]) for f in findings if f["kind"] == "core" and "same" not in f["cmp"]["differences"] for w in f["members"]}
     for g in [part for g in _cluster(findings) for part in _small_apart(g)]:

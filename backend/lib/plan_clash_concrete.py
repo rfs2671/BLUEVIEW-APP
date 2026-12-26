@@ -3468,6 +3468,8 @@ def _plan_status(it: dict) -> str:
     # or, for a core, a door size label printed beside the stretch (a set that prints sizes rather than tags)
     if any(h.get("what") in _FLAG_HITS for h in it.get("hits") or []):
         return "flag"
+    if it.get("element") == "not_shown":                             # a part of the structure the architect has not planned for
+        return "flag"
     if it.get("element") == "shear_wall_core":
         doors = [d for x in it.get("stretches") or [] if x.get("side") == "structural_only" for d in x.get("door_labels") or []]
         return "flag" if doors else "plan_difference"
@@ -3572,6 +3574,8 @@ def differ_words(e: dict) -> str:
         said = f"{s_} draws it turned another way than {a_}" + (f", {off} away" if off else "")
     elif e.get("reason") == ML.DOTTED:
         return f"{a_} draws concrete there with a dotted pattern the app cannot measure, so look first whether both plans draw this {what} alike."
+    elif e["state"] == ML.NONE and e.get("reason") == ML.NOT_SHOWN:
+        return f"Only {s_} draws this {what}; {a_} shows no column or wall of that shape there. The engineer has to say first whether it stands there."
     elif e["state"] == ML.NONE:
         return f"Only {s_} draws this {what}; {a_} draws no concrete there. The engineer has to say first whether it stands there."
     else:
@@ -3702,6 +3706,14 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
                      {("runs on",): "Concrete wall longer on the architect's plan", ("closes",): "Opening in a concrete wall that the architect draws solid",
                       ("thicker",): "Concrete wall thicker on the architect's plan over part of its length"}.get(tuple(it["kinds"]), "Concrete wall the structural plan does not draw"))
             story = [it["said"], _ASK_BOTH]
+        elif el == "not_shown":
+            c_, w_ = it["count"]
+            what_ = " and ".join(x for x in ("columns" if c_ > 1 else "a column" if c_ else "", "concrete walls" if w_ > 1 else "a concrete wall" if w_ else "") if x)
+            core_where = " and ".join(x for x in ("Columns" if c_ > 1 else "Column" if c_ else "", ("Concrete walls" if w_ > 1 else "Concrete wall") if w_ and not c_ else "concrete walls" if w_ > 1 else "a concrete wall" if w_ else "") if x)
+            title = f"{what_[:1].upper() + what_[1:]} that the architect's plan does not show as the structural plan draws {'it' if it['one'] else 'them'}"
+            story = [it["said"], _ASK_BOTH]
+            detail.append({"label": "What was not read", "value": "Which walls of the architect's plan are concrete could not be read, so what he draws in " + ("that place" if it["one"] else "those places")
+                           + " instead is not said" + (f", and the other {it['rest']} of the floor were not compared with his plan" if it["rest"] else "") + "."})
         elif el == "column_group":
             core_where = "Columns"
             first = V._group_first(it).replace(" " + _ASK_BOTH, "")
@@ -3736,7 +3748,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
             core_where = "Column"
             title, story = "Plans differ", [V._col_first(it), _ASK_BOTH][:2]
         detail.append({"label": "Floors", "value": cap + "."})
-        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column", "architect_wall"):
+        if el in ("column", "wall", "column_group", "shear_wall_core", "architect_column", "architect_wall", "not_shown"):
             if it.get("detail"):
                 detail.append({"label": "Plans", "value": "; ".join(it["detail"][:12])})
         elif el == "parking":
@@ -3749,7 +3761,7 @@ def plan_difference_views(out: Dict[str, Any], track: Optional[str], limit: Opti
         if crop and s_no and a_no and el in ("column", "wall", "architect_column", "architect_wall"):
             crop["plans"] = [f"{_sheet_plain(s_no)}, the structural plan" + (": none here" if only_a and not beside else ""), f"{_sheet_plain(a_no)}, the architect's plan" + (": none here" if only_s else "")]
         s_said, a_said = f"the structural plan{' ' + _sheet_plain(s_no) if s_no else ''} draws", f"the architect's plan{' ' + _sheet_plain(a_no) if a_no else ''} draws"
-        said = f"{a_said} the concrete tinted orange; {s_said} " + ("only the red outline." if beside else "none here.") if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "the concrete tinted orange.")
+        said = f"{a_said} the concrete tinted orange; {s_said} " + ("only the red outline." if beside else "none here.") if only_a else f"{s_said} the red outline; {a_said} " + ("no concrete there." if only_s else "no column or wall of that shape there." if el == "not_shown" else "the concrete tinted orange.")
         detail.append({"label": "In the picture", "value": said[:1].upper() + said[1:]})
         moved = V.MOVED & set(it.get("differences") or []) and el in ("column", "wall")
         place = (f"{core_where} {place_core}" if place_core and place_core not in ("parking", "marked on the picture") else
