@@ -905,7 +905,7 @@ class OnTheBoylandSet(unittest.TestCase):
         self.assertEqual([(p["sheet_number"], a["sheet_number"]) for p, a in got["below_slab"]],
                          [("P-200.00", "A-100.01")])
         # counted by the floors, not by the numbers: the bulkhead's plan is no step off the run
-        self.assertEqual(got["series"]["P-2"], {"offset": 1, "held_by": 7, "of": 7})
+        self.assertEqual(got["series"]["P-2"], {"offset": 1, "held_by": 7, "of": 7, "counted": "floors"})
 
     def test_p204_registers_to_a103_by_the_one_rule(self):
         PS = _ps("register_pair", "to_arch")
