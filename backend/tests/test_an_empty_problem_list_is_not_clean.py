@@ -56,7 +56,7 @@ def test_each_comparison_that_was_made_is_named():
     assert "sleeves through concrete" not in text                                # it was compared: the sheet does not say both
     p["comparisons"][0].update(done=[], not_done=["pipes with the concrete walls"])
     text = _first_sheet(p)
-    assert NONE not in text and "Nothing is known" in text
+    assert NONE not in text and "The drawings were not compared, so nothing is known about them." in text
 
 
 def test_the_route_passes_on_what_was_compared():

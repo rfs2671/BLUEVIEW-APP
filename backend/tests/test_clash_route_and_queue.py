@@ -29,6 +29,7 @@ from tests import test_clash_pairs_runs_sensitivity as P  # noqa: E402
 from tests import test_clash_is_a_list_for_an_engineer as T  # noqa: E402
 from tests.async_fake_mongo import AsyncFakeCollection, AsyncFakeDB  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
 
 PROJECT = {"_id": "proj1", "company_id": "co_a", "name": "588 Boyland"}
 
@@ -249,7 +250,9 @@ class TheListGoesStaleWhenAPassCannotRefreshIt(unittest.TestCase):
 
     def test_the_workbook_carries_the_lists_own_date(self):
         out, _ = self._run(["good"])
-        ca = out[0]["computed_at"][:10]
+        # the day where the job is (New York), as the screens say it: a list made at 02:00 UTC was made the evening before
+        ca = datetime.fromisoformat(str(out[0]["computed_at"]).replace("Z", "+00:00"))
+        ca = (ca if ca.tzinfo else ca.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo("America/New_York")).date().isoformat()
         wb = load_workbook(io.BytesIO(C.xlsx_bytes(out[0], project_name="p", generated="2030-01-01 00:00 UTC")))
         text = " ".join(str(c) for row in wb["Details - Items"].iter_rows(values_only=True) for c in row if c)
         self.assertIn(f"List made on {ca}", text)
