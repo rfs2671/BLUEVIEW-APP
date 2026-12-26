@@ -554,7 +554,14 @@ def within_tolerance(overlap_in: float, residual: Optional[dict]) -> bool:
 
 def _pieces(prow: dict):
     """(kind, index, points, system) for every pipe a pipe_segments row draws: "straight" or "curved" for a pipe that runs, its dashes joined, and
-    "upright" for one seen from its end (its circle). The letters and ticks of the line are no pipe and are not in it (lib.plan_pipe_strokes)."""
+    "upright" for one seen from its end (its circle), "collar" for the full width of a pipe where a fitting of it is drawn. The letters and ticks of
+    the line are no pipe and are not in it (lib.plan_pipe_strokes)."""
+    for p in _pipes(prow):
+        yield p["what"], p["index"], [list(q) for q in p["points"]], p["name"]
+
+
+def _pipes(prow: dict) -> List[dict]:
+    """What lib.plan_pipe_strokes makes of the row, worked out once."""
     from lib import plan_pipe_strokes as S
     segs, curves = prow.get("segments") or [], prow.get("curves") or []
     key = (id(prow), id(segs), len(segs), len(curves), str(segs[0]) if segs else None, str(segs[-1]) if segs else None)
@@ -562,8 +569,7 @@ def _pieces(prow: dict):
         if len(_SPLIT) >= 64:
             _SPLIT.clear()
         _SPLIT[key] = (prow, S.split(segs, curves))        # the row is kept with it, so that its id stays its own
-    for p in _SPLIT[key][1]:
-        yield p["what"], p["index"], [list(q) for q in p["points"]], p["name"]
+    return _SPLIT[key][1]
 
 
 #: the pipes of the rows read last, each worked out once
@@ -958,8 +964,8 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
         for r in plumbing:
             if r.get("record_type") == "pipe_segments" and not (
                     r.get("segments") is None and r.get("curves") is None):
-                for _k, _i, q, sysm in _pieces(r):
-                    floors[(r.get("track"), str(r.get("plumbing_sheet")))].append((sysm, q))
+                for p in _pipes(r):
+                    floors[(r.get("track"), str(r.get("plumbing_sheet")))] += [(p["name"], q) for q in (p["points"], *(p.get("dashes") or ()))]
     for key, fs in frames.items():
         for f in fs:
             poly = f["polygon_a"]
@@ -1002,9 +1008,13 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                     continue
                 groups: Dict[Any, List[dict]] = defaultdict(list)
                 reclass: List[Tuple[dict, dict]] = []
-                for kind, i, ptsl, system in _pieces(prow):
+                for p_ in _pipes(prow):
+                    kind, i, ptsl, system = p_["what"], p_["index"], p_["points"], p_["name"]
                     if path_poly_dist(ptsl, poly) > 0:
                         continue
+                    # of a line of several dashes, only those at the frame are asked whether they moved with a stack: the rest of it may be drawn alike
+                    # on every floor
+                    here = [d for d in p_.get("dashes") or () if path_poly_dist(d, poly) <= 0] or [ptsl]
                     hd = [(path_poly_dist(ptsl, z["polygon_a"]), z.get("end"))
                           for z in f["hold_down_zones"]]
                     d, end = min(hd, key=lambda t: t[0]) if hd else (None, None)
@@ -1022,8 +1032,8 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                                             if post else None)}
                     owner = next((inf for e, inf in off_here
                                   if e["plumbing_sheet"] == prow.get("plumbing_sheet")
-                                  and (_touches_circle(ptsl, e, touch)
-                                       or moves_with_stack(ptsl, system, inf, floors))), None)
+                                  and (all(_touches_circle(d, e, touch) or moves_with_stack(d, system, inf, floors) for d in here)
+                                       or _touches_circle(ptsl, e, touch) or moves_with_stack(ptsl, system, inf, floors))), None)
                     if owner:
                         reclass.append((dict(piece, system=system or "unknown"), owner))
                         continue
@@ -1131,7 +1141,8 @@ def _inconsistency(f: dict, prow: dict, e: dict, info: dict, mine: Sequence[dict
         reclassified_pieces=pieces,
         counts={"reclassified_pieces": len(pieces),
                 "straight": sum(1 for p in pieces if p["piece"] == "straight"),
-                "curved": sum(1 for p in pieces if p["piece"] == "curved"),
+                "curved": sum(1 for p in pieces if p["piece"] not in ("straight", "collar")),
+                "collars": sum(1 for p in pieces if p["piece"] == "collar"),
                 "in_hold_down_zone": sum(1 for p in pieces if p["hold_down_end"])})
 
 
@@ -1200,7 +1211,8 @@ def run_riser_counts(pieces: Sequence[dict]) -> Dict[str, int]:
 def _counts(pieces: Sequence[dict], tol_in: float) -> dict:
     return {**run_riser_counts(pieces), "pieces": len(pieces),
             "straight": sum(1 for p in pieces if p["piece"] == "straight"),
-            "curved": sum(1 for p in pieces if p["piece"] != "straight"),
+            "curved": sum(1 for p in pieces if p["piece"] not in ("straight", "collar")),
+            "collars": sum(1 for p in pieces if p["piece"] == "collar"),
             "in_hold_down_zone": sum(1 for p in pieces if p["hold_down_end"]),
             "touching_end_post": sum(1 for p in pieces if p["hold_down_in"] == 0)}
 
@@ -1299,7 +1311,8 @@ def describe(flag: dict) -> Dict[str, Any]:
     else:
         b = f"{flag['plumbing']['sheet_number']} {flag.get('system')} pipe"
         detail = (f"{FLAG_LABEL}: {c.get('pieces')} drawn piece(s) "
-                  f"({c.get('straight')} straight, {c.get('curved')} curved)"
+                  f"({c.get('straight')} straight, {c.get('curved')} curved"
+                  + (f", {c['collars']} fitting collar(s))" if c.get("collars") else ")")
                   + (" within " + f"{flag['tolerance_in']:g} in of the end posts"
                      if flag["kind"] == KIND_HOLD_DOWN else " inside the frame's footprint")
                   + (f"; {c.get('in_hold_down_zone')} of them in the hold-down zone"
