@@ -1432,7 +1432,7 @@ export default function PlanQuestionsScreen() {
       : thick ? `The floor plans ${q.where || ''}, one under the other. Every wall in red is drawn ${q.title || ''}: no wall-type tag reaches it.`
       : isLayerQuestion(q) ? (q.kind === 'layer_confirm' ? `The floor plan ${q.where || ''}. Everything in red is drawn on the layer "${q.layer || ''}": are these walls?`
         : `The wall legend ${q.where || ''}: the red box is the entry for wall type ${q.tag || ''}.`)
-      : isFloorQuestion(q) ? `The plan, sheet ${q.sheet}. Every counted door tag has a green circle and every window tag a blue one.` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
+      : isFloorQuestion(q) ? `The plan, sheet ${q.sheet}. ${q.circles_say || 'Every counted door tag has a green circle and every window tag a blue one.'}` : `The drawing at the mark ${q.tag}. The yellow box is the place asked about.`;
   const bigName = isFloorQuestion(q) ? 'Make the floor bigger and look around' : 'Make the picture bigger';
   const yesNo = !deck;                  // a wall, tag or whole-floor question: Yes / No / Not sure. A deck question picks a height.
 

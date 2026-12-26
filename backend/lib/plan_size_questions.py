@@ -910,10 +910,12 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
         if own and own["text"]:
             book["spare"] = [x for x in book["spare"] if x["box"] != own["box"]] + [{k: own[k] for k in ("text", "width_in", "leaves", "v", "said", "box")} | {"why": "leaf"}]
     out = []
+    every = [_label_at(t, words) for o in found for t in o.get("tags") or []] + [[p[0] - 6, p[1] - 6, p[0] + 6, p[1] + 6] for p in loose]
     for o, book in zip(found, books):
         t = next((t for t in o.get("tags") or [] if t["text"] in marks), None)
         if t is None:
             continue
+        book["spare"] = [dict(x, at_tag=True) if x["why"] == "either" and _is_of_the_tag(x, _label_at(t, words), every) else x for x in book["spare"]]
         uneven = [o["drawn_in"], found[o["other"]]["drawn_in"]] if o.get("other") is not None else None
         own, label = book["own"], None
         if own and o.get("uncounted"):
@@ -940,6 +942,23 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
                     "box": [round(v, 1) for v in o["box"]], "label": [round(v, 1) for v in label] if label else None, "tag": _label_at(t, words),
                     "near": _near_room(o["box"], words, ppi), "drawn": drawn, "crowd": _crowd(o["box"], words)})
     return out
+
+
+#: a whole size, width and height
+_WHOLE_SIZE = re.compile(r"\d[\s\"'\u201d\u2019]*X\s*\d", re.I)
+
+
+def _is_of_the_tag(x: Dict[str, Any], tag: Sequence[float], every: Sequence[Sequence[float]]) -> bool:
+    """A whole size (36" x 84") written as one with a door's mark, no farther from it than a line and a half of its own height (the mark's
+    outline stands between), and clearly farther from every other mark: it is the size of the door of that mark, whatever other door
+    swings near."""
+    b = x.get("box")
+    if not b or x.get("v") is None or not _WHOLE_SIZE.search(str(x.get("text") or "")):
+        return False
+    high = min(b[2] - b[0], b[3] - b[1])
+    gap = lambda t: math.hypot(max(t[0] - b[2], b[0] - t[2], 0.0), max(t[1] - b[3], b[1] - t[3], 0.0))    # noqa: E731
+    mine = gap(tag)
+    return mine <= 1.5 * high and all(gap(t) >= mine + high for t in every if math.dist(_centre(t), _centre(tag)) > 1.0)
 
 
 #: a mark printed again this near its own tag is the first word of the line under it: two tags as near would lie over each other
@@ -1246,10 +1265,12 @@ def _its_width(d: Dict[str, Any], could: set, vif: bool, metric: bool, asks: boo
         near = ROUNDED_IN if metric else 0.01
         return any(w is not None and (abs(x["v"] - w) <= near and (not x.get("said") or bool(x.get("twin")) or pair_row)
                                       or pair_row and abs(x["v"] / 2 - w) <= near) for w in could)
-    label = next((x for x in spare if x["why"] not in ("clear", "either") and agrees(x)), None)
-    if own and own.get("dim") and label and not vif and not any(_fits(dict(d, **own), w, metric) for w in could):
+    label = next((x for x in spare if x.get("at_tag") and agrees(x)), None)
+    said_there = label is not None                  # the size the schedule gives, written with the mark itself: nothing else is asked
+    label = label or next((x for x in spare if x["why"] not in ("clear", "either") and agrees(x)), None)
+    if label and (said_there or own and own.get("dim") and not vif) and not (own and any(_fits(dict(d, **own), w, metric) for w in could)):
         # a closet's depth or a wall's length is drawn where the mark stands, and the schedule's own size is printed at it too
-        spare = [x for x in spare if x is not label] + [{"text": own["text"], "v": own["v"], "why": "second"}]
+        spare = [x for x in spare if x is not label] + ([{"text": own["text"], "v": own["v"], "why": "second"}] if own else [])
         n = d["leaves"]
         own = {"leaves": n, "width_in": label["v"] / n, "whole": n == 2, "text": label["text"], "said": None, "box": label["box"], "fits": True, "v": label["v"]}
         out.update(own=own, label=[round(v, 1) for v in label["box"]], pair_said=n == 2)

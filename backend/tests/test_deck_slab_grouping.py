@@ -422,9 +422,10 @@ def test_every_picture_says_which_floors_it_is_for():
     s, = j.screen()
     assert [(p["sheet"], p["floors"]) for p in s["pictures"]] == [("S-203", "the 2nd floor"), ("S-204", "the 3rd floor")]
     assert s["help"].startswith("Each sheet is for its own floors.")
-    # a long list of sheets does not push the answers off a phone: the heading counts them, the pictures name them
+    # a long list of sheets does not push the answers off a phone: the heading counts them, three are pictured, the words name the rest
     s, = job([read(f"S-20{n}", 8, n) for n in range(3, 8)], [iv(n, n + 1) for n in range(2, 7)]).screen()
-    assert s["question"] == 'Floors 2 to 6: 8" slab, read from 5 sheets. Correct?' and len(s["pictures"]) == 5
+    assert s["question"] == 'Floors 2 to 6: 8" slab, read from 5 sheets. Correct?' and len(s["pictures"]) == 3
+    assert "S-206" in s["help"] and "S-207" in s["help"] and "not pictured" in s["help"], s["help"]
     s, = job([read("S-203", 8, 3, 4)], I2).screen()
     assert [p["floors"] for p in s["pictures"]] == [""] and s["help"].startswith("Look at the yellow box.")
 
@@ -1263,7 +1264,8 @@ def test_nine_plans_revised_to_one_new_thickness_are_one_question():
     s, = j.screen()
     assert s["question"] == 'Floors 1 to 9: 9 sheets now print a 10" slab. Use 10"?' and len(s["floor_keys"]) == 9, s["question"]
     assert s["where"].startswith('They printed 8" when Ann answered on Dec 21.'), s["where"]
-    assert [p["sheet"] for p in s["pictures"]] == [f"S-{n}" for n in range(202, 211)] and s["split"]
+    assert [p["sheet"] for p in s["pictures"]] == ["S-202", "S-203", "S-204"] and s["split"]
+    assert "S-205" in s["help"] and "not pictured" in s["help"], s["help"]
     assert "Each sheet is for its own floors." in s["help"] and "These floors are different" in s["help"]
     Screen(j, j.plan()["asks"][0]).tap(j, "o1", who="Ann", n=61)
     assert [a["picked_slab_in"] for a in j.applied()] == [10.0] * 9 and not j.plan()["asks"]

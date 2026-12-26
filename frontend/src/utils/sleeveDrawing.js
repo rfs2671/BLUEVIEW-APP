@@ -129,9 +129,17 @@ export function endsAnswer(choices, picked) {
   if (!ids.length) return 'none';
   return ids.length === (choices || []).length ? 'all' : ids;
 }
+/** What the open floor and its pictures were made of: they are fetched again when the drawings were read again, or when something was saved here. */
+export function revisionOf(data, saved) {
+  return `${(data && data.made_at) || ''}|${saved || 0}`;
+}
+/** The server's word that the screen was older than the drawing (409). */
+export function isStale(error) {
+  return !!(error && error.response && error.response.status === 409);
+}
 export function answeredLine(a) {
   const v = a.value;
-  const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them' }[v] || String(v);
+  const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
   return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.`;
 }
 

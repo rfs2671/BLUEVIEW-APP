@@ -63,9 +63,21 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
             "detail": detail}
 
 
+def with_widths(health: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The reading's items, each sheet's own with the width tags its doors are counted by (`widths`, from the ledger the sheet's
+    doors are held to): they are counted tags like the schedule's marks, and the floor picture circles them too."""
+    at: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for h in health:
+        for led in h.get("ledger") or []:
+            if "widths" in led:
+                at.setdefault((str(led.get("track") or "filed"), str(led.get("sheet"))), []).extend(led["widths"])
+    of = lambda h: (str(h.get("track") or "filed"), str(h.get("sheet")))          # noqa: E731
+    return [dict(h, widths=at[of(h)]) if h.get("kind") == HEALTH and of(h) in at else h for h in health]
+
+
 def content_of(item: Dict[str, Any]) -> str:
     """everything a reading of the sheet found, as one short string: a stored check made from another reading is out of date"""
-    keys = ("places", "excused", "reads", "marks", "unlearned", "reconciled_families", "shapes")
+    keys = ("places", "excused", "reads", "marks", "unlearned", "reconciled_families", "shapes") + (("widths",) if "widths" in item else ())
     return hashlib.sha1(json.dumps([item.get(k) or [] for k in keys], sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -73,22 +85,29 @@ def stale(doc: Dict[str, Any], item: Optional[Dict[str, Any]]) -> bool:
     return item is not None and "detail" in item and doc.get("content") != content_of(item)
 
 
-def signature(doc: Dict[str, Any]) -> str:
+def signature(doc: Dict[str, Any], widths: bool = True) -> str:
     """the exact set of tags (mark and place) a floor look is about: the ones the app read and the ones a person named"""
     tags = [(str(r.get("mark")), round(float(r["x"])), round(float(r["y"]))) for r in doc.get("reads") or []]
     tags += [(str(p.get("mark")), round(float(p["x"])), round(float(p["y"]))) for p in doc.get("places") or []
              if p.get("answer") == psq.YES and p.get("mark")]
+    tags += [(str(t["text"]), round(float(t["x"])), round(float(t["y"]))) for t in doc.get("widths") or [] if widths]
     return hashlib.sha1(repr(sorted(tags)).encode()).hexdigest()[:16]
 
 
 def floor_answer(doc: Dict[str, Any]) -> Optional[str]:
-    """the floor look's answer, while the tags it was given on are still the tags"""
+    """the floor look's answer, while the tags it was given on are still the tags (one given before the width tags had circles
+    was about the same marks: it stands)"""
     c = doc.get("completeness") or {}
-    return c.get("answer") if c.get("tags") == signature(doc) else None
+    return c.get("answer") if c.get("tags") in (signature(doc), signature(doc, widths=False)) else None
 
 
 def items_of(health) -> List[Dict[str, Any]]:
-    return [h for h in health or [] if h.get("kind") == HEALTH and h.get("sheet")]
+    health = list(health or [])
+    # (`width_doors`: a sheet read before the width tags' places were kept counts doors by them, and its picture cannot circle them)
+    by = {(str(h.get("track") or "filed"), str(h.get("sheet"))) for h in health
+          if h.get("class") in ("width", "sliding") and h.get("counted")}
+    return [dict(h, width_doors=True) if "widths" not in h and (str(h.get("track") or "filed"), str(h["sheet"])) in by else h
+            for h in health if h.get("kind") == HEALTH and h.get("sheet")]
 
 
 def item_for(items, track: Any, sheet: Any) -> Optional[Dict[str, Any]]:
@@ -134,6 +153,7 @@ def build(project_id: Any, item: Dict[str, Any], page: Dict[str, Any], old: Opti
             "page_hash": ph, "places": places, "reads": item.get("reads") or [], "marks": item.get("marks") or {}, "unlisted": item.get("unlisted") or [],
             "unlearned": item.get("unlearned") or [], "drawing": item.get("drawing") or "", "completeness": (old or {}).get("completeness"),
             "typical_levels": [str(x) for x in typical], "content": content_of(item),
+            **({"widths": item["widths"]} if "widths" in item else {}),
             "updated_at": now}
 
 
@@ -362,6 +382,7 @@ def not_counted(docs: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]]
             named = person and p["answer"] == psq.YES
             if named and p.get("mark") in reads_at(d.get("reads") or [], p):
                 continue                                    # the app reads the same there: its own count, not the person's
+            by_width = psq.width_tag_at(d, p) if named else None
             row = {"group_id": d["_id"], "spot_id": p["id"], "sheet": d.get("sheet_number"), "floor": _where(d),
                    "track": str(d.get("track") or "filed"), "place": place_words(p),
                    "mark": p.get("mark_read"), "noun": psq.noun((p.get("families") or [None])[0]), "why": p.get("excused"),
@@ -370,10 +391,13 @@ def not_counted(docs: Sequence[Dict[str, Any]], groups: Sequence[Dict[str, Any]]
             if named:
                 row.update(person=True, mark=p.get("mark"), noun=psq.noun(family_named(d, p)),
                            why=_said(p, f"It is a tag: {p.get('mark')}"))
+                if by_width:                                # ONE DOOR IS IN ONE ROW: it is in the row of its width
+                    row.update(counted=False, why=f"{row['why']} The app counts this door by the width printed at it, "
+                                                 f"{by_width['text']}, so it is not counted as {p.get('mark')} as well.")
             elif person:
                 read = ", ".join(p.get("read_then") or [])
                 row.update(person=True, mark=read or None, why=_said(p, "Not a tag", read))
-            (yes if named else out).append(row)
+            (yes if named and not by_width else out).append(row)
     for g in sorted(groups, key=lambda g: psq.floor_order_key(_where(g))):
         if g.get("status") != psq.READY:
             continue
@@ -648,13 +672,17 @@ def one_kind_counted(checks: Sequence[Dict[str, Any]], items: Sequence[Dict[str,
     counted (the reading's items say so) and no mark speak of it."""
     marks = {m: f for c in checks for m, f in (c.get("marks") or {}).items()}
     kinds = kinds_counted(list(marks.values()))
-    if len(kinds) != 1:
-        return None
+    if len(kinds) != 1 or any(c.get("widths") or (item_for(items, c.get("track"), c.get("sheet_number")) or {}).get("width_doors") for c in checks):
+        return None                             # (doors counted by the width printed at them are counted doors)
     kind = next(iter(kinds))
     other = "window" if kind == "door" else "door"
     of_kind = lambda k, m: bool(re.match(k[0].upper() + r"[-. ]?\d", str(m).upper()))  # noqa: E731
     apart = all(other in ((item_for(items, c.get("track"), c.get("sheet_number")) or {}).get("kinds_not_counted") or ()) for c in checks)
     return kind if all(of_kind(kind, m) for m in marks) or apart and not any(of_kind(other, m) for m in marks) else None
+
+
+#: psq.complete_text's words for what the picture circles
+_CIRCLES = "Every door tag that is counted has a green circle and every window tag a blue one."
 
 
 def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[str, Any]], checks: Sequence[Dict[str, Any]],
@@ -665,6 +693,25 @@ def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dic
     (never what is asked about: the ids and the answer are the same)."""
     of = {(str(c.get("track") or "filed"), str(c.get("sheet_number"))): c for c in checks}
 
+    def circled(q, on):
+        """what has a circle in these pictures, and in which colour: only what is there"""
+        have = {what for c in on for _x, _y, what in psq.floor_marks([], c)[0]}
+        kinds = [k for k in ("door", "window") if k in have]
+        texts = sorted({str(t["text"]) for c in on for t in c.get("widths") or []}, key=lambda t: (len(t), t))
+        old = any("widths" not in c and (item_for(items, c.get("track"), c.get("sheet_number")) or {}).get("width_doors") for c in on)
+        if not (texts or old):
+            return
+        some = ", ".join(texts[:3]) + (" ..." if len(texts) > 3 else "")
+        said = ["every counted door tag"] if "door" in kinds else []
+        said += [f"every door counted by the width printed at it ({some}, a small circle)"] if texts else []
+        green = "Green circles: " + " and ".join(said) + ". " if said else ""
+        blue = "Blue circles: every counted window tag. " if "window" in kinds else ""
+        left = ("The doors counted by the width printed at them (an oval such as 36\") are counted too, but have no circle in "
+                "this picture: do not tap those. ") if old else ""
+        rest = str(q.get("help") or "").replace(_CIRCLES + " ", "")
+        q["help"] = green + blue + left + rest
+        q["circles_say"] = (green + blue + left).strip()
+
     def say(q):
         for s in q.get("singles") or []:
             say(s)
@@ -674,10 +721,11 @@ def ask_what_is_circled(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dic
               for d in (docs.get(str(m["group_id"])) or {} for m in q.get("members") or [q])]
         kind = one_kind_counted(on, items) if all(on) else None
         if kind is None:
+            circled(q, [c for c in on if c])
             return
         q["tags"] = kind
         q["question"] = q["question"].replace("door and window tags", f"{kind} tags")
-        q["help"] = str(q.get("help") or "").replace("Every door tag that is counted has a green circle and every window tag a blue one.", (
+        q["help"] = str(q.get("help") or "").replace(_CIRCLES, (
             f"Every {kind} tag that is counted has a circle. This is only about the {kind} tags: the app does not count "
             f"{'window' if kind == 'door' else 'door'} tags on these drawings.")).replace("If a door or window tag has", f"If a {kind} tag has")
     for q in questions:
@@ -882,6 +930,8 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                     recs[j] = dict(recs[j], doubts=list(recs[j].get("doubts") or []) + [{
                         "mark": p["mark"], "x": p["x"], "y": p["y"],
                         "why": f": a tag {p.get('answered_by_name') or 'a person'} tapped stands close to one the app read later, and is counted as the same one"}])
+            elif psq.width_tag_at(h if "widths" in h else doc, p) is not None:
+                continue                                       # counted by the width printed at it: said in not_counted
             elif not any(one_tag(p, q) for q in named.get(p["mark"], [])):
                 named.setdefault(p["mark"], []).append(p)
         for mark in [m for m in sorted(named) if m in (doc.get("unlisted") or []) or m not in (doc.get("marks") or {})]:

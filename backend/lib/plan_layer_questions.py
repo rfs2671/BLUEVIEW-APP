@@ -71,6 +71,14 @@ def _fi(x: Any) -> str:
     return f(None if x is None else float(x))
 
 
+def asks_type(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What a painted wall's stored row asks about its tag ("tagged X, drawn N"), or None. A concrete wall is counted by the
+    thickness it is drawn: a yes and a no give the same feet, so nobody is asked, whichever reading wrote the row (2026-12-26;
+    lib.plan_walls.tag_mismatch writes none now)."""
+    c = p.get("tag_conflict") or {}
+    return None if "concrete" in (c.get("wall_kind"), c.get("legend_kind")) else p.get("tag_mismatch")
+
+
 def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The wall-legend questions the rows raise, one per (set, kind, tag[, drawn thickness]):
       legend_conflict  two sheets define a tag differently: "Is wall type 13 the one on A-102.00 ...?" (Yes: that
@@ -107,7 +115,7 @@ def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         p = r.get("payload") or {}
         if id(r) in lined:
             continue                                   # asked with the wall it is a part of (_between_each)
-        if p.get("kind") == "wall" and (p.get("legend_mismatch") or p.get("tag_mismatch")):
+        if p.get("kind") == "wall" and (p.get("legend_mismatch") or asks_type(p)):
             mm[(_track(r), mismatch_key(p))].append(r)
     for (tr, key), rs in sorted(mm.items()):
         p0 = rs[0]["payload"]
@@ -116,7 +124,7 @@ def legend_units(wall_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         geo = hashlib.sha1(repr([key, sorted((str(r.get("file_hash")), r.get("page_number"), tuple(r["payload"].get("rect") or ()))
                                              for r in rs)]).encode()).hexdigest()[:16]
         first = rs[0]
-        tm = p0.get("tag_mismatch") or {}
+        tm = asks_type(p0) or {}
         lg0 = p0.get("legend") if p0.get("legend_mismatch") else tm.get("legend")
         # EVERY PLAN IT COVERS IS PICTURED, and the answer is for exactly the walls shown (2026-12-24): the same mechanism
         # as the question per thickness (covers, history, dispute, asked again for a wall not on the list)
@@ -629,6 +637,25 @@ def _layer_finishes(u: Dict[str, Any], sheets: Sequence[str]) -> str:
 
 def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     """One question as the questions screen shows it."""
+    q = _question_of(u, answers, number, of)
+    if u.get("against"):
+        # ONE WALL OR TWO (lib.plan_wall_once): the wall behind the one in red is never a second question, nor counted beside it
+        ts = [_inches(t) for t in u["against"]]
+        q["help"] += (f" Another pair of lines, {' and '.join(ts)} thick, is drawn against the wall in red: its layers, or a second wall. "
+                      "The drawing does not say which, so this stretch is counted once, as you answer here.")
+    if u.get("not_twice"):
+        q["callout"] = " ".join(x for x in (q.get("callout"), _not_twice_words(*u["not_twice"])) if x)
+    return q
+
+
+def _not_twice_words(lost: float, t: Any) -> str:
+    p = t.by.get("payload") or {}
+    return (f"{lost:,.0f} ft of these walls " + ("are a layer of" if t.one else "stand against") + " a wall that is counted already"
+            + (f" as type {p['wall_type']}" if p.get("wall_type") and t.by.get("status") == "typed" else "")
+            + ": that stretch is counted once, there. Your answer adds nothing for it.")
+
+
+def _question_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], number: int, of: int) -> Dict[str, Any]:
     if u.get("kind") == THICK:
         return _thickness_question(u, answers, number, of)
     if u.get("kind") == TAG_Q:
@@ -809,15 +836,85 @@ def asked(wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[
           evidence: bool = True) -> Dict[str, Any]:
     """{"units": the questions asked (at most MAX_PER_SET per set, most feet first, and every answered one), "not_asked":
     [{"id", "kind", "track", "what", "lf"}] (most feet first; none with an answer that stands)}."""
-    keep, left = _ranked(wall_rows, answers, evidence)
+    keep, left = _ranked(wall_rows, answers, evidence)[:2]
     return {"units": keep, "not_asked": [{"id": u["id"], "kind": u["kind"], "track": str(u.get("track")), "what": unit_words(u),
                                           "lf": f_} for f_, u in left]}
 
 
+def _once_each(us: List[Dict[str, Any]], wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]],
+               evidence: bool) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[Tuple[str, str], Tuple[Any, bool]]]:
+    """A STRETCH OF WALL IS ASKED ABOUT ONCE (2026-12-26, lib.plan_wall_once): (the questions, those left with no wall of
+    their own, {(track, wall place): (what of it is another wall's, whether that wall is itself in a question)}).
+
+    A wall the drawing's own tags type has the stretch first, then the walls of an answer that stands, then the question with
+    the most feet; a No gives its stretch back. An answered question keeps its walls and says what its answer does not count;
+    the id of a question is never changed by this."""
+    from lib.plan_wall_once import Stretches
+    st = Stretches(wall_rows)
+    if not st:
+        return us, [], {}
+    by_sig: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for r in st.row.values():
+        by_sig[(_track(r), wall_sig(r))].append(r)
+    owners = {k for k, r in st.row.items() if r.get("status") == "typed" and not r["payload"].get("legend_mismatch")}
+    asked_: set = set()                                        # the walls whose stretch a question has
+    stands = {u["id"]: state(u, answers) if answers and u.get("covers") else None for u in us}
+    out: Dict[str, Dict[str, Any]] = {}
+    gone, blocked = [], {}
+    for u in sorted((u for u in us if u.get("covers")), key=lambda u: (stands[u["id"]] != YES, -feet(u, wall_rows), str(u["id"]))):
+        if stands[u["id"]] == NO:
+            continue
+        # (of a tag's walls, an answer has only the one it names)
+        mine = _named(state_of(u, answers)["event"] or {}) if u["kind"] == TAG_Q and stands[u["id"]] == YES else u["covers"]
+        rows = sorted((r for s in mine for r in by_sig.get((str(u.get("track")), str(s)), ())),
+                      key=lambda r: (-float(r["payload"].get("lf") or 0), wall_sig(r)))
+        off = {}
+        for r in rows:
+            t = st.taken(r, owners)
+            if t:
+                off[wall_sig(r)] = t
+            if not t or not t.whole:
+                owners.add(id(r))
+                if stands[u["id"]] != YES:
+                    asked_.add(id(r))
+        # (another wall's lines run along these ones: said in the question, the stretch is counted once)
+        mates = [q for r in rows if wall_sig(r) not in off for q in st.with_(r) if id(q) not in {id(x) for x in rows}]
+        if mates:
+            u = out[u["id"]] = dict(u, against=sorted({float(q["payload"].get("thick_in") or 0) for q in mates}))
+        if not off:
+            continue
+        lost = round(sum(t.lf for t in off.values()), 2)
+        if stands[u["id"]] is not None or (answers and answer_of(u, answers) and is_answered(u, answers)):
+            out[u["id"]] = dict(u, not_twice=(lost, next(iter(off.values()))))
+            continue
+        for s, t in off.items():
+            if t.whole:
+                blocked[(str(u.get("track")), s)] = (t, id(t.by) in asked_)
+        whole = {s for s, t in off.items() if t.whole}
+        if whole >= set(map(str, u["covers"])):
+            gone.append(u)
+        elif u["kind"] in (THICK, MISMATCH_Q):
+            out[u["id"]] = _shown_only(u, [r for r in rows if wall_sig(r) not in whole],
+                                       round(sum(t.lf for s, t in off.items() if s not in whole), 2))
+    lost_ = {u["id"] for u in gone}
+    return [out.get(u["id"], u) for u in us if u["id"] not in lost_], gone, blocked
+
+
+def _shown_only(u: Dict[str, Any], rs: Sequence[Dict[str, Any]], less: float) -> Dict[str, Any]:
+    """A question about walls with only the walls `rs`, `less` feet of which are another wall's; its id and key as they were."""
+    covers = sorted(wall_sig(r) for r in rs)
+    lf = round(sum(float(r["payload"].get("lf") or 0) for r in rs) - less, 2)
+    return dict(u, pages=_pages_of(rs), covers=covers, n=len(rs), lf=lf, paired_lf=lf,
+                sheets=list(dict.fromkeys(str(r.get("sheet_number") or "") for r in rs)),
+                geometry_hash=hashlib.sha1(repr([u["key"], covers]).encode()).hexdigest()[:16])
+
+
 def _ranked(wall_rows, answers, evidence):
-    """(the questions asked, [(feet, a question not asked)])"""
+    """(the questions asked, [(feet, a question not asked)], [questions all of whose walls are another wall's stretch],
+    {(track, wall place): what of it is another wall's} of the walls taken out of a question for that)"""
     us = (layer_units(wall_rows) + legend_units(wall_rows) + thickness_units(wall_rows, evidence=evidence)
           + tag_units(wall_rows) + between_units(wall_rows))
+    us, gone, blocked = _once_each(us, wall_rows, answers, evidence)
     if answers and any(u["kind"] == TAG_Q for u in us):
         two = tag_disputes(tag_answers_now(answers, us))
         us = [dict(u, two_types=two) if u["kind"] == TAG_Q else u for u in us]
@@ -834,7 +931,7 @@ def _ranked(wall_rows, answers, evidence):
                 keep.append(u)
             else:
                 left.append((f_, u))
-    return keep, left
+    return keep, left, gone, blocked
 
 
 class Asked:
@@ -842,15 +939,17 @@ class Asked:
     not asked or was answered is read from here (lib.plan_wall_type, lib.plan_takeoff_trades), never worked out again."""
 
     def __init__(self, wall_rows: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None):
-        keep, left = _ranked(wall_rows, answers, False)
+        keep, left, gone, self.taken = _ranked(wall_rows, answers, False)
         self.ids = {u["id"] for u in keep}
+        #: the questions left with no wall of their own: every stretch of theirs is counted, or asked about, with another wall
+        self.gone = {u["id"] for u in gone}
         self.left_out = {u["id"] for _f, u in left}
         self._feet = {u["id"]: f_ for f_, u in left}
         self.waits = {u["id"] for u in keep if state(u, answers or {}) not in (YES, NO)}
         self._walls: Dict[Tuple[str, str], List[str]] = defaultdict(list)
         self._tags: Dict[Tuple[str, str, str, Tuple[int, int]], str] = {}
         #: every question about a tag that is raised, asked or not
-        self.tag_units = [u for u in keep + [u for _f, u in left] if u["kind"] == TAG_Q]
+        self.tag_units = [u for u in keep + [u for _f, u in left] + gone if u["kind"] == TAG_Q]
         for u in keep + [u for _f, u in left]:
             for page, at in u.get("tags_at") or ():
                 self._tags[(str(u.get("track")), str(u.get("tag")), page, at)] = u["id"]
@@ -946,6 +1045,48 @@ def _askable_thick(r: Dict[str, Any]) -> bool:
     p = r.get("payload") or {}
     return (p.get("kind") == "wall" and r.get("status") == "untyped" and p.get("source") != "unlayered"
             and bool(p.get("thickness_options")) and not p.get("struct_mark") and float(p.get("lf") or 0) > 0)
+
+
+#: the levels a roof plan is drawn at: what stands on its edge is a parapet, and what a plan above a bulkhead draws is that roof's outline
+ROOF_LEVELS = frozenset({"ROOF", "BULKHEAD", "BULKHEAD_TOP"})
+ROOF_EDGE = "it is the outline of a roof plan, drawn like a wall: a parapet or a roof's edge is no partition, so no wall type is offered for it"
+
+
+def roof_edges(wall_rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
+    """{(track, wall_sig): why no type is offered} (2026-12-26): the untagged walls on the OUTLINE of a plan that is a roof's and
+    no floor's. On the outline: nothing the plan draws as a wall stands beyond it on one of its sides, along most of its length. The
+    walls of a bulkhead stand inside the roof's parapet and are asked as before; the thickness alone never says what an outline is."""
+    from lib import plan_title_floors as TF
+    by: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = defaultdict(list)
+    roof: Dict[str, bool] = {}
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "wall" or p.get("source") == "unlayered" or p.get("axis") not in ("h", "v") or not p.get("rect"):
+            continue
+        title = str(r.get("sheet_title") or "")
+        if title not in roof:
+            t = TF.parse(title)
+            roof[title] = t["status"] == "named" and not t["other_levels"] and bool(t["tokens"]) and set(t["tokens"]) <= ROOF_LEVELS
+        if roof[title]:
+            by[(_track(r), str(r.get("page_id")), str(p.get("viewport") or ""))].append(r)
+    out: Dict[Tuple[str, str], str] = {}
+    for (track, _page, _vp), rs in by.items():
+        boxes = [[float(v) for v in r["payload"]["rect"]] for r in rs]
+        for r, b in zip(rs, boxes):
+            if not _askable_thick(r):
+                continue
+            i, j = (1, 0) if r["payload"]["axis"] == "h" else (0, 1)          # i: across the wall, j: along it
+            for side in (-1, 1):
+                seen = sorted((max(b[j], o[j]), min(b[j + 2], o[j + 2])) for o in boxes if o is not b
+                              and (o[i + 2] <= b[i] + 1 if side < 0 else o[i] >= b[i + 2] - 1))
+                held, at = 0.0, b[j]
+                for u, v in seen:
+                    held += max(0.0, v - max(u, at))
+                    at = max(at, v)
+                if held < 0.5 * (b[j + 2] - b[j]):
+                    out[(track, wall_sig(r))] = ROOF_EDGE
+                    break
+    return out
 
 
 # ── THE SAME PLACE ON ANOTHER FLOOR: evidence in the question, never a second question, never copied ──
@@ -1069,8 +1210,12 @@ def thickness_units(wall_rows: Sequence[Dict[str, Any]], *, evidence: bool = Tru
     """One question per (set, thickness, types offered): every plan its walls are on, the plan with the most feet first."""
     by: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     out_of: Dict[str, Dict[str, Tuple[float, str]]] = defaultdict(dict)       # the walls no such question shows, with why
+    edges = roof_edges(wall_rows)
     for r in wall_rows:
         if _askable_thick(r):
+            if (_track(r), wall_sig(r)) in edges:
+                out_of[_track(r)][wall_sig(r)] = (float(r["payload"].get("lf") or 0), ROOF_EDGE)
+                continue
             by[(_track(r), thickness_key(r["payload"]))].append(r)
         elif (r.get("payload") or {}).get("options_why") and r.get("status") == "untyped":
             out_of[_track(r)][wall_sig(r)] = (float(r["payload"].get("lf") or 0), str(r["payload"]["options_why"]))

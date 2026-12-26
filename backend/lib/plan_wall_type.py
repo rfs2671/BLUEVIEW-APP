@@ -34,6 +34,9 @@ class Said(NamedTuple):
     two_materials: str = ""
     legend: Optional[Dict[str, Any]] = None
     who: str = ""            # the person whose answer gave this wall its type
+    less: Tuple[float, float] = (0.0, 0.0)       # feet (and feet of openings) of it that are counted with the wall beside it
+    less_why: str = ""       # why, in a sentence, and in a few words
+    less_say: str = ""
 
 
 def _track(r: Dict[str, Any]) -> str:
@@ -67,7 +70,7 @@ class Read:
         # THE QUESTIONS ON THE SCREEN (2026-12-24): what waits, what is answered and what is not asked is read from that list
         self.asked = lq.Asked(wall_rows, a)
         # an answer about one tag or one wall stands only while its question is still raised: it can always be changed
-        live = self.asked.ids | self.asked.left_out
+        live = self.asked.ids | self.asked.left_out | self.asked.gone
         # (a wall between two tags is in a question whose id changes with its walls: raised while any of them is asked about)
         # (an answer about a tag: while that very tag is on the drawing, for the walls its question shows - tag_answers_now)
         a = {q: d for q, d in lq.tag_answers_now(a, self.asked.tag_units).items() if d.get("kind") != lq.BETWEEN_Q
@@ -111,6 +114,73 @@ class Read:
                 self.places[k] = list(p.get("places") or [])
                 if p.get("material_differs"):
                     self.two[k] = "; ".join(f"{x.get('sheet')} calls it \"{x.get('title')}\"" for x in p.get("places") or [])
+        self.roof = lq.roof_edges(wall_rows)           # (no type is offered for a roof's outline, nor kept from an earlier answer)
+        self._once: Dict[Tuple[str, str], Any] = {}
+        self._count_once(wall_rows)
+
+    def _count_once(self, wall_rows: Sequence[Dict[str, Any]]) -> None:
+        """A STRETCH OF WALL IS COUNTED ONCE (2026-12-26, lib.plan_wall_once), whatever was answered and when: the walls the
+        drawing types first, then those a person's answer types, the longest first. Two answers that give one stretch two types
+        disagree: neither is counted until one of them is changed."""
+        from lib.plan_wall_once import Stretches, wall_lf
+        st = Stretches(wall_rows)
+        if not st:
+            return
+        said = {k: self._of(st.row[k]) for k in st.at}
+        counts = [k for k, s in said.items() if s.status == "typed" and s.type and not s.why]
+        mine = sorted((k for k in counts if said[k].who), key=lambda k: (-wall_lf(st.row[k]), self.lq.wall_sig(st.row[k])))
+        owners = [k for k in counts if not said[k].who]
+        drawn = set(owners)
+        sig = lambda k: (_track(st.row[k]), self.lq.wall_sig(st.row[k]))                                    # noqa: E731
+        for k in mine:
+            for o in mine:
+                if o != k and said[o].type != said[k].type and (t := st.taken(st.row[k], [o])) and t.lf >= 1.0 \
+                        and not (st.taken(st.row[k], drawn) or t._replace(whole=False)).whole:
+                    self._once[sig(k)] = ("two", t, said[o])
+        for k in mine:
+            if sig(k) in self._once:
+                continue
+            t = st.taken(st.row[k], owners)
+            if t:
+                self._once[sig(k)] = ("counted", t, said[id(t.by)])
+            if not t or not t.whole:
+                owners.append(k)
+        for k, s in said.items():
+            if k not in counts and (t := st.taken(st.row[k], owners)):
+                self._once[sig(k)] = ("counted", t, said[id(t.by)])
+
+    def of(self, r: Dict[str, Any]) -> Said:
+        """What the wall is, and how much of it is another wall's stretch (`less`: feet, feet of openings)."""
+        s = self._of(r)
+        if (r.get("payload") or {}).get("source") == "unlayered" or not (self._once or self.asked.taken):
+            return s
+        k = (_track(r), self.lq.wall_sig(r))
+        got = self._once.get(k)
+        if got is None:
+            t = self.asked.taken.get(k)
+            if t is None or not t[0].whole or s.status == "typed" and not s.why:
+                return s
+            got = ("asked" if t[1] else "counted", t[0], None)
+        how, t, other = got
+        p = t.by.get("payload") or {}
+        mine = f"{s.who or 'a person'} said it is type {s.type}. " if s.who and s.type else ""
+        if how == "two":
+            a, b = (f"{x.who or 'a person'} said type {x.type}" for x in (s, other))
+            return s._replace(why=f"it is drawn against another wall, one wall's layers or two walls, and two answers give the one stretch two types: "
+                              f"{a} of this one and {b} of the other. It is counted as neither until one of the answers is changed",
+                              held={"key": "answers", "say": f"two answers disagree (type {s.type} or type {other.type}) about one stretch", "open": True})
+        name = f"type {other.type}" if other is not None and other.type else f"tagged {p['wall_type']}" if p.get("wall_type") else ""
+        there = "in the question about that wall" if how == "asked" else f"counted {'as ' + name if name else 'already'}"
+        if t.one:
+            why = f"{mine}It is a layer of the wall beside it, {there}: the stretch is counted once, there"
+            say = "a layer of a wall that is counted once"
+        else:
+            why = (f"{mine}It is drawn against a wall {there}: its layers, or two walls side by side, the drawing does not say which. "
+                   "The stretch is counted once, there")
+            say = "drawn against a wall that is " + ("asked about" if how == "asked" else "counted") + ", maybe its layer"
+        if t.whole:
+            return s._replace(why=why, held={"key": "once", "say": say, "open": how == "asked"})
+        return s._replace(less=(t.lf, t.open_lf), less_why=why, less_say=say)
 
     def entry(self, track: str, tag: Any, page_id: Any) -> Optional[Dict[str, Any]]:
         """The set's legend entry of a tag, for a plan (LEGEND keys of lib.plan_wall_legend), or None."""
@@ -119,7 +189,7 @@ class Read:
     def _tagged_otherwise(self, r: Dict[str, Any], p: Dict[str, Any], track: str) -> Said:
         """A PAINTED WALL WHOSE TAG THE LEGEND DRAWS OTHERWISE (2026-12-24): "tagged X, drawn N", held out of every total, as on
         a layered set; a tag of another kind of wall is the architect's to settle and is not asked."""
-        lq, tm, c = self.lq, p.get("tag_mismatch"), p["tag_conflict"]
+        lq, tm, c = self.lq, self.lq.asks_type(p), p["tag_conflict"]
         said = str(p.get("type_note") or "") or f"tagged {c['tag']}, drawn {float(c.get('measured_in') or 0):g} inches thick: type not chosen"
         if not tm:
             return Said("untyped", None, said, {"key": "mismatch", "say": "the legend draws that tag otherwise: ask the architect",
@@ -138,7 +208,7 @@ class Read:
                                              else ", not counted until a person answers"),
                     {"key": "mismatch", "say": "drawn thickness differs from the legend", "open": not not_asked, "tag": str(tm["tag"])})
 
-    def of(self, r: Dict[str, Any]) -> Said:
+    def _of(self, r: Dict[str, Any]) -> Said:
         from lib.plan_wall_legend import _fi
         lq = self.lq
         p, track = r.get("payload") or {}, _track(r)
@@ -176,6 +246,8 @@ class Read:
             wt, status, who = pick[0], "typed", pick[1] or "a person"
             by = (f"typed {pick[0]} by {pick[1] or 'a person'}'s answer to which wall tag {pick[0]} names "
                   f"(its leader ends where walls meet): not tagged on the drawing")
+        elif status == "untyped" and (track, sig) in self.roof:
+            note = self.roof[(track, sig)]
         elif status == "untyped" and p.get("thickness_options") and not p.get("struct_mark"):
             hit = self.thick_says.get((track, lq.thickness_key(p), sig))
             if hit:
@@ -183,10 +255,10 @@ class Read:
                 drawn = p.get("drawn_in") if p.get("drawn_in") is not None else p["thickness_options"][0]["thick_in"]
                 by = (f"{lq._inches(drawn)} walls with no tag, typed {hit[0]} by {hit[1] or 'a person'}'s answer: not tagged on "
                       f"the drawing")
-        if status == "untyped" and not p.get("thickness_options") and (track, sig) in self.thick_was:
+        if status == "untyped" and (not p.get("thickness_options") or (track, sig) in self.roof) and (track, sig) in self.thick_was:
             t_, who_ = self.thick_was[(track, sig)]
             note = (f"{who_ or 'a person'} picked type {t_} for it, which no longer counts: " +
-                    str(p.get("options_why") or p.get("why") or "it is in no question now"))
+                    str(self.roof.get((track, sig)) or p.get("options_why") or p.get("why") or "it is in no question now"))
         # A TAGGED PIECE ASKED WITH THE WALL IT IS A PART OF (lib.plan_layer_questions.tagged_in_line)
         off = p.get("legend") if p.get("legend_mismatch") and status == "typed" else None
         lined = bool(off) and lq.question_id(track, lq.mismatch_key(p)) not in (self.asked.ids | self.asked.left_out) \

@@ -264,6 +264,9 @@ def cover_of(words: Sequence[Sequence[Any]], drawings: Sequence[Dict[str, Any]],
 
 def noun(family: Any) -> str:
     f = str(family or "").upper()
+    own = f.split(" - ")[0]                     # ("WINDOW SCHEDULE - DOOR & WINDOW SCHEDULE": the table's own title, then its sheet's)
+    if ("DOOR" in own) != ("WINDOW" in own):
+        f = own
     return "door" if "DOOR" in f else "window" if "WINDOW" in f else "item"
 
 
@@ -1918,28 +1921,66 @@ BLUE = (37, 99, 235)
 FLOOR_MARGIN_PT = 150.0
 
 
+#: a tag that prints a door's width, counted by it: a green circle as a door mark has, no larger than the tag needs
+WIDTH_TAG = "door width"
+WIDTH_RING_PT = 14.0
+BESIDE_WIDTH_PT = 18.0
+
+
+def _colour_of(what: Any, family: Any, mark: Any) -> str:
+    """door, window or item: what a counted tag's circle says it is. One schedule of doors AND windows is told by its marks' letter"""
+    f = str(family or "").upper()
+    if "DOOR" in f.split(" - ")[0] and "WINDOW" in f.split(" - ")[0] and re.match(r"W(IN)?[-. ]?\d", str(mark or "").upper()):
+        return "window"
+    return noun(family) if family else str(what or "item")
+
+
+def width_tag_at(check: Optional[Dict[str, Any]], p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """the counted width tag a place a person spoke of is on, else None: that door is in the count by its width already"""
+    for t in (check or {}).get("widths") or []:
+        b = t.get("box") or [t["x"] - 9, t["y"] - 6, t["x"] + 9, t["y"] + 6]
+        if b[0] - 2 <= float(p["x"]) <= b[2] + 2 and b[1] - 2 <= float(p["y"]) <= b[3] + 2:
+            return t
+        o = p.get("box")
+        if o and o[0] <= t["x"] <= o[2] and o[1] <= t["y"] <= o[3]:
+            return t
+    # A DOOR'S MARK BESIDE ITS WIDTH IS THE SAME DOOR, and so is a tap that caught what stands beside the oval
+    if _colour_of(None, ((check or {}).get("marks") or {}).get(p.get("mark")) or p.get("mark_family"), p.get("mark")) == "door":
+        near = sorted(((t["x"] - float(p["x"])) ** 2 + (t["y"] - float(p["y"])) ** 2, i) for i, t in enumerate((check or {}).get("widths") or []))
+        if near and near[0][0] < BESIDE_WIDTH_PT ** 2:
+            return check["widths"][near[0][1]]
+    return None
+
+
 def floor_marks(groups: Sequence[Dict[str, Any]], check: Optional[Dict[str, Any]] = None
                 ) -> Tuple[List[Tuple[float, float, str]], List[Tuple[float, float]]]:
     """(counted [(x, y, noun)], not counted [(x, y)]) on one sheet, from its groups and its outline check"""
     counted: List[Tuple[float, float, str]] = []
     other: List[Tuple[float, float]] = []
+    marks = (check or {}).get("marks") or {}
     for g in groups:
+        what = _colour_of(g.get("noun"), g.get("family"), g.get("tag"))
         for s_ in g.get("read_symbols") or []:
             b = s_["box"]
-            counted.append(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, str(g.get("noun") or "item")))
+            counted.append(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, what))
         for s_ in g.get("spots") or []:
             if s_.get("answer") == YES:
-                counted.append((float(s_["x"]), float(s_["y"]), str(g.get("noun") or "item")))
+                counted.append((float(s_["x"]), float(s_["y"]), what))
             else:
                 other.append((float(s_["x"]), float(s_["y"])))
     for r in (check or {}).get("reads") or []:
         if not any(abs(r["x"] - x) < 6 and abs(r["y"] - y) < 6 for x, y, _n in counted):
-            counted.append((float(r["x"]), float(r["y"]), str(r.get("noun") or "item")))
+            counted.append((float(r["x"]), float(r["y"]), _colour_of(r.get("noun"), marks.get(r.get("mark")), r.get("mark"))))
+    # A DOOR COUNTED BY THE WIDTH PRINTED AT IT is counted: its tag has a circle like any other
+    for t in (check or {}).get("widths") or []:
+        counted.append((float(t["x"]), float(t["y"]), WIDTH_TAG))
     for p_ in (check or {}).get("places") or []:
         if p_.get("answer") == YES and p_.get("mark"):
             if any(abs(p_["x"] - x) < 2 and abs(p_["y"] - y) < 2 for x, y, _n in counted):
                 continue
-            counted.append((float(p_["x"]), float(p_["y"]), noun((check.get("marks") or {}).get(p_["mark"]) or p_.get("mark_family"))))
+            if width_tag_at(check, p_) is not None:
+                continue
+            counted.append((float(p_["x"]), float(p_["y"]), _colour_of(None, marks.get(p_["mark"]) or p_.get("mark_family"), p_["mark"])))
         elif p_.get("answer") != NO:
             other.append((float(p_["x"]), float(p_["y"])))
     return counted, other
@@ -1992,8 +2033,7 @@ def render_floor(page: Any, group: Optional[Dict[str, Any]] = None, *, width_px:
 
     # A RING MUST NEVER ENCLOSE A TAG THAT WAS NOT COUNTED: the ring shrinks to fit between two close tags (never below half
     # the gap), so the unread tag stands plainly outside any circle
-    def ring(cx, cy, colour):
-        r = FLOOR_RING_PT
+    def ring(cx, cy, colour, r=FLOOR_RING_PT):
         for ux, uy in uncounted:
             dist = ((ux - cx) ** 2 + (uy - cy) ** 2) ** 0.5
             if dist > 0.0:
@@ -2003,7 +2043,7 @@ def render_floor(page: Any, group: Optional[Dict[str, Any]] = None, *, width_px:
         for i in range(w):
             d.ellipse((x - r - i, y - r - i, x + r + i, y + r + i), outline=colour)
     for cx, cy, what in counted:
-        ring(cx, cy, BLUE if what == "window" else (22, 163, 74))
+        ring(cx, cy, BLUE if what == "window" else (22, 163, 74), WIDTH_RING_PT if what == WIDTH_TAG else FLOOR_RING_PT)
     img = Image.alpha_composite(img.convert("RGBA"), over).convert("RGB")
     buf = BytesIO()
     if plan_only:                           # a whole sheet is a large picture: line work needs few colours

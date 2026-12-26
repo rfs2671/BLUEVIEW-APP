@@ -142,7 +142,7 @@ _SHORT = {"mezzanine": "MEZZ", "bulkhead": "BULK", "basement": "BSMT"}
 
 def number_of(floor: dict) -> str:
     k = str(floor["key"])
-    return "SL-" + (f"{int(k):02d}" if k.isdigit() else _SHORT.get(k.lower(), k.upper()))
+    return "SL-" + (f"{int(k):02d}" if k.isdigit() else _SHORT.get(k.lower(), k.replace("_", " ").upper()))
 
 
 def in_plain_words(doc: dict) -> dict:

@@ -479,6 +479,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                          + typical_health(arch_only, track)
                          + plan_size_questions.census(floors_in + list(opening.get("also_read") or []), open_page,
                                                       opening_schedules, ofams, track=track, pages=pages))
+    from lib import plan_sheet_check
+    opening["health"] = plan_sheet_check.with_widths(opening["health"])
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):

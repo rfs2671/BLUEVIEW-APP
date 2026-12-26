@@ -71622,7 +71622,7 @@ async def _write_sleeve_drawing(project_id: str, docs: List[dict], failure: Opti
     run = uuid.uuid4().hex
     if docs:                                # the new rows are in before the old ones go: a screen that reads meanwhile finds one whole set
         await db[_slv.COLLECTION].insert_many([dict(d, data=Binary(d["data"]), project_id=pid, company_id=company_id, run=run, created_at=now) for d in docs])
-    await db[_slv.COLLECTION].delete_many({"project_id": pid, "run": {"$ne": run}})
+    await db[_slv.COLLECTION].delete_many({"project_id": pid, "run": {"$ne": run}, "record_type": {"$ne": _slv.R_NUMBERS}})
     return len(docs)
 
 
@@ -93017,6 +93017,7 @@ async def tap_missing_tags(project_id: str, body: SpotMissing, current_user=Depe
         check = await db[sc.COLLECTION].find_one({"_id": check["_id"], "project_id": pid}) or check
         groups = (await _floor_parts(pid, g))[0]
         circled = [(s_["x"], s_["y"], x["tag"]) for x in groups for s_ in list(x.get("read_symbols") or []) + psq._counted_yes(x)]
+        circled += [(t_["x"], t_["y"], t_["text"]) for t_ in check.get("widths") or []]      # (a door counted by its width)
         others = [dict(s_, tag=x["tag"], group=x["_id"]) for x in groups for s_ in x.get("spots") or [] if s_.get("answer") != psq.YES]
         places, said, fresh = list(check["places"]), {"added": 0, "reopened": 0, "already": 0}, []
         for x_, y_, box_ in taps:
@@ -93867,6 +93868,9 @@ async def deck_height_crop(project_id: str, question_id: str, part: str = "wall"
         needle = src.get("needle") or _deck_needle(src["quote"])
         context = src.get("context") or []
         region = src.get("region")
+        if src.get("drawn_at"):               # a floor the section draws: its own dimension, where it stands (its figure is printed elsewhere too)
+            bx = src["drawn_at"]
+            mark, region = bx, [bx[0] - 160, bx[1] - 90, bx[2] + 160, bx[3] + 90]
     else:
         region = None
         t = next((x for x in inp["types"] if x.get("page_id")), None)
@@ -95864,6 +95868,7 @@ class SleeveAnswerBody(BaseModel):
     """id: the question's. value: "yes" / "no", "all" / "none", a list of the picked places' ids, or null to ask again."""
     id: str = Field(max_length=80)
     value: Union[None, str, List[str]] = None
+    shown: Optional[str] = Field(None, max_length=40)      # what the question showed when it was answered (lib.plan_sleeve_said.shown)
 
 
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
@@ -95894,15 +95899,35 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
             if row is None:                 # a new reading came in between
                 raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
             beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
+            numbers = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_NUMBERS, "track": track})
 
             def _build():
                 held = _slv.unpack(row["data"])
-                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, project_id=pid, track=track, made_at=made_at)
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
                 return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
-            _lru_put(_SLEEVE_FLOORS, key, await asyncio.to_thread(_build), 6)
+            made_ = await asyncio.to_thread(_build)
+            await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
+            _lru_put(_SLEEVE_FLOORS, key, made_, 6)
         _SLEEVE_FLOORS.move_to_end(key)
         out.update(_SLEEVE_FLOORS[key])
     return out
+
+
+async def _sleeve_keep_numbers(pid: str, track: str, had: Optional[dict], docs: List[dict], company_id: Any) -> None:
+    """A number that is about to be shown is remembered first, so that no later answer or reading gives it to another hole (lib.plan_sleeve_numbers)."""
+    from lib import plan_sleeve_numbers as _no, plan_sleeve_store as _slv
+    from pymongo.errors import DuplicateKeyError
+    new = _no.given_by(docs, (had or {}).get("given"))
+    if not new:
+        return
+    if had is None:
+        try:
+            await db[_slv.COLLECTION].insert_one({"_id": f"sleeve_numbers:{pid}:{track}", "project_id": pid, "company_id": company_id,
+                                                  "record_type": _slv.R_NUMBERS, "track": track, "given": new})
+            return
+        except DuplicateKeyError:               # somebody else's screen was first
+            pass
+    await db[_slv.COLLECTION].update_one({"_id": f"sleeve_numbers:{pid}:{track}", "project_id": pid}, {"$push": {"given": {"$each": new}}})
 
 
 async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tuple[dict, dict]:
@@ -95981,10 +96006,13 @@ async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=De
 @api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
-    """One question of one floor answered, or asked again (null)."""
-    from lib import plan_sleeve_store as _slv
+    """One question of one floor answered, or asked again (null). An answer is about the places the screen showed: one from before the drawings were
+    read again is not taken for the places of today."""
+    from lib import plan_sleeve_said as _said, plan_sleeve_store as _slv
     _got, doc = await _sleeve_floor(project_id, floor, set)
     q = next((q for q in doc["questions"] if q["id"] == body.id and q["id"] != "hole_rule"), None)
+    if body.value is not None and body.shown and (q is None or _said.shown(q) != body.shown):
+        raise HTTPException(status_code=409, detail="This question has changed since your screen showed it. Look again and answer once more.")
     return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer(d, q, body.id, body.value, by, at, floor), current_user)
 
 

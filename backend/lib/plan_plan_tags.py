@@ -2069,6 +2069,11 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
     taken = pma.one_place_each(printed, entries, lambda e: any(math.dist(e["at"], p) <= 1.0 for p in own))
     ledger = pdl.of_sheet(found, entries, read=clear, ppi=doors.get("ppi"),
                           not_doors=sorted(other_looks), hold=doors["hold"], sizes=_one_size(rows), less=less)
+    # where every counted width tag stands (both of a pair's): the floor picture circles them, and a tap on one is a door counted
+    by_width = {it["width_in"] for it in out if it["class"] in ("width", "sliding") and it["counted"]}
+    ledger["widths"] = [{"x": round(x, 1), "y": round(y, 1), "text": printed_as[v],
+                         **({"box": [round(b, 1) for b in outline[(x, y)]]} if outline.get((x, y)) else {})}
+                        for v in sorted(widths) if v in by_width for x, y in widths[v]]
     if ledger["read"]:
         out += marks_in_two_widths(found, sorted({e["row"][1] for e in entries if e["row"][0] == "mark"}))
     # A DOOR WHOSE TAG IS COUNTED NOWHERE is named: its mark was not settled, and the door is drawn all the same

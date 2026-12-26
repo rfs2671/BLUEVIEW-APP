@@ -261,7 +261,7 @@ _HOLE_BEFORE, _HOLE_AFTER = re.compile(rf"(?<![A-Z0-9.&]){_HOLE}(?:\s*(?:WIDTH|S
 #: what else on a plan has a width of its own. A word of a door after it makes it a door's again: 30" SHOWER DOOR
 _THING = (r"(?:RANGE|STOVE|OVEN|COOK-?TOP|HOOD|D/?W|DISH-?WASHER|REF|REFR|REFRIG|REFRIGERATOR|FRIDGE|FREEZER|MICROWAVE|SINK|LAV|LAVATORY|VANITY|TUB|BATH-?TUB|SHOWER|SHWR|W/D|WASHER|DRYER|CAB|CABS|CABINETS?"
           r"|COUNTER|COUNTER-?TOP|SHELF|SHELVES|SHELVING|WINDOWS?|WIN|WDW|DUCTS?|BEAMS?|COLUMN|SOFFIT|ACCESS\s+PANEL|A\.P|ELEC\.?\s+PANEL|(?:GRAB|TOWEL)\s+BAR|TV|DRAIN|PIPE|RADIATOR|HEATER|PTAC|GUARD"
-          r"|PAN|MIRROR|BENCH|DESK|TABLE|PLANTER|HATCH|CORRIDOR|TURNING)(?![A-Z0-9/])\.?(?!\s*(?:DOORS?|DR)\b)")
+          r"|PAN|MIRROR|BENCH|DESK|TABLE|PLANTER|HATCH|CORRIDOR|TURNING|ADJUST(?:ABLE)?)(?![A-Z0-9/])\.?(?!\s*(?:DOORS?|DR)\b)")
 _THING_BEFORE = re.compile(rf"(?<![A-Z0-9/.]){_THING}\s*[:=,-]?\s*$")
 _THING_AFTER = re.compile(rf"^\s*(?:(?!(?:DOORS?|DR|LEAF|WIDE|CLR|CLEAR|MIN|MAX|AT|TO|FROM|BY|NEAR|FOR|IN|OF|THE|W)\b)[A-Z][A-Z./-]*\s+){{0,2}}{_THING}")
 #: words that may say a radius or a level, or a rating, a right hand or an electric door: such a figure is a width only at a leaf drawn so

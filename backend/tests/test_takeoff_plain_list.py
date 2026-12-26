@@ -35,7 +35,8 @@ def _takeoff(with_height=True):
     p2b = TS.wall("w3", "P2", 12.0, track="post_co", sheet="A-101.00", page="pg2")
     # w2: no tag reaches it, so it counts on its own line, "Walls, type not shown" (2026-12-23). w4: ambiguous between two
     # types, so it is left out and named on the red line
-    walls = [p2, p2b, TS.wall("w2", None, 5.0, status="untyped"), TS.wall("w4", None, 4.0, status="ambiguous")]
+    walls = [p2, p2b, TS.wall("w2", None, 5.0, status="untyped", pieces=[[100.0, 400.0, 190.0, 416.0]]),
+             TS.wall("w4", None, 4.0, status="ambiguous", pieces=[[100.0, 600.0, 172.0, 616.0]])]
     recs = list(T5._world()) + [TS.opening("B", [244.0, 100.0, 298.0, 160.0])]
     return X.build(recs, T5.AREAS, T5.SOURCES, [], light_rows=[], wall_rows=walls,
                    stack_rows=[TS.stack("S-2"), TS.stack("S-2", track="post_co"), TS.stack("V-1", findings=["x"])],

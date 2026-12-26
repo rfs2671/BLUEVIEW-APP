@@ -3981,6 +3981,8 @@ def tag_outline_at(page, x: float, y: float, miss: float = 6.0) -> Optional[Tupl
     for layer in sorted(layers):
         every += _stroke_outlines_on(page, layer)
     got = []
+    # THE TEXT UNDER THE FINGER IS THE ONE MEANT: an outline beside it that does not hold it (a sign's box) is another thing's
+    on = [w for w in words if w[1] - 1 <= x <= w[3] + 1 and w[2] - 1 <= y <= w[4] + 1 and str(w[0]).strip()]
     for o in every:
         r = o["rect"]
         off = max(r[0] - x, x - r[2], r[1] - y, y - r[3], 0.0)
@@ -3988,6 +3990,9 @@ def tag_outline_at(page, x: float, y: float, miss: float = 6.0) -> Optional[Tupl
             got.append((off, o["w"] * o["h"], o))
     for _off, _area, o in sorted(got, key=lambda t: t[:2]):
         if words_inside(words, o) or drawn_letters(page, o):
+            if _off > 0 and on and not any(w in on for w in words_inside(words, o)):
+                b = (min(w[1] for w in on) - 3, min(w[2] for w in on) - 3, max(w[3] for w in on) + 3, max(w[4] for w in on) + 3)
+                return b if max(b[2] - b[0], b[3] - b[1]) <= 60.0 else None
             return tuple(o["rect"])
     return None
 
