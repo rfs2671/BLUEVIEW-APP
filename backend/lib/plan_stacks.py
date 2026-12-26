@@ -3003,7 +3003,6 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         # a sheet whose place only its sisters can settle waits until every pair on its plan is read (plan_align.by_sisters)
         todo = [(p, a, off, None) for p, a, off in list(pr["pairs"]) + [(p, a, None) for p, a in pr["below_slab"]]]
         on_plan: Dict[str, List[dict]] = {}
-        plan: Dict[str, Any] = {}                   # the architect's plan of the last pair, as it was read: many plumbing sheets lie on one plan
         for p, a, off, reg in todo:
             waited = reg is not None
             got_p = located[str(p["page_id"])]
@@ -3015,31 +3014,21 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 tagless.add(id(p))
                 rows.append(sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag"))
             try:
-                if plan.get("of") is not a or id(p) in pr["views"]:
-                    A = arch_pg = None
-                    plan.clear()                    # one plan at a time is held
-                    arch_pg = open_page(a)
-                    if id(p) in pr["views"]:       # several drawings on the sheet: the one captioned for this level
-                        from lib.plan_sheet_roles import MaskedPage
-                        arch_pg = MaskedPage(arch_pg, *pr["views"][id(p)])
-                    # register_offset reads the two sheets' corners and nothing
-                    # else: the text of a page is its own 30 s parse, so it is
-                    # read only for the sheet that is placed on (below)
-                    A = load_sheet(_DrawingOnly(arch_pg))
-                    if isinstance(A, dict):
-                        A.update(name=str(a.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(arch_pg), _features={})
-                        if id(p) not in pr["views"]:
-                            plan.update(of=a, page=arch_pg, sheet=A)
-                else:
-                    arch_pg, A = plan["page"], plan["sheet"]
-                if isinstance(A, dict):
-                    A = dict(A)                     # the words are added below for this pair's space only
+                arch_pg = open_page(a)
+                if id(p) in pr["views"]:           # several drawings on the sheet: the one captioned for this level
+                    from lib.plan_sheet_roles import MaskedPage
+                    arch_pg = MaskedPage(arch_pg, *pr["views"][id(p)])
+                # register_offset reads the two sheets' corners and nothing
+                # else: the text of a page is its own 30 s parse, so it is
+                # read only for the sheet that is placed on (below)
+                A = load_sheet(_DrawingOnly(arch_pg))
                 other_pg = open_page(p)
                 O = load_sheet(_DrawingOnly(other_pg))
                 if lv and isinstance(O, dict):
                     O["below_slab"] = True
-                if isinstance(O, dict):
-                    O.update(name=str(p.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(other_pg))
+                for sh, pg, row in ((A, arch_pg, a), (O, other_pg, p)):
+                    if isinstance(sh, dict):
+                        sh.update(name=str(row.get("sheet_number") or "a sheet"), pt_per_in=_scale_of(pg))
                 if waited:
                     reg = AL.by_sisters(reg, on_plan.get(str(a.get("page_id")), ()))
                     ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
@@ -3071,9 +3060,7 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                 if ok and place and tags and not lv:
                     A["words"] = list(arch_pg.words)
                     try:
-                        placed = plan.get("placed") or _membership(arch_pg, A, door_inches)
-                        if plan:
-                            plan["placed"] = placed
+                        placed = _membership(arch_pg, A, door_inches)
                     except Exception as e_m:
                         # NAMING THE SPACE IS NOT PLACING THE STACK: a plan whose legend gives
                         # no wall type (Baily's roof plan) cannot build its room map, but the
