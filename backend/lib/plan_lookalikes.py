@@ -15,7 +15,8 @@ The first is one of a closed list:
            whose leader runs to a door.
 
 A SUM ("W1: 60 x 60 = 25 SF") is a third thing: it is a sum, and no outline is drawn round the mark where every tag of its
-family has one. Those two facts need no opening looked for, so they stand on a plan with no layers too, and at a window.
+family has one. Those two facts need no opening looked for, so they stand on a plan with no layers too, and at a window. So is
+a ROW OF A RULED TABLE under a heading such as TAG or MARK: the grid and its heading say what it is, and no outline is round it.
 
 One fact alone asks. What the set's legend calls a shape is only a better word for the first fact, never a second one; but
 where the symbol also stands on that very thing's own layer (the legend shows the shape as a WALL tag, and the drafter put
@@ -332,6 +333,30 @@ def is_a_sum(line, x: float) -> bool:
     return bool(eq) and bool(re.search(r"\d", before)) and bool(re.match(r"\s*[\d.,]+", after))
 
 
+#: a column under one of these holds marks, and none of them is a word a plan writes in a room
+MARK_HEADS = frozenset({"TAG", "TAGS", "MARK", "MARKS", "MK", "TYPE", "SYMBOL", "SYM", "SYMB"})
+
+
+def headed_row(page, x: float, y: float) -> Optional[str]:
+    """the heading of the column the place stands in, when it is a cell of a ruled table whose rows go on beside it
+    (lib.plan_tag_symbols.proven_regions, the ruled ones alone), else None"""
+    from lib import plan_tag_symbols as pts
+    regions = getattr(page, "_ruled_tables", None)
+    if regions is None:
+        try:
+            regions = [r for r in pts.proven_schedule_regions(page) if r["proof"] == "rules"]
+        except Exception:                              # (a page whose words cannot be framed proves nothing)
+            regions = []
+        try:
+            page._ruled_tables = regions
+        except AttributeError:
+            pass
+    for r in regions:
+        if pts._norm_word(r["head"]) in MARK_HEADS and r["x0"] <= x <= r["x1"] and any(abs((c[1][2] + c[1][4]) / 2 - y) <= 3.0 for c in r["cells"]):
+            return str(r["head"]).upper().strip(" .:")
+    return None
+
+
 def leads_to_opening(page, segs, line) -> bool:
     """a leader runs from this line of words to a door or window: a stroke with one end at the words and the other at one"""
     from lib import plan_drawn_openings as pdo
@@ -373,6 +398,9 @@ def proof(page, t: str, x: float, y: float, family: str, shapes, reach: Optional
     if mine and o is None and is_a_sum(line, x):
         return {"kind": "note", "why": f"It's the start of a sum (\"{' '.join(str(w[0]) for w in line)[:80]}\"), not a {it} tag. "
                                        f"No tag is drawn round it, and every {it} tag on this set has one."}
+    if mine and o is None and (head := headed_row(page, x, y)):
+        return {"kind": "table", "why": f"It's a row of a ruled table on the sheet, in the column headed {head}, not a {it} tag. "
+                                        f"No tag is drawn round it, and every {it} tag on this set has one."}
     # THE SECOND FACT, for every other first one: no door or window is drawn within a real tag's reach
     if not no_opening(segs, x, y, reach or own_reach, (o or {}).get("rect")):
         return None

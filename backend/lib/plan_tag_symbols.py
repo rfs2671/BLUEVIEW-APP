@@ -498,6 +498,39 @@ def _touching(cells, e):
     return out
 
 
+def _drawn_extent(wb: WordBox, inked) -> Optional[WordBox]:
+    """THE WORD WHERE ITS LETTERS ARE DRAWN. A drawing that sets its letters as outlines carries the text beside them in a stand-in font, and the box of that
+    text may run past the last letter by a third of the word: a tag's own ring then does not go round it. The letters are the word's when there is one
+    filled shape for each of its characters, in its line and within its box, and nothing else dark stands there; else None."""
+    text, x0, y0, x1, y1 = str(wb[0]), *wb[1:5]
+    if not text or " " in text:
+        return None
+    flat = x1 - x0 >= y1 - y0
+    here = []
+    for ix in range(int((x0 - 2) // 20), int((x1 + 2) // 20) + 1):
+        for iy in range(int((y0 - 2) // 20), int((y1 + 2) // 20) + 1):
+            for r in inked.get((ix, iy), ()):
+                if r not in here and x0 - 1.5 <= r[0] and r[2] <= x1 + 1.5 and y0 - 1.5 <= r[1] and r[3] <= y1 + 1.5:
+                    here.append(r)
+    if len(here) != len(text):
+        return None
+    here.sort(key=lambda r: r[0] if flat else r[1])
+    if any((b[0] if flat else b[1]) < (a[2] if flat else a[3]) - 1.0 for a, b in zip(here, here[1:])):
+        return None                                     # one over another: not the letters of one line
+    bx = (min(r[0] for r in here), min(r[1] for r in here), max(r[2] for r in here), max(r[3] for r in here))
+    return (wb[0], *bx, *wb[5:])
+
+
+def _inked(drawings) -> Dict[Tuple[int, int], List[Tuple[float, float, float, float]]]:
+    """The filled dark shapes no larger than a letter, by the cell of 20 pt their middle is in."""
+    out: Dict[Tuple[int, int], List[Tuple[float, float, float, float]]] = {}
+    for d in drawings:
+        r = d.get("rect")
+        if r and d.get("filled") and _is_dark(d.get("colour")) and 0.3 <= max(r[2] - r[0], r[3] - r[1]) <= 20.0:
+            out.setdefault((int((r[0] + r[2]) / 2 // 20), int((r[1] + r[3]) / 2 // 20)), []).append(tuple(r))
+    return out
+
+
 def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
     """Symbols drawn as several dark pieces whose ends meet: the connected
     pieces around a label word, when together they enclose the word's whole
@@ -535,6 +568,7 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
             for iy in range(int(r[1] // 20), int(r[3] // 20) + 1):
                 grid.setdefault((ix, iy), []).append(k)
     out: List[Dict[str, Any]] = []
+    inked = None
     for wb in words:
         x0, y0, x1, y1 = wb[1], wb[2], wb[3], wb[4]
         near = set()
@@ -552,6 +586,11 @@ def _ring_symbols(drawings, words) -> List[Dict[str, Any]]:
             tight = [k for k in near if pieces[k]["r"][0] >= x0 - TIGHT_PT and pieces[k]["r"][2] <= x1 + TIGHT_PT
                      and pieces[k]["r"][1] >= y0 - TIGHT_PT and pieces[k]["r"][3] <= y1 + TIGHT_PT]
             got = _ring_of(pieces, tight, wb, allw, seen_boxes, closed=True) if len(tight) >= 2 else None
+            if got is None and len(tight) >= 2 and _tag_like(wb[0]):
+                inked = _inked(drawings) if inked is None else inked
+                drawn = _drawn_extent(wb, inked)
+                if drawn is not None:
+                    got = _ring_of(pieces, tight, drawn, allw, seen_boxes, closed=True)
         if got:
             out.append(got)
     return out
