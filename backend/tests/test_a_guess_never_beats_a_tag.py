@@ -208,6 +208,18 @@ class ADoorNoWiderThanTheSchedulesIsStillAGuess(unittest.TestCase):
             self.assertEqual((len(set(run_of)), len(js)), (want, 3 - want), (windows, tags))
 
 
+    def test_a_tag_that_names_the_wrap_between_two_pieces_says_nothing_of_them(self):
+        # layered set A: tag 5 names the wrap of a column in the middle of a line tagged 2 past a door
+        from lib import plan_walls as pw
+        pieces = [pw.Piece("h", 0, 9, a, b, 0, False) for a, b in ((0, 100), (150, 190), (230, 300))]
+        # (and a loose tag of the wall's own type agrees with it, whichever wall it names)
+        for x, state, want, text in ((210, "named", 1, "5"), (210, "unattached", 2, "5"), (210, "unknown", 2, "5"),
+                                     (170, "named", 2, "5"), (170, "unattached", 1, "2")):
+            run_of, js = [0, 0, 0], [(0, 1, "opening", 33.0), (1, 2, "one face continues", 27.0)]
+            pw.part_at_doorways(pieces, run_of, js, {0: [(50, "2")]}, [(text, [(x, -4, x, 13)], state)], [])
+            self.assertEqual((len(set(run_of)), len(js)), (want, 3 - want), (x, state, text))
+
+
 # ── 2. the T: one question, both walls ───────────────────────────────────────────────────────────────────────────────
 
 LEG = ("A-102", 37, LG.entry("2", "INTERIOR PARTITION", 100, 100, ["(1 HOUR RATED)"], side_dims=['6"'])
