@@ -143,8 +143,9 @@ _NAME_ONLY = re.compile(r"[A-Z0-9][A-Z0-9.&/\-]*(?:\s+[A-Z0-9][A-Z0-9.&/\-]*)*")
 LEVEL_FORM_QUERY = (r"\(\s*[+\-]\s*(\|\s*)?\d+\s*'\s*-\s*\d+|"
                     r"^\s*[+\-]?\s*\d{2,4}\.\d{3}\s*'?\s*$|"
                     r"^\s*EL\.?\s*\d{1,4}\.\d{2,3}\s*'\s*$")
-#: the other rows of a page that prints "EL." marks: its level names and its dimension strings
-POSITIONAL_CONTEXT_QUERY = r"^\s*(\d{1,3}'\s*-\s*\d{1,2}\"|[A-Z0-9][A-Z0-9 .&/\-]{0,30})\s*$"
+#: the other rows of a page that prints "EL." marks: its level names and its dimension strings (a name in capitals or not, "2nd FLOOR",
+#: as positional_marks reads it)
+POSITIONAL_CONTEXT_QUERY = r"^\s*(\d{1,3}'\s*-\s*\d{1,2}\"|[A-Za-z0-9][A-Za-z0-9 .&/\-]{0,30})\s*$"
 _EL_ONLY = re.compile(r"\s*EL\.?\s*(?P<e>\d{1,4}\.\d{2,3})\s*'\s*")
 _DIM_ONLY = re.compile(r"\s*(?P<ft>\d{1,3})'\s*-\s*(?P<in>\d{1,2})\"\s*")
 #: how far the elevation is printed under its level's name, and how far to the side
