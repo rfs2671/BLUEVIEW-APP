@@ -480,6 +480,13 @@ ok(M.plainReason('zork the quux: frobnicated 3 rows of glyph track') === M.FALLB
   && !/zork|frobnic|glyph|rows/.test(M.plainReason('zork the quux: frobnicated 3 rows of glyph track')), 'an unknown reason gets the safe plain sentence, never its own words');
 const OTHER = 'S-9.00: the structure of roof is not used, because the walls of that drawing lie in the architect\'s walls, but most of the building drawn behind them is not the one on the architect\'s plan, so it may show another version of this floor';
 ok(M.plainReason(OTHER).includes('The structure of the roof is not compared or drawn: S-9 does not match') && !/could not be matched/.test(M.plainReason(OTHER)), 'a drawing of another version is not said to be out of place');
+// The floor plans are pictures: said once, with the one thing that helps, and never as "Not ready yet" (backend lib/plan_empty).
+for (const [raw, which] of [
+  ["Nothing could be built. On the architect's floor plans (A-1 (p9), A-2 and 3 more) the walls are a picture, not drawn lines, so the app cannot measure them. Ask the architect for it.", 'plans (A-1 (p9), A-2 and 3 more)'],
+  ["Filed set: Nothing could be built. On the architect's floor plan (A-1) the walls are a picture, not drawn lines, so the app cannot measure them.", 'plan (A-1)']]) {
+  const p = M.permanentReason(raw);
+  ok(p && p.why === `On the architect's floor ${which} the walls are a picture, not drawn lines, so the app cannot measure them.` && /^Ask the architect for the PDF exported straight/.test(p.next), `walls that are a picture: ${which}`);
+}
 const NO3D = M.permanentReason(`Filed set: no level marks with elevations could be read in the project's drawings; ${OTHER}`);
 ok(/elevation of two floors/.test(NO3D.why) && /structure of the roof is not compared or drawn/.test(NO3D.why), 'a building that cannot be drawn still names the structure that was left out');
 ok(M.plainReason('') === '' && M.plainReason(null) === '', 'no reason, no sentence');
