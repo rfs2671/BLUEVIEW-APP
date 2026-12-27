@@ -213,6 +213,30 @@ class WhenItDoesNotGoWell(_Run):
         self.assertEqual(waits["state"], "waiting")
         self.assertEqual((over["state"], over["words"]), ("stopped", "Some files were not sent"))
 
+    def test_the_hours_between_two_uploads_are_no_work_done(self):
+        """An upload that broke off at night, sent again in the morning: the bar stood at 55% with the first sheets being opened, for the
+        line was taken to have carried those files all night (2026-12-27)."""
+        bars = {}
+        for hours in (0, 10):
+            db, pids = _world()
+            pid = pids["co-a"][0]
+
+            async def go(c):
+                both = [{"name": "AR.pdf", "size": 40 * MB}, {"name": "ST.pdf", "size": 40 * MB}]
+                await self.say(c, pid, [{**f, "sent": 20 * MB} for f in both], read_after=True)
+                up = self.run_doc(db, pid)["upload"]
+                for k in ("since", "seen_at"):
+                    up[k] = up[k] - timedelta(hours=hours)
+                await self.say(c, pid, [{**f, "sent": f["size"]} for f in both], read_after=True)
+                for f in both:
+                    await self.file(db, pid, f["name"], pages=60)
+                await H.tick()
+                return await self.bar(c, pid)
+            bars[hours] = self.drive(db, go)
+        self.assertEqual(bars[10]["words"], bars[0]["words"])
+        self.assertLess(bars[10]["bar"], .2, bars)
+        self.assertAlmostEqual(bars[10]["bar"], bars[0]["bar"], delta=.02)
+
     def test_drawings_that_cannot_be_read_say_why(self):
         db, pids = _world()
         pid = pids["co-a"][0]
