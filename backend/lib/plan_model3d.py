@@ -1129,7 +1129,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     base_ppf_set = page_ppf.get(str(base.get("page_id")), set())
     base_ppf = next(iter(base_ppf_set)) if len(base_ppf_set) == 1 else None
     if base_ppf is None:
-        res["reason"] = (f"the base plan {base.get('sheet_number')} has no single scale proven against the drawing: "
+        from lib import plan_empty
+        res["reason"] = plan_empty.picture_model(wall_rows) or (f"the base plan {base.get('sheet_number')} has no single scale proven against the drawing: "
                          "no wall is read on it, and no stair read on it was checked against the drawing's own "
                          "dimensions at one printed scale, so no length can be stated in feet")
         return res
@@ -2109,7 +2110,9 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
     why = []
     for t, m in models.items():
         if m["status"] != "ready":
-            why.append(f"{m['label']}: {m['reason']}")
+            # already a whole sentence for the reader: shown as it is where it is the only thing to say (planTools.js ALREADY_PLAIN)
+            alone = len(models) == 1 and not m.get("unfit") and str(m["reason"]).startswith("Nothing could be built")
+            why.append(m["reason"] if alone else f"{m['label']}: {m['reason']}")
             why += m.get("unfit") or []
             continue
         tracks.append({"track": t, "label": m["label"],

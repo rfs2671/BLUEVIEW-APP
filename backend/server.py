@@ -96905,9 +96905,15 @@ async def _clash_stored(project_id: str) -> dict:
 async def _clash_payload(project_id: str) -> dict:
     """The stored clash list as the route contract's JSON, with every sheet not read named (lib.plan_set_health: they
     follow the drawings, so they are asked for at each request). Shared between requests: never changed by a caller."""
-    from lib import plan_set_health as _health
+    from lib import plan_empty as _pe, plan_set_health as _health
     stored, unread = await asyncio.gather(_clash_stored(project_id), _sheet_not_read_items(project_id))
-    return _health.add_to_clash(stored["payload"], unread)
+    out = _health.add_to_clash(stored["payload"], unread)
+    if out.get("status") == "ready":
+        return out
+    from lib.plan_walls import COLLECTION as WALLS
+    seen = {"project_id": str(project_id), "$or": [{"payload.picture": True}, {"payload.kind": "wall"}]}
+    return _pe.picture_clash(out, await db[WALLS].find(seen, {"_id": 0, "sheet_number": 1, "sheet_title": 1, "page_number": 1,
+                                                              "payload.kind": 1, "payload.picture": 1}).to_list(2000))
 
 
 def _clash_body(payload: dict) -> bytes:
