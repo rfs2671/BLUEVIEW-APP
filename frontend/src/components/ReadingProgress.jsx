@@ -1,24 +1,84 @@
-import React from 'react';
-import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
-import { AlertTriangle, Check } from 'lucide-react-native';
+import React, { useEffect } from 'react';
+import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { AlertTriangle, Check, Upload } from 'lucide-react-native';
 import { GlassCard } from './GlassCard';
 import { IconTile, PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { LONGEST_WORD, wordColumn } from '../styles/wordWidth';
-import { progressView } from '../utils/readingProgress';
+import { isLive, notArrived, progressView, sendingView } from '../utils/readingProgress';
+import { forgetLost } from '../utils/setSending';
+import useSendingHere from '../hooks/useSendingHere';
 
 // THE progress of a set of drawings, the same on every screen that shows it (Files, Takeoff & Model): what is done
 // now in plain words, how much of the work is behind, how long is left as a RANGE with the time on the clock, what
 // moved it and why, the steps, and when each result can be opened. It draws what readingProgress.progressView says
 // and nothing else. Every word is 16 points or more. `onOpen` (Files) leads to the results; `sending`: this screen is sending files.
-export default function ReadingProgress({ run, job, onOpen, sending }) {
+// While THIS phone sends, the bar is the bytes sent. When files did not arrive and nobody sends them there is no bar at all: what is
+// missing, and one button. `onUpload`: the file picker (Files); null = this person may not upload; not given = the button leads to Files.
+export default function ReadingProgress({ run, job, onOpen, sending, onUpload, mayRead }) {
   const { colors } = useTheme();
+  const router = useRouter();
+  const { id } = useLocalSearchParams();
+  const here = useSendingHere(id);
+  const going = sendingView(here, Platform.OS === 'web');
+  const lost = sending ? null : notArrived(run, here);
+  const seen = isLive(run) && !run.sending;                  // the server has looked: from here on it says what is missing
+  useEffect(() => { if (seen) forgetLost(id); }, [seen, id]);
   const view = progressView(run, job, sending);
   const ink = { color: colors.text.primary };
   const soft = { color: colors.text.secondary };
   const stopped = view.state === 'stopped' || view.gaps;
   const openable = view.state === 'done' || view.parts.some((p) => p.ready);
+  const bar = (pct, what) => (
+    <View style={styles.barRow}>
+      <View
+        accessibilityRole="progressbar"
+        accessibilityLabel={what}
+        accessibilityValue={pct == null ? { text: 'Working' } : { min: 0, max: 100, now: pct }}
+        style={[styles.track, { backgroundColor: colors.border.medium }]}
+      >
+        {pct == null ? null : <View style={[styles.fill, { width: `${Math.max(pct, 2)}%`, backgroundColor: colors.primary }]} />}
+      </View>
+      {pct == null ? null : <Text style={[styles.pct, ink]}>{`${pct}%`}</Text>}
+    </View>
+  );
+  if (going) {
+    return (
+      <GlassCard style={styles.gap} contentStyle={styles.card} hoverEffect={false}>
+        <View style={styles.top}>
+          <IconTile size={56}>{(c) => <Upload size={28} color={c} />}</IconTile>
+          <View style={styles.grow} accessibilityLiveRegion="polite">
+            <Text style={[styles.title, ink]}>{going.title}</Text>
+          </View>
+        </View>
+        {bar(going.pct, 'How much of the files is sent')}
+        {going.line ? <Text style={[styles.body, ink]}>{going.line}</Text> : null}
+        <Text style={[styles.leave, ink]}>{going.keep}</Text>
+      </GlassCard>
+    );
+  }
+  if (lost) {
+    return (
+      <GlassCard style={styles.gap} contentStyle={styles.card} hoverEffect={false}>
+        <View style={styles.top}>
+          <IconTile size={56} tone="warn">{(c) => <AlertTriangle size={28} color={c} />}</IconTile>
+          <View style={styles.grow} accessibilityLiveRegion="polite">
+            <Text style={[styles.title, ink]}>{lost.title}</Text>
+          </View>
+        </View>
+        <Text style={[styles.body, ink]}>{lost.line}</Text>
+        <View>
+          {lost.names.map((n, i) => <Text key={`${i}${n}`} style={[styles.body, soft]}>{n}</Text>)}
+          {lost.more ? <Text style={[styles.body, soft]}>{lost.more}</Text> : null}
+        </View>
+        {onUpload === null ? <Text style={[styles.leave, ink]}>Ask a company admin to upload again.</Text>
+          : <PlanButton big variant="primary" title={lost.again} onPress={onUpload || (() => router.push(`/projects/${id}/files`))} />}
+        {lost.someHere && mayRead && onOpen ? <PlanButton variant="plain" title="Read only what is here" onPress={onOpen} /> : null}
+      </GlassCard>
+    );
+  }
   return (
     <GlassCard style={styles.gap} contentStyle={styles.card} hoverEffect={false}>
       <View style={styles.top}>
@@ -33,19 +93,7 @@ export default function ReadingProgress({ run, job, onOpen, sending }) {
         </View>
       </View>
 
-      {view.live ? (
-        <View style={styles.barRow}>
-          <View
-            accessibilityRole="progressbar"
-            accessibilityLabel="How much of the work is done"
-            accessibilityValue={view.pct == null ? { text: 'Working' } : { min: 0, max: 100, now: view.pct }}
-            style={[styles.track, { backgroundColor: colors.border.medium }]}
-          >
-            {view.pct == null ? null : <View style={[styles.fill, { width: `${Math.max(view.pct, 2)}%`, backgroundColor: colors.primary }]} />}
-          </View>
-          {view.pct == null ? null : <Text style={[styles.pct, ink]}>{`${view.pct}%`}</Text>}
-        </View>
-      ) : null}
+      {view.live ? bar(view.pct, 'How much of the work is done') : null}
 
       {view.needsLine ? (
         <View style={styles.needs} accessibilityLiveRegion="polite">
@@ -110,7 +158,8 @@ const styles = StyleSheet.create({
   gap: { marginBottom: spacing.md },
   card: { padding: spacing.lg, gap: spacing.md },
   top: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
-  grow: wordColumn(150),
+  // a phone does not know the width of a word: 140 fits beside the icon at 320 points and goes under it where it does not
+  grow: { ...wordColumn(140), ...(Platform.OS === 'web' ? null : { minWidth: 140 }) },
   title: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.3 },
   step: { fontSize: 20, lineHeight: 28, fontWeight: '700', marginTop: 4 },
   body: { fontSize: 18, lineHeight: 27, marginTop: 2 },

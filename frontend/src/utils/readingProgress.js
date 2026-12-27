@@ -95,6 +95,47 @@ export function readAfterChoice({ on, choice, readBefore, asked }) {
   return { known: true, hint: 'Off: every sheet is kept and can be searched. You start the reading in Takeoff & Model.' };
 }
 
+const NAMES_SHOWN = 3;
+
+/**
+ * Files that were sent and are not here, and that nobody is sending now: { title, line, names, more, again, someHere }, else null.
+ * There is no bar then: nothing goes on until a person sends them. `here`: setSending.sendingHere, what THIS phone sends or left
+ * behind; that counts until the server has looked for itself.
+ */
+export function notArrived(run, here) {
+  if (here && here.files) return null;
+  const r = run && typeof run === 'object' ? run : null;
+  const missing = r && Array.isArray(r.missing) ? r.missing : [];
+  // the server has not looked since: it still thinks that they are coming
+  const unseen = !isLive(r) || (r.state === 'working' && (r.sending || (r.step === 'send' && !missing.length)));
+  const waits = r && !r.sending && (r.state === 'waiting' || (r.state === 'working' && r.needs_you) || (r.state === 'stopped' && (/not sent/.test(r.words || '') || r.files_here === 0)));
+  const left = here && here.lost;
+  const names = (unseen && left && left.length ? left : waits && missing) || [];
+  if (!names.length) return null;
+  const one = names.length === 1;
+  const someHere = !!r && Number(r.files_here) > 0;
+  return {
+    title: one ? '1 file did not arrive' : `${names.length} files did not arrive`,
+    line: someHere ? `The upload stopped before it finished. The lists and the 3D building wait for ${one ? 'it' : 'them'}.`
+      : 'Nothing is being read yet. The upload stopped before it finished.',
+    names: names.slice(0, NAMES_SHOWN),
+    more: names.length > NAMES_SHOWN ? `and ${names.length - NAMES_SHOWN} more` : '',
+    again: one ? 'Upload it again' : 'Upload them again',
+    someHere,
+  };
+}
+
+/** While this phone sends: { title, pct, line, keep }, else null. `page`: in a browser. */
+export function sendingView(here, page) {
+  if (!here || !here.files) return null;
+  return {
+    title: here.files === 1 ? 'Sending 1 file' : `Sending ${here.now} of ${here.files} files`,
+    pct: here.pct,
+    line: here.again ? 'The connection dropped. It is sent again by itself.' : '',
+    keep: `Keep ${page ? 'this page' : 'the app'} open until ${here.files === 1 ? 'the file is' : 'all files are'} sent.`,
+  };
+}
+
 /** "Ready between 3:40 and 4:05 PM" for one result of the run ('sheets' | 'results' | 'questions'), '' when it is there or not known. */
 export function partWhen(run, key) {
   const p = isLive(run) && Array.isArray(run.parts) ? run.parts.find((x) => x.key === key) : null;
