@@ -2770,7 +2770,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
           if (route === '/projects/p1/plan-questions?pt=making' && /Nothing to ask/.test(t)) errors.push('the questions screen says there is nothing to ask while the drawings are read');
-          if (PHONE && /plan-questions/.test(route)) {
+          if (PHONE && /plan-questions\?pt=changed/.test(route)) {     // while the drawings are read there is no picture yet
             // the notice does not push the picture off the first screen: nobody answers about a drawing he has to look for
             await page.waitForTimeout(1500);
             const g = await page.evaluate(() => {
