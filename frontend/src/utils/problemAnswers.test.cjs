@@ -123,6 +123,18 @@ const good = (p) => ({ answers: Object.fromEntries(p.items.map((i) => [i.id, { r
     ok(t.length === 2 && t[0].words === '2 places: x' && t[0].ids.join() === 'a,b' && t[1].words === 'y', 'one tap that came second at many places is told once');
   }
   ok(/This is one of the \$\{item\.places\.length\} places/.test(SCREEN), 'a line of several places shows one of them over its question');
+  // ── a line of more places than the server takes at once ──
+  {
+    const sent = []; let settled = 0;
+    const s = A.makeSayer({ send: async (p) => { sent.push(p); return { answers: Object.fromEntries(p.items.map((x) => [x.id, { answer: p.answer, rev: 1, mine: true, words: 'x' }])), conflicts: {} }; }, onSettled: () => { settled += 1; } });
+    const many = Array.from({ length: 1201 }, (_, n) => place(`m${n}`));
+    await s.wake(); s.say(many, { answer: 'real_problem' });
+    ok(many.every((x) => A.isAnswered(s.now(), x)), 'all 1,201 places read as answered at once');
+    await until(() => settled);
+    eq(sent.map((p) => p.items.length), [500, 500, 201], 'they go in parts the server takes');
+    eq([new Set(sent.flatMap((p) => p.items.map((x) => x.id))).size, settled, s.waiting()], [1201, 1, 0], 'every place once, and the list is asked for again once');
+    ok(new RegExp(`class ClashAnswer\\(BaseModel\\):\\s+items: List\\[ClashAnswerPlace\\] = Field\\(min_length=1, max_length=${A.AT_ONCE}\\)`).test(read('../backend/server.py')), 'the server takes that many');
+  }
   // ── the last visit ──
   const prev = L.showLast(null, { data: { status: 'ready', items: [1], answers: {}, summary: { headline: 'x' } }, at: 5 });
   ok(!L.showFresh(prev, { status: 'ready', items: [1], answers: { a: { rev: 1 } }, answers_kept: [], summary: { headline: 'x', answered_line: '1' } }).changed, 'an answer is not a change of the drawings\' list');

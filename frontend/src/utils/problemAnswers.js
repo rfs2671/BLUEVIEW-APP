@@ -102,6 +102,7 @@ export const placeSent = (i, said) => {
 
 // ── the taps on their way ───────────────────────────────────────────────────
 const RETRY_MS = 10000;
+export const AT_ONCE = 500;         // ClashAnswer.items, max_length (server.py)
 const NOT_SAVED = 'Your last answer was not saved. Answer it again.';
 
 /**
@@ -167,7 +168,10 @@ export function makeSayer({ send, keep, onChange = () => {}, onSettled = () => {
     say(items, { answer = null, note = null, undo = false, back = null } = {}) {
       const list = items.filter((i) => i && i.id);
       if (!list.length) return;
-      queue = [...queue, { items: list.map((i) => ({ ...placeSent(i, server), engineer: i.engineer !== false })), answer, note: note == null ? null : String(note), undo, back: undo ? back || {} : null }];
+      const sent = list.map((i) => ({ ...placeSent(i, server), engineer: i.engineer !== false }));
+      const parts = [];                                        // the server takes so many places in one go: a longer line goes in parts
+      for (let k = 0; k < sent.length; k += AT_ONCE) parts.push(sent.slice(k, k + AT_ONCE));
+      queue = [...queue, ...parts.map((part) => ({ items: part, answer, note: note == null ? null : String(note), undo, back: undo ? back || {} : null }))];
       told = told.filter((t) => !list.some((i) => i.id === t.id));
       store();
       change();

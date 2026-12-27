@@ -66,8 +66,10 @@ _ELEV_FIRST = re.compile(_ELEV + r"\s*" + _NAME)
 _ELEV_ALONE = re.compile(_ELEV + _HEIGHT_TAIL)
 _PAIRS = {"<": ">", "(": ")", "[": "]", "{": "}"}
 
-#: Query text (Mongo) of a row that prints an elevation this module may read ...
-QUERY = r"\d{1,4}\.\d{1,3}\s*(['\u2019\u2032>)\]}]|FT)|[+\-\u00b1]\s*\d{1,3}\s*['\u2019\u2032]\s*-?\s*\d{1,2}|\bEL(EV(ATION)?)?\b\.?\s*[:=]?\s*[<(\[{]?\s*[+\-]?\s*\d"
+#: Query text (Mongo) of a row that prints an elevation this module may read. The signs stand in it themselves: Mongo's own regular
+#: expressions refuse the \u.... that Python's take ...
+QUERY = (r"\d{1,4}\.\d{1,3}\s*(['" "\u2019\u2032" r">)\]}]|FT)|[+\-" "\u00b1" r"]\s*\d{1,3}\s*['" "\u2019\u2032" r"]\s*-?\s*\d{1,2}"
+         r"|\bEL(EV(ATION)?)?\b\.?\s*[:=]?\s*[<(\[{]?\s*[+\-]?\s*\d")
 #: ... and of the rows of such a page that name its floors and dimension its storeys
 CONTEXT_QUERY = r"^\s*(-?\d{1,3}\s*'\s*-\s*\d{1,2}(\s+\d{1,2}/\d{1,2})?\s*\"|[A-Za-z0-9(][A-Za-z0-9 .&/'()\-]{0,38})\s*$"
 _SECTION = re.compile(r"\bSECTIONS?\b", re.I)
