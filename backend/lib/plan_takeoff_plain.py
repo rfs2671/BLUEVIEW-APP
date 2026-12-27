@@ -130,6 +130,9 @@ class Item(NamedTuple):
 
     checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
     part_checked_by: Tuple[str, ...] = ()   # ... only some of it
+    exact: str = ""         # why the number is exact, in plain words: a schedule on another sheet says the same number
+    sizes: str = ""         # one line for every numbered door of a type: how many of each size
+    numbers: str = ""       # ... and the doors' own numbers
 
     @property
     def how(self) -> str:
@@ -137,11 +140,16 @@ class Item(NamedTuple):
         return _W.read_words(self.checked_by, self.part_checked_by)
 
     @property
+    def how_exact(self) -> str:
+        """... with why the number is exact, where a schedule on another sheet says the same."""
+        return f"{self.how}: {self.exact}" if self.exact else self.how
+
+    @property
     def checked_text(self) -> str:
         if self.minimum:
             return _W.not_finished(self.minimum_why or AT_LEAST_WHY)
         if self.checked:
-            return f"{self.how} - {self.caveat}" if self.caveat else self.how
+            return f"{self.how_exact} - {self.caveat}" if self.caveat else self.how_exact
         return _W.not_finished(self.why)
 
 
@@ -684,6 +692,25 @@ def _mark_of(l) -> str:
     return re.split(r"\s+BASIS OF DESIGN", str(getattr(l, "item", "") or ""), flags=re.I)[0].strip()
 
 
+_SAME = re.compile(r"the (?:door|window) schedule (?:lists (?:this one|the same \d+) (?:doors?|windows?) (?:for the floor|of this type|of the type), (?:each )?read once on "
+                   r"(?:its|its floor's) plan|gives the same quantity: \d+(?: in the whole building)?)")
+_DRAWN_MORE = re.compile(r"\d+ more (?:is|are) drawn with no tag the app can read and (?:is|are) not in this number")
+
+
+_LOST = re.compile(r"\d+ more of this type (?:is|are) in the (?:door|window) schedule and (?:was|were) not found on the plans: [^;]+")
+
+
+def _exact_why(lns) -> str:
+    """Why a row's number is exact, when a schedule says the same: from the whole building's line, else its one floor's. And what
+    is known to be drawn beside it with no tag."""
+    if not lns or any(getattr(ln, "minimum", False) for ln in lns):
+        return ""
+    own = [ln for ln in lns if getattr(ln, "scope", "") == "Building"] or (lns if len(lns) == 1 else [])
+    said = [m.group(0) for ln in own for m in [_SAME.search(str(getattr(ln, "check", "") or ""))] if m]
+    also = [m.group(0) for ln in own for m in [_DRAWN_MORE.search(str(getattr(ln, "check", "") or ""))] if m]
+    return "; ".join(said[:1] + (also[:1] if said else []))
+
+
 _ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 
 
@@ -693,6 +720,13 @@ def _at_least_why(lns) -> str:
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY
+    lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
+    if lost:
+        return f"At least this many - {lost}"
+    several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")
+    blind = next((m.group(1) for c in (checks[::-1] if several else checks) for m in [re.search(r"at least this many: (the app could not check for tags it missed on [^;(]+)", c)] if m), "")
+    if blind:
+        return f"At least this many - {blind}"
     # the whole building's line says every sheet; a floor's says its own
     drawn = [m.group(0) for c in checks[::-1] for m in [re.search(r"\d+ (?:is|are) drawn in this set with no tag the app can read(?: \(sheets? [^)]*\))?", c)] if m]
     if drawn:
@@ -1454,6 +1488,14 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             else:
                 other += q
         name = item_name(item, tag)
+        numbered = next((ln for ln in lns if ln.scope == "Building" and getattr(ln, "numbers", "")), None) or next(
+            (ln for ln in lns if getattr(ln, "numbers", "")), None)
+        if numbered is not None and numbered.size:
+            name = f"{name}, {numbered.size}"
+        more = {"sizes": numbered.sizes, "numbers": numbered.numbers} if numbered is not None else {}
+        why_exact = _exact_why(lns)
+        if why_exact:
+            more["exact"] = why_exact
         tname = TRADE_NAME.get(trade, trade)
         mn = any(getattr(ln, "minimum", False) for ln in lns)
         cav = PLACEMENT_CAVEAT if any("placement not proven" in str(getattr(ln, "check", "") or "") for ln in lns) else ""
@@ -1505,11 +1547,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
                              tuple((f, _r(v)) for f, v in floors.items() if f not in none), minimum=mn, caveat=cav, not_counted=none,
-                             minimum_why=_at_least_why(lns) if mn else "", **by))
+                             minimum_why=_at_least_why(lns) if mn else "", **by, **more))
         else:
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r((building or 0.0) + other),
                              _unit(unit), not mn, "", (), minimum=mn, caveat=cav,
-                             minimum_why=_at_least_why(lns) if mn else "", **by))
+                             minimum_why=_at_least_why(lns) if mn else "", **by, **more))
     tr = takeoff.trades
     result_rows, covered, area_types = _wall_rows(takeoff)
     rows += result_rows
@@ -2173,6 +2215,12 @@ def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
     return [cell(f) for f in floors] + [whole]
 
 
+def numbers_said(r: "Item") -> str:
+    """Under a type's line: how many of each size, and the numbers the schedule gives its doors."""
+    word = ("Window" if "window" in r.what.lower() else "Door") + ("s" if "," in r.numbers else "")
+    return (f"{r.sizes[:1].upper()}{r.sizes[1:]}. " if r.sizes else "") + f"{word} {r.numbers}."
+
+
 def caveat_said(caveat: str) -> str:
     """A caveat as sentences: one stop at the end of each, whatever the parts it was put together from ended in."""
     return re.sub(r"\.; (?=\S)", ". ", caveat).rstrip(". ") + "."
@@ -2211,10 +2259,10 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             def chk(r):
                 if not r.checked:
                     return f"<span class='no'>{e(r.checked_text)}</span>"
-                return f"<span class='warn'>{e(r.how)}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.how)}</span>"
+                return f"<span class='warn'>{e(r.how_exact)}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.checked_text)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
-            elif len(trs) > 5 and not any(r.caveat or r.why.startswith(NOT_COUNTED) for r in trs):   # long lists go two side by side to keep the page short
+            elif len(trs) > 5 and not any(r.caveat or r.numbers or r.why.startswith(NOT_COUNTED) for r in trs):   # long lists go two side by side to keep the page short
                 half = (len(trs) + 1) // 2
                 how = e(_W.LABELS["howWeKnow"])
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:24%'><col style='width:10%'><col style='width:16%'>"
@@ -2233,6 +2281,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                            f"<col style='width:46%'></colgroup><tr><th width='37%'>Item</th><th width='10%' class='n'>How many</th><th width='7%'>Unit</th><th width='46%'>{e(_W.LABELS['howWeKnow'])}</th></tr>")
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
+                    if r.numbers:
+                        out.append(f"<tr><td colspan='4' class='small'>{e(numbers_said(r))}</td></tr>")
                     if r.caveat:
                         out.append(f"<tr><td colspan='4'><div class='hdrnote'><b>{CAVEAT_TITLE}:</b> {e(r.what)} - {e(caveat_said(r.caveat))}</div></td></tr>")
             if trs:

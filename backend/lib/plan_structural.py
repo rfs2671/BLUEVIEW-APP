@@ -127,6 +127,16 @@ def plan_index(sheet_number: Optional[str], series: str = "1") -> Optional[Tuple
     return (m.group(1), pn[1])
 
 
+def _sheet_letters_and_place(sheet_number: Optional[str]) -> Any:
+    """("DM", "1", 1) of DM-101.01: two pages are one sheet drawn twice only when all of it is the same. The letters of one
+    discipline in another lettering (ST-104 beside S-104) are the same letters."""
+    said, pn = str(sheet_number or "").strip().upper(), _K.plan_number(sheet_number)
+    m = PLAN_SERIES.match(said)
+    if not pn or not m:
+        return said
+    return ({"ST": "S", "STR": "S", "AR": "A", "PL": "P"}.get(m.group(1), m.group(1)), *pn)
+
+
 def plan_series(pages: Sequence[dict], disc: str) -> str:
     """The sheet-number series digit that carries `disc`'s PLAN sheets: the digit with the most
     sheets whose title names a level or a set of floors (`title_levels`), the lowest digit on a
@@ -204,20 +214,22 @@ def pair_by_level(pages: Sequence[dict], *, disc: str = "S", arch: str = "A",
             a_by_level[lv].append((i, p))
             if _may_stand(p):
                 whole_a.append(p)
+    # the letters are part of the number: DM-101 is a demolition sheet, and no second page of S-101
     numbers = defaultdict(int)
+    key = lambda p: _sheet_letters_and_place(p.get("sheet_number"))                          # noqa: E731
     for i, p in plans.get(disc, []):
-        numbers[i] += 1
+        numbers[key(p)] += 1
     all_sheets = [p for _i, p in plans.get(disc, [])]
     wrong = {**_K.number_contradicts(whole_a, pages), **_K.number_contradicts(all_sheets, pages)}
     whole_a = _K.without_copies(whole_a, wrong)
     less = {id(p): _K.part_why(p) or (lambda w: w and f"it is {w}, not the floor's own plan")(not_its_floors_plan(p.get("sheet_title"))) for p in all_sheets}
-    given_up = _K.one_sheet_a_floor(_K.without_copies([p for i, p in plans.get(disc, []) if numbers[i] == 1 and not less[id(p)]], wrong), by_subject=False)
+    given_up = _K.one_sheet_a_floor(_K.without_copies([p for i, p in plans.get(disc, []) if numbers[key(p)] == 1 and not less[id(p)]], wrong), by_subject=False)
     matched: List[Tuple[dict, dict, Tuple[str, ...]]] = []        # (sheet, architectural plan, the levels it is read on there)
     views: Dict[int, tuple] = {}
     for i, p in sorted(plans.get(disc, []), key=lambda t: t[0]):
         sn, title = p.get("sheet_number"), p.get("sheet_title")
-        if numbers[i] > 1:
-            refused.append({"page": p, "reason": f"{numbers[i]} pages of {sn} in this track: "
+        if numbers[key(p)] > 1:
+            refused.append({"page": p, "reason": f"{numbers[key(p)]} pages of {sn} in this track: "
                                                  "which one governs is not decided here"})
             continue
         if less[id(p)]:                   # part of its floor, or a demolition framing plan: the page list asks the same questions

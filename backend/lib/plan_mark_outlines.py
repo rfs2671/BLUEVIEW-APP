@@ -118,7 +118,9 @@ def extend(pages: Sequence[Any], fams: Dict[str, Dict[str, Any]]) -> Dict[str, i
     from lib import plan_openings as po
     from lib import plan_tag_symbols as pts
 
-    mine = {t: name for name, f in fams.items() for t in list(f.get("tags") or [])}
+    # (a bare number is a tag's only in the outline the legend gives it: lib.plan_tag_legend)
+    mine = {t: name for name, f in fams.items() for t in [*(f.get("tags") or []), *(
+        n for n in f.get("numeric") or [] if (f.get("shapes") or {}).get(n) and "by_legend" in f)]}
     if not mine:
         return {}
     added: Counter = Counter()

@@ -485,8 +485,14 @@ def _words(title: str) -> set:
 
 
 def _floors(title: str) -> set:
+    """The floors a title names. "4TH & ROOF PLANS" leaves out the word FLOOR: too little to file a sheet under that floor, and
+    enough to compare it with the other name printed for the same sheet."""
     from lib import plan_title_floors as tf
-    return set(tf.parse(title).get("tokens") or [])
+    got = tf.parse(title)
+    if got.get("tokens"):
+        return set(got["tokens"])
+    whys = got.get("unparsed") or []
+    return set(got.get("partial_tokens") or []) if whys and all(w.startswith("an ordinal with no FLOOR word") for w in whys) else set()
 
 
 _LEVEL_WORDS = {"GROUND", "CELLAR", "BASEMENT", "SUBCELLAR", "ROOF", "BULKHEAD", "MEZZANINE", "PENTHOUSE",
@@ -569,7 +575,9 @@ def settle(sources: Dict[str, Any]) -> Dict[str, Any]:
     if named:
         first = named[keys[0]]
         # of names that agree, the one that says which floor
-        title = next((named[k] for k in keys if meaning(named[k])["floors"]), first)
+        from lib import plan_title_floors as tf
+        title = next((named[k] for k in keys if tf.parse(named[k]).get("tokens")),
+                     next((named[k] for k in keys if meaning(named[k])["floors"]), first))
         own = meaning(title)["floors"]
         confirmed = sum(1 for k in keys if _confirms(title, named[k])) > 1
         floors_of_caps = frozenset().union(*[meaning(c)["floors"] for c in caps]) if caps else frozenset()
