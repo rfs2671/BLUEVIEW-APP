@@ -32,7 +32,7 @@ def schedule(rows=SET, **more):
                  "rows": [[m, "ROOM", w, h, t] for m, w, h, t, _s in rows], "row_places": [[r[0], PLANS[r[4]][2]] for r in rows]}, **more)
 
 
-def takeoff(rows=SET, drawn=None, by_type=True, **more):
+def takeoff(rows=SET, drawn=None, by_type=True, held=(), **more):
     from lib import plan_schedule_exact as pse
     sched = schedule(rows, **more)
     fams = popen.families([sched])
@@ -47,6 +47,14 @@ def takeoff(rows=SET, drawn=None, by_type=True, **more):
                    marks={t: DOORS for t in tags}, unlearned=[DOORS]) for s in PLANS]
     if by_type:
         pse.put(health, pse.facts(fams, [sched], [(p["sheet_number"], p) for p in pages], [], pages), sc.HEALTH)
+    if held:                                                # what the reader of the drawn doors holds against a tag: (mark, sheet, its reasons)
+        at = {(g["label"], g["sheet_number"]): g["payload"]["label_at"] for g in glyphs}
+        health += [{"record_type": "set_health", "kind": "tags_counted_from_plans", "track": "filed", "sheet": "", "subject": "(all)", "levels": [], "detail": "x", "ledger": [
+            {"track": "filed", "sheet": sh, "page_id": PLANS[sh][0], "levels": [str(list(PLANS).index(sh) + 1)], "read": True, "widths": [], "rows": [
+                {"row": ["mark", m], "tags": 1, "proven": 0 if gone else 1, "drop": [at[(m, s)]] if gone else [], "why": list(why)}
+                for m, s, why, gone in held if s == sh]} for sh in PLANS]}]
+        health += [{"record_type": "set_health", "kind": "tags_counted_from_plans", "track": "filed", "sheet": sh, "subject": m, "levels": [], "class": "number",
+                    "detail": f"{m} (1): the door at this tag is a folding door, so it is in no sure number"} for m, sh, _why, gone in held if gone]
     recs = glyphs + health
     ids = [p for p, _t, _w in PLANS.values()]
     for kind, family, marks in (("family", DOORS, tags), ("refusals", None, [])):
@@ -202,3 +210,40 @@ def test_a_door_seen_but_not_counted_is_not_said_to_be_missing_from_the_plans():
     said = pse._one_line(key, [(ln, row)], ["103", "104"], {"104"}).check
     assert "1 more of this type is in the door schedule and was not found on the plans: 103" in said
     assert "1 more of this type is in the door schedule and was not counted: 104" in said
+
+
+# ── a number whose door the app cannot make out ──
+NO_DOOR, BESIDE = "1 more tag stands where no door could be read", "1 more door is drawn beside these tags with no tag"
+
+
+@pytest.mark.parametrize("why, gone", [((NO_DOOR,), True), ((NO_DOOR, BESIDE), True), (("1 more is at a door drawn another way",), True), ((BESIDE,), False),
+                                       (("1 of them is at a door that could not be read",), False)])
+def test_a_number_both_drawings_give_counts_where_its_door_cannot_be_made_out(why, gone):
+    t = takeoff(held=[("102", "A-101", why, gone)])
+    ln = of(t, "Building")[("D8", "")]
+    assert (ln.qty, ln.minimum, ln.numbers) == (3, False, "102, 103, 202")
+    assert not any("102" in str(x.reason) for x in t.refused), [x.reason for x in t.refused]
+
+
+@pytest.mark.parametrize("why", ["1 more tag stands where nothing is drawn like a door", "1 more stands in one doorway with another tag",
+                                 "1 more is in a plan that draws a part of the floor again", "1 more is in an outline that may not be a door's"])
+def test_any_other_reason_holds_it_as_before_and_it_is_said_to_be_seen(why):
+    t = takeoff(held=[("102", "A-101", (NO_DOOR, why), True)])
+    ln = of(t, "Building")[("D8", "")]
+    assert (ln.qty, ln.minimum, ln.numbers) == (2, True, "103, 202") and "was not counted: 102" in ln.check and "not found on the plans" not in ln.check
+
+
+def test_a_floor_whose_numbers_do_not_agree_frees_nothing_and_no_seen_tag_is_said_to_be_missing():
+    t = takeoff(drawn=[(r[0], r[4]) for r in SET if r[0] != "101"], held=[("102", "A-101", (NO_DOOR,), True), ("202", "A-102", (NO_DOOR,), True)])
+    ln = of(t, "Building")[("D8", "")]
+    assert (ln.qty, ln.minimum, ln.numbers) == (2, True, "103, 202")
+    why = [str(x.reason) for x in t.refused if x.tag == "102" and x.scope == "Building"]
+    assert any("102 is printed on A-101, and no door could be read at it, so it is not counted" in w for w in why) and not any("was found" in w for w in why), why
+
+
+def test_only_numbers_are_freed_never_a_type_mark():
+    from lib import plan_schedule_exact as pse
+    row = {"row": ["mark", "D1"], "tags": 2, "proven": 1, "drop": [[1, 1]], "why": [NO_DOOR]}
+    recs = [{"record_type": "set_health", "kind": "tags_counted_from_plans", "track": "filed", "ledger": [{"track": "filed", "sheet": "A-101", "rows": [row]}]}]
+    assert pse._kept(recs, {("filed", "A-101", "102")}) == recs and pse._kept(recs, {("filed", "A-101", "D1")}) == recs
+    assert pse._kept(recs, {("post_co", "A-101", "D1")}) == recs

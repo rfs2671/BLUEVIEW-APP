@@ -1100,11 +1100,18 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     is still refused is not "not found" (it has its own line). A person who answered every place "not a tag" is said too."""
     from lib import plan_spot_questions as _Q
     from lib import plan_schedule_exact as _pse
+    from lib import plan_door_ledger as _pdl
     for t, book in ob.tracks.items():
         label = ob.labels.get(t) or S._FILED_LABEL
         mine = [h for h in records if h.get("record_type") == "set_health"
                 and str(h.get("track") or S._FILED) == str(t or S._FILED)]
         rows_all = book_rows(book)
+        # A TAG THAT WAS SEEN AND TAKEN OUT OF THE NUMBER (its sheet's ledger) is never said to be missing: {mark: [(its sheet, its floors)]}
+        taken: Dict[str, List[Tuple[str, List[str]]]] = {}
+        for led in _pdl.ledgers_of(records):
+            for x in led.get("rows") or [] if str(led.get("track") or S._FILED) == str(t or S._FILED) else ():
+                if x["row"][0] == "mark" and x.get("drop"):
+                    taken.setdefault(str(x["row"][1]), []).append((str(led.get("sheet") or ""), [str(v) for v in led.get("levels") or []]))
         refused_k = S._refused_floors(book)
         floors = {}
         for k in {S._row_floor(r) for r in rows_all if S._row_floor(r)} - refused_k:
@@ -1141,7 +1148,14 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 if not rows_t and not zeros and not still:
                     missing = missing or titled
                 seen = [str(lv) for h in looked for lv in h.get("levels") or []]
-                missing = [lv for lv in dict.fromkeys(missing + seen) if lv not in zero_levels]
+                out_ = taken.get(str(tag), []) if noun == "door" else []
+                held_on = {lv for _sh, lvs in out_ for lv in lvs}
+                missing = [lv for lv in dict.fromkeys(missing + seen) if lv not in zero_levels and lv not in held_on]
+                if out_ and not rows_t and (_each_has_its_number(fam) or not missing):
+                    missing = []
+                    where = ", ".join(dict.fromkeys(sh for sh, _lv in out_))
+                    ctx.refused.append(Line(DOORS_WINDOWS, name, S._type_name(tag), BUILDING, "", None, "ea", label, where, "", "", "",
+                                            f"{S._type_name(tag)} is printed on {where}, and no door could be read at it, so it is not counted. Check it on the plan."))
                 # a whole schedule with nothing located already says so ("no located symbols"): the statement is for a mark
                 # whose schedule's tags WERE read somewhere, or that somebody or the pass looked for by name
                 if not missing or not (fam.rows or seen or zeros or still):

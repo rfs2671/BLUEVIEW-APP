@@ -223,8 +223,38 @@ def _thing(kind: str, n: int) -> str:
     return kind if n == 1 else f"{kind}s"
 
 
-def _settled(s: _Read) -> Dict[int, Tuple[str, str]]:
-    """{id(row): (its floor's words, the whole count's words)} of the rows two drawings agree on."""
+#: what the ledger of a sheet's doors (lib.plan_door_ledger._why) may hold against a tag that says nothing of whether the door is there: the
+#: drawing at the tag was not made out, or a door with no tag is drawn near it
+_NOT_MADE_OUT = re.compile(r"\d+ more (?:tags? stands? where no door could be read|(?:is|are) at a door drawn another way|"
+                           r"doors? (?:is|are) drawn beside these tags with no tag)|\d+ of them (?:is at a door|are at doors) that could not be read")
+
+
+def _kept(records: List[Dict[str, Any]], numbers: Set[Tuple[str, str, str]]) -> List[Dict[str, Any]]:
+    """A NUMBER THE SCHEDULE LISTS ONCE AND ITS FLOOR'S PLAN PRINTS ONCE IS A DOOR, though the app cannot make out the drawing at the tag:
+    `numbers` {(set, sheet, mark)} are no longer held by the ledger for that alone. Any other reason holds them as before."""
+    def free(track, sheet, row) -> bool:
+        return row["row"][0] == "mark" and (track, sheet, str(row["row"][1])) in numbers and row.get("tags") == 1 and not row.get("doubt") \
+            and bool(row.get("why")) and all(_NOT_MADE_OUT.fullmatch(str(w)) for w in row["why"])
+    freed: Set[Tuple[str, str, str]] = set()
+    out = []
+    for h in records:
+        if h.get("record_type") == "set_health" and h.get("ledger"):
+            leds = []
+            for led in h["ledger"]:
+                t, sheet = str(led.get("track") or _track(h)), str(led.get("sheet"))
+                go = [x for x in led.get("rows") or [] if free(t, sheet, x)]
+                freed |= {(t, sheet, str(x["row"][1])) for x in go}
+                leds.append(dict(led, rows=[x for x in led["rows"] if x not in go]) if go else led)
+            h = dict(h, ledger=leds)
+        out.append(h)
+    # (the sheet's own note that such a tag "is in no sure number" goes with it)
+    return [h for h in out if not (h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans" and h.get("subject")
+                                   and (_track(h), str(h.get("sheet")), str(h["subject"])) in freed and "in no sure number" in str(h.get("detail")))]
+
+
+def _settled(s: _Read, numbers: Optional[Set[Tuple[str, str]]] = None) -> Dict[int, Tuple[str, str]]:
+    """{id(row): (its floor's words, the whole count's words)} of the rows two drawings agree on; `numbers` takes (sheet, mark) of the
+    doors that have a number of their own."""
     fams = [f for f in s.got.get("families") or [] if not f.get("why_not")]
     # a plan's title that no other sheet repeats is vouched for by a schedule that lists that floor's numbers under its name
     for f in fams:
@@ -245,6 +275,8 @@ def _settled(s: _Read) -> Dict[int, Tuple[str, str]]:
                 for m in listed:
                     for r in rows_of(m):
                         out[id(r)] = (words, words)
+                        if numbers is not None:
+                            numbers.add((_sheet(r), str(m)))
             continue
         for m, floors, qty, *_ in f["rows"]:
             on = rows_of(m)
@@ -280,13 +312,16 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
         px = r.get("payload")
         return r.get("record_type", "glyph") == "glyph" and isinstance(px, dict) and px.get("kind") == "opening" and bool(r.get("label"))
     done: Dict[int, Tuple[str, str]] = {}
+    numbers: Set[Tuple[str, str, str]] = set()
     for track, got in facts_of.items():
         rows = [r for r in records if is_row(r) and _track(r["payload"]) == track and r.get("glyph_status") == "resolved"]
         health = [h for h in records if h.get("record_type") == "set_health" and _track(h) == track]
         s = _Read(got, rows, health, check, refused, unlisted)
         s.unread += [(str(r.get("sheet_number")), levels_in(r.get("sheet_title"))) for r in records if isinstance(r.get("payload"), dict)
                      and r["payload"].get("refusal") and r["payload"].get("role") in ("opening", "architectural") and _track(r["payload"]) == track]
-        done.update(_settled(s))
+        mine: Set[Tuple[str, str]] = set()
+        done.update(_settled(s, mine))
+        numbers |= {(track, sheet, m) for sheet, m in mine}
     out = []
     for r in records:
         words = done.get(id(r))
@@ -295,7 +330,7 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
             r = dict(r, payload=dict({k: v for k, v in px.items() if k not in ("unlooked", "unlooked_any")},
                                      open=False, open_any=False, **{EXACT: words[0], EXACT_ANY: words[1]}))
         out.append(r)
-    return out
+    return _kept(out, numbers) if numbers else out
 
 
 def said(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
@@ -377,6 +412,8 @@ def by_type(lines: Sequence[Any], records: Sequence[Dict[str, Any]], set_labels:
             if (label, name, m) not in there and any(k[:2] == (label, name) for k in there):
                 lost.setdefault((label, name, str(r[3]).strip().upper()), []).append(m)
     doubted = {str(h.get("subject")).upper() for h in records if h.get("record_type") == "set_health" and h.get("subject")}     # seen there, not counted
+    doubted |= {str(x["row"][1]).upper() for h in records if h.get("record_type") == "set_health" for led in h.get("ledger") or []
+                for x in led.get("rows") or [] if x["row"][0] == "mark" and x.get("drop")}
     groups: Dict[Tuple, List[Any]] = {}
     out: List[Any] = []
     for ln in lines:
