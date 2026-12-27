@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import NetInfo from '@react-native-community/netinfo';
+import { onBrowserOnline } from '../utils/browserOnline';
 
 export function useNetworkStatus() {
   const [isOnline, setIsOnline] = useState(true);
@@ -18,7 +19,9 @@ export function useNetworkStatus() {
       setConnectionType(state.type);
     });
 
-    return () => unsubscribe();
+    const unhear = onBrowserOnline(() => NetInfo.refresh());
+
+    return () => { unhear(); unsubscribe(); };
   }, []);
 
   return {
