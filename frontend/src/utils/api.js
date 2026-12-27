@@ -1048,7 +1048,7 @@ export const dropboxAPI = {
     return { ...data, url: data.path ? `${API_BASE_URL}${data.path}` : data.url };
   },
 
-  // `onSent(bytes)`: how much of it has gone out, while it goes.
+  // `onSent(bytes, again)`: how much of it has gone out, while it goes; again: the line dropped and it is sent anew.
   uploadFile: async (projectId, formData, file, onSent) => {
     // Web:   axios auto-sets `multipart/form-data; boundary=...` when the body
     //        is a browser FormData, BUT only if the header is absent. Our default
@@ -1064,16 +1064,28 @@ export const dropboxAPI = {
       : { 'Content-Type': 'multipart/form-data' };
     // The same file tried again is the same upload (src/utils/uploadIdentity).
     formData.append('upload_id', uploadIdFor(projectId, file));
+    const sender = require('./uploadSender');         // the phone's own modules: only where a file is sent
+    const post = async (more) => await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
+      timeout: uploadTimeoutMs(file && file.size),
+      headers,
+      transformRequest: (data) => data,
+      ...more,
+    });
+    const done = sender.stayWhileSending();
     let response;
     try {
-      response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
-        timeout: uploadTimeoutMs(file && file.size),
-        headers,
-        transformRequest: (data) => data,
-        ...(onSent ? { onUploadProgress: (e) => onSent(Number(e && e.loaded) || 0) } : {}),
-      });
+      if (isWeb) {
+        response = await post(onSent ? { onUploadProgress: (e) => onSent(Number(e && e.loaded) || 0) } : {});
+      } else {
+        const requestId = newRequestId();             // sent again it is the same request
+        const adapter = sender.whenLeaving ? { adapter: sender.sentBySystem(apiClient.defaults.adapter) } : {};
+        response = await sender.sendUntilThere((more) => post({ requestId, ...adapter, ...more }),
+          { uri: file.uri, size: file.size, wait: uploadTimeoutMs(file.size), onSent });
+      }
     } catch (e) {
       throw uploadTimeoutError(e);
+    } finally {
+      done();
     }
     uploadDone(projectId, file);
     return response.data;

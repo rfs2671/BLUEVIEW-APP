@@ -44,5 +44,41 @@ for (const screen of ['app/documents.jsx', 'app/projects/[id]/files.jsx']) {
   ok(/dropboxAPI\.uploadFile\(\w+, [\s\S]{0,40}?, file[,)]/.test(read(screen)), `${screen} passes the file`);
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// The shipped uploadFile on a phone: the line drops while a file is sent, and it is there in the end, as ONE upload.
+// Control before 2026-12-27: the first dropped line was the end of it.
+async function onAPhone(os, dropsOf) {
+  const posts = [];
+  const answer = async (url, body, config) => {
+    posts.push({ id: body.getParts().find((p) => p.fieldName === 'upload_id').string, request: config.requestId, system: !!config.adapter });
+    if (posts.length <= dropsOf) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+    return { data: { id: 'f1' } };
+  };
+  const nothing = { use: () => {} };
+  const api = loadEsm('src/utils/api.js', {
+    stubs: {
+      axios: { create: () => ({ defaults: { adapter: () => {} }, interceptors: { request: nothing, response: nothing }, post: answer }) },
+      '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+      'expo-constants': { expoConfig: { version: '1' }, manifest: null },
+      'react-native': { Platform: { OS: os }, AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) } },
+      'expo-modules-core': { requireOptionalNativeModule: () => null },
+      'expo-file-system/legacy': { documentDirectory: null, cacheDirectory: 'file:///c/', getInfoAsync: async () => ({ exists: true }) },
+    },
+    globals: { console: { log() {}, warn() {}, error() {} }, setTimeout: (fn) => setTimeout(fn, 0) },
+  });
+  const parts = [];
+  const form = { append: (fieldName, string) => parts.push({ fieldName, string }), getParts: () => parts };
+  let got = null;
+  try { got = await api.dropboxAPI.uploadFile('p', form, { name: 'A.pdf', size: 9, lastModified: 1, uri: 'file:///a' }); } catch (e) { got = e; }
+  return { posts, got };
+}
+
+(async () => {
+  for (const os of ['android', 'ios']) {
+    const { posts, got } = await onAPhone(os, 2);
+    ok(got.id === 'f1' && posts.length === 3, `${os}: two dropped lines, and the file is there`);
+    ok(posts.length === 3 && new Set(posts.map((p) => p.id)).size === 1 && new Set(posts.map((p) => p.request)).size === 1, `${os}: every try is the same upload and the same request`);
+    ok(posts.every((p) => p.system === (os === 'ios')), `${os}: ${os === 'ios' ? 'sent by the system' : 'sent by the app'}`);
+  }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

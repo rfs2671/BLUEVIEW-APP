@@ -9,25 +9,41 @@
  * PDFs in parallel fails most of them; one after another, each gets the line.
  * A FAILURE NEVER STOPS THE REST: the files after it are still sent, and the
  * summary names exactly which did not go, so nobody re-uploads the whole set.
+ * EXCEPT WHEN THE APP IS LEFT on a phone whose system can send by itself
+ * (uploadSender.whenLeaving): the files still waiting are all handed over
+ * then, because a sleeping app cannot start the next one.
  */
 
 /**
  * @param {Array} items         what the picker returned
  * @param {(item) => Promise} uploadOne  throws on failure
+ * @param {(fn) => () => void} [whenLeaving]  calls fn when the app is left; returns its end
  * @returns {Promise<{ok: Array, failed: Array<{item, error}>}>}
  */
-export async function uploadEach(items, uploadOne) {
-  const ok = [];
-  const failed = [];
-  for (const item of items || []) {
-    try {
-      await uploadOne(item);
-      ok.push(item);
-    } catch (error) {
-      failed.push({ item, error });
+export async function uploadEach(items, uploadOne, whenLeaving) {
+  const list = [...(items || [])];
+  const ended = [];
+  let next = 0;
+  const lane = async () => {
+    while (next < list.length) {
+      const i = next;
+      next += 1;
+      try {
+        await uploadOne(list[i]);
+        ended[i] = { item: list[i] };
+      } catch (error) {
+        ended[i] = { item: list[i], error, failed: true };
+      }
     }
-  }
-  return { ok, failed };
+  };
+  const lanes = [lane()];
+  const off = whenLeaving ? whenLeaving(() => { while (next < list.length) lanes.push(lane()); }) : null;
+  for (let i = 0; i < lanes.length; i += 1) await lanes[i];
+  if (off) off();
+  return {
+    ok: ended.filter((e) => !e.failed).map((e) => e.item),
+    failed: ended.filter((e) => e.failed).map(({ item, error }) => ({ item, error })),
+  };
 }
 
 /** The server's own words for a failed upload, else `fallback`. */
