@@ -2304,13 +2304,22 @@ def _words_round(boxes, rects, quads) -> str:
 
 
 def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project_id: str,
-              company_id: Optional[str]) -> List[dict]:
+              company_id: Optional[str], openings: Sequence[dict] = ()) -> List[dict]:
     """THE PASS STEP FOR DOORS: for each architectural plan page that has wall rows, read the doors and openings
     the page DRAWS (lib.plan_doors) against the walls that were read from it, and store one row per page. Reads
     the wall rows, never writes them: no wall status, length or quantity changes here. A page whose scale is not
     one printed scale, or that cannot be read, stores a row that says so and no door.
+    `openings`: the glyph rows of the window and door marks the plans print (the proof of a window or door that only the
+    reader of whole wall runs finds, lib.plan_wall_runs).
     Heavy (it reads the PDFs); the glyph pass holds the pages open."""
-    from lib import plan_doors as PD
+    from lib import plan_doors as PD, plan_wall_runs as WR
+    marks = _opening_marks(openings)
+    # where the reader of the walls saw one stop at a window's glass and frame: its rows that are no wall say so
+    glazed: Dict[Tuple[str, str], List[Sequence[float]]] = defaultdict(list)
+    for r in rows:
+        p = r.get("payload") or {}
+        if r.get("record_type") == "wall" and p.get("kind") == "not_counted" and p.get("rect") and str(p.get("why") or "").startswith("window"):
+            glazed[(str(r.get("track") or p.get("track")), str(r.get("page_id")))].append(p["rect"])
     by_page: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:
         if r.get("record_type") == "wall" and (r.get("payload") or {}).get("kind") == "wall":
@@ -2345,6 +2354,9 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                 labels = PD.opening_size_labels(boxes)
                 drawings = op.drawings
                 got = PD.find_doors(drawings, rects, ppi, labels, PD.skew_frames(quads))
+                said = marks.get(pid) or ()
+                WR.complete(got, op, rects, PD.skew_frames(quads, 1), ppi, boxes, labels, [(m["x"], m["y"]) for m in said if m["kind"] == "window"],
+                            [(m["x"], m["y"]) for m in said if m["kind"] == "door"], glazed.get((track, pid)) or ())
                 pieces = [(k, [tuple(pc) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc])
                           for k, w in enumerate(wrs) if not w["payload"].get("quads")]
                 # a column is named by its rectangle (the rows have no ids yet at this point of the pass)

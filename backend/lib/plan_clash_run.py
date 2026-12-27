@@ -77,13 +77,21 @@ def _one_numbering(job: Dict[str, Any], *more):
 def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
     """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read."""
     from lib import plan_clash as C
+    from lib import plan_hatch_meaning as HM
     from lib import plan_parts as P
     job, skips = _one_numbering(job, skips)
+    # the hatched bands the drawings or a person name are concrete like any other; the others stay on the list, with one question a style
+    named = HM.settle(job["structure"], skips, job.get("hatch_legend"), job.get("hatch_answers"))
+    skips = named["skips"]
     openings = P.openings_drawn(job.get("doors"))
     for o in job.get("told_openings") or ():
         openings.setdefault(o["page_id"], []).append(o)
-    return C.check_gated(job["structure"], job["plumbing"], job["pages"], sleeves=job["sleeves"], scales=job["scales"], sleeve_sheets=job["sleeve_sheets"],
-                         redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"], openings=openings)
+    res = C.check_gated([*job["structure"], *named["rows"]], job["plumbing"], job["pages"], sleeves=job["sleeves"], scales=job["scales"], sleeve_sheets=job["sleeve_sheets"],
+                        redraw=job["redraw"], facts=job["facts"], skips=skips, page_tracks=job["floor_tracks"], pair_refusals=job["pair_refusals"], openings=openings)
+    asked = HM.questions(named, HM.crossings(res.get("not_checked") or ()), job.get("hatch_legend"))
+    if asked:
+        res["summary"]["hatch_questions"] = asked
+    return res
 
 
 def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
@@ -116,7 +124,17 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     except Exception as e:
         logger.exception("plan structure-vs-architect failed: %r", e)
         trouble.append(("structure-vs-architect", repr(e)))
+    # what the legend of the set says of a hatching the sheets do not name themselves (lib.plan_hatch_meaning)
+    try:
+        from lib import plan_hatch_meaning as HM
+        unnamed = HM.settle(job["structure"], job["skips"], None, job.get("hatch_answers"))
+        job = dict(job, hatch_legend=HM.legend_of(unnamed, job["pages"], open_page) if unnamed["open"] else {})
+    except Exception as e:
+        logger.exception("plan hatch legend failed: %r", e)
+        trouble.append(("hatch legend", repr(e)))
     res = gated(job, job["skips"])
+    if job.get("hatch_legend"):                          # for the same comparison made again (server, clash_again)
+        res["hatch_legend"] = job["hatch_legend"]
     if differ is not None:
         res["plan_differences"] = differ
     if job.get("told_openings"):                         # for the same comparison made again with more marks read (server, clash_again)
