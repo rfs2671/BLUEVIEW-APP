@@ -97242,7 +97242,7 @@ async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, curren
 async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=Depends(get_project_admin_user)):
     """How much larger than the pipe the hole is, for the whole project; null goes back to the drawings' own rule. The one it replaces stays on `history`."""
     from lib import plan_sleeve_store as _slv
-    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_rule(d, body.add_in, by, at), current_user)
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_rule(d, body.add_in, by, at), current_user, lambda d: (d.get("rule") or {}).get("add_in"), body.add_in)
 
 
 @api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
@@ -97253,33 +97253,67 @@ async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody,
     from lib import plan_sleeve_said as _said, plan_sleeve_store as _slv
     got, doc = await _sleeve_floor(project_id, floor, set)
     q = next((q for q in doc["questions"] if q["id"] == body.id and q["id"] != "hole_rule"), None)
+    me = _user_key(current_user)
+
+    def held(d):
+        return next((a for a in d.get("answers") or () if a["id"] == body.id and a.get("set") == got["track"]), None)
+    seen = held(got["person"])
     if body.value is not None and body.shown and (q is None or _said.shown(q) != body.shown):
-        raise HTTPException(status_code=409, detail="This question has changed since your screen showed it. Look again and answer once more.")
-    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, floor), current_user)
+        # the question is not there any more because this person answered it from this very screen: a second tap, or a changed mind
+        if not (seen and me and seen.get("by_id") == me and seen.get("shown") == body.shown):
+            raise HTTPException(status_code=409, detail=_slv.first_words(seen) if seen and q is None and seen.get("shown") == body.shown else
+                                "This question has changed since your screen showed it. Look again and answer once more.")
+
+    def change(d, by, at):
+        now = held(d)
+        if now != seen and body.value is not None and not (now and me and now.get("by_id") == me):
+            raise _slv.TakenError(_slv.first_words(now))
+        return _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, floor, {"by_id": me, "shown": body.shown})
+    return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a])
 
 
-async def _sleeve_person(project_id: str, change, user) -> dict:
-    """A person's rule or answer stored with who and when. Two people at once: the second is told, nothing is lost."""
+def _user_key(user: Any) -> str:
+    return str((user or {}).get("id") or (user or {}).get("_id") or "")
+
+
+_SLEEVE_TRIES = 6
+_NOT_SEEN = object()
+
+
+async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_SEEN) -> dict:
+    """A person's rule or answer stored with who and when. `part(document)`: the one thing that is changed, the rule or an answer. What is already as this
+    person wants it is done. Another change that landed in between is no reason to refuse this one, which is made again on top of it, unless it changed
+    the same thing: then the second person is told, and nothing is lost."""
     from lib import plan_sleeve_store as _slv
     from pymongo.errors import DuplicateKeyError
-    pid, who = str(project_id), _signed_name(user)
-    old = await db[_slv.ANSWERS].find_one({"project_id": pid})
-    try:
-        new = change({k: v for k, v in (old or {}).items() if k != "_id"}, who, datetime.now(timezone.utc).isoformat())
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    new["project_id"] = pid
-    try:
-        if old is None:
-            await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
-            lost = False
-        else:
-            lost = not (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count
-    except DuplicateKeyError:
-        lost = True
-    if lost:
-        raise HTTPException(status_code=409, detail="Somebody else just changed this. Look again and answer once more.")
-    return {"ok": True, "changed_at": new["changed_at"]}
+    pid, who, before = str(project_id), _signed_name(user), _NOT_SEEN
+    for n in range(_SLEEVE_TRIES):
+        old = await db[_slv.ANSWERS].find_one({"project_id": pid})
+        held = {k: v for k, v in (old or {}).items() if k != "_id"}
+        is_now = part(held)
+        if n and want is not _NOT_SEEN and is_now == want:                  # the same tap, sent twice
+            return {"ok": True, "changed_at": held.get("changed_at")}
+        if want is not _NOT_SEEN and before is not _NOT_SEEN and is_now != before:
+            break
+        before = is_now
+        try:
+            new = change(held, who, datetime.now(timezone.utc).isoformat())
+        except _slv.TakenError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if is_now and part(new) == is_now and want is _NOT_SEEN:            # the same answer by the same person from the same screen
+            return {"ok": True, "changed_at": held.get("changed_at")}
+        new["project_id"] = pid
+        try:
+            if old is None:
+                await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
+                return {"ok": True, "changed_at": new["changed_at"]}
+            if (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count:
+                return {"ok": True, "changed_at": new["changed_at"]}
+        except DuplicateKeyError:
+            pass
+    raise HTTPException(status_code=409, detail="Somebody else just changed this. Look again and answer once more.")
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/all/sheets.pdf",
