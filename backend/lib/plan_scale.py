@@ -870,6 +870,19 @@ def proven_ppi(sheet) -> Optional[float]:
     return float(known[0].pt_per_in)
 
 
+def one_plan_scale(sheet) -> Optional[Tuple[float, str]]:
+    """(points per inch, where it was read) of a sheet that draws ONE plan, proven for the whole sheet (proven_ppi). None as well
+    when a second drawing is half as large as the largest: two floors on one sheet are not one floor, whatever their scale."""
+    ppi = proven_ppi(sheet)
+    if ppi is None:
+        return None
+    area = lambda v: (v.drawing_bbox[2] - v.drawing_bbox[0]) * (v.drawing_bbox[3] - v.drawing_bbox[1])  # noqa: E731
+    views = sorted(sheet.viewports, key=area, reverse=True)
+    if len(views) > 1 and area(views[1]) >= 0.5 * area(views[0]):
+        return None
+    return (ppi, str(views[0].scale_from or "")) if views[0].verified else None
+
+
 def claimed_viewport(drawing_bbox, notes: Sequence[ScaleNote], dims: Sequence[Dimension],
                      body: int = 0) -> Viewport:
     """The viewport for one drawing and the title bars that claim it. Bars
@@ -1214,4 +1227,4 @@ def borrow(borrower_number: str, borrower: Sheet, lender_number: str, lender: Sh
 __all__ = ["BORROWERS", "LENDERS", "borrow", "AGREE_TOL", "MIN_AGREEING", "MIN_DISTINCT", "ScaleNote", "Dimension", "Viewport", "Sheet",
            "parse_scale_note", "find_scale_notes", "text_lines", "dimension_words", "join_dimensions", "dims_only_scale",
            "scale_text_of", "STANDARD_PT_PER_IN", "RIVAL_TOL", "BORROW_BOUND_TOL", "MIDDLE_TOL",
-           "measure_dimension", "verify", "claimed_viewport", "read_sheet", "proven_ppi"]
+           "measure_dimension", "verify", "claimed_viewport", "read_sheet", "proven_ppi", "one_plan_scale"]

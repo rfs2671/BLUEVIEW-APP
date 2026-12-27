@@ -5,6 +5,7 @@ import os
 import random
 import sys
 from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import plan_align as AL  # noqa: E402
 from lib import plan_model3d as M  # noqa: E402
+from lib import plan_scale as SC  # noqa: E402
 from lib import plan_sheet as PS  # noqa: E402
 import _generated_plan_set as gen  # noqa: E402
 import test_plan_model3d as T  # noqa: E402
@@ -39,6 +41,14 @@ def test_the_dimensions_of_the_plan_give_the_building_its_size():
     assert "own dimensions prove" in said and "scale printed on" not in said
 
 
+def test_a_scale_the_sheet_prints_is_said_to_be_printed():
+    r = regs(p1=1.5, p2=1.5)
+    for one in r:
+        one["proven_scale_from"] = "title block"
+    said = M.scale_sentence(T.layerless([], AREAS, r)["scale"])
+    assert "scale printed on" in said and "own dimensions agree" in said
+
+
 def test_every_floor_is_inside_the_ground_its_pictures_cover():
     far = [AREAS[0], T.area(2, "FLOOR_2", (1518, 491, 1578, 511))]          # an upper floor reaching past the lowest one
     g = T.layerless([], far, regs(p1=1.5, p2=1.5))["plan_ft"]
@@ -47,7 +57,7 @@ def test_every_floor_is_inside_the_ground_its_pictures_cover():
 
 def test_nothing_proven_is_still_no_scale():
     m = T.layerless([], AREAS)
-    assert m["status"] == "refused" and "dimensions prove no scale" in m["reason"]
+    assert m["status"] == "refused" and "own dimensions prove a scale" in m["reason"]
 
 
 @pytest.mark.parametrize("p2, why", [(None, "prints no single scale"), (0.75, "is not the base plan's")])
@@ -88,9 +98,24 @@ def test_the_step_keeps_the_scale_each_plan_proves(monkeypatch):
     assert by["1"]["proven_pt_per_in"] == 1.5 and "proven_pt_per_in" not in by["2"]
 
 
+def _views(*of):
+    return SimpleNamespace(viewports=[SimpleNamespace(drawing_bbox=(0.0, 0.0, 100.0, h), verified=ok, pt_per_in=ppi, scale_from="title bar")
+                                      for h, ok, ppi in of])
+
+
+@pytest.mark.parametrize("views, got", [
+    ([(100, True, 1.5)], 1.5), ([(100, True, 1.5), (30, True, 1.5)], 1.5), ([(100, True, 1.5), (30, False, None)], 1.5),
+    ([(100, True, 1.5), (100, True, 1.5)], None), ([(100, True, 1.5), (60, True, 1.5)], None),       # two floors on one sheet
+    ([(100, True, 1.5), (60, False, None)], None), ([(100, False, None), (90, True, 1.5)], None),
+    ([(100, True, 1.5), (30, True, 0.75)], None), ([(100, False, None)], None), ([], None)])
+def test_only_a_sheet_that_draws_one_plan_gives_the_building_its_scale(views, got):
+    said = SC.one_plan_scale(_views(*views))
+    assert (said and said[0]) == got
+
+
 def test_a_page_that_cannot_be_read_proves_nothing():
     class Broken:
         @property
         def directed_word_boxes(self):
             raise RuntimeError("damaged")
-    assert AL.proven_ppi(Broken()) is None
+    assert AL.one_plan_scale(Broken()) is None

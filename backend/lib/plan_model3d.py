@@ -1130,8 +1130,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if pid_ not in page_ppf:
             page_ppf[pid_] = ppfs
             scale_from[pid_] = "stairs"
-    # and a page with neither (walls drawn as open lines, no stair on it) the scale its own dimensions prove for the whole
-    # sheet (plan_scale.proven_ppi, stored with its registration)
+    # and a page with neither (walls drawn as open lines, no stair on it) the scale its own dimensions prove, when the
+    # sheet draws that one plan (plan_scale.one_plan_scale, stored with its registration)
     for pid_, r in regs.items():
         if pid_ not in page_ppf and r.get("proven_pt_per_in"):
             page_ppf[pid_] = {round(float(r["proven_pt_per_in"]) * 12.0, 6)}
@@ -1142,7 +1142,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         from lib import plan_empty
         res["reason"] = plan_empty.picture_model(wall_rows) or (f"the base plan {base.get('sheet_number')} has no single scale proven against the drawing: "
                          "no wall is read on it, no stair read on it was checked against the drawing's own "
-                         "dimensions at one printed scale, and its dimensions prove no scale, so no length can be stated in feet")
+                         "dimensions at one printed scale, and it is not one plan whose own dimensions prove a scale, so no length can be stated in feet")
         return res
     scale_src = scale_from.get(str(base.get("page_id"))) or "walls"
     scale_text = next((str((r.get("payload") or {}).get("scale_text")) for r in stair_rows
@@ -1150,6 +1150,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if scale_src == "stairs" else plan_scale.scale_text_of(base_ppf / 12.0) if scale_src == "dimensions" else next((str((w.get("payload") or {}).get("scale_text")) for w in walls
                                            if str(w.get("page_id")) == str(base.get("page_id"))), None)
     res["scale"] = {"sheet": base.get("sheet_number"), "pt_per_ft": base_ppf, "source": scale_src, "text": scale_text}
+    if scale_src == "dimensions":
+        res["scale"]["printed"] = str(regs[str(base.get("page_id"))].get("proven_scale_from") or "").startswith("title")
 
     wall_h = wall_height or {}
     printed_h_in = wall_h.get("inches")
@@ -1710,9 +1712,9 @@ def scale_sentence(scale: Optional[dict]) -> str:
     sc = scale or {}
     if not sc.get("text"):
         return ""
-    if sc.get("source") == "dimensions":
+    if sc.get("source") == "dimensions" and not sc.get("printed"):
         return f"Sizes follow a scale of {sc['text']}: {sc.get('sheet')} prints no scale with its plan, and the plan's own dimensions prove this one."
-    how = ("the drawing's own dimensions agree with it" if sc.get("source") == "stairs"
+    how = ("the drawing's own dimensions agree with it" if sc.get("source") in ("stairs", "dimensions")
            else "it is the scale printed with the walls")
     return f"Sizes follow the {sc['text']} scale printed on {sc.get('sheet')}: {how}."
 
@@ -2231,7 +2233,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
         by_track[t].append(pg)
     out: List[dict] = []
     loaded: Dict[str, dict] = {}
-    proven: Dict[str, Optional[float]] = {}
+    proven: Dict[str, Optional[tuple]] = {}
 
     def sheet_of(pg: dict) -> dict:
         """One page, read once however many registrations use it."""
@@ -2241,7 +2243,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
             try:
                 loaded[key] = AL.describe(PS.load_sheet(op), op, pg)
                 AL._lazy(loaded[key]["pt_per_in"])          # read now: the page is closed below
-                proven[key] = AL.proven_ppi(op)
+                proven[key] = AL.one_plan_scale(op)
             finally:
                 op.close()
         return loaded[key]
@@ -2281,7 +2283,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
                                 reg=r, refused=r.get("refused"), project_id=project_id, company_id=company_id))
     for r in out:                                               # the scale each plan's own drawing proves (build_track reads it)
         if proven.get(r["page_id"]):
-            r["proven_pt_per_in"] = proven[r["page_id"]]
+            r["proven_pt_per_in"], r["proven_scale_from"] = proven[r["page_id"]]
     return out
 
 

@@ -2356,19 +2356,19 @@ def plan_ppi(page) -> Optional[float]:
         log.warning("plan_align: the page's scale could not be read", exc_info=True)
         return None
     try:
-        page._scale_sheet = sheet                   # proven_ppi asks the same page next
+        page._scale_sheet = sheet                   # one_plan_scale asks the same page next
     except AttributeError:
         pass
     return ppi_of(sheet)
 
 
-def proven_ppi(page) -> Optional[float]:
-    """The scale plan_scale proves for the WHOLE sheet (its proven_ppi): what a length may be stated at, where plan_ppi only says
-    which sheets may be laid on each other. None when it is not proven or could not be read."""
+def one_plan_scale(page) -> Optional[tuple]:
+    """The scale plan_scale proves for a sheet that draws ONE plan (its one_plan_scale): what a length may be stated at, where
+    plan_ppi only says which sheets may be laid on each other. None when it is not proven or could not be read."""
     from lib import plan_scale as SC
     try:
         sheet = getattr(page, "_scale_sheet", None) or SC.read_sheet(page)
-        return SC.proven_ppi(sheet)
+        return SC.one_plan_scale(sheet)
     except Exception:
         log.warning("plan_align: the page's scale could not be read", exc_info=True)
         return None
