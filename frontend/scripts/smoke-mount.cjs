@@ -996,15 +996,26 @@ async function modelLookChecks(page, errors, phone, theme) {
   await page.locator('[aria-label="Close this answer"]').first().click({ timeout: 3000 }).catch(() => null);
   await page.waitForTimeout(150);
   if (await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].some((e) => /^Wall, 1st floor/.test(e.innerText)))) errors.push(`${tag}: the answer to a tap could not be closed`);
-  // THE TOUR names what is in the file, floor by floor, without figures.
-  await page.waitForTimeout(400);                 // (right after an answer is closed the tour button lets the second half of a double tap pass)
-  await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForFunction(() => (document.body.innerText || '').includes('We start here.'), null, { timeout: 8000 }).catch(() => null);
-  const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = 'You can see walls, doors, windows, columns';
-  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the kinds in the file); it said "${cap.slice(0, 160)}"`);
-  await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForTimeout(300);
+  // THE WALK: one tap goes inside, over the whole window; one can move; "Leave" gives the building back as it was.
+  await page.waitForTimeout(400);                 // (right after an answer is closed the walk button lets the second half of a double tap pass)
+  const outside = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"] canvas'); return c && [c.clientWidth, c.clientHeight].join(); });
+  await page.getByText('Walk through', { exact: true }).first().click().catch(() => null);
+  await page.waitForFunction(() => window.__mvWalk && window.__mvWalk.me.mode && !window.__mvWalk.me.busy(), null, { timeout: 15000 }).catch(() => null);
+  await page.waitForTimeout(400);
+  const within = await page.evaluate(() => {
+    const w = document.querySelector('[data-testid="walk"]'); const r = w && w.getBoundingClientRect(); const me = window.__mvWalk && window.__mvWalk.me;
+    return { full: !!r && r.width >= window.innerWidth && r.height >= window.innerHeight, words: w ? w.innerText.replace(/\s+/g, ' ') : '', at: me && [me.i, me.x, me.z] };
+  });
+  if (!within.full || !within.at || !/Leave/.test(within.words) || !/1st floor/.test(within.words)) errors.push(`${tag}: "Walk through" should go inside on the 1st floor, over the whole window, with "Leave" in sight (${JSON.stringify(within).slice(0, 200)})`);
+  await page.keyboard.down('w');
+  await page.waitForFunction((q) => { const me = window.__mvWalk && window.__mvWalk.me; return me && q && Math.hypot(me.x - q[1], me.z - q[2]) > 0.6; }, within.at, { timeout: 10000 }).catch(() => null);
+  await page.keyboard.up('w');
+  const moved = await page.evaluate(() => { const me = window.__mvWalk && window.__mvWalk.me; return me && [me.i, me.x, me.z]; });
+  if (within.at && (!moved || Math.hypot(moved[1] - within.at[1], moved[2] - within.at[2]) < 0.5)) errors.push(`${tag}: in the walk the W key did not move the person`);
+  await page.getByText('Leave', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(500);
+  const back = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"] canvas'); return document.querySelector('[data-testid="walk"]') ? 'still inside' : c && [c.clientWidth, c.clientHeight].join(); });
+  if (back !== outside) errors.push(`${tag}: "Leave" should give the building back as it was (${outside} before, ${back} after)`);
   // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
   for (const [chip, want2] of [['2nd floor', '2M'], ['3rd floor', '3M']]) {
     await page.click(`[role="radio"][aria-label="${chip}"]`).catch(() => null);

@@ -12,7 +12,7 @@ const src = (p) => fs.readFileSync(path.join(__dirname, '..', '..', p), 'utf8');
 
 (async () => {
   const W = loadEsm('src/components/modelViewerWords.js');
-  const T = loadEsm('src/components/modelViewerTour.js');
+  const T = loadEsm('src/components/modelViewerStairWords.js');
   const A = loadEsm('src/components/modelViewerAnswer.js');
   const B = loadEsm('src/utils/brandLabel.js');
 

@@ -11,7 +11,7 @@ import { NEEDS_SIGN_IN, WEB_ORIGIN, buildingUrl, isOurs, isSignIn, startScript }
 
 /**
  * THE 3D BUILDING IN THE PHONE APP. A phone draws it in the web view the app already ships for its drawings: the page is LeveLog's
- * own Takeoff & Model screen with nothing but the building on it (`?only=3d`), so the phone has the same floors, tour and buttons as
+ * own Takeoff & Model screen with nothing but the building on it (`?only=3d`), so the phone has the same floors, walk and buttons as
  * the laptop, and it reaches phones over the air.
  *
  * The sign-in is handed to the page in memory before it starts (startScript): never in an address, and never kept by the page. Only

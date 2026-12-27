@@ -12,7 +12,7 @@
 import { floorName, legendRows, orderFloors } from './modelViewerWords';
 import { FADE_MS, MOVE_MS, explodeOffsets, progressOf, targetsFor, viewDirection } from './modelViewerMotion';
 import { apartmentName, boxCorners, fitAspect, fitDistance, fitFrame, nameTags, openingFloor, paintOf, partStyle, roomName } from './modelViewerLook';
-import { arrivingStairs } from './modelViewerTour';
+import { arrivingStairs } from './modelViewerStairWords';
 import { boundsOf } from './modelViewerFile';
 import { mergeParts, pickPart } from './modelViewerMerge';
 import { bestTags, keepTags, floorNames, namesRoom, namesSide, noteFree, namesTurn, stairPlaces, stairsTag } from './modelViewerLabels';
@@ -46,6 +46,8 @@ const AZIMUTHS = [AZIMUTH0, -AZIMUTH0, Math.PI / 2 + AZIMUTH0, Math.PI / 2 - AZI
 export const SCROLL_UP_DOWN = ['p', 'an-y'].join('');
 
 const lerp = (a, b, p) => a + (b - a) * p;
+
+const NONE = new Float32Array(0);
 
 /**
  * makeScene({ THREE, OrbitControls, host, parts, plans, theme, touch, calm, tall, view, on, ... }) -> the building's controls.
@@ -355,6 +357,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   };
   // The room names, where the plans print them: apartments first, and only as many as fit without sitting on each other.
   const roomTags = [];
+  let printed = [];                                // every printed name where the plan has it (a tag may stand between two of them)
   {
     const cands = [];
     for (const pt of parts) {
@@ -366,6 +369,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
         cands.push({ text, cat: /^\d{1,2}[A-Z]{1,2}$/.test(text) ? 'tag' : 'room', slot: pt.slot, x: pt.cx, y: pt.minY, z: pt.cz, sheet: pt.extras.sheet });
       }
     }
+    printed = cands.filter((t) => t.text);
     nameTags(cands).forEach((t, k) => roomTags.push({ key: `r${k}`, make: () => newTag(t.text, 'room-name'), tag: null, x: t.x, y: t.y + 0.6, z: t.z, slot: t.slot, tier: t.tier, text: t.text, sheet: t.sheet }));
   }
   // One tag for the stairs that share a shaft, on each floor they start from.
@@ -374,9 +378,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const here = stairList.filter((q) => q.slot === i);
     stairPlaces(here).forEach((p, k) => stairTags.push({ key: `s${i}.${k}`, make: () => newTag(stairsTag(p.nos), 'stair-tag'), tag: null, x: p.x, y: p.y + 3, z: p.z, slot: i, nos: p.nos, tier: -1 }));
   }
-  // On the tour the one stair that is talked about has its own tag, in the very words of the guide ("Stair 1", not "Stairs 1 and 2").
-  const tourTags = stairList.map((q) => ({ key: `t${q.slot}.${q.no}`, make: () => newTag(`Stair ${q.no}`, 'stair-tag'), tag: null, x: (q.box.min.x + q.box.max.x) / 2, y: q.box.min.y + 3, z: (q.box.min.z + q.box.max.z) / 2, slot: q.slot, tour: q.no, tier: -1 }));
-  const allTags = [...stairTags, ...roomTags, ...tourTags];
+  const allTags = [...stairTags, ...roomTags];
   for (const g of stairTags) g.must = true;
   const namesNote = newEl(`position:absolute;left:8px;bottom:${noWalls ? 44 : 8}px;display:none;pointer-events:none;font:${FONT.replace('700', '600')};line-height:20px;padding:4px 10px;box-sizing:border-box;border-radius:10px;border:1.5px solid;z-index:3;`, 'names-note');
   dress(namesNote);
@@ -419,7 +421,6 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let phoneAz = null;                              // the way round a phone's picture was shaped for
   let glowT0 = 0;                                  // when what is lit began to glow
   let namesOn = true;                              // the room names, while one floor is shown
-  let tour = null;                                 // null, or { no: the stair being talked about | null }
   const mv = new THREE.Vector3();                  // how far the person has moved the zoomed picture off its middle, in feet
   let atOnce = false;                              // the picture is under somebody's fingers: it follows them, it does not ease
   let aim = null;                                  // the place last tapped, { x, y, z }: "Zoom in" goes there
@@ -427,8 +428,9 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   const inset = { top: 0, bottom: 0, left: 0, right: 0 };   // the part of the picture words and buttons stand on: what is on show is framed clear of it
 
   let frameId = 0; let busy = false; let frameCb = null;
+  let away = false;                                // the drawing surface is lent to the walk: nothing is drawn or measured here
   const wake = () => {
-    if (frameId || busy || disposed || !frameCb) return;
+    if (frameId || busy || disposed || away || !frameCb) return;
     frameId = requestAnimationFrame(frameCb);
   };
   controls.addEventListener('change', wake);
@@ -440,6 +442,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let standing = () => []; let blocks = [];        // what else stands on the picture: a name never sits under it
   let refitNow = () => {};
   const size = () => {
+    if (away) return;
     const w = Math.max(host.clientWidth, 1); const h = Math.max(host.clientHeight, 1);
     if ((w === W.w && h === W.h) || (W.w > 1 && !host.clientWidth)) return;      // closed (no size at all): it opens again just as it was left
     W.w = w; W.h = h;
@@ -480,7 +483,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     controls.maxDistance = fitD * ZOOM_OUT;
   };
   // What the names of a stack have to keep clear of: "Walls not drawn" in the bottom left corner, the note that some do not fit above it,
-  // and the tour button, which on a narrow picture reaches far over to the left.
+  // and the walk button, which on a narrow picture reaches far over to the left.
   const noteTall = () => (W.w < widthOf(NO_FLOOR_ROOM) + 40 ? 51 : 31);
   const footOf = (side) => (side === 'some' ? noteTall() + (noWalls ? 44 : 8) + 15 : noWalls ? 58 : 0);
   const goLeft = () => { const b = blocks.find((q) => q.t < 30 && q.r > W.w - 20 && q.l > 40); return b ? b.l : W.w - (W.w < 312 ? 104 : 174); };
@@ -503,7 +506,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const stack = v.split && v.floor == null;                  // a pulled-apart stack: beside it the floors' names stand
     const small = W.w < 600;
     const side = stack ? namesOnSide() : '';
-    inset.top = small || W.h < 420 ? 62 : 54;                    // the floor's name and the tour button stand along the top
+    inset.top = small || W.h < 420 ? 62 : 54;                    // the floor's name and the walk button stand along the top
     inset.bottom = side === 'some' ? footOf(side) : noWalls && (stack || v.floor != null) ? 46 : v.floor == null ? 12 : small ? 42 : 22;      // the note about the names, or that no walls are drawn
     const names = stack ? Math.max(...labels.map((L) => (small || slimStack ? L.short : L.full))) + (small || slimStack ? 26 : 14) : 0;
     inset.left = side === 'left' ? names : 0; inset.right = side === 'left' ? 0 : names;
@@ -707,7 +710,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       spots[i].x = (out * 0.5 + 0.5) * W.w + (left ? -8 : 8); spots[i].y = spotY[i] = (-level * 0.5 + 0.5) * W.h;
     }
   };
-  // Every floor is named where the picture is high enough: beside its own floor, or in a column with a line to it. Never under the tour
+  // Every floor is named where the picture is high enough: beside its own floor, or in a column with a line to it. Never under the walk
   // button: where there is no room below it the names stand on the other side of the stack.
   const stackNames = (short, side) => floorNames(spotY, floors, { gap: short ? SLIM_GAP : 36, high: W.h, ...namesRoom(side, W.h, { foot: footOf(side) }) });
   // Long names or short ones, for the whole of this view: looked at from where the camera comes to rest.
@@ -775,8 +778,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       for (const b of blocks) OBSTACLES.push(b);
       for (const g of allTags) {
         if (g.slot !== one) continue;
-        // On the tour only the stair being talked about is named; the rest of the picture is quiet.
-        if (tour ? g.tour == null || g.tour !== tour.no : g.tour != null || (g.tier >= 0 && !namesOn)) continue;
+        if (g.tier >= 0 && !namesOn) continue;
         if (g.tier === 2 && !zoomedIn()) continue;      // a room name printed over and over shows only when the picture is zoomed in
         proj.set(g.x, g.y + cOff[g.slot], g.z).project(camera);
         if (proj.z > 1) continue;
@@ -789,10 +791,10 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       }
     }
     // Not every apartment's name fits on a small picture: say so, so nobody thinks one is missing. The note's own place is kept free from the start.
-    if (aptTotal && !tour && !litTag) OBSTACLES.push({ l: 0, t: W.h - noteH - (noWalls ? 48 : 12), r: noteW + 14, b: W.h, note: true });
+    if (aptTotal && !litTag) OBSTACLES.push({ l: 0, t: W.h - noteH - (noWalls ? 48 : 12), r: noteW + 14, b: W.h, note: true });
     // While the picture moves a name keeps its side, so nothing jumps about. Once it rests, a fresh try is taken when it names more homes.
     // A picture that stands still keeps every name where it is, whatever glows or fades on it (namesTurn).
-    const pose = [view.floor, W.w, W.h, namesOn, tour ? tour.no : '', ...camera.position.toArray().map((v) => v.toFixed(2)), ...controls.target.toArray().map((v) => v.toFixed(2))].join();
+    const pose = [view.floor, W.w, W.h, namesOn, ...camera.position.toArray().map((v) => v.toFixed(2)), ...controls.target.toArray().map((v) => v.toFixed(2))].join();
     const how = namesTurn({ pose, settled, rest: atRest, resting, hand, lit: litTag, covered: blocks.length > 0, coveredThen });
     const anew = how === 'anew';
     const got = how === 'keep' ? keepTags(atRest, items, { w: W.w, h: W.h, blocks: OBSTACLES }) : bestTags(items, { w: W.w, h: W.h, blocks: OBSTACLES, was: sides, max: W.w < 600 ? 14 : 60 }, anew);
@@ -809,12 +811,12 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       aimPointer(g.tag, p, g.ax, g.ay);
     }
     sides = next;
-    const hid = !tour && aptTotal > aptShown;
+    const hid = aptTotal > aptShown;
     // Only a zoom that is still there to be had is asked for.
-    const said = litTag || !(hid || (floorsLeft && !tour)) || !noteFree(blocks, { w: noteW, h: W.h, foot: noWalls ? 44 : 8 }) ? '' : floorsLeft ? NO_FLOOR_ROOM : zoomK > ZOOM_IN * 1.05 ? MORE_NAMES : NO_ROOM;
+    const said = litTag || !(hid || floorsLeft) || !noteFree(blocks, { w: noteW, h: W.h, foot: noWalls ? 44 : 8 }) ? '' : floorsLeft ? NO_FLOOR_ROOM : zoomK > ZOOM_IN * 1.05 ? MORE_NAMES : NO_ROOM;
     if (said !== (namesNote.__said || '')) { namesNote.__said = said; namesNote.textContent = said; namesNote.style.display = said ? 'block' : 'none'; }
     // The ten-foot bar's own words, at its end, wherever they do not get in a name's way.
-    let bar = one >= 0 && cAlpha[one] >= 0.9 && !tour;
+    let bar = one >= 0 && cAlpha[one] >= 0.9;
     if (bar) {
       // off the board's edge, under the middle of the bar: outside the floor whichever way it is turned
       proj.set(rect.x0 + 1 + BAR_FT / 2, baseY[one], rect.z1).project(camera);
@@ -1025,7 +1027,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (!down) return;
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
     down = null;
-    if (moved > TAP_SLOP_PX || tour || e.button === 2) return;
+    if (moved > TAP_SLOP_PX || e.button === 2) return;
     const r = dom.getBoundingClientRect();
     const px = e.clientX - r.left; const py = e.clientY - r.top;
     const nx = (x) => ((x - r.left) / r.width) * 2 - 1; const ny = (y) => -((y - r.top) / r.height) * 2 + 1;
@@ -1088,7 +1090,6 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     repaint();
     glowT0 = nos ? performance.now() : 0;
     if (!nos) studio.glow(litKinds ? 0.3 : 0);
-    if (tour) tour.no = nos ? nos[0] : null;
     wake();
   };
 
@@ -1249,7 +1250,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let sliceT = 0;
   const slice = () => {
     if (disposed) return;
-    if (!anim.on && turnLeft === 0) {
+    if (!anim.on && turnLeft === 0 && !away) {
       const t0 = performance.now();
       while (performance.now() - t0 < SLICE_MS) {
         const at = view.floor == null ? 0 : slotOf.get(view.floor) || 0;
@@ -1277,7 +1278,6 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     glowStair,
     /** What stands on the picture, in dots: names keep clear of it. A function, asked again whenever the picture gets another size. */
     setOver: (list) => { const side = namesOnSide(); standing = list; blocks = list(); if (view.split && view.floor == null && side !== namesOnSide()) refitNow(); wake(); },
-    setTour: (onTour) => { tour = onTour ? { no: glowNo ? glowNo[0] : null } : null; wake(); },
     setStructure: (f) => { if (full === !!f) return; full = !!f; repaint(); wake(); },
     turn: (sign, part = 1) => { turnLeft += sign * TURN_STEP * part; turnAt = performance.now(); wake(); },
     tilt: (sign) => {
@@ -1295,6 +1295,33 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     clearTap: () => { letGo(); glowStair(null); wake(); },
     /** The page is looked at again, or the building is: what did not download is asked for now. */
     wakeUp: () => { askNow(); },
+    /**
+     * THE WALK BORROWS THE DRAWING SURFACE: it is moved into `into`, and comes back, with the picture as it was, when `back` is called. What the
+     * walk needs is handed over with it: the parts with their triangles, the floors, the printed names, and where the camera is.
+     */
+    lend: (into) => {
+      if (away || disposed || !into) return null;
+      away = true;
+      if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
+      const at = view.floor == null ? 0 : slotOf.get(view.floor) || 0;
+      const pos = camera.position.clone(); const to2 = controls.target.clone();
+      pos.y -= cOff[at]; to2.y -= cOff[at];
+      into.appendChild(dom);
+      return {
+        renderer, from: { pos, look: to2, fov: camera.fov, level: at },
+        levels: floors.map((level, i) => ({ level, base: baseY[i] })),
+        parts: parts.map((pt) => ({ style: pt.style, legendKind: pt.legendKind, lvl: pt.lvl, box: pt.box, extras: pt.extras, pos: pt.raw ? pt.raw.pos : pt.mesh ? pt.mesh.position : NONE, idx: pt.raw ? pt.raw.idx : pt.mesh ? pt.mesh.index : NONE, from: pt.raw ? 0 : pt.from, to: pt.raw ? pt.raw.idx.length / 3 : pt.to })),
+        names: printed.map((t) => ({ level: floors[t.slot], x: t.x, z: t.z, text: t.text })),
+        back: () => {
+          if (!away) return;
+          away = false;
+          if (disposed) return;
+          host.insertBefore(dom, host.firstChild);
+          renderer.shadowMap.needsUpdate = true;
+          W.w = 0; size(); wake();
+        },
+      };
+    },
     setNames: (f) => { namesOn = !!f; wake(); },
     setLow: (f) => { if (lowWanted === !!f) return; lowWanted = !!f; setView(view, { keepCamera: true }); },
     setPrinted: (f) => { if (printOn === !!f) return; printOn = !!f; for (const b of studio.boards) if (b && b.hasPlan) b.u.uInkOn.value = printOn ? 1 : 0; wake(); },

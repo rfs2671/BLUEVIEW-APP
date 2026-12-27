@@ -2,7 +2,7 @@
  * THE PICTURE STAYS IN SIGHT. Pure: where things stand on the screen in, how far the page has to move out.
  *
  * `p` { top, bottom: the part of the screen the page scrolls in; from: the top of the whole viewer; seenTop, stage: the picture's top and
- * bottom; floorsTop, floors: the floor buttons' (or the tour's card's) }. All in dots from the top of the window.
+ * bottom; floorsTop, floors: the floor buttons' }. All in dots from the top of the window.
  */
 export const SIGHT_MS = 900;          // how long the page is held after a change of size: a phone settles in steps
 
