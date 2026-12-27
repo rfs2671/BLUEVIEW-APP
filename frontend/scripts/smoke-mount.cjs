@@ -1629,7 +1629,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // The phone app's web view: its storage is empty, and the script with the sign-in comes 700 ms after the page asked for it.
       if (/pt=in_app/.test(route)) {
         const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'buildingInApp.js'), 'utf8').replace(/export (const|function)/g, '$1')
-          .replace(/https:\/\/www\.levelog\.com/g, `http://localhost:${PORT}`);
+          .replace(/https:\/\/app\.levelog\.com/g, `http://localhost:${PORT}`);
         const script = new Function('process', `${src}; return startScript({ token: ${JSON.stringify(JWT)}, user: ${JSON.stringify(me)}, dark: ${theme === 'dark'} });`)({ env: {} });
         await page.addInitScript((give) => {
           if (window.top !== window) return;

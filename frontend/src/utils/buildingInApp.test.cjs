@@ -11,14 +11,14 @@ const load = (p, env = {}) => { const m = {}; vm.runInNewContext(asCjs(read(p)),
 const B = load('src/utils/buildingInApp.js');
 const TOKEN = 'aaa.b</script>b.ccc';
 const url = B.buildingUrl('p1', { set: 'filed', level: 'FLOOR_2' });
-ok(url === 'https://www.levelog.com/projects/p1/plan-tools?only=3d&set=filed&floor=FLOOR_2', 'the address names the job, the set and the floor');
-ok(B.buildingUrl('p1') === 'https://www.levelog.com/projects/p1/plan-tools?only=3d', 'and only what is known');
-ok(B.isOurs(url) && B.isOurs('https://www.levelog.com'), 'our own pages open');
-for (const u of ['https://www.levelog.com.evil.example/x', 'https://www.levelog.comx', 'http://www.levelog.com/', 'https://evil.example/https://www.levelog.com/', 'https://www.levelog.com@evil.example/', 'javascript:alert(1)', '', null])
+ok(url === 'https://app.levelog.com/projects/p1/plan-tools?only=3d&set=filed&floor=FLOOR_2', 'the address names the job, the set and the floor');
+ok(B.buildingUrl('p1') === 'https://app.levelog.com/projects/p1/plan-tools?only=3d', 'and only what is known');
+ok(B.isOurs(url) && B.isOurs('https://app.levelog.com'), 'our own pages open');
+for (const u of ['https://app.levelog.com.evil.example/x', 'https://app.levelog.comx', 'http://app.levelog.com/', 'https://evil.example/https://app.levelog.com/', 'https://app.levelog.com@evil.example/', 'javascript:alert(1)', '', null])
   ok(!B.isOurs(u), `not ours: ${u}`);
-ok(B.isSignIn('https://www.levelog.com/login?x=1') && !B.isSignIn(url) && !B.isSignIn('https://evil.example/login'), 'the sign-in page is known when it comes');
-ok(load('src/utils/buildingInApp.js', { EXPO_PUBLIC_WEB_APP_URL: 'https://app.levelog.com/' }).WEB_ORIGIN === 'https://app.levelog.com', 'another address can be set');
-ok(load('src/utils/buildingInApp.js', { EXPO_PUBLIC_WEB_APP_URL: 'http://plain.example' }).WEB_ORIGIN === 'https://www.levelog.com', 'never one that is not https');
+ok(B.isSignIn('https://app.levelog.com/login?x=1') && !B.isSignIn(url) && !B.isSignIn('https://evil.example/login'), 'the sign-in page is known when it comes');
+ok(load('src/utils/buildingInApp.js', { EXPO_PUBLIC_WEB_APP_URL: 'https://other.levelog.com/' }).WEB_ORIGIN === 'https://other.levelog.com', 'another address can be set');
+ok(load('src/utils/buildingInApp.js', { EXPO_PUBLIC_WEB_APP_URL: 'http://plain.example' }).WEB_ORIGIN === 'https://app.levelog.com', 'never one that is not https');
 
 // the script, run in a page
 const page = (origin, top) => {
@@ -30,7 +30,7 @@ const page = (origin, top) => {
 };
 const script = B.startScript({ token: TOKEN, user: { name: 'Ann </script>' }, dark: false });
 ok(!script.includes('</script'), 'nothing in the sign-in can end the script');
-{ const { w, disk } = page('https://www.levelog.com'); vm.runInNewContext(script, w);
+{ const { w, disk } = page('https://app.levelog.com'); vm.runInNewContext(script, w);
   ok(w.localStorage.getItem('blueview_token') === TOKEN && w.localStorage.getItem('blueview_theme') === 'light', 'the page finds the person signed in, in the app\'s colours');
   w.localStorage.setItem('blueview_token', 'new'); w.localStorage.setItem('x', '1');
   ok(w.localStorage.getItem('blueview_token') === 'new' && !JSON.stringify(disk).includes('new') && !JSON.stringify(disk).includes('aaa'), 'the sign-in is never written into the web view, a renewed one neither');
@@ -38,12 +38,12 @@ ok(!script.includes('</script'), 'nothing in the sign-in can end the script');
   ok(w.localStorage.length === 4 && w.localStorage.key(3) === 'x', 'and it can be counted like any storage');
   w.localStorage.removeItem('blueview_token');
   ok(w.localStorage.getItem('blueview_token') === null && w.localStorage.getItem('other') === null && JSON.stringify(disk) === '{"other":"kept"}', 'nothing at all is written down, and nothing older is read'); }
-for (const [o, t, m] of [['https://evil.example', undefined, 'another address'], ['https://www.levelog.com', {}, 'a frame inside another page']]) {
+for (const [o, t, m] of [['https://evil.example', undefined, 'another address'], ['https://app.levelog.com', {}, 'a frame inside another page']]) {
   const { w } = page(o, t); vm.runInNewContext(script, w);
   ok(w.localStorage.getItem('blueview_token') === null && !w.__levelogInApp, `${m} is given nothing`); }
 
 // Android can run the first script late: the page asks, and starts only when it was answered.
-{ const said = []; let tick = null; const { w } = page('https://www.levelog.com'); w.location.search = '?only=3d&set=filed';
+{ const said = []; let tick = null; const { w } = page('https://app.levelog.com'); w.location.search = '?only=3d&set=filed';
   w.ReactNativeWebView = { postMessage: (m) => said.push(JSON.parse(m).type) };
   const m = load('src/utils/buildingInApp.js', { globals: { window: w, setInterval: (f) => { tick = f; return 1; }, clearInterval: () => { tick = null; } } });
   let started = 0;
@@ -54,6 +54,10 @@ for (const [o, t, m] of [['https://evil.example', undefined, 'another address'],
   ok(started === 1 && tick === null && m.waitsForSignIn() === false && w.localStorage.getItem('blueview_token') === TOKEN, 'answered: it starts once, signed in');
   delete w.__levelogInApp; w.location.search = '?set=filed'; ok(!m.waitsForSignIn(), 'another page never waits');
   w.location.search = '?only=3d'; delete w.ReactNativeWebView; ok(!m.waitsForSignIn(), 'a browser never waits'); }
+
+// 2026-12-27: it named www.levelog.com, which answers with a redirect: the building opened in the phone's browser instead. One address, everywhere.
+for (const f of ['../.github/workflows/postdeploy-web-check.yml', 'src/viewer/SheetWebViewPane.native.jsx']) ok(read(f).includes(B.WEB_ORIGIN), `the address the release is checked at: ${f}`);
+ok(/insideApp\(\)/.test(read('src/hooks/useIsDesktop.js')), 'a tablet as wide as a laptop still gets the building alone');
 
 const viewer = read('src/components/ModelViewer.jsx');
 ok(!/token=|Bearer/.test(viewer) && /injectedJavaScriptBeforeContentLoaded=\{before\}/.test(viewer), 'the sign-in is handed over in memory, never in the address');

@@ -143,6 +143,7 @@ ok(M.defaultSet(['filed', 'post_co']) === 'post_co' && M.defaultSet(['filed']) =
   const page = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
   ok(/`\/project\/\$\{projectId\}`/.test(page) && !/`\/projects\/\$\{projectId\}`/.test(page) && /backOr\(router, /.test(page), 'Back goes to the job, on a screen that is there');
   ok(/<MenuRow colors=\{colors\} title="3D building"/.test(page), 'the building is a line of the phone\'s menu');
+  ok(/useFocusEffect\(useCallback\(\(\) => \{\s*if \(!section[^}]*hardwareBackPress/.test(page), 'Android\'s Back is taken only while this screen is in front');
   ok(/const opensItself = isDesktop && /.test(page) && /section \? null : phoneMenu/.test(page), 'on a phone nothing opens by itself, and an opened result takes the menu\'s place');
   ok(/title="See this floor in 3D"/.test(page) && /\{floorCount\(g\)\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
 }

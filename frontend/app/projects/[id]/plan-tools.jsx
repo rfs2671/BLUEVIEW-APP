@@ -1034,12 +1034,14 @@ export default function ProjectPlanToolsScreen() {
   const section = isDesktop ? null : openCard;
   const [disagreeing, setDisagreeing] = useState(0);
   useEffect(() => {
-    if (isDesktop) return undefined;
-    if (bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
+    if (!isDesktop && bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
+  }, [section, isDesktop]);
+  // Android's Back closes the page that is open, only while this screen is the one in front: it stays there under Files.
+  useFocusEffect(useCallback(() => {
     if (!section || Platform.OS === 'web') return undefined;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setPicked(null); return true; });
     return () => sub.remove();
-  }, [section, isDesktop]);
+  }, [section]));
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
   // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.

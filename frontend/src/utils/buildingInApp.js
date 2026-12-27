@@ -2,8 +2,9 @@
  * The 3D building inside the phone app: which page the web view opens, what it may open, and how the sign-in gets there.
  * (src/components/ModelViewer.jsx draws it; app/projects/[id]/plan-tools.jsx answers `?only=3d` with the building alone.)
  */
+// The app's own address. www.levelog.com is the front page: it sends a job's address on to this one, which is another address to a web view.
 const given = String(process.env.EXPO_PUBLIC_WEB_APP_URL || '').replace(/\/+$/, '');
-export const WEB_ORIGIN = /^https:\/\/[^/]+$/.test(given) ? given : 'https://www.levelog.com';
+export const WEB_ORIGIN = /^https:\/\/[^/]+$/.test(given) ? given : 'https://app.levelog.com';
 
 /** The building's page. No sign-in in it: an address is written down in too many places. */
 export function buildingUrl(projectId, { set, level } = {}) {
