@@ -262,7 +262,7 @@ export default function ModelViewerWalk({ lend, lib, calm, onLeave }) {
       ) : null}
 
       <div data-testid="walk-stick" onPointerDown={stickDown} onPointerMove={stickMove} onPointerUp={stickUp} onPointerCancel={stickUp}
-           style={{ position: 'absolute', left: 6, bottom: 'calc(6px + env(safe-area-inset-bottom, 0px))', width: 164, height: 164, display: touch && open !== 'plan' ? 'flex' : 'none', alignItems: 'center', justifyContent: 'center', touchAction: 'none' }}
+           style={{ position: 'absolute', left: 6, bottom: 'calc(6px + env(safe-area-inset-bottom, 0px))', width: 164, height: 164, display: touch && now && open !== 'plan' ? 'flex' : 'none', alignItems: 'center', justifyContent: 'center', touchAction: 'none' }}
            role="img" aria-label={WALK_WORDS.stick}>
         <div ref={ringRef} style={{ width: 128, height: 128, borderRadius: 64, background: isDark ? 'rgba(14,24,32,0.42)' : 'rgba(255,255,255,0.5)', border: `2px solid ${isDark ? 'rgba(240,245,249,0.65)' : 'rgba(27,38,48,0.5)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box' }}>
           <div ref={knobRef} style={{ width: 60, height: 60, borderRadius: 30, background: isDark ? '#D3E0EA' : look.tag, border: `2px solid ${look.tagLine}`, boxShadow: '0 3px 10px rgba(0,0,0,0.3)', willChange: 'transform', boxSizing: 'border-box' }} />

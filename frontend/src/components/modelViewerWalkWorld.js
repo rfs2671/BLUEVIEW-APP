@@ -398,7 +398,13 @@ export function startOn(world, i) {
       const dx = f.doors[q] - x; const dz = f.doors[q + 1] - z; const d = Math.hypot(dx, dz);
       if (d > 2 && d < 24 && seesFar(world, f, x, z, dx / d, dz / d, d) > d - 1.6) doors++;
     }
-    const s = Math.min(v.far, 70) + Math.min(room, 2.6) * 9 + doors * 7 - inside[k] * 40;
+    // and not through a slit between two walls: how far one sees across the whole picture, not only down its middle
+    let wide = 0; let mid = 16;
+    for (let e = -4; e <= 4; e++) {
+      const d = seesFar(world, f, x, z, -Math.sin(v.yaw + e * 0.14), -Math.cos(v.yaw + e * 0.14), 30);
+      wide += d / 9; if (e > -3 && e < 3) mid = Math.min(mid, d);
+    }
+    const s = Math.min(v.far, 50) + Math.min(room, 2.6) * 9 + doors * 5 + wide * 3 + mid * 3 - inside[k] * 40;
     if (s > score) { score = s; best = { x, z, yaw: v.yaw, far: v.far }; }
   }
   if (!best) { const k = list[0]; best = { x: xOf(g, k), z: zOf(g, k), yaw: 0, far: 0 }; }
