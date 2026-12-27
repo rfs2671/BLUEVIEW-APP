@@ -362,3 +362,13 @@ def test_an_answer_is_deleted_with_its_project_and_counts_in_no_number():
     assert f'"{A.COLLECTION}"' in src
     from lib.plan_answers import ANSWER_COLLECTIONS
     assert A.COLLECTION not in ANSWER_COLLECTIONS
+
+
+def test_a_room_name_printed_at_two_rooms_side_by_side_is_said_once():
+    from lib import plan_clash_plain as P
+    out = P.payload({"items": [{"title": "2 pipes near BATHROOM BATHROOM", "place": "By the LAUNDRY ROOM LAUNDRY ROOM.", "places": [{"where": "near STORAGE STORAGE, plan A-1"}]}],
+                     "not_checked": [{"what": "Check on site: floor 2, near BATHROOM BATHROOM, plan A-102", "why": "Near BATHROOM BATHROOM."}]})
+    i, n = out["items"][0], out["not_checked"][0]
+    assert (i["title"], i["place"], i["places"][0]["where"]) == ("2 pipes near BATHROOM", "By the LAUNDRY ROOM.", "near STORAGE, plan A-1")
+    assert (n["what"], n["why"]) == ("Check on site: floor 2, near BATHROOM, plan A-102", "Near BATHROOM.")
+    assert P.name_once("BEDROOM 1 BEDROOM 2, W-1 W-1, 10 10, STAIR A STAIRS") == "BEDROOM 1 BEDROOM 2, W-1 W-1, 10 10, STAIR A STAIRS"
