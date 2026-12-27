@@ -172,10 +172,10 @@ def read_doors(page, tags: Sequence[Dict[str, Any]], door_marks: Sequence[str],
     boxes = pts.word_frame(page)[0]
     if boxes is None:
         return dict(out, why="its words and its drawing are in different frames")
-    ppi = dl.sheet_scale(boxes)
+    ppi = dl.page_scale(page, boxes)
     if not ppi:
         return dict(out, why="this sheet has plans at two different scales" if dl.many_scales(boxes) else
-                    "the sheet prints no scale to measure a door against")
+                    "the sheet prints no scale to measure a door against, and its dimensions do not prove one")
     # a door is tagged when a mark the schedule DECLARES stands at it, whatever the mark's shape
     named = [{"text": t["text"], "x": t["x"], "y": t["y"], "box": t.get("box")} for t in tags
              if width_of(t["text"]) is not None or _door_tag(t["text"], door_marks) or t.get("layer_kind") == "door"]

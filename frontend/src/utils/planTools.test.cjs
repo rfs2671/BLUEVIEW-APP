@@ -411,6 +411,7 @@ const CENSUS = [
   'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)',
   'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with',
   'the printed level marks do not agree: S-301 and S-302 differ',
+  'the elevations printed at the floors on A-300 could not be proven, so they are not used: 1ST FLOOR 49.25\' to 2ND FLOOR 60.25\' is printed once, and no dimension between them says the same height',
   'fewer than two level marks are printed',
   'the confirmed floor-to-floor height is 120 in, but the printed level marks (printed sections) give FLOOR_2 132 in: which is right is not decided here',
   'no level-to-level registration is stored for this track: the model step of the glyph pass has not run (it registers each level\'s plan to the base plan)',
