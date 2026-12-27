@@ -18751,6 +18751,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_page_tries",
     # The sleeve drawing: what a reading keeps for it, and a person's hole rule and answers (lib/plan_sleeve_store.py).
     "plan_sleeve_drawings", "plan_sleeve_answers",
+    # What a person said of a line of the problems list (lib/plan_clash_answers.py).
+    "plan_clash_answers",
 ]
 
 
@@ -96870,7 +96872,8 @@ def _clash_list(rows: List[dict]) -> dict:
             i["id"] = _link_id(stored)
             by_id.setdefault(i["id"], i)
             by_id.setdefault(stored, i)                 # a screen opened before the update
-    return {"payload": payload, "by_id": by_id}
+    from lib import plan_clash_answers as _said
+    return {"payload": payload, "by_id": by_id, "lines": _said.mark(payload)}
 
 
 async def _clash_stored(project_id: str) -> dict:
@@ -96916,6 +96919,27 @@ async def _clash_payload(project_id: str) -> dict:
                                                               "payload.kind": 1, "payload.picture": 1}).to_list(2000))
 
 
+async def _clash_answered(project_id: str, payload: dict, user) -> dict:
+    """The list with what people said of its lines beside it, never in them: `answers` by the line's id, `answers_kept` (their place is not in the list any
+    more). A copy: the list itself is shared between requests. When the answers cannot be read the list is shown without them, and says so."""
+    from lib import plan_clash_answers as _said
+    pid = str(project_id)
+    if payload.get("status") != "ready":
+        return dict(payload, answers={}, answers_kept=[])
+    try:
+        docs = await db[_said.COLLECTION].find({"project_id": pid}).to_list(20000)
+    except Exception as e:
+        logger.exception("the answers to the problems list could not be read for %s", pid)
+        _could_not_read("problem answers", e)
+        return dict(payload, answers={}, answers_kept=[], answers_unread=True)
+    me, now, lines = _user_key(user), datetime.now(timezone.utc), [i for i in _said.answerable(payload) if i.get("shown")]
+    got, gone = _said.bind(docs, lines)
+    by = {str(i["id"]): i for i in lines}
+    answers = {k: _said.view(d, by[k], me, now) for k, d in got.items()}
+    line = _said.answered_line(payload, answers)
+    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
+
+
 def _clash_body(payload: dict) -> bytes:
     """IN A THREAD: the list's JSON."""
     from fastapi.encoders import jsonable_encoder
@@ -96930,8 +96954,73 @@ async def get_plan_clash(project_id: str, current_user=Depends(get_project_admin
     opened here. `status` is "not_ready" until a pass has stored the list. Every item names the
     sheets, the overlap and the registration residual behind it; `not_checked` lists what was
     refused and the standing limits."""
-    return Response(content=await asyncio.to_thread(_clash_body, await _clash_payload(project_id)),
-                    media_type="application/json")
+    payload = await _clash_answered(project_id, await _clash_payload(project_id), current_user)
+    return Response(content=await asyncio.to_thread(_clash_body, payload), media_type="application/json")
+
+
+class ClashAnswerPlace(BaseModel):
+    id: str = Field(max_length=300)
+    shown: str = Field(max_length=64)      # the line's own mark of what the screen showed
+    rev: int = 0                           # the answer the screen showed, 0 for none
+
+
+class ClashAnswer(BaseModel):
+    items: List[ClashAnswerPlace] = Field(min_length=1, max_length=500)
+    answer: Optional[Literal["real_problem", "not_a_problem", "ask_engineer"]] = None      # None: put back on the list
+    note: Optional[str] = Field(default=None, max_length=1000)
+    undo: bool = False
+
+
+@api_router.post("/projects/{project_id}/plan-clash/answers",
+                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Depends(get_project_admin_user)):
+    """What a person says of one place of the problems list, or of several with one press. Kept with who, when and what was shown, in a collection of its own:
+    no line leaves the list. The same press twice is one answer. 409 when somebody else answered first, or the place changed or left the list; of
+    several places the others are saved, and `conflicts` names those that were not."""
+    from lib import plan_clash_answers as _said
+    pid, me, who = str(project_id), _user_key(current_user), _signed_name(current_user)
+    lines = (await _clash_stored(pid))["lines"]
+    by = {str(i["id"]): i for i in lines}
+    coll, now = db[_said.COLLECTION], datetime.now(timezone.utc)
+    docs = await coll.find({"project_id": pid}).to_list(20000)
+    bound, _gone = _said.bind(docs, lines)
+    company = await _project_company_id(pid)
+    answers: Dict[str, dict] = {}
+    conflicts: Dict[str, str] = {}
+    wrote: List[str] = []
+    note = body.note if body.answer else None
+
+    async def one(sent: ClashAnswerPlace):
+        i = by.get(sent.id)
+        doc = bound.get(sent.id)
+        if i is None or i["shown"] != sent.shown:
+            conflicts[sent.id] = _said.GONE if i is None else _said.CHANGED
+        else:
+            doc_id = str(doc["_id"]) if doc else _said.new_id(pid, sent.id, docs)
+            for _n in range(4):
+                do = _said.check(doc, i, sent.rev, me, body.answer, note, body.undo)
+                if do == "taken":
+                    conflicts[sent.id] = _said.taken_words(doc)
+                if do != "write":
+                    break
+                new = _said.make(doc, i, project_id=pid, company_id=company, answer=body.answer, note=note, undo=body.undo, over=sent.rev,
+                                 user_id=me, name=who, role=str((current_user or {}).get("role") or ""), at=now.isoformat())
+                ok, doc = await _store_answer(coll, doc_id, int((doc or {}).get("rev") or 0), new)
+                if ok:
+                    wrote.append(sent.id)
+                    break
+            else:
+                conflicts[sent.id] = _said.taken_words(doc)
+        if i is not None:
+            answers[sent.id] = _said.view(doc, i, me, now) if doc else {"rev": 0, "answer": None, "before": None, "engineer": ""}
+    for k in range(0, len(body.items), 20):
+        await asyncio.gather(*(one(x) for x in {x.id: x for x in body.items[k:k + 20]}.values()))
+    if wrote:
+        await audit_log("plan_problem_answered", me, _said.COLLECTION, pid,
+                        {"project_id": pid, "answer": body.answer, "undo": body.undo, "places": wrote[:50], "count": len(wrote)})
+    if conflicts and len(conflicts) == len({x.id for x in body.items}):
+        raise HTTPException(status_code=409, detail={"message": next(iter(conflicts.values())), "conflicts": conflicts, "answers": answers})
+    return {"answers": answers, "conflicts": conflicts}
 
 
 _CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -97055,7 +97144,7 @@ async def get_plan_scan_check(project_id: str, current_user=Depends(get_current_
 async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_admin_user)):
     """The same list as a workbook (Items, Drawing inconsistencies, Not checked)."""
     from lib import plan_clash as _clash
-    payload = await _clash_payload(project_id)
+    payload = await _clash_answered(project_id, await _clash_payload(project_id), current_user)
     project = await db.projects.find_one({"_id": to_query_id(str(project_id))}, {"name": 1})
     now = datetime.now(timezone.utc)
     name = str((project or {}).get("name") or "project")
