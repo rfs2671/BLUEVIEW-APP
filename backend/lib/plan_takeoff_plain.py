@@ -722,7 +722,8 @@ def _at_least_why(lns) -> str:
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}"
-    blind = next((m.group(1) for c in checks for m in [re.search(r"at least this many: (the app could not check for tags it missed on [^;(]+)", c)] if m), "")
+    several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")
+    blind = next((m.group(1) for c in (checks[::-1] if several else checks) for m in [re.search(r"at least this many: (the app could not check for tags it missed on [^;(]+)", c)] if m), "")
     if blind:
         return f"At least this many - {blind}"
     # the whole building's line says every sheet; a floor's says its own

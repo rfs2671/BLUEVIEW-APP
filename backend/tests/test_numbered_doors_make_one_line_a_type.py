@@ -100,6 +100,8 @@ def test_the_line_is_exact_and_says_why_and_a_missing_door_makes_only_its_own_fl
     assert "1 more of this type is in the door schedule and was not found on the plans: 103" in b.check
     row = next(r for r in PL.plain(short).rows if r.what.startswith("D8"))
     assert row.minimum and "103" in row.minimum_why
+    other = next(r for r in PL.plain(short).rows if r.what.startswith("D7"))
+    assert other.checked_text.endswith("At least this many - the app could not check for tags it missed on the plans")
 
 
 def test_a_type_with_a_door_missing_from_a_floor_that_has_no_other_of_it_is_never_exact():
