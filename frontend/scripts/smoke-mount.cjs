@@ -2735,7 +2735,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         if (CHANGED_MUST_SHOW[route]) {
           await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
-          const t = await page.evaluate(() => document.body.innerText || '');
+          let t = await page.evaluate(() => document.body.innerText || '');
+          if (PHONE && /plan-tools/.test(route)) {
+            // the menu says that something is missing; what it is stands on the page behind that line
+            if (!t.includes('Some drawings are not in the numbers')) errors.push('changed drawings: the phone\'s menu does not say that drawings are missing from the numbers');
+            await page.getByRole('button', { name: /^Drawing files\./ }).first().click({ timeout: 8000 }).catch(() => errors.push('changed drawings: could not open Drawing files'));
+            await page.waitForTimeout(1200);
+            t += await page.evaluate(() => document.body.innerText || '');
+          }
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
           if (route === '/projects/p1/plan-questions?pt=making' && /Nothing to ask/.test(t)) errors.push('the questions screen says there is nothing to ask while the drawings are read');
           if (PHONE && /plan-questions/.test(route)) {
