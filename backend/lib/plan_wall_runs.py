@@ -64,6 +64,10 @@ BESIDE_DOOR_IN = 30.0
 ACROSS_MIN = 0.3
 #: ... and this share by the bar between two parts of one window, which is as deep as its glass only
 BAR_MIN = 0.2
+#: ... and a wall is no deeper than this where a window's frame stands in it, whatever pier stands at its end (inches)
+FRAME_DEEP_IN = 14.5
+#: a window's middle line lies this near the middle of its wall; what lies further off stands in front of the wall (inches)
+OFF_WALL_IN = 3.0
 #: a stroke no longer than this is a concrete's dot (inches); this many of them in each third of a stretch, and it is concrete
 SPECK_IN, SPECKS_MIN = 1.5, 3
 #: a run is no longer than this many pieces
@@ -463,7 +467,7 @@ def _part_of(f: _Frame, axis: str, lo: float, hi: float, c: float, glazed) -> Op
         if not c0 - 3 * ppi <= c <= c1 + 3 * ppi or lo < w["a0"] - 4 * ppi or hi > w["a1"] + 4 * ppi:
             continue
         for end, bar, rest in ((lo - w["a0"], hi, w["a1"] - hi), (hi - w["a1"], lo, lo - w["a0"])):
-            if abs(end) <= 4 * ppi and rest >= REST_IN * ppi and f.lines.across(axis, bar, c0, c1, tol=2.5 * ppi) >= BAR_MIN:
+            if abs(end) <= 4 * ppi and rest >= REST_IN * ppi and f.lines.across(axis, bar, c0, c1, tol=2.5 * ppi) * (c1 - c0) >= BAR_MIN * min(c1 - c0, FRAME_DEEP_IN * ppi):
                 return w
     return None
 
@@ -480,6 +484,10 @@ def complete(got: Dict[str, Any], page, rects: Sequence[Sequence[float]], skewed
     PD._attach_labels(doors, labels, ppi)
     got["doors"] = list(got["doors"]) + doors
     got["windows"] = list(got.get("windows") or [])
+    # what stands in front of its wall (a heating unit) gives way to the window that is read in the wall behind it, or stays
+    own = lambda w: min(frames, key=lambda f: abs(float(w.get("frame_deg") or 0.0) - f.theta))      # noqa: E731
+    front = [w for w in got["windows"] if _in_frame(w, own(w)) and _before_its_wall(own(w), w)]
+    got["windows"] = [w for w in got["windows"] if not any(w is q for q in front)]
     for f in frames:
         ds = [d for d in got["doors"] + list(got.get("openings") or []) if _in_frame(d, f)]
         ws = [w for w in got["windows"] if _in_frame(w, f)]
@@ -508,6 +516,14 @@ def complete(got: Dict[str, Any], page, rects: Sequence[Sequence[float]], skewed
                     ws.append(w)
                     got["windows"].append(w)
     got["windows"] += _glazed(frames[0], glazed, got, labels, marks)
+    for w in front:
+        behind = [n for n in got["windows"] if n.get("in_run") and n["axis"] == w["axis"] and abs(n["frame_deg"] - (w.get("frame_deg") or 0.0)) < 0.5
+                  and abs(n["c"] - w["c"]) <= n["t"] and min(n["a1"], w["a1"]) - max(n["a0"], w["a0"]) > 0.5 * (w["a1"] - w["a0"])]
+        if not any(n["width_in"] >= w["width_in"] for n in behind):      # (nothing as wide behind it: what was read before stands)
+            got["windows"] = [n for n in got["windows"] if not any(n is b for b in behind)] + [w]
+            continue
+        for n in behind:
+            _fill_its_gap(own(n), n)
     swung = _swung_doors(page, ppi, frames, got["doors"], got["windows"], labels, door_marks)
     PD._attach_labels(swung, labels, ppi)
     got["doors"] += swung
@@ -518,6 +534,32 @@ def complete(got: Dict[str, Any], page, rects: Sequence[Sequence[float]], skewed
                              and abs(d["c"] - o["c"]) <= DOOR_WALL_IN * ppi and min(d["a1"], o["a1"]) - max(d["a0"], o["a0"]) > 0.5 * (o["a1"] - o["a0"]))
         got["openings"] = [o for o in got["openings"] if not any(same(o, d) for d in new)]
     return got
+
+
+def _ends_beside(f: _Frame, w: Dict[str, Any]) -> List[Tuple[float, float, float, float]]:
+    """The walls in its own line that end beside it: (along from, along to, across from, across to)."""
+    return [(a0, a1, c0, c1) for a0, a1, c0, c1 in (_span(r, w["axis"]) for r in f.walls if PD._axis_of(r) == w["axis"])
+            if c0 - f.ppi <= w["c"] <= c1 + f.ppi and WALL_IN[0] * f.ppi <= c1 - c0 <= WALL_IN[1] * f.ppi
+            and min(abs(a1 - w["a0"]), abs(a0 - w["a1"])) <= 2 * FRAME_IN * f.ppi]
+
+
+def _fill_its_gap(f: _Frame, w: Dict[str, Any]) -> None:
+    """The lines of a heating unit are among those it was read from: it takes the middle of its wall, and the gap from wall to wall."""
+    ends = _ends_beside(f, w)
+    if not ends:
+        return
+    for end, at in (("a0", max((e[1] for e in ends if abs(e[1] - w["a0"]) <= FRAME_IN * f.ppi), default=None)),
+                    ("a1", min((e[0] for e in ends if abs(e[0] - w["a1"]) <= FRAME_IN * f.ppi), default=None))):
+        if at is not None:
+            w[end] = at
+    _a0, _a1, c0, c1 = min(ends, key=lambda e: e[3] - e[2])       # (a pier at one end is thicker than the wall)
+    w["c"], w["t"], w["width_in"] = (c0 + c1) / 2, c1 - c0, round((w["a1"] - w["a0"]) / f.ppi, 1)
+
+
+def _before_its_wall(f: _Frame, w: Dict[str, Any]) -> bool:
+    """Does it stand in front of the wall that ends beside it, and not in it?"""
+    off = [abs((c0 + c1) / 2 - w["c"]) for _a0, _a1, c0, c1 in _ends_beside(f, w)]
+    return bool(off) and min(off) > OFF_WALL_IN * f.ppi
 
 
 def _close_joints(frames: Sequence[_Frame], ppi: float, got: Dict[str, Any]) -> None:

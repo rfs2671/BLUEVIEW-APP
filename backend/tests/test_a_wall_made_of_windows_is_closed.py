@@ -73,6 +73,15 @@ class Sheet:
             self.line(x, self.t + 1, x, self.t + 10)
         return self
 
+    def deep_unit(self, w, short=2.0):
+        """a heating unit set half into the wall's inner face, with more lines than the window it stands under"""
+        a, b = self.x - w + short, self.x - short
+        for k in range(6):
+            self.line(a, self.t - 4 + 1.5 * k, b, self.t - 4 + 1.5 * k)
+        for x in (a, b):
+            self.line(x, self.t - 4, x, self.t + 3.5)
+        return self
+
     def glass(self, w):
         a, b = self.x, self.x + w
         self.line(a, self.t / 2, b, self.t / 2)
@@ -297,6 +306,52 @@ class ADoorDrawnByItsSwing(unittest.TestCase):
                         self.assertLess(closed(r, s, 50), 5.0)
                         if said:
                             self.assertAlmostEqual(r["windows"][0]["unit_in"], w, delta=3)
+
+
+    def test_a_thick_pier_at_the_windows_end_hides_no_door_in_its_frame(self):
+        """The bar between the glass and the door is as deep as the glass: a pier twice as thick beside it changes nothing."""
+        for deg in (0.0, 90.0, 180.0):
+            for deep in (0.0, 6.0, 9.0):
+                s = Sheet(deg, 1.5, 11.0)
+                s.box(0, 0, 50, s.t + deep, fill=TAN)
+                s.box(0, 0, 50, s.t + deep)
+                s.quads.append([s.at(*q) for q in ((0, 0), (50, 0), (50, s.t + deep), (0, s.t + deep))])
+                s.x = 50
+                s.window_with_a_door(84, 34)
+                s.box(s.x, 0, s.x + 50, s.t + deep, fill=TAN)
+                s.box(s.x, 0, s.x + 50, s.t + deep)
+                s.quads.append([s.at(*q) for q in ((s.x, 0), (s.x + 50, 0), (s.x + 50, s.t + deep), (s.x, s.t + deep))])
+                r = s.read('1/4" = 1\'-0"', [mark(s, 62, -10, "WINDOW"), mark(s, 120, -10)])
+                with self.subTest(deg=deg, deep=deep):
+                    self.assertEqual((len(r["windows"]), len(r["doors"])), (1, 1))
+                    self.assertAlmostEqual(r["windows"][0]["width_in"], 50, delta=4)
+
+
+class TheHeatingUnitIsNotTheWindow(unittest.TestCase):
+    def one(self, deg, scale, name, t, w, marked=True, lines=2):
+        s = Sheet(deg, scale, t).wall(50)
+        a = s.x
+        s.window(w, lines=lines).deep_unit(w).wall(50)
+        return s, s.read(name, [mark(s, a + w / 2, -10, "WINDOW")] if marked else ())
+
+    def test_the_window_stands_in_its_wall_and_is_as_wide_as_the_gap(self):
+        for deg in (0.0, 90.0, 180.0, 270.0):
+            for scale, name in ((1.5, '1/4" = 1\'-0"'), (1.125, '3/16" = 1\'-0"')):
+                for t in (12.0, 14.0, 18.0):
+                    for w in (30, 40, 60):
+                        s, r = self.one(deg, scale, name, t, w)
+                        with self.subTest(deg=deg, scale=scale, t=t, w=w):
+                            self.assertEqual(len(r["windows"]), 1)
+                            d = r["windows"][0]
+                            self.assertAlmostEqual(d["width_in"], w, delta=4.1)      # (the frame's own inches)
+                            mid = s.at(50 + w / 2, t / 2)
+                            self.assertAlmostEqual(d["c"], mid[1] if d["axis"] == "h" else mid[0], delta=3.0 * scale)
+
+    def test_with_no_window_of_its_own_beside_it_what_was_read_stands(self):
+        """No lines of a window in the gap: nothing better is read, so nothing is taken away."""
+        for t in (12.0, 14.0):
+            _s, r = self.one(0.0, 1.5, '1/4" = 1\'-0"', t, 40, marked=False, lines=0)
+            self.assertLessEqual(len(r["windows"]), 1)
 
 
 class WhereTheWallsReaderStoppedAtGlass(unittest.TestCase):
