@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_explained
 from lib import plan_fill_styles
 from lib import plan_unread
 from lib.plan_member_marks import census as member_census, parse_mark, _dist_to
@@ -1914,6 +1915,12 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
     edge = PS.pc.drawing_edge(PS.display_segments(page), page.width, page.height)
     skipped += _texture_left(ink, mem.get("ppi"), edge, els, skipped)
     skipped = _hatched_ends(skipped, mem.get("ppi"))
+    # what it is called is one thing, what the drawing proves another: only a proven one is not asked about (lib.plan_column_proof)
+    solid = [e["polygon"] for e in els if e.get("element") in ("column", "shear_wall")]
+    for k in skipped:
+        if k.get("box") and (k["what"] == "note symbol" and plan_explained.note_symbol(page, k["box"])
+                             or k["what"] == "end of a hatched wall" and plan_explained.wall_end(ink, k["box"], mem.get("ppi"), solid)):
+            k["proven"] = True
     pieces = concrete_pieces(ink, els)
     pieces = pieces[pieces[:, 0] < edge]
     if squares:

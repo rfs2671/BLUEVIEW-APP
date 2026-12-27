@@ -50,6 +50,7 @@ from lib import plan_clash_more as pcm  # noqa: E402
 from lib import plan_column_questions as cq  # noqa: E402
 from lib import plan_deck_height as dh  # noqa: E402
 from lib import plan_disagree as pd  # noqa: E402
+from lib import plan_hatch_meaning as hm  # noqa: E402
 from lib import plan_layer_questions as lq  # noqa: E402
 from lib import plan_set_questions as setq  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
@@ -60,6 +61,7 @@ from lib import plan_width_questions as wq  # noqa: E402
 from lib.plan_set_health import COLLECTION as HEALTH  # noqa: E402
 from lib.plan_structural import COLLECTION as STRUCT  # noqa: E402
 import wall_confirm_fixture as F  # noqa: E402
+import test_a_hatching_says_what_it_is as HT  # noqa: E402
 import test_column_questions_routes as C  # noqa: E402
 from tests import test_deck_height as U  # noqa: E402
 
@@ -212,6 +214,13 @@ def seed_clash(db, pid, word):
     rows = pc.pass_rows({"items": [], "not_checked": [pc._not_checked(word, word, "filed", None, None, "not known", id=f"spot {word}", crop=crop, ink_place=1)], "summary": {},
                          "more": [made, dict(made, id=f"{word}", title="Another pipe")]}, project_id=pid, company_id=CO, now=NOW)
     db[pc.COLLECTION].docs.extend(dict(r, _id=ObjectId()) for r in rows)
+    # a hatching nothing names, on a structural sheet numbered `word`: its question is kept with the list
+    area = dict(HT.area(HT.bar(500, 380, 200, 12)), layer=word)
+    qs = hm.questions(HT.settle([], [area]))
+    for q in qs:
+        q["sheets"] = [word]
+        q["places"] = [dict(p, sheet=word, page_id=CLASH_PAGE["page_id"]) for p in q["places"]]
+    next(r for r in db[pc.COLLECTION].docs if r.get("record_type") == "clash_summary").setdefault("summary", {})["hatch_questions"] = qs
 
 
 # ── every kind: how it is listed, how the app builds its links, what it sends ───────────────────────────────────────────
@@ -265,6 +274,12 @@ KINDS = {
     "disagreement": Kind("drawing-disagreements", "findings", ids=("key",),
                          picture=lambda q: f"drawing-disagreements/{seg(q['key'])}/{q['places'][0]['n']}/crop",
                          routes=("drawing-disagreements/{key}/{n}/crop",)),
+    "hatch": Kind("hatch-questions", "questions",
+                  picture=lambda q: f"hatch-questions/{seg(q['id'])}/crop",
+                  answer=lambda q: f"hatch-questions/{seg(q['id'])}/answer",
+                  body=lambda q: {"answer": "below", "rev": q["rev"], "evidence_hash": q["evidence_hash"]},
+                  answered=lambda q: q["answer"] == "below",
+                  routes=("hatch-questions/{question_id}/crop", "hatch-questions/{question_id}/answer")),
     "clash": Kind("plan-clash", "items", picture=lambda q: f"plan-clash/{seg(q['id'])}/crop", routes=("plan-clash/{item_id}/crop",)),
     "clash place not read": Kind("plan-clash", "not_checked", picture=lambda q: f"plan-clash/{seg(q['id'])}/crop"),
 }
@@ -304,7 +319,7 @@ class World:
             return [], {("filed", f"{self.word} 2"): sheet_page(self.word)} if str(_pid) == str(PROJ) else {}, {}
 
         async def pages(_pid, **_kw):
-            return [("filed", [CLASH_PAGE])] if "plan-clash" in path else [], {}
+            return [("filed", [CLASH_PAGE])] if "plan-clash" in path or "hatch-questions" in path else [], {}
 
         async def pdf(*_a, **_k):
             return "unused.pdf"
@@ -322,9 +337,10 @@ class World:
                     patch("lib.plan_page.open_page", lambda *a, **k: _Page()), \
                     patch.object(wc, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(wc, "stack_pictures", lambda pics: pics[0]), \
+                    patch.object(hm, "render", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(cq, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
                     patch.object(lq, "render_crop", lambda *a, **k: (_png(), 30, 20)), \
-                    patch.object(psq, "render_crop", lambda *a, **k: _png()), patch.object(psq, "render_floor", lambda *a, **k: _png()), \
+                    patch.multiple(psq, render_crop=lambda *a, **k: _png(), render_floor=lambda *a, **k: _png()), \
                     patch.object(wq, "render_place", lambda *a, **k: _png()), patch.object(sq, "render", lambda *a, **k: _png()), \
                     patch.object(pd, "render_place", lambda *a, **k: _png()), \
                     patch.object(pcc, "render_crop", lambda *a, **k: Image.new("RGB", (30, 20))), \
@@ -373,6 +389,9 @@ class EveryKindIsWalked(unittest.TestCase):
 
     def test_column_questions(self):
         self._walk("column")
+
+    def test_hatch_questions(self):
+        self._walk("hatch")
 
     def test_layer_questions(self):
         self._walk("layer")

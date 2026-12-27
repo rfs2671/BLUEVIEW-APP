@@ -772,7 +772,7 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
                 shape = polys[0]
             by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "style": k.get("style"), "ink": k.get("ink"),
                                        "ink_shape": " ".join(f"{v:.0f}" for v in b) if k.get("ink") or k.get("style") else None, "levels": set(pr.get("levels") or []),
-                                       "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
+                                       "lay": {q: reg.get(q) for q in ("dx", "dy", "ratio", "rotation")}, "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
 
@@ -833,7 +833,7 @@ def _ink_over(items: List[dict]) -> List[dict]:
         cx, cy, hw, hh = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (max(xs) - min(xs)) / 2 + 60.0, (max(ys) - min(ys)) / 2 + 60.0
         hw, hh = max(hw, CROP_HALF_PT[0]), max(hh, CROP_HALF_PT[1])
         crop = {"page_id": page, "sheet": first["crop"]["sheet"], "box": [round(cx - hw, 1), round(cy - hh, 1), round(cx + hw, 1), round(cy + hh, 1)],
-                "member": [], "hits": []}
+                "member": [], "hits": [], **({"drawn_on": first["crop"]["drawn_on"]} if first["crop"].get("drawn_on") else {})}
         for k in ("tint", "marks", "runs"):
             crop[k] = [v for it in shown for v in it["crop"][k]]
         floors = _floor_order({f for it in rest for f in it["floors"]})
@@ -1014,6 +1014,9 @@ def unread_items(found: Dict[Tuple, dict], labels: Dict[str, List[dict]], scales
                 "member": [], "hits": [],
                 "tint_of": "unread", "tint": _tint_near(z["polys"], marks, runs) if z.get("ink") else [[[round(q[0], 1), round(q[1], 1)] for q in p_] for p_ in z["polys"]],
                 "marks": [[round(v, 2) for v in m] for m in marks], "runs": [[[round(q[0], 1), round(q[1], 1)] for q in r] for r in runs]}
+        if (z.get("ink") or z.get("style")) and _pid(z["s_sheet"]) and (z.get("lay") or {}).get("dx") is not None:
+            # the hatching or fill is drawn on the engineer's sheet, not on the architect's: the picture shows that sheet too
+            crop["drawn_on"] = {"page_id": _pid(z["s_sheet"]), "sheet": _plain_sheet_no(z["s_sheet"]), **z["lay"]}
         crosses = sorted(f["labels"])
         what, why = UNREAD_WHAT, AROUND_WHY if z.get("ring") else UNREAD_WHY
         style = z.get("style")
@@ -2632,6 +2635,41 @@ def render_crop(page, crop: dict, dpi: float):
         return None
     img = page.render(tuple(box), dpi)
     return draw_crop(img, dict(crop, box=box), dpi)
+
+
+def drawn_on(crop: dict) -> Optional[dict]:
+    """The same place on the structural sheet the thing is drawn on, as a crop of that sheet, or None."""
+    from lib.plan_align import to_sheet_point
+    on = crop.get("drawn_on")
+    if not on:
+        return None
+    to = lambda q: list(to_sheet_point(float(q[0]), float(q[1]), on))      # noqa: E731
+    b = crop["box"]
+    P = [to(q) for q in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]))]
+    k = math.dist(P[0], P[1]) / max(math.dist((b[0], b[1]), (b[2], b[1])), 1e-9)
+    return {"page_id": on["page_id"], "sheet": on["sheet"], "tint_of": crop.get("tint_of"), "member": [], "hits": [],
+            "box": [min(q[0] for q in P), min(q[1] for q in P), max(q[0] for q in P), max(q[1] for q in P)],
+            "tint": [[to(q) for q in p] for p in crop.get("tint") or []], "runs": [[to(q) for q in r] for r in crop.get("runs") or []],
+            "marks": [[*to(m), *[float(v) * k for v in m[2:]]] for m in crop.get("marks") or []]}
+
+
+def one_picture(tiles: Sequence[Tuple[Any, str]]):
+    """Pictures one under the other (side by side is too small on a phone), each with the sheet it is cut from over it."""
+    from PIL import Image, ImageDraw, ImageFont
+    w = max(t.width for t, _s in tiles)
+    size = max(16, w // 50)
+    try:
+        font = ImageFont.load_default(size)
+    except TypeError:                                    # an older Pillow has one size
+        font = ImageFont.load_default()
+    bar = int(size * 1.7)
+    out = Image.new("RGB", (w, sum(t.height + bar for t, _s in tiles)), (255, 255, 255))
+    y = 0
+    for t, said in tiles:
+        ImageDraw.Draw(out).text((8, y + size * 0.3), said, fill=(20, 20, 20), font=font)
+        out.paste(t.convert("RGB"), (0, y + bar))
+        y += bar + t.height
+    return out
 
 
 #: a drawn piece shorter than this share of the picture is lost on a phone: it gets a ring round it, of at least RING_SHARE of the picture (radius)

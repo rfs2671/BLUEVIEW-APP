@@ -157,6 +157,7 @@ def _merge_skips(es: List[Dict[str, Any]]) -> Dict[str, Any]:
         out["box"] = laid_box(out["box_a"], out, to_sheet_point)
         out["at"] = ((out["box_a"][0] + out["box_a"][2]) / 2.0, (out["box_a"][1] + out["box_a"][3]) / 2.0)
     out["why"] = "; ".join(sorted({e.get("why") or "" for e in es}))
+    out["proven"] = all(e.get("proven") for e in es)
     out["parts"] = len(es)
     return out
 
@@ -306,7 +307,7 @@ def structure_by_page(structure_rows: Sequence[Dict[str, Any]]) -> Dict[tuple, D
                 way = {n: v for n, v, one in (("ratio", scale_of(rg), 1.0), ("rotation", int(rg.get("rotation") or 0), 0)) if v != one}
                 box = [float(v) for v in e["box"]] if e.get("box") and len(e["box"]) == 4 else None
                 raw[k].append({
-                    "what": e.get("what"), "why": e.get("why") or "", "sheet": sh,
+                    "what": e.get("what"), "why": e.get("why") or "", "sheet": sh, "proven": bool(e.get("proven")),
                     "at": to_arch_point(float(at[0]), float(at[1]), rg), "track": r.get("track"),
                     "box": box, "box_a": laid_box(box, rg, to_arch_point) if box else None,
                     "size_in": list(e["size_in"]) if e.get("size_in") else None, "dx": dx, "dy": dy, **way,
@@ -567,6 +568,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
                 concrete[k].append([tuple(map(float, v)) for v in q])
         if p.get("kind") == "column" and p.get("perimeter_in") is not None:
             rows_k.append(r)
+    settled = _settled(S, by_page, names_of, alias, units, unit_state)
     verdicts: Dict[int, Dict[str, Any]] = {}
     floors: Dict[tuple, Dict[str, Any]] = {}
     for k, rows in by_page.items():
@@ -597,7 +599,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         bx = boxes.get(k) or []
         fl["outside"], fl["unscaled"], fl["skipped"], fl["skipped_all"], fl["person_cols"], fl["said_not"] = \
             [], [], [], [], [], []
-        fl["not_counted"], fl["askable"], fl["on_columns"] = [], False, []
+        fl["not_counted"], fl["askable"], fl["on_columns"], fl["explained"] = [], False, [], []
         if pg is not None:
             for s in pg["columns"]:
                 if bx and not _in_box(s["centre"], bx):
@@ -626,6 +628,8 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             for e in pg.get("skipped") or []:
                 if bx and not _in_box(e["at"], bx):
                     fl["not_counted"].append({**e, "placed": True, "for": NOT_COUNTED_OUTSIDE})
+            fl["explained"] = [e for e in fl["skipped_all"] if e.get("unit") in settled]
+            fl["skipped_all"] = [e for e in fl["skipped_all"] if e.get("unit") not in settled]
             fl["skipped"] = [e for e in fl["skipped_all"] if unit_state.get(e.get("unit")) not in (_cq.YES, _cq.NO)]
             fl["person_cols"] = [e for e in fl["skipped_all"] if unit_state.get(e.get("unit")) == _cq.YES]
             fl["said_not"] = [e for e in fl["skipped_all"] if unit_state.get(e.get("unit")) == _cq.NO]
@@ -855,6 +859,7 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
             said += f", {_n(len(fl['person_cols']), 'column')} of unmeasured size a person confirmed"
         if fl["said_not"]:
             said += f", {_n(len(fl['said_not']), 'outline')} a person said is not a column"
+        said += explained_words(fl["explained"])
         if fl["reason"]:
             fl["sentence"] = f"{said}: {fl['reason']}: check"
             continue
@@ -862,6 +867,61 @@ def decide(wall_rows: Sequence[Dict[str, Any]], structure_rows: Sequence[Dict[st
         fl["sentence"] = said if fl["confirmed"] else f"no column on the structural plan ({sh}) or the architect's drawing"
     covered = {n for k, fl in floors.items() if fl.get("s_key") is not None for n in S[fl["s_key"]]["names"]}
     return {"columns": verdicts, "pages": floors, "units": units, "covered": covered}
+
+
+#: what the structural reader proves a skipped outline to be (lib.plan_explained), as the floor names it
+EXPLAINED = {"note symbol": ("note symbol", "note symbols"), "end of a hatched wall": ("end of a hatched wall", "ends of hatched walls")}
+
+
+def explained_words(es: Sequence[Dict[str, Any]]) -> str:
+    """", 2 note symbols and 1 end of a hatched wall that are no columns" for the outlines the app settled itself, or ""."""
+    n: Dict[str, int] = defaultdict(int)
+    for e in es:
+        n[str(e.get("what") or "")] += int(e.get("parts") or 1)
+    if not n:
+        return ""
+    return ", " + " and ".join(_n(v, *EXPLAINED.get(k, ("outline", None))) for k, v in sorted(n.items(), reverse=True)) + \
+        (" that are no columns" if sum(n.values()) > 1 else " that is no column")
+
+
+def _settled(S: Dict[tuple, Dict[str, Any]], by_page: Dict[tuple, List[Dict[str, Any]]], names_of: Dict[tuple, set], alias: Dict[tuple, tuple],
+             units: Sequence[Dict[str, Any]], unit_state: Dict[str, Any]) -> set:
+    """THE QUESTIONS THE DRAWINGS ANSWER THEMSELVES: the units whose every outline (a) the structural reader PROVES to be a note
+    symbol or the end of a hatched wall, and (b) stands where the architect draws no concrete body - on a floor whose
+    architect's drawing does show columns where the structural plan has them, so that "none here" means none. A person's yes or
+    no stands over it. One outline of a unit short of the proof, and the whole unit is asked."""
+    from shapely.geometry import Polygon
+    from lib import plan_column_questions as _cq
+    bodies: Dict[tuple, List[Any]] = defaultdict(list)
+    for k, rows in by_page.items():
+        sk = next((alias[n] for n in [k] + sorted(names_of[k]) if n in alias), None)
+        if sk is not None:
+            bodies[sk] += [Polygon([tuple(map(float, p)) for p in r["payload"]["quad"]]) for r in rows if len(r["payload"].get("quad") or []) >= 3]
+    clear: Dict[tuple, bool] = {}
+
+    def shows_columns(k: tuple) -> bool:
+        if k not in clear:
+            cols = [Polygon([tuple(p) for p in c["poly"]]) for c in S[k]["columns"]]
+            clear[k] = bool(S[k]["reg_ok"]) and S[k]["residual_pt"] is not None and any(_overlaps(b, c) for b in bodies[k] for c in cols)
+        return clear[k]
+
+    def nothing_there(k: tuple, e: Dict[str, Any]) -> bool:
+        g = _box_poly(e)
+        near = g.buffer(S[k]["residual_pt"] or 0.0, join_style=2)
+        return not any(near.covers(b.centroid) or near.intersection(b).area > CLIPPED * min(g.area, b.area) for b in bodies[k])
+
+    out = set()
+    for u in units:
+        if unit_state.get(u["id"]) in (_cq.YES, _cq.NO):
+            continue
+        if all(e.get("proven") and e.get("what") in EXPLAINED and shows_columns(k) and nothing_there(k, e)
+               for k, e in zip(u["pages"], u["members"])):
+            out.add(u["id"])
+    return out
+
+
+#: a body the architect paints beside an outline may reach over its box by this share of the smaller one
+CLIPPED = 0.1
 
 
 def _n(n: int, word: str, plural: Optional[str] = None) -> str:

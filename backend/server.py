@@ -70718,7 +70718,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         try:
             model3d += await asyncio.to_thread(
                 _model3d.door_rows, list(walls), shown("floor plans checked for doors"), project_id=pid,
-                company_id=cid3)
+                company_id=cid3, openings=opening_rows)
         except Exception as e:
             logger.exception("plan model3d doors %s failed: %r", pid, e)
         # CLASH (lane CLASH, lib.plan_clash): plumbing against the frames just read, from the
@@ -70791,7 +70791,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                     "floor_tracks": {str(p.get("page_id")): t for t, ps in by_track for p in ps},
                     "page_tracks": {str(p.get("page_id")): t for t, ps in reversed(by_track) for p in ps},
                     "pair_refusals": [dict(r, track=t) for t, _res in structure_results.items()
-                                      for r in ((_res.get("summary") or {}).get("refused") or [])]}
+                                      for r in ((_res.get("summary") or {}).get("refused") or [])],
+                    "hatch_answers": await _hatch_answers(pid)}      # what a person said a hatching means (lib.plan_hatch_meaning)
 
                 def clash_again(skips_):
                     return _clash_run.gated(clash_job, skips_)
@@ -70799,6 +70800,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 clash_run = await _clash_run.run(clash_job, open_page, tmp, look=look_at, saw=saw)
                 clash_res = clash_run["result"]
                 clash_job["told_openings"] = clash_res.pop("told_openings", None)      # what a second comparison (clash_again) is told as well
+                clash_job["hatch_legend"] = clash_res.pop("hatch_legend", None)
                 opened.update(clash_run.get("opened") or ())        # what its own process opened (_pages_used)
                 unfetched.update(clash_run.get("unfetched") or ())
                 for what, err in clash_run["trouble"]:
@@ -95814,6 +95816,117 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# WHAT DOES THIS HATCHING MEAN? (lib.plan_hatch_meaning; 2026-12-27)
+# One picture question a STYLE of hatching for a set of drawings, asked only where neither the structural plan of the floor below
+# nor a legend says it. The pass stores the questions with the clash list; an answer (plan_hatch_answers: who, role, when) goes for
+# every place of that style and is used by the next reading. Admin and PM/SM only (plan tools).
+# ══════════════════════════════════════════════════════════════════════════
+
+class HatchAnswer(BaseModel):
+    answer: Literal["below", "here", "not", "not_sure"]
+    evidence_hash: str          # what the screen showed: a stale one is refused (409)
+    rev: Optional[int] = None
+
+
+_HATCH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+async def _hatch_answers(pid: str) -> Dict[str, dict]:
+    """What people said a hatching means, by question id. When they cannot be read the pass gets none: the bands stay on the list."""
+    from lib import plan_hatch_meaning as hm
+    try:
+        return {str(d["question_id"]): d for d in await db[hm.COLLECTION].find({"project_id": str(pid)}).to_list(1000)}
+    except Exception as e:
+        logger.exception("hatch answers could not be read for %s", pid)
+        _could_not_read("hatch answers", e)
+        return {}
+
+
+async def _hatch_questions(pid: str) -> Tuple[List[dict], Dict[str, dict]]:
+    from lib.plan_clash import COLLECTION as _CLASH
+    row, answers = await asyncio.gather(
+        db[_CLASH].find_one({"project_id": pid, "record_type": "clash_summary"}, {"summary.hatch_questions": 1}), _hatch_answers(pid))
+    return list(((row or {}).get("summary") or {}).get("hatch_questions") or []), answers
+
+
+@api_router.get("/projects/{project_id}/hatch-questions",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def list_hatch_questions(project_id: str, current_user=Depends(get_project_admin_user)):
+    """"What does this hatching mean on the structural drawings?" - one question a style, with who answered what. Read only."""
+    from lib import plan_hatch_meaning as hm
+    qs, answers = await _hatch_questions(str(project_id))
+    out = [hm.person_question(q, answers) for q in qs]
+    return {"state": "ready" if out else "none", "questions": out,
+            "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] and q["answer"] != hm.NOT_SURE)}}
+
+
+@api_router.get("/projects/{project_id}/hatch-questions/{question_id:printed}/crop",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def hatch_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+    """The hatching ON THE STRUCTURAL SHEET at up to three places, ringed in red, and the legend's swatch where one is printed."""
+    from lib import plan_hatch_meaning as hm
+    from lib.plan_page import open_page as _open_page
+    pid = str(project_id)
+    qs, _answers = await _hatch_questions(pid)
+    q = next((x for x in qs if x["id"] == question_id), None)
+    if q is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    ck = (pid, q["id"], q["geometry_hash"])
+    if ck in _HATCH_CROPS:
+        _HATCH_CROPS.move_to_end(ck)
+        return _HATCH_CROPS[ck]
+    tracks, files = await _glyph_pages(pid)
+    by_page = {str(p.get("_id") or p.get("page_id")): p for _t, ps in tracks for p in ps}
+    cuts = [c for c in hm.cuts(q) if c["page_id"] in by_page]
+    if not cuts:
+        raise HTTPException(status_code=404, detail="the drawing page is not part of this project's current set")
+    paths = {}
+    try:
+        for c in cuts:
+            p = by_page[c["page_id"]]
+            paths[c["page_id"]] = (await _spot_pdf(files, p["file_id"], p.get("file_hash")), int(p["page_number"]))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    png, w, h = await asyncio.to_thread(hm.render, cuts, lambda pg: _open_page(*paths[pg]))
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h}
+    _lru_put(_HATCH_CROPS, ck, out, 32)
+    return out
+
+
+@api_router.post("/projects/{project_id}/hatch-questions/{question_id:printed}/answer",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def answer_hatch_question(project_id: str, question_id: str, body: HatchAnswer, current_user=Depends(get_project_admin_user)):
+    """Record what a hatching means, with who said it, their role and the time. 409 when the question is gone, its places changed or
+    another person answered since the screen loaded. Never the platform operator. Audit-logged."""
+    from lib import plan_hatch_meaning as hm
+    if is_platform_operator(current_user):
+        raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
+    pid = str(project_id)
+    qs, answers = await _hatch_questions(pid)
+    q = next((x for x in qs if x["id"] == question_id), None)
+    if q is None:
+        raise HTTPException(status_code=409, detail="that question is no longer open")
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    same = {"answer": body.answer, "geometry_hash": q["geometry_hash"]}
+    cur_rev = hm.rev_of(q, answers)
+    if body.rev is None or int(body.rev) != cur_rev or body.evidence_hash != hm.evidence_hash(q, answers):
+        if _same_save_again(answers.get(q["id"]), body.rev, who, **same):
+            return hm.person_question(q, answers)
+        raise HTTPException(status_code=409, detail=_answered_since(
+            answers.get(q["id"]) if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    doc = hm.make_answer(pid, await _project_company_id(pid), q, body.answer, user_id=who, name=name,
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    ok, cur = await _store_answer(db[hm.COLLECTION], hm.answer_doc_id(pid, q["id"]), cur_rev, doc)
+    if not ok and not _same_save_again(cur, body.rev, who, **same):
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
+    if ok:
+        await audit_log("plan_hatch_named", who, hm.COLLECTION, q["id"],
+                        {"project_id": pid, "answer": body.answer, "style": q["style"], "track": q["track"], "sheets": q["sheets"], "rev": cur["rev"]})
+    return hm.person_question(q, {**answers, q["id"]: cur})
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # ARE THESE WALLS? (lib.plan_layer_questions; 2026-12-23)
 # One picture yes / no / not-sure question per layer per set: a layer outside the closed wall vocabulary that draws paired
 # faces, its faces in red on the floor where it draws the most. READ-ONLY on the plans; an answer is the only write
@@ -97080,11 +97193,16 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
         _CLASH_CROPS.move_to_end(ck)
         return _CLASH_CROPS[ck]
     tracks, files = await _glyph_pages(pid)
-    page = next((p for _t, ps in tracks for p in ps if str(p.get("_id") or p.get("page_id")) == str(crop["page_id"])), None)
+    page_of = lambda c: next((p for _t, ps in tracks for p in ps if str(p.get("_id") or p.get("page_id")) == str(c["page_id"])), None)      # noqa: E731
+    page = page_of(crop)
     if page is None:
         raise HTTPException(status_code=404, detail="the drawing page is not part of this project's current set")
+    # what is drawn on the engineer's sheet only (a hatching, a fill) is shown there first, the architect's plan of the place under it
+    first = _X.drawn_on(crop)
+    first_page = page_of(first) if first else None
     try:
         path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
+        first_path = await _spot_pdf(files, first_page["file_id"], first_page.get("file_hash")) if first_page else None
     except Exception:
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     # a wide cut (the whole parking row) is rendered at fewer dots so the picture stays about 1400 px across
@@ -97098,6 +97216,14 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
             pg.close()
         if out is None:
             return None, (0, 0)
+        if first_path:
+            pg = _open_page(first_path, int(first_page["page_number"]))
+            try:
+                on = _X.render_crop(pg, first, dpi)
+            finally:
+                pg.close()
+            if on is not None:
+                out = _X.one_picture([(on, f"{first['sheet']}, the structural plan"), (out, f"{crop.get('sheet')}, the architect's plan")])
         import io as _io
         buf = _io.BytesIO()
         out.save(buf, format="PNG")
