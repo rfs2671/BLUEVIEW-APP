@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { AlertTriangle, Check, Upload } from 'lucide-react-native';
@@ -10,14 +10,16 @@ import { LONGEST_WORD, wordColumn } from '../styles/wordWidth';
 import { isLive, notArrived, progressView, sendingView } from '../utils/readingProgress';
 import { forgetLost } from '../utils/setSending';
 import useSendingHere from '../hooks/useSendingHere';
+import { useIsDesktop } from '../hooks/useIsDesktop';
 
 // THE progress of a set of drawings, the same on every screen that shows it (Files, Takeoff & Model): what is done
 // now in plain words, how much of the work is behind, how long is left as a RANGE with the time on the clock, what
 // moved it and why, the steps, and when each result can be opened. It draws what readingProgress.progressView says
 // and nothing else. Every word is 16 points or more. `onOpen` (Files) leads to the results; `sending`: this screen is sending files.
 // While THIS phone sends, the bar is the bytes sent. When files did not arrive and nobody sends them there is no bar at all: what is
-// missing, and one button. `onUpload`: the file picker (Files); null = this person may not upload; not given = the button leads to Files.
-export default function ReadingProgress({ run, job, onOpen, sending, onUpload, mayRead }) {
+// missing, and one button. On a phone the card is short: the step of now, the bar and the time; the rest is behind "See the steps".
+// `onUpload`: the file picker (Files); null = this person may not upload; not given = the button leads to Files.
+export default function ReadingProgress({ run, job: jobName, onOpen, sending, onUpload, mayRead }) {
   const { colors } = useTheme();
   const router = useRouter();
   const { id } = useLocalSearchParams();
@@ -26,7 +28,13 @@ export default function ReadingProgress({ run, job, onOpen, sending, onUpload, m
   const lost = sending ? null : notArrived(run, here);
   const seen = isLive(run) && !run.sending;                  // the server has looked: from here on it says what is missing
   useEffect(() => { if (seen) forgetLost(id); }, [seen, id]);
+  const phone = !useIsDesktop();
+  const [open, setOpen] = useState(false);
+  // on Takeoff & Model (no `onOpen`) the job's name stands right above the card
+  const job = phone && !onOpen ? '' : jobName;
   const view = progressView(run, job, sending);
+  const all = !phone || open;
+  const more = phone && view.live && (view.steps.length || view.parts.length || view.notes.length);
   const ink = { color: colors.text.primary };
   const soft = { color: colors.text.secondary };
   const stopped = view.state === 'stopped' || view.gaps;
@@ -106,12 +114,14 @@ export default function ReadingProgress({ run, job, onOpen, sending, onUpload, m
         <View style={styles.timeBlock} accessibilityLiveRegion="polite">
           {view.timeLine ? <Text style={[styles.time, ink]}>{view.timeLine}</Text> : null}
           {view.clockLine ? <Text style={[styles.body, ink]}>{view.clockLine}</Text> : null}
-          {view.roughLine ? <Text style={[styles.body, soft]}>{view.roughLine}</Text> : null}
+          {all && view.roughLine ? <Text style={[styles.body, soft]}>{view.roughLine}</Text> : null}
           {view.asleepLine ? <Text style={[styles.body, ink]}>{view.asleepLine}</Text> : null}
         </View>
       ) : null}
 
-      {view.live && view.notes.length ? (
+      {more ? <PlanButton variant="plain" title={open ? 'Hide the steps' : 'See the steps'} onPress={() => setOpen(!open)} /> : null}
+
+      {all && view.live && view.notes.length ? (
         <View style={styles.timeBlock}>
           {view.notes.map((n) => (
             <Text key={`${n.at}${n.words}`} style={[styles.body, soft]}>{n.at ? `${n.at}: ${n.words}` : n.words}</Text>
@@ -119,7 +129,7 @@ export default function ReadingProgress({ run, job, onOpen, sending, onUpload, m
         </View>
       ) : null}
 
-      {view.live && view.steps.length ? (
+      {all && view.live && view.steps.length ? (
         <View style={styles.steps}>
           {view.steps.map((s) => (
             <View key={s.key} style={styles.stepRow} accessibilityLabel={`${s.title}. ${s.state === 'done' ? 'Done' : s.state === 'now' ? 'Working on it now' : 'Still to come'}`}>
@@ -134,7 +144,7 @@ export default function ReadingProgress({ run, job, onOpen, sending, onUpload, m
         </View>
       ) : null}
 
-      {view.live && view.parts.length ? (
+      {all && view.live && view.parts.length ? (
         <View style={styles.steps}>
           <Text style={[styles.step, ink]}>What you get</Text>
           {view.parts.map((p) => (
@@ -146,7 +156,7 @@ export default function ReadingProgress({ run, job, onOpen, sending, onUpload, m
         </View>
       ) : null}
 
-      {view.leaveLine ? <Text style={[styles.leave, ink]}>{view.leaveLine}</Text> : null}
+      {view.leaveLine && (all || !view.mayLeave) ? <Text style={[styles.leave, ink]}>{view.leaveLine}</Text> : null}
       {onOpen && (openable || !view.live) ? (
         <PlanButton title="Open Takeoff & Model" variant={view.state === 'done' ? 'primary' : 'plain'} onPress={onOpen} />
       ) : null}

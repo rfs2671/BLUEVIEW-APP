@@ -1,6 +1,7 @@
 // Run: node src/components/readingProgressCard.test.cjs
 // The shipped ReadingProgress, drawn. Files that did not arrive: what is missing and one big button, no bar, no percent and
-// no list of steps. While this phone sends: which file, the percent of the bytes, and to keep the app open.
+// no list of steps. While this phone sends: which file, the percent of the bytes, and to keep the app open. And a reading on a
+// phone: one short card, the steps behind one button; on a laptop all of it, as before.
 // Control before 2026-12-27: "Reading the drawings", 1%, the steps, and "Not sent: ..." in small words under it.
 const fs = require('fs');
 const path = require('path');
@@ -17,15 +18,17 @@ function ok(cond, label) {
 const styles = [];
 const buttons = [];
 const went = [];
-const os = { is: 'ios' };
+const os = { is: 'ios', width: 390 };
+let opened = null;                       // null: as the card opens; true: after a tap
+const taps = [];
 const host = (tag) => function Host({ children, style, accessibilityRole, accessibilityLiveRegion }) {
   styles.push(Object.assign({}, ...[style].flat(9).filter(Boolean)));
   return React.createElement(tag, { role: accessibilityRole, 'aria-live': accessibilityLiveRegion }, children);
 };
 const colors = { text: { primary: 'ink', secondary: 'soft' }, border: { medium: 'line' }, primary: 'gold', status: { warning: 'warn' } };
 const STUBS = {
-  react: React,
-  'react-native': { View: host('div'), Text: host('p'), ActivityIndicator: host('i'), StyleSheet: { create: (o) => o }, Platform: { get OS() { return os.is; } } },
+  react: { ...React, useState: (first) => [opened ?? first, (v) => taps.push(v)] },
+  'react-native': { View: host('div'), Text: host('p'), ActivityIndicator: host('i'), StyleSheet: { create: (o) => o }, Platform: { get OS() { return os.is; } }, useWindowDimensions: () => ({ width: os.width, height: 844 }) },
   'expo-router': { useLocalSearchParams: () => ({ id: 'p1' }), useRouter: () => ({ push: (to) => went.push(to) }) },
   'lucide-react-native': { AlertTriangle: () => null, Check: () => null, Upload: () => null },
   './GlassCard': { GlassCard: ({ children }) => React.createElement('section', null, children) },
@@ -101,6 +104,40 @@ ok(/5 files did not arrive/.test(draw({ run: { ...WAITS, state: 'working', needs
 ok(/progressbar/.test(draw({ run: { ...WAITS, state: 'working', sending: true, words: 'Sending the files' } })), 'another phone is sending: the bar stays');
 ok(/progressbar/.test(draw({ run: { ...WAITS, state: 'working', words: 'Reading the floor plans', step: 'plans' } })), 'a reading that a person started without them: the bar stays');
 ok(/are ready/.test(draw({ run: { ...WAITS, state: 'done', missing: [] }, job: 'Tower' })) && buttons.length === 0, 'an ended reading is drawn as before');
+
+{ // ── a reading that goes on: short on a phone, the same as ever on a laptop ───────────────────────────────────────────────
+  const READS = {
+    state: 'working', bar: 0.4231, step: 'plans', words: 'Reading the floor plans', detail: '12 of 35 sheets', files_here: 3, missing: [], rough: true,
+    server_time: '2027-03-01T12:00:00Z', ready_from: '2027-03-01T12:50:00Z', ready_to: '2027-03-01T13:10:00Z',
+    notes: [{ words: '1 more drawing file was added, so there is more to read.', at: '2027-03-01T11:40:00Z' }],
+    steps: [{ key: 'sheets', words: 'Reading every sheet', state: 'done' }, { key: 'plans', words: 'Reading the floor plans', state: 'now' }, { key: 'model', words: 'Building the 3D model', state: 'next' }],
+    parts: [{ key: 'sheets', words: 'Every sheet, to look at and search', ready: true }],
+  };
+  const long = /Building the 3D model|What you get|more to read|first estimate|You can leave/;
+  let html = draw({ run: READS, job: 'Tower' });
+  ok(/>Reading the drawings</.test(html) && !/Tower/.test(html), 'a phone, Takeoff & Model: the title, without the name that stands right above');
+  ok(/Reading the floor plans/.test(html) && /42%/.test(html) && /progressbar/.test(html) && /About 50 minutes to 1 hour 10 left/.test(html) && /Everything should be ready between/.test(html), 'the step of now, the bar with its percent, the time left and when it is ready');
+  ok(!long.test(html), '...and nothing more');
+  ok(buttons.length === 1 && buttons[0].title === 'See the steps' && buttons[0].variant === 'plain', 'the rest is behind one plain button');
+  buttons[0]?.onPress();
+  ok(taps.join() === 'true', 'a tap opens it');
+  opened = true;
+  html = draw({ run: READS, job: 'Tower' });
+  ok(['Building the 3D model', 'What you get', 'more to read', 'first estimate', 'You can leave'].every((w) => html.includes(w)) && buttons[0]?.title === 'Hide the steps', 'open: all of it, and a button to hide it');
+  ok(!styles.some((s) => s.fontSize && s.fontSize < 16), 'no word under 16 points, open too');
+  buttons[0]?.onPress();
+  ok(taps.join() === 'true,false', '...which hides it');
+  opened = null;
+  ok(/Reading the drawings for Tower/.test(draw({ run: READS, job: 'Tower', onOpen: pick })) && buttons.map((b) => b.title).join() === 'See the steps,Open Takeoff & Model', 'on Files the name stays, and the way to the results');
+  ok(/Keep the screen that sends them open/.test(draw({ run: { ...READS, sending: true } })), 'closed or not: that a screen must stay open is always said');
+  ok(/X\.pdf did not/.test(draw({ run: { ...READS, needs_you: 'X.pdf did not arrive.', ready_from: null, ready_to: null } })), '...and so is what a person has to do');
+  os.is = 'web'; os.width = 1023;
+  ok(!long.test(draw({ run: READS })), 'a narrow browser is a phone');
+  os.width = 1024;
+  html = draw({ run: READS, job: 'Tower' });
+  ok(/Reading the drawings for Tower/.test(html) && ['Building the 3D model', 'What you get', 'more to read', 'You can leave'].every((w) => html.includes(w)) && !buttons.length, 'a laptop: all of it, no button');
+  os.is = 'ios'; os.width = 390;
+}
 
 if (!S) ok(false, 'this phone says what it sends');
 else {

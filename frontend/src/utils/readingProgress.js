@@ -182,6 +182,7 @@ export function progressView(run, job, sendingHere) {
       key: p.key, words: p.words, ready: !!p.ready,
       line: p.ready ? 'Ready. You can open it now.' : partWhen(r, p.key) || (live && p.waits ? 'Waits until every file is here.' : live ? 'Not ready yet.' : 'Not ready.'),
     })),
+    mayLeave: live && !sendingHere && !sending && r.state !== 'waiting' && !needs,
     leaveLine: !live ? '' : sendingHere ? 'Keep this screen open until all files are sent. After that you can leave.'
       : sending ? 'Files are still being sent. Keep the screen that sends them open until all are in.'
       : r.state === 'waiting' || needs ? '' : 'You can leave this screen. We will keep going and tell you when it is ready.',
