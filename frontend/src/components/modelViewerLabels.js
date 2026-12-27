@@ -172,7 +172,7 @@ export function floorNames(ys, floors, { gap = 36, top = -Infinity, bottom = Inf
 }
 
 /**
- * ON WHICH SIDE OF THE STACK THE FLOOR NAMES STAND. On the right they start under the tour button. Where the picture is too low for all of
+ * ON WHICH SIDE OF THE STACK THE FLOOR NAMES STAND. On the right they start under the walk button. Where the picture is too low for all of
  * them there, they stand on the left, which has its whole height; where it is too low for that too, 'some' of them stand on the right and
  * the viewer says that some do not fit. Decided from the picture's height `h` alone, so turning the building moves no name across.
  * `foot` what is kept free at the bottom (a tag or a note stands in the left corner). `widest` the widest of the topmost names, `free` what the
