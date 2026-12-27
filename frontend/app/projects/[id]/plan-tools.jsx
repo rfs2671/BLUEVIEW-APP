@@ -1,6 +1,6 @@
 import React, { useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
-  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, useWindowDimensions,
+  View, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, BackHandler, useWindowDimensions,
 } from 'react-native';
 import Text from '../../../src/components/PlanText';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {
-  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, CloudOff, Download, PencilRuler, RefreshCw, X,
+  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, CloudOff, Download, FileWarning, Files, PencilRuler, RefreshCw, X,
 } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
@@ -20,6 +20,7 @@ import {
 import HeaderBrand from '../../../src/components/HeaderBrand';
 import { useWordBackRoom } from '../../../src/components/CornerInset';
 import ModelViewer from '../../../src/components/ModelViewer';
+import { sayPageIsUp } from '../../../src/utils/buildingInApp';
 import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
 import { learnFloors } from '../../../src/components/modelViewerWords';
 import { backOr } from '../../../src/utils/goBack';
@@ -335,13 +336,13 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
   const warned = card.tone === 'warn' || card.tone === 'stop';
   const body = (
     <>
-      <View style={styles.tileHead}>
+      {!wideScreen ? null : <View style={styles.tileHead}>
         <IconTile tone={card.tone === 'warn' || card.tone === 'stop' ? 'warn' : undefined}>{icon}</IconTile>
         <View style={styles.words}>
           <Text style={[styles.tileTitle, { color: colors.text.primary }]}>{title}</Text>
           <Text style={[styles.tileMeaning, { color: colors.text.secondary }]}>{meaning}</Text>
         </View>
-      </View>
+      </View>}
       {/* A card that carries a warning shows it FIRST: nobody should download and order from a partial list before reading it. */}
       {warned ? null : lead}
       <View style={styles.statusLine}>
@@ -372,10 +373,33 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
   return <SoftBox kind="card" style={[styles.tileSlot, !wideScreen && styles.tileSlotPhone]} contentStyle={styles.tileBody}>{body}</SoftBox>;
 }
 
-// An opened result: one wide surface under the tiles, with its own title and a Close button.
-function OpenPanel({ title, icon, onClose, right, children, colors, wide, picture }) {
+// The menu has room for one sentence; the page behind it says all of it.
+const firstSentence = (t) => String(t || '').split(/\.\s/)[0].replace(/\.$/, '');
+
+// One line of the phone's menu: what it is, how it stands, and that it opens. The whole line is the button.
+function MenuRow({ icon, title, status, warn, onPress, colors, first }) {
   return (
-    <GlassCard style={styles.panelGap} contentStyle={[styles.panel, picture && !wide ? styles.panelPicture : null]} hoverEffect={false}>
+    <>
+      {first ? null : <Rule colors={colors} />}
+      <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={status ? `${title}. ${status}` : title}
+                 style={({ pressed }) => [styles.menuRow, pressed ? styles.dim : null]}>
+        <IconTile size={48} tone={warn ? 'warn' : undefined}>{icon}</IconTile>
+        <View style={styles.menuWords}>
+          <Text style={[styles.menuTitle, { color: colors.text.primary }]}>{title}</Text>
+          {status ? <Text numberOfLines={2} style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
+        </View>
+        <ChevronRight size={26} color={colors.text.secondary} />
+      </Pressable>
+    </>
+  );
+}
+
+// An opened result: one wide surface under the tiles, with its own title and a Close button.
+// On a phone it is a page of its own: the bar at the top has its name and Back, and what is in it gets the whole width.
+function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
+  if (!wide) return <View>{children}</View>;
+  return (
+    <GlassCard style={styles.panelGap} contentStyle={styles.panel} hoverEffect={false}>
       <View style={styles.panelHead}>
         {icon}
         <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
@@ -580,6 +604,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     return () => clearTimeout(t);
   }, [drawn, due]);
   const byFloor = groupByFloor(mine, floors3d, everything);
+  const phone = !useIsDesktop();      // there every floor is one line until it is tapped: the whole list would be pages of scrolling
   const groups = pageGroups(byFloor, Math.min(shown, drawn));
   const compared = comparedFor(clash, set);
   const disagree = filterClash(clash.inconsistencies, { track: set });
@@ -638,7 +663,16 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
         </View>
       ) : null}
       {byFloor.length > 1 && floorsLine(byFloor) ? <Text style={[styles.body2, { color: colors.text.primary }]}>{floorsLine(byFloor)}</Text> : null}
-      {groups.map((g) => (
+      {phone ? byFloor.map((g, at) => (
+        <Collapsible key={g.label} title={floorCount(g)} colors={colors} startOpen={at === 0 && byFloor.length === 1}>
+          {g.items.map((i, n) => (
+            <View key={i.id}>
+              {n > 0 ? <Rule colors={colors} /> : null}
+              <ProblemRow item={i} colors={colors} projectId={projectId} onSee={floors3d.includes(i.level) ? onSee : undefined} />
+            </View>
+          ))}
+        </Collapsible>
+      )) : groups.map((g) => (
         <View key={g.label}>
           <Text accessibilityRole="header" style={[styles.floorHead, { color: colors.text.primary }]}>{floorCount(g)}</Text>
           {g.items.map((i, n) => (
@@ -649,10 +683,10 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
           ))}
         </View>
       ))}
-      {drawn >= due && mine.length > shown ? (
+      {!phone && drawn >= due && mine.length > shown ? (
         <PlanButton title={`Show more (${mine.length - shown} left)`} onPress={() => setShown((n) => n + PAGE)} />
       ) : null}
-      {mine.length <= shown && everything.length > mine.length ? (
+      {(phone || mine.length <= shown) && everything.length > mine.length ? (
         <PlanButton title={`More places (${everyPlace(everything).length - everyPlace(mine).length})`} onPress={() => { setAll(true); setShown(everything.length); }} />
       ) : null}
       {unread.places.length ? (
@@ -830,9 +864,16 @@ function FileList({ files: all, colors }) {
   );
 }
 
+// The phone's pages, each with the name that stands beside Back.
+const SECTIONS = { quantities: 'Quantities', '3d': '3D building', problems: 'Problems to check', sleeves: 'Sleeve drawing',
+  disagree: 'Drawings that disagree', files: 'Drawing files' };
+
 export default function ProjectPlanToolsScreen() {
   const router = useRouter();
-  const { id: projectId } = useLocalSearchParams();
+  const { id: projectId, only, set: askedSet, floor: askedFloor } = useLocalSearchParams();
+  // `?only=3d`: this page inside the phone app (src/components/ModelViewer.jsx). The building and nothing else.
+  const alone = only === '3d' && Platform.OS === 'web';
+  useEffect(() => { if (alone) sayPageIsUp(); }, [alone]);
   const { colors } = useTheme();
   const { user, isLoading: authLoading } = useAuth();
   const toast = useToast();
@@ -867,7 +908,7 @@ export default function ProjectPlanToolsScreen() {
     useCallback(async () => (allowed ? planToolsAPI.sleeves(projectId, sleeveSet) : NOT_YET), [projectId, allowed, sleeveSet]), isOnline);
   // The questions box needs its list too: asked for now, beside the rest, not after the reading's answer has come.
   // Not while the drawings are being read: those questions would be about the old ones.
-  useEffect(() => { if (who && !readingRunning(projectId)) spotAhead(who, projectId).catch(() => {}); }, [who, projectId]);
+  useEffect(() => { if (who && !alone && !readingRunning(projectId)) spotAhead(who, projectId).catch(() => {}); }, [who, projectId, alone]);
   // A reading that is going on is not a change to name: the box under this line shows how far it is.
   const running = !!(readingPart.data && readingPart.data.running);
   const fresh = freshLine([['Job details', projectRes], ['Drawings read', running ? null : readingPart], ['Quantities', summaryPart],
@@ -953,7 +994,7 @@ export default function ProjectPlanToolsScreen() {
   const sleeves = sleevePart.data;
   ((sleeves && sleeves.sets) || []).forEach((s) => known.add(s.track));
   const sets = [...known];
-  const [setKey, setSetKey] = useState(null);
+  const [setKey, setSetKey] = useState(alone && askedSet ? String(askedSet) : null);
   const activeSet = sets.includes(setKey) ? setKey : defaultSet(sets);
   const choices = setOptions(sets);
   const sleeveWant = wantedSet(sleeves, activeSet);
@@ -981,14 +1022,26 @@ export default function ProjectPlanToolsScreen() {
 
   // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
   // (The new page is made while the old one is still there: `lastOpen` is only ever the old one's then, and is let go when a page is left.)
-  const [picked, setPicked] = useState(() => (lastOpen && lastOpen.job === projectId ? lastOpen.card : undefined));       // undefined = nobody chose yet
+  const [picked, setPicked] = useState(() => (alone ? '3d' : lastOpen && lastOpen.job === projectId ? lastOpen.card : undefined));       // undefined = nobody chose yet
   useEffect(() => {
     const mine = { job: projectId, card: picked };
     lastOpen = mine;
     return () => { if (lastOpen === mine) lastOpen = null; };
   }, [projectId, picked]);
-  const opensItself = cardP.canOpen && cardP.count > 0 ? 'problems' : null;
+  // On a phone nothing opens by itself: the page is a short menu that fits the screen, and what is tapped is a page of its own.
+  const opensItself = isDesktop && cardP.canOpen && cardP.count > 0 ? 'problems' : null;
   const openCard = picked !== undefined ? picked : opensItself;
+  const section = isDesktop ? null : openCard;
+  const [disagreeing, setDisagreeing] = useState(0);
+  useEffect(() => {
+    if (!isDesktop && bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
+  }, [section, isDesktop]);
+  // Android's Back closes the page that is open, only while this screen is the one in front: it stays there under Files.
+  useFocusEffect(useCallback(() => {
+    if (!section || Platform.OS === 'web') return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setPicked(null); return true; });
+    return () => sub.remove();
+  }, [section]));
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
   // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.
@@ -999,7 +1052,7 @@ export default function ProjectPlanToolsScreen() {
   const [brought, setBrought] = useState(0);       // somebody asked for the building from another place on this page: it comes to the top, open or not
   const has3d = seen3d && cardM.canOpen;
   useEffect(() => {
-    if (openCard !== '3d' || !has3d || !tapped3d.current || Platform.OS !== 'web') return undefined;
+    if (!isDesktop || openCard !== '3d' || !has3d || !tapped3d.current || Platform.OS !== 'web') return undefined;
     const t = setTimeout(() => {
       tapped3d.current = false;
       const el = window.innerHeight < 520 && view3d.current ? view3d.current : box3d.current;      // a phone on its side has room for the picture only
@@ -1021,7 +1074,7 @@ export default function ProjectPlanToolsScreen() {
   const panelSet = useDeferredValue(activeSet);
   const catchingUp = panelSet !== activeSet;
   // The floor a problem is on, shown in the building; the floor buttons there take over from it.
-  const [floor3d, setFloor3d] = useState(null);
+  const [floor3d, setFloor3d] = useState(alone && askedFloor ? String(askedFloor) : null);
   const see3d = useCallback((level = null) => {
     tapped3d.current = true;
     if (level) setFloor3d(level);
@@ -1106,15 +1159,16 @@ export default function ProjectPlanToolsScreen() {
   const pageWidth = { maxWidth: pageW >= 1680 ? 1480 : 1180, alignSelf: 'center', width: '100%' };      // on a big screen the building gets the room
 
   // Opened from a link there is no page before this one: Back then goes to the job.
-  const goBack = () => backOr(router, `/project/${projectId}`);
+  const goBack = () => (section ? setPicked(null) : backOr(router, `/project/${projectId}`));
   const brandRoom = useWordBackRoom(136);
-  const header = (
+  const header = alone ? null : (
     <View style={styles.header}>
       <Pressable onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" style={styles.backWord}>
         <ArrowLeft size={24} strokeWidth={2} color={text.color} />
         <Text style={[styles.label, text]}>Back</Text>
       </Pressable>
-      <HeaderBrand style={brandRoom} />
+      {section ? <Text numberOfLines={1} accessibilityRole="header" style={[styles.sectionName, text]}>{SECTIONS[section]}</Text>
+        : <HeaderBrand style={brandRoom} />}
     </View>
   );
 
@@ -1173,7 +1227,7 @@ export default function ProjectPlanToolsScreen() {
   // the page's order is the same at every width, for the eye and for a screen reader.
   const panel3d = has3d ? (
     <View ref={box3d} style={[styles.fullWidth, isDesktop && styles.last, openCard === '3d' ? null : styles.hidden]}>
-      <OpenPanel title="The building" picture wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+      <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <View ref={view3d}>
@@ -1209,89 +1263,8 @@ export default function ProjectPlanToolsScreen() {
     </View>
   ) : null;
 
-  return (
-    <AnimatedBackground>
-      <SafeAreaView style={styles.flex} edges={['top']}>
-        {header}
-        <ScrollView ref={bodyRef} contentContainerStyle={styles.body}>
-          <View style={pageWidth}>
-            {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
-            <Only on={[projectRes, readingPart, summaryPart, modelPart, clashPart, activeSet, isOnline, starting, colors, isDesktop]} draw={() => (
-            <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
-              <View style={styles.bandRow}>
-                <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
-                <View style={styles.jobWords}>
-                  {projectName ? <Text style={[styles.jobName, text]}>{typedName(projectName)}</Text>
-                    : projectRes.loadState === 'loading'
-                      ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
-                      : <Text style={[styles.jobName, text]}>This job</Text>}
-                  <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
-                </View>
-                {readyLine ? <StatusPill tone={missing.gaps || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
-              </View>
-              <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} />
-              {!missing.words ? null : missing.gaps ? <StatusPill tone="warn">{missing.words}</StatusPill>
-                : <Text style={[styles.body2, text]}>{missing.words}</Text>}
-              {/* On a phone the building's own card is a few screens down. */}
-              {!isDesktop && cardM.canOpen && track ? (
-                <PlanButton title="See the 3D building" onPress={() => see3d()} icon={(c) => <Box size={20} color={c} />} style={styles.see3d} />
-              ) : null}
-            </GlassCard>
-            )} />
-            <BetaLine style={styles.cardGap} />
-            {!isOnline ? (
-              <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
-                <CloudOff size={22} color={colors.text.primary} />
-                <Text style={[styles.body2, styles.grow, { color: colors.text.primary }]}>You are offline. Connect to the internet to see the newest.</Text>
-              </View>
-            ) : null}
-
-            {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
-            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} /> : null}
-            {showHero ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
-            {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
-            {readingPart.loadState === 'ok' && officeText(reading.technical)
-              ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
-
-            {/* a file added, replaced or deleted after the reading */}
-            <DrawingsChanged sentence={changed}
-              buttonLabel={mayRun ? 'Update from drawings' : ''}
-              onPress={() => setConfirmRun(true)} busy={starting}
-              disabled={update.disabled}
-              why={!mayRun ? 'Ask a company admin to update from drawings.' : update.why} />
-            <DrawingsChanged sentence={unchecked && isOnline ? 'The app could not check if the drawings changed.' : ''}
-              buttonLabel="Check again" onPress={reloadAll} />
-            {/* each drawing file: reading, read, or why it could not be; first when one needs looking at */}
-            {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
-
-            {/* a few questions a person can answer by looking at the drawing */}
-            {hero.kind === 'ready' && !(setRun.live && run.step === 'questions') ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={looks} /> : null}
-            {allowed ? <ScanNotice projectId={projectId} version={`${hero.kind} ${looks}`} listed={listedFiles} /> : null}
-            {/* ── which drawings (only when there are two) ─────────────────── */}
-            {choices.length > 1 ? (
-              <Only on={[activeSet, sets.join(), colors, isDesktop]} draw={() => <View style={styles.switchBlock}>
-                <View style={styles.switchWords}>
-                  <Text style={[styles.label, text]}>Which drawings?</Text>
-                  <Text style={[styles.small, { color: colors.text.secondary }]}>
-                    Latest = the newest drawings. City-filed = the set filed with the city.
-                  </Text>
-                </View>
-                <Segmented
-                  label="Which drawings?"
-                  value={activeSet}
-                  onChange={setSetKey}
-                  options={choices.map((c) => ({ key: c.track, label: c.label }))}
-                  minWidth={150}
-                  style={styles.switchTrack}
-                />
-              </View>} />
-            ) : null}
-
-            <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
-
-            {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
-            <View style={[styles.tiles, !isDesktop && styles.tilesPhone]}>
-              <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop]} draw={() => <ResultTile
+  // ── the pieces both layouts are made of ───────────────────────────────────
+  const tileQuantities = <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
                 meaning="Download the Excel list of what the drawings show."
@@ -1327,10 +1300,8 @@ export default function ProjectPlanToolsScreen() {
                   </View>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} /> : null}
-              </ResultTile>} />
-
-              {/* `openCard` is what tapModel turns over: with it in the list the tap is never an old one */}
-              {drawn || isDesktop ? <Only on={[modelPart, readingPart, openCard, firstTime, colors, isDesktop]} draw={() => <ResultTile
+              </ResultTile>} />;
+  const tileModel = drawn || isDesktop ? <Only on={[modelPart, readingPart, openCard, firstTime, colors, isDesktop]} draw={() => <ResultTile
                 icon={(c) => <Box size={26} color={c} />}
                 title="3D building"
                 meaning="See the building floor by floor."
@@ -1342,10 +1313,8 @@ export default function ProjectPlanToolsScreen() {
                 closeWord="Close the 3D building"
                 onPress={cardM.canOpen || ['failed', 'offline'].includes(modelPart.loadState) ? tapModel : undefined}
                 colors={colors}
-              />} /> : null}
-              {panel3d}
-
-              {drawn || isDesktop ? <ResultTile
+              />} /> : null;
+  const tileProblems = drawn || isDesktop ? <ResultTile
                 icon={(c) => <AlertTriangle size={26} color={c} />}
                 title="Problems to check"
                 meaning={problemsMeaning(clash)}
@@ -1364,10 +1333,8 @@ export default function ProjectPlanToolsScreen() {
                     <ReasonRows rows={clash.notChecked} colors={colors} />
                   </Collapsible>
                 ) : null}
-              </ResultTile> : null}
-              {panelProblems}
-
-              {drawn || isDesktop ? <ResultTile
+              </ResultTile> : null;
+  const tileSleeves = drawn || isDesktop ? <ResultTile
                 icon={(c) => <PencilRuler size={26} color={c} />}
                 title="Sleeve drawing"
                 meaning="Where the holes for the pipes go, floor by floor. A draft for the engineer."
@@ -1378,15 +1345,34 @@ export default function ProjectPlanToolsScreen() {
                 closeWord="Close the drawing"
                 onPress={cardS.canOpen || ['failed', 'offline'].includes(sleevePart.loadState) ? tapSleeves : undefined}
                 colors={colors}
-              /> : null}
-              {panelSleeves}
-            </View>
+              /> : null;
+  const offlineBar = !isOnline ? (
+              <View style={[styles.row, styles.offlineBar, { backgroundColor: colors.status.warningBg }]}>
+                <CloudOff size={22} color={colors.text.primary} />
+                <Text style={[styles.body2, styles.grow, { color: colors.text.primary }]}>You are offline. Connect to the internet to see the newest.</Text>
+              </View>
+            ) : null;
+  const nextStep = (
+    <>
+            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} /> : null}
+            {showHero ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
+            {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
+            {readingPart.loadState === 'ok' && officeText(reading.technical)
+              ? <CardDetails text={officeText(reading.technical)} colors={colors} about="the last reading" label="More detail about the last reading" /> : null}
 
-
-            {/* places where the drawings contradict themselves, each with its picture */}
-            {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
-
-            {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
+            {/* a file added, replaced or deleted after the reading */}
+            <DrawingsChanged sentence={changed}
+              buttonLabel={mayRun ? 'Update from drawings' : ''}
+              onPress={() => setConfirmRun(true)} busy={starting}
+              disabled={update.disabled}
+              why={!mayRun ? 'Ask a company admin to update from drawings.' : update.why} />
+            <DrawingsChanged sentence={unchecked && isOnline ? 'The app could not check if the drawings changed.' : ''}
+              buttonLabel="Check again" onPress={reloadAll} />
+    </>
+  );
+  const questionsBox = hero.kind === 'ready' && !(setRun.live && run.step === 'questions') ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={looks} /> : null;
+  const readAgain = (
+    <>
             {hero.kind === 'ready' && hero.again && !readingPart.asOf ? (
               <View style={[styles.againBlock, { borderTopColor: colors.border.subtle }]}>
                 <Text style={[styles.small, styles.againWords, { color: colors.text.secondary }]}>
@@ -1399,8 +1385,169 @@ export default function ProjectPlanToolsScreen() {
             ) : null}
             {hero.kind === 'ready' && hero.again && hero.again.disabled && hero.again.why ? <Text style={[styles.small, { color: colors.text.secondary }]}>{hero.again.why}</Text> : null}
             {hero.kind === 'ready' && hero.note ? <Text style={[styles.body2, { color: colors.text.secondary }]}>{hero.note}</Text> : null}
+    </>
+  );
+
+  // ── A PHONE: a short menu that fits one screen; what is tapped is a page of its own with Back at the top. ──
+  const toSection = (name) => () => { tapped3d.current = name === '3d'; setPicked(name); };
+  const filesWarn = !!missing.gaps || needsLooking(filesPart.data);
+  const setSwitch = choices.length > 1 && !alone ? (
+    <Segmented label="Which drawings?" value={activeSet} onChange={setSetKey} minWidth={130}
+               options={choices.map((c) => ({ key: c.track, label: c.label }))} style={styles.cardGap} />
+  ) : null;
+  const canShow = !!has3dFloors;
+  const ownPage3d = section === '3d' && canShow && Platform.OS !== 'web' ? (
+    <View style={styles.flex}>
+      {setSwitch}
+      <ModelViewer projectId={projectId} set={activeSet} level={floor3d} />
+    </View>
+  ) : null;
+  const phoneMenu = (
+    <>
+      <View style={styles.phoneHead}>
+        {projectName ? <Text style={[styles.phoneName, text]}>{typedName(projectName)}</Text>
+          : projectRes.loadState === 'loading' ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
+            : <Text style={[styles.phoneName, text]}>This job</Text>}
+        <Text style={[styles.small, { color: colors.text.secondary }]}>{readyLine || 'Takeoff & Model'}</Text>
+      </View>
+      {offlineBar}
+      {fresh && (fresh.kind === 'unchecked' || fresh.kind === 'changed') ? (
+        <View style={styles.cardGap}><FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} /></View>) : null}
+      {nextStep}
+      {questionsBox}
+      <GlassCard style={styles.cardGap} contentStyle={styles.menu} hoverEffect={false}>
+        <MenuRow first colors={colors} title="Quantities" status={firstSentence(cardQ.badge)} warn={cardQ.tone === 'warn' || cardQ.tone === 'stop'}
+                 icon={(c) => <FileSpreadsheet size={24} color={c} />} onPress={toSection('quantities')} />
+        <MenuRow colors={colors} title="3D building" warn={cardM.tone === 'warn' || cardM.tone === 'stop'}
+                 status={canShow && floors3d.length ? `${floors3d.length} floor${floors3d.length === 1 ? '' : 's'} to look at` : firstSentence(cardM.badge)}
+                 icon={(c) => <Box size={24} color={c} />} onPress={toSection('3d')} />
+        <MenuRow colors={colors} title="Problems to check" status={firstSentence(cardP.badge)} warn={cardP.tone === 'warn' || cardP.tone === 'stop'}
+                 icon={(c) => <AlertTriangle size={24} color={c} />} onPress={toSection('problems')} />
+        <MenuRow colors={colors} title="Sleeve drawing" status={firstSentence(cardS.badge)} warn={cardS.tone === 'warn' || cardS.tone === 'stop'}
+                 icon={(c) => <PencilRuler size={24} color={c} />} onPress={toSection('sleeves')} />
+        {disagreeing ? (
+          <MenuRow colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? `${disagreeing} to look at` : 'Not compared yet'}
+                   icon={(c) => <FileWarning size={24} color={c} />} onPress={toSection('disagree')} />) : null}
+        <MenuRow colors={colors} title="Drawing files" warn={filesWarn}
+                 status={missing.gaps ? 'Some drawings are not in the numbers' : needsLooking(filesPart.data) ? 'Some need a look'
+                   : drawingFiles.length ? `${drawingFiles.length} file${drawingFiles.length === 1 ? '' : 's'}` : ''}
+                 icon={(c) => <Files size={24} color={c} />} onPress={toSection('files')} />
+      </GlassCard>
+      <BetaLine />
+    </>
+  );
+  const phoneFiles = section === 'files' ? (
+    <View style={styles.phoneGap}>
+      {!missing.words ? null : missing.gaps ? <StatusPill tone="warn">{missing.words}</StatusPill> : <Text style={[styles.body2, text]}>{missing.words}</Text>}
+      <FileList files={drawingFiles} colors={colors} />
+      <ScanNotice projectId={projectId} version={`${hero.kind} ${looks}`} listed={namesSaid(filesPart.data)} />
+      <PlanButton big title="Add or change files" onPress={() => router.push(`/projects/${projectId}/files`)} />
+      {readAgain}
+    </View>
+  ) : null;
+  const waiting3d = alone && section === '3d' && modelPart.loadState === 'loading';
+  const phonePage = isDesktop ? null : (
+    <View style={styles.fullWidth}>
+      {section ? null : phoneMenu}
+      {section && section !== 'files' && section !== 'quantities' && section !== 'disagree' ? setSwitch : null}
+      {section === 'quantities' ? tileQuantities : null}
+      {section === 'problems' ? (cardP.canOpen && clash ? panelProblems || <ActivityIndicator color={colors.primary} /> : tileProblems) : null}
+      {section === 'sleeves' ? (cardS.canOpen && sleeves ? panelSleeves || <ActivityIndicator color={colors.primary} /> : tileSleeves) : null}
+      {waiting3d ? <ActivityIndicator style={styles.spinner} color={colors.primary} /> : section === '3d' && !canShow ? tileModel : null}
+      {Platform.OS === 'web' ? panel3d : null}
+      {phoneFiles}
+      {drawn && hero.kind === 'ready' && !alone ? (
+        <View style={section === 'disagree' ? null : styles.hidden}>
+          <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} onCount={setDisagreeing} />
+        </View>
+      ) : null}
+    </View>
+  );
+
+  return (
+    <AnimatedBackground>
+      <SafeAreaView style={styles.flex} edges={['top']}>
+        {header}
+        {isDesktop ? null : ownPage3d || (
+          <ScrollView ref={bodyRef} contentContainerStyle={alone ? styles.bodyAlone : styles.bodyPhone}>{phonePage}</ScrollView>
+        )}
+        {!isDesktop ? null : <ScrollView ref={bodyRef} contentContainerStyle={styles.body}>
+          <View style={pageWidth}>
+            {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
+            <Only on={[projectRes, readingPart, summaryPart, modelPart, clashPart, activeSet, isOnline, starting, colors, isDesktop]} draw={() => (
+            <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
+              <View style={styles.bandRow}>
+                <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
+                <View style={styles.jobWords}>
+                  {projectName ? <Text style={[styles.jobName, text]}>{typedName(projectName)}</Text>
+                    : projectRes.loadState === 'loading'
+                      ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
+                      : <Text style={[styles.jobName, text]}>This job</Text>}
+                  <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
+                </View>
+                {readyLine ? <StatusPill tone={missing.gaps || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
+              </View>
+              <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} />
+              {!missing.words ? null : missing.gaps ? <StatusPill tone="warn">{missing.words}</StatusPill>
+                : <Text style={[styles.body2, text]}>{missing.words}</Text>}
+            </GlassCard>
+            )} />
+            <BetaLine style={styles.cardGap} />
+            {offlineBar}
+
+            {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
+            {nextStep}
+            {/* each drawing file: reading, read, or why it could not be; first when one needs looking at */}
+            {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
+
+            {/* a few questions a person can answer by looking at the drawing */}
+            {questionsBox}
+            {allowed ? <ScanNotice projectId={projectId} version={`${hero.kind} ${looks}`} listed={listedFiles} /> : null}
+            {/* ── which drawings (only when there are two) ─────────────────── */}
+            {choices.length > 1 ? (
+              <Only on={[activeSet, sets.join(), colors, isDesktop]} draw={() => <View style={styles.switchBlock}>
+                <View style={styles.switchWords}>
+                  <Text style={[styles.label, text]}>Which drawings?</Text>
+                  <Text style={[styles.small, { color: colors.text.secondary }]}>
+                    Latest = the newest drawings. City-filed = the set filed with the city.
+                  </Text>
+                </View>
+                <Segmented
+                  label="Which drawings?"
+                  value={activeSet}
+                  onChange={setSetKey}
+                  options={choices.map((c) => ({ key: c.track, label: c.label }))}
+                  minWidth={150}
+                  style={styles.switchTrack}
+                />
+              </View>} />
+            ) : null}
+
+            <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
+
+            {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
+            <View style={[styles.tiles, !isDesktop && styles.tilesPhone]}>
+              {tileQuantities}
+
+              {/* `openCard` is what tapModel turns over: with it in the list the tap is never an old one */}
+              {tileModel}
+              {panel3d}
+
+              {tileProblems}
+              {panelProblems}
+
+              {tileSleeves}
+              {panelSleeves}
+            </View>
+
+
+            {/* places where the drawings contradict themselves, each with its picture */}
+            {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
+
+            {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
+            {readAgain}
           </View>
-        </ScrollView>
+        </ScrollView>}
       </SafeAreaView>
       <ConfirmDialog
         visible={confirmRun && !!confirmBox}
@@ -1428,7 +1575,17 @@ const styles = StyleSheet.create({
   cardGap: { marginBottom: spacing.md },
   panelGap: { marginTop: spacing.md, marginBottom: spacing.md },
   band: { padding: spacing.md },
-  see3d: { marginTop: spacing.md },
+  bodyPhone: { padding: spacing.md, paddingBottom: spacing.xl * 2 },
+  bodyAlone: { paddingHorizontal: spacing.sm, paddingBottom: spacing.xl },
+  sectionName: { flex: 1, fontSize: 20, fontWeight: '800', letterSpacing: -0.3, textAlign: 'right', ...LONGEST_WORD },
+  phoneHead: { marginBottom: spacing.md },
+  phoneName: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.4 },
+  menu: { paddingHorizontal: spacing.md },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 76, paddingVertical: spacing.sm },
+  menuWords: { flex: 1, minWidth: 0 },
+  menuTitle: { fontSize: 19, lineHeight: 24, fontWeight: '800', letterSpacing: -0.2 },
+  menuStatus: { fontSize: 16, lineHeight: 21, marginTop: 1 },
+  phoneGap: { gap: spacing.md },
   bandRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md },
   jobName: { fontSize: 28, lineHeight: 34, fontWeight: '800', letterSpacing: -0.6 },
   jobNameWait: { height: 30, width: '60%', borderRadius: 8, opacity: 0.5, marginBottom: 4 },
@@ -1472,7 +1629,6 @@ const styles = StyleSheet.create({
   openText: { fontSize: 18, fontWeight: '700', flexShrink: 1, ...LONGEST_WORD },
   errLine: { marginBottom: spacing.sm, marginTop: spacing.xs },
   panel: { overflow: 'visible', padding: spacing.md },
-  panelPicture: { paddingHorizontal: 10, paddingTop: 6 },
   panelHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
   panelTitle: { fontSize: 21, fontWeight: '800', letterSpacing: -0.3 },
   panelBody: { gap: spacing.md },

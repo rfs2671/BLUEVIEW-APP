@@ -95,7 +95,7 @@ ok(!/minHeight: (\d|[1-3]\d|4[0-7])\b/.test(web.replace(/keyRow: \{[^}]*\}/, '')
 ok(/forceContextLoss/.test(scene) && /controls\.dispose\(\)/.test(scene) && /renderer\.dispose\(\)/.test(scene) && /for \(const g of geos\) g\.dispose\(\)/.test(scene) && /if \(ctl\) ctl\.dispose\(\)/.test(web), 'GPU resources are released on unmount');
 ok(/MAX_PIXEL_RATIO = 1\.5/.test(scene), 'pixel ratio is capped for a mid phone');
 const native = read('src/components/ModelViewer.jsx');
-ok(/web browser/.test(native) && /Send the 3D file/.test(native) && /minHeight: 52/.test(native) && !/fontSize: 1[0-5]\b/.test(native), 'the phone version says so in plain words, offers the file, is big enough');
+ok(/The 3D building did not open/.test(native) && /title="Try again"/.test(native) && /title="Open in the browser"/.test(native) && !/fontSize: 1[0-5]\b/.test(native), 'the phone app opens the building itself, and when it cannot it says so with two ways on');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

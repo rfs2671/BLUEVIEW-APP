@@ -2155,7 +2155,7 @@ const styles = StyleSheet.create({
   topRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' },
   topBack: { minHeight: 48, minWidth: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 8 },
   topHelp: { paddingHorizontal: 10, borderRadius: 14 },
-  topStep: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
+  topStep: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', flexShrink: 1, minWidth: 120 },
   topRow2: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   phoneBody: { paddingHorizontal: PAD, paddingTop: 8, paddingBottom: 8 },
   // low: the picture beside the question

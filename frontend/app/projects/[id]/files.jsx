@@ -18,7 +18,9 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { readSiteReadiness, readinessForFilesScreen } from '../../../src/utils/siteDeviceReadiness';
 import { uploadEach, errorDetail, batchSummary } from '../../../src/utils/multiUpload';
-import { createSending } from '../../../src/utils/setSending';
+import { createSending, showSending } from '../../../src/utils/setSending';
+import { whenLeaving } from '../../../src/utils/uploadSender';
+import useSendingHere from '../../../src/hooks/useSendingHere';
 import { sameIdFor } from '../../../src/utils/uploadIdentity';
 import { justEnded, readAfterChoice } from '../../../src/utils/readingProgress';
 import useSetRun from '../../../src/hooks/useSetRun';
@@ -264,7 +266,10 @@ export default function ProjectFilesScreen() {
   const [syncStatus, setSyncStatus] = useState('idle'); // idle, syncing, success, error
   const [pdfViewerVisible, setPdfViewerVisible] = useState(false);
   const [selectedPdfFile, setSelectedPdfFile] = useState(null);
-  const [uploading, setUploading] = useState(false);
+  // The upload goes on when this screen is left, so "uploading" is asked of the phone and not of the screen.
+  const here = useSendingHere(projectId);
+  const [preparing, setUploading] = useState(false);
+  const uploading = preparing || !!(here && here.files);
   const [fileToDelete, setFileToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   // The one native download in flight: { name, written, expected, cancel }.
@@ -368,6 +373,15 @@ export default function ProjectFilesScreen() {
   // sent from another phone: the list here follows
   const noneYet = setRun.live && !uploading && fetchState === 'ok' && files.length === 0 ? setRun.run.computed_at : null;
   useEffect(() => { if (noneYet) fetchFiles({ quiet: true }); }, [noneYet]);  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // sent by this phone from a screen that was left since: the list here follows, file by file
+  const landed = (here && here.landed) || 0;
+  const landedWas = useRef(landed);
+  useEffect(() => {
+    if (landedWas.current === landed) return;
+    landedWas.current = landed;
+    if (!preparing) fetchFiles({ quiet: true });
+  }, [landed]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const scopeKey = `plans:${projectId}`;
 
@@ -778,23 +792,27 @@ export default function ProjectFilesScreen() {
       // The server is told what is coming, so the bar counts from here and nothing is read before all files are in.
       const sending = createSending(seesDrawings ? files : [], (body) => planToolsAPI.setRunSending(projectId, body),
         { readAfter, idOf: (f) => sameIdFor(projectId, f) });
-      await sending.begin();
-      setRun.again();
+      const shown = showSending(projectId, files);
       const alive = setInterval(sending.alive, 20000);
       let res;
       try {
+        await sending.begin();
+        setRun.again();
         res = await uploadEach(files, async (file) => {
           try {
-            const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file, (bytes) => sending.sent(file, bytes));
+            const got = await dropboxAPI.uploadFile(projectId, await formDataFor(file), file, (bytes, again) => { shown.sent(file, bytes, again); sending.sent(file, bytes); });
+            shown.there(file);
             fetchFiles({ quiet: true });                     // in the list as soon as it is there, not after the last one
             if (got?.read?.state === 'failed') unreadable.push({ name: got.name || file.name, ...got.read });
           } catch (error) {
+            shown.lost(file);
             await sending.failed(file);
             throw error;
           }
-        });
+        }, whenLeaving);
       } finally {
         clearInterval(alive);
+        shown.end();
         setRun.again();
       }
       if (files.length === 1) {
@@ -1157,8 +1175,8 @@ export default function ProjectFilesScreen() {
                 />
               )}
 
-              {setRun.live || justEnded(setRun.run) ? (
-                <ReadingProgress run={setRun.run} job={project?.name} sending={uploading} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
+              {setRun.live || justEnded(setRun.run) || (here && (here.files || seesDrawings)) ? (
+                <ReadingProgress run={setRun.run} job={project?.name} sending={uploading} mayRead={mayRead} onUpload={isAdmin ? handleUploadFile : null} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
               ) : null}
               {mayRead && isAdmin ? (
                 <View style={s.readAfterRow}>

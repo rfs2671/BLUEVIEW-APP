@@ -266,6 +266,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         door = popen.widest_door(ofams, door)
         summary["door"] = door
     open_run = any(f["tags"] or f.get("numeric") for f in ofams.values())
+    if page_scheds and progress is not None:         # found only now: the openings of these plans are steps of the reading too
+        tell(progress, "plan", steps=sheet_steps(pages, schedules, plan_only, opening_schedules, paired=paired))
 
     def sheet_scope(mech_p, arch_p, why):
         """COUNT WHAT CANNOT BE PLACED (operator ruling 2026-10-07). The

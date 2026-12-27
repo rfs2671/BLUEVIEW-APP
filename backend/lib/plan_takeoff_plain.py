@@ -477,6 +477,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"tag names no wall|leader reaches no wall", "a wall-type tag on the drawing names no wall that was measured"),
         (r"^the note names no wall", "a parapet note on the drawing names no wall that was measured"),
         (r"no wall-type tag", "the wall type is not marked on the drawing"),
+        (r"is a raster image", "the walls on this plan are a picture, not drawn lines, so they cannot be measured"),
         (r"scale was assumed|scale not verified|no verified scale|scale not recorded", "the drawing scale is not confirmed"),
         (r"registration|offset .* holds|best peak|margin", "the drawing sheets could not be lined up with each other"),
         (r"no width and height printed|no width and height", "door or window size is not printed in a schedule"),

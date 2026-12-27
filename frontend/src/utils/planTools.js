@@ -419,6 +419,10 @@ export function fullReason(reason) {
 // drawings do not give it. Those are said as "cannot be made from these drawings", with the one next step.
 // The rules are generic (what the reading did not get), never a claim about what the drawings contain.
 const FINISHED_RULES = [
+  // the walls are pixels (backend lib/plan_empty.pictures): no reading of this PDF will ever measure them, another PDF will
+  [/on the architect's floor plans?(?: \(.+?\))? the walls are a picture, not drawn lines/i,
+    (m) => `${m[0].charAt(0).toUpperCase()}${m[0].slice(1)}, so the app cannot measure them.`,
+    'Ask the architect for the PDF exported straight from the drawing program, with the walls as lines. Add it here and read the drawings again.'],
   [/no level marks (?:are printed|with elevations)|fewer than two level marks/i,
     'The app could not read the elevation of two floors from them, so the floors cannot be stacked into a building.',
     'To get one, add a building section that prints the elevation of each floor (heights between floors alone are not enough), then read the drawings again.'],

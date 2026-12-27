@@ -1,79 +1,124 @@
-import React, { useState } from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, StyleSheet, ActivityIndicator, Linking } from 'react-native';
+import { WebView } from 'react-native-webview';
+import { Box } from 'lucide-react-native';
 import Text from './PlanText';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
-import { Monitor } from 'lucide-react-native';
-import apiClient, { getToken } from '../utils/api';
+import { getStoredUser, getToken } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { PlanButton, IconTile, useWash } from './PlanUI';
+import { NEEDS_SIGN_IN, WEB_ORIGIN, buildingUrl, isOurs, isSignIn, startScript } from '../utils/buildingInApp';
 
 /**
- * THE 3D MODEL, ON A PHONE OR TABLET APP: NOT DRAWN HERE.
+ * THE 3D BUILDING IN THE PHONE APP. A phone draws it in the web view the app already ships for its drawings: the page is LeveLog's
+ * own Takeoff & Model screen with nothing but the building on it (`?only=3d`), so the phone has the same floors, tour and buttons as
+ * the laptop, and it reaches phones over the air.
  *
- * Drawing a model on the device needs a GL surface (expo-gl) and that is a
- * native module: it cannot arrive over the air, and this change does not touch
- * the binary. So the phone says so, plainly, and offers the file to open
- * somewhere that can (the share sheet: mail it, AirDrop it, save it to Files).
- * The web version (ModelViewer.web.jsx) has the full viewer.
+ * The sign-in is handed to the page in memory before it starts (startScript): never in an address, and never kept by the page. Only
+ * LeveLog's own address may open in here; anything else opens in the phone's browser.
  *
- * The web version has the "Take the tour" button (a guided look at each floor); this one says where to find it.
- *
- * Same props as the web component so the screen does not branch; only `url`
- * and `fileName` are used here (the rest, such as `refused` and `onLevelChange`, are ignored).
- *
- * NEVER A DEAD END: one plain sentence saying what is not available, one
- * sentence saying where it IS available (the same app in a web browser, on any
- * phone, tablet or computer), and one big button that sends the file.
+ * NEVER A DEAD END: when the page does not come up within SLOW_MS, or fails, it says so, with "Try again" and the browser.
  */
-export default function ModelViewer({ url, fileName }) {
-  const { colors } = useTheme();
+const SLOW_MS = 30000;
+
+export default function ModelViewer({ projectId, set, level }) {
+  const { colors, isDark } = useTheme();
   const wash = useWash();
-  const [state, setState] = useState('idle');     // idle | busy | failed | unavailable
+  const [who, setWho] = useState(null);               // { token, user }, once read
+  const [state, setState] = useState('opening');      // opening | up | failed | signedout
+  const [turn, setTurn] = useState(0);
+  const up = useRef(false);
+  const web = useRef(null);
+  useEffect(() => {
+    let live = true;
+    up.current = false;
+    setState('opening');
+    Promise.all([getToken(), getStoredUser()]).then(([token, user]) => {
+      if (!live) return;
+      if (token && user) setWho({ token, user });
+      else { setWho(null); setState('signedout'); }
+    });
+    const t = setTimeout(() => { if (live && !up.current) setState('failed'); }, SLOW_MS);
+    return () => { live = false; clearTimeout(t); };
+  }, [turn]);
 
-  const share = async () => {
-    setState('busy');
-    try {
-      const token = await getToken();
-      const base = apiClient.defaults.baseURL || '';
-      const name = fileName || 'model.glb';              // already a safe file name (planWords.downloadName)
-      const target = `${FileSystem.cacheDirectory}${encodeURIComponent(name)}`;
-      const { uri, status } = await FileSystem.downloadAsync(`${base}${url}`, target,
-        { headers: { Authorization: `Bearer ${token}` } });
-      if (status === 404) { setState('unavailable'); return; }
-      if (status !== 200) { setState('failed'); return; }
-      if (!(await Sharing.isAvailableAsync())) { setState('failed'); return; }
-      await Sharing.shareAsync(uri, { mimeType: 'model/gltf-binary', dialogTitle: 'Send the 3D file' });
-      setState('idle');
-    } catch (_e) {
-      setState('failed');
-    }
-  };
+  // The floor it opens on; after that the floor buttons in the page are the person's own.
+  const url = useMemo(() => buildingUrl(projectId, { set, level }), [projectId, set, level]);
+  const before = useMemo(() => (who ? startScript({ ...who, dark: isDark }) : ''), [who, isDark]);
+  const fail = useCallback(() => setState('failed'), []);
+  const onMessage = useCallback((e) => {
+    let m = null;
+    try { m = JSON.parse(e.nativeEvent.data); } catch (_e) { return; }
+    if (!m || !isOurs(e.nativeEvent.url)) return;
+    if (m.type === 'building-page') { up.current = true; setState('up'); }
+    if (m.type === NEEDS_SIGN_IN && web.current) web.current.injectJavaScript(before);      // startScript looks at the address itself
+  }, [before]);
+  const may = useCallback((r) => {
+    if (r.isTopFrame === false || isOurs(r.url)) return true;
+    if (/^https?:/i.test(r.url)) Linking.openURL(r.url).catch(() => {});
+    return false;
+  }, []);
+  const onNav = useCallback((n) => { if (isSignIn(n.url)) setState('signedout'); }, []);
 
+  if (state === 'failed' || state === 'signedout') {
+    const out = state === 'signedout';
+    return (
+      <View style={[styles.box, { backgroundColor: wash }]}>
+        <IconTile size={56}>{(c) => <Box size={28} color={c} />}</IconTile>
+        <Text style={[styles.title, { color: colors.text.primary }]}>
+          {out ? 'Please sign in again' : 'The 3D building did not open'}
+        </Text>
+        <Text style={[styles.body, { color: colors.text.secondary }]}>
+          {out ? 'Sign out in Settings and sign in again. Then open the building.' : 'Check the internet and try again. Or open it in the phone\'s browser.'}
+        </Text>
+        <PlanButton big variant="primary" title="Try again" onPress={() => setTurn((n) => n + 1)} style={styles.btn} />
+        <PlanButton big title="Open in the browser" onPress={() => Linking.openURL(`${WEB_ORIGIN}/projects/${projectId}/plan-tools`).catch(() => {})} style={styles.btn} />
+      </View>
+    );
+  }
   return (
-    <View style={[styles.box, { backgroundColor: wash }]}>
-      <IconTile size={56}>{(c) => <Monitor size={28} color={c} />}</IconTile>
-      <Text style={[styles.title, { color: colors.text.primary }]}>The 3D building opens in a web browser</Text>
-      <Text style={[styles.body, { color: colors.text.secondary }]}>
-        This app cannot show it yet. Open LeveLog in Chrome or Safari to take the tour, turn the building and look at each floor.
-        Or send yourself the 3D file.
-      </Text>
-      <PlanButton variant="primary" big title={state === 'busy' ? 'Getting the file...' : 'Send the 3D file'}
-                  onPress={share} disabled={state === 'busy'} style={styles.btn} />
-      {state === 'failed' ? (
-        <Text style={[styles.body, { color: colors.status.error }]}>The file did not send. Check the internet and tap the button again.</Text>
+    <View style={styles.fill}>
+      {who ? (
+        <WebView
+          key={turn}
+          ref={web}
+          source={{ uri: url }}
+          originWhitelist={['https://*', 'http://*', 'about:*', 'blob:*', 'data:*']}
+          injectedJavaScriptBeforeContentLoaded={before}
+          onMessage={onMessage}
+          onShouldStartLoadWithRequest={may}
+          onNavigationStateChange={onNav}
+          javaScriptEnabled
+          domStorageEnabled
+          allowsBackForwardNavigationGestures={false}
+          setSupportMultipleWindows={false}
+          bounces={false}
+          overScrollMode="never"
+          androidLayerType="hardware"
+          style={styles.clear}
+          containerStyle={styles.fill}
+          onError={fail}
+          onRenderProcessGone={fail}
+          onContentProcessDidTerminate={fail}
+        />
       ) : null}
-      {state === 'unavailable' ? (
-        <Text style={[styles.body, { color: colors.text.secondary }]}>The 3D building is not ready yet.</Text>
+      {state === 'opening' ? (
+        <View style={[StyleSheet.absoluteFill, styles.wait, { backgroundColor: colors.background.start }]}>
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={[styles.title, { color: colors.text.primary }]}>Opening the 3D building...</Text>
+          <Text style={[styles.body, { color: colors.text.secondary }]}>The first time takes a little longer.</Text>
+        </View>
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  box: { borderRadius: 18, padding: spacing.lg, alignItems: 'center', gap: spacing.md },
-  title: { fontSize: 20, fontWeight: '800', textAlign: 'center' },
-  body: { fontSize: 16, lineHeight: 23, textAlign: 'center' },
-  btn: { minHeight: 52, minWidth: 220 },
+  fill: { flex: 1 },
+  clear: { flex: 1, backgroundColor: 'transparent' },
+  wait: { alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.lg },
+  box: { margin: spacing.lg, borderRadius: 18, padding: spacing.lg, alignItems: 'center', gap: spacing.md },
+  title: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center' },
+  body: { fontSize: 17, lineHeight: 25, textAlign: 'center' },
+  btn: { alignSelf: 'stretch' },
 });
