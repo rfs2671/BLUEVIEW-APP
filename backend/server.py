@@ -69816,7 +69816,7 @@ async def _opening_schedules(pid: str, page_ids: List[str],
             {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
              "payload.name": {"$regex": name_rx}},
             {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-             "payload.rows": 1, "page_id": 1},
+             "payload.rows": 1, "payload.printed_total": 1, "payload.unread_rows": 1, "page_id": 1},
         ).to_list(500)
     # any sheet number: a door schedule on ID-600 is one. On another trade's sheet it is only named, never read.
     kept = []
@@ -69833,6 +69833,7 @@ async def _opening_schedules(pid: str, page_ids: List[str],
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),
              "tier": r.get("tier"), "sheet_number": r.get("sheet_number"),
+             **{k: (r.get("payload") or {})[k] for k in ("printed_total", "unread_rows") if (r.get("payload") or {}).get(k) is not None},
              **({"other_trade": True} if r.get("other_trade") else {})} for r in kept]
 
 
@@ -77166,8 +77167,8 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # the same way; censused apart (scope OPENING), never mixed with the above.
     from lib import plan_openings as _openings
     opening_read_failed: List[str] = []
-    ofams_all = _openings.families(
-        await _opening_schedules_for_questions(pid, page_ids, opening_read_failed))
+    ofams_all = await _with_counted_numbers(pid, page_ids, _openings.families(
+        await _opening_schedules_for_questions(pid, page_ids, opening_read_failed)))
     owant = ({n: f.get("tags") or [] for n, f in ofams_all.items()} if everything else
              plan_search.opening_families_for(
                  subject, {n: f.get("tags") or [] for n, f in ofams_all.items()}))
@@ -78369,7 +78370,8 @@ async def plan_count_families(project_id: str) -> Dict[str, List[str]]:
                          "rows": (s.get("payload") or {}).get("rows"),
                          "tier": s.get("tier"), "sheet_number": s.get("sheet_number")}
                         for s in sched]),
-             _openings.families(await _opening_schedules_for_questions(pid, page_ids)),
+             await _with_counted_numbers(pid, page_ids, _openings.families(
+                 await _opening_schedules_for_questions(pid, page_ids))),
              _plan_only.families(await db[PLAN_RECORDS].find(
                  _plan_only.record_query(pid, page_ids), {"embedding": 0}).to_list(2000))]
     for fams in found:
@@ -93007,6 +93009,22 @@ def _spot_read_page(path: str, page_number: int, tags: List[str], fams: Optional
             pass
 
 
+async def _with_counted_numbers(pid: str, page_ids: List[str], fams: Dict[str, dict]) -> Dict[str, dict]:
+    """The door and window families, each with the bare-number marks (door 201) the pass counted for it. A number is a tag only
+    where the plans prove it (plan_openings.prove_marks), and the pass's own rows say which: without them here, the schedule's
+    list and the rows would be said to disagree."""
+    for name, f in fams.items():
+        numbers = [str(t) for t in f.get("numeric") or []]
+        if not numbers:
+            continue
+        got = await db[PLAN_RECORDS].find(
+            {"project_id": str(pid), "record_type": "glyph", "page_id": {"$in": list(page_ids)},
+             "payload.family": name, "label": {"$in": numbers}}, {"label": 1}).to_list(GLYPH_EVIDENCE_MAX)
+        counted = {str(r.get("label")) for r in got}
+        f["tags"] = [*(f.get("tags") or []), *(t for t in numbers if t in counted and t not in (f.get("tags") or []))]
+    return fams
+
+
 async def _spot_prepare(pid: str) -> dict:
     """Make the groups for every refusal a person can settle that has none for
     its page's current hash. One page read serves every tag on that page."""
@@ -93015,7 +93033,8 @@ async def _spot_prepare(pid: str) -> dict:
     pid = str(pid)
     items, page_of, files = await _spot_current_items(pid)
     page_ids = await _glyph_page_ids(pid)
-    ofams = _openings.families(await _opening_schedules_for_questions(pid, page_ids, []))
+    ofams = await _with_counted_numbers(pid, page_ids, _openings.families(
+        await _opening_schedules_for_questions(pid, page_ids, [])))
     family_of = {t: n for n, f in ofams.items() for t in f["tags"]}
     company_id = await _project_company_id(pid)
     health_docs = await _spot_health_docs(pid)

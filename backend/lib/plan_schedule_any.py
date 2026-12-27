@@ -75,7 +75,9 @@ def code_of(cell: Any) -> Optional[Tuple[str, str]]:
     if not m:
         return None
     code = psm.norm_label(m.group("code"))
-    if not (psm.is_label(code) or psm.is_numeric(code)):
+    if psm.is_composite(code):                      # (W5-2/W6 is one unit: its spaces are not part of the mark)
+        code = re.sub(r"\s+", "", code)
+    elif not (psm.is_label(code) or psm.is_numeric(code)):
         return None
     return code, (m.group("note") or "").strip()
 
@@ -332,7 +334,7 @@ def _roles(headers: Sequence[str]) -> Dict[str, Optional[int]]:
             "width": first(of + r"(?:width|w)\.?$"),
             "height": first(of + r"(?:height|hgt|ht|h)\.?$"),
             "type": first(r"^(?:(?:door|window)\s+)?(?:type|description|style|operation)$"),
-            "qty": first(r"^(?:total\s+)?(?:qty|quantity)\.?$"),
+            "qty": first(r"^(?:total\s+)?(?:qty|quantity|count)\.?$"),
             "rating": first(r"^(?:(?:fire|f\.?)\s*)?(?:rating|rated|f\.?r\.?r?)\.?(?:\s*\(.*\))?$|^label$")}
 
 
@@ -716,6 +718,22 @@ def _partial_column_cleared(s: Dict[str, Any]) -> Dict[str, Any]:
 
 #: a hardware schedule lists hinges and locksets under a door heading: not doors
 _HARDWARE = re.compile(r"(?i)\bhardware\b")
+
+
+def total_disagrees(records: Sequence[Dict[str, Any]], marks: int, entries: Sequence[Dict[str, Any]]
+                    ) -> Optional[Tuple[int, int, str]]:
+    """(the total the schedule prints, what was read, in which words) when the two are not equal; None when they are, or when no
+    total is printed. A schedule with a quantity on every row totals its quantities, any other its rows. Tables under one
+    heading that each print a total are added up."""
+    totals = [int(r["printed_total"]) for r in records if r.get("printed_total") is not None]
+    if not totals or not marks:
+        return None
+    qty = [str(e.get("qty") or "") for e in entries]
+    if qty and all(q.isdigit() for q in qty):
+        got, what = sum(int(q) for q in qty), "the quantities of its rows add up to"
+    else:
+        got, what = marks, "the marks read from it number"
+    return None if got in (sum(totals), max(totals)) else (max(totals) if len(totals) == 1 else sum(totals), got, what)
 
 
 def is_hardware(name: str) -> bool:

@@ -712,7 +712,18 @@ def tables_of(page) -> List[Dict[str, Any]]:
             d["missing_ids"] = [i for i in d["missing_ids"] if i not in held]
             if not d["missing_ids"]:
                 del d["missing_ids"]
-    return out
+    # A DOOR OR WINDOW SCHEDULE RULED IN BLOCKS (one per floor) is one schedule under one heading, not a table per block
+    from lib import plan_schedule_blocks as blocks
+    try:
+        printed = "".join(str(c.get("text") or "") for c in page.chars).upper()
+        if not re.search(r"DOOR|WINDOW", printed) or not re.search(r"WIDTH|SIZE|HEIGHT", printed):
+            return out
+        words = page.extract_words() if words is None else words
+        rules = blocks.Rules([(float(s["x0"]), float(s["top"]), float(s["x1"]), float(s["bottom"]))
+                              for s in list(page.lines) + list(page.rects)])
+    except Exception:
+        return out
+    return blocks.merged(out, words, rules, lambda ts: schedules_from_tables(ts, float(page.width), float(page.height)))
 
 
 def page_layouts(pdf_bytes: bytes, *, pages: Optional[Iterable[int]] = None,
@@ -1969,6 +1980,13 @@ def schedules_from_tables(tables: List[Dict[str, Any]], width: float, height: fl
     out = []
     page_area = (width or 0) * (height or 0)
     for t in tables or []:
+        if t.get("blocks"):                     # read as one schedule already (lib.plan_schedule_blocks): whole, never cut
+            b = t["blocks"]
+            clean = lambda c: re.sub(r"\s+", " ", normalize_glyphs(c or "")).strip()
+            out.append({"name": clean(b["name"])[:120], "columns": [clean(c)[:80] for c in b["columns"]],
+                        "rows": [[clean(c)[:160] for c in r] for r in b["rows"]], "bbox": [float(v) for v in b["bbox"]],
+                        **{k: b[k] for k in ("printed_total", "unread_rows") if k in b}})
+            continue
         rows = [[re.sub(r"\s+", " ", normalize_glyphs(c or "")).strip() for c in r]
                 for r in t.get("rows") or []]
         rows = [r for r in rows if any(r)]
@@ -1984,17 +2002,21 @@ def schedules_from_tables(tables: List[Dict[str, Any]], width: float, height: fl
         if len(first) == 1 and len(rows) > 2:
             name, columns, body = first[0], rows[1], rows[2:]
         else:
-            name = next((c for c in cells if "SCHEDULE" in c.upper()), "TABLE")
+            from lib.plan_schedule_marks import is_title_block_table
             columns, body = rows[0], rows[1:]
+            # (a revision block with the sheet's title in it is not the schedule that title names)
+            name = "TABLE" if is_title_block_table("", columns) else next((c for c in cells if "SCHEDULE" in c.upper()), "TABLE")
         out.append({"name": name[:120], "columns": [c[:80] for c in columns[:30]],
-                    "rows": [[c[:160] for c in r[:30]] for r in body[:200]],
+                    "rows": [[c[:160] for c in r[:30]] for r in body[:600 if re.search(r"(?i)\b(?:door|window)s?\b", name) else 200]],
                     # WHERE ON THE SHEET. The finder already knows; it was
                     # discarded here, so an answer could name a schedule and
                     # not say where to look on a 36-inch drawing.
                     "bbox": [float(v) for v in (t.get("bbox") or (0, 0, 0, 0))],
+                    **({"printed_total": t["printed_total"]} if t.get("printed_total") is not None else {}),
                     **({"missing_ids": [str(i) for i in t["missing_ids"]]}
                        if t.get("missing_ids") else {})})
-    return out[:12]
+    # twelve tables a sheet, and every door or window schedule past them: none is cut unsaid
+    return out[:12] + [s for s in out[12:] if re.search(r"(?i)\b(?:door|window)s?\b.*\bschedule", s["name"])]
 
 
 # ── A TABLE WITH NO TITLE TAKES THE HEADING PRINTED OVER IT ────────────────

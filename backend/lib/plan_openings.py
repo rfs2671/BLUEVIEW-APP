@@ -227,7 +227,7 @@ def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any
     if not read["marks"]:
         return {"tags": [], "form": None, "proof": False, "qty": {}, "numeric": [],
                 "why_not": read["why_not"]}
-    lab = [m for m in read["marks"] if not psm.is_numeric(m) and psm.LABEL.match(m)]
+    lab = [m for m in read["marks"] if not psm.is_numeric(m) and (psm.LABEL.match(m) or psm.is_composite(m))]
     return {"tags": lab, "form": read["form"], "proof": True, "qty": read.get("qty") or {},
             "numeric": [m for m in read["marks"] if psm.is_numeric(m)],
             "why_not": None if lab or read["marks"] else read["why_not"]}
@@ -309,6 +309,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     be said."""
     from lib import plan_schedule_any as psa
     foreign = [s for s in schedules if s.get("other_trade")]
+    as_stored = [s for s in schedules if not s.get("other_trade")]
     schedules = psa.expand_schedules([s for s in schedules if not s.get("other_trade")])
     best: Dict[str, Dict[str, Any]] = {}
     for s in schedules:
@@ -356,13 +357,18 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                      "kind": schedule_kind(name)}
         out[name].update({k: v for k, v in more.items() if k != "tags"})
         out[name].update(psa.sizes(name, s))       # each mark's width, and the marks whose size is not read
-        if s.get("odd_rows"):
-            out[name]["odd_rows"] = list(s["odd_rows"])
+        mine = [o for o in as_stored if psa._CONTINUED.sub("", re.sub(r"\s+", " ", str(o.get("name") or "")).strip().upper()) == name]
+        odd = list(s.get("odd_rows") or []) + [r for o in mine for r in o.get("unread_rows") or []]
+        if odd:
+            out[name]["odd_rows"] = list(dict.fromkeys(odd))
         grilles = dict(out[name].get("types") or {})
         read = psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]
         if read and out[name].get("qty"):        # the QTY of the row whose MARK cell says the mark, or none
             out[name]["qty"] = {e["mark"]: int(e["qty"]) for e in read
                                 if str(e.get("qty") or "").isdigit() and e["mark"] not in (out[name].get("two_rows") or {})}
+        short = psa.total_disagrees(mine, len(every) + len(tags) + len(out[name].get("numeric") or []), read)
+        if short:
+            out[name]["total_disagrees"] = short
         for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
             if s.get(key):                          # a captioned panel: its unit size and its type
                 out[name][put] = {**(grilles if put == "types" else {}), **s[key]}
@@ -440,6 +446,10 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
         if f.get("kind") == "louver":
             said = f" It lists {', '.join(f['listed'])}." if f.get("listed") else ""
             unread(f"{name}: louvers are not counted; see the schedule{at}.{said}")
+        if f.get("total_disagrees"):
+            total, counted, what = f["total_disagrees"]
+            unread(f"{name}{at} contradicts what was read from it: it prints a total of {total}, and {what} {counted}. "
+                   f"Check the schedule against the list of marks")
         for cell in f.get("odd_rows") or []:
             unread(f'{name}: a row reading "{cell}" was not read as a mark{at}')
         for sheet, marks in f.get("unread_tables") or []:
@@ -693,9 +703,10 @@ def _has_word_boxes(page) -> bool:
 def tag_symbols_of(page) -> Dict[str, Any]:
     """lib.plan_tag_symbols.tag_symbols, read once per page object."""
     from lib import plan_tag_symbols as pts
+    from lib.plan_tag_legend import shared
     got = getattr(page, "_tag_symbols_cache", None)
     if got is None:
-        got = pts.tag_symbols(page)
+        got = shared(page)[1] or pts.tag_symbols(page)
         try:
             page._tag_symbols_cache = got
         except Exception:
@@ -955,7 +966,7 @@ def included_pages(refused: Sequence[Tuple[Dict[str, Any], str]], track: str, an
     return [p for p, _why in refused if str(p.get("page_id")) in ids]
 
 
-def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[Dict[str, Any]]:
+def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any], legends: Sequence[Any] = ()) -> List[Dict[str, Any]]:
     """Prove each family's marks against the tag symbols the PLANS draw, and
     settle each mark's symbol shape. Changes `fams` (tags removed, `shapes`
     set, `unproven` listed) and returns set-health items.
@@ -966,7 +977,8 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     draw it in. Two shapes with no schedule bubble to choose between them
     refuse the mark (588's W1 is a wall type in a diamond and a window type in
     a hexagon). A bare-number mark is accepted only when the schedule drew its
-    symbol: a number alone is also a dimension and a room number.
+    symbol, or the set's legend does (lib.plan_tag_legend, on the plans and on
+    `legends`): a number alone is also a dimension and a room number.
 
     Only LAYERLESS plans are read for symbols, and only families that need the
     proof (a form the original reading did not take, or any family on a
@@ -988,7 +1000,14 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
     if not layerless:
         return health
     from lib import plan_mark_outlines as pmo
+    from lib import plan_tag_legend as ptl
+    try:
+        ptl.read_by_legend(layerless, legends, fams)
+    except Exception as e:                          # the legend is one more proof: without it a mark stays as it was
+        log.exception("tag legend not used: %r", e)
     pmo.extend(layerless, fams)     # a mark in its family's own outline is a tag, however the outline was drawn
+    ptl.without_samples(layerless)
+    ptl.share(layerless)
     allsyms: List[Dict[str, Any]] = []
     listed = {str(t) for f in fams.values() for t in [*(f.get("tags") or []), *(f.get("numeric") or [])]}
     by_page: List[Tuple[Any, List[Dict[str, Any]]]] = []
@@ -1038,6 +1057,7 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
             v = votes.get(t) or {}
             numeric = t in (f.get("numeric") or [])
             exp = have.get(t)
+            by_legend = (f.get("by_legend") or {}).get(t)
             in_a_row = not v and exp in (None, "circle") and re.fullmatch(r"[A-Z]+-?\d+[A-Z]?", t) and any(
                 s["text"] == t and s.get("grid") for s in allsyms)
             if t in layered and not numeric:
@@ -1054,7 +1074,9 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any]) -> List[D
                     keep.append(t)
                     shapes[t] = exp
                 else:
-                    unproven.append((t, f"the schedule draws it as a {exp} but no plan prints it in one"))
+                    unproven.append((t, by_legend or f"the schedule draws it as a {exp} but no plan prints it in one"))
+            elif by_legend and (numeric or v):
+                unproven.append((t, by_legend))
             elif numeric:
                 unproven.append((t, "a bare number is also a dimension and a room number, and the "
                                     "schedule does not draw its tag symbol, so a plan tag cannot "
@@ -1212,6 +1234,9 @@ def layerless_records(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str
             continue
         fam = family_of.get(t)
         if fam is None:
+            if s.get("door_number"):
+                orphans.append({"text": t, "x": s["x"], "y": s["y"], "box": s["box"]})
+                continue
             for u in unlisted_in(t, family_of) or [t]:
                 m = re.match(r"^([A-Z]+)(-?)\d+[A-Z]?$", u)
                 if m and ((m.group(1), m.group(2), s["shape"]) in prefixes or any(mine.get(r) == s["shape"] for r in relatives_of(u, family_of))) \
@@ -2646,6 +2671,9 @@ def layered_census(page, fams: Dict[str, Dict[str, Any]], family_of: Dict[str, s
         from lib import plan_tag_symbols as pts
         marks = sorted(family_of)
         printed = pts.printed_places(page, marks)
+        from lib.plan_tag_legend import another_kinds       # (the legend says whose outline each place stands in)
+        printed = {t: [p for p in ps if not another_kinds(page, t, p[0], p[1])] for t, ps in printed.items()}
+        printed = {t: ps for t, ps in printed.items() if ps}
         joined = compound_places(page, family_of, printed)
         for t, ws in joined.items():
             printed[t] = list(printed.get(t, [])) + [(x, y) for x, y, _w, _n in ws]

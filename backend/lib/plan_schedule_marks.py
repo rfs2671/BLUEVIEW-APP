@@ -58,6 +58,12 @@ LABEL = re.compile(r"^[A-Z]{1,4}(?:\s?[-.]?\s?\d{1,3}[A-Z]?)?$")
 #: a numeric mark: 101, 12, 204A, and the doors of one room by its number: 101-1, 301-A (never a size: 3-0, 12-6)
 NUMERIC = re.compile(r"^(?:\d{1,4}[A-Z]?|\d{3,4}-(?:\d{1,2}|[A-Z]))$")
 
+#: ONE unit of several parts, as a window schedule lists it: W5-2/W6, W6-W5-W6. Every part is a lettered mark, so a list
+#: ("1/2"), a size and a date are none. Read from a mark column only (lib.plan_schedule_any.code_of): on a plan the
+#: letters mean this unit only when a schedule lists it.
+_PART_MARK = r"[A-Z]{1,2}\d{1,3}(?:-\d{1,2})?"
+COMPOSITE = re.compile(rf"^(?:{_PART_MARK}(?:\s?[-/+]\s?{_PART_MARK})+|[A-Z]{{1,2}}\d{{1,3}}-\d{{1,2}})$")
+
 #: header words that name a MARK column beyond column_role's bare words. The
 #: whole header is matched (after the unit/footnote noise is stripped).
 _MARK_HEADER = re.compile(
@@ -143,6 +149,13 @@ def base_name(name: str) -> str:
         if m == n:
             return n.upper()
         n = m
+
+
+def is_composite(v: Any) -> bool:
+    """One unit of several parts. "W1-W4" is not one: it may be the four marks W1 to W4, and nothing says which."""
+    s = _clean(v).upper()
+    m = re.fullmatch(r"([A-Z]{1,2})(\d{1,3})\s?-\s?([A-Z]{1,2})(\d{1,3})", s)
+    return bool(COMPOSITE.match(s)) and not (m and m.group(1) == m.group(3) and int(m.group(4)) > int(m.group(2)))
 
 
 def is_part(name: str) -> bool:
@@ -254,7 +267,8 @@ def is_title_block_table(name: str, columns: Sequence[Any] = ()) -> bool:
     if _TITLE_BLOCK_NAME.match(_clean(name)):
         return True
     heads = [h.upper() for h in _headers(columns) if h]
-    return len(heads) >= 2 and all(h in _REVISION_HEADERS for h in heads)
+    # (two of its columns can be ruled as one: "REV. DATE" | "DESCRIPTION")
+    return len(heads) >= 2 and all(h in _REVISION_HEADERS or all(w in _REVISION_HEADERS for w in h.split()) for h in heads)
 
 
 def may_infer(name: str, tier: Optional[str]) -> Optional[str]:

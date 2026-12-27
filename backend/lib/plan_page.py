@@ -458,7 +458,7 @@ class PlanPage:
 
     def _words_agree_with_pdfium(self, raw, dx, dy):
         """(tested, agreeing) left-to-right words: the characters pdfium reports
-        inside the shifted word's box spell the word."""
+        inside the shifted word's box spell the word, whatever else stands among them."""
         with PDFIUM_LOCK:
             tp = self._pg.get_textpage()
             try:
@@ -485,7 +485,9 @@ class PlanPage:
                 for gy in range(int(y0 // 24), int(y1 // 24) + 1):
                     got += [c for c in grid.get((gx, gy), ()) if x0 <= c[0] <= x1 and y0 <= c[1] <= y1]
             tested += 1
-            if "".join(c[2] for c in sorted(got, key=lambda c: c[0])) == "".join(t.split()):
+            # (its letters, in their order: a neighbour's letter that reaches into the box does not move the word)
+            there = iter([c[2] for c in sorted(got, key=lambda c: c[0])])
+            if all(ch in there for ch in "".join(t.split())):
                 agree += 1
         return tested, agree
 

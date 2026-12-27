@@ -155,6 +155,8 @@ def _opening_noun(fam: S.GlyphFamily, n: int) -> str:
 
 
 def _thing(fam: S.GlyphFamily, tag: str, n: int, opening: bool) -> str:
+    if opening and str(tag).isdigit():              # (a number before the noun would read as a figure)
+        return f"{_opening_noun(fam, n)} marked {tag}"
     if opening:
         return f"{S._type_name(tag)} {_opening_noun(fam, n)}"
     return tag
@@ -1122,6 +1124,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 # whose schedule's tags WERE read somewhere, or that somebody or the pass looked for by name
                 if not missing or not (fam.rows or seen or zeros or still):
                     continue
+                if rows_t and not seen and _each_has_its_number(fam):
+                    continue                            # door 102 stands in one place: found there, it is missing nowhere
                 shown = S._type_name(tag)
                 pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
                                for h in records)
@@ -1142,6 +1146,16 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 else:
                     old = ctx.refused[hit]
                     ctx.refused[hit] = old._replace(reason=_join_check(old.reason, words))
+
+
+def _each_has_its_number(fam: S.GlyphFamily) -> bool:
+    """A schedule that lists every door under a number of its own (101, 102, 201), not by type: most of its marks are numbers and
+    no plan prints one twice. A mark read nowhere is still said, whatever the schedule."""
+    numbers = [t for t in fam.tags if str(t).isdigit()]
+    read: Dict[str, int] = {}
+    for r in fam.rows:
+        read[str(r.get("label"))] = read.get(str(r.get("label")), 0) + 1
+    return len(numbers) >= 3 and 2 * len(numbers) > len(fam.tags) and all(n == 1 for t, n in read.items() if t in fam.tags)
 
 
 def _not_found_words(shown: str, noun: str, levels: str, pictured: bool) -> str:

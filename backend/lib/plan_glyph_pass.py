@@ -41,6 +41,12 @@ from lib.plan_records import schedule_proven, schedule_rank
 log = logging.getLogger(__name__)
 
 
+def derive_legend_sheet(page: Dict[str, Any]) -> bool:
+    """An architect's sheet whose title says it explains the symbols."""
+    from lib import plan_sheet_kind
+    return bool(re.search(r"(?i)\b(?:legends?|symbols?)\b", str(page.get("sheet_title") or ""))) and plan_sheet_kind.is_discipline(page, "A")
+
+
 def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """name -> {"tags", "corroborations", "tier", "sheet"}, best tier first.
 
@@ -470,7 +476,14 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             proof_pages.append(open_page(p))
         except Exception as e:
             sheet_failed(failures, p, "tags", e)
-    proof_health = popen.prove_marks(ofams, proof_pages)
+    legends = []
+    for p in pages if open_run else []:             # the sheets that say what each tag is drawn as
+        if derive_legend_sheet(p) and not any(p is f["arch_p"] for f in floors_in):
+            try:
+                legends.append(open_page(p))
+            except Exception as e:
+                sheet_failed(failures, p, "tags", e)
+    proof_health = popen.prove_marks(ofams, proof_pages, legends)
     opening = popen.run_openings(
         floors_in, open_page, ofams, track=track, widest_door=door,
         refused=unpaired_arch, answers=set_answers, progress=progress)
