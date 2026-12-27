@@ -150,7 +150,7 @@ export function saveLine({ onBusy, onDone }) {
   let left = 0;
   let fetchIt = false;
   const save = (what, call, onWrong) => {
-    if (busy.includes(what)) return;
+    if (busy.includes(what)) return turn;
     busy = [...busy, what];
     left += 1;
     onBusy(busy);
@@ -164,6 +164,7 @@ export function saveLine({ onBusy, onDone }) {
       busy = busy.filter((b) => b !== what);
       onBusy(busy);
     });
+    return turn;
   };
   return { save };
 }

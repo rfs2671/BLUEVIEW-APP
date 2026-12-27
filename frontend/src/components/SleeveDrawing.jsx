@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { ChevronDown, ChevronUp, Download, FileSpreadsheet, FileText, PencilRuler } from 'lucide-react-native';
 import Text from './PlanText';
@@ -186,16 +186,16 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
 
   const changed = useRef(onChanged);
   changed.current = onChanged;
-  const line = useMemo(() => saveLine({ onBusy: setBusy, onDone: async () => { setSaved((r) => r + 1); if (changed.current) await changed.current(); } }), []);
+  const [line] = useState(() => saveLine({ onBusy: setBusy, onDone: async () => { setSaved((r) => r + 1); if (changed.current) await changed.current(); } }));
   const pickRule = (v) => {
     setError('');
-    line.save(ruleKey(v), async () => { await planToolsAPI.sleeveRule(projectId, v); setChange(false); }, (e) => setError(saveErrorText(e)));
+    return line.save(ruleKey(v), async () => { await planToolsAPI.sleeveRule(projectId, v); setChange(false); }, (e) => setError(saveErrorText(e)));
   };
   const answer = (id, value, shown) => {
     setError('');
     const drop = () => setGiven(({ [id]: _gone, ...rest }) => rest);
     if (value == null) drop(); else setGiven((g) => ({ ...g, [id]: shown || '' }));
-    line.save(`${floor}:${id}`, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown), (e) => { drop(); setError(saveErrorText(e)); });
+    return line.save(`${floor}:${id}`, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown), (e) => { drop(); setError(saveErrorText(e)); });
   };
 
   const text = { color: colors.text.primary };
