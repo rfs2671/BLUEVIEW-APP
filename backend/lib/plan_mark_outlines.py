@@ -227,7 +227,7 @@ def fold_pairs(page, recs: Dict[str, List[Dict[str, Any]]], fams: Dict[str, Dict
     from lib import plan_door_leaves as dl
     from lib import plan_tag_symbols as pts
     boxes, _note = pts.word_frame(page)
-    ppi = dl.sheet_scale(boxes) if boxes else None
+    ppi = dl.page_scale(page, boxes) if boxes else None
     if not ppi:
         return
     found = dl.openings(page, boxes, ppi)

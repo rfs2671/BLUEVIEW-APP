@@ -915,7 +915,7 @@ def _outline_at_doors(by_page: Sequence[Tuple[Any, Sequence[Dict[str, Any]]]], m
         mine = [s for s in symbols if s["text"] in marks and not s.get("table") and not s.get("grid")]
         try:
             boxes = pts.word_frame(pg)[0] or []
-            ppi = dl.sheet_scale(boxes)
+            ppi = dl.page_scale(pg, boxes)
             found = dl.openings(pg, boxes, ppi) if mine and ppi else []
         except Exception as e:                      # the doors are one more witness: without them the mark stays refused
             log.exception("doors not read for the marks' outline: %r", e)
@@ -1580,7 +1580,7 @@ def _at_leaders_end(page, named: Sequence[Dict[str, Any]], marks: Sequence[str])
     if not mine or not _has_word_boxes(page):
         return
     from lib import plan_tag_symbols as pts
-    ppi = dl.sheet_scale(pts.word_frame(page)[0] or [])
+    ppi = dl.page_scale(page, pts.word_frame(page)[0] or [])
     if not ppi or not dl.has_leader(page, [u for u in (pts.as_marked(u, marks) for u in ppt.page_tags(page)[0]) if u["text"] in marks], ppi):
         return
     for o in _doors_of(page, marks)["found"] or []:

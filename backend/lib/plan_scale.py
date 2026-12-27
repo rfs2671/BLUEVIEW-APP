@@ -135,6 +135,16 @@ EXTENSION_SQUARE_DEG = 1.0
 #: ... a stroke between these angles to the line is a TICK's edge (a slash is drawn at 45 degrees; an arrow's
 #: sides lie within 20 degrees of the line and are never a tick): a tick's edges are read at their middle.
 TICK_ANGLE_DEG = (30.0, 60.0)
+#: A dimension line that carries a DRAWN TICK at both ends says itself where it ends, however far it runs on past
+#: them and whatever wall line it meets there (a set with every line on one layer, a line that overruns its ticks:
+#: read at the outermost crossing, every such dimension came out 6 to 13 pt long). A drawn tick is a short straight
+#: stroke at TICK_ANGLE_DEG - or two halves of one - with its MIDDLE on the line, no longer than this many heights
+#: of the text ...
+TICK_MAX_H = 2.0
+#: ... its middle within this of the line, and the two ends' ticks alike: one length, one slant
+TICK_ON_LINE_PT = 0.5
+TICK_ALIKE_PT = 0.6
+TICK_ALIKE_DEG = 3.0
 
 #: Dimensions that must agree before a viewport's note is accepted.
 MIN_AGREEING = 3
@@ -366,9 +376,117 @@ class Dimension:
         return self.measured_pt / self.inches if self.measured_pt else None
 
 
+#: THE PIECES a dimension printed with spaces falls into: 5' - 6", 7' - 8 1/2" are words of their own, and the
+#: feet alone or the inches alone are no dimension anybody printed (read as two, 5'-6" measured 10% over its 5' and
+#: eleven times over its 6", and the plan's scale was left to the few dimensions that happen to end in 0").
+_FEET_PIECE = re.compile(rf"\d{{1,3}}\s*[{_F}](?:\s*[-\u2013\u2014])?(?:\s*\d{{1,2}})?$")
+_JOINED_PIECE = re.compile(rf"(?:[-\u2013\u2014]\s*)?(?:\d{{1,2}}\s*[{_Q}]?|\d{{1,2}}/\d{{1,2}}\s*[{_Q}]|[-\u2013\u2014])$")
+_JOINED_DIM = re.compile(rf"\d{{1,3}}\s*[{_F}]\s*(?:[-\u2013\u2014]\s*)?(?P<in>\d{{1,2}})(?:\s+(?P<n>\d{{1,2}})/(?P<d>\d{{1,2}}))?\s*[{_Q}]$")
+_DASH = re.compile(r"[-\u2013\u2014+\u00b1]$")
+#: ... and how the pieces stand: on one baseline, a space apart (in heights of the text; a space is about a quarter)
+JOIN_GAP_H = 0.6
+JOIN_LINE_H = 0.2
+#: ... and how near the other half of a dimension is when the two are not joined: neither is a dimension then
+HALF_GAP_H = 2.0
+HALF_LINE_H = 0.9
+
+
+def _along(box: tuple) -> Tuple[float, float, float, float]:
+    """(start, end, middle across, height) of a word in its own reading direction."""
+    _t, x0, y0, x1, y1, d = box[:6]
+    if d in ("ltr", "rtl"):
+        a, b = (x0, x1) if d == "ltr" else (-x1, -x0)
+        return a, b, (y0 + y1) / 2, y1 - y0
+    a, b = (y0, y1) if d == "ttb" else (-y1, -y0)
+    return a, b, (x0 + x1) / 2, x1 - x0
+
+
+def join_dimensions(boxes: Sequence[tuple]) -> List[tuple]:
+    """`boxes` with every feet-and-inches dimension that is printed in pieces (5' - 6", 7' - 8 1/2") made ONE word at the
+    place of its first piece, its box all of theirs. The list keeps its length: the other pieces stay as empty words, so an
+    index means the same word before and after. A piece that is plainly a part of something (feet with a dash and no inches
+    after it, inches behind a dash) and does not complete a dimension is emptied too: half a dimension is never one."""
+    out = list(boxes)
+    lines: Dict[tuple, List[int]] = {}
+    place = {}
+    for i, b in enumerate(boxes):
+        t = str(b[0]).strip()
+        if not t or len(t) > 8 or not (_FEET_PIECE.match(t) or _JOINED_PIECE.match(t) or _DASH.match(t)):
+            continue
+        s, e, c, h = place[i] = _along(b)
+        if h > 0:
+            lines.setdefault((b[5], int(c // 4)), []).append(i)
+    if not lines:
+        return out
+    starts = {k: sorted(v, key=lambda i: place[i][0]) for k, v in lines.items()}
+
+    def after(i: int) -> Optional[int]:
+        """The piece that is printed right after piece i, or None."""
+        s, e, c, h = place[i]
+        best = None
+        for band in (int(c // 4) - 1, int(c // 4), int(c // 4) + 1):
+            for j in starts.get((boxes[i][5], band), ()):
+                sj, ej, cj, hj = place[j]
+                if j == i or sj <= s or sj < e - 0.3 * h:
+                    continue
+                if sj - e > JOIN_GAP_H * h:
+                    break
+                if abs(cj - c) <= JOIN_LINE_H * h and abs(hj - h) <= 0.25 * h and (best is None or sj < place[best][0]):
+                    best = j
+        return best
+
+    nxt = {i: after(i) for i in place}
+    before = {j: i for i, j in nxt.items() if j is not None}
+    text = {i: str(boxes[i][0]).strip() for i in place}
+    gone, used = set(), set()                       # words emptied; words that are now part of a whole dimension
+    for i in place:
+        if not _FEET_PIECE.match(text[i]):
+            continue
+        run, j = [i], nxt[i]
+        while j is not None and len(run) < 5 and _JOINED_PIECE.match(text[j]):
+            run.append(j)
+            if re.search(rf"[{_Q}]$", text[j]):
+                break
+            j = nxt[j]
+        said = " ".join(text[k] for k in run)
+        m = _JOINED_DIM.match(said) if len(run) > 1 else None
+        signed = i in before and _DASH.match(text[before[i]])          # -7' - 4 1/2" is a level, not a length
+        whole = m and int(m.group("in")) < 12 and (not m.group("d") or 0 < int(m.group("n")) < int(m.group("d")))
+        if whole and not signed:
+            out[i] = (said, *_union(boxes[k][1:5] for k in run), *boxes[i][5:])
+            gone.update(run[1:])
+            used.update(run)
+        elif len(run) > 1 or re.search(r"[-\u2013\u2014]$", text[i]):
+            gone.update(run)
+    # feet with a dash or inches printed near after them, inches with feet or a dash near before them: halves of one
+    # dimension that do not stand well enough to be joined (34' - 6" on a crooked line). 34' read by itself is 1% to 40%
+    # short, and enough of them near a scale that is not the drawing's would prove it.
+    def part_near(i: int, side: int, wanted) -> bool:
+        s, e, c, h = place[i]
+        for band in range(int((c - HALF_LINE_H * h) // 4), int((c + HALF_LINE_H * h) // 4) + 1):
+            for j in starts.get((boxes[i][5], band), ()):
+                sj, ej, cj, hj = place[j]
+                gap = sj - e if side > 0 else s - ej
+                if j != i and j not in used and -0.3 * h <= gap <= HALF_GAP_H * h and abs(cj - c) <= HALF_LINE_H * h and wanted(text[j]):
+                    return True
+        return False
+    for i in [i for i in place if i not in gone and i not in used]:
+        t = text[i]
+        if re.fullmatch(rf"\d{{1,3}}\s*[{_F}]", t):
+            if part_near(i, 1, lambda u: _DASH.match(u) or (_JOINED_PIECE.match(u) and re.search(rf"[{_Q}]$", u))):
+                gone.add(i)
+        elif re.fullmatch(rf"(?:\d{{1,2}}/)?\d{{1,2}}\s*[{_Q}]", t):
+            if part_near(i, -1, lambda u: re.search(rf"[-\u2013\u2014{_F}]$", u)):
+                gone.add(i)
+    for k in gone:
+        out[k] = ("", *boxes[k][1:])
+    return out
+
+
 def dimension_words(boxes: Sequence[tuple], skip: frozenset = frozenset()) -> List[Tuple[int, str, float]]:
     """(word index, text read the right way round, inches) for each word
-    that is a whole dimension."""
+    that is a whole dimension. `boxes`: as `join_dimensions` returns them, so
+    that a dimension printed in pieces is one word."""
     out = []
     for i, (t, *_rest) in enumerate(boxes):
         if i in skip:
@@ -519,9 +637,47 @@ def dimension_span(box: tuple, S: np.ndarray, lay: np.ndarray, pieces: Dict[bool
     lm, rm = marks < centre, marks > centre
     if not lm.any() or not rm.any():
         return None, "terminator missing on one side"
-    left = _terminator_at(marks[lm], ang[lm], outer=float(marks[lm].min()))
-    right = _terminator_at(marks[rm], ang[rm], outer=float(marks[rm].max()))
+    lo_mark, hi_mark = _drawn_ticks(a_ax[k], b_ax[k], a_al[k], b_al[k], cc, L0, L1, centre, h) \
+        or (float(marks[lm].min()), float(marks[rm].max()))
+    left = _terminator_at(marks[lm], ang[lm], outer=lo_mark)
+    right = _terminator_at(marks[rm], ang[rm], outer=hi_mark)
     return (float(left), float(right), float(cc), horiz), ""
+
+
+def _drawn_ticks(a_ax: np.ndarray, b_ax: np.ndarray, a_al: np.ndarray, b_al: np.ndarray, cc: float, L0: float,
+                 L1: float, centre: float, h: float) -> Optional[Tuple[float, float]]:
+    """(left, right): the outermost drawn tick either side of the text, when both sides have one and the two are alike;
+    None otherwise (the crossings are read as they always were). The arrays are the strokes that cross the line: their
+    ends across it and along it."""
+    da, dl = b_ax - a_ax, b_al - a_al
+    ang = np.degrees(np.arctan2(np.abs(da), np.abs(dl)))
+    long_ = np.hypot(da, dl)
+    ok = (ang >= TICK_ANGLE_DEG[0]) & (ang <= TICK_ANGLE_DEG[1]) & (long_ <= TICK_MAX_H * h) & (long_ >= 0.2 * h)
+    ticks = []                                    # (where it stands, its length, its angle, its slant)
+    halves: Dict[tuple, List[Tuple[float, float, float, int]]] = {}
+    for i in np.nonzero(ok)[0]:
+        slant = 1 if da[i] * dl[i] > 0 else -1
+        if abs((a_ax[i] + b_ax[i]) / 2 - cc) <= TICK_ON_LINE_PT:
+            ticks.append((float((a_al[i] + b_al[i]) / 2), float(long_[i]), float(ang[i]), slant))
+            continue
+        for ax, al, other in ((a_ax[i], a_al[i], b_ax[i]), (b_ax[i], b_al[i], a_ax[i])):
+            if abs(ax - cc) <= TICK_ON_LINE_PT:   # one half: it starts on the line and runs to one side of it
+                halves.setdefault((slant, round(float(al))), []).append((float(al), float(long_[i]), float(ang[i]), 1 if other > cc else -1))
+    for (slant, k), hs in halves.items():
+        for p, n, g, side in hs:
+            for q, m, f, across in halves.get((slant, k), []) + halves.get((slant, k + 1), []):
+                if side == 1 and across == -1 or side == -1 and across == 1:
+                    if abs(p - q) <= 0.3 and abs(n - m) <= TICK_ALIKE_PT and abs(g - f) <= TICK_ALIKE_DEG and n + m <= TICK_MAX_H * h:
+                        ticks.append(((p + q) / 2, n + m, (g + f) / 2, slant))
+    ticks = [t for t in ticks if L0 - 1.0 <= t[0] <= L1 + 1.0]
+    left = sorted((t for t in ticks if t[0] < centre), key=lambda t: t[0])
+    right = sorted((t for t in ticks if t[0] > centre), key=lambda t: -t[0])
+    if not left or not right:
+        return None
+    a, b = left[0], right[0]
+    if a[3] != b[3] or abs(a[1] - b[1]) > TICK_ALIKE_PT or abs(a[2] - b[2]) > TICK_ALIKE_DEG:
+        return None
+    return a[0], b[0]
 
 
 def _terminator_at(marks: np.ndarray, ang: np.ndarray, outer: float) -> float:
@@ -702,6 +858,18 @@ class Sheet:
         return hits[0] if len(hits) == 1 else None
 
 
+def proven_ppi(sheet) -> Optional[float]:
+    """Points per inch of the sheet's PLAN, when it is proven for the whole sheet: one value among the verified drawings, and no
+    drawing half as large as the largest of them left unproven (the plan itself, beside a detail that is proven)."""
+    area = lambda v: (v.drawing_bbox[2] - v.drawing_bbox[0]) * (v.drawing_bbox[3] - v.drawing_bbox[1])  # noqa: E731
+    known = [v for v in sheet.viewports if v.verified and v.pt_per_in]
+    if not known or len({round(v.pt_per_in, 4) for v in known}) != 1:
+        return None
+    if any(area(v) >= 0.5 * max(map(area, known)) for v in sheet.viewports if v not in known):
+        return None
+    return float(known[0].pt_per_in)
+
+
 def claimed_viewport(drawing_bbox, notes: Sequence[ScaleNote], dims: Sequence[Dimension],
                      body: int = 0) -> Viewport:
     """The viewport for one drawing and the title bars that claim it. Bars
@@ -833,12 +1001,14 @@ def read_sheet(page) -> Sheet:
         else:
             unclaimed_notes.append(nt)
 
-    dims_all = dimension_words(boxes, skip=note_words)
+    # (a dimension printed in pieces is one word from here on; the pieces keep their places in the list)
+    words = join_dimensions(boxes)
+    dims_all = dimension_words(words, skip=note_words)
     pieces = {True: _axis_pieces(S, True), False: _axis_pieces(S, False)} if len(S) else {True: np.zeros(0, int), False: np.zeros(0, int)}
     by_body: Dict[int, List[Dimension]] = {}
     measured_cache = {}
     for i, text, inches in dims_all:
-        b = boxes[i]
+        b = words[i]
         k = body_of_box(b[1:5])
         if not k:
             continue
@@ -1042,6 +1212,6 @@ def borrow(borrower_number: str, borrower: Sheet, lender_number: str, lender: Sh
 
 
 __all__ = ["BORROWERS", "LENDERS", "borrow", "AGREE_TOL", "MIN_AGREEING", "MIN_DISTINCT", "ScaleNote", "Dimension", "Viewport", "Sheet",
-           "parse_scale_note", "find_scale_notes", "text_lines", "dimension_words", "dims_only_scale",
+           "parse_scale_note", "find_scale_notes", "text_lines", "dimension_words", "join_dimensions", "dims_only_scale",
            "scale_text_of", "STANDARD_PT_PER_IN", "RIVAL_TOL", "BORROW_BOUND_TOL", "MIDDLE_TOL",
-           "measure_dimension", "verify", "claimed_viewport", "read_sheet"]
+           "measure_dimension", "verify", "claimed_viewport", "read_sheet", "proven_ppi"]

@@ -426,6 +426,10 @@ const FINISHED_RULES = [
   [/no level marks (?:are printed|with elevations)|fewer than two level marks/i,
     'The app could not read the elevation of two floors from them, so the floors cannot be stacked into a building.',
     'To get one, add a building section that prints the elevation of each floor (heights between floors alone are not enough), then read the drawings again.'],
+  // backend lib/plan_named_levels: floors with an elevation were read, and what is short of their proof follows the colon
+  [/the elevations printed at the floors on .+? could not be proven/i,
+    'The app read elevations at the floors, but could not check them against a second drawing or a printed height, so it does not use them.',
+    'Ask the office to check the floor elevations on the building section and the elevations.'],
   [/level marks do not agree/i,
     'The floor levels found on them do not match each other.',
     'Ask the office to check the floor levels.'],
@@ -480,6 +484,7 @@ const REASON_RULES = [
   [/could not compare plumbing with structure(?!.*(?:structure step produced no rows|nothing to compare plumbing with|not run: no (?:structural|architect's) plan))/i, 'The problem check could not be run on the last reading, although the drawings were read.'],
   [/earlier list is out of date/i, 'The earlier list is out of date.'],
   [/no level marks (?:are printed|with elevations)|fewer than two level marks/i, 'The floor levels could not be found on the drawings, so the floors cannot be stacked into a 3D building yet.'],
+  [/the elevations printed at the floors on .+? could not be proven/i, 'Elevations were found at the floors, but they could not be checked against a second drawing or a printed height, so the 3D building was not built.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
   [/confirmed floor-to-floor/i, 'The saved height between floors does not match the floor levels found on the drawings, so the 3D building was not built. Ask the office.'],
   [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],

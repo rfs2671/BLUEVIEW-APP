@@ -3938,6 +3938,7 @@ from lib import plan_areas  # noqa: E402
 from lib import plan_levels  # noqa: E402
 from lib import plan_term_senses  # noqa: E402
 from lib import plan_floor_to_floor  # noqa: E402
+from lib import plan_named_levels  # noqa: E402
 from lib import plan_crop  # noqa: E402
 from lib import plan_sources  # noqa: E402
 
@@ -77714,6 +77715,34 @@ async def _section_mark_rows(scope: Dict[str, Any], *, strict: bool = False) -> 
     return sorted(rows + added, key=order)
 
 
+async def _named_level_rows(scope: Dict[str, Any], *, strict: bool = False) -> Optional[Dict[str, List[dict]]]:
+    """{page id: rows} lib.plan_named_levels reads: of every page of `scope` that prints an elevation, those rows, its floor names and
+    its dimensions. None when a cap is reached (too many rows, not read: never a silent truncation)."""
+    async def fetch(flt: dict) -> list:
+        if strict:
+            return await _whole_read(db[PLAN_RECORDS], flt, {"_id": 0, "embedding": 0}, LEVEL_EVIDENCE_MAX)
+        return await db[PLAN_RECORDS].find(flt, {"_id": 0, "embedding": 0}).to_list(LEVEL_EVIDENCE_MAX)
+    marks = await fetch({**scope, "quote": {"$regex": plan_named_levels.QUERY, "$options": "i"}})
+    if len(marks) >= LEVEL_EVIDENCE_MAX:
+        logger.warning("level names and elevations: more than %d rows for %s, not read", LEVEL_EVIDENCE_MAX, scope.get("project_id"))
+        return None
+    out: Dict[str, List[dict]] = {}
+    for r in marks:
+        out.setdefault(str(r.get("page_id")), []).append(r)
+    # the floor names and the dimensions of the pages that can state a height or witness one, a page at a time
+    for pid_, rows in sorted(out.items()):
+        if not plan_named_levels.may_hold(rows):
+            continue
+        more = await fetch({"project_id": scope.get("project_id"), "page_id": pid_, "quote": {"$regex": plan_named_levels.CONTEXT_QUERY}})
+        if len(more) >= LEVEL_EVIDENCE_MAX:
+            return None
+        ident = lambda r: (r.get("ordinal"), r.get("source"), r.get("record_type"), r.get("quote"))  # noqa: E731
+        have = {ident(r) for r in rows}
+        rows += [r for r in more if ident(r) not in have]
+        rows.sort(key=lambda r: (r.get("ordinal") if r.get("ordinal") is not None else -1, str(r.get("source") or ""), str(r.get("quote") or "")))
+    return out
+
+
 async def _level_evidence(project_id: str, ceiling_asked: bool,
                           asked_levels: Tuple[str, ...] = (),
                           owner_set: bool = False, strict: bool = False) -> List[dict]:
@@ -77749,12 +77778,16 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
         if ms:
             pages[k] = dict(prs[0], marks=ms, gaps=plan_floor_to_floor.page_gaps(prs))
     section = plan_floor_to_floor.choose_section(list(pages.values()))
-    if not section:
-        return []
-    derived = plan_floor_to_floor.derive(section["marks"], section.get("gaps") or ())
+    named = None
+    if not section:             # no mark that proves itself: a floor's name beside its elevation, proven over the set's sheets
+        named = plan_named_levels.levels(await _named_level_rows(scope, **how) or {})
+        if not named:
+            return []
+        section = named["section"]
+    derived = named["derived"] if named else plan_floor_to_floor.derive(section["marks"], section.get("gaps") or ())
     where = lambda p: str(p.get("sheet_number") or p.get("file_name") or "?")  # noqa: E731
-    conflicting, agreeing = [], set()
-    for k, p in pages.items():
+    conflicting, agreeing = (list(named["conflicting"]), set(named["agreeing"])) if named else ([], set())
+    for k, p in pages.items() if not named else ():
         if k == str(section.get("page_id")):
             continue
         bad = plan_floor_to_floor.conflicts(derived, [(where(p), m) for m in p["marks"]])
@@ -77774,7 +77807,7 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
         else:
             logger.warning(f"ceiling-height warrant cap reached for {pid}; not counted")
     return [plan_floor_to_floor.level_record(section, derived, conflicting, sorted(agreeing),
-                                             ceiling_asked, printed, asked_levels)]
+                                             ceiling_asked, printed, asked_levels, named=bool(named))]
 
 
 async def search_plans(project_id: str, subject: str, *, intent: str = "",
@@ -94785,6 +94818,10 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
         raise DeckReadFailed() from e
     if rows is None:
         return False
+    marks_of = plan_floor_to_floor.page_marks
+    if not marks_of(rows):                              # the page prints names and elevations only: the rows that form reads
+        rows = (await _named_level_rows({"project_id": pid, "page_id": str(page_id)}, strict=True) or {}).get(str(page_id))
+        marks_of = plan_named_levels.page_marks
     if not rows:
         return False
     picture_page = src.get(str(page_id)) not in (None, "vector")
@@ -94792,7 +94829,7 @@ async def _deck_levels_are_proof(pid: str, page_id: Any, src: Dict[str, Any]) ->
     proof_rows = [r for r in stamped if dh.is_proof(r)]
 
     def key(rs):
-        return sorted((str(m.get("name")), str(m.get("elevation_ft")), str(m.get("height_in"))) for m in plan_floor_to_floor.page_marks(rs))
+        return sorted((str(m.get("name")), str(m.get("elevation_ft")), str(m.get("height_in"))) for m in marks_of(rs))
     marks_all = key(stamped)
     if not marks_all or not proof_rows:
         return False
