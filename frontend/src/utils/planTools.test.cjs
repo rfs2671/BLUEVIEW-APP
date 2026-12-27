@@ -559,7 +559,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   const page = read('app/projects/[id]/plan-tools.jsx');
   const parts = [...page.matchAll(/const \[\w+, (reload\w+)\] = usePart\(/g)].map((m) => m[1]);
   const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
-  ok(parts.length === 7 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
+  ok(parts.length === 8 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
   ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
   ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
     && /\[(projectId, allowed(, who, key)?|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
@@ -958,7 +958,7 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
     ok(/4 places to check on site/.test(M.problemsCard({ load: 'ok', clash: at, set: 'filed', now: NOW }).badge), 'and so does the card, whatever was compared');
   }
   ok(M.nothingFoundLine({ ...both, comparisons: [{ track: 'post_co', done: ['x'] }] }, 'post_co', 'Owner drawings') === 'Nothing found for certain in the owner drawings. One place to check on site is listed below.', 'one place');
-  ok(/isOpen=\{!isShut\('unread', spots > 0\)\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
+  ok(/isOpen=\{!isShut\('unread', spots > 0 \|\| byHatch\.asked > 0\)\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
   const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
   ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
   // ... nor over a whole drawing that was not compared, though every floor line is whole

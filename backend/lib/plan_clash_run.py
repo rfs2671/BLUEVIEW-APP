@@ -91,6 +91,7 @@ def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
     asked = HM.questions(named, HM.crossings(res.get("not_checked") or ()), job.get("hatch_legend"))
     if asked:
         res["summary"]["hatch_questions"] = asked
+        HM.cover(res.get("not_checked") or (), named)
     return res
 
 

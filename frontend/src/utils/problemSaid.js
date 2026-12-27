@@ -5,8 +5,10 @@ export const CHOICES = [
   { key: 'ask_engineer', label: 'Ask the engineer' },
 ];
 export const WORDS = Object.fromEntries(CHOICES.map((c) => [c.key, c.label]));
+/** What a hatching is, when one question asks it for many places (hatchQuestions.js). */
+export const HATCH_WORDS = { below: 'Concrete wall below', here: 'Concrete wall on this floor', not: 'Not concrete', not_sure: 'Not sure' };
 export const text = (v) => (typeof v === 'string' ? v : '');
-export const oneSaid = (a) => ({
+export const oneSaid = (a) => (a.hatch ? a : {
   rev: Number(a.rev) || 0, answer: WORDS[a.answer] ? a.answer : null, words: WORDS[a.answer] || '', note: text(a.note), by: text(a.by), role: text(a.role), day: text(a.day), mine: a.mine === true,
   engineer: text(a.engineer), before: a.before && typeof a.before === 'object' ? { said: text(a.before.said), note: text(a.before.note) } : null,
 });

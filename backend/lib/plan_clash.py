@@ -2545,7 +2545,8 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
-            "crosses": bool(n.get("crosses")), **({"picture_key": _picture_key(n)} if _picture_key(n) else {}), **({"places": n["places"]} if n.get("places") else {})}
+            "crosses": bool(n.get("crosses")), **({"picture_key": _picture_key(n)} if _picture_key(n) else {}), **({"places": n["places"]} if n.get("places") else {}),
+            **({"hatch_questions": n["hatch_questions"]} if n.get("hatch_questions") else {})}
 
 
 def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
@@ -2689,6 +2690,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if sm.get("unread_sheets"):
         from lib import plan_clash_concrete as _X
         payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
+    if sm.get("hatch_questions"):       # the questions themselves have a page of their own; the list says which there are, so that it is counted right
+        payload["hatch_asked"] = [{"id": q["id"], "track": q.get("track")} for q in sm["hatch_questions"]]
     if sheets_:
         payload["sheets_compared"] = sheets_
     if kinds_:
@@ -2926,7 +2929,7 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str,
         for n in places:
             ws.append([SET_NAME[which_set(n.get("track"))], n["what"].split(": ", 1)[-1], n["why"], ACTION_SITE])
             if n.get("id"):
-                _answer_cells(ws, 5, said.get(str(n["id"])), theirs)
+                _answer_cells(ws, 5, _A.said_of_hatching(n, payload) or said.get(str(n["id"])), theirs)
     if payload.get("answers_unread"):
         ws.append(["The answers could not be read just now. Download this file again later."])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")

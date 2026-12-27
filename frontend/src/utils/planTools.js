@@ -286,7 +286,9 @@ export function normalizeClash(body) {
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
         hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), pictureKey: typeof r.picture_key === 'string' ? r.picture_key : '', spot: null, crosses: r.crosses === true,
-        count: Math.max(1, Math.floor(Number(r.places) || 1)), ...forAnswer(r) })),
+        count: Math.max(1, Math.floor(Number(r.places) || 1)), hatchIds: (Array.isArray(r.hatch_questions) ? r.hatch_questions : []).map(String), ...forAnswer(r) })),
+    // the questions about a hatching: each stands for the lines above that name it (src/utils/hatchQuestions.js)
+    hatchAsked: (Array.isArray(b.hatch_asked) ? b.hatch_asked : []).filter((q) => q && q.id).map((q) => ({ id: String(q.id), track: typeof q.track === 'string' ? q.track : null })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
@@ -716,6 +718,12 @@ export function unreadFor(clash, set) {
   const mine = (r) => !r.track || !set || r.track === set;
   return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
     places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
+/** The questions about a hatching that stand for this area: asked and counted there, never on its own. [] when it is asked by itself. */
+export function coveredBy(clash, p) {
+  const asked = new Set(((clash && clash.hatchAsked) || []).map((q) => q.id));
+  return p.hatchIds && p.hatchIds.length && p.hatchIds.every((id) => asked.has(id)) ? p.hatchIds : [];
 }
 
 /** An area the app could not read, as a line: { title: where it is, place: one sentence of why, detail: the rest }. */

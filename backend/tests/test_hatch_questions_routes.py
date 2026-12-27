@@ -83,6 +83,14 @@ class TheHatchQuestion(unittest.TestCase):
         self.assertAnswered(h.answer("pm_full", h.ask()[0], "not"))
         self.assertEqual([d["answer"] for d in h.db[h.col].docs], ["not"])
 
+    def test_the_second_of_two_people_reads_the_first_ones_words(self):
+        h = Harness()
+        q, = h.ask()
+        self.assertEqual(h.answer("pm_full", q, "here").status_code, 200)
+        r = h.answer("admin", q)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("(Concrete wall on this floor)", r.json()["detail"]["message"])
+
     def test_the_picture_is_cut_from_the_structural_sheet(self):
         from PIL import Image
         h, opened = Harness(), []

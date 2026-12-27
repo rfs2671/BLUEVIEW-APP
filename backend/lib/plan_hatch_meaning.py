@@ -240,7 +240,8 @@ def _covered(spans: Sequence[Tuple[float, float]], a: float, b: float, gap: floa
 def settle(structure: Sequence[dict], skips: Sequence[dict], legend: Optional[Dict[str, dict]] = None,
            answers: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     """{"rows": the bands that are named, as concrete of the plan they lie on; "skips": the plan pairs without them and without what a
-    person said is no concrete; "open": [(pair, band)] nobody named; "proved": {(set, style key): the sheets whose walls lie under it}}.
+    person said is no concrete; "open": [(pair, band)] nobody named; "proved": {(set, style key): the sheets whose walls lie under it};
+    "asked": {(set, sheet, style): the questions that cover every area of that style there, or None where one of them is in no question}}.
     `legend`: {id of a style (style_id): {"says", "sheet", "words"}}; `answers`: {id of a style: a person's answer}."""
     from lib import plan_structural as S
     sheets = _Sheets(structure, skips)
@@ -248,6 +249,7 @@ def settle(structure: Sequence[dict], skips: Sequence[dict], legend: Optional[Di
     out: List[dict] = []
     open_: List[Tuple[dict, dict]] = []
     proved: Dict[Tuple, Counter] = defaultdict(Counter)
+    asked: Dict[Tuple, Optional[set]] = {}
     for pr in skips or ():
         k = (pr.get("track"), _pid(pr.get("s_sheet")))
         ppi = float(pr.get("ppi") or 0.0)
@@ -255,6 +257,8 @@ def settle(structure: Sequence[dict], skips: Sequence[dict], legend: Optional[Di
         for a in _runs_on(pr.get("areas") or [], ppi):
             if not hatched(a) or not ppi or _band(a) is None:
                 kept.append(a)
+                if a.get("style"):
+                    asked[(pr.get("track"), _no(pr.get("s_sheet")), a["style"])] = None
                 continue
             sid = style_id(pr.get("track"), a)
             under = next((q for q, dx, dy in sheets.below(k, ppi) if on_the_sheet_below(a, sheets.solid(q), (dx, dy), ppi)), None) \
@@ -272,6 +276,9 @@ def settle(structure: Sequence[dict], skips: Sequence[dict], legend: Optional[Di
             else:
                 kept.append(a)
                 open_.append((pr, a))
+                ids = asked.setdefault((pr.get("track"), _no(pr.get("s_sheet")), a["style"]), set())
+                if ids is not None:
+                    ids.add(sid)
                 continue
             named.append(a)
             if what != NOT:
@@ -282,7 +289,15 @@ def settle(structure: Sequence[dict], skips: Sequence[dict], legend: Optional[Di
             all_ = unary_union([_poly(a["poly"]).buffer(FACE_IN * ppi) for a in named])
             kept = [a for a in kept if not (a.get("ink") and a.get("polys") and unary_union([_poly(p) for p in a["polys"]]).within(all_.buffer(FACE_IN * ppi)))]
         out.append(dict(pr, areas=kept) if named else pr)
-    return {"rows": rows, "skips": out, "open": open_, "proved": {k: dict(v) for k, v in proved.items()}}
+    return {"rows": rows, "skips": out, "open": open_, "proved": {k: dict(v) for k, v in proved.items()}, "asked": asked}
+
+
+def cover(not_checked: Sequence[dict], settled: Dict[str, Any]) -> None:
+    """Every line of the list whose areas are all asked about by the questions carries them (`hatch_questions`): it is not asked about again on its own."""
+    for n in not_checked:
+        ids = (settled.get("asked") or {}).get((n.get("track"), n.get("structural_sheet"), n.get("fill_style"))) if n.get("fill_style") else None
+        if ids:
+            n["hatch_questions"] = sorted(ids)
 
 
 def _rows(pr: dict, a: dict, what: str, why: str, sheets: "_Sheets", S) -> List[dict]:
@@ -566,5 +581,5 @@ def person_question(q: dict, answers: Dict[str, dict]) -> dict:
             "evidence_hash": evidence_hash(q, answers), **({"applies": "at the next reading of the drawings"} if a and a.get("answer") != NOT_SURE else {})}
 
 
-__all__ = ["settle", "legend_of", "crossings", "questions", "style_key", "style_id", "hatched", "on_the_sheet_below", "person_question", "make_answer", "evidence_hash", "rev_of",
+__all__ = ["settle", "cover", "legend_of", "crossings", "questions", "style_key", "style_id", "hatched", "on_the_sheet_below", "person_question", "make_answer", "evidence_hash", "rev_of",
            "answer_doc_id", "BUTTONS", "ANSWERS", "COLLECTION", "QUESTION"]

@@ -242,9 +242,35 @@ GONE = "The drawings were read again and this place is not in the list any more.
 CHANGED = "The drawings were read again and this place changed. Look at it again, then answer."
 
 
+def hatched(n: dict, payload: Dict[str, Any]) -> bool:
+    """One question about its hatching stands for this line (lib.plan_hatch_meaning): it is asked and counted there, once."""
+    asked = {q["id"] for q in payload.get("hatch_asked") or ()}
+    ids = n.get("hatch_questions") or ()
+    return bool(ids) and asked.issuperset(ids)
+
+
+def hatch_said(asked: Sequence[dict], docs: Dict[str, dict], me: str = "", now: Any = None) -> Dict[str, dict]:
+    """{id of a question about a hatching: what it was answered}. "Not sure" leaves it open."""
+    from lib.plan_hatch_meaning import BUTTONS, NOT_SURE
+    now = now or datetime.now()
+    got = {q["id"]: docs[q["id"]] for q in asked if (docs.get(q["id"]) or {}).get("answer") not in (None, NOT_SURE)}
+    return {k: {**_said(d, me, now), "words": BUTTONS.get(d["answer"], str(d["answer"]))} for k, d in got.items()}
+
+
+def said_of_hatching(n: dict, payload: Dict[str, Any]) -> Optional[dict]:
+    """The answer of a line that a question about its hatching stands for, or None."""
+    said = [a for a in ((payload.get("hatch_said") or {}).get(i) for i in n.get("hatch_questions") or ()) if a] if hatched(n, payload) else []
+    if not said:
+        return None
+    words = " or ".join(dict.fromkeys(a["words"] for a in said))
+    return {**said[0], "words": f"{words}. Said once for this hatching, it counts from the next reading of the drawings" + (f". {STILL}" if any(a["answer"] == "not" for a in said) else ""), "note": ""}
+
+
 def counted(payload: Dict[str, Any]) -> List[Tuple[dict, int]]:
-    """The lines the list is counted by, each with how many places it stands for (as lib.plan_clash._headline and planTools.problemsCard count)."""
-    return [(i, 1) for i in every_place(payload.get("items") or [])] + [(n, max(1, int(n.get("places") or 1))) for n in payload.get("not_checked") or [] if n.get("crop") and n.get("id") and n.get("crosses")]
+    """The lines a person answers, each with how many places it stands for (as problemAnswers.tally on the screen counts): a hatching is one question,
+    whatever number of lines it covers."""
+    return [(i, 1) for i in every_place(payload.get("items") or [])] + [(q, 1) for q in payload.get("hatch_asked") or ()] + [
+        (n, max(1, int(n.get("places") or 1))) for n in payload.get("not_checked") or [] if n.get("crop") and n.get("id") and n.get("crosses") and not hatched(n, payload)]
 
 
 def answered_line(payload: Dict[str, Any], answers: Dict[str, dict], track: Any = None) -> Optional[str]:
@@ -266,4 +292,4 @@ def columns(a: Optional[dict]) -> List[Any]:
 
 COLUMNS = ["Your answer", "Note", "By", "Date"]
 
-__all__ = ["COLLECTION", "WORDS", "STILL", "COLUMNS", "answerable", "mark", "shown", "needs_engineer", "place_of", "bind", "new_id", "check", "make", "view", "kept", "taken_words", "answered_line", "columns", "GONE", "CHANGED"]
+__all__ = ["COLLECTION", "WORDS", "STILL", "COLUMNS", "answerable", "mark", "shown", "needs_engineer", "place_of", "bind", "new_id", "check", "make", "view", "kept", "hatched", "hatch_said", "said_of_hatching", "taken_words", "answered_line", "columns", "GONE", "CHANGED"]

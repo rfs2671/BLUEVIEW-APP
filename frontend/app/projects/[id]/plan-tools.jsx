@@ -32,9 +32,10 @@ import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
 import SleeveDrawing from '../../../src/components/SleeveDrawing';
 import ClashSpot from '../../../src/components/ClashSpot';
 import ZoomPicture from '../../../src/components/ZoomPicture';
-import { AnswerBox, AnswerProgress, SaidStrip, ToldLine } from '../../../src/components/ProblemAnswers';
+import { AnswerBox, AnswerProgress, HatchBox, SaidStrip, ToldLine } from '../../../src/components/ProblemAnswers';
 import useProblemAnswers from '../../../src/hooks/useProblemAnswers';
 import { CHOICES, answeredItems, isAnswered, keepSpot, nextAfter, openItems, openOrder, saidLine, spotOf, tally, toCheckWords, toldTogether } from '../../../src/utils/problemAnswers';
+import { afterWords, hatchFor, normalizeHatch } from '../../../src/utils/hatchQuestions';
 import ReadingProgress from '../../../src/components/ReadingProgress';
 import useSetRun from '../../../src/hooks/useSetRun';
 import { partWhen } from '../../../src/utils/readingProgress';
@@ -513,7 +514,7 @@ const pictures = new Map();
 function pictureOf(projectId, item) {
   const key = `${projectId}|${item.id}|${item.cropKey}`;
   if (!pictures.has(key)) {
-    const got = planToolsAPI.clashCrop(projectId, item.id, item.cropKey);
+    const got = item.hatch ? planToolsAPI.hatchCrop(projectId, item.id) : planToolsAPI.clashCrop(projectId, item.id, item.cropKey);
     pictures.set(key, got);
     got.catch(() => pictures.delete(key));
     while (pictures.size > 12) pictures.delete(pictures.keys().next().value);
@@ -539,7 +540,7 @@ function PlacePicture({ projectId, item, colors, maxHeight, words }) {
   }
   return (
     <View style={styles.gap2}>
-      <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} noBigButton
+      <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} noBigButton top={item.hatch}
                    label={`The plan at this place${item.pictureSheet ? `, from drawing ${item.pictureSheet}` : ''}, with the area marked in colour.`} />
       {words ? <Text style={[styles.small, { color: colors.text.secondary }]}>{words}</Text> : null}
     </View>
@@ -558,7 +559,7 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onS
   // On a phone a place is short: its name, one sentence, the picture and the question. What a person can do without is behind "More detail"; that the
   // engineer has to look at it never is.
   const told = item.story || [];
-  const brief = wide || many ? told : told.filter((t) => /engineer/i.test(t));
+  const brief = wide || many || item.hatch ? told : told.filter((t) => /engineer/i.test(t));
   const rows = [...(brief.length < told.length ? [{ label: 'About it', value: told.filter((t) => !brief.includes(t)).join(' ') }] : []), ...itemDetails(item),
     ...(item.hasCrop && item.title && pictureWords(item, false) ? [{ label: 'The picture', value: pictureWords(item, false) }] : [])];
   const name = meetsLine(item);
@@ -567,7 +568,7 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onS
   const a = ask ? ask.said[item.id] : null;
   const answered = !!(a && a.answer);
   const inside = many && seePlaces && at.id;         // the open place is one of this line's
-  const box = !ask || !item.shown && !many ? null : (
+  const box = !ask || !item.shown && !many ? null : item.hatch ? <HatchBox item={item} a={a} onSay={(k) => ask.say([item], k)} /> : (
     <AnswerBox a={many ? null : a} many={many ? item.places.length : 1} about={name}
                onSay={(k) => ask.say(many ? item.places : [item], k)} onNote={(w) => ask.note(item, w)} onBack={() => ask.back(item)} />
   );
@@ -583,7 +584,9 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onS
   const facts = (
     <>
       <View style={styles.rowWrap}>
-        {many ? (
+        {item.hatch ? (item.covers.length ? (
+          <PlanButton title={more ? 'Hide the places' : `See the places on this list (${item.covers.length})`} variant="plain" onPress={() => setMore((o) => !o)} style={styles.detailsTap} />
+        ) : null) : many ? (
           <PlanButton title={placesTap(item, seePlaces)} variant="plain" onPress={() => onPlace(item, null, !seePlaces)} style={styles.detailsTap} />
         ) : rows.length ? (
           <PlanButton title={more ? 'Hide detail' : 'More detail'} variant="plain" onPress={() => setMore((o) => !o)}
@@ -594,7 +597,8 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onS
                       onPress={() => onSee(item.level)} style={styles.detailsTap} />
         ) : null}
       </View>
-      {more && !many ? (
+      {more && item.hatch ? <Covered rows={item.covers} said={a} colors={colors} projectId={projectId} wide={wide} /> : null}
+      {more && !many && !item.hatch ? (
         <View style={[styles.detailRows, { backgroundColor: wash }]}>
           {rows.map((r) => (
             <Text key={r.label} style={[styles.small, { color: colors.text.primary }]}>
@@ -625,6 +629,8 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onS
               {where ? <Text style={[styles.small, { color: colors.text.secondary }]}>{where}</Text> : null}
               {many && item.of ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`${item.of - item.places.length} of these ${item.of} are answered, ${item.places.length} still open.`}</Text> : null}
               {answered && !open ? <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{`${saidLine(a)}${a.waiting ? ' (being saved)' : ''}`}</Text> : null}
+              {!open && a && a.unsure ? <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{`${a.mine ? 'You said: ' : 'Answered: '}Not sure. Still open.`}</Text> : null}
+              {item.above ? <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>{item.above}</Text> : null}
               {!open && !answered && a && a.before ? <Text style={[styles.small, { color: colors.text.secondary }]}>Answered before, open again: the drawings changed.</Text> : null}
             </View>
             {open ? <ChevronUp size={22} color={colors.text.secondary} /> : <ChevronDown size={22} color={colors.text.secondary} />}
@@ -656,6 +662,22 @@ const ProblemRow = React.memo(function ProblemRow({ item, colors, projectId, onS
   );
 });
 
+// The lines of the list that one question about a hatching stands for: each with its place and its picture, and no question of its own.
+function Covered({ rows, said, down, colors, projectId, wide }) {
+  const [at, setAt] = useState(null);
+  const above = down ? 'One question about its hatching stands for this place.' : said && said.answer ? `Answered above: ${said.words}` : 'The question above is about this place too.';
+  return (
+    <View>
+      {rows.map((p, n) => (
+        <View key={p.id}>
+          {n > 0 ? <Rule colors={colors} /> : null}
+          <ProblemRow item={{ ...unreadLine(p), above }} colors={colors} projectId={projectId} ask={null} wide={wide} open={at === p.id} onOpen={() => setAt((k) => (k === p.id ? null : p.id))} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
 // A line the list is not counted by: its question is behind one tap.
 function AskLater({ item, ask, about }) {
   const [open, setOpen] = useState(false);
@@ -671,7 +693,7 @@ const unreadLine = (p) => ({ ...p, ...unreadWords(p), status: CLASH_STATUS.withi
 const groupKey = (g) => (g.level || String(g.label).replace(/\s*\(.*$/, ''));
 const LOCK_MS = 700;                // a second tap of a double tap never answers the place that has just opened under the finger
 
-const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId, onShow, floors3d, onSee, answers }) {
+const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, onDownload, sheet, online, projectId, onShow, floors3d, onSee, answers, hatch, hatchDown, onHatch }) {
   const [shown, setShown] = useState(PAGE);
   const [seeChecked, setSeeChecked] = useState(false);
   const [checkedDetail, setCheckedDetail] = useState(false);
@@ -717,23 +739,27 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   const empty = listed.length === 0;
   const count = tally(clash, set, said);
   const canSay = everyPlace(listed).some((i) => i.shown) || unread.places.some((p) => p.shown);
+  // One question about a hatching stands for all the areas that have it: it comes first, and they are shown under it.
+  const byHatch = hatchFor(clash, hatch, set);
+  const openHatch = byHatch.lines.filter((q) => !isAnswered(said, q));
   // One that nothing goes through is not in the count of the list: it is answered like the others, and stays in its own section with the answer on it.
-  const openUnread = unread.places.filter((p) => !(p.crosses && isAnswered(said, p))).map(unreadLine);
+  const openUnread = byHatch.alone.filter((p) => !(p.crosses && isAnswered(said, p))).map(unreadLine);
+  const inSection = openHatch.length + openUnread.length + byHatch.left.length;
   const saidUnread = openUnread.filter((p) => isAnswered(said, p)).length;
   // What the colours of a picture are, and that it opens, is said under the first picture that has them; after that it is behind "More detail".
   const saidOnce = useRef({});
-  const legend = useCallback((i) => [...String(i.pictureKey || '').split(/(?<=[.])\s+/), 'Tap the picture to make it bigger.'].filter((t) => {
+  const legend = useCallback((i) => [...String(i.pictureKey || '').split(/(?<=[.])\s+/), i.hatch ? '' : 'Tap the picture to make it bigger.'].filter((t) => {
     if (!t) return false;
     if (!saidOnce.current[t]) saidOnce.current[t] = i.id;
     return saidOnce.current[t] === i.id;
   }).join(' '), []);
-  const order = [...openOrder(byFloor.flatMap((g) => g.items)), ...openOrder(everything.filter((i) => !mine.includes(i))), ...[true, false].flatMap((x) => openUnread.filter((p) => p.crosses === x && p.shown && !isAnswered(said, p))).map((p) => ({ id: p.id, line: p.id }))];
+  const order = [...openOrder(byFloor.flatMap((g) => g.items)), ...openOrder(everything.filter((i) => !mine.includes(i))), ...openHatch.map((q) => ({ id: q.id, line: q.id })), ...[true, false].flatMap((x) => openUnread.filter((p) => p.crosses === x && p.shown && !isAnswered(said, p))).map((p) => ({ id: p.id, line: p.id }))];
   const first = order[0] || null;
   const lineOf = (id) => everything.find((i) => i.id === id);
   const spotAt = (o) => { const i = o && lineOf(o.line); return o ? (i && i.places && i.places.length ? { line: o.line, id: null, places: false } : { line: o.line, id: o.id, places: false }) : null; };
   // On a laptop the first one is open; on a phone the button over the list opens it, or a tap on any line.
   const wanted = at === undefined ? (phone ? null : spotAt(first)) : at;
-  const cur = wanted && (lineOf(wanted.line) || openUnread.some((p) => p.id === wanted.line)) ? wanted : null;
+  const cur = wanted && (lineOf(wanted.line) || [...openHatch, ...openUnread].some((p) => p.id === wanted.line)) ? wanted : null;
   const [last, setLast] = useState(null);                 // what was just answered: { items, answer, words, back, still, key }
   const [seen, setSeen] = useState(null);                 // the place open under "Answered"
   const answeredRef = useRef(null);
@@ -784,7 +810,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
       l.answers.say(items, { answer });
       if (!open) return;                                   // a changed answer, or a line that stays where it is
       holdStill();
-      setLast({ key: `${ids[0]}:${Date.now()}`, items, answer, words: (CHOICES.find((c) => c.key === answer) || {}).label, back: Object.fromEntries(ids.map((id) => [id, l.said[id]])),
+      setLast({ key: `${ids[0]}:${Date.now()}`, items, answer, words: ((items[0].choices || CHOICES).find((c) => c.key === answer) || {}).label, after: items[0].hatch ? afterWords(answer) : '', back: Object.fromEntries(ids.map((id) => [id, l.said[id]])),
         still: answer === 'not_a_problem' && items.some((i) => i.engineer !== false) });
       const next = nextAfter(l.order, ids);
       const same = next && l.cur && l.cur.places && next.line === l.cur.line;
@@ -811,7 +837,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     const o = order.find((x) => x.id === t.id);
     if (o) { const line = lineOf(o.line); setSpot((s) => ({ ...s, at: line && line.places && line.places.length ? { line: o.line, id: o.id, places: true } : spotAt(o), groups: { ...(s.groups || {}), [inGroup(o)]: true } })); bring(boxRef); }
   };
-  const known = (id) => [...everyPlace(listed), ...unread.places, ...disagree].some((i) => i.id === id);
+  const known = (id) => [...everyPlace(listed), ...byHatch.lines, ...unread.places, ...disagree].some((i) => i.id === id);
   const told = toldTogether(answers.told).map((t) => <ToldLine key={t.id} told={t} onLook={known(t.id) ? () => { t.ids.forEach(answers.hear); look(t); } : null} onHeard={() => t.ids.forEach(answers.hear)} />);
   // "You said" and Undo are for what was kept: an answer that came second is told, not repeated as if it stood.
   const lost = !!last && last.items.every((i) => answers.told.some((t) => t.id === i.id));
@@ -825,7 +851,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   useEffect(() => { if (phone && cur) bring(boxRef, 150); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // The picture of the next one is fetched while this one is looked at.
   const after = cur ? nextAfter(order, [cur.id || cur.line]) : first;
-  const soon = after && [...everyPlace(everything), ...openUnread].find((i) => i.id === after.id);
+  const soon = after && [...everyPlace(everything), ...openHatch, ...openUnread].find((i) => i.id === after.id);
   const soonId = soon && soon.hasCrop ? soon.id : null;
   useEffect(() => {
     if (!soonId || !online) return undefined;
@@ -839,7 +865,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
                   open={!!here} at={here} strip={here ? strip : null} boxRef={here ? boxRef : null} onOpen={openLine} onPlace={openPlace} />
     );
   };
-  const done = [...answeredItems(listed, said), ...unread.places.filter((p) => p.crosses && isAnswered(said, p)).map(unreadLine)];
+  const done = [...answeredItems(listed, said), ...byHatch.lines.filter((q) => isAnswered(said, q)), ...byHatch.alone.filter((p) => p.crosses && isAnswered(said, p)).map(unreadLine)];
   const old = answers.kept.filter((k) => !k.track || !set || k.track === set);
   const isShut = (k, start) => (opened[k] === undefined ? !start : !opened[k]);
   const flip = (k, start) => put({ groups: { ...opened, [k]: isShut(k, start) } });
@@ -922,9 +948,24 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
       {(phone || mine.length <= shown) && everything.length > mine.length ? (
         <PlanButton title={`More places (${everyPlace(everything).length - everyPlace(mine).length})`} onPress={() => { setAll(true); setShown(everything.length); }} />
       ) : null}
-      {openUnread.length ? (
-        <Collapsible title={spots ? `Check on site: areas the app could not name (${openUnread.length}${saidUnread ? `, ${saidUnread} answered` : ''})` : `Areas the app could not read (${openUnread.length}${saidUnread ? `, ${saidUnread} answered` : ''})`}
-                     colors={colors} isOpen={!isShut('unread', spots > 0)} onToggle={() => flip('unread', spots > 0)}>
+      {inSection || (hatchDown && byHatch.asked) ? (
+        <Collapsible title={spots || byHatch.asked ? `Check on site: areas the app could not name (${inSection}${saidUnread ? `, ${saidUnread} answered` : ''})` : `Areas the app could not read (${inSection}${saidUnread ? `, ${saidUnread} answered` : ''})`}
+                     colors={colors} isOpen={!isShut('unread', spots > 0 || byHatch.asked > 0)} onToggle={() => flip('unread', spots > 0 || byHatch.asked > 0)}>
+          {hatchDown && byHatch.asked && !byHatch.lines.length ? (
+            <View style={styles.gap2}>
+              <StatusPill tone="warn">The questions about hatching did not load. The list itself is complete.</StatusPill>
+              <PlanButton title="Try again" hint="Load the questions about hatching again" onPress={onHatch} style={styles.detailsTap} />
+            </View>
+          ) : null}
+          {openHatch.map((q, n) => (
+            <View key={q.id}>
+              {n > 0 ? <Rule colors={colors} /> : null}
+              {row(q)}
+            </View>
+          ))}
+          {openHatch.length && inSection > openHatch.length ? <Rule colors={colors} /> : null}
+          {byHatch.left.length ? <Covered down rows={byHatch.left} colors={colors} projectId={projectId} wide={wide} /> : null}
+          {byHatch.left.length && openUnread.length ? <Rule colors={colors} /> : null}
           {openUnread.map((p, n) => (
             <View key={p.id}>
               {n > 0 ? <Rule colors={colors} /> : null}
@@ -1152,6 +1193,11 @@ export default function ProjectPlanToolsScreen() {
   const [clashPart, reloadClash] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.clash(projectId) : NOT_YET),
       [projectId, allowed]), isOnline, { key: kept('clash'), shape: normalizeClash });
+  // "What is this hatching?": asked for only where the list says that there is such a question.
+  const hatchAsked = !!(clashPart.data && clashPart.data.hatchAsked && clashPart.data.hatchAsked.length);
+  const [hatchPart, reloadHatch] = usePart(
+    useCallback(async () => (allowed && hatchAsked ? planToolsAPI.hatchQuestions(projectId) : NOT_YET),
+      [projectId, allowed, hatchAsked]), isOnline, { key: kept('hatch'), shape: normalizeHatch });
   const [readingPart, reloadReading] = usePart(
     useCallback(async () => (allowed ? readingSeen(projectId, await planToolsAPI.planReadingStatus(projectId)) : NOT_YET),
       [projectId, allowed]), isOnline, { key: kept('reading'), ok: readingAtRest });
@@ -1172,7 +1218,7 @@ export default function ProjectPlanToolsScreen() {
   const [filesPart, reloadFiles] = usePart(
     useCallback(async () => (allowed ? planToolsAPI.drawingFiles(projectId) : NOT_YET), [projectId, allowed]), isOnline);
   // Every part of the page: after an outage the warnings must come back with the numbers.
-  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadSummary(); reloadSleeves(); reloadFiles(); setLooks((n) => n + 1); };
+  const reloadAll = () => { reloadProject(); reloadReading(); reloadModel(); reloadClash(); reloadHatch(); reloadSummary(); reloadSleeves(); reloadFiles(); setLooks((n) => n + 1); };
   const [looks, setLooks] = useState(0);      // the two parts that load by themselves load again when this changes
   // Coming back to this screen (after answering the questions) asks for the counts again: the new lengths show at once.
   const seenBefore = useRef(false);
@@ -1221,9 +1267,9 @@ export default function ProjectPlanToolsScreen() {
   useEffect(() => {
     if (!ends) return;
     const after = answersIn();
-    reloadModel({ after }); reloadClash({ after }); reloadSummary({ after }); reloadSleeves({ after }); reloadFiles();
+    reloadModel({ after }); reloadClash({ after }); reloadHatch({ after }); reloadSummary({ after }); reloadSleeves({ after }); reloadFiles();
     setLooks((n) => n + 1);
-  }, [ends, reloadModel, reloadClash, reloadSummary, reloadSleeves, reloadFiles]);
+  }, [ends, reloadModel, reloadClash, reloadHatch, reloadSummary, reloadSleeves, reloadFiles]);
 
   // Back from the questions, and something was answered there: the results and the questions box are asked for again, once
   // the last answer is in. If that one was not saved, it is said here: its own screen is gone.
@@ -1263,8 +1309,8 @@ export default function ProjectPlanToolsScreen() {
   // The reading is FINISHED (it ran, and is not running now): a reason that came out of it will not change by waiting.
   const finished = readingPart.loadState === 'ok' && !!reading.hasData && !reading.running;
   const cardM = modelCard({ load: loadOf(modelPart), model, finished });
-  const answers = useProblemAnswers({ who: alone ? '' : who, projectId, list: clash && clash.status === 'ready' ? clash : null, online: isOnline,
-    onSettled: () => reloadClash({ quiet: true }) });       // every tap is in: the list, with what others answered meanwhile
+  const answers = useProblemAnswers({ who: alone ? '' : who, projectId, list: clash && clash.status === 'ready' ? clash : null, hatch: hatchAsked ? hatchPart.data : null, online: isOnline,
+    onSettled: () => { reloadClash({ quiet: true }); if (hatchAsked) reloadHatch({ quiet: true }); } });       // every tap is in: the list, with what others answered meanwhile
   const cardP = problemsCard({ load: loadOf(clashPart), clash, set: activeSet, finished, answered: tally(clash, activeSet, answers.said) });
   const cardS = sleeveCard({ load: sleevePart.loadState, data: sleeves, running });
   const track = model && model.status === 'ready' ? (model.tracks.find((t) => t.track === activeSet) || null) : null;
@@ -1506,7 +1552,8 @@ export default function ProjectPlanToolsScreen() {
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={panelSet} colors={colors}
                        onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} onShow={showInView}
-                       floors3d={floors3d} onSee={see3d} answers={answers} />
+                       floors3d={floors3d} onSee={see3d} answers={answers}
+                       hatch={hatchAsked ? hatchPart.data : null} hatchDown={hatchAsked && !hatchPart.data && hatchPart.loadState !== 'loading'} onHatch={reloadHatch} />
       </OpenPanel>
     </View>
   ) : null;

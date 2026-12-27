@@ -1,5 +1,5 @@
-import { everyPlace, filterClash, unreadFor } from './planTools';
-import { WORDS, oneSaid, text } from './problemSaid';
+import { coveredBy, everyPlace, filterClash, unreadFor } from './planTools';
+import { HATCH_WORDS, WORDS, oneSaid, text } from './problemSaid';
 
 export { CHOICES, normalizeSaid, toCheckWords } from './problemSaid';
 
@@ -23,7 +23,9 @@ export function saidNow(server, queue) {
       const was = out[i.id] || OPEN;
       if (p.undo) out[i.id] = { ...((p.back && p.back[i.id]) || OPEN), rev: was.rev, waiting: true };
       else if (!p.answer) out[i.id] = { ...OPEN, rev: was.rev, waiting: true };
-      else {
+      else if (i.hatch) {
+        out[i.id] = { ...OPEN, hatch: true, rev: was.rev, shown: was.shown, answer: p.answer === 'not_sure' ? null : p.answer, unsure: p.answer === 'not_sure', words: HATCH_WORDS[p.answer], mine: true, by: 'You', waiting: true };
+      } else {
         out[i.id] = { ...was, answer: p.answer, words: WORDS[p.answer], note: p.note != null ? p.note : was.answer === p.answer ? was.note : '', mine: true, by: 'You', role: '', day: '', before: null,
           engineer: i.engineer === false ? '' : STILL, waiting: true };
       }
@@ -35,10 +37,12 @@ export function saidNow(server, queue) {
 export const isAnswered = (said, item) => !!(item && said && said[item.id] && said[item.id].answer);
 
 // ── the counts ──────────────────────────────────────────────────────────────
-/** The places the list is counted by, each with how many it stands for: those of the list, and the unread ones a pipe goes through. */
+/** The places the list is counted by, each with how many it stands for: those of the list, and the unread ones a pipe goes through. A question about a
+ *  hatching is one, however many lines it stands for, and those are not counted beside it. */
 export function countedPlaces(clash, set) {
   if (!clash || clash.status !== 'ready') return [];
-  return [...everyPlace(filterClash(clash.items, { track: set })).map((i) => [i, 1]), ...unreadFor(clash, set).places.filter((p) => p.crosses).map((p) => [p, p.count || 1])];
+  return [...everyPlace(filterClash(clash.items, { track: set })).map((i) => [i, 1]), ...(clash.hatchAsked || []).filter((q) => !q.track || !set || q.track === set).map((q) => [q, 1]),
+    ...unreadFor(clash, set).places.filter((p) => p.crosses && !coveredBy(clash, p).length).map((p) => [p, p.count || 1])];
 }
 
 /** { total, answered, open } */
@@ -84,13 +88,17 @@ export const keepSpot = (key, spot) => { if (spot) spots.set(key, spot); else sp
 // ── the words of an answer ──────────────────────────────────────────────────
 export function saidLine(a) {
   if (!a || !a.answer) return '';
+  if (a.hatch && !a.mine) return `Answered: ${a.words}`;
   return a.mine ? `You said: ${a.words}` : `${a.by || 'Somebody'} said: ${a.words}`;
 }
-export const whoLine = (a) => (a && a.answer ? [a.mine ? '' : a.role, a.day].filter(Boolean).join(', ') : '');
+export const whoLine = (a) => (a && a.hatch ? (a.mine ? '' : a.who || '') : a && a.answer ? [a.mine ? '' : a.role, a.day].filter(Boolean).join(', ') : '');
 export const askWords = (n) => (n > 1 ? `What are these ${n} places?` : 'What is it?');
 
 /** The marks of what the screen shows of one place: sent with an answer, so that the server knows what was answered. */
-export const placeSent = (i, said) => ({ id: i.id, shown: i.shown || '', rev: ((said || {})[i.id] || OPEN).rev || 0 });
+export const placeSent = (i, said) => {
+  const a = (said || {})[i.id] || OPEN;
+  return { id: i.id, shown: a.shown || i.shown || '', rev: a.rev || 0, ...(i.hatch ? { hatch: true } : {}) };
+};
 
 // ── the taps on their way ───────────────────────────────────────────────────
 const RETRY_MS = 10000;
@@ -126,6 +134,8 @@ export function makeSayer({ send, keep, onChange = () => {}, onSettled = () => {
     try {
       const r = await send(p);
       merge(r && r.answers);
+      // a second tap on a question that was made before this one was in is an answer to what this one left
+      queue.forEach((q) => { if (q !== p) q.items = q.items.map((i) => (i.hatch && r && r.answers && r.answers[i.id] ? { ...i, rev: r.answers[i.id].rev, shown: r.answers[i.id].shown } : i)); });
       trouble = '';
       const c = Object.entries((r && r.conflicts) || {});
       if (c.length) told = [...told, ...c.map(([id, words]) => ({ id, words: text(words) }))];

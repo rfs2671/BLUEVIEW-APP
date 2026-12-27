@@ -95395,7 +95395,7 @@ async def _store_answer(coll, doc_id: str, rev: int, doc: dict):
 
 
 #: an answer in the words of its button
-_ANSWER_WORDS = {"yes": "Yes", "no": "No", "not_sure": "Not sure"}
+_ANSWER_WORDS = {"yes": "Yes", "no": "No", "not_sure": "Not sure", "below": "Concrete wall below", "here": "Concrete wall on this floor", "not": "Not concrete"}
 
 
 def _same_save_again(cur: Optional[dict], rev: Any, user_id: str, **said) -> bool:
@@ -97086,8 +97086,10 @@ async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     got, gone = _said.bind(docs, lines)
     by = {str(i["id"]): i for i in lines}
     answers = {k: _said.view(d, by[k], me, now) for k, d in got.items()}
-    line = _said.answered_line(payload, answers)
-    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
+    asked = payload.get("hatch_asked")
+    hatch = _said.hatch_said(asked, await _hatch_answers(pid), me, now) if asked else {}
+    line = _said.answered_line(payload, {**answers, **hatch})
+    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
 
 
 def _clash_body(payload: dict) -> bytes:

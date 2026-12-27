@@ -2454,6 +2454,21 @@ export const planToolsAPI = {
       { items: items.map(({ id, shown, rev }) => ({ id, shown, rev })), answer: answer || null, undo: !!undo, ...(note != null ? { note } : {}) }, { timeout: 30000 });
     return response.data;
   },
+  // What a hatching on the structural drawings means: one question for all the places that have it (src/utils/hatchQuestions.js).
+  hatchQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/hatch-questions`, { timeout: 60000 });
+    return response.data;
+  },
+  // its picture: up to three of the places, ringed in red, and the legend's sample when one is printed
+  hatchCrop: async (projectId, questionId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/hatch-questions/${encodeURIComponent(questionId)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // said: { answer: 'below' | 'here' | 'not' | 'not_sure', rev, evidence_hash }. 409 = somebody else was first, or the question changed.
+  hatchAnswer: async (projectId, questionId, said) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/hatch-questions/${encodeURIComponent(questionId)}/answer`, said, { timeout: 30000 });
+    return response.data;
+  },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   // seen: the version of the question this screen showed (the list's `seen`); the server refuses (409) if somebody else
   // answered it since.

@@ -175,6 +175,24 @@ class TheListSaysIt(unittest.TestCase):
         self.assertEqual([a["label"] for a in qs[0]["answers"]], ["Concrete wall below", "Concrete wall on this floor", "Not concrete", "Not sure"])
         self.assertTrue(all(p["page_id"] == "s3" for p in qs[0]["places"]))
 
+    def test_a_line_of_the_list_says_which_questions_cover_all_of_it(self):
+        areas = [area(bar(500, 380, 200, 12)), area(bar(300, 500, 100, 12)), area(bar(300, 700, 100, 12), tone="dark"), area(bar(700, 250, 90, 12), SOLID)]
+        res = self.go([], areas)
+        asked = {q["id"]: q["style"] for q in res["summary"]["hatch_questions"]}
+        got = {n["fill_style"]: sorted(asked[i] for i in n["hatch_questions"]) for n in res["not_checked"] if n.get("fill_style")}
+        self.assertEqual(got, {DASHED: [DASHED + "|dark|usual", DASHED + "|grey|usual"], SOLID: [SOLID + "|grey|usual"]})
+
+    def test_a_line_with_something_no_question_asks_about_is_not_covered(self):
+        odd = area(bar(300, 500, 100, 12))
+        odd["poly"] = odd["poly"] + [[290.0, 495.0]]                       # no straight band: nobody is asked what it is
+        res = self.go([], [area(bar(500, 380, 200, 12)), odd])
+        self.assertEqual({str(n.get("hatch_questions")) for n in res["not_checked"] if n.get("fill_style")}, {"None"})
+
+    def test_the_screen_gets_it(self):
+        from lib import plan_clash as C
+        self.assertEqual(C._unread_view({"what": "x", "fill_style": DASHED, "hatch_questions": ["hatch_1"]})["hatch_questions"], ["hatch_1"])
+        self.assertNotIn("hatch_questions", C._unread_view({"what": "x", "fill_style": DASHED}))
+
     def test_an_answer_goes_for_every_place_of_the_style_and_for_no_other(self):
         areas = [area(bar(500, 380, 200, 12)), area(bar(300, 500, 100, 12)), area(bar(700, 250, 90, 12), SOLID)]
         for answer, drawn in (("below", "below"), ("here", "at_level")):

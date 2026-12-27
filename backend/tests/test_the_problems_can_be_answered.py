@@ -357,6 +357,43 @@ def test_the_excel_file_holds_the_answer_of_every_line_and_loses_none():
     assert d[top][9:13] == ["Your answer", "Note", "By", "Date"] and len(d) - top - 1 == 3 and d[top + 1][9].startswith("Not a problem")
 
 
+def hatched_db():
+    """Two lines a pipe goes through that one question about their hatching covers, and one no pipe goes through."""
+    from lib import plan_hatch_meaning as H
+    q = {"id": "hatch_made_up", "kind": H.KIND, "track": "filed", "style": "diagonal hatching|grey|usual", "title": "diagonal hatching", "question": H.QUESTION, "answers": [], "sheets": ["S-101"], "count": 3,
+         "places": [], "hint": None, "legend": None, "crossed": 2, "geometry_hash": "g1", "number": 1, "of": 1}
+    cover = {"hatch_questions": [q["id"]], "fill_style": "diagonal hatching"}
+    db = db_with(X.BEAM, X.unread(900, 900), dict(X.unread(200, 200), **cover), dict(X.unread(200, 600), **cover), dict(X.unread(600, 600), **cover, crosses=[]))
+    next(d for d in db[C.COLLECTION].docs if d["record_type"] == "clash_summary")["summary"] = {"hatch_questions": [q]}
+    return db
+
+
+def say_hatch(db, answer):
+    q, = ask(db, ("admin", "GET", "/hatch-questions", None))[0].json()["questions"]
+    r, = ask(db, ("admin", "POST", f"/hatch-questions/{q['id']}/answer", {"answer": answer, "rev": q["rev"], "evidence_hash": q["evidence_hash"]}))
+    assert r.status_code == 200, r.text
+
+
+def test_the_lines_of_one_hatching_count_once_and_its_answer_is_theirs():
+    db = hatched_db()
+    j = seen(db)
+    assert j["hatch_asked"] == [{"id": "hatch_made_up", "track": "filed"}] and "answered_line" not in j["summary"]
+    assert [n.get("hatch_questions") for n in j["not_checked"] if n.get("id")] == [None] + [["hatch_made_up"]] * 3
+    say_hatch(db, "not_sure")
+    assert "answered_line" not in seen(db)["summary"]                    # nobody named it: the question is open
+    say_hatch(db, "below")
+    j = seen(db)
+    assert j["summary"]["answered_line"] == "2 to check, 1 answered" and len([n for n in j["not_checked"] if n.get("id")]) == 4
+    from openpyxl import load_workbook
+    r, = ask(db, ("admin", "GET", "/plan-clash.xlsx", None))
+    cells = [str(c.value) for row in load_workbook(io.BytesIO(r.content)).worksheets[0].iter_rows() for c in row if c.value]
+    assert sum(c.startswith("Concrete wall below. Said once for this hatching") for c in cells) == 3 and "2 to check, 1 answered. An answer takes no line off this list." in cells
+
+
+def test_a_list_with_no_such_question_is_as_it_was():
+    assert "hatch_asked" not in seen(db_with(*X.FEW))
+
+
 def test_an_answer_is_deleted_with_its_project_and_counts_in_no_number():
     src = (BACKEND / "server.py").read_text(encoding="utf-8")
     assert f'"{A.COLLECTION}"' in src

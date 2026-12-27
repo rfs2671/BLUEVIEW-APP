@@ -1,22 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, TextInput, StyleSheet } from 'react-native';
-import { AlertTriangle, HardHat, Undo2, X } from 'lucide-react-native';
+import { AlertTriangle, ArrowDownToLine, BrickWall, CircleHelp, HardHat, Undo2, X } from 'lucide-react-native';
 import Text from './PlanText';
 import { PlanButton, StatusPill, useWash } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { CHOICES, LATER_LINE, NOTE_ASK, OFFLINE_LINE, STILL, askWords, progressWords, saidLine, whoLine } from '../utils/problemAnswers';
+import { afterWords } from '../utils/hatchQuestions';
 
 // "What is it?" under a place of the problems list, for somebody who has never used an app: three big buttons, one tap is enough. After it a line to say
 // why, which may stay empty, and Undo. The rules and the words are in src/utils/problemAnswers.js. Every word 16 points or more, every tap 48 or more.
 
-const ICONS = { real_problem: AlertTriangle, not_a_problem: X, ask_engineer: HardHat };
+const ICONS = { real_problem: AlertTriangle, not_a_problem: X, ask_engineer: HardHat, below: ArrowDownToLine, here: BrickWall, not: X, not_sure: CircleHelp };
 
-/** The three answers. `value`: the one given, when it is being changed. */
-function Choices({ value, about, onPick }) {
+/** The answers, one under the other. `value`: the one given, when it is being changed. */
+function Choices({ value, about, onPick, list = CHOICES }) {
   return (
-    <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel={`What is it? ${about}`}>
-      {CHOICES.map((c) => {
+    <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel={list === CHOICES ? `What is it? ${about}` : about}>
+      {list.map((c) => {
         const Icon = ICONS[c.key];
         return (
           <PlanButton key={c.key} big title={c.label} hint={`${c.label}. ${about}`} selected={value === c.key} onPress={() => onPick(c.key)}
@@ -92,6 +93,36 @@ export function AnswerBox({ a, many = 1, about, onSay, onNote, onBack }) {
   );
 }
 
+/** The question about a hatching, or what was answered and from when it counts. `item`: the question as a line of the list. */
+export function HatchBox({ item, a, onSay }) {
+  const { colors } = useTheme();
+  const [change, setChange] = useState(false);
+  const text = { color: colors.text.primary };
+  const about = `${item.title} ${item.place}`;
+  if (!a || !a.answer) {
+    return (
+      <View style={styles.gap}>
+        <Text style={[styles.ask, text]}>{item.title}</Text>
+        {item.count > 1 ? <Text style={[styles.small, text]}>{`One tap answers all ${item.count} places.`}</Text> : null}
+        <Choices list={item.choices} value={a && a.unsure ? 'not_sure' : undefined} about={about} onPick={onSay} />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.gap}>
+      <View>
+        <Text style={[styles.ask, text]}>{saidLine(a)}</Text>
+        {whoLine(a) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{whoLine(a)}</Text> : null}
+        <Text style={[styles.small, styles.strong, text]}>{afterWords(a.answer)}</Text>
+      </View>
+      {change ? <Choices list={item.choices} value={a.answer} about={about} onPick={(k) => { setChange(false); onSay(k); }} /> : null}
+      <View style={styles.row}>
+        <PlanButton title={change ? 'Keep it as it is' : 'Change the answer'} hint={`${change ? 'Keep' : 'Change'} the answer. ${about}`} onPress={() => setChange((c) => !c)} />
+      </View>
+    </View>
+  );
+}
+
 /** Right after a tap, over the place that opened next: what was said, Undo, and the line to say why. */
 export function SaidStrip({ last, trouble, onUndo, onNote }) {
   const { colors } = useTheme();
@@ -105,9 +136,10 @@ export function SaidStrip({ last, trouble, onUndo, onNote }) {
         <Text style={[styles.said, styles.grow, text]}>{`You said: ${last.words}${n > 1 ? `, for all ${n} places` : ''}`}</Text>
         <PlanButton title="Undo" hint={`Undo: ${last.words}`} onPress={onUndo} icon={(c) => <Undo2 size={20} color={c} />} />
       </View>
+      {last.after ? <Text style={[styles.small, styles.strong, text]}>{last.after}</Text> : null}
       {last.still ? <Text style={[styles.small, styles.strong, text]}>{STILL}</Text> : null}
       {trouble ? <StatusPill tone="warn">{trouble === 'offline' ? OFFLINE_LINE : LATER_LINE}</StatusPill> : null}
-      <NoteLine key={last.key} note="" onNote={onNote} about={about} />
+      {last.after ? null : <NoteLine key={last.key} note="" onNote={onNote} about={about} />}
     </View>
   );
 }

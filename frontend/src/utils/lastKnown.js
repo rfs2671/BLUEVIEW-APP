@@ -90,7 +90,7 @@ async function wipe() {
 export const wipeLast = () => inTurn(wipe);
 
 /** Everything the plan tools keep, of any job. */
-export const PLAN_PARTS = ['job', 'model', 'clash', 'reading', 'takeoff', 'questions', 'questions-box', 'cover-plan-tools'];
+export const PLAN_PARTS = ['job', 'model', 'clash', 'hatch', 'reading', 'takeoff', 'questions', 'questions-box', 'cover-plan-tools'];
 
 /** This person may not open the plan tools (any more): no request of theirs will be refused, so nothing else drops these. */
 export const dropPlanPages = (who) => inTurn(async () => {

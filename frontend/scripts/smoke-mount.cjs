@@ -264,6 +264,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=problems',
   // ANSWERING THE PROBLEMS: "What is it?" under each picture, one tap, the next one opens, Undo, a whole line at once, no connection, somebody else first.
   '/projects/p1/plan-tools?pt=answers',
+  // "WHAT IS THIS HATCHING?": two questions that each stand for several areas, first in their section, counted once each. The first load of them fails.
+  '/projects/p1/plan-tools?pt=hatching',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
@@ -1049,6 +1051,131 @@ const ANSWER_LIST = { ...PLAN_TOOLS.clash_long, items: PLAN_TOOLS.clash_long.ite
     'Yellow: the area the app could not read. Pink rings: the pipes or holes drawn at it.'),
   UNREAD('unread-2', 'Diagonal hatching with dashed edges not checked as concrete: floor 1, plan A-1', 'Diagonal hatching with dashed edges (3 areas) was not checked as concrete.', false, 'Yellow: the area the app could not read.')].map((n) => (n.id ? marked(n) : n)) };
 
+const TRACK = PLAN_TOOLS.clash_long.items[0].track;
+const HATCH_Q = (id, title, sheets, count, more = {}) => ({ id, kind: 'hatch_style', track: TRACK, style: 'x', title, question: 'What does this hatching mean on the structural drawings?', sheets, count, places: [], hint: null, legend: null, crossed: 1,
+  geometry_hash: `g-${id}`, answers: [['below', 'Concrete wall below'], ['here', 'Concrete wall on this floor'], ['not', 'Not concrete'], ['not_sure', 'Not sure']].map(([value, label]) => ({ value, label })), ...more });
+const HATCH_QS = [HATCH_Q('hatch_a1', 'diagonal hatching with dashed edges', ['S-101', 'S-102'], 24, { hint: 'The same kind of hatching elsewhere in this set lies on walls that S-103 draws.', places: [{}, {}, {}], legend: { sheet: 'S-001', words: 'NEW WORK', box: [0, 0, 9, 9], page_id: 'pg1' } }),
+  HATCH_Q('hatch_b2', 'light cross hatching with solid edges', ['S-102'], 1)];
+const HATCH_LIST = { ...ANSWER_LIST, hatch_asked: HATCH_QS.map((q) => ({ id: q.id, track: q.track })), not_checked: [...ANSWER_LIST.not_checked.filter((n) => n.id !== 'unread-2'), ...[
+  ['unread-h1', 'Check on site: floor 1, near LOBBY, plan A-1', 'hatch_a1', true], ['unread-h2', 'Check on site: floor 2, near OFFICE, plan A-2', 'hatch_a1', true], ['unread-h3', 'Cross hatching not checked as concrete: floor 2, plan A-2', 'hatch_b2', false]]
+  .map(([id, what, q, crosses]) => ({ ...marked(UNREAD(id, what, 'A pipe goes through what looks like a hatched shape on S-101.', crosses, 'Yellow: the area the app could not read.')), hatch_questions: [q] }))] };
+const hatchNow = (q) => {
+  const k = seen.hatch.kept[q.id];
+  return { ...q, number: 1, of: 2, rev: k ? k.rev : 0, answer: k ? k.answer : null, evidence_hash: `${q.id}@${k ? k.rev : 0}`, provenance: k ? 'answered by Stub Person, Admin, December 27, 2026' : null };
+};
+
+async function hatchChecks(page, errors, theme, phone) {
+  const tag = `what is this hatching [${theme}${phone ? ', phone' : ''}]`;
+  const bad = (w) => errors.push(`${tag}: ${w}`);
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `answers-h${name}-${theme}.png`) }); };
+  const text = () => page.evaluate(() => (document.body.innerText || '').replace(/[\u2060]/g, '').replace(/\u2011/g, '-').replace(/\u00a0/g, ' '));
+  const has = async (w) => { for (let k = 0; k < 150; k++) { if ((await text()).includes(w)) return true; await page.waitForTimeout(100); } bad(`never showed "${w}"`); return false; };
+  const button = (name) => page.getByRole('button', { name }).filter({ visible: true }).first();
+  const tap = (name) => button(name).click({ timeout: 8000 }).catch(() => bad(`could not tap ${name}`));
+  const rest = () => page.waitForTimeout(900);
+  const { sent } = seen.hatch;
+  const came = async (n) => { for (let k = 0; k < 100 && sent.length < n; k++) await page.waitForTimeout(100); if (sent.length !== n) bad(`${sent.length} answers were sent, not ${n}`); };
+  const mine = (n) => !n.track || n.track === TRACK;
+  const total = HATCH_LIST.items.filter(mine).reduce((n, i) => n + (i.places ? i.places.length : 1), 0) + 1 + HATCH_QS.length;      // one area on its own, and each question once
+  await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+  await page.waitForTimeout(1200);
+  if (phone) await tap(/^Problems to check(\. |$)/);
+  await page.getByText('City-filed drawings', { exact: true }).first().click({ timeout: 8000 }).catch(() => bad('no way to the other drawings'));
+  await page.waitForTimeout(700);
+  if (!/of \d+ answered/.test(await text())) await tap(/^Problems to check(\. |$)/);
+  await has(`0 of ${total} answered`);
+  // they did not load: said, no line of the list is gone, and one tap asks again
+  await has('The questions about hatching did not load. The list itself is complete.');
+  for (const w of ['near STORAGE ROOM', 'near LOBBY', 'near OFFICE', 'Cross hatching not checked']) if (!(await text()).includes(w)) bad(`with the questions missing, "${w}" is not on the list`);
+  await button(/^Load the questions about hatching again$/).scrollIntoViewIfNeeded().catch(() => null);
+  await shot('0-not-loaded');
+  await tap(/^Load the questions about hatching again$/);
+  await has('24 places on S-101 and S-102.');
+  const t0 = await text();
+  if (t0.includes('did not load')) bad('it still says that they did not load');
+  if (t0.split('What is this hatching?').length !== 3) bad(`${t0.split('What is this hatching?').length - 1} questions are shown, not 2`);
+  if (t0.includes('near LOBBY') || t0.includes('near OFFICE')) bad('an area that a question stands for is asked about a second time');
+  if (t0.indexOf('What is this hatching?') > t0.indexOf('near STORAGE ROOM')) bad('the questions do not come first in their section');
+  await tap(/Diagonal hatching with dashed edges\. 24 places/);
+  await has('One tap answers all 24 places.');
+  await page.waitForFunction(() => !!document.querySelector('[aria-label*="The plan at this place"] img'), null, { timeout: 15000 }).catch(() => bad('no picture over the question'));
+  await rest();
+  await page.evaluate(() => { const e = [...document.querySelectorAll('[aria-label*="The plan at this place"]')].pop(); if (e) window.scrollBy(0, 0), e.scrollIntoView({ block: 'start' }); });
+  await page.waitForTimeout(300);
+  await shot('1-question');
+  const seenAll = await page.evaluate(() => ['Concrete wall below', 'Concrete wall on this floor', 'Not concrete', 'Not sure'].map((w) => {
+    const b = [...document.querySelectorAll('[role="button"]')].find((e) => (e.getAttribute('aria-label') || '').startsWith(`${w}. `) && e.getBoundingClientRect().width);
+    const r = b && b.getBoundingClientRect();
+    return r && [Math.round(r.width), Math.round(r.height), b.scrollWidth > b.clientWidth + 1];
+  }));
+  if (seenAll.some((r) => !r || r[0] < 240 || r[1] < 48 || r[2])) bad(`an answer is missing, narrow, low or cut: ${JSON.stringify(seenAll)}`);
+  const small = await page.evaluate(() => [...document.querySelectorAll('[role="button"][aria-label*="hatching"] *, [aria-live] *')].filter((e) => !e.children.length && e.textContent.trim() && e.getBoundingClientRect().width && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => e.textContent.slice(0, 40)));
+  if (small.length) bad(`words under 16 points: ${small.join(' | ')}`);
+  await tap(/^See the places on this list \(2\)$/);
+  await has('near LOBBY');
+  if (!(await text()).includes('The question above is about this place too.')) bad('a covered area does not say which question it belongs to');
+  await tap(/near LOBBY/);
+  await rest();
+  if (await page.getByRole('button', { name: /^Real problem\. .*LOBBY/ }).filter({ visible: true }).count()) bad('a covered area has answers of its own');
+  await shot('2-covered');
+  // one tap: it shows at once, says from when it counts, and is one of the count
+  await tap(/^Concrete wall below\. /);
+  await has('You said: Concrete wall below');
+  await has('This counts from the next reading of the drawings.');
+  await has(`1 of ${total} answered`);
+  await came(1);
+  if (sent[0] && (sent[0].id !== 'hatch_a1' || sent[0].answer !== 'below' || sent[0].rev !== 0 || sent[0].evidence_hash !== 'hatch_a1@0')) bad(`it sent ${JSON.stringify(sent[0])}`);
+  await rest();
+  await shot('3-answered');
+  await tap(/^Undo: /);
+  await has(`0 of ${total} answered`);
+  await came(2);
+  await rest();
+  // "Not sure" is an answer that leaves it open
+  await tap(/^Not sure\. /);
+  await has('The question stays open.');
+  await has(`0 of ${total} answered`);
+  await came(3);
+  await rest();
+  // no connection: kept, and sent later
+  await page.context().setOffline(true);
+  if (!(await button(/^Not concrete\. .*(cross|24 places)/i).count())) await tap(/Light cross hatching/);
+  await rest();
+  await tap(/^Not concrete\. /);
+  await has('You are offline. Your answer is kept here');
+  await has('The engineer still decides this.');
+  await rest();
+  await shot('4-offline');
+  if (sent.length !== 3) bad('something was sent without a connection');
+  await page.context().setOffline(false);
+  await came(4);
+  await has(`1 of ${total} answered`);
+  await rest();
+  // somebody else was first
+  seen.hatch.taken = true;
+  if (!(await button(/^Concrete wall on this floor\. /).count())) await tap(/Diagonal hatching with dashed edges\. 24 places/);
+  await rest();
+  await tap(/^Concrete wall on this floor\. /);
+  await has('Ann Stub answered this question since your screen loaded');
+  await has(`2 of ${total} answered`);
+  await rest();
+  await shot('5-somebody-else');
+  await tap('Look at it');
+  await has('Answered: Concrete wall below');
+  await rest();
+  await tap(/^Change the answer\. .*Diagonal/);
+  await tap(/^Concrete wall on this floor\. .*Diagonal/);
+  await came(6);
+  await has('You said: Concrete wall on this floor');
+  await rest();
+  await shot('6-answered');
+  const t9 = await text();
+  if (!t9.includes('Answered (2)')) bad('the two are not under "Answered (2)"');
+  if (!t9.includes('near STORAGE ROOM')) bad('the area no question stands for lost its place');
+  if (PLAN_TOOLS_NEVER.test(t9)) bad(`jargon: ${(t9.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+  if (/\bsafe\b/i.test(t9)) bad('it says that a place is safe');
+}
+
 async function problemAnswerChecks(page, errors, theme, phone) {
   const tag = `answering the problems [${theme}${phone ? ', phone' : ''}]`;
   const bad = (w) => errors.push(`${tag}: ${w}`);
@@ -1692,6 +1819,30 @@ function apiHandler(req, res) {
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
+  // "What is this hatching?" (backend lib/plan_hatch_meaning.py)
+  else if (/\/hatch-questions(\?|$)/.test(url)) {
+    if (current.pt === 'hatching' && seen.hatch.down) { seen.hatch.down = false; res.writeHead(503, cors); res.end('{"detail":"down"}'); return undefined; }
+    body = current.pt === 'hatching' ? { state: 'ready', questions: HATCH_QS.map(hatchNow), summary: { questions: 2, answered: 0 } } : { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  }
+  else if (/\/hatch-questions\/[^/]+\/crop(\?|$)/.test(url)) body = /hatch_a1/.test(url) ? { image: WALL_PNG, width: 800, height: 960 } : { image: SPOT_PNG, width: 900, height: 625 };
+  else if (/\/hatch-questions\/[^/]+\/answer(\?|$)/.test(url) && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const said = JSON.parse(raw || '{}');
+      const id = url.match(/hatch-questions\/([^/]+)\/answer/)[1];
+      const { kept, sent } = seen.hatch;
+      sent.push({ id, ...said });
+      if (seen.hatch.taken) { seen.hatch.taken = false; kept[id] = { rev: (kept[id] ? kept[id].rev : 0) + 1, answer: 'below' }; }
+      const rev = kept[id] ? kept[id].rev : 0;
+      const stale = said.rev !== rev || said.evidence_hash !== `${id}@${rev}`;
+      if (!stale) kept[id] = { rev: rev + 1, answer: said.answer };
+      res.writeHead(stale ? 409 : 200, cors);
+      res.end(JSON.stringify(stale ? { detail: { message: 'Ann Stub answered this question since your screen loaded (concrete wall below). Look at the question again, then answer.', answer: 'below' } } : hatchNow(HATCH_QS.find((q) => q.id === id))));
+    });
+    return undefined;
+  }
+  else if (/\/plan-clash(\?|$)/.test(url) && current.pt === 'hatching') body = { ...HATCH_LIST, answers: { ...seen.problemAnswers.kept } };
   // What people say of the problems list (backend lib/plan_clash_answers.py)
   else if (/\/plan-clash\/answers(\?|$)/.test(url) && req.method === 'POST') {
     let raw = '';
@@ -1831,6 +1982,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.listFails = false;
       seen.sleeveRule = null; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
       seen.problemAnswers = { sent: [], kept: {}, taken: false };
+      seen.hatch = { sent: [], kept: {}, taken: false, down: true };
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
       seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
@@ -1866,7 +2018,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
-        if (/pt=answers/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
+        if (/pt=(answers|hatching)/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
 
@@ -3004,6 +3156,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
+        if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
         if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
         if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
