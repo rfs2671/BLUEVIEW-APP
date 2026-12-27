@@ -110,6 +110,39 @@ class TheEstimateIsMeasuredSecondsAsARange(unittest.TestCase):
             # as soon as the pages are known it is said, on a set with no floor plan too
             self.assertGreater(eta.reading_only(_state(planned={}, elapsed_s=8.0), own, [])["high_s"], 60)
 
+    def test_sheets_nobody_planned_for_are_counted_and_never_break_the_estimate(self):
+        """A door schedule found while the set is read brings openings no plan of the reading named: the second such sheet divided
+        by the none that were planned, for this job and for every job in line behind it, and the bar stood still (2026-12-27)."""
+        eta = _eta()
+        for s in eta.SHEET_STAGES:
+            for planned in range(4):
+                for done in range(5):
+                    for cur in (s, "walls", None):
+                        for spent in (0.0, 40.0):
+                            st = _state(planned={**PLANNED, s: planned}, done={s: done}, stage=cur, stage_elapsed_s=7.0 if cur else 0.0,
+                                        stage_seconds={s: spent} if done else {}, elapsed_s=60.0)
+                            with self.subTest(stage=s, planned=planned, done=done, cur=cur, spent=spent):
+                                e = eta.reading_only(st, [], [])
+                                self.assertTrue(0 < e["low_s"] < e["high_s"], e)
+                                p = next(p for p in e["pieces"] if p.key == s)
+                                self.assertLessEqual(p.done, p.total)
+                                self.assertGreater(eta.reading_left(st, 60.0, 900.0).mean, 0)      # what the next in line waits for
+
+    def test_any_state_of_a_reading_has_an_answer(self):
+        import random
+        eta, rng = _eta(), random.Random(7)
+        for i in range(3000):
+            some = lambda ks, most: {k: rng.randint(0, most) for k in ks if rng.random() < .5}      # noqa: E731
+            cur = rng.choice((None, *eta.ALL_STAGES, "a_new_step"))
+            st = _state(planned=some(eta.SHEET_STAGES, 3), done=some(eta.SHEET_STAGES, 3), occurrences=some(eta.ALL_STAGES, 2),
+                        stage_seconds={k: float(v) * rng.random() for k, v in some(eta.ALL_STAGES, 200).items()}, stage=cur,
+                        stage_elapsed_s=rng.choice((0.0, 3.0, 900.0)), units=some(("a", "m", "p", "s", "all", "tracks", "mb"), 5),
+                        tracks_total=rng.randint(0, 2), elapsed_s=rng.choice((0.0, 500.0)),
+                        sub=rng.choice((None, {"stage": cur, "done": rng.randint(0, 3), "total": rng.randint(0, 3), "elapsed_s": rng.choice((0.0, 9.0))})))
+            with self.subTest(i=i):
+                e = eta.reading_only(st, rng.choice(([], [LAST])), rng.choice(([], [LAST])))
+                self.assertTrue(e["no_end"] or 0 < e["low_s"] < e["high_s"], (st, e))
+
     def test_the_same_set_changed_in_size_scales_by_units(self):
         eta = _eta()
         half = dict(UNITS, p=8)                              # half the plumbing pages: the pipes and the sleeve drawing halve

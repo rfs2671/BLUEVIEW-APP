@@ -540,7 +540,9 @@ def reading_pieces(facts: dict, cpu: Tuple[float, float] = (1.0, 0.0)) -> Tuple[
     unlisted = {s: 1 for run in ([own[-1]] if own else others) for s in run.get("stage_seconds") or {}}
     unlisted = [s for s in {**unlisted, **{s: 1 for s in spent}, **({cur: 1} if cur else {})} if s not in ALL_STAGES]
     for s in (*ALL_STAGES[:-1], *unlisted, ALL_STAGES[-1]):
-        n = float(planned.get(s, 0)) if s in SHEET_STAGES else unit_count(s, units)
+        # the reading may do sheets nobody planned for (a door schedule that is only found while it reads): what was done, and the
+        # sheet under way, are of the step's work as well
+        n = float(max(planned.get(s, 0), done.get(s, 0) + (1 if s == cur else 0))) if s in SHEET_STAGES else unit_count(s, units)
         mean, spread, basis = expected(s, n, own, others)
         if s not in SHEET_STAGES and n <= 0 and s != cur:
             continue
