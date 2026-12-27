@@ -112,10 +112,11 @@ export const dropPlanPages = (who) => inTurn(async () => {
 //   changed      the server's newest answer is different from `seen`
 //   checked      the server has answered since `seen`
 
-// The time an answer was put together is not a change in it.
+// The time an answer was put together is not a change in it; nor is what people said of its lines.
 const compared = (raw) => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw);
-  const { computed_at: _a, made_at: _b, built_at: _c, ...rest } = raw;
+  const { computed_at: _a, made_at: _b, built_at: _c, answers: _d, answers_kept: _e, answers_unread: _f, ...rest } = raw;
+  if (rest.summary && rest.summary.answered_line) { const { answered_line: _g, ...sum } = rest.summary; rest.summary = sum; }
   return JSON.stringify(rest);
 };
 
