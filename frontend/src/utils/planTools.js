@@ -733,9 +733,11 @@ export function unreadWords(p) {
   return { title: title.charAt(0).toUpperCase() + title.slice(1), place: one || '', detail: rest.length ? [{ label: 'Why it is here', value: rest.join(' ') }] : [] };
 }
 
-/** How many places have something going through a thing the app could not read or name: counted with the list, never left out. */
+/** How many places have something going through a thing the app could not read or name: counted with the list, never left out. A hatching that is asked
+ *  about once counts once, as everywhere on the list. */
 export function openPlaces(clash, set) {
-  return unreadFor(clash, set).places.filter((p) => p.crosses).reduce((n, p) => n + (p.count || 1), 0);
+  const asked = ((clash && clash.hatchAsked) || []).filter((q) => !q.track || !set || q.track === set).length;
+  return unreadFor(clash, set).places.filter((p) => p.crosses && !coveredBy(clash, p).length).reduce((n, p) => n + (p.count || 1), asked);
 }
 
 export function floorsFor(clash, set) {

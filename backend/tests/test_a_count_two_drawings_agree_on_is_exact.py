@@ -233,3 +233,44 @@ def test_a_place_that_does_wait_for_an_answer_still_says_so():
     recs = [dict(r, places=[{"x": 1, "y": 1}], open=1) if r.get("sheet") == "A-102" else r for r in the_set()]
     rows = [r for r in sc.mark_open(recs) if r.get("label") == "201"]
     assert pte._untagged_check(rows, False) == pte.OPEN_CHECK
+
+
+# ── a quantity that does not say what it is the quantity of (review, 2026-12-27) ──
+
+def _FIRST():
+    return [tag(m, "A-101", WINDOWS) for m in ("W5", "W5", "W6", "W7")]
+
+
+def _placed(qty, where):
+    return window_schedule(qty, row_places=[[m, where] for m in qty])
+
+
+def test_a_quantity_under_one_floors_heading_is_exact():
+    assert open_marks(the_set(rows=_FIRST(), schedules=[_placed({"W5": 2, "W6": 1, "W7": 1}, "1ST FLOOR")])) == set()
+
+
+@pytest.mark.parametrize("doubt", ["outline", "refused"])
+def test_another_plan_of_the_floor_with_a_tag_in_doubt_keeps_it_open(monkeypatch, doubt):
+    monkeypatch.setitem(FLOORS, "A-111", ("FIRST FLOOR PLAN PART 2", "1ST FLOOR", []))
+    recs = the_set(rows=_FIRST(), schedules=[_placed({"W5": 2, "W6": 1, "W7": 1}, "1ST FLOOR")])
+    if doubt == "outline":
+        for h in recs:
+            if h.get("kind") == sc.HEALTH and h["sheet"] == "A-111":
+                h.update(open=1, places=[{"mark": "W5", "box": [0, 0, 9, 9]}])
+    else:
+        recs.append(dict(record_type="set_health", kind=psq.KIND, sheet="A-111", subject="W5", track="filed"))
+    assert ("A-101", "W5") in open_marks(recs)
+
+
+def test_a_quantity_under_several_floors_proves_nothing(monkeypatch):
+    monkeypatch.setitem(FLOORS, "A-102", ("2ND, 3RD AND 4TH FLOOR PLAN", "2ND FLOOR", []))
+    one = tag("W5", "A-102", WINDOWS, typical_levels=["2", "3", "4"])
+    assert ("A-102", "W5") in open_marks(the_set(rows=[one, tag("W6", "A-101", WINDOWS), tag("W7", "A-101", WINDOWS)], schedules=[_placed({"W5": 3, "W6": 1, "W7": 1}, "2ND THRU 4TH FLOOR")]))
+
+
+@pytest.mark.parametrize("headed", [True, False])
+def test_the_same_mark_in_two_tables_is_no_quantity_of_the_building(headed):
+    a, b = window_schedule({"W5": 2, "W6": 1, "W7": 1}), window_schedule({"W5": 2, "W6": 1, "W7": 1}, sheet_number="A-601")
+    if headed:
+        a, b = (dict(x, row_places=[[r[0], w] for r in x["rows"]]) for x, w in ((a, "1ST FLOOR"), (b, "2ND FLOOR")))
+    assert ("A-101", "W5") in open_marks(the_set(rows=_FIRST(), schedules=[a, b]))

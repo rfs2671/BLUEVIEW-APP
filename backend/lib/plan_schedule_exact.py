@@ -69,8 +69,11 @@ def family_facts(fams: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str, 
             for mark, place in s.get("row_places") or []:
                 places[str(mark)].append(place)
         entries: Dict[str, Dict[str, Any]] = {}
+        tables: Counter = Counter()                         # in how many tables of this name a mark stands
         for s in mine:
-            for e in psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]:
+            read = psa.read_entries(name, s.get("columns") or [], s.get("rows") or [])["entries"]
+            tables.update({e["mark"] for e in read})
+            for e in read:
                 entries.setdefault(e["mark"], e)
         digits = [t for t in listed if t.isdigit()]
         qty = f.get("qty") or {m: int(n) for m, n in (f.get("printed_qty") or {}).items() if str(n).isdigit()}
@@ -82,7 +85,9 @@ def family_facts(fams: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str, 
         for t in listed:
             e = entries.get(t) or {}
             here = places.get(t) or [""]
-            rows.append([t, levels_in(here[0]) if len(here) == 1 else [], qty.get(t), e.get("type"), e.get("width_said") or e.get("size_text"),
+            # under two headings, or in two tables: whether a quantity is a floor's or the building's is not said, so it settles nothing
+            many = len(here) > 1 or tables[t] > 1
+            rows.append([t, levels_in(here[0]) if len(here) == 1 else [], None if many else qty.get(t), e.get("type"), e.get("width_said") or e.get("size_text"),
                          e.get("height_said"), here[0] if len(here) == 1 else ""])
         by_type = [r for s in mine for r in s.get("type_counts") or []]
         out.append({"name": name, "kind": f["kind"], "sheet": f.get("sheet"), "why_not": _why_not(f), "numbered": numbered, "rows": rows,
@@ -248,9 +253,13 @@ def _settled(s: _Read) -> Dict[int, Tuple[str, str]]:
             sheets = {_sheet(r) for r in on}
             if any(not s.titled(x) for x in sheets):
                 continue
+            if len(floors) > 1:                             # "2ND THRU 4TH FLOOR": of each, or of all of them? It does not say
+                continue
             if floors:                                      # the quantity stands under one floor's heading
                 plans = [x for x, (lv, _ok) in s.sheets.items() if set(lv) & set(floors)]
                 if not sheets <= set(plans) or any(not lv or set(lv) & set(floors) for _x, lv in s.unread):
+                    continue
+                if any(s.closed(x, str(m)) or not s.titled(x) for x in plans):      # another plan of the floor still has a tag in doubt
                     continue
             elif not _whole_set_read(s) or any(s.closed(x, str(m)) or not s.titled(x) for x in s.sheets):
                 continue
@@ -367,6 +376,7 @@ def by_type(lines: Sequence[Any], records: Sequence[Dict[str, Any]], set_labels:
         for m, r in by_mark.items():
             if (label, name, m) not in there and any(k[:2] == (label, name) for k in there):
                 lost.setdefault((label, name, str(r[3]).strip().upper()), []).append(m)
+    doubted = {str(h.get("subject")).upper() for h in records if h.get("record_type") == "set_health" and h.get("subject")}     # seen there, not counted
     groups: Dict[Tuple, List[Any]] = {}
     out: List[Any] = []
     for ln in lines:
@@ -381,10 +391,10 @@ def by_type(lines: Sequence[Any], records: Sequence[Dict[str, Any]], set_labels:
         groups[key].append((ln, r))
     order = iter(sorted(groups, key=lambda k: (k[0], k[1], [(not x.isdigit(), int(x) if x.isdigit() else 0, x) for x in re.findall(r"\d+|\D+", k[2])])))
     # (a line of its own kind of tuple is told from a group's key by its type)
-    return [_one_line(k := next(order), groups[k], lost.get(k[:3], []) if k[3] == "Building" else ()) if type(x) is tuple else x for x in out]
+    return [_one_line(k := next(order), groups[k], lost.get(k[:3], []) if k[3] == "Building" else (), doubted) if type(x) is tuple else x for x in out]
 
 
-def _one_line(key: Tuple, mine: Sequence[Tuple[Any, Sequence[Any]]], lost: Sequence[str] = ()) -> Any:
+def _one_line(key: Tuple, mine: Sequence[Tuple[Any, Sequence[Any]]], lost: Sequence[str] = (), doubted: Iterable[str] = ()) -> Any:
     mine = sorted(mine, key=lambda x: _number_order(str(x[1][0])))
     first, n = mine[0][0], sum(ln.qty for ln, _r in mine)
     kind = "window" if "WINDOW" in first.item.upper() else "door"
@@ -399,9 +409,10 @@ def _one_line(key: Tuple, mine: Sequence[Tuple[Any, Sequence[Any]]], lost: Seque
     why = "" if not exact else f"the {kind} schedule lists this one {kind} of the type, read once on its floor's plan" if n == 1 else (
         f"the {kind} schedule lists the same {_num(n)} {kind}s of this type, each read once on its floor's plan")
     numbers = ", ".join(str(r[0]) for _ln, r in mine)
-    if lost:
-        said.append(f"{len(lost)} more of this type {'is' if len(lost) == 1 else 'are'} in the {kind} schedule and {'was' if len(lost) == 1 else 'were'} "
-                    f"not found on the plans: {', '.join(sorted(lost, key=_number_order))}")
+    for some, what in (([m for m in lost if m not in doubted], "not found on the plans"), ([m for m in lost if m in doubted], "not counted")):
+        if some:
+            said.append(f"{len(some)} more of this type {'is' if len(some) == 1 else 'are'} in the {kind} schedule and {'was' if len(some) == 1 else 'were'} "
+                        f"{what}: {', '.join(sorted(some, key=_number_order))}")
     join = lambda k: "; ".join(dict.fromkeys(x for ln, _r in mine for x in str(getattr(ln, k) or "").split("; " if k == "source" else ", ") if x))     # noqa: E731
     return first._replace(tag=key[2], qty=n, sheets=join("sheets").replace("; ", ", "), source=join("source"), minimum=least,
                           check="; ".join(x for x in [why, *said] if x), size=_sizes_said([_size(r) for _ln, r in mine]), sizes=sized, numbers=numbers,

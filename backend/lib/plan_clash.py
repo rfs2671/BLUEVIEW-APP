@@ -2690,7 +2690,9 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if sm.get("unread_sheets"):
         from lib import plan_clash_concrete as _X
         payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
-    if sm.get("hatch_questions"):       # the questions themselves have a page of their own; the list says which there are, so that it is counted right
+    # the questions themselves have a page of their own; the list says which there are, so that it is counted right. A list stored before its lines said
+    # which question stands for them is counted line by line, as it was: the questions on top of them would count the same places twice
+    if sm.get("hatch_questions") and any(n.get("hatch_questions") for n in payload.get("not_checked") or []):
         payload["hatch_asked"] = [{"id": q["id"], "track": q.get("track")} for q in sm["hatch_questions"]]
     if sheets_:
         payload["sheets_compared"] = sheets_

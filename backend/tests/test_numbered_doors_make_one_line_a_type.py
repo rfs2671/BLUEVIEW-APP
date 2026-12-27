@@ -193,3 +193,12 @@ def test_the_numbers_are_the_marks_and_never_the_types():
     types = schedule([("D7", "3'-0\"", "7'-0\"", "FLUSH", "A-101"), ("D8", "3'-0\"", "7'-0\"", "FLUSH", "A-101"), ("D9", "3'-0\"", "7'-0\"", "GLASS", "A-101")])
     types["columns"][0] = "MARK"
     assert popen.families([types])[DOORS]["tags"] == ["D7", "D8", "D9"]
+
+
+def test_a_door_seen_but_not_counted_is_not_said_to_be_missing_from_the_plans():
+    key, row = ("", DOORS, "D8", "Building", "", "each"), ["102", [], None, "D8", "2'-6\"", "7'-0\"", ""]
+    ln = next(x for x in takeoff().lines if x.scope == "Building" and x.item == DOORS and x.tag == "D8")
+    from lib import plan_schedule_exact as pse
+    said = pse._one_line(key, [(ln, row)], ["103", "104"], {"104"}).check
+    assert "1 more of this type is in the door schedule and was not found on the plans: 103" in said
+    assert "1 more of this type is in the door schedule and was not counted: 104" in said

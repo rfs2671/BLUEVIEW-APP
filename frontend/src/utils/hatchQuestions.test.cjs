@@ -30,6 +30,7 @@ eq(A.tally(C, 'filed', { h1: { rev: 1, answer: 'below' } }), { total: 5, answere
 eq(A.tally(C, 'filed', { u1: { rev: 1, answer: 'real_problem' } }), { total: 5, answered: 0, open: 5 }, 'a covered line is not counted a second time');
 eq(A.tally(C, 'post_co', {}), { total: 1, answered: 0, open: 1 }, 'the other set has its own');
 eq(A.tally(T.normalizeClash({ status: 'ready', items: [], not_checked: [row('u1', { hatch_questions: ['h1'] })] }), 'filed', {}).total, 1, 'a list that names no question keeps its own buttons');
+eq([T.openPlaces(C, 'filed'), T.openPlaces(C, 'post_co')], [4, 1], 'the card counts as the list does: a question once, what it covers not beside it');
 const parts = H.hatchFor(C, D, 'filed');
 eq(parts.lines.map((l) => [l.id, l.covers.map((c) => c.id)]), [['h1', ['u1', 'u2', 'u3']], ['h2', []]], 'every covered line stands under one question, once');
 eq([parts.alone.map((p) => p.id), parts.left.map((p) => p.id)], [['u4', 'u5'], []], 'the others are asked on their own');

@@ -697,7 +697,7 @@ _SAME = re.compile(r"the (?:door|window) schedule (?:lists (?:this one|the same 
 _DRAWN_MORE = re.compile(r"\d+ more (?:is|are) drawn with no tag the app can read and (?:is|are) not in this number")
 
 
-_LOST = re.compile(r"\d+ more of this type (?:is|are) in the (?:door|window) schedule and (?:was|were) not found on the plans: [^;]+")
+_LOST = re.compile(r"\d+ more of this type (?:is|are) in the (?:door|window) schedule and (?:was|were) not (?:found on the plans|counted): [^;]+")
 
 
 def _exact_why(lns) -> str:

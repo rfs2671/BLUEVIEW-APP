@@ -390,6 +390,14 @@ def test_the_lines_of_one_hatching_count_once_and_its_answer_is_theirs():
     assert sum(c.startswith("Concrete wall below. Said once for this hatching") for c in cells) == 3 and "2 to check, 1 answered. An answer takes no line off this list." in cells
 
 
+def test_a_list_from_before_its_lines_named_their_question_counts_each_line_once():
+    db = hatched_db()
+    for d in db[C.COLLECTION].docs:
+        d.pop("hatch_questions", None)
+    j = seen(db)
+    assert "hatch_asked" not in j and not any(n.get("hatch_questions") for n in j["not_checked"])
+
+
 def test_a_list_with_no_such_question_is_as_it_was():
     assert "hatch_asked" not in seen(db_with(*X.FEW))
 
