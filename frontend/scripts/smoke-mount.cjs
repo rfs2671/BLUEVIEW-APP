@@ -270,6 +270,7 @@ const ROUTES = [
   // THE PHONE: a short menu that fits one screen, each line a page of its own with Back; and the building alone, as the phone app shows it.
   '/projects/p1/plan-tools?pt=phone',
   '/projects/p1/plan-tools?only=3d&set=filed&pt=phone',
+  '/projects/p1/plan-tools?only=3d&set=filed&pt=in_app',      // the same with nobody signed in in the web view: the app hands it over, late
   // THE SLEEVE DRAWING: the picture of a floor first, the hole size picked once, what an engineer must decide, the numbered pipe ends, the files.
   '/projects/p1/plan-tools?pt=sleeves',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
@@ -817,6 +818,12 @@ async function phoneMenuChecks(page, errors, theme) {
 // What the phone app's web view shows: the building, and none of the page around it.
 async function buildingAloneChecks(page, errors, theme) {
   await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 25000 }).catch(() => errors.push('the building alone: no 3D picture'));
+  if (/pt=in_app/.test(page.url())) {
+    const g = await page.evaluate(() => ({ asked: window.__asked, up: window.__up, kept: Object.keys(localStorage).join() }));
+    if (!g.asked) errors.push('the building in the app: the page never asked who is signed in');
+    if (!g.up) errors.push('the building in the app: the page never told the app that it is up');
+    if (g.kept) errors.push(`the building in the app: something was written down in the web view: ${g.kept}`);
+  }
   await page.waitForTimeout(2500);
   if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `building-alone-${theme}.png`) });
   const t = await page.evaluate(() => document.body.innerText || '');
@@ -1618,6 +1625,22 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       // a plan-tools route above had looked at came up instead of question 1, when the machine was slow enough to keep it.
       if (route.startsWith('/projects/p1/plan-questions')) {
         await page.addInitScript(() => Object.keys(localStorage).filter((k) => k.startsWith('bv_last:')).forEach((k) => localStorage.removeItem(k)));
+      }
+      // The phone app's web view: its storage is empty, and the script with the sign-in comes 700 ms after the page asked for it.
+      if (/pt=in_app/.test(route)) {
+        const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'buildingInApp.js'), 'utf8').replace(/export (const|function)/g, '$1')
+          .replace(/https:\/\/www\.levelog\.com/g, `http://localhost:${PORT}`);
+        const script = new Function('process', `${src}; return startScript({ token: ${JSON.stringify(JWT)}, user: ${JSON.stringify(me)}, dark: ${theme === 'dark'} });`)({ env: {} });
+        await page.addInitScript((give) => {
+          if (window.top !== window) return;
+          localStorage.clear();
+          window.__asked = 0; window.__up = false;
+          window.ReactNativeWebView = { postMessage: (m) => {
+            const { type } = JSON.parse(m);
+            if (type === 'building-page') window.__up = true;
+            if (type === 'building-needs-sign-in' && !window.__asked++) setTimeout(() => window.eval(give), 700);
+          } };
+        }, script);
       }
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

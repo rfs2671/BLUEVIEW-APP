@@ -3,11 +3,11 @@ import { View, StyleSheet, ActivityIndicator, Linking } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Box } from 'lucide-react-native';
 import Text from './PlanText';
-import { getToken } from '../utils/api';
+import { getStoredUser, getToken } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { PlanButton, IconTile, useWash } from './PlanUI';
-import { WEB_ORIGIN, buildingUrl, isOurs, isSignIn, startScript } from '../utils/buildingInApp';
+import { NEEDS_SIGN_IN, WEB_ORIGIN, buildingUrl, isOurs, isSignIn, startScript } from '../utils/buildingInApp';
 
 /**
  * THE 3D BUILDING IN THE PHONE APP. A phone draws it in the web view the app already ships for its drawings: the page is LeveLog's
@@ -24,28 +24,35 @@ const SLOW_MS = 30000;
 export default function ModelViewer({ projectId, set, level }) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
-  const [token, setToken] = useState(undefined);      // undefined: being fetched; null: nobody is signed in
+  const [who, setWho] = useState(null);               // { token, user }, once read
   const [state, setState] = useState('opening');      // opening | up | failed | signedout
   const [turn, setTurn] = useState(0);
   const up = useRef(false);
+  const web = useRef(null);
   useEffect(() => {
     let live = true;
     up.current = false;
     setState('opening');
-    getToken().then((t) => { if (live) { setToken(t || null); if (!t) setState('signedout'); } });
+    Promise.all([getToken(), getStoredUser()]).then(([token, user]) => {
+      if (!live) return;
+      if (token && user) setWho({ token, user });
+      else { setWho(null); setState('signedout'); }
+    });
     const t = setTimeout(() => { if (live && !up.current) setState('failed'); }, SLOW_MS);
     return () => { live = false; clearTimeout(t); };
   }, [turn]);
 
   // The floor it opens on; after that the floor buttons in the page are the person's own.
   const url = useMemo(() => buildingUrl(projectId, { set, level }), [projectId, set, level]);
-  const before = useMemo(() => (token ? startScript({ token, dark: isDark }) : ''), [token, isDark]);
+  const before = useMemo(() => (who ? startScript({ ...who, dark: isDark }) : ''), [who, isDark]);
   const fail = useCallback(() => setState('failed'), []);
   const onMessage = useCallback((e) => {
     let m = null;
     try { m = JSON.parse(e.nativeEvent.data); } catch (_e) { return; }
-    if (m && m.type === 'building-page') { up.current = true; setState('up'); }
-  }, []);
+    if (!m || !isOurs(e.nativeEvent.url)) return;
+    if (m.type === 'building-page') { up.current = true; setState('up'); }
+    if (m.type === NEEDS_SIGN_IN && web.current) web.current.injectJavaScript(before);      // startScript looks at the address itself
+  }, [before]);
   const may = useCallback((r) => {
     if (r.isTopFrame === false || isOurs(r.url)) return true;
     if (/^https?:/i.test(r.url)) Linking.openURL(r.url).catch(() => {});
@@ -71,9 +78,10 @@ export default function ModelViewer({ projectId, set, level }) {
   }
   return (
     <View style={styles.fill}>
-      {token ? (
+      {who ? (
         <WebView
           key={turn}
+          ref={web}
           source={{ uri: url }}
           originWhitelist={['https://*', 'http://*', 'about:*', 'blob:*', 'data:*']}
           injectedJavaScriptBeforeContentLoaded={before}

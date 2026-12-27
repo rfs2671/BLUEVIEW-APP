@@ -23,7 +23,7 @@ import { setupPhotoRecovery } from '../src/utils/photoRecovery';
 import { setupSiteManifestSync, syncSiteManifest } from '../src/utils/siteManifestStore';
 import { awaitQuiet } from '../src/utils/syncPriority';
 import { setupAdminPlanPrefetch } from '../src/utils/adminPlanPrefetch';
-import { insideApp } from '../src/utils/buildingInApp';
+import { askForSignIn, insideApp, waitsForSignIn } from '../src/utils/buildingInApp';
 import { semantic, withAlpha } from '../src/styles/semanticColors';
 import { useIsDesktop } from '../src/hooks/useIsDesktop';
 import DesktopShell from '../src/components/DesktopShell';
@@ -532,6 +532,10 @@ function AppShell() {
 }
 
 export default function RootLayout() {
+  // The building's page inside the phone app: nothing reads who is signed in before the app has said it (web only; false everywhere else).
+  const [waiting, setWaiting] = useState(waitsForSignIn);
+  useEffect(() => (waiting ? askForSignIn(() => setWaiting(false)) : undefined), [waiting]);
+  if (waiting) return null;
   return (
     <SafeAreaProvider>
       <ErrorBoundary>
