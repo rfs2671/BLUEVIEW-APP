@@ -2682,8 +2682,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_STATES[ptState][1], { timeout: 20000 }).catch(() => null);
+          if (PHONE && ptState === 'reading') await page.getByRole('button', { name: 'See the steps', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push('reading on a phone: no "See the steps"'));
           const t = await page.evaluate(() => document.body.innerText || '');
-          const lacking = PLAN_TOOLS_STATES[ptState].filter((w) => !t.includes(w));
+          const lacking = PLAN_TOOLS_STATES[ptState].filter((w) => !t.includes(PHONE ? w.replace(' for Smoke Site', '') : w));
           if (lacking.length) errors.push(`Takeoff & Model (${ptState}) did not show: ${lacking.join(', ')}`);
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`Takeoff & Model (${ptState}) shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
@@ -2757,6 +2758,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
         }
         if (CHANGED_MUST_SHOW[route]) {
+          if (PHONE && route === '/projects/p1/plan-questions?pt=making') await page.getByRole('button', { name: 'See the steps', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push('making on a phone: no "See the steps"'));
           await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
           let t = await page.evaluate(() => document.body.innerText || '');
           if (PHONE && /plan-tools/.test(route)) {
