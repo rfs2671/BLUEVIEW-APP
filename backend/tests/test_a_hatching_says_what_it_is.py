@@ -66,6 +66,21 @@ def told(answer, areas):
     return {H.style_id("t", areas[0]): {"answer": answer, "answered_by_name": "Site person"}}
 
 
+class OneBandIsOneQuestion(unittest.TestCase):
+    def styles(self, *areas):
+        from lib import plan_hatch_meaning as H
+        return len(H.questions(settle([], list(areas))))
+
+    def test_the_pieces_of_one_band_are_one_style_and_another_band_is_not(self):
+        for deg in (0.0, 5.3, 37.0, 90.0):
+            c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+            at = lambda x, y, w: bar(500 + x * c - y * s, 400 + x * s + y * c, w, 12, deg)      # noqa: E731
+            with self.subTest(deg=deg):
+                self.assertEqual(self.styles(area(at(0, 0, 120), step=5.5), area(at(180, 0, 40), step=2.5)), 1)
+                self.assertEqual(self.styles(area(at(0, 0, 120), step=5.5), area(at(180, 90, 40), step=2.5)), 2)      # beside it, not in line
+                self.assertEqual(self.styles(area(at(0, 0, 120), step=5.5), area(at(180, 0, 40), step=2.5, tone="black")), 2)
+
+
 class TheSheetBelowNamesIt(unittest.TestCase):
     def test_a_dashed_hatched_band_on_a_wall_of_the_floor_below_is_that_wall(self):
         for deg in (0, 5, 30, 90, 117):
@@ -253,7 +268,7 @@ class TheLegendNamesIt(unittest.TestCase):
             self.assertEqual(H.questions(g, legend=said)[0]["legend"]["page_id"], "n")
 
     def test_another_look_is_not_this_hatching(self):
-        for kw in ({"tone": "black"}, {"step": 2.0}, {"style": SOLID}):
+        for kw in ({"tone": "black"}, {"step": 2.0}, {"step": 9.0}, {"style": SOLID}):      # (9 points is still "usual": it is not this sample's 5)
             with self.subTest(**kw):
                 _g, said = self.legend(legend_page(swatch(200, 100, 60, 14, words="INDICATES WALL BELOW")), [area(bar(500, 380, 200, 12), **kw)])
                 self.assertEqual(said, {})

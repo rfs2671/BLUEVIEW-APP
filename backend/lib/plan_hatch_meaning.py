@@ -42,6 +42,9 @@ SHOWN = 3
 
 
 # ---- the style
+#: a legend's sample has its lines at the plan's spacing, or nearly (the larger over the smaller)
+STEP_LIKE = 1.5
+
 
 def hatched(a: dict) -> bool:
     return "hatching" in str(a.get("style") or "")
@@ -162,6 +165,26 @@ def _band(a: dict):
     return p, u, (-u[1], u[0]), e[i], e[(i + 1) % 4]
 
 
+def _runs_on(areas: Sequence[dict], ppi: float) -> List[dict]:
+    """A band broken by columns is one band: its pieces, drawn alike and in one line, have the line spacing of the longest. (A short
+    piece that a second hatching lies on looks closer than it is, and would be asked about again.)"""
+    out = list(areas)
+    by: Dict[Tuple, List[Tuple[float, int, Any]]] = defaultdict(list)
+    for i, a in enumerate(areas):
+        b = _band(a) if ppi and hatched(a) and a.get("step_pt") is not None else None
+        if b is not None:
+            by[(a.get("style"), a.get("tone"))].append((b[3], i, b))
+    for same in by.values():
+        same.sort(key=lambda x: (-x[0], x[1]))
+        for n, (_L, i, (p, u, _n, _l, _t)) in enumerate(same):
+            for _M, j, (q, v, _m, _k, _s) in same[:n]:
+                faces = [[(x - q[0][0]) * -v[1] + (y - q[0][1]) * v[0] for x, y in r] for r in (p, q)]
+                if abs(u[0] * v[1] - u[1] * v[0]) <= 0.02 and min(abs(f(faces[0]) - f(faces[1])) for f in (min, max)) <= FACE_IN * ppi:
+                    out[i] = dict(areas[i], step_pt=out[j]["step_pt"])
+                    break
+    return out
+
+
 def _is_column(L: float, t: float, ppi: float) -> bool:
     return L <= COLUMN_MAX_IN * ppi and L <= COLUMN_ASPECT * t
 
@@ -229,7 +252,7 @@ def settle(structure: Sequence[dict], skips: Sequence[dict], legend: Optional[Di
         k = (pr.get("track"), _pid(pr.get("s_sheet")))
         ppi = float(pr.get("ppi") or 0.0)
         kept, named = [], []
-        for a in pr.get("areas") or []:
+        for a in _runs_on(pr.get("areas") or [], ppi):
             if not hatched(a) or not ppi or _band(a) is None:
                 kept.append(a)
                 continue
@@ -376,9 +399,11 @@ def legend_of(settled: Dict[str, Any], pages: Sequence[dict], open_page: Callabl
     sheets print. `says` is None where the words are not understood; two swatches of one style that say two things say nothing."""
     from lib import plan_sheet_kind as K
     want: Dict[Any, Dict[Tuple, str]] = defaultdict(dict)
+    steps: Dict[str, List[float]] = defaultdict(list)
     on: Dict[Any, List[str]] = defaultdict(list)
     for pr, a in settled.get("open") or ():
         want[pr.get("track")][tuple(style_key(a).split("|"))] = style_id(pr.get("track"), a)
+        steps[style_id(pr.get("track"), a)].append(float(a.get("step_pt") or 0.0))
         on[pr.get("track")].append(_pid(pr.get("s_sheet")))
     out: Dict[str, dict] = {}
     for track, styles in want.items():
@@ -392,6 +417,9 @@ def legend_of(settled: Dict[str, Any], pages: Sequence[dict], open_page: Callabl
                     continue
                 for s in swatches(pg):
                     sid = styles.get(tuple(style_key(s).split("|")))
+                    # lines twice as close as on the plan are another hatching's
+                    if sid and not any(max(v, s["step_pt"]) <= STEP_LIKE * min(v, s["step_pt"]) for v in steps[sid]):
+                        continue
                     words = _words_beside(pg, s["box"], read) if sid else ""
                     if re.search(r"[A-Za-z]{3}", words):
                         found[sid].append({"says": legend_means(words), "words": words[:120], "sheet": _no(p), "page_id": _pid(p), "box": s["box"]})
