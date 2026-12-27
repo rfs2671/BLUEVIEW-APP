@@ -223,8 +223,9 @@ class NotFixtures(unittest.TestCase):
         arch = plan([("PROPOSED 2ND FLOOR PLAN", 1500, {"BATHROOM": 3}, 300)])
         rows = run([pagedict("P-302.00", "PLUMBING - 2ND FLOOR PLAN"), pagedict("A-102.00", "PROPOSED 2ND FLOOR PLAN", 2)],
                    {"P-302.00": p, "A-102.00": arch})
-        marks = {r["mark"] for r in rows}
+        marks = {r["mark"] for r in rows if r["status"] == "counted"}
         self.assertEqual(marks, {"WC"}, f"only the water closet is counted, got {marks}")
+        self.assertIn("5 WD tags", " ".join(r["refused"] for r in refused(rows, "WD")), "the hook-ups are listed by name, not dropped")
 
 
 class DrawnTwice(unittest.TestCase):
