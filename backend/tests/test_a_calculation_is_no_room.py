@@ -64,7 +64,9 @@ def test_a_figure_in_a_calculation_is_never_a_room(seed):
     boxes = label(name + (r.choice(["", ":"]) if " " in name else ""), f"{fig} {unit} {calc}", x, y, h)
     counted, left = read(boxes)
     assert counted == []
-    assert len(left) == 1 and left[0]["left_out"] == "calculation" and "calculation" in left[0]["why"]
+    # the figure, and the second one of a calculation that prints two ("300 SF > 280 SF")
+    assert left and fig in [r["printed"] for r in left] and len(left) <= 2
+    assert all(r["left_out"] == "calculation" and "calculation" in r["why"] for r in left), [r["why"] for r in left]
 
 
 @pytest.mark.parametrize("beside", [
@@ -78,7 +80,8 @@ def test_a_room_beside_a_slash_or_a_sentence_still_counts(name, beside):
 
 def test_the_areas_own_sum_is_still_the_rooms_area():
     counted, left = read(label("BEDROOM", "10' x 12' = 120 SF", 200, 200))
-    assert [r["printed"] for r in counted if r["printed"]] in ([120.0], []) and left == []
+    # counted, or listed with its reason: never neither
+    assert [r["printed"] for r in counted + left if r["printed"]] == [120.0]
 
 
 @pytest.mark.parametrize("name", ["APT #1:", "APT 4A", "APT 4-B UPPER", "UNIT 3", "2 BEDROOM UNIT", "2ND FLOOR", "PENTHOUSE",

@@ -472,7 +472,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return "no column of marks could be read in this schedule, so its items are not counted by it"
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
-        (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
+        (r"^not stated: a figure", "the room name printed with the figure could not be read"),
         (r"^not counted as a room: ", re.sub(r"^not counted as a room: ", "", raw, flags=re.I).rstrip(".")),
         (r"^printed (on|in) the", "the area is printed on the drawing and was not measured (listed under the printed room areas)"),
         (r"tag names no wall|leader reaches no wall", "a wall-type tag on the drawing names no wall that was measured"),
@@ -1883,7 +1883,7 @@ def area_words(t: Dict[str, Any]) -> str:
     out = f"{t['rooms']:,} of {total:,} printed areas counted, {round(t['sf']):,} sq ft in all, as printed on the drawings (not measured)"
     gone = []
     if t["unread"]:
-        gone.append(f"{t['unread']} whose room name could not be read whole")
+        gone.append(f"{t['unread']} whose room name could not be read")
     if t["disagree"]:
         gone.append(f"{t['disagree']} where the plan and the apartment table print different areas")
     return out + (f". Left out: {' and '.join(gone)}" if gone else "") + not_rooms_words(t.get("not_room", 0))
@@ -1894,7 +1894,7 @@ def not_rooms_words(n: int) -> str:
     if not n:
         return ""
     return (f". {n} more printed figure{' is' if n == 1 else 's are'} not {'a room of its' if n == 1 else 'rooms of their'} own (a number in a "
-            f"calculation or a limit, a whole apartment or floor, or a room printed again) and {'is' if n == 1 else 'are'} listed, not counted")
+            f"calculation, a limit or a line of text, a whole apartment or floor, or a room printed again) and {'is' if n == 1 else 'are'} listed, not counted")
 
 
 def _not_counted_name(r: "Item") -> str:
