@@ -1337,6 +1337,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
+        if (a.get("payload") or {}).get("left_out"):
+            refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],
+                        f"it is no room's label: {(a.get('payload') or {}).get('why')}", "area")
+            continue
         if "Light & Air table" in ((a.get("payload") or {}).get("stated_by") or ()):
             # a figure read from the apartment table: its box is the table row, not the room - never drawn there
             refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],

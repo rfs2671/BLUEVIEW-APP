@@ -135,8 +135,10 @@ def test_stated_only_names_rooms_and_skips_table_cells():
     class P:
         directed_word_boxes = (_wb("LIVING ROOM 178.53 SF", 10) + _wb("TOTAL WINDOW 102 SF", 10, y=300))
     got = plan_areas.stated_only(P(), "no room map")
-    assert [(r["name"], r["printed"], r["status"], r["computed"]) for r in got] == \
+    assert [(r["name"], r["printed"], r["status"], r["computed"]) for r in got if not r.get("left_out")] == \
         [("LIVING ROOM", 178.53, "refused", None)]
+    # the window total is no room: never counted, and listed with its reason instead of dropped in silence
+    assert [(r["printed"], r["left_out"]) for r in got if r.get("left_out")] == [(102.0, "note")]
 
 
 # Baily's live index: A-1xx.yy plans, mechanical plans numbered M-3xx.yy whose

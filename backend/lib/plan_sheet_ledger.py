@@ -724,6 +724,10 @@ def read(pages: Iterable[dict], tracks: Optional[Sequence[Tuple[str, List[dict]]
         if not title:
             if _not_read(p):
                 put(p, NAMED, "the page could not be read", "failed")
+            elif status == tb.CONFLICT and k in fixtures and k not in stacks:
+                # the fixture step reads it: its titles differ in words and name the same floors (plan_plumbing_fixtures.agreed_title)
+                put(p, USED, "the plumbing plan, its fixtures counted by the floor each drawing on it is titled for, but its pipe stacks are "
+                             "not counted: its titles are worded differently", "one_step").update(never_counted=frozenset("P"), only="stacks")
             elif status == tb.CONFLICT:
                 aside = _aside_by_every_name(p)
                 put(p, ASIDE if aside else NAMED, aside or _conflict(p), None if aside else "conflict")

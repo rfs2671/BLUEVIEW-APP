@@ -70649,7 +70649,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             progress.server_stage("plumbing")
         try:
             _t_plumbing = _time.monotonic()
-            plumbing = (await asyncio.to_thread(_plumbing.run_plumbing, by_track, shown()))["rows"]
+            plumbing = (await asyncio.to_thread(_plumbing.run_plumbing, _plumbing.with_title_sources(by_track, tracks), shown()))["rows"]
             logger.info("plan plumbing %s: %d rows in %.1fs", pid, len(plumbing), _time.monotonic() - _t_plumbing)
         except Exception as e:
             logger.exception("plan plumbing %s failed: %r", pid, e)
