@@ -302,7 +302,7 @@ async function runHandler({ mode }) {
     // declared client ceiling. LIFTED OUT OF THE REAL FILE, not retyped —
     // a hardcoded copy here would keep passing after the shipped value
     // changed, which is the drift this whole extraction style exists to stop.
-    `let oshaImage = null; let oshaData = null; let projectId = 'p_test';
+    `let oshaImage = null; let oshaData = null; let projectId = 'p_test'; let tagId = 't_test';
      let ocrAttempts = 0; let ocrLastFailureReason = null;
      ${(src.match(/const CARD_UPLOAD_TIMEOUT_MS = \d+;/) || [
       'throw new Error("CARD_UPLOAD_TIMEOUT_MS is gone from checkin.html");',

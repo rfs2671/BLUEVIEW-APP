@@ -20,9 +20,8 @@ worker standing at a gate feels immediately:
 Also pinned here, because both are load-bearing at the gate:
   • `safety_orientations` is GONE from the response (the page no longer
     needs the history, so it no longer receives it);
-  • `osha_number` is still the REAL value, not a boolean — checkin.html
-    forwards it straight back into the register-and-checkin payload for
-    returning workers, so a boolean there would corrupt the check-in;
+  • `osha_number` does NOT leave the server: the page only sent it back,
+    and register-and-checkin reads the stored one when none is sent;
   • a genuine returning worker NEVER gets found: false, whatever else is
     missing from the request. found: false sends him through full
     re-registration including re-photographing his OSHA card.
@@ -156,6 +155,7 @@ def _pair(worker_id, project_id, trade, company):
 def _mk_db(worker=None, pairs=None):
     db = _FakeDb()
     db._c["workers"] = _CannedCollection(worker)
+    db._c["nfc_tags"] = _CannedCollection({"tag_id": "t1", "status": "active"})
     for p in (pairs or []):
         db.pairs.docs.append(dict(p))
     return db
@@ -164,7 +164,7 @@ def _mk_db(worker=None, pairs=None):
 def _lookup(db, body):
     with patch.object(server, "db", db):
         return TestClient(server.app).post(
-            "/api/checkin/lookup-worker", json=body,
+            "/api/checkin/lookup-worker", json={"tag_id": "t1", **body},
         )
 
 
@@ -185,18 +185,15 @@ class PairingNeedsProjectIdTest(unittest.TestCase):
         self.assertEqual(body["company"], "Acme Co")
 
     def test_the_same_pairing_is_unreachable_without_project_id(self):
-        """The live regression, stated as a test: identical worker,
-        identical stored pairing, request missing project_id — and the
-        worker comes back with no trade, which the gate page reads as
-        "not on this project's roster" and re-prompts him for."""
+        """Identical worker, identical stored pairing, request missing
+        project_id: refused, since a gate always knows its project."""
         db = _mk_db(
             worker=dict(_WORKER),
             pairs=[_pair("w1", "projA", "Carpenter", "Acme Co")],
         )
-        body = _lookup(db, {"phone": _PHONE}).json()
-        self.assertTrue(body["found"])
-        self.assertIsNone(body["trade"])
-        self.assertIsNone(body["company"])
+        r = _lookup(db, {"phone": _PHONE})
+        self.assertEqual(r.status_code, 404)
+        self.assertNotIn("Carpenter", r.text)
 
     def test_another_projects_pairing_is_never_borrowed(self):
         db = _mk_db(
@@ -236,11 +233,10 @@ class OrientedOnThisProjectTest(unittest.TestCase):
         ).json()
         self.assertIs(body["oriented_on_this_project"], False)
 
-    def test_it_is_false_when_the_request_names_no_project(self):
-        """No project named means no project to be oriented ON. Fail
-        closed: the cost is a repeated orientation, not a missing one."""
-        body = _lookup(self._db(), {"phone": _PHONE}).json()
-        self.assertIs(body["oriented_on_this_project"], False)
+    def test_a_request_that_names_no_project_is_never_told_he_is_oriented(self):
+        r = _lookup(self._db(), {"phone": _PHONE})
+        self.assertEqual(r.status_code, 404)
+        self.assertNotIn("oriented_on_this_project", r.json())
 
     def test_it_is_false_when_the_worker_has_no_orientations_at_all(self):
         db = _mk_db(worker=dict(_WORKER))
@@ -259,13 +255,13 @@ class ResponseShapeTest(unittest.TestCase):
         body = _lookup(db, {"phone": _PHONE, "project_id": "projA"}).json()
         self.assertNotIn("safety_orientations", body)
 
-    def test_osha_number_is_still_the_real_value_not_a_boolean(self):
-        """checkin.html forwards this straight into the
-        register-and-checkin payload for a returning worker
-        (checkin.html:1142). A boolean here corrupts the check-in."""
+    def test_the_card_number_does_not_leave_the_server(self):
+        """The page is told the last four, and never submits them:
+        register-and-checkin keeps the stored number when none is sent."""
         db = _mk_db(worker=dict(_WORKER, osha_number="OSHA-9"))
         body = _lookup(db, {"phone": _PHONE, "project_id": "projA"}).json()
-        self.assertEqual(body["osha_number"], "OSHA-9")
+        self.assertNotIn("osha_number", body)
+        self.assertEqual(body["card_last4"], "HA-9")
 
     def test_a_returning_worker_is_never_answered_found_false(self):
         """found: false sends him through FULL re-registration, OSHA card
@@ -274,7 +270,6 @@ class ResponseShapeTest(unittest.TestCase):
         degrade into "we do not know this person"."""
         db = _mk_db(worker=dict(_WORKER))
         for req in (
-            {"phone": _PHONE},
             {"phone": _PHONE, "project_id": "projA"},
             {"phone": _PHONE, "project_id": "unknown-project"},
         ):
@@ -283,6 +278,12 @@ class ResponseShapeTest(unittest.TestCase):
                 self.assertTrue(body["found"])
                 self.assertEqual(body["worker_id"], "w1")
                 self.assertEqual(body["name"], "Jane Worker")
+
+    def test_a_request_with_no_project_is_refused_not_answered_unknown(self):
+        """The page keeps the saved identity on an error, and retires it on
+        found: false."""
+        r = _lookup(_mk_db(worker=dict(_WORKER)), {"phone": _PHONE})
+        self.assertEqual(r.status_code, 404)
 
     def test_an_unknown_phone_still_gets_found_false(self):
         db = _mk_db(worker=None)
