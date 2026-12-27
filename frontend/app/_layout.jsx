@@ -23,6 +23,7 @@ import { setupPhotoRecovery } from '../src/utils/photoRecovery';
 import { setupSiteManifestSync, syncSiteManifest } from '../src/utils/siteManifestStore';
 import { awaitQuiet } from '../src/utils/syncPriority';
 import { setupAdminPlanPrefetch } from '../src/utils/adminPlanPrefetch';
+import { insideApp } from '../src/utils/buildingInApp';
 import { semantic, withAlpha } from '../src/styles/semanticColors';
 import { useIsDesktop } from '../src/hooks/useIsDesktop';
 import DesktopShell from '../src/components/DesktopShell';
@@ -383,6 +384,7 @@ function AdminPlanPrefetch() {
     //
     // NOT WHILE THE APP IS OPENING. It asks for every project and then a file list for each one, and those requests and
     // the work of keeping their answers used to run beside the first screen's own. It waits until that is done.
+    if (insideApp()) return undefined;      // the building's page in the phone app: the app itself keeps the drawings
     let stop;
     const later = setTimeout(() => { stop = setupAdminPlanPrefetch(() => enabled); }, PLAN_PREFETCH_AFTER_MS);
     return () => { clearTimeout(later); if (typeof stop === 'function') stop(); };

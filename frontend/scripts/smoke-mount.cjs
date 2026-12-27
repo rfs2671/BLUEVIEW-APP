@@ -267,6 +267,9 @@ const ROUTES = [
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
   '/projects/p1/plan-tools?pt=noslab_walls',
   '/projects/p1/plan-tools?pt=noslab_retry',
+  // THE PHONE: a short menu that fits one screen, each line a page of its own with Back; and the building alone, as the phone app shows it.
+  '/projects/p1/plan-tools?pt=phone',
+  '/projects/p1/plan-tools?only=3d&set=filed&pt=phone',
   // THE SLEEVE DRAWING: the picture of a floor first, the hole size picked once, what an engineer must decide, the numbered pipe ends, the files.
   '/projects/p1/plan-tools?pt=sleeves',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
@@ -777,6 +780,50 @@ async function slabAskChecks(page, errors, tag, whyText) {
 //
 // Roy: on his phone the screen is "broken and unpleasant to use". Each property below is one thing a thumb notices; each
 // was measured FAILING before the fix (see the PR) and passes after. A run at 1280 wide skips them.
+// Roy on his phone, 2026-12-27: "horrible", "extremely tedious and unclear with way too much scrolling". The page was every result under
+// the other, open. Now: the whole menu is on the first screen, a line opens a page of its own, and Back is always there.
+async function phoneMenuChecks(page, errors, theme) {
+  const tag = `the phone's menu [${theme}]`;
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `phone-${name}-${theme}.png`) }); };
+  const row = (t) => page.getByRole('button', { name: new RegExp(`^${t}(\\. |$)`) }).first();
+  const has = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const rows = [['Quantities', 'Download Excel', 'quantities'], ['Problems to check', 'Download this list (Excel)', 'problems'], ['Drawings that disagree', 'See it on the drawing', 'disagree'],
+    ['Drawing files', 'Add or change files', 'files'], ['3D building', '', '3d']];
+  await has('Drawings that disagree');
+  await page.waitForTimeout(500);
+  await shot('menu');
+  const vh = page.viewportSize().height;
+  for (const t of ['Quantities', '3D building', 'Problems to check', 'Sleeve drawing']) {
+    const b = await row(t).boundingBox().catch(() => null);
+    if (!b || b.y < 0 || b.y + b.height > vh) errors.push(`${tag}: "${t}" is not on the first screen: ${JSON.stringify(b)}`);
+  }
+  const tall = await page.evaluate(() => Math.max(...[...document.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY)).map((e) => e.scrollHeight), 0));
+  if (tall > vh * 1.35) errors.push(`${tag}: the menu is ${tall} points long on a ${vh} point screen`);
+  if (await page.evaluate(() => !!document.querySelector('[data-testid="model-canvas"]'))) errors.push(`${tag}: the 3D building loaded before anybody opened it`);
+  for (const [t, w, name] of rows) {
+    await row(t).click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not open ${t}`));
+    if (w) await has(w);
+    else await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 20000 }).catch(() => errors.push(`${tag}: no 3D picture after ${t} was tapped`));
+    await page.waitForTimeout(w ? 400 : 2500);
+    await shot(name);
+    const at = await page.evaluate((x) => ({ head: [...document.querySelectorAll('[role="heading"],h1,h2')].some((e) => e.textContent === x && e.getBoundingClientRect().top < 80), menu: /Sleeve drawing/.test(document.body.innerText || '') }), t);
+    if (!at.head) errors.push(`${tag}: the page of "${t}" does not say its name at the top`);
+    if (at.menu) errors.push(`${tag}: the menu is still under the page of "${t}"`);
+    await page.getByRole('button', { name: 'Back', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: no Back on ${t}`));
+    await has('Sleeve drawing');
+  }
+}
+
+// What the phone app's web view shows: the building, and none of the page around it.
+async function buildingAloneChecks(page, errors, theme) {
+  await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 25000 }).catch(() => errors.push('the building alone: no 3D picture'));
+  await page.waitForTimeout(2500);
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `building-alone-${theme}.png`) });
+  const t = await page.evaluate(() => document.body.innerText || '');
+  for (const w of ['Quantities', 'Drawing files', 'Problems to check']) if (t.includes(w)) errors.push(`the building alone: the page around it is there too ("${w}")`);
+  if (await page.getByRole('button', { name: 'Back', exact: true }).count()) errors.push('the building alone: a second Back button inside the app');
+}
+
 async function phoneChecks(page, route, errors) {
   const a = await page.evaluate(() => {
     const out = { overflow: document.documentElement.scrollWidth - window.innerWidth, small: [], tiny: [], clipped: [] };
@@ -808,22 +855,6 @@ async function phoneChecks(page, route, errors) {
     const b = await page.getByRole('button', { name: /^Read the drawings/ }).first().boundingBox();
     const vh = page.viewportSize().height;
     if (!b || b.y < 0 || b.y + b.height > vh) errors.push(`phone: "Read the drawings" is not fully on the first screen: ${JSON.stringify(b)}`);
-  }
-  if (route === '/projects/p1/plan-tools') {
-    // The opened 3D building sits right under its card (not pages away), can be closed there, and does not trap the page scroll.
-    const g = await page.evaluate(() => {
-      const els = [...document.querySelectorAll('*')];
-      const leaf = (t) => els.find((e) => e.children.length === 0 && (e.textContent || '').trim() === t && e.getBoundingClientRect().height > 0);
-      const tile = leaf('Close the 3D building'); const head = leaf('The building');
-      const cv = document.querySelector('[data-testid="model-canvas"]');
-      const close = els.find((e) => e.getAttribute('role') === 'button' && (e.getAttribute('aria-label') || '') === 'Close' && e.getBoundingClientRect().height > 0);
-      return { tileBottom: tile ? tile.getBoundingClientRect().bottom : null, headTop: head ? head.getBoundingClientRect().top : null,
-               touch: cv ? getComputedStyle(cv).touchAction : null, close: !!close };
-    });
-    if (g.tileBottom == null || g.headTop == null) errors.push('phone: could not find the 3D card and its opened panel');
-    else if (g.headTop - g.tileBottom > 200) errors.push(`phone: the opened 3D building is ${Math.round(g.headTop - g.tileBottom)}px below its card (want under 200)`);
-    if (!g.close) errors.push('phone: the opened 3D building has no Close button');
-    if (g.touch !== 'pan-y') errors.push(`phone: the 3D picture traps the page scroll on a touch screen (touch-action: ${g.touch})`);
   }
 }
 
@@ -1603,7 +1634,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         // The no-slab-question checks are a phone's: LOAD at phone width. Resizing a loaded desktop page across 1024 swaps
         // the app's shell, which mounts the screen again and reads everything again, so a check made right after the
         // resize saw the old page go and the new one not there yet.
-        if (/plan-tools\?pt=noslab/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
+        if (/plan-tools\?(pt=noslab|pt=phone|only=3d)/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
         await page.waitForTimeout(1800);
         const boundary = await page.evaluate(() => {
@@ -2528,7 +2559,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await says('kept', 'Sizes that were chosen');
           seen.size = null;
         }
-        if (route === '/projects/p1/plan-tools?pt=stale') {
+        if (!PHONE && route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
           const t = await page.evaluate(() => document.body.innerText || '');
           if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
@@ -2537,7 +2568,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // (that they can NOT be worked out for a floor is said, with the way to see why)
           if (/floor height|square feet/i.test(t.replace(/Wall square feet can't be worked out for \d+ floors?/, ''))) errors.push('the screen must not offer a floor height or square feet');
         }
-        if (route === '/projects/p1/plan-tools?pt=baily') {
+        if (!PHONE && route === '/projects/p1/plan-tools?pt=baily') {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);
           await page.waitForTimeout(800);
           const t = await page.evaluate(() => document.body.innerText || '');
@@ -2552,7 +2583,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-tools?pt=problems') {
+        if (!PHONE && route === '/projects/p1/plan-tools?pt=problems') {
           const long = PLAN_TOOLS.clash_long;
           // the list is of the city-filed set; on the other set the card must not say that nothing was found
           await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
@@ -2636,7 +2667,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${ptState}-${theme}.png`), fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-tools') {
+        if (!PHONE && route === '/projects/p1/plan-tools') {
           // The questions line comes from its own request and can arrive after the drawings' date: wait for every
           // line that is asserted, not for one of them.
           await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), [...PLAN_TOOLS_MUST_SHOW, ...PLAN_TOOLS_DISAGREE_MUST_SHOW], { timeout: 20000 }).catch(() => null);
@@ -2691,7 +2722,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         // A PARTIAL LIST'S WARNING COMES BEFORE ITS DOWNLOADS, at every width: nobody orders from a partial list unread.
-        if (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily') {
+        if (!PHONE && (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily')) {
           const w = await page.evaluate(() => {
             const els = [...document.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().height > 0);
             const warn = els.filter((e) => /^(Part of this could be counted|Nothing could be counted from these drawings yet)/.test((e.innerText || '').trim()) && e.children.length <= 2)
@@ -2722,6 +2753,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
+        if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
+        if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {

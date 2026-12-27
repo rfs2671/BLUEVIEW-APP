@@ -120,7 +120,7 @@ ok(/selected=\{tour\.state === 'paused'\}/.test(web) && /variant=\{tour\.state =
 ok(/userAct\(\{ type: 'floor', level: f \}\)/.test(web) && /const userAct = \(action, opts\) => \{ if \(tourRef\.current\) endTour\(false\)/.test(web), 'any ordinary button ends the tour first');
 ok(/clearInterval\(tourRef\.current\.timer\)/.test(web), 'the tour clock is stopped when the viewer goes away');
 const native = read('src/components/ModelViewer.jsx');
-ok(/take the tour/.test(native) && /web browser/.test(native), 'the phone-app version says the tour is in the web browser');
+ok(/buildingUrl\(projectId, \{ set, level \}\)/.test(native) && /<WebView/.test(native), 'the phone app shows the same building page, so the tour is there too');
 
 // the camera does not drift: no pan to the marker, no close-up; the floor stays solid during its stair step
 ok(!/focus|recentre/.test(scene) && !/\bpan\b/.test(scene.replace(/\/\/[^\n]*/g, '')) && !/\bpan\b|recentre/.test(web.replace(/\/\/[^\n]*/g, '')), 'the viewer has no camera aimed at the marker: the building stays where the floor is framed');
