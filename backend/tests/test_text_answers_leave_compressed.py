@@ -163,8 +163,13 @@ class TheServerUsesIt(unittest.TestCase):
         self.assertIs(classes[1], JsonGzipMiddleware)
 
     def test_a_real_answer_from_the_real_app(self):
-        """/openapi.json: public, large, and touches no database."""
-        status, head, body = ask("/openapi.json", app=server.app)
+        """The route map: large, and touches no database. It is not served to
+        the public, so it is mounted for this one answer."""
+        server.app.add_api_route("/_test_openapi", server.app.openapi, include_in_schema=False)
+        try:
+            status, head, body = ask("/_test_openapi", app=server.app)
+        finally:
+            server.app.router.routes.pop()
         self.assertEqual((status, head.get("content-encoding")), (200, "gzip"))
         self.assertIn("/api/logbooks/project/{project_id}", json.loads(gzip.decompress(body))["paths"])
 

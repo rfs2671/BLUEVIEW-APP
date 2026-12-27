@@ -1378,7 +1378,16 @@ def _sentry_set_user_context(user: dict) -> None:
         pass
 
 
-app = FastAPI(title="Levelog API", version="2.0.0")
+# NO PUBLIC ROUTE MAP. /docs, /redoc and /openapi.json described every route,
+# the operator's included, to anyone who asked. API_DOCS=1 turns them on for a
+# local run; `app.openapi()` still works for tests.
+_API_DOCS = os.environ.get("API_DOCS") == "1"
+app = FastAPI(
+    title="Levelog API", version="2.0.0",
+    openapi_url="/openapi.json" if _API_DOCS else None,
+    docs_url="/docs" if _API_DOCS else None,
+    redoc_url="/redoc" if _API_DOCS else None,
+)
 
 ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "").split(",") if os.environ.get("ALLOWED_ORIGINS") else [
     "https://levelog.com",
@@ -1898,6 +1907,9 @@ class CountingCORSMiddleware(CORSMiddleware):
 # TEXT ANSWERS LEAVE COMPRESSED -- see lib/json_gzip.py. Registered here so it
 # sits just INSIDE CORS (which must stay outermost, see below) and outside
 # everything that writes a body.
+from lib.response_headers import ResponseHeadersMiddleware  # noqa: E402
+app.add_middleware(ResponseHeadersMiddleware, frame_origins=ALLOWED_ORIGINS)
+
 from lib.json_gzip import JsonGzipMiddleware  # noqa: E402
 app.add_middleware(JsonGzipMiddleware)
 
@@ -2029,9 +2041,62 @@ class RateLimiter:
 auth_rate_limiter = RateLimiter(max_requests=10, window_seconds=60)  # 10 req/min per IP
 checkin_rate_limiter = RateLimiter(max_requests=30, window_seconds=60)  # 30 req/min per IP — shift start bursts
 
+
+def visitor_ip(request) -> str:
+    """The address Railway's edge saw. `request.client.host` is the edge
+    itself, the same for everyone, so a limit on it was one limit shared by
+    all users. Read by the function the other limits use: on 2026-12-26 a new
+    forged X-Forwarded-For on every request did not get past the live limit,
+    so the edge writes that header itself.
+
+    A request that came through www.levelog.com (every gate tag does) carries
+    Vercel's address here, not the worker's: never limit a gate route on it."""
+    from lib.rate_limits import _client_ip
+    return _client_ip(request) if request else "unknown"
+
+
+# WRONG PASSWORDS PER ACCOUNT, whatever addresses they come from. Both windows
+# slide: 10 in 15 minutes, and 50 in a day so that waiting out the first one
+# is not a way to keep guessing. Unknown emails are counted the same way, so
+# the answer never says whether an account exists.
+#
+# An address that signed in to THIS account in the last 24 hours is not held to
+# them, or anyone could keep a customer out by guessing badly. It has its own
+# limit instead: somebody on the same wifi gets 30 wrong passwords an hour.
+LOGIN_FAILURES_MAX = 10
+login_failure_limiter = RateLimiter(max_requests=LOGIN_FAILURES_MAX, window_seconds=15 * 60)
+login_failure_day_limiter = RateLimiter(max_requests=50, window_seconds=24 * 3600)
+login_known_failure_limiter = RateLimiter(max_requests=30, window_seconds=3600)
+_LOGIN_KNOWN_MAX = 5000
+_LOGIN_KNOWN_SECONDS = 24 * 3600
+_login_known_addresses: "OrderedDict[tuple, float]" = OrderedDict()
+
+
+def _login_must_wait(account: str, ip: str) -> bool:
+    seen = _login_known_addresses.get((account, ip))
+    if seen is not None and _time.time() - seen < _LOGIN_KNOWN_SECONDS:
+        limits = [(login_known_failure_limiter, f"{account}|{ip}")]
+    else:
+        limits = [(login_failure_limiter, account), (login_failure_day_limiter, account)]
+    return any(lim.recent(key) >= lim.max_requests for lim, key in limits)
+
+
+def _login_failed(account: str, ip: str) -> None:
+    login_failure_limiter.is_allowed(account)
+    login_failure_day_limiter.is_allowed(account)
+    login_known_failure_limiter.is_allowed(f"{account}|{ip}")
+
+
+def _login_worked(account: str, ip: str) -> None:
+    _login_known_addresses[(account, ip)] = _time.time()
+    _login_known_addresses.move_to_end((account, ip))
+    while len(_login_known_addresses) > _LOGIN_KNOWN_MAX:
+        _login_known_addresses.popitem(last=False)
+
+
 async def check_auth_rate_limit(request: Request):
-    """Dependency: rate limit login/register by client IP."""
-    client_ip = request.client.host if request.client else "unknown"
+    """Dependency: rate limit login/register by the visitor's address."""
+    client_ip = visitor_ip(request)
     if not auth_rate_limiter.is_allowed(client_ip):
         raise HTTPException(status_code=429, detail="Too many requests. Try again later.")
 
@@ -7391,6 +7456,16 @@ def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
 
+import functools  # noqa: E402
+import secrets  # noqa: E402
+
+
+@functools.lru_cache(maxsize=1)
+def _no_account_hash() -> str:
+    """A hash of nobody's password."""
+    return hash_password(secrets.token_hex(16))
+
+
 # ── THE PASSWORD RULE, IN ONE PLACE ────────────────────────────────────────
 #
 # Eight characters, at least one letter and at least one digit. That is the
@@ -10399,10 +10474,20 @@ async def _login_company_choices(accounts, email) -> list:
 @api_router.post("/auth/login",
                  response_model=Union[TokenResponse, CompanyChoiceResponse])
 async def login(credentials: UserLogin, request: Request = None, _rate=Depends(check_auth_rate_limit)):
+    _account, _ip = _email_norm(credentials.email)[:254], visitor_ip(request)
+    if _login_must_wait(_account, _ip):
+        raise HTTPException(status_code=429, detail="Too many requests. Try again later.")
     # Regular users first: every live account with this email (one per
     # company), and the ones this password opens. See the block above.
-    matched = [u for u in await _accounts_for_login(credentials.email)
+    accounts = await _accounts_for_login(credentials.email)
+    if not accounts:
+        # The same work as a real check: otherwise a quick answer says that
+        # no account has this email.
+        verify_password(credentials.password, _no_account_hash())
+    matched = [u for u in accounts
                if verify_password(credentials.password, u.get("password", ""))]
+    if matched:
+        _login_worked(_account, _ip)
     if len(matched) == 1:
         user = matched[0]
         token = create_token(
@@ -10421,6 +10506,7 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
     # Try site device login (username matches email field in login)
     device = await db.site_devices.find_one({"username": credentials.email, "is_active": True})
     if device and verify_password(credentials.password, device.get("password", "")):
+        _login_worked(_account, _ip)
         # Update last login
         await db.site_devices.update_one(
             {"_id": device["_id"]},
@@ -10444,6 +10530,7 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
         )
         return TokenResponse(token=token)
     
+    _login_failed(_account, _ip)
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
 
@@ -38198,6 +38285,13 @@ async def _probe_vision_model_at_boot():
 
 
 @api_router.get("/health")
+async def public_health():
+    """Up or not, for whoever asks. The findings are the operator's."""
+    body = await health_check()
+    return {"status": body["status"], "timestamp": body["timestamp"]}
+
+
+@api_router.get("/owner/health", dependencies=[Depends(require_operator_404)])
 async def health_check():
     """Up, and — separately — INDEX-COMPLETE.
 
