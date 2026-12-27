@@ -137,6 +137,37 @@ export function revisionOf(data, saved) {
 export function isStale(error) {
   return !!(error && error.response && error.response.status === 409);
 }
+/** The questions still to answer: `given` = { id: the mark of what was shown } of those answered on this screen a moment ago. */
+export const stillAsked = (questions, given) => (questions || []).filter((q) => !(given && given[q.id] !== undefined && given[q.id] === (q.shown || '')));
+
+/**
+ * SAVES STAND IN ONE LINE: each is sent when the one before it is in, so two quick taps never meet at the server. A second tap on what is being saved is the
+ * same tap. `onBusy([what])`; `onDone()`: all of them are in, or the screen was older than the drawing: fetch what is there now.
+ */
+export function saveLine({ onBusy, onDone }) {
+  let turn = Promise.resolve();
+  let busy = [];
+  let left = 0;
+  let fetchIt = false;
+  const save = (what, call, onWrong) => {
+    if (busy.includes(what)) return turn;
+    busy = [...busy, what];
+    left += 1;
+    onBusy(busy);
+    turn = turn.then(async () => {
+      try { await call(); fetchIt = true; } catch (e) {
+        if (isStale(e)) fetchIt = true;
+        if (onWrong) onWrong(e);
+      }
+      left -= 1;
+      if (!left && fetchIt) { fetchIt = false; try { await onDone(); } catch (_e) { /* the floor says itself that it did not come */ } }
+      busy = busy.filter((b) => b !== what);
+      onBusy(busy);
+    });
+    return turn;
+  };
+  return { save };
+}
 export function answeredLine(a) {
   const v = a.value;
   const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);

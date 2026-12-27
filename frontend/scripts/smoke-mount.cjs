@@ -262,6 +262,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=baily',
   // A long list of concrete places: the places of one sort are one line that opens, the rest is under "More places".
   '/projects/p1/plan-tools?pt=problems',
+  // ANSWERING THE PROBLEMS: "What is it?" under each picture, one tap, the next one opens, Undo, a whole line at once, no connection, somebody else first.
+  '/projects/p1/plan-tools?pt=answers',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
@@ -845,6 +847,7 @@ async function phoneChecks(page, route, errors) {
         if (r.right > window.innerWidth + 1 || r.left < -1) out.clipped.push(el.textContent.trim().slice(0, 30));
       }
       if (el.getAttribute('role') === 'button' || el.tagName === 'BUTTON') {
+        if (el.getAttribute('aria-label') === 'Settings') continue;      // the app's own corner button, on every screen: 44 points and 8 more around it (CornerSettings)
         if (r.width < 48 || r.height < 48) out.tiny.push(`${Math.round(r.width)}x${Math.round(r.height)} "${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30)}"`);
       }
     }
@@ -1026,13 +1029,188 @@ async function modelLookChecks(page, errors, phone, theme) {
 }
 
 // THE SLEEVE DRAWING: picture first, the hole size once, what the engineer decides, the numbered ends, the files, and never a word that says "build it".
+// THE PROBLEMS, ANSWERED: the invented long list, each place with the server's mark of what it showed.
+const marked = (i) => ({ ...i, shown: `mark-${i.id}`, engineer: i.status !== 'within_tolerance', ...(i.places ? { places: i.places.map(marked) } : {}) });
+const UNREAD = (id, what, why, crosses, key) => ({ id, what, why, crosses, track: PLAN_TOOLS.clash_long.items[0].track, level: null, picture_key: key,
+  crop: { page_id: 'pg1', sheet: 'A-1', box: [40, 155, 160, 245], tint_of: 'unread', tint: [[[60, 170], [140, 170], [140, 200], [60, 200]]], marks: crosses ? [[100, 200, 3]] : [], hits: [], member: [], runs: [] } });
+const ANSWER_LIST = { ...PLAN_TOOLS.clash_long, items: PLAN_TOOLS.clash_long.items.map(marked), not_checked: [...(PLAN_TOOLS.clash_long.not_checked || []),
+  UNREAD('unread-1', 'Check on site: floor 1, near STORAGE ROOM, plan A-1', 'A pipe goes through what looks like a hatched shape on S-1. The app does not know this drawing style: look at it on the structural plan, S-1. Crosses it on the drawing: gas pipe (P-1).', true,
+    'Yellow: the area the app could not read. Pink rings: the pipes or holes drawn at it.'),
+  UNREAD('unread-2', 'Diagonal hatching with dashed edges not checked as concrete: floor 1, plan A-1', 'Diagonal hatching with dashed edges (3 areas) was not checked as concrete.', false, 'Yellow: the area the app could not read.')].map((n) => (n.id ? marked(n) : n)) };
+
+async function problemAnswerChecks(page, errors, theme, phone) {
+  const tag = `answering the problems [${theme}${phone ? ', phone' : ''}]`;
+  const bad = (w) => errors.push(`${tag}: ${w}`);
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `answers-${name}-${theme}.png`) }); };
+  const text = () => page.evaluate(() => document.body.innerText || '');
+  const has = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 15000 }).then(() => true).catch(() => { bad(`never showed "${w}"`); return false; });
+  const button = (name) => page.getByRole('button', { name }).first();
+  const tap = (name) => button(name).click({ timeout: 8000 }).catch(() => bad(`could not tap ${name}`));
+  const track = ANSWER_LIST.items[0].track;
+  const total = ANSWER_LIST.items.filter((i) => i.track === track).reduce((n, i) => n + (i.places ? i.places.length : 1), 0)
+    + ANSWER_LIST.not_checked.filter((n) => n.id && n.crop && n.crosses && (!n.track || n.track === track)).reduce((n, p) => n + (p.places || 1), 0);
+  const sent = seen.problemAnswers.sent;
+  const came = async (f) => { for (let k = 0; k < 100 && !f(); k++) await page.waitForTimeout(100); return f(); };      // the screen says it at once, the server hears it in turn
+  if (phone) {
+    // come in as a person does, from the list of jobs: then the round settings button stands in the corner of these pages too
+    await page.goto(new URL('/projects', page.url()).href, { waitUntil: 'domcontentloaded' });
+    await page.getByText(PROJECT.name, { exact: true }).first().click({ timeout: 25000 }).catch(() => bad('no way in from the list of jobs'));
+    await page.getByText('Takeoff & Model', { exact: true }).first().click({ timeout: 25000 }).catch(() => bad('no way in from the page of the job'));
+    for (const [row, title] of [['Quantities', 'Quantities'], ['Drawings that disagree', 'Drawings that disagree'], ['Sleeve drawing', 'Sleeve drawing'], ['Drawing files', 'Drawing files'], ['3D building', '3D building'], ['Problems to check', 'Problems to check']]) {
+      await page.getByRole('button', { name: new RegExp(`^${row}(\\. |$)`) }).first().click({ timeout: 20000 }).catch(() => bad(`could not open ${row}`));
+      await page.waitForTimeout(700);
+      const top = await page.evaluate((t) => {
+        const seenBox = (e) => { const r = e.getBoundingClientRect(); return r.width && r.height && r.top < 120 ? r : null; };
+        const range = (e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect(); };
+        const head = [...document.querySelectorAll('[role="heading"],h1,h2')].filter((e) => e.textContent === t && seenBox(e))[0];
+        const gear = [...document.querySelectorAll('[aria-label="Settings"]')].map(seenBox).find(Boolean);
+        const back = [...document.querySelectorAll('[aria-label="Back"]')].map(seenBox).find(Boolean);
+        const h = head && range(head);
+        return { gear: !!gear, back: back && [back.left, back.right], head: h && [h.left, h.right], gearAt: gear && [gear.left, gear.right], cut: !!head && head.scrollHeight > head.clientHeight + 2 };
+      }, title);
+      if (!top.gear) bad(`${title}: the settings button is not there, so nothing was checked`);
+      else if (!top.head || !top.back || top.head[1] > top.gearAt[0] - 4 || top.head[0] < top.back[1] - 1 || top.cut) bad(`${title}: the title, Back and the settings button do not fit side by side: ${JSON.stringify(top)}`);
+      if (title === '3D building' || title === 'Drawings that disagree') await shot(`8-head-${title.slice(0, 2)}`);
+      await tap('Back');
+      await page.waitForTimeout(400);
+    }
+  }
+  await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+  await page.waitForTimeout(1200);
+  if (phone) await tap(/^Problems to check(\. |$)/);
+  await page.getByText('City-filed drawings', { exact: true }).first().click({ timeout: 8000 }).catch(() => bad('no way to the other drawings'));
+  await page.waitForTimeout(700);
+  if (!/of \d+ answered/.test(await text())) await tap(/^Problems to check(\. |$)/);
+  await has(`0 of ${total} answered`);
+  await page.waitForTimeout(400);
+  await shot('0-start');
+  if (phone) await tap('Answer them one by one');
+  await has('What is it?');
+  await page.waitForFunction(() => !!document.querySelector('[aria-label*="The plan at this place"] img'), null, { timeout: 15000 }).catch(() => bad('no picture over the question'));
+  await page.waitForTimeout(700);
+  if (!phone) await page.getByText('What is it?', { exact: true }).first().evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => null);      // a laptop opens the first one where it stands in the page
+  // the picture and all three answers are on the screen together: nobody scrolls between looking and answering
+  const seenAll = await page.evaluate(() => {
+    const at = (e) => e && e.getBoundingClientRect();
+    const pic = at(document.querySelector('[aria-label*="The plan at this place"]'));
+    const ks = ['Real problem', 'Not a problem', 'Ask the engineer'].map((w) => at([...document.querySelectorAll('[role="button"]')].find((b) => (b.getAttribute('aria-label') || '').startsWith(`${w}. `))));
+    return { pic: pic && [pic.top, pic.bottom], ks: ks.map((k) => k && [k.top, k.bottom, k.width]), vh: window.innerHeight };
+  });
+  await shot('1-question');
+  if (!seenAll.pic || seenAll.ks.some((k) => !k)) bad(`the picture or an answer is missing: ${JSON.stringify(seenAll)}`);
+  else if (seenAll.vh >= 780 && (seenAll.pic[0] < 0 || seenAll.ks.some((k) => k[1] > seenAll.vh))) bad(`the picture and its three answers do not fit one screen: ${JSON.stringify(seenAll)}`);
+  if (seenAll.ks.some((k) => k && (k[1] - k[0] < 48 || k[2] < 48))) bad(`an answer is too small for a thumb: ${JSON.stringify(seenAll.ks)}`);
+  // a quick double tap answers one place, not the next one too
+  await button(/^Not a problem\. /).dblclick({ timeout: 8000 }).catch(() => bad('could not tap Not a problem'));
+  await has('You said: Not a problem');
+  await has(`1 of ${total} answered`);
+  await page.waitForTimeout(900);
+  const t1 = await text();
+  if (sent.length !== 1 || sent[0].items.length !== 1 || sent[0].answer !== 'not_a_problem') bad(`a double tap sent ${JSON.stringify(sent.map((x) => [x.items.length, x.answer]))}`);
+  if (!t1.includes('The engineer still decides this.')) bad('"Not a problem" does not say that the engineer still decides');
+  if (!t1.includes(`${total - 1} to check, 1 answered`)) bad('the headline does not say both numbers');
+  if (!/What (is it|are these \d+ places)\?/.test(t1)) bad('the next open one did not open by itself');
+  await shot('2-answered');
+  const undoSeen = async () => {
+    const u = await button(/^Undo: /).boundingBox().catch(() => null);
+    if (!u || u.y < 68 || u.y > seenAll.vh) bad(`Undo is not on the screen after an answer: ${JSON.stringify(u)}`);
+  };
+  await undoSeen();
+  // the note: one line, may stay empty
+  await page.getByLabel(/^Why\? You can leave this empty/).first().fill('Old pipe').catch(() => bad('no line for a note'));
+  await tap(/^Save what you wrote$/);
+  if (!(await came(() => sent.some((x) => x.note === 'Old pipe' && x.answer === 'not_a_problem')))) bad('the note was not sent');
+  await tap(/^Undo: /);
+  await has(`0 of ${total} answered`);
+  if (!(await came(() => sent.some((x) => x.undo)))) bad('Undo was not sent');
+  await page.waitForTimeout(900);
+  // a line that holds several places: all of them with one tap
+  const line = ANSWER_LIST.items.find((i) => i.places && i.track === track && !i.more);
+  if (phone) await tap(/^Check on site \(\d+\)$/);
+  await page.waitForTimeout(500);
+  const isOpen = (await text()).includes(`What are these ${line.places.length} places?`);
+  if (!isOpen) await page.getByText(line.title, { exact: true }).first().click({ timeout: 8000 }).catch(() => bad(`could not open the line of ${line.places.length} places`));
+  await has(`What are these ${line.places.length} places?`);
+  await page.waitForTimeout(300);
+  await shot('3-many');
+  await tap(/^Ask the engineer\. /);
+  await has(`You said: Ask the engineer, for all ${line.places.length} places`);
+  await has(`${line.places.length} of ${total} answered`);
+  await page.waitForTimeout(900);
+  await came(() => sent[sent.length - 1].items.length === line.places.length);
+  if (sent[sent.length - 1].items.length !== line.places.length) bad(`one tap for a line of ${line.places.length} places sent ${sent[sent.length - 1].items.length}`);
+  await undoSeen();
+  await shot('4-many-answered');
+  // Back, and in again: the same place is open
+  const openNow = () => page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((b) => b.getAttribute('aria-label') || '').find((l) => l.startsWith('Real problem. ')) || '');
+  const was = await openNow();
+  await tap(phone ? 'Back' : 'Close');
+  await page.waitForTimeout(600);
+  await tap(/^Problems to check(\. |$)/);
+  await has(`${line.places.length} of ${total} answered`);
+  await page.waitForTimeout(700);
+  if (!was || (await openNow()) !== was) bad(`Back and in again opened "${await openNow()}" and not "${was}"`);
+  // no connection: said so, and the tap is kept and sent later
+  await page.context().setOffline(true);
+  const before = sent.length;
+  await tap(/^Real problem\. /);
+  await has('You are offline. Your answer is kept here');
+  await page.waitForTimeout(900);
+  await shot('5-offline');
+  if (sent.length !== before) bad('something was sent without a connection');
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => !(document.body.innerText || '').includes('You are offline'), null, { timeout: 20000 }).catch(() => bad('back online: it still says offline'));
+  await came(() => sent.length > before);
+  if (sent.length !== before + 1) bad(`back online ${sent.length - before} answers were sent, not 1`);
+  await page.waitForTimeout(900);
+  // somebody else was first
+  seen.problemAnswers.taken = true;
+  await tap(/^Real problem\. /);
+  await has('Ann Stub answered this just before you: Real problem.');
+  if ((await text()).includes('You said: ')) bad('an answer that came second is said as if it stood');
+  if ((await text()).split('Ann Stub answered').length !== 2) bad('one tap that came second is told more than once');
+  await page.waitForTimeout(900);
+  await shot('6-somebody-else');
+  await tap('Look at it');
+  await has('Ann Stub said: Real problem');
+  await page.waitForTimeout(700);
+  await shot('7-answered-list');
+  await tap(/^Change the answer\. /);
+  await page.waitForTimeout(300);
+  if (await page.getByRole('button', { name: /^Real problem\. / }).count() < 2) bad('an answered place cannot be changed');
+  const t9 = await text();
+  if (!/Answered \(\d+\)/.test(t9)) bad('no "Answered" section');
+  if (PLAN_TOOLS_NEVER.test(t9)) bad(`jargon: ${(t9.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+  if (/\bsafe\b/i.test(t9)) bad('it says that a place is safe');
+  // an area the app could not read is a place like any other: its picture, the same question, and one tap
+  const soft = (t) => new RegExp(t.replace(/[ -]/g, '[\\s\\u00a0\\u2011\\u2060-]+'));       // a drawing's number never breaks over two lines: its hyphen is another one
+  for (const [title, extra] of [['Floor 1, near STORAGE ROOM, plan A-1', 1], ['Diagonal hatching with dashed edges not checked as concrete: floor 1, plan A-1', 0]]) {
+    const had = sent.length;
+    const counted = Number((await text()).match(/(\d+) of \d+ answered/)[1]);
+    const row = page.getByRole('button', { name: soft(title.slice(0, 26)) }).first();
+    if (await row.getAttribute('aria-expanded', { timeout: 8000 }).catch(() => '') !== 'true') await row.click({ timeout: 8000 }).catch(() => bad(`could not open "${title}"`));
+    await page.waitForTimeout(900);
+    await shot(`9-unread-${extra}`);
+    const box = page.locator('[aria-label^="Not a problem. "]').filter({ visible: true });
+    let done = false;
+    for (let k = 0; k < await box.count(); k++) if (((await box.nth(k).getAttribute('aria-label')) || '').match(soft(title.slice(0, 26)))) { await box.nth(k).click(); done = true; break; }
+    if (!done) bad(`"${title}" has no answer buttons`);
+    await has('You said: Not a problem');
+    await has(`${counted + extra} of ${total} answered`);
+    await page.waitForTimeout(900);
+    await came(() => sent.length > had);
+    if (sent.length !== had + 1 || !/^unread-/.test(sent[sent.length - 1].items[0].id)) bad(`the answer to "${title}" was not sent`);
+  }
+  await has('1 answered)');
+}
+
 async function sleeveChecks(page, errors, theme, phone) {
   const tag = 'the sleeve drawing';
   const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
   const text = () => page.evaluate(() => document.body.innerText || '');
   const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
   const tap = (name) => page.getByRole('button', { name }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
-  await waits('Draft of 2 floors. Pick the hole size.');
+  if (!phone) await waits('Draft of 2 floors. Pick the hole size.');      // the phone's menu says the first sentence of it
   await tap(/^Sleeve drawing\./);
   await waits('How big should the holes be?');
   await waits(SLEEVES.no_rule.floors['2'].checked.text);                      // the floor with most of its pipes placed opens first
@@ -1048,7 +1226,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await tap(/The hole is 2 inches bigger than the pipe/);
   await waits('Hole size: the pipe size plus 2 inches');
   if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
-  await waits('Draft of 2 floors for the engineer');
+  if (!phone) await waits('Draft of 2 floors for the engineer');
   if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
   await tap(/^1st floor\./);
   await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
@@ -1503,6 +1681,32 @@ function apiHandler(req, res) {
   }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
+  // What people say of the problems list (backend lib/plan_clash_answers.py)
+  else if (/\/plan-clash\/answers(\?|$)/.test(url) && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const said = JSON.parse(raw || '{}');
+      seen.problemAnswers.sent.push(said);
+      const answers = {}; const conflicts = {};
+      for (const i of said.items) {
+        const was = seen.problemAnswers.kept[i.id];
+        if (seen.problemAnswers.taken) {
+          conflicts[i.id] = 'Ann Stub answered this just before you: Real problem. You can still change it.';
+          seen.problemAnswers.kept[i.id] = { rev: 1, answer: 'real_problem', words: 'Real problem', note: '', by: 'Ann Stub', role: 'Project Manager', day: 'Dec 27', mine: false, engineer: 'The engineer still decides this' };
+        } else {
+          seen.problemAnswers.kept[i.id] = { rev: i.rev + 1, answer: said.undo ? null : said.answer, note: said.note || (was && was.answer === said.answer ? was.note : ''), by: 'Stub Person', role: 'Admin', day: 'Dec 27', mine: true, engineer: 'The engineer still decides this' };
+        }
+        answers[i.id] = seen.problemAnswers.kept[i.id];
+      }
+      const none = Object.keys(conflicts).length === said.items.length;
+      seen.problemAnswers.taken = false;
+      res.writeHead(none ? 409 : 200, cors);
+      res.end(JSON.stringify(none ? { detail: { message: Object.values(conflicts)[0], conflicts, answers } } : { answers, conflicts }));
+    });
+    return undefined;
+  }
+  else if (/\/plan-clash(\?|$)/.test(url) && current.pt === 'answers') body = { ...ANSWER_LIST, answers: { ...seen.problemAnswers.kept } };
   else if (/\/plan-clash(\?|$)/.test(url)) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
       : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : current.pt === 'problems' ? PLAN_TOOLS.clash_long : PLAN_TOOLS.clash;
@@ -1615,6 +1819,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.floorRefused = false;
       seen.listFails = false;
       seen.sleeveRule = null; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
+      seen.problemAnswers = { sent: [], kept: {}, taken: false };
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
       seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
@@ -1650,6 +1855,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
+        if (/pt=answers/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
 
@@ -2625,6 +2831,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (lacking.length) errors.push(`the long problem list did not show: ${lacking.join(' | ')}`);
           const many = long.items.find((i) => i.places && !i.more);
           if (t.includes(many.places[1].title)) errors.push('the long problem list: the places of a line were open before anybody tapped it');
+          // one line is open at a time: this one is tapped first when it is not the one that opened by itself
+          if (!t.includes(`See the ${many.places.length} places`)) await page.getByText(many.title, { exact: true }).first().click();
           await page.getByText(`See the ${many.places.length} places`, { exact: true }).first().click();
           await page.waitForTimeout(700);
           const t2 = await text();
@@ -2784,6 +2992,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
           }
         }
+        if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
         if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
         if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
@@ -2806,7 +3015,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       if (errors.length) {
         failures.push({ theme, route, errors });
         console.log(`✗ [${theme}] ${route}`);
-        errors.slice(0, 4).forEach((e) => console.log(`    ${e}`));
+        errors.slice(0, 10).forEach((e) => console.log(`    ${e}`));
       } else {
         console.log(`✓ [${theme}] ${route}`);
       }

@@ -226,10 +226,24 @@ def of_set(person: Optional[dict], track: str) -> Dict[str, Any]:
     return d
 
 
-def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None) -> Dict[str, Any]:
-    """`with_answer` for one set of drawings; what was said of the others stays as it is."""
+class TakenError(ValueError):
+    """Somebody else answered this first."""
+
+
+def first_words(held: Optional[dict]) -> str:
+    """What the second of two people reads."""
+    who = str((held or {}).get("by") or "Somebody else")
+    return f"{who} answered this just before you. Look at it, then change it if you need to." if held else "Somebody else just changed this. Look again and answer once more."
+
+
+def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None, more: Optional[dict] = None) -> Dict[str, Any]:
+    """`with_answer` for one set of drawings; what was said of the others stays as it is. `more`: kept with the answer (who by his account, and the mark of what
+    the screen showed), so that a second tap is known as one."""
     others = [a for a in (doc or {}).get("answers") or () if a.get("set") != track]
     d = with_answer(of_set(doc, track), question, qid, value, by, at, floor)
+    if more:
+        mine = {qid, *(s["id"] for s in (question or {}).get("same") or ())}
+        d["answers"] = [dict(a, **more) if a["id"] in mine and a.get("at") == at else a for a in d["answers"]]
     d["answers"] = others + [dict(a, set=track) for a in d["answers"]]
     d["history"][-1]["set"] = track
     return d
@@ -394,5 +408,5 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
         out.close()
 
 
-__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "list_payload", "floor_payload",
+__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "TakenError", "first_words", "list_payload", "floor_payload",
            "drawn", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

@@ -2446,6 +2446,14 @@ export const planToolsAPI = {
       { timeout: 60000, params: version ? { v: version } : undefined });
     return response.data;
   },
+  // What this person says of one place of the problems list, or of several with one tap (src/utils/problemAnswers.js): { items: [{ id, shown, rev }],
+  // answer, note, undo }. 409 = somebody else was first, or the drawings changed: detail.conflicts names each place.
+  clashAnswer: async (projectId, press) => {
+    const { items, answer, note, undo } = press;
+    const response = await apiClient.post(`/api/projects/${projectId}/plan-clash/answers`,
+      { items: items.map(({ id, shown, rev }) => ({ id, shown, rev })), answer: answer || null, undo: !!undo, ...(note != null ? { note } : {}) }, { timeout: 30000 });
+    return response.data;
+  },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.
   // seen: the version of the question this screen showed (the list's `seen`); the server refuses (409) if somebody else
   // answered it since.

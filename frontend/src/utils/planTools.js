@@ -29,6 +29,7 @@
  * entry. Hiding the entry is a courtesy; the gate is the endpoint.
  */
 
+import { normalizeSaid, toCheckWords } from './problemSaid';
 import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
 import { LABELS } from './planWords';
@@ -201,6 +202,9 @@ export function pictureWords(item, sketch) {
  * An item with a status this app does not know is kept as a FLAG: the cautious
  * reading of something unread is that an engineer should look at it.
  */
+// What an answer to a line is sent with: the server's mark of what the line showed ('' from a server that takes no answers), and who decides.
+const forAnswer = (i) => ({ shown: typeof i.shown === 'string' ? i.shown : '', engineer: i.engineer !== false });
+
 export function normalizeClash(body) {
   const b = body && typeof body === 'object' ? body : {};
   if (b.status === 'not_ready') {
@@ -243,6 +247,7 @@ export function normalizeClash(body) {
       // a long list: the server marks the places past the first ones, by consequence
       more: i.more === true,
       typical: Array.isArray(i.typical_floors) ? i.typical_floors.map(String) : [],
+      ...forAnswer(i),
       // one line can hold several places of one sort: each keeps its own words and picture
       places: (Array.isArray(i.places) ? i.places : []).filter((p) => p && typeof p === 'object').map((p, k) => oneItem({ ...p, places: null }, `${n}-${k}`)),
     });
@@ -267,7 +272,9 @@ export function normalizeClash(body) {
         track: typeof i.track === 'string' ? i.track : null,
         where: String(i.where || ''), note: String(i.note || ''), plain: String(i.plain || ''),
         // what to do comes from the server with the line itself, never one sentence added to every line of the group
-        action: typeof i.action === 'string' ? i.action : '' })),
+        action: typeof i.action === 'string' ? i.action : '', ...forAnswer(i) })),
+    // what people said of these lines, beside them (src/utils/problemAnswers.js)
+    answers: normalizeSaid(b),
     neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
     floorSummary: (Array.isArray(b.floor_summary) ? b.floor_summary : []).filter((f) => f && f.line)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, line: String(f.line) })),
@@ -279,7 +286,7 @@ export function normalizeClash(body) {
       .filter((r) => r && r.id && r.crop && typeof r.crop === 'object' && r.crop.page_id)
       .map((r) => ({ id: String(r.id), what: String(r.what || ''), why: String(r.why || ''), track: typeof r.track === 'string' ? r.track : null,
         hasCrop: true, cropKey: cropFingerprint(r.crop), pictureSheet: pictureSheet(r), pictureKey: typeof r.picture_key === 'string' ? r.picture_key : '', spot: null, crosses: r.crosses === true,
-        count: Math.max(1, Math.floor(Number(r.places) || 1)) })),
+        count: Math.max(1, Math.floor(Number(r.places) || 1)), ...forAnswer(r) })),
     // one status for every floor with something to check: in full, partly, or not checked with the reason
     floors: (Array.isArray(b.floors) ? b.floors : []).filter((f) => f && f.text && f.status)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, level: String(f.level || ''), status: String(f.status), text: String(f.text) })),
@@ -704,6 +711,13 @@ export function unreadFor(clash, set) {
   const mine = (r) => !r.track || !set || r.track === set;
   return { lines: ((clash && clash.unreadLines) || []).filter(mine).map((u) => u.text),
     places: ((clash && clash.unreadPlaces) || []).filter(mine) };
+}
+
+/** An area the app could not read, as a line: { title: where it is, place: one sentence of why, detail: the rest }. */
+export function unreadWords(p) {
+  const title = plain(p.what).replace(/^check on site:\s*/i, '');
+  const [one, ...rest] = plain(p.why).split(/(?<=[.!?])\s+(?=[A-Z])/);
+  return { title: title.charAt(0).toUpperCase() + title.slice(1), place: one || '', detail: rest.length ? [{ label: 'Why it is here', value: rest.join(' ') }] : [] };
 }
 
 /** How many places have something going through a thing the app could not read or name: counted with the list, never left out. */
@@ -1515,7 +1529,7 @@ export function emptyClashLine(clash, set) {
 }
 
 /** `set`: the chosen drawing set; the count is for that set only. */
-export function problemsCard({ load, clash, set, now, finished }) {
+export function problemsCard({ load, clash, set, now, finished, answered }) {
   if (load !== 'ok' || !clash) return { ...loadBadge(load), canOpen: load === 'failed', count: 0 };
   if (clash.status !== 'ready') {
     // Written for the reader already: shown as it is, never reworded into a general "not ready".
@@ -1544,6 +1558,9 @@ export function problemsCard({ load, clash, set, now, finished }) {
     return { tone: open ? 'warn' : 'info', badge: beside([open ? 'Nothing found yet' : LABELS.noProblems, toSee, part].filter(Boolean).join(', ')),
       note: [note, styles.length ? 'Shapes in a drawing style the app does not know are not listed' : ''].filter(Boolean).join('. '), canOpen: true, count: 0 };
   }
+  // Some are answered: both numbers, and never the green of "all good", whatever the answers say.
+  const said = toCheckWords(answered);
+  if (said) return { tone: 'warn', badge: beside(said), note, canOpen: true, count: flags };
   if (mine.every((i) => i.title)) {
     // CONCRETE: two counts, the ones for an engineer and the ones to measure on site
     const { withinTolerance, planDifferences } = countClash(mine);
