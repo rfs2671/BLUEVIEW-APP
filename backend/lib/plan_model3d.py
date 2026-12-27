@@ -51,6 +51,7 @@ glyph pass calls with its page opener while the PDFs are on disk.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -2355,8 +2356,11 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                 drawings = op.drawings
                 got = PD.find_doors(drawings, rects, ppi, labels, PD.skew_frames(quads))
                 said = marks.get(pid) or ()
-                WR.complete(got, op, rects, PD.skew_frames(quads, 1), ppi, boxes, labels, [(m["x"], m["y"]) for m in said if m["kind"] == "window"],
-                            [(m["x"], m["y"]) for m in said if m["kind"] == "door"], glazed.get((track, pid)) or ())
+                try:
+                    got = WR.complete(copy.deepcopy(got), op, rects, PD.skew_frames(quads, 1), ppi, boxes, labels, [(m["x"], m["y"]) for m in said if m["kind"] == "window"],
+                                      [(m["x"], m["y"]) for m in said if m["kind"] == "door"], glazed.get((track, pid)) or ())
+                except Exception as e:      # the doors and windows found before it stand
+                    log.exception("plan doors %s: the walls made of windows were not read: %r", pid, e)
                 pieces = [(k, [tuple(pc) for pc in (w["payload"].get("pieces") or [w["payload"].get("rect")]) if pc])
                           for k, w in enumerate(wrs) if not w["payload"].get("quads")]
                 # a column is named by its rectangle (the rows have no ids yet at this point of the pass)

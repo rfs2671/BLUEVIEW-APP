@@ -198,6 +198,14 @@ class TheWallIsClosed(unittest.TestCase):
                         self.assertAlmostEqual(r["doors"][0]["width_in"], 36, delta=1.5)
                         self.assertEqual(sum(1 for w in r["windows"] if w.get("beside_door")), 1)
 
+    def test_a_run_that_cannot_be_read_costs_no_window_found_before_it(self):
+        from unittest.mock import patch
+        from lib import plan_wall_runs as WR
+        s = Sheet(0.0, 1.5).wall(60).window(48).wall(60)
+        with patch.object(WR, "complete", side_effect=ValueError("a drawing nobody thought of")):
+            r = s.read('1/4" = 1\'-0"')
+        self.assertEqual((r["refused"], len(r["windows"])), (None, 1))
+
     def test_windows_in_a_row_of_two_to_five(self):
         for n in (2, 3, 5):
             for deg in (0.0, -5.2, 22.0):
