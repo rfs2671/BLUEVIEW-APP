@@ -722,7 +722,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   const saidUnread = openUnread.filter((p) => isAnswered(said, p)).length;
   // What the colours of a picture are, and that it opens, is said under the first picture that has them; after that it is behind "More detail".
   const saidOnce = useRef({});
-  const legend = useCallback((i) => [i.pictureKey, 'Tap the picture to make it bigger.'].filter((t) => {
+  const legend = useCallback((i) => [...String(i.pictureKey || '').split(/(?<=[.])\s+/), 'Tap the picture to make it bigger.'].filter((t) => {
     if (!t) return false;
     if (!saidOnce.current[t]) saidOnce.current[t] = i.id;
     return saidOnce.current[t] === i.id;

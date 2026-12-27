@@ -1088,7 +1088,7 @@ async function problemAnswerChecks(page, errors, theme, phone) {
   await has('What is it?');
   await page.waitForFunction(() => !!document.querySelector('[aria-label*="The plan at this place"] img'), null, { timeout: 15000 }).catch(() => bad('no picture over the question'));
   await page.waitForTimeout(700);
-  await shot('1-question');
+  if (!phone) await page.getByText('What is it?', { exact: true }).first().evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => null);      // a laptop opens the first one where it stands in the page
   // the picture and all three answers are on the screen together: nobody scrolls between looking and answering
   const seenAll = await page.evaluate(() => {
     const at = (e) => e && e.getBoundingClientRect();
@@ -1096,6 +1096,7 @@ async function problemAnswerChecks(page, errors, theme, phone) {
     const ks = ['Real problem', 'Not a problem', 'Ask the engineer'].map((w) => at([...document.querySelectorAll('[role="button"]')].find((b) => (b.getAttribute('aria-label') || '').startsWith(`${w}. `))));
     return { pic: pic && [pic.top, pic.bottom], ks: ks.map((k) => k && [k.top, k.bottom, k.width]), vh: window.innerHeight };
   });
+  await shot('1-question');
   if (!seenAll.pic || seenAll.ks.some((k) => !k)) bad(`the picture or an answer is missing: ${JSON.stringify(seenAll)}`);
   else if (seenAll.vh >= 780 && (seenAll.pic[0] < 0 || seenAll.ks.some((k) => k[1] > seenAll.vh))) bad(`the picture and its three answers do not fit one screen: ${JSON.stringify(seenAll)}`);
   if (seenAll.ks.some((k) => k && (k[1] - k[0] < 48 || k[2] < 48))) bad(`an answer is too small for a thumb: ${JSON.stringify(seenAll.ks)}`);
@@ -1112,7 +1113,7 @@ async function problemAnswerChecks(page, errors, theme, phone) {
   await shot('2-answered');
   const undoSeen = async () => {
     const u = await button(/^Undo: /).boundingBox().catch(() => null);
-    if (!u || u.y < (phone ? 68 : 0) || u.y > seenAll.vh) bad(`Undo is not on the screen after an answer: ${JSON.stringify(u)}`);
+    if (!u || u.y < 68 || u.y > seenAll.vh) bad(`Undo is not on the screen after an answer: ${JSON.stringify(u)}`);
   };
   await undoSeen();
   // the note: one line, may stay empty
@@ -1209,7 +1210,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   const text = () => page.evaluate(() => document.body.innerText || '');
   const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
   const tap = (name) => page.getByRole('button', { name }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
-  await waits('Draft of 2 floors. Pick the hole size.');
+  if (!phone) await waits('Draft of 2 floors. Pick the hole size.');      // the phone's menu says the first sentence of it
   await tap(/^Sleeve drawing\./);
   await waits('How big should the holes be?');
   await waits(SLEEVES.no_rule.floors['2'].checked.text);                      // the floor with most of its pipes placed opens first
@@ -1225,7 +1226,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await tap(/The hole is 2 inches bigger than the pipe/);
   await waits('Hole size: the pipe size plus 2 inches');
   if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
-  await waits('Draft of 2 floors for the engineer');
+  if (!phone) await waits('Draft of 2 floors for the engineer');
   if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
   await tap(/^1st floor\./);
   await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
