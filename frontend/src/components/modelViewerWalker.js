@@ -9,7 +9,7 @@
  */
 import { cellAt } from './modelViewerWalkGrid';
 import {
-  BODY_FT, EYE_FT, clear, floorAt, freeNear, lengthOf, longestView, moveBy, nameHere, onWay, startOn, throughWall, wayAhead, wayOn,
+  BODY_FT, EYE_FT, clear, floorAt, freeNear, lengthOf, longestView, moveBy, nameHere, onWay, sees, startOn, throughWall, wayAhead, wayOn,
 } from './modelViewerWalkWorld';
 
 export const WALK_FT_S = 4.5;
@@ -17,7 +17,7 @@ export const FAR_FT_S = 7;            // a long way that was asked for with a ta
 export const STAIR_FT_S = 3.2;
 export const PUSH_S = 0.5;            // pushing at a wall this long asks whether there is a way through
 export const NEAR_STAIR_FT = 7;
-const LONGEST_STEP = 0.05;            // seconds: a picture that came late does not throw anybody across the room
+const LONGEST_STEP = 0.15;            // seconds: a picture that came late does not throw anybody across the room
 const PITCH = 1.35;
 const CUT_S = 0.34;
 
@@ -80,13 +80,13 @@ export function makeWalker(world, { calm = false } = {}) {
   me.look = (dyaw, dpitch) => { me.yaw += dyaw; me.pitch = Math.max(-PITCH, Math.min(PITCH, me.pitch + dpitch)); turnLeft = 0; level = false; if (route) route.aim = false; if (ride) ride.aim = false; };
 
   /** Walk to a spot of this floor. Returns 'ok', 'short' when a wall is in the way (the walk goes as near as it can), or 'none'. */
-  me.goTo = (x, z, then = null) => {
+  me.goTo = (x, z, then = null, face = null) => {
     if (me.mode !== 'floor' || cut) return 'none';
     const w = wayOn(world, floor(), me.x, me.z, x, z);
     if (!w || w.pts.length < 2) return 'none';
     unoffer();
     const far = lengthOf(w.pts);
-    route = { pts: w.pts, k: 1, speed: far > 24 ? FAR_FT_S : WALK_FT_S, then, aim: true, stuck: 0, want: w.short ? { x, z } : null };
+    route = { pts: w.pts, k: 1, speed: far > 24 ? FAR_FT_S : WALK_FT_S, then, face, aim: true, stuck: 0, want: w.short ? { x, z } : null };
     if (w.pts.length < 4) { route.k = 0; }
     return w.short ? 'short' : 'ok';
   };
@@ -191,6 +191,17 @@ export function makeWalker(world, { calm = false } = {}) {
     return false;
   };
 
+  /** Which way to look on a way: at the farthest corner of it that is in sight within some 12 feet, so one looks where the way goes and not at the wall beside it. */
+  const aheadOn = (r, dx, dz) => {
+    let run = Math.hypot(dx, dz); let ax = dx; let az = dz;
+    for (let k = r.k + 1; k * 2 < r.pts.length && run < 12; k++) {
+      const x = r.pts[k * 2]; const z = r.pts[k * 2 + 1];
+      run += Math.hypot(x - r.pts[k * 2 - 2], z - r.pts[k * 2 - 1]);
+      if (Math.hypot(x - me.x, z - me.z) > 1.5 && sees(world, floor(), me.x, me.z, x, z)) { ax = x - me.x; az = z - me.z; }
+    }
+    return yawOf(ax, az);
+  };
+
   /** One picture's worth of time. `ask` { fwd, side: -1..1, turn: -1..1 }. */
   me.step = (seconds, ask) => {
     const dt = Math.min(LONGEST_STEP, Math.max(0, seconds || 0));
@@ -230,6 +241,7 @@ export function makeWalker(world, { calm = false } = {}) {
         if (last || route.stuck > 0.6) {
           const r = route; route = null;
           if (r.then) { board(r.then.s, r.then.up, r.then.up ? 1 : -1); return; }
+          if (r.face != null && r.aim) turnLeft = turnTo(me.yaw, r.face);
           if (r.want) {      // a wall is between here and where the person wanted to be
             const wd = Math.hypot(r.want.x - me.x, r.want.z - me.z);
             const t = wd > 1 && throughWall(world, floor(), me.x, me.z, (r.want.x - me.x) / wd, (r.want.z - me.z) / wd);
@@ -240,7 +252,7 @@ export function makeWalker(world, { calm = false } = {}) {
       } else {
         const soft = last ? Math.min(1, 0.25 + d / 1.6) : 1;
         wx = (dx / d) * soft; wz = (dz / d) * soft;
-        if (route.aim && d > 0.8) { const q = turnTo(me.yaw, yawOf(dx, dz)); me.yaw += Math.sign(q) * Math.min(Math.abs(q), dt * Math.min(2.4, Math.abs(q) * 2.6)); me.pitch += (0 - me.pitch) * Math.min(1, dt * 1.6); wx *= Math.max(0.12, Math.cos(Math.min(1.45, Math.abs(q)))); wz *= Math.max(0.12, Math.cos(Math.min(1.45, Math.abs(q)))); }
+        if (route.aim && (d > 0.8 || !last)) { const q = turnTo(me.yaw, aheadOn(route, dx, dz)); me.yaw += Math.sign(q) * Math.min(Math.abs(q), dt * Math.min(2.4, Math.abs(q) * 2.6)); me.pitch += (0 - me.pitch) * Math.min(1, dt * 1.6); wx *= Math.max(0.12, Math.cos(Math.min(1.45, Math.abs(q)))); wz *= Math.max(0.12, Math.cos(Math.min(1.45, Math.abs(q)))); }
       }
     }
     const k = 1 - Math.exp(-dt / (hand || auto ? 0.13 : 0.09));

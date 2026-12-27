@@ -11,7 +11,7 @@ import { EYE_FT, SLAB_FT, daylight, floorAt, freeNear } from './modelViewerWalkW
 import { floorShapes } from './modelViewerWalkShapes';
 import { makeWalker } from './modelViewerWalker';
 
-const FOV = 70; const FOV_TALL = 78;       // up and down on a tall narrow phone, or its sides would be a slit
+const FOV = 70; const FOV_TALL = 90;       // up and down on a tall narrow phone, or its sides would be a slit
 const FLY_MS = 1700;
 
 /** The colours inside, by theme. `day` how much of the light comes from outside, `far` what things fade into with distance. */
@@ -34,7 +34,7 @@ float h2(vec2 p){ p = fract(p*vec2(0.1031,0.1030)); p += dot(p, p.yx+33.33); ret
 float ns(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h2(i),h2(i+vec2(1,0)),f.x), mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x), f.y); }
 void main(){
   float d = distance(vP, uEye);
-  if (uClear > 0.0 && h2(floor(gl_FragCoord.xy)) > smoothstep(0.9, uClear, d) + 0.12) discard;      // a door leaf right before the eyes is looked through
+  if (uClear > 0.0 && h2(floor(gl_FragCoord.xy)) > smoothstep(1.7, uClear, d)) discard;      // a door leaf right before the eyes is looked through
   vec3 n = normalize(vN);
   vec4 l = texture2D(uLight, (vP.xz + n.xz*1.25 - uRect.xy)/uRect.zw);
   float flatness = abs(n.y);
@@ -120,7 +120,7 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
     };
     const p = shapes.parts; const under = Math.max(0, i - 1);
     add(p.wall, 'wall', i); add(p.strong, 'strong', i, { front: 1 }); add(p.column, 'column', i, { front: 2 });
-    add(p.glass, 'glass', i, { front: 1 }); add(p.door, 'door', i, { front: 1, clear: 4 });
+    add(p.glass, 'glass', i, { front: 1 }); add(p.door, 'door', i, { front: 1, clear: 3.2 });
     add(shapes.slab.top, 'floor', i, { grain: 0.13 }); add(shapes.slab.under, 'ceiling', under, { grain: 0.02 }); add(shapes.slab.edge, 'edge', under);
     if (shapes.lid) { add(shapes.lid.under, 'ceiling', i, { grain: 0.02 }); add(shapes.lid.edge, 'edge', i); add(shapes.lid.top, 'edge', i); }
     for (const s of shapes.stairs) { add(s.tread, 'tread', i, { grain: 0.08 }); add(s.riser, 'riser', i); add(s.side, 'side', i); }
@@ -252,11 +252,11 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
     toPlace: (x, z) => { const ok = me.cutTo(me.i, { x, z }); mark.visible = false; wake(); return ok; },
     /** The stair that is the shortest way off on this floor, { s | place, up }, going up when it can; null when none was read here. */
     nearestStair: () => {
-      const all = [...floorAt(world, me.i).mouths.map((m) => ({ s: m.stair, up: m.end === 0, x: m.gate.x, z: m.gate.z })), ...world.places.filter((q) => q.lo === me.i || q.hi === me.i).map((q) => ({ place: q, up: q.lo === me.i, x: q.x, z: q.z }))];
+      const all = [...floorAt(world, me.i).mouths.map((m) => ({ s: m.stair, up: m.end === 0, x: m.gate.x, z: m.gate.z, face: Math.atan2(-m.ix, -m.iz) })), ...world.places.filter((q) => q.lo === me.i || q.hi === me.i).map((q) => ({ place: q, up: q.lo === me.i, x: q.x, z: q.z }))];
       return all.sort((a, b) => (a.up === b.up ? Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z) : a.up ? -1 : 1))[0] || null;
     },
     /** Walk up to a stair and stop before it: the person says there whether to climb it. */
-    climbNear: (q) => { const how = me.goTo(q.x, q.z); if (how === 'short') me.cutTo(me.i, freeNear(world, floorAt(world, me.i), q.x, q.z, 200)); wake(); return how; },
+    climbNear: (q) => { const how = me.goTo(q.x, q.z, null, q.face); if (how === 'short') me.cutTo(me.i, freeNear(world, floorAt(world, me.i), q.x, q.z, 200)); wake(); return how; },
     stop: () => { me.stop(); mark.visible = false; },
     setTheme: (d) => { setTheme(d); paintMark(); wake(); },
     dispose: () => {

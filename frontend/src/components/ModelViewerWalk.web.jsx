@@ -81,9 +81,15 @@ export default function ModelViewerWalk({ lend, lib, calm, onLeave }) {
   const openRef = useRef(open); openRef.current = open;
 
   // ── the surface, borrowed ──────────────────────────────────────────────────────────────────────────────────────────────
-  useLayoutEffect(() => {
+  // Working the floors out takes a slow phone a second or two: the building stays in sight and the words "Going inside" are painted first.
+  useEffect(() => {
+    let end = null; let timer = 0;
+    const frame = requestAnimationFrame(() => { timer = setTimeout(() => { end = enter(); }, 0); });
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); if (end) end(); };
+  }, []);
+  const enter = () => {
     const loan = lend(stageRef.current);
-    if (!loan) { leaveRef.current('none'); return undefined; }
+    if (!loan) { leaveRef.current('none'); return null; }
     let walk = null;
     try {
       const world = makeWorld(loan.parts, loan.levels, loan.names);
@@ -92,12 +98,12 @@ export default function ModelViewerWalk({ lend, lib, calm, onLeave }) {
         on: { change: setNow, frame: (me) => { for (const f of marks.current) f(me); if (darkRef.current) darkRef.current.style.opacity = me.dark.toFixed(3); } },
       });
     } catch (e) { walk = null; if (window.__mvStats) throw e; }
-    if (!walk) { loan.back(); leaveRef.current('none'); return undefined; }
+    if (!walk) { loan.back(); leaveRef.current('none'); return null; }
     walkRef.current = walk;
     if (window.__mvStats) window.__mvWalk = walk;
     setNow((n) => (n ? { ...n } : n));
     return () => { walkRef.current = null; if (window.__mvWalk === walk) window.__mvWalk = null; walk.dispose(); loan.back(); };
-  }, []);
+  };
   useEffect(() => { if (walkRef.current) walkRef.current.setTheme(isDark); }, [isDark]);
 
   // ── the page behind it does not move, and the window's size is followed ────────────────────────────────────────────────
@@ -193,12 +199,13 @@ export default function ModelViewerWalk({ lend, lib, calm, onLeave }) {
 
   const body = (
     <div ref={boxRef} role="dialog" aria-modal="true" aria-label={WALK_WORDS.label} tabIndex={-1} data-testid="walk"
-         style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999, background: isDark ? '#1D2C3A' : '#D9D3C8', overflow: 'hidden', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none', WebkitTapHighlightColor: 'transparent', outline: 'none' }}>
+         style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999, background: now ? (isDark ? '#1D2C3A' : '#D9D3C8') : 'transparent', overflow: 'hidden', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none', WebkitTapHighlightColor: 'transparent', outline: 'none' }}>
       <div ref={stageRef} style={{ position: 'absolute', inset: 0 }} />
       <div data-testid="walk-look" onPointerDown={lookDown} onPointerMove={lookMove} onPointerUp={lookUp} onPointerCancel={lookUp}
            style={{ position: 'absolute', inset: 0, touchAction: 'none', cursor: 'grab' }} />
       <div ref={darkRef} style={{ position: 'absolute', inset: 0, background: isDark ? '#0E1820' : '#EDE8DE', opacity: 0, pointerEvents: 'none' }} />
 
+      {now ? null : <div aria-live="polite" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}><View style={[styles.pill, card]}><Text style={[styles.pillText, { color: ink }]}>{WALK_WORDS.going}</Text></View></div>}
       <View style={styles.top} pointerEvents="box-none">
         <Pressable onPress={() => onLeave()} accessibilityRole="button" accessibilityLabel={WALK_WORDS.leaveLong} style={({ pressed }) => [styles.pill, card, pressed ? styles.pressed : null]}>
           <X size={22} color={ink} /><Text style={[styles.pillText, { color: ink }]}>{WALK_WORDS.leave}</Text>

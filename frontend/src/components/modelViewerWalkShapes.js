@@ -98,6 +98,7 @@ export function stairShapes(s) {
 export function partShapes(world, i) {
   const st = world.storeys[i];
   const out = { wall: list(), strong: list(), column: list(), glass: list(), door: list() };
+  const high = (y) => (y > st.top - 0.1 && y < st.top + 0.05 ? st.top - 0.1 : y);      // a wall ends in the slab, not level with the floor over it: its edge would show there
   for (const q of world.own[i]) {
     const { pos, idx } = q.p; const o = out[q.kind];
     const from = (q.p.from || 0) * 3; const to = q.p.to == null ? idx.length : q.p.to * 3;
@@ -109,7 +110,7 @@ export function partShapes(world, i) {
       n[0] /= l; n[1] /= l; n[2] /= l;
       if (n[1] > 0.9 && pos[a + 1] > st.top - SLAB_FT - 0.05) continue;
       if (n[1] < -0.9 && pos[a + 1] < st.base + 0.05) continue;
-      tri(o, [pos[a], pos[a + 1], pos[a + 2]], [pos[b], pos[b + 1], pos[b + 2]], [pos[c], pos[c + 1], pos[c + 2]], n);
+      tri(o, [pos[a], high(pos[a + 1]), pos[a + 2]], [pos[b], high(pos[b + 1]), pos[b + 2]], [pos[c], high(pos[c + 1]), pos[c + 2]], n);
     }
   }
   return out;

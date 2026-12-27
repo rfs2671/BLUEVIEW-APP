@@ -5,6 +5,7 @@ export const WALK_WORDS = {
   start: 'Walk through',
   startLong: 'Walk through the building. You stand inside it and look round.',
   label: 'A walk inside the building',
+  going: 'Going inside',
   leave: 'Leave', leaveLong: 'Leave the walk and go back to the building',
   pickLong: 'Choose a floor',
   toStairs: 'Walk to the stairs',

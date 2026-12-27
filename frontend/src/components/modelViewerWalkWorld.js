@@ -415,22 +415,36 @@ export function wayOn(world, f, x, z, tx, tz) {
   return { ...w, short: w.short || Math.hypot(b.x - tx, b.z - tz) > 3 };
 }
 
+/** Whether no wall stands between two spots. (An open door may.) */
+export function sees(world, f, x0, z0, x1, z1) {
+  const g = world.grid; const d = Math.hypot(x1 - x0, z1 - z0);
+  for (let s = g.c; s < d; s += g.c) if (f.solid[cellAt(g, x0 + ((x1 - x0) * s) / d, z0 + ((z1 - z0) * s) / d)]) return false;
+  return true;
+}
+
 /** Which way to look after a stair: along the way that leads on into the floor, or, where none does, the longest view. */
 export function wayAhead(world, f, x, z) {
   const to = startOn(world, f.i); const w = to && wayOn(world, f, x, z, to.x, to.z);
   if (w && w.pts.length >= 4) {
     // the farthest spot of the way that can be seen from here: through the door, not at the wall beside it
-    let bx = 0; let bz = 0; let run = 0; const g = world.grid;
+    let bx = 0; let bz = 0; let run = 0;
     for (let k = 2; k < w.pts.length && run < 40; k += 2) {
       const ax = w.pts[k - 2]; const az = w.pts[k - 1]; const l = Math.hypot(w.pts[k] - ax, w.pts[k + 1] - az); run += l;
       for (let q = 0.5; q <= l; q += 0.5) {
         const dx = ax + ((w.pts[k] - ax) * q) / l - x; const dz = az + ((w.pts[k + 1] - az) * q) / l - z; const d = Math.hypot(dx, dz);
-        let seen = d > Math.hypot(bx, bz);
-        for (let s = g.c; seen && s < d; s += g.c) if (f.solid[cellAt(g, x + (dx * s) / d, z + (dz * s) / d)]) seen = false;
-        if (seen) { bx = dx; bz = dz; }
+        if (d > Math.hypot(bx, bz) && sees(world, f, x, z, x + dx, z + dz)) { bx = dx; bz = dz; }
       }
     }
-    if (Math.hypot(bx, bz) > 2) return Math.atan2(-bx, -bz);
+    if (Math.hypot(bx, bz) > 2) {
+      // a little to either side of it, where most of the picture is open: the way often runs close along a wall
+      const to2 = Math.atan2(-bx, -bz); let best = to2; let most = -1;
+      for (let q = -6; q <= 6; q++) {
+        const a = to2 + q * 0.087; let v = -Math.abs(q) * 0.12;
+        for (let e = -4; e <= 4; e++) v += Math.sqrt(seesFar(world, f, x, z, -Math.sin(a + e * 0.1), -Math.cos(a + e * 0.1), 25));
+        if (v > most) { most = v; best = a; }
+      }
+      return best;
+    }
   }
   return longestView(world, f, x, z).yaw;
 }

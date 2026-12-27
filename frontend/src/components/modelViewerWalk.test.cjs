@@ -42,7 +42,7 @@ function well(kind, x, z, steps) {
 function building(seed) {
   const R = rnd(seed); const parts = []; const levels = []; const names = [];
   const floors = 2 + Math.floor(R() * 4); const n = 3 + Math.floor(R() * 3); const deep = 11 + R() * 5; const t = 0.35 + R() * 0.4;
-  const kind = 1 + Math.floor(R() * 3); const named = R() < 0.2; const tilt = R() < 0.25 ? 0.1 + R() * 0.6 : 0; const roof = R() < 0.4;
+  const kind = 1 + (seed % 3); const named = seed % 5 === 0; const tilt = R() < 0.25 ? 0.1 + R() * 0.6 : 0; const roof = R() < 0.4;
   const steps = [14, 16, 18][Math.floor(R() * 3)]; const hall = 11; const rise = 9 + R() * 3;
   const xs = [0]; for (let i = 0; i < n; i++) xs.push(xs[i] + 10 + R() * 9);
   const X = xs[n] + 20; const zs = [0, deep, deep + hall, 2 * deep + hall];
@@ -221,7 +221,8 @@ ok(!bad.picks, `a place on the small plan is that place on the floor (${bad.pick
   ok(Math.abs(a0 - 1200) < 30 && Math.abs(a0 - a1 - 36) < 2, `a floor of 1200 square feet has that much slab (${a0.toFixed(0)}), the one above it lacks the stair's 36 (${(a0 - a1).toFixed(1)})`);
   ok(w.storeys[0].joined && w.storeys[0].top === 10, 'the ceiling of a floor is the slab of the next one');
   const s = H.stairShapes(w.stairs[0]); ok(Math.abs(area(s.tread) - 36) < 0.5, `the treads cover the whole outline (${area(s.tread).toFixed(1)} of 36)`);
-  const p1 = H.partShapes(w, 0).wall; let buried = 0; for (let i = 0; i < p1.pos.length; i += 9) if (p1.nrm[i + 1] > 0.9) buried++;
+  const p1 = H.partShapes(w, 0).wall;
+  let buried = 0; for (let i = 0; i < p1.pos.length; i += 3) if (p1.nrm[i + 1] > 0.9 || p1.pos[i + 1] > 9.95) buried++;
   ok(!buried, 'the tops of the walls lie in the slab over them and are not drawn: nothing flickers under the feet');
   // the way up is chosen, and is the same on every floor
   const tall = []; const lv = []; for (let f = 0; f < 5; f++) { lv.push({ level: `FLOOR_${f + 1}`, base: f * 10 }); for (const p of [...wh, ...(f < 4 ? [st, tr] : [])]) tall.push({ ...part(p.style, p.legendKind, `FLOOR_${f + 1}`, { pos: [...p.pos].map((v, i) => (i % 3 === 1 ? v + f * 10 : v)), idx: [...p.idx] }, { ...p.extras, ...(p.style === 'stair' ? { level_to: `FLOOR_${f + 2}` } : {}) }) }); }
