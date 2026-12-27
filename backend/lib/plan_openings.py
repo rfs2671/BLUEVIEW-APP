@@ -233,6 +233,24 @@ def _other_forms(name: str, s: Dict[str, Any], tags: List[str]) -> Dict[str, Any
             "why_not": None if lab or read["marks"] else read["why_not"]}
 
 
+def numbered_beside_types(psa, s: Dict[str, Any]) -> bool:
+    """A schedule that numbers every door in one column (DOOR NO.: 101, 102) and says its type in another (TYPE: D1, D1, D2): the
+    numbers are its marks, and the types, printed on row after row, name no door."""
+    heads = [str((c.get("header") if isinstance(c, dict) else c) or "").strip() for c in s.get("columns") or []]
+    types = [i for i, h in enumerate(heads) if re.fullmatch(r"(?i)(?:door |window )?type\.?", h)]
+    if len(types) != 1:
+        return False
+    cells = [str(r[types[0]] or "").strip() for r in s.get("rows") or [] if types[0] < len(r)]
+    cells = [c for c in cells if c]
+    if len(set(cells)) >= sum(1 for r in s.get("rows") or [] if any(str(c or "").strip() for c in r)):
+        return False                                # a type of its own on every row may be the mark
+    cands = psa.mark_columns(s.get("columns") or [], s.get("rows") or [])
+    if len(cands) != 1 or cands[0]["column"] == types[0] or not psm._MARK_HEADER.match(re.sub(r"[:*]+$", "", heads[cands[0]["column"]])):
+        return False
+    marks = cands[0]["marks"]
+    return len(marks) >= 3 and len(set(marks)) == len(marks) and 2 * sum(1 for m in marks if str(m).isdigit()) > len(marks)
+
+
 def _reads(psa, s: Dict[str, Any]) -> bool:
     return bool(psa.read_entries(s.get("name") or "", s.get("columns") or [], s.get("rows") or [])["entries"])
 
@@ -335,7 +353,9 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                          "form": None, "why_not": "it lists hardware, not doors"}
             continue
         tags, _corr = psym.closed_set_from_schedule(s.get("columns") or [], s.get("rows") or [])
-        if not tags:
+        if tags and numbered_beside_types(psa, s):
+            tags = []                               # (read by the numbers' column, below)
+        elif not tags:
             tags = panel_tags(s.get("columns") or [], s.get("rows") or [])
         cells = tags
         every, tags = tags, [t for t in tags if TAG_SHAPE.match(t)]
@@ -369,6 +389,9 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         short = psa.total_disagrees(mine, len(every) + len(tags) + len(out[name].get("numeric") or []), read)
         if short:
             out[name]["total_disagrees"] = short
+        by_type = psa.types_disagree(mine)
+        if by_type:
+            out[name]["types_disagree"] = by_type
         for key, put in (("units", "units"), ("types", "types"), ("size_not_read", "no_size")):
             if s.get(key):                          # a captioned panel: its unit size and its type
                 out[name][put] = {**(grilles if put == "types" else {}), **s[key]}
@@ -450,6 +473,9 @@ def unit_health(fams: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
             total, counted, what = f["total_disagrees"]
             unread(f"{name}{at} contradicts what was read from it: it prints a total of {total}, and {what} {counted}. "
                    f"Check the schedule against the list of marks")
+        for t, total, counted in f.get("types_disagree") or []:
+            unread(f"{name}{at} contradicts its own count by type: the count prints {total} for type {t}, and the schedule lists "
+                   f"{counted}. Check the schedule against its count")
         for cell in f.get("odd_rows") or []:
             unread(f'{name}: a row reading "{cell}" was not read as a mark{at}')
         for sheet, marks in f.get("unread_tables") or []:
@@ -3514,6 +3540,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
         return rs
 
     sheets: List[Tuple[str, str, Any, Dict[str, Any]]] = []      # (sheet, title, page, its read)
+    plans: List[Tuple[str, Dict[str, Any]]] = []                 # (sheet, the index's page) of the same
     project_id = next((p.get("project_id") for p, _w in refused if p.get("project_id")), None)
     questions = psq.detect(project_id, track, refused)
     q_of = {str(pg.get("page_id")): q for q in questions for pg in q["pages"]}
@@ -3567,6 +3594,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                     role=KIND)]
             elif got is not None:
                 sheets.append((sheet, str(page.get("sheet_title") or ""), pg, got))
+                plans.append((sheet, page))
                 # its doors are held to the drawing as every counted plan's are (lib.plan_plan_tags.census)
                 try:
                     pg._openings_read = got
@@ -3650,6 +3678,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
         got["orphans"] = [t for t in got["orphans"] if t["text"] not in listed_marks]
         got["unlisted"] = {m: u for m, u in (got.get("unlisted") or {}).items() if m not in listed_marks}
         sheets.append((a_sheet, str(arch_p.get("sheet_title") or ""), pg, got))
+        plans.append((a_sheet, arch_p))
         if got.get("tag_symbols"):
             try:
                 pg._openings_read = got             # (the ledger of the doors reads the same records)
@@ -3787,7 +3816,8 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
     health += unit_health(fams)
     may_be_listed(health)
     health += _two_schedules(fams) + _numbered_windows(fams)
-    return {"rows": rows, "summary": summary, "health": health, "questions": questions, "also_read": also_read}
+    return {"rows": rows, "summary": summary, "health": health, "questions": questions, "also_read": also_read,
+            "read": plans}
 
 
 # ── EVERY OUTLINE OF A TAG'S SHAPE HOLDS A TAG ─────────────────────────────

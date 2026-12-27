@@ -496,6 +496,12 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                                                       opening_schedules, ofams, track=track, pages=pages))
     from lib import plan_sheet_check
     opening["health"] = plan_sheet_check.with_widths(opening["health"])
+    from lib import plan_schedule_exact             # what the schedules say of their own counts, beside the sheets' checks
+    try:
+        plan_schedule_exact.put(opening["health"], plan_schedule_exact.facts(
+            ofams, opening_schedules, opening.get("read") or [], [p for p, _why in unpaired_arch], pages), plan_sheet_check.HEALTH)
+    except Exception as e:                          # without them a count stays "at least"
+        log.exception("the schedules' own counts were not compared with the plans: %r", e)
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):

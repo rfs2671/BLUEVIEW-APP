@@ -1977,6 +1977,7 @@ def schedules_from_tables(tables: List[Dict[str, Any]], width: float, height: fl
     Measured on this set: the finder also returns the whole title-block frame
     and a sheet's note columns as 'tables'. Those cover most of the page or are
     mostly empty cells, and both are dropped here."""
+    from lib.plan_schedule_blocks import KEPT
     out = []
     page_area = (width or 0) * (height or 0)
     for t in tables or []:
@@ -1985,7 +1986,7 @@ def schedules_from_tables(tables: List[Dict[str, Any]], width: float, height: fl
             clean = lambda c: re.sub(r"\s+", " ", normalize_glyphs(c or "")).strip()
             out.append({"name": clean(b["name"])[:120], "columns": [clean(c)[:80] for c in b["columns"]],
                         "rows": [[clean(c)[:160] for c in r] for r in b["rows"]], "bbox": [float(v) for v in b["bbox"]],
-                        **{k: b[k] for k in ("printed_total", "unread_rows") if k in b}})
+                        **{k: b[k] for k in KEPT if k in b}})
             continue
         rows = [[re.sub(r"\s+", " ", normalize_glyphs(c or "")).strip() for c in r]
                 for r in t.get("rows") or []]
@@ -2012,7 +2013,7 @@ def schedules_from_tables(tables: List[Dict[str, Any]], width: float, height: fl
                     # discarded here, so an answer could name a schedule and
                     # not say where to look on a 36-inch drawing.
                     "bbox": [float(v) for v in (t.get("bbox") or (0, 0, 0, 0))],
-                    **({"printed_total": t["printed_total"]} if t.get("printed_total") is not None else {}),
+                    **{k: t[k] for k in KEPT if t.get(k) is not None},
                     **({"missing_ids": [str(i) for i in t["missing_ids"]]}
                        if t.get("missing_ids") else {})})
     # twelve tables a sheet, and every door or window schedule past them: none is cut unsaid
@@ -2213,6 +2214,7 @@ def _strip_lines(blocks: List[Dict[str, Any]], boilerplate: FrozenSet[str]) -> L
 
 def fields_from_layout(layout: Dict[str, Any], boilerplate: FrozenSet[str] = frozenset(),
                        tag_vocab: FrozenSet[str] = SEED_TAGS) -> Dict[str, Any]:
+    from lib.plan_schedule_blocks import with_type_counts
     blocks = _strip_lines(layout.get("blocks") or [], boilerplate)
     text = "\n".join(b["text"] for b in blocks)
     notes, note_blocks = notes_from_blocks(blocks)
@@ -2225,10 +2227,10 @@ def fields_from_layout(layout: Dict[str, Any], boilerplate: FrozenSet[str] = fro
     out = {
         # The raw blocks, not the boilerplate-stripped ones: they keep each
         # line's box, and "nothing printed in between" means anything printed.
-        "schedules": name_untitled_tables(
+        "schedules": with_type_counts(name_untitled_tables(
             schedules_from_tables(layout.get("tables") or [],
                                   layout.get("width") or 0, layout.get("height") or 0),
-            layout.get("blocks") or []),
+            layout.get("blocks") or [])),
         "notes": notes,
         "legend": legend,
         "callouts": callouts_from_text(text),

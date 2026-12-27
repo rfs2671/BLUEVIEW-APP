@@ -736,6 +736,25 @@ def total_disagrees(records: Sequence[Dict[str, Any]], marks: int, entries: Sequ
     return None if got in (sum(totals), max(totals)) else (max(totals) if len(totals) == 1 else sum(totals), got, what)
 
 
+def types_disagree(records: Sequence[Dict[str, Any]]) -> List[Tuple[str, int, int]]:
+    """[(type, the count the sheet prints for it, the rows of that type)] where the count by type printed beside a schedule that
+    lists its doors one by one is not what its rows add up to; [] when they agree or no such count is printed."""
+    printed = {str(t).upper(): int(n) for r in records for t, n in r.get("type_counts") or []}
+    if not printed:
+        return []
+    rows: Dict[str, str] = {}
+    for r in records:
+        for e in read_entries(r.get("name") or "", r.get("columns") or [], r.get("rows") or [])["entries"]:
+            rows.setdefault(str(e["mark"]), str(e.get("type") or "").strip().upper())
+    got: Dict[str, int] = {}
+    for t in rows.values():
+        if t:
+            got[t] = got.get(t, 0) + 1
+    if set(printed) & {m.upper() for m in rows} or not set(printed) & set(got):
+        return []                                   # a count of the schedule's own marks, or of other things than its TYPE column says
+    return [(t, printed.get(t, 0), got.get(t, 0)) for t in [*printed, *[g for g in got if g not in printed]] if printed.get(t, 0) != got.get(t, 0)]
+
+
 def is_hardware(name: str) -> bool:
     return bool(_HARDWARE.search(name or ""))
 

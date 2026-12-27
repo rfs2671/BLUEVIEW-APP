@@ -196,6 +196,53 @@ class OneScheduleInBlocks(unittest.TestCase):
         self.assertEqual(got, {"101": (36, 84), "201": (30, 84)})
 
 
+def places_read(schedules):
+    return {m: p for s in schedules for m, p in s.get("row_places") or []}
+
+
+class WhatTheTableSaysBesideItsRows(unittest.TestCase):
+    """The floor each row stands under and the count by type printed beside it are kept: a count is held to them (ruling 2026-12-27)."""
+
+    def test_every_row_keeps_the_heading_it_stands_under(self):
+        for seed in range(300, 325):
+            rng = random.Random(seed)
+            heads, widths, blocks, truth = made_up(rng, rng.randint(2, 6))
+            want = {r[next(i for i, h in enumerate(heads) if h in ("DOOR No.", "DOOR NO", "MARK", "TAG"))]: place for place, rows in blocks for r in rows}
+            s = Sheet(2400, 1000)
+            x, per = 60, rng.choice([2, len(blocks)])
+            for k in range(0, len(blocks), per):
+                draw(s, x, 60, heads, widths, blocks[k:k + per])
+                x += sum(widths) + 24
+            with self.subTest(seed=seed, heads=heads):
+                self.assertEqual(places_read(s.read()), want)
+
+    def test_a_floors_rows_that_run_on_in_the_next_column_are_still_its(self):
+        s = Sheet(2400, 1000)
+        H, W = ["DOOR NO.", "WIDTH", "HEIGHT", "TYPE"], [70, 80, 80, 60]
+        row = lambda m: [m, "3'-0\"", "7'-0\"", "D1"]          # noqa: E731
+        draw(s, 60, 60, H, W, [("1ST FLOOR", [row("101"), row("102")]), ("2ND FLOOR", [row("201")])])
+        y = 66
+        draw_row(s, [400, 470, 550, 630, 690], y, H)
+        s.text(402, 60, "DOOR SCHEDULE")
+        for k, m in enumerate(("202", "203")):
+            draw_row(s, [400, 470, 550, 630, 690], y + ROW * (k + 1), row(m))
+        s.text(402, y + ROW * 4 - 3, "3RD FLOOR")
+        draw_row(s, [400, 470, 550, 630, 690], y + ROW * 4 + 2, row("301"))
+        self.assertEqual(places_read(s.read()), {"101": "1ST FLOOR", "102": "1ST FLOOR", "201": "2ND FLOOR", "202": "2ND FLOOR", "203": "2ND FLOOR", "301": "3RD FLOOR"})
+
+    def test_the_count_by_type_beside_it_is_held_against_its_rows(self):
+        H, W = ["DOOR NO.", "WIDTH", "HEIGHT", "TYPE"], [70, 80, 80, 60]
+        for said, bad in (({"D1": 2, "D2": 1}, []), ({"D1": 2, "D2": 2}, [("D2", 2, 1)])):
+            s = Sheet()
+            y = draw(s, 60, 60, H, W, [("1ST FLOOR", [["101", "3'-0\"", "7'-0\"", "D1"], ["102", "2'-6\"", "7'-0\"", "D2"]]),
+                                       ("2ND FLOOR", [["201", "3'-0\"", "7'-0\"", "D1"]])])
+            s.text(62, y + 30, "TOTAL DOOR COUNT")
+            for k, r in enumerate((["Type", "Count"], *[[t, str(n)] for t, n in said.items()])):
+                draw_row(s, [60, 130, 210], y + 36 + k * ROW, r)
+            f = O.families(stored(s.read()))["DOOR SCHEDULE"]
+            self.assertEqual(f.get("types_disagree") or [], bad)
+
+
 class WhatIsNotOneSchedule(unittest.TestCase):
     H, W = ["DOOR NO.", "WIDTH", "HEIGHT", "TYPE"], [70, 80, 80, 60]
     ROWS = [("1ST FLOOR", [["101", "3'-0\"", "7'-0\"", "D1"], ["102", "2'-6\"", "7'-0\"", "D2"]]),

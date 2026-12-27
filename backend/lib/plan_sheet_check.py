@@ -1096,11 +1096,19 @@ def _unasked(here: bool, any_: bool) -> Dict[str, bool]:
 
 
 def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """`_opened`, and then what a schedule settles: a count that is "at least" only because the app could not look for tags it missed
+    is exact when the schedule itself says the same number (lib.plan_schedule_exact)."""
+    from lib import plan_schedule_exact as pse
+    return pse.settle(_opened(records), check=HEALTH, refused=psq.KIND, unlisted=UNLISTED)
+
+
+def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """THE ONE PLACE A ROW IS TOLD ITS COUNT IS NOT CONFIRMED (called after every answer is applied). A tag printed more
     often than it was read (`tag_count_refused`) or a sheet with an unanswered tag outline: the tag's rows on that sheet
     say `open`, and every row of that tag in that drawing set says `open_any` (a building total holds that sheet). No row
     is removed: what was read is counted, as at least that many."""
     sheets, tags, sets, everywhere = set(), set(), set(), set()
+    asked: set = set()                    # what holds a count open besides the tags the app could not look for: ("on", ...) or ("in", ...)
     for h in records:
         if h.get("record_type") != "set_health":
             continue
@@ -1118,9 +1126,11 @@ def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if h.get("kind") == psq.KIND:
             sheets.add((track, sheet, str(h.get("subject"))))
             tags.add((track, str(h.get("subject"))))
+            asked |= {("on", track, sheet, str(h.get("subject"))), ("in", track, str(h.get("subject")))}
         elif h.get("kind") == HEALTH and h.get("open", len(h.get("places") or [])):
             sets.add((track, sheet))
             everywhere.add(track)
+            asked |= {("on", track, sheet, None), ("in", track, None)}
     # WHAT NO ANSWER SETTLES (the sheet's `doubts`): the mark is "at least" on its sheet and in its set's total, with its own reason
     doubt: Dict[Any, List[str]] = {}
     for h in records:
@@ -1184,6 +1194,12 @@ def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         not_asked = _unasked(unasked(track, str(r.get("label")), key[1]), unasked(track, str(r.get("label"))))
         if d_any or not_asked:
             more = dict(more, **not_asked, waiting=here, waiting_any=any_, doubt=d, doubt_any=d_any)
+        # NOTHING WAITS FOR AN ANSWER: only the app could not look for tags it missed (their outline was not learned), and it says that
+        mine = str(r.get("label"))
+        blind = here and not asked & {("on", *key, None), ("on", *key, mine)}
+        blind_any = any_ and not asked & {("in", track, None), ("in", track, mine)}
+        if blind or blind_any:
+            more = dict(more, unlooked=blind, unlooked_any=blind_any)
         out.append(dict(r, payload=dict(px, open=here or n > 0 or bool(d), open_any=any_ or n_any > 0 or bool(d_any), **more))
                    if here or any_ or n_any or d_any else r)
     return out

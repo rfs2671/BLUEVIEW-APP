@@ -69809,6 +69809,7 @@ async def _opening_schedules(pid: str, page_ids: List[str],
     count gate read them the same way, as the equipment's M-sheet schedules.
     `pages`, when given, is told the pages they are on."""
     from lib import plan_openings as _openings
+    from lib.plan_schedule_blocks import KEPT
     sched = []
     # the named schedules first, then what families() has to see beside them: louvers and tables with no heading
     for name_rx in ("(?i)(door|window)s?\\b.*\\bschedule", "(?i)louv(er|re)|^(table)?$"):
@@ -69816,7 +69817,7 @@ async def _opening_schedules(pid: str, page_ids: List[str],
             {"project_id": pid, "record_type": "schedule", "page_id": {"$in": list(page_ids)},
              "payload.name": {"$regex": name_rx}},
             {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-             "payload.rows": 1, "payload.printed_total": 1, "payload.unread_rows": 1, "page_id": 1},
+             "payload.rows": 1, **{f"payload.{k}": 1 for k in KEPT}, "page_id": 1},
         ).to_list(500)
     # any sheet number: a door schedule on ID-600 is one. On another trade's sheet it is only named, never read.
     kept = []
@@ -69833,7 +69834,7 @@ async def _opening_schedules(pid: str, page_ids: List[str],
              "columns": (r.get("payload") or {}).get("columns"),
              "rows": (r.get("payload") or {}).get("rows"),
              "tier": r.get("tier"), "sheet_number": r.get("sheet_number"),
-             **{k: (r.get("payload") or {})[k] for k in ("printed_total", "unread_rows") if (r.get("payload") or {}).get(k) is not None},
+             **{k: (r.get("payload") or {})[k] for k in KEPT if (r.get("payload") or {}).get(k) is not None},
              **({"other_trade": True} if r.get("other_trade") else {})} for r in kept]
 
 
@@ -70403,7 +70404,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         for p in rows_:
             row = {"project_id": pid, "company_id": p.get("company_id"),
                    "file_id": p.get("file_id"), "file_hash": p.get("file_hash"),
-                   "file_name": p.get("file_name"), "page_id": str(p["_id"]),
+                   "file_name": p.get("file_name"), "page_id": str(p["_id"]), "title_read": p.get("title_read"),
                    "page_number": p.get("page_number"),
                    "sheet_number": p.get("sheet_number"),
                    "sheet_title": p.get("sheet_title"),

@@ -293,14 +293,17 @@ def _body(t: Dict[str, Any], ws: Sequence[_W], rules: Rules) -> None:
     below = [w for w in ws if w.cy > t["bottom"] and edges[0] < w.cx < edges[-1]]
     used: set = set()
     rows: List[Tuple[float, List[str]]] = []
-    ends, totals, unread, broken, last = t["bottom"], [], [], False, None
+    ends, totals, unread, broken, last, place, places = t["bottom"], [], [], False, None, "", []
     for line in _lines(below):
         line = [w for w in line if id(w) not in used]
         if not line:
             continue
         text = _text(line)
         cells = split(line)
-        if is_place(text) or (psa._HEADING_WORD.match(text.upper()) is None and re.fullmatch(r"\d", text) and not cells[at]):
+        if is_place(text):
+            place = text                                    # the rows under it are that floor's
+            continue
+        if (psa._HEADING_WORD.match(text.upper()) is None and re.fullmatch(r"\d", text) and not cells[at]):
             continue
         m = _TOTAL.match(text)
         if m:
@@ -324,6 +327,7 @@ def _body(t: Dict[str, Any], ws: Sequence[_W], rules: Rules) -> None:
                 line, cells, mark = whole, wider, mark_of(wider[at])
         if mark and sum(1 for c in cells if c) >= 2 and (not broken or _strong(cells, heads)):
             rows.append((line[0].cy, cells))
+            places.append(place)
             used |= {id(w) for w in line}
             ends, last = max(ends, max(w[4] for w in line)), max(w[4] for w in line)
             continue
@@ -338,7 +342,7 @@ def _body(t: Dict[str, Any], ws: Sequence[_W], rules: Rules) -> None:
         if re.fullmatch(r"\d", text):                       # a revision triangle's number, over the table
             continue
         broken = True
-    t.update(rows=[r for _y, r in rows], mark=at, totals=totals, unread=unread, bbox=[edges[0], t["top"], edges[-1], ends])
+    t.update(rows=[r for _y, r in rows], places=places, mark=at, totals=totals, unread=unread, bbox=[edges[0], t["top"], edges[-1], ends])
 
 
 def read_blocks(words: Sequence[Any], rules: Any = ()) -> List[Dict[str, Any]]:
@@ -364,13 +368,53 @@ def read_blocks(words: Sequence[Any], rules: Any = ()) -> List[Dict[str, Any]]:
             _body(t, ws, rules)
             if t["rows"]:
                 out.append(t)
+    # a floor's rows that run on in the next column stand under the heading at the foot of the last one
+    out.sort(key=lambda t: (t["bbox"][0], t["bbox"][1]))
+    for before, t in zip(out, out[1:]):
+        if before["heads"] == t["heads"] and before["name"] == t["name"] and before["bbox"][2] <= t["bbox"][0] + 2 and before["places"][-1]:
+            n = next((i for i, p in enumerate(t["places"]) if p), len(t["places"]))
+            t["places"][:n] = [before["places"][-1]] * n
     done = []
     for t in out:
         done.append({"name": t["name"], "columns": t["heads"], "rows": t["rows"], "bbox": t["bbox"],
                      "marks": [mark_of(r[t["mark"]]) for r in t["rows"]],
                      **({"printed_total": t["totals"][-1]} if t["totals"] else {}),
+                     **({"row_places": [[mark_of(r[t["mark"]]), p] for r, p in zip(t["rows"], t["places"])]} if any(t["places"]) else {}),
                      **({"unread_rows": t["unread"]} if t["unread"] else {})})
     return done
+
+
+#: what a block says beside its rows, kept on the schedule's record: the total it prints, the rows whose mark is not read, the
+#: heading each row stands under ("2ND FLOOR"), and the count by type printed beside it
+KEPT = ("printed_total", "unread_rows", "row_places", "type_counts")
+_TYPE_COUNT = re.compile(r"(?i)^(?:(?:total|number\s+of)\s+)*(door|window)s?(?:\s+(?:type|total))*\s+count(?:\s+by\s+type)?$|^(?:total|number\s+of)\s+(door|window)s?$")
+
+
+def type_counts(schedules: Sequence[Dict[str, Any]]) -> Dict[str, List[List[Any]]]:
+    """{"door": [["D3", 24], ...]}: the table that prints how many there are of each type, beside a schedule that lists them one by
+    one. Only a table of two columns, headed TYPE and COUNT, with a type and a number on every row."""
+    out: Dict[str, List[List[Any]]] = {}
+    for s in schedules:
+        m = _TYPE_COUNT.match(str(s.get("name") or "").strip())
+        heads = [psa._head(h).upper() for h in s.get("columns") or []]
+        if not m or len(heads) != 2 or heads[0] not in ("TYPE", "DOOR TYPE", "WINDOW TYPE", "MARK") or heads[1] not in ("COUNT", "QTY", "QUANTITY", "TOTAL"):
+            continue
+        rows = [[str(c or "").strip().upper() for c in r] for r in s.get("rows") or [] if any(str(c or "").strip() for c in r)]
+        rows = [r for r in rows if not re.fullmatch(r"(?:GRAND )?TOTAL.*", r[0])]
+        if rows and all(len(r) == 2 and r[0] and r[1].isdigit() for r in rows) and len({r[0] for r in rows}) == len(rows):
+            out.setdefault((m.group(1) or m.group(2)).lower(), []).extend([r[0], int(r[1])] for r in rows)
+    return out
+
+
+def with_type_counts(schedules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A page's schedules, the first door (or window) schedule with the count by type the page prints beside it."""
+    out = list(schedules)
+    for kind, rows in type_counts(out).items():
+        i = next((i for i, s in enumerate(out) if psa.kind_of(str(s.get("name") or "")) == [kind] and not _TYPE_COUNT.match(str(s.get("name") or "").strip())
+                  and len(s.get("columns") or []) > 2), None)
+        if i is not None:
+            out[i] = dict(out[i], type_counts=rows)
+    return out
 
 
 def _inside(b: Sequence[float], a: Sequence[float]) -> bool:
@@ -405,10 +449,11 @@ def merged(found: List[Dict[str, Any]], words: Sequence[Any], rules: Any,
         have = _finder_marks(as_schedules(inside))
         mine = [m for m in b["marks"] if m]
         if not mine or set(mine) <= set(have) and not b.get("unread_rows"):
-            if b.get("printed_total") is not None and inside:       # its own total is kept beside the finder's rows
+            own = {k: b[k] for k in KEPT if k != "unread_rows" and b.get(k) is not None}
+            if own and inside:                              # its own total and its floors are kept beside the finder's rows
                 for i, t in enumerate(out):
                     if t is inside[0]:
-                        out[i] = dict(t, printed_total=b["printed_total"])
+                        out[i] = dict(t, **own)
             continue
         entry = {"bbox": list(b["bbox"]), "rows": [[b["name"]], b["columns"], *b["rows"]], "blocks": b}
         if set(have) - set(mine):                           # the finder has a mark this reading lacks: both are kept
