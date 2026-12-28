@@ -426,7 +426,7 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
   await section('a tap draws what it changed, and not the whole page', async () => {
     const t = code('app/projects/[id]/plan-tools.jsx'); const q = code('app/projects/[id]/plan-questions.jsx'); const s = code('src/components/SoftPanel.jsx');
     ok(['BleedImage', 'TileRow', 'TileCol', 'NineSlice', 'PillLayer'].every((n) => new RegExp(`const ${n} = React\\.memo\\(`).test(s)), 'the pictures under every card and button are drawn once');
-    ok(/<Only on=\{\[modelPart, readingPart, openCard, firstTime, colors, isDesktop\]\}/.test(t) && (t.match(/<Only on=/g) || []).length === 4
+    ok(/<Only on=\{\[modelPart, readingPart, openCard, firstTime, colors, isDesktop\]\}/.test(t) && (t.match(/<Only on=/g) || []).length === 2 && !/tileQuantities\}\s*\{tileModel/.test(t)
       && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((n) => new RegExp(`export default React\\.memo\\(${n}\\)`).test(code(`src/components/${n}.jsx`))), 'hiding a list leaves the other cards alone');
     const O = loadEsm('src/components/Only.jsx', { stubs: { react: { __esModule: true, default: { memo: (fn, same) => ({ fn, same }) } } } }).default;
     const x = {};

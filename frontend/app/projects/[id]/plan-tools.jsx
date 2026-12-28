@@ -53,7 +53,7 @@ import { spacing } from '../../../src/styles/theme';
 import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWidth';
 import {
   canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
-  clashStatusLabel, pictureWords, placeStatusLabel, problemsMeaning, readingTone, filterClash, emptyClashLine, neverCompared, noRecord, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
+  clashStatusLabel, pictureWords, placeStatusLabel, problemsMeaning, filterClash, emptyClashLine, neverCompared, noRecord, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, styleNotesFor, unreadFor, unreadWords, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
   setOptions, defaultSet, NOT_YET, settlePart, loadOf, startPart, officeText, downloadsWhy as downloadsWhyWords,
@@ -398,7 +398,7 @@ function MenuRow({ icon, title, status, warn, onPress, colors, first, chosen }) 
         <IconTile size={48} tone={warn ? 'warn' : undefined}>{icon}</IconTile>
         <View style={styles.menuWords}>
           <Text style={[styles.menuTitle, { color: colors.text.primary }]}>{title}</Text>
-          {status ? <Text numberOfLines={2} style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
+          {status ? <Text numberOfLines={chosen === undefined ? 2 : 3} style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
         </View>
         <ChevronRight size={26} color={colors.text.secondary} />
       </Pressable>
@@ -1536,8 +1536,7 @@ export default function ProjectPlanToolsScreen() {
   const drawingFiles = (filesPart.data && filesPart.data.files) || [];
   // The files the list on this page already says are not in the numbers, each with why.
   const listedFiles = needsLooking(filesPart.data) ? namesSaid(filesPart.data) : [];
-  // The date is true either way; the green check is for a reading that gave something usable.
-  const readTone = readingTone({ quantities: cardQ, model: cardM, problems: cardP });
+
 
   // The opened results. On a desktop they sit under the three cards (`last` puts them there); on a phone each sits right UNDER the card that was
   // tapped, so what was opened is on the screen where the thumb is, not pages further down. One place in the tree for both:

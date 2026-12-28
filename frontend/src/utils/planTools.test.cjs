@@ -142,9 +142,10 @@ ok(M.defaultSet(['filed', 'post_co']) === 'post_co' && M.defaultSet(['filed']) =
   ok(order.map((g) => g.label).join() === '4th floor,Mezzanine', 'in the order the building has them, when the building is there');
   const page = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
   ok(/`\/project\/\$\{projectId\}`/.test(page) && !/`\/projects\/\$\{projectId\}`/.test(page) && /backOr\(router, /.test(page), 'Back goes to the job, on a screen that is there');
-  ok(/<MenuRow colors=\{colors\} title="3D building"/.test(page), 'the building is a line of the phone\'s menu');
+  ok(/<MenuRow chosen=\{at\('3d'\)\} colors=\{colors\} title="3D building"/.test(page), 'the building is a line of the menu, on a phone and on a laptop');
   ok(/useFocusEffect\(useCallback\(\(\) => \{\s*if \(!section[^}]*hardwareBackPress/.test(page), 'Android\'s Back is taken only while this screen is in front');
-  ok(/const opensItself = isDesktop && /.test(page) && /section \? null : phoneMenu/.test(page), 'on a phone nothing opens by itself, and an opened result takes the menu\'s place');
+  ok(/const opensItself = isDesktop \? 'quantities' : null;/.test(page) && /\{page \? null : phoneMenu\}/.test(page), 'on a phone nothing opens by itself, and an opened result takes the menu\'s place');
+  ok(/const isDesktop = wideWeb && pageW >= SIDE_BY_SIDE;/.test(page) && (page.match(/\{menuRows\}/g) || []).length === 2, 'a laptop has the same menu beside the page it opened, one page at a time');
   ok(/title="See this floor in 3D"/.test(page) && /\{floorCount\(g\)\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
 }
 const itm = M.normalizeClash({ status: 'ready', items: [
@@ -571,7 +572,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   ok(/drawingFiles\(projectId\)[\s\S]{0,200}?\.catch\(\(\) => \{ if \(live\) setDrawings\(\(d\) => \(\{ \.\.\.d, unanswered: true \}\)\); \}\)/.test(filesPage)
     && /if \(!anyReading\(drawings\) && !\(drawings && drawings\.unanswered\)\) return undefined;/.test(filesPage),
     'nor on the Files screen, the very first look included: it is asked again');
-  ok(/changed \|\| unchecked \? 'warn'/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
+  ok(!/<StatusPill tone="ok"|CheckCircle2 size=\{2\d\}/.test(page) && /\{readyLine \|\| 'Takeoff & Model'\}/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
   ok(/disabled=\{update\.disabled\}/.test(page) && /const update = updateButton\(hero\)/.test(page), 'Update from drawings follows the top box');
   ok(/runMessage && \(running \|\| waiting/.test(page), 'the line about a start goes when a reading runs or waits');
 }

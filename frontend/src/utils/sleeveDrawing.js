@@ -42,7 +42,7 @@ export const PLACE_WORDS = "The holes are measured from the building's grid line
 /** The job's own sleeve sheets, in words: ["Sleeves.pdf: floors 2, 3 and roof"]. */
 export function ownSheets(data) {
   return ((data && data.own) || []).filter((o) => o && o.name).map((o) => {
-    const f = (o.floors || []).map((x) => (/^\d+$/.test(x) ? x : String(x).replace(/_/g, ' ')));
+    const f = (o.floors || []).map((x) => String(x).replace(/_/g, ' ').toLowerCase());
     const numbers = f.filter((x) => /^\d+$/.test(x));
     const words = f.length > 1 ? `${f.slice(0, -1).join(', ')} and ${f[f.length - 1]}` : f.join('');
     return `${o.name}${words ? `: ${numbers.length > 1 ? 'floors ' : numbers.length ? 'floor ' : ''}${words}` : ''}`;

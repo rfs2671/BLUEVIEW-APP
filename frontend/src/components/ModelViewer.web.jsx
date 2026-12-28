@@ -135,7 +135,7 @@ function FloorChips({ options, value, onChange, label, slim }) {
         return (
           <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }} aria-checked={on}
                      accessibilityLabel={o.label}
-                     style={({ pressed }) => [styles.chip, { minWidth: slim ? 70 : 96, backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }, pressed ? styles.pressed : null]}>
+                     style={({ pressed }) => [styles.chip, { minWidth: slim ? 70 : 96, maxWidth: slim ? undefined : 190, backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }, pressed ? styles.pressed : null]}>
             <Text style={[styles.chipText, { color: on ? colors.onPrimary : colors.text.primary }]}>{slim ? o.short : o.label}</Text>
           </Pressable>
         );
@@ -207,7 +207,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   themeRef.current = { look, dark: isDark };
   const { width: winW, height: winH } = useWindowDimensions();
   const wide = winW >= 1000;
-  const beside = besideOf(winW, winH);      // a phone on its side: the buttons go beside the picture, or they would lie under it
+  const [boxW, setBoxW] = useState(0);        // the room this page has for the building: beside a menu it is far less than the window
+  // A phone on its side: the buttons go beside the picture, or they would lie under it. A wide window: only where the picture stays big.
+  const beside = wide ? (boxW || winW - 460) >= 1000 : besideOf(winW, winH);
   const besideRef = useRef(beside);
   besideRef.current = beside;
   const [phase, setPhase] = useState('loading');     // loading | ready | error
@@ -910,7 +912,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   // The floor buttons come first under the picture: what changes from floor to floor (the colours, what may be missing) is below them, so
   // they stay under the thumb. ONE TREE for every shape of screen: turning the phone must move the picture, never make it anew.
   return (
-    <View ref={rootRef} style={beside ? styles.rootWide : styles.root}>
+    <View ref={rootRef} onLayout={(e) => setBoxW(Math.round(e.nativeEvent.layout.width))} style={beside ? styles.rootWide : styles.root}>
       <View ref={edgeRef} style={styles.edge} pointerEvents="none" />
       <View style={beside ? [styles.stageCol, wide ? null : styles.tallCol] : styles.gapM}>
         <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : restView}</View>
@@ -921,8 +923,8 @@ const ModelViewer = forwardRef(function ModelViewer(
         {beside && !wide ? null : lighterView}
         {beside ? null : waysView}
         {beside ? null : legendView}
-        {wide ? missingView : null}
-        {wide ? underView : null}
+        {wide && beside ? missingView : null}
+        {wide && beside ? underView : null}
       </View>
       {beside ? (
         <View style={[styles.sideCol, wide ? null : [styles.sideColSlim, { width: sideWidth(winW) }]]}>

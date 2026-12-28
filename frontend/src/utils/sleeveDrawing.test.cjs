@@ -18,6 +18,9 @@ const card = (data, load = 'ok', running = false) => S.sleeveCard({ load, data, 
 ok(card(null, 'loading').badge === 'Checking...' && !card(null, 'loading').canOpen, 'loading: says so and does not open');
 ok(!card({ status: 'not_ready' }).canOpen && /after the drawings are read/.test(card({ status: 'not_ready' }).badge), 'before a reading: says what is needed');
 ok(card({ status: 'not_ready' }, 'ok', true).tone === 'wait', 'while reading: being made now');
+ok(card({ status: 'not_asked', can: true, own: [] }).canOpen && card({ status: 'not_asked', can: true, own: [] }).badge === 'Made when you ask for it', 'nobody asked: nothing is made, and the page has the button');
+ok(/already has a sleeve drawing/.test(card({ status: 'not_asked', can: true, own: [{ name: 'S.pdf', floors: ['2'] }] }).badge), 'a job with its own sleeve sheets is told so');
+ok(S.ownSheets({ own: [{ name: 'S.pdf', floors: ['2', '3', 'ROOF'] }, { name: 'T.pdf', floors: ['4'] }, { name: '' }] }).join(' | ') === 'S.pdf: floors 2, 3 and roof | T.pdf: floor 4' && S.ownSheets(null).length === 0, 'its files, with the floors each one is of');
 ok(card({ status: 'failed' }).tone === 'stop' && !card({ status: 'failed' }).canOpen, 'a failed step is said');
 ok(card(FIX.no_rule.list).tone === 'warn' && /Pick the hole size/.test(card(FIX.no_rule.list).badge), 'no rule yet: the card asks for the hole size');
 ok(/^Draft of \d floors? for the engineer$/.test(card(FIX.ready.list).badge) && /an engineer must decide/.test(card(FIX.ready.list).note), 'with a rule: a draft for the engineer, and how much he must decide');

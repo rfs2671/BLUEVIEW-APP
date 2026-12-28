@@ -558,13 +558,15 @@ const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status 
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
-  'See the building floor by floor.', 'Problems to check', 'Places where the drawings do not fit together, to check before the work is built.',
-  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
+const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'Smoke Site', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
+  'Problems to check', 
+  'Latest drawings', 'City-filed drawings', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
 // "Drawings that disagree": the section's words, and the picture a tap on "See it on the drawing" brings up.
-const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (7)', 'Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
+// ... and what is on the screen before anything is tapped: the menu, and the Quantities page beside it
+const PLAN_TOOLS_FIRST = ['Smoke Site', 'Drawings read on Dec 3', '7 to look at', '3D building', 'Problems to check', 'Sleeve drawing', 'Drawings that disagree', 'Drawing files', 'Download Excel', '10 quick questions to answer', 'What was left out (40)'];
+const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
   'A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.',
   'APT 5K, 6K, 7K BEDROOM #2', 'See it on the drawing', 'the table itself shows less light or air than it requires in 10 rooms',
   'We compared 554 door and window sizes'];
@@ -610,6 +612,13 @@ const DRAWING_FILES = {
   drawings_changed: { sentence: CHANGED_SENTENCE, on: '2026-12-22T15:00:00+00:00' },
 };
 const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
+const takeoffList = (q) => {
+  const [jobs, floors] = ['jobs', 'floors'].map((k) => (q.get(k) || '').split(',').filter(Boolean));
+  const row = (what, qty, unit, more) => ({ set: '', trade: 'Walls', what, qty, unit, at_least: false, checked: true, why: '', sum: false, ...more });
+  return { choices: { jobs: [{ key: 'framing', label: 'Framing' }, { key: 'sheetrock', label: 'Sheetrock' }, { key: 'doors', label: 'Doors and windows' }], floors: ['1', '2', '3'].map((f) => ({ key: f, label: `Floor ${f}` })) },
+    list: !jobs.length && !floors.length ? null : { title: jobs.map((j) => ({ framing: 'Framing', sheetrock: 'Sheetrock', doors: 'Doors and windows' }[j])).join(', ') || 'Every trade', where: floors.map((f) => `Floor ${f}`).join(', ') || 'The whole building',
+      rows: [row('Wall type P1, sheetrock (at least)', 1234.5, 'sq ft', { at_least: true, checked: false, why: 'Not finished. Two walls there are still open' }), row('Wall type P2, sheetrock', null, 'sq ft', { checked: false, why: 'the drawings do not say its height' })], notes: [], left_out: 0 } };
+};
 const CHANGED_MUST_SHOW = {
   '/projects/p1/files?pt=changed': ['Read, 42 pages', 'This one is used, not "Architectural old.pdf".', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
   '/projects/p1/files?pt=reading': ['Reading the drawings for Smoke Site', '42%', 'About 50 minutes to 1 hour 10 left', 'Read the drawings when all files are uploaded', 'Open Takeoff & Model'],
@@ -1282,7 +1291,8 @@ async function problemAnswerChecks(page, errors, theme, phone) {
   // Back, and in again: the same place is open
   const openNow = () => page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((b) => b.getAttribute('aria-label') || '').find((l) => l.startsWith('Real problem. ')) || '');
   const was = await openNow();
-  await tap(phone ? 'Back' : 'Close');
+  if (phone) await tap('Back');
+  else await laptopPage(page, 'Quantities', errors);
   await page.waitForTimeout(600);
   await tap(/^Problems to check(\. |$)/);
   await has(`${line.places.length} of ${total} answered`);
@@ -1342,14 +1352,51 @@ async function problemAnswerChecks(page, errors, theme, phone) {
   await has('1 answered)');
 }
 
+// On a laptop the menu stands on the left and one page beside it: a line of the menu opened, and everything its page says.
+async function laptopPage(page, title, errors) {
+  await page.getByRole('button', { name: new RegExp(`^${title}(\\.|$)`) }).first().click({ timeout: 8000 }).catch(() => errors.push(`the menu has no "${title}"`));
+  await page.waitForTimeout(900);
+  return page.evaluate(() => document.body.innerText || '');
+}
+// Every page but the 3D building, which loads its viewer only when it is asked for.
+async function laptopPages(page, errors, titles = ['Problems to check', 'Drawings that disagree', 'Drawing files', 'Quantities']) {
+  let all = await page.evaluate(() => document.body.innerText || '');
+  for (const t of titles) all += `\n${await laptopPage(page, t, errors)}`;
+  return all;
+}
+
+// A takeoff of one trade and one floor (backend lib/plan_takeoff_pick.py), on the Quantities page.
+async function pickChecks(page, errors, theme, phone) {
+  const tag = 'one trade or floor';
+  if (phone) await page.getByRole('button', { name: /^Quantities\./ }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: no Quantities in the menu`));
+  const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 15000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const tap = (name) => page.getByRole('button', { name, exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
+  await waits('Only one trade or floor');
+  await tap('Sheetrock');
+  await tap('Floor 2');
+  for (const w of ['Sheetrock: Floor 2', 'Wall type P1, sheetrock', 'At least 1,234.5', 'Not counted']) await waits(w);
+  if (!/jobs=sheetrock&floors=2|jobs=sheetrock.*floors=2/.test(seen.lists[seen.lists.length - 1])) errors.push(`${tag}: asked the server for ${seen.lists[seen.lists.length - 1]}`);
+  seen.pickNames = [];
+  page.on('download', (d) => seen.pickNames.push(d.suggestedFilename()));
+  await tap('Excel of this');
+  await page.waitForTimeout(1500);
+  if (!seen.pickNames.some((n) => /^Smoke Site - Takeoff, Sheetrock, Floor 2 - .*\.xlsx$/.test(n))) errors.push(`${tag}: the file's name does not say what it holds: ${seen.pickNames}`);
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `pick-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true });
+}
+
 async function sleeveChecks(page, errors, theme, phone) {
   const tag = 'the sleeve drawing';
   const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
   const text = () => page.evaluate(() => document.body.innerText || '');
   const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
   const tap = (name) => page.getByRole('button', { name }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
-  if (!phone) await waits('Draft of 2 floors. Pick the hole size.');      // the phone's menu says the first sentence of it
+  // Nothing is drawn until somebody asks for it, and the menu says so.
+  await waits('Made when you ask for it');
   await tap(/^Sleeve drawing\./);
+  await waits('No sleeve drawing has been made yet');
+  if (seen.sleeveBuilt) errors.push(`${tag}: the app fetched a floor's drawing before anybody asked for one`);
+  await shot('not-asked');
+  await tap(/^Make the sleeve drawing$/);
   await waits('How big should the holes be?');
   await waits(SLEEVES.no_rule.floors['2'].checked.text);                      // the floor with most of its pipes placed opens first
   await page.waitForFunction(() => !!document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"] img'), null, { timeout: 20000 }).catch(() => null);
@@ -1363,8 +1410,8 @@ async function sleeveChecks(page, errors, theme, phone) {
   await shot('ask');
   await tap(/The hole is 2 inches bigger than the pipe/);
   await waits('Hole size: the pipe size plus 2 inches');
-  if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
-  if (!phone) await waits('Draft of 2 floors for the engineer');
+  if (JSON.stringify(seen.sleevePuts) !== '[["/ask",{}],["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
+  if (!phone) await waits('Draft of 2 floors');
   if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
   await tap(/^1st floor\./);
   await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
@@ -1803,6 +1850,7 @@ function apiHandler(req, res) {
         const said = JSON.parse(raw || '{}');
         (seen.sleevePuts = seen.sleevePuts || []).push([rest, said]);
         if (rest === '/rule') seen.sleeveRule = said.add_in;
+        if (rest === '/ask') seen.sleeveAsked = true;
         res.writeHead(200, cors); res.end(JSON.stringify({ ok: true, changed_at: 'x' }));
       });
       return undefined;
@@ -1814,9 +1862,11 @@ function apiHandler(req, res) {
       (seen.sleeveFiles = seen.sleeveFiles || []).push(rest);
       res.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream' });
       return res.end('stub');
-    } else if (rest) body = has.floors[decodeURIComponent(rest.slice(1))];
+    } else if (rest) { body = has.floors[decodeURIComponent(rest.slice(1))]; seen.sleeveBuilt = true; }
+    else if (current.pt === 'sleeves' && !seen.sleeveAsked && u.searchParams.get('ask')) body = { status: 'not_asked', can: true, own: [], floors: [], sets: [] };
     else body = current.pt === 'sleeves' ? has.list : { status: 'not_ready', floors: [], sets: [] };
   }
+  else if (/\/takeoff-list(\?|$)/.test(url)) { (seen.lists = seen.lists || []).push(decodeURIComponent(url)); body = takeoffList(new URL(url, 'http://x').searchParams); }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
   // "What is this hatching?" (backend lib/plan_hatch_meaning.py)
@@ -2953,7 +3003,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         if (!PHONE && route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
-          const t = await page.evaluate(() => document.body.innerText || '');
+          const t = await laptopPages(page, errors, ['Problems to check', 'Drawing files']);
           if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`stale clash: jargon on the screen: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
@@ -2963,7 +3013,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (!PHONE && route === '/projects/p1/plan-tools?pt=baily') {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);
           await page.waitForTimeout(800);
-          const t = await page.evaluate(() => document.body.innerText || '');
+          const t = await laptopPages(page, errors, ['3D building', 'Problems to check', 'Drawing files', 'Quantities']);
           const lacking = PLAN_TOOLS_BAILY.filter((w) => !t.includes(w));
           if (lacking.length) errors.push(`Takeoff & Model (baily) did not show: ${lacking.join(' | ')}`);
           if (PLAN_TOOLS_BAILY_NEVER.test(t)) errors.push(`Takeoff & Model (baily) says something untrue: ${(t.match(PLAN_TOOLS_BAILY_NEVER) || [])[0]}`);
@@ -2983,7 +3033,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (/None found/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the long problem list: a set that was never compared says "None found"');
           await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(700);
-          await page.getByText('See the list', { exact: true }).first().click().catch(() => null);
+          await laptopPage(page, 'Problems to check', errors);
           const text = () => page.evaluate(() => document.body.innerText || '');
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), long.summary.headline, { timeout: 20000 }).catch(() => null);
           const t = await text();
@@ -3065,29 +3115,41 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (!PHONE && route === '/projects/p1/plan-tools') {
           // The questions line comes from its own request and can arrive after the drawings' date: wait for every
           // line that is asserted, not for one of them.
-          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), [...PLAN_TOOLS_MUST_SHOW, ...PLAN_TOOLS_DISAGREE_MUST_SHOW], { timeout: 20000 }).catch(() => null);
-          const seenText = await page.evaluate((want) => {
-            const body = document.body.innerText || '';
-            return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
-          }, PLAN_TOOLS_MUST_SHOW);
+          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), PLAN_TOOLS_FIRST, { timeout: 20000 }).catch(() => null);
+          const first = await page.evaluate(() => document.body.innerText || '');
+          const lackFirst = PLAN_TOOLS_FIRST.filter((s) => !first.includes(s));
+          if (lackFirst.length) errors.push(`Takeoff & Model: the first page did not show: ${lackFirst.join(', ')}`);
+          // THE MENU AND ONE PAGE, SIDE BY SIDE: nothing of the other pages is under it, and nothing runs off the window.
+          const lay = await page.evaluate(() => {
+            const box = (re) => { const e = [...document.querySelectorAll('[role="button"]')].find((b) => re.test(b.getAttribute('aria-label') || '')); return e && e.getBoundingClientRect(); };
+            const [m, x] = [box(/^Problems to check\./), box(/^Download Excel/)];
+            return { m: m && [m.left, m.right, m.bottom], x: x && [x.left, x.top], over: document.documentElement.scrollWidth - window.innerWidth, deep: document.documentElement.scrollHeight - window.innerHeight };
+          });
+          if (!lay.m || !lay.x || lay.m[1] > lay.x[0] || lay.over > 0 || lay.deep > 0) errors.push(`Takeoff & Model on a laptop: the menu is not beside its page (${JSON.stringify(lay)})`);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-first-${theme}.png`) });
+          const everyPage = await laptopPages(page, errors);
+          const seenText = { missing: PLAN_TOOLS_MUST_SHOW.filter((s) => !everyPage.includes(s)), canvas: await page.evaluate(() => !!document.querySelector('[data-testid="model-canvas"]')) };
           if (seenText.missing.length) errors.push(`Takeoff & Model did not show: ${seenText.missing.join(', ')}`);
           // Nothing 3D loads until the person asks: no canvas on the first screen.
           if (seenText.canvas) errors.push('Takeoff & Model: the 3D viewer loaded before anybody opened it');
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
-          const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
+          const dis = PLAN_TOOLS_DISAGREE_MUST_SHOW.filter((x) => !everyPage.includes(x));
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          await page.getByText(/^Walls, floor by floor/).first().click().catch(() => null);
+          await page.waitForTimeout(300);
           const walls = await page.evaluate(() => ['Walls, floor by floor', 'Confirmed by Ann Rivera', 'no wall length yet'].filter((x) => !(document.body.innerText || '').includes(x)));
           if (walls.length) errors.push(`Takeoff & Model did not show the walls floor by floor: ${walls.join(' | ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.getByText('Walls, floor by floor', { exact: true }).evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.getByText(/^Walls, floor by floor/).first().evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-walls-${theme}.png`) });
-            await page.getByText('Drawings that disagree (7)', { exact: true }).scrollIntoViewIfNeeded();
+            await laptopPage(page, 'Drawings that disagree', errors);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
             await page.getByText(/^Doors F1, F2 and F3: the door schedule shows/).first().scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-schedule-${theme}.png`) });
             await page.getByText(/^Doors D30 and F4 are in the door schedule/).first().scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-unplanned-${theme}.png`) });
           }
+          await laptopPage(page, 'Drawings that disagree', errors);
           await page.getByText('See it on the drawing', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
           const pics = await page.evaluate(() => (document.body.innerText || '').includes('On A-101 it says') && (document.body.innerText || '').includes('On A-402 it says') && document.querySelectorAll('img').length);
@@ -3096,11 +3158,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`) });
           }
-          await page.getByText('More detail', { exact: true }).first().click();
+          await laptopPage(page, 'Problems to check', errors);
+          await page.getByText('More detail', { exact: true }).filter({ visible: true }).first().click();
           await page.waitForTimeout(300);
           const det = await page.evaluate(() => document.body.innerText || '');
           if (!det.includes('How far they overlap')) errors.push('Takeoff & Model: Details did not open the numbers');
-          await page.getByText('3D building', { exact: true }).click();
+          await laptopPage(page, '3D building', errors);
           // The viewer loads three on demand and draws a canvas: wait for it.
           await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 20000 }).catch(() => null);
           const after = await page.evaluate(() => {
@@ -3118,6 +3181,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         // A PARTIAL LIST'S WARNING COMES BEFORE ITS DOWNLOADS, at every width: nobody orders from a partial list unread.
         if (!PHONE && (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily')) {
+          await laptopPage(page, 'Quantities', errors);
           const w = await page.evaluate(() => {
             const els = [...document.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().height > 0);
             const warn = els.filter((e) => /^(Part of this could be counted|Nothing could be counted from these drawings yet)/.test((e.innerText || '').trim()) && e.children.length <= 2)
@@ -3132,9 +3196,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (PHONE && route === '/projects/p1/plan-questions?pt=making') await page.getByRole('button', { name: 'See the steps', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push('making on a phone: no "See the steps"'));
           await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
           let t = await page.evaluate(() => document.body.innerText || '');
-          if (PHONE && /plan-tools/.test(route)) {
+          if (/plan-tools/.test(route)) {
             // the menu says that something is missing; what it is stands on the page behind that line
-            if (!t.includes('Some drawings are not in the numbers')) errors.push('changed drawings: the phone\'s menu does not say that drawings are missing from the numbers');
+            if (!t.includes('Some drawings are not in the numbers')) errors.push('changed drawings: the menu does not say that drawings are missing from the numbers');
             await page.getByRole('button', { name: /^Drawing files\./ }).first().click({ timeout: 8000 }).catch(() => errors.push('changed drawings: could not open Drawing files'));
             await page.waitForTimeout(1200);
             t += await page.evaluate(() => document.body.innerText || '');
@@ -3157,7 +3221,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
-        if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
+        if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }
         if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
         if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);

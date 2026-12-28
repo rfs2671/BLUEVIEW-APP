@@ -24,7 +24,8 @@ section('the words', () => {
 
 section('the screen', () => {
   const tools = read('app/projects/[id]/plan-tools.jsx');
-  ok((tools.match(/<BetaLine\b/g) || []).length === 4, 'the beta line is on the screen, on the phone\'s menu, on the problem list and in the 3D panel');
+  ok((tools.match(/<BetaLine\b/g) || []).length === 3 && (tools.match(/<PanelBeta\b/g) || []).length === 2 && /return useIsDesktop\(\) \? null : <BetaLine \/>;/.test(tools),
+    'the beta line is under the menu, and on a phone on the problem list and in the 3D panel too, where the menu is not on the screen');
   const line = read('src/components/BetaLine.jsx');
   ok(/BETA_LINE/.test(line) && /if \(!BETA_LINE\) return null/.test(line), 'emptying the constant removes it');
   ok(!/Beta\. Check these/.test(tools), 'the sentence is written in one place only');
