@@ -297,7 +297,8 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"), **base)
+                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
+                          riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
     docs = DU.add(docs, held, said)
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
     every = {i: [p for q in marks if q["id"] == i for p in q["places"]] for i in {q["id"] for q in marks}}
@@ -361,7 +362,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
               "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe")} for i, x in enumerate(q.get("choices") or (), 1)]}
              for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
     said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
-            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "duct_rule") or str(a.get("floor")) == str(key)]
+            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
             "reason": doc.get("reason") if not (doc["sleeves"] or doc.get("ducts") or doc.get("outlets")) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
             "tolerance": (doc.get("tolerance") or {}).get("text"),

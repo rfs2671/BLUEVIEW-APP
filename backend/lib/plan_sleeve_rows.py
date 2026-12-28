@@ -165,4 +165,31 @@ def order_shown(here: Sequence[Any], settled: Dict[int, Dict[str, Any]], row_of)
     return out
 
 
-__all__ = ["texts", "lines", "own", "can_order", "in_order", "one_step", "right_over", "settled_by_below", "order_shown", "RIGHT_OVER"]
+def give(m: Any, k: int) -> None:
+    """One circle of a row takes one line of the note as its own: the drawings show that this line is of this circle."""
+    ls = lines(m.rows[0])
+    say = {w for p in ls if p for w in p["ways"]}
+    m.service, m.group = ls[k]["service"], None
+    m.rows = [own(m.rows[0], k)]
+    m.ways, m.some = ls[k]["ways"] or None, ()
+    m.own = {"line": texts(m.rows[0])[0], "others_go_down": Z.DOWN in say}
+    m.through_roof = bool(ls[k]["through_roof"])
+
+
+def line_of(m: Any, service: Optional[str]) -> Optional[int]:
+    """The one line of the note that names a service; None when none does, or two."""
+    ls = lines(m.rows[0]) if service and can_order(m) else []
+    got = [k for k, p in enumerate(ls) if p and p["service"] == service]
+    return got[0] if len(got) == 1 and None not in ls else None
+
+
+def way_round(places: Dict[int, int], n: int) -> Optional[str]:
+    """How the circles of a row of n stand to the lines of its note, by the circles whose line is known ({place in the row: line}): "as" printed, "back" to
+    front, or "no" order. None when nothing is known, or what is known would fit both ways."""
+    if not places:
+        return None
+    fits = [w for w, f in (("as", lambda i: i), ("back", lambda i: n - 1 - i)) if all(f(i) == k for i, k in places.items())]
+    return fits[0] if len(fits) == 1 else None if fits else "no"
+
+
+__all__ = ["give", "line_of", "way_round", "texts", "lines", "own", "can_order", "in_order", "one_step", "right_over", "settled_by_below", "order_shown", "RIGHT_OVER"]
