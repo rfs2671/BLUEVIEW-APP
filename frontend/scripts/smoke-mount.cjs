@@ -2030,7 +2030,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       current.me = me;
       seen.floorRefused = false;
       seen.listFails = false;
-      seen.sleeveRule = null; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
+      seen.sleeveRule = null; seen.sleeveAsked = false; seen.sleeveBuilt = false; seen.lists = []; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
       seen.problemAnswers = { sent: [], kept: {}, taken: false };
       seen.hatch = { sent: [], kept: {}, taken: false, down: true };
       seen.stored = false;
