@@ -137,10 +137,12 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     f.layer("GRID-NAMES", 7)
     for ln, p, q, u in plan.grid_ends():
         f.line("GRID", at(p), at(q))
+        r, words = plan.bubble(ln["name"])
         for e, way in ((p, -1), (q, 1)):
-            c = at((e[0] + way * u[0] * 13, e[1] + way * u[1] * 13))
-            f.circle("GRID-NAMES", c, 13 / k)
-            f.text("GRID-NAMES", (c[0], c[1] - 4.4 / k), 9.0 / k, ln["name"], side=1)
+            c = at((e[0] + way * u[0] * r, e[1] + way * u[1] * r))
+            f.circle("GRID-NAMES", c, r / k)
+            for t, size, down in words if len(words) > 1 else ((ln["name"], 9.0 / 0.7, 4.4),):
+                f.text("GRID-NAMES", (c[0], c[1] - down / k), 0.7 * size / k, t, side=1)
     g = doc["grids"]
     if g["status"] == "proven" and g.get("datum"):
         x0, y0, x1, y1 = plan.on

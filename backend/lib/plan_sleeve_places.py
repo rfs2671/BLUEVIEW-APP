@@ -23,6 +23,7 @@ import numpy as np
 
 from lib import plan_clash_holes as H
 from lib import plan_grid_lines as G
+from lib import plan_grid_sheets as GS
 from lib import plan_note_wraps as NW
 from lib import plan_open_rings as OR
 from lib import plan_sheet_kind as K
@@ -1430,6 +1431,19 @@ def off_columns(z: dict) -> str:
 
 
 def _grids(S: _Set, floor: str, frame: str, grids: Dict[str, dict]) -> Dict[str, Any]:
+    """The proven grid lines of this floor on the architect's plan: its framing plan's, those of a grid sheet laid on that, or the architect's own."""
+    got, a = _framing_grids(S, floor, frame, grids), grids.get(str(frame)) or {}
+    if got["status"] == "proven" or not a.get("from"):
+        return got
+    return dict(got, status="proven", why=None, source_sheet=a["from"]["sheet"], lines=a["lines"], checks=a["checks"], left_out=_left_out(a["lines"], a["left_out"]), datum=None, registration=None,
+                **{"from": dict(a["from"], text=GS.source_words(a["from"], ""))})
+
+
+def _left_out(lines: Sequence[dict], left: Sequence[dict]) -> List[dict]:
+    return list(left) + [{"name": n, "why": "two lines of the sheet have this name: both are drawn, and no dimension runs to either"} for n in G.twice(lines, left)]
+
+
+def _framing_grids(S: _Set, floor: str, frame: str, grids: Dict[str, dict]) -> Dict[str, Any]:
     """The proven grid lines of this floor's framing plan on the architect's plan."""
     none = {"status": "none_printed", "why": None, "source_sheet": None, "lines": [], "checks": [], "left_out": [], "datum": None, "registration": None}
     rows = [r for r in S.members.get(floor, ()) if _page(r) == frame]
@@ -1441,6 +1455,8 @@ def _grids(S: _Set, floor: str, frame: str, grids: Dict[str, dict]) -> Dict[str,
     g = grids.get(str(s.get("page_id")))
     if g is None:
         return dict(none, status="not_proven", source_sheet=sheet, why=f"the grid of {sheet} was not read")
+    if g.get("against"):
+        none["against"] = g["against"]
     if g["status"] != "proven" and g.get("datum") and reg.get("usable") and not reg.get("turned"):
         z = g["datum"]
         return dict(none, status="proven", source_sheet=sheet, registration=reg, why=f"{sheet} draws no grid lines; it prints X and Y at its columns, and "
@@ -1448,11 +1464,11 @@ def _grids(S: _Set, floor: str, frame: str, grids: Dict[str, dict]) -> Dict[str,
     if g["status"] != "proven":
         return dict(none, status=g["status"], source_sheet=sheet, why=f"{sheet}: {g['why']}", checks=g.get("checks") or [], left_out=g.get("left_out") or [])
     if not reg.get("usable") or reg.get("turned"):
-        return dict(none, status="not_proven", source_sheet=sheet, why=f"{sheet} prints a grid, but the sheet could not be lined up with the architect's plan"
+        return dict(none, status="not_proven", source_sheet=sheet, why=(f"the grid of {g['from']['sheet']} was laid on {sheet}, but {sheet}" if g.get("from") else f"{sheet} prints a grid, but the sheet") + " could not be lined up with the architect's plan"
                     + (f": {reg.get('refused')}" if reg.get("refused") else ""), checks=g.get("checks") or [])
     put = G.moved(g, lambda x, y: to_arch(x, y, reg))
-    left = list(g["left_out"]) + [{"name": n, "why": "two lines of the sheet have this name: both are drawn, and no dimension runs to either"} for n in G.twice(put["lines"], g["left_out"])]
-    return dict(none, status="proven", source_sheet=sheet, lines=put["lines"], checks=g["checks"], left_out=left, registration=reg)
+    src = {"from": dict(g["from"], text=GS.source_words(g["from"], sheet))} if g.get("from") else {}
+    return dict(none, status="proven", source_sheet=src["from"]["sheet"] if src else sheet, lines=put["lines"], checks=g["checks"], left_out=_left_out(put["lines"], g["left_out"]), registration=reg, **src)
 
 
 def _dist(poly: np.ndarray, p: Tuple[float, float]) -> Tuple[float, bool]:
@@ -1626,7 +1642,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     """One `sleeve_floor` document for each floor the plumbing plans name, lowest first.
 
     `plumbing`: the stack pass's rows. `structure`: the structural pass's. `scales`: {architect's page id: points per real inch}. `titles`: {plumbing page id:
-    its title}. `grids`: {framing page id: lib.plan_grid_lines.read_grids}. `shifts`: {(plan's page id, other plan's page id):
+    its title}. `grids`: {framing page id: lib.plan_grid_lines.read_grids}, and what lib.plan_grid_sheets.add put there. `shifts`: {(plan's page id, other plan's page id):
     {dx, dy, err_in, how}} two architect's plans lined up with each other. `rules`: lib.plan_sleeve_sizes.rules_in of the note sheets. `rule`: the rule a person
     picked. `answers`: {question id: answer}. `proofs`: {plumbing page id: [{by, ok, text}]} a second look at each line-up. `others`: `other_sheets` of the set. `named`: `named_floors` of the set, and `unnamed`: `unnamed_sheets`. `beams`, `opening_notes`: {framing page id:
     lib.plan_sleeve_beams.read_beams / opening_notes}. `scale_notes`: {architect's page id: {"ok", "text"}} where the printed scale and the lined-up sheets differ. `more_marks`: {plumbing page id:
@@ -1738,6 +1754,8 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     # top to bottom in bands of 5 ft, left to right: a crew walks the sheet in the order of the numbers
     go.sort(key=lambda g: (math.floor(g["at"][1] / (60.0 * ppi)), round(g["at"][0], 1), round(g["at"][1], 1), g["id"]))
     g_rms, _x = _lineup_in(grid["registration"], ppi) if grid["registration"] else (None, None)
+    if (grid.get("from") or {}).get("rms_in"):          # the grid came over two line-ups
+        g_rms = math.hypot(g_rms or 0.0, grid["from"]["rms_in"])
     sleeves, tols = [], []
     for k, x in enumerate(go, 1):
         m, q = x["m"], x["low"]
@@ -1798,9 +1816,11 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         notes.append("The note the size of the holes is taken from speaks of floors and not of the roof: ask the engineer whether it holds for the holes of this roof.")
     if scaled:
         notes.append(scaled["text"][0].upper() + scaled["text"][1:] + ".")
+    if grid.get("against"):
+        notes.append(grid["against"] + ".")
     worst = max(tols, key=lambda v: v[1]) if tols else None
     tol = None if not worst else {"lineup_in": round(math.hypot(worst[0][0], worst[0][1]), 2), "scale_in": round(worst[0][2], 2), "total_in": worst[1],
-                                  "how": "three times the usual error of the line-up of the plumbing plan" + (" and of the framing plan" if g_rms is not None else "")
+                                  "how": "three times the usual error of the line-up of the plumbing plan" + (" and of the framing plan" if g_rms is not None else "") + (", and of the sheet the grid is from" if (grid.get("from") or {}).get("rms_in") else "")
                                   + " with the architect's plan, and what the scale of the plan can show" + (", and how far the plumbing plans of two floors stand apart" if S.step_in.get(floor) else "") + ", added as squares",
                                   "text": f"Places are read from the drawings to within {Z.said(worst[1])}."}
     refused = [s for s in S.sheets[floor].values() if s["why_not"]]
@@ -2091,6 +2111,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
     todo += [("n", k, v) for k, v in sorted(notes.items())]
     a_words: Dict[str, list] = {}
     printed: Dict[str, List[float]] = {}
+    s_ppi: Dict[str, Optional[float]] = {}
     by_grid: Dict[str, List[Tuple[float, str]]] = defaultdict(list)
     by_print: Dict[str, List[Tuple[float, str]]] = defaultdict(list)
     for i, (kind, pid, ref) in enumerate(todo):
@@ -2118,7 +2139,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                         cols = [r["polygon_s"] for r in S.structure if r.get("element") == "column" and r.get("polygon_s") and str(r["s_sheet"].get("page_id")) == pid]
                         g["datum"] = G.read_datum(pg.directed_word_boxes, cols, _one_scale(pg))
                     out["grids"][pid] = g
-                    k_ = g["ppi"] if g["status"] == "proven" else _one_scale(pg)
+                    k_ = s_ppi[pid] = g["ppi"] if g["status"] == "proven" else _one_scale(pg)
                     lined = {_page(r): r.get("registration") for r in S.structure if str((r.get("s_sheet") or {}).get("page_id")) == pid}
                     _by_lineup(out["scales"], [k_] if k_ else _all_scales(pg), lined.items(), printed)
                     for a_pid, reg in lined.items():
@@ -2167,6 +2188,10 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
             progress(i + 1, len(todo), f"{ref.get('sheet_number') or 'sheet'} read")
     _settle_scales(out, by_grid, by_print, refs)
     O.look_again(S, out, refs, open_page)
+    drawn = lambda pid, kind: [r["polygon_s"] for r in S.structure if r.get("element") == kind and r.get("polygon_s") and str((r.get("s_sheet") or {}).get("page_id")) == pid]
+    GS.add(out["grids"], {pid: {"sheet": str(sh.get("sheet_number")), "ppi": s_ppi.get(pid), "columns": drawn(pid, "column"), "walls": drawn(pid, "shear_wall")} for pid, sh in sorted(framing.items())},
+           sorted({(S.page_of[f], tuple(sorted({str((r.get("s_sheet") or {}).get("page_id")) for r in S.members.get(f, ()) if _page(r) == S.page_of[f]}))) for f in S.sheets if S.page_of.get(f)}),
+           pages, [*frames, *framing, *p_sheets], out["scales"], open_page)
     out["shifts"] = _plan_shifts(S, out["scales"], refs, open_page, printed)
     return out
 

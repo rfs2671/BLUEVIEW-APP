@@ -421,6 +421,16 @@ class _Plan:
             if best and best[0] < T.TEXT:
                 page.text(*best[1], m["tag"], best[2], INK, bold=True, angle=90 if best[3] else 0, anchor="middle")
 
+    @staticmethod
+    def bubble(name: str) -> Tuple[float, List[Tuple[str, float, float]]]:
+        """(radius, [(words, size, how far under the middle)]) of a grid line's bubble: a coordinate is written on two lines, its letter over its figure."""
+        if len(name) <= 4 or " " not in name:
+            size = 13.0 if len(name) < 3 else 9.5
+            return 13.0, [(name, size, 0.36 * size)]
+        a, b = name.split(" ", 1)
+        size = min(7.6, 7.6 * 32.0 / max(width(b, 7.6, True), 1e-6))
+        return 18.0, [(a, 8.6, -2.2), (b, size, 3.4 + 0.72 * size)]
+
     def grid_ends(self) -> List[Tuple[dict, Tuple[float, float], Tuple[float, float], np.ndarray]]:
         """The proven grid lines, each as long as the building with a little over, whatever the framing plan drew: (line, end, end, direction)."""
         g = self.doc["grids"]
@@ -442,17 +452,18 @@ class _Plan:
         bubbles: List[Tuple[float, float]] = []
         for ln, p, q, u in self.grid_ends():
             ends = []
+            r, words = self.bubble(ln["name"])
             for e, way in ((p, -1), (q, 1)):             # two lines close together: the second bubble stands farther out, on its own line
-                c = next(c for k in range(4) for c in [(e[0] + way * u[0] * 13 * (1 + 2.1 * k), e[1] + way * u[1] * 13 * (1 + 2.1 * k))] if k == 3 or all(math.dist(c, o) >= 27 for o in bubbles))
+                c = next(c for k in range(4) for c in [(e[0] + way * u[0] * r * (1 + 2.1 * k), e[1] + way * u[1] * r * (1 + 2.1 * k))] if k == 3 or all(math.dist(c, o) >= 2 * r + 1 for o in bubbles))
                 bubbles.append(c)
-                ends.append((c, (c[0] - way * u[0] * 13, c[1] - way * u[1] * 13)))
+                ends.append((c, (c[0] - way * u[0] * r, c[1] - way * u[1] * r)))
             page.line([e for _c, e in ends], GRID, 1.15, (16, 4, 3, 4))
             taken.add("grid", segs=[(*ends[0][1], *ends[1][1])])
             for c, _e in ends:
-                page.circle(*c, 13, PAPER, GRID, 1.4)
-                size = 13.0 if len(ln["name"]) < 3 else 9.5
-                page.text(c[0], c[1] + 0.36 * size, ln["name"], size, INK, bold=True, anchor="middle")
-                taken.add("grid", boxes=[(c[0] - 14, c[1] - 14, c[0] + 14, c[1] + 14)])
+                page.circle(*c, r, PAPER, GRID, 1.4)
+                for t, size, down in words:
+                    page.text(c[0], c[1] + down, t, size, INK, bold=True, anchor="middle")
+                taken.add("grid", boxes=[(c[0] - r - 1, c[1] - r - 1, c[0] + r + 1, c[1] + r + 1)])
             fams[ln["family"]].append(dict(ln, u=u, p=p))
         printed = {frozenset((str(c["from"]), str(c["to"]))): c["printed_text"] for c in g.get("checks") or () if c.get("ok")}
         for lines in fams.values():
@@ -1118,9 +1129,11 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
     out = ["This drawing was made by a program from the sheets listed here. The engineer and each trade must review it before any use."]
     if g["status"] == "proven" and _all(doc):
         what = (f"X and Y are the structural engineer's own, measured from the zero point he prints on {g['source_sheet']}" if g.get("datum")
-                else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the distance printed between them")
+                else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the {'distance printed between them' if g.get('checks') else 'coordinates they are named by'}")
         out.append(f"{what}, to the centre of the {'hole' if doc.get('ducts') else 'sleeve'}. They are read from the drawings"
                    + (f" to within {said(tol['total_in'])} either way, and written to the nearest {said(step_of(tol['total_in']))}" if tol else "") + (". Measure on the floor before any hole is cut." if joists else ". Measure on the deck before the pour."))
+        if g.get("from"):
+            out.append(g["from"]["text"] + ".")
         if g.get("datum") and g["datum"].get("off"):
             from lib.plan_sleeve_places import off_columns
             out.append(f"{g['source_sheet']}: {g['datum']['columns']} of the {g['datum']['of']} columns stand where the sheet prints them" + off_columns(g["datum"]) + ".")
@@ -1248,6 +1261,8 @@ def _sources(doc: dict, w: float, f: float) -> _Block:
         what = "plumbing plan" if s["role"] == "plumbing" else "framing plan"
         t = f"{s['sheet_number']}, {what}: " + ("lined up with the architect's plan" + (f", usual error {lu['rms_in']:.2f} in" if lu.get("rms_in") is not None else "") if ok else "NOT USED, " + re.sub(rf"^{re.escape(str(s['sheet_number']))}\s*:\s*", "", str(lu.get("why_not") or "it could not be lined up")))
         rows += _para(t, w, f, colour=INK if ok else RED)
+    if doc["grids"].get("from"):
+        rows += _para(doc["grids"]["from"]["text"], w, f, colour=INK)
     for t, ok in DS.sources(doc):
         rows += _para(t, w, f, colour=INK if ok else RED)
     a = doc["frame"].get("a_sheet")
