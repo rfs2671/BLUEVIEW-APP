@@ -111,6 +111,8 @@ class Takeoff(NamedTuple):
     walls: Any = None
     #: what a person's or the structural plans' slab gives per floor (server._deck_height_for_takeoff) or None
     deck: Any = None
+    #: lib.plan_design_sheets.sheets: the set's interior design sheets, () when it has none (None: nobody looked)
+    design: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -1661,7 +1663,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = (),
           column_answers: Optional[Dict[str, Dict[str, Any]]] = None,
           project_id: Any = "", layer_answers: Optional[Dict[str, Dict[str, Any]]] = None,
-          wall_result: Optional[Dict[str, Any]] = None) -> Takeoff:
+          wall_result: Optional[Dict[str, Any]] = None, design: Any = None) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -1734,7 +1736,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     ctx.out[:] = _pse.by_type(ctx.out, records, {t: ob.labels.get(t) or S._FILED_LABEL for t in [*ob.tracks, *ob.labels]}, DOORS_WINDOWS)
     from lib import plan_project_settings as _pps2
     return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()), wall_result,
-                   deck_height)
+                   deck_height, design)
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -1813,7 +1815,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([_pl.INTRO])
     ws.cell(row=ws.max_row, column=1).font = Font(size=11)
-    for t in picked.notes if picked else ():
+    for t in picked.notes if picked else (p.finishes,) if p.finishes else ():
         ws.append([t])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     red_fill = PatternFill("solid", fgColor="FBECEC")
