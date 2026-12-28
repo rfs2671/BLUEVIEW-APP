@@ -156,7 +156,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         f.text("GRID-NAMES", (-10 / k, -16 / k), 6 / k, "X 0'-0\"  Y 0'-0\"", side=2)
     for s in doc["sleeves"]:
         name = f.layer(sleeve_layer(s["service"]), _COLOUR.get(s["service"], 7))
-        c = RED if s["trouble"] else None
+        c = RED if H.is_red(s) else None
         x, y = on(s["at_pt"])
         d, p = s["hole"].get("d_in"), s["pipe_size"].get("inches")
         r = (d or p or 0.0) / 2
@@ -175,8 +175,8 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         q = [(x + a / k, y - b / k) for a, b in s["rel"]]
         f.ring(name, q)
         n = len(q)
-        f.line(name, q[0], q[n // 2], RED if s["trouble"] else None)
-        f.line(name, q[n // 4], q[3 * n // 4], RED if s["trouble"] else None)
+        f.line(name, q[0], q[n // 2], RED if H.is_red(s) else None)
+        f.line(name, q[n // 4], q[3 * n // 4], RED if H.is_red(s) else None)
     for n in doc["not_placed"]:                            # the marks that could not be read: a "?" at each, as on the sheet
         if n.get("mark") and n.get("at_pt"):
             name = f.layer("MARK-NOT-READ", 9)
@@ -187,7 +187,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     f.layer("SLEEVE-TAGS", 7)
     f.layer("SLEEVE-DIMENSIONS", 7)
     for s, x, foot, _w, p, e in notes["tags"]:
-        c = RED if s["trouble"] else None
+        c = RED if H.is_red(s) else None
         f.line("SLEEVE-TAGS", at(p), at(e), c)
         f.text("SLEEVE-TAGS", at((x, foot)), 0.70 * H.S_TAG / k, f"{s['no']}  {H.tag_words(s)}" + (f"  [{', '.join(map(str, s['trouble']))}]" if s["trouble"] else ""), colour=c)
     for d in notes["dims"]:

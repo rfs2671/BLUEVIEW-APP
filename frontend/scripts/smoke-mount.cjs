@@ -1419,6 +1419,10 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
   await waits(SLEEVES.ready.floors['2'].decide[0].text);
   await shot('ready');
+  await tap(/^The list of sleeves/);
+  await waits('(size from P-501, 1st to 2nd floor)');
+  await shot('list');
+  await tap(/^The list of sleeves/);
   await tap(/^Make it bigger$/);
   await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
   // The big view slides sideways under a finger, and opens on the middle of the drawing, not on its corner.

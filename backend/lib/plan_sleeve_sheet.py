@@ -277,7 +277,7 @@ def _triangle(page: Page, x: float, y: float, no: Any, size: float = 10.2):
 
 def _marker(page: Page, s: dict, x: float, y: float, ppi: float, colour=None):
     """A sleeve: a ring as large as the hole is, a cross on its centre. Without a hole size: a broken ring of the pipe's size, or a small square that is to no scale."""
-    c = colour or (RED if s["trouble"] else colour_of(s["service"]))
+    c = colour or (RED if is_red(s) else colour_of(s["service"]))
     if "rel" in s:
         return DS.mark(page, s, x, y, c)
     d, p = s["hole"].get("d_in"), s["pipe_size"].get("inches")
@@ -1000,7 +1000,7 @@ def plan_alone(doc: dict, under: Optional[Dict[str, bytes]] = None) -> Optional[
 
 def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
     by_no = {s["no"]: s for s in _all(plan.doc)}
-    red = {n for n, s in by_no.items() if s["trouble"]}
+    red = {n for n, s in by_no.items() if is_red(s)}
     ink = (0.16, 0.20, 0.27)
     for d in notes["dims"]:
         c = ink
@@ -1071,6 +1071,8 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
     O.legend(doc, mark)
     if doc["trouble"]:
         mark(dict(base, trouble=[1]), "Red: the engineer must decide. The number in the triangle is the line of the list.")
+        if any(E.only_side_by_side(s) for s in doc["sleeves"]):
+            mark(dict(base, trouble=[1], side_by_side=True), "Its own colour and a triangle: only how far apart the pipes of its riser go is to decide.")
     if any(not s["hole"].get("d_in") and s["pipe_size"].get("inches") for s in doc["sleeves"]):
         mark(dict(base, hole={}), "Broken ring: the hole's size is to confirm. The ring is the size of the pipe, not of the hole.")
     if any(not s["pipe_size"].get("inches") for s in doc["sleeves"]):
@@ -1117,17 +1119,32 @@ def day_words(stamp: Any) -> str:
     return f"{d:%B} {d.day}, {d.year}" if d else str(stamp)[:10]
 
 
+def is_red(s: dict) -> bool:
+    return bool(s["trouble"]) and not E.only_side_by_side(s)
+
+
+QUOTE = '"'
+
+
+def _with_bare(before: str, rule: dict) -> str:
+    """No sheet that is read says how thick the insulation of a pipe is."""
+    return before if rule.get("over") == "insulation" else f"{before}{' ' if before.rstrip(QUOTE).endswith('.') else '. '}{INSULATION}"
+
+
+INSULATION = "The hole is for the bare pipe: where the pipe's insulation goes through the slab too, the hole must be larger."
+
+
 def rule_words(rule: dict) -> str:
     if rule.get("source") == "project_note":
         where = " ".join(x for x in (rule.get("sheet"), f"note {rule['note']}" if rule.get("note") else None) if x)
-        return f"{_cap(rule['text'])}. From the project's own notes, {where}: \"{rule.get('quote')}\""
+        return _with_bare(f"{_cap(rule['text'])}. From the project's own notes, {where}: \"{rule.get('quote')}\"", rule)
     if rule.get("source") == "user_choice":
         by = f", picked by {rule['chosen_by']}" if rule.get("chosen_by") else ""
         on = f" on {day_words(rule['chosen_at'])}" if rule.get("chosen_at") else ""
         own = " It is the app's suggestion, not the engineer's." if rule.get("suggested_by_app") else ""
         note = rule.get("project_note")
         also = f" The project's own notes say otherwise ({note.get('sheet')}): \"{note.get('quote')}\"" if note else ""
-        return f"{_cap(rule['text'])}{by}{on}.{own}{also}"
+        return _with_bare(f"{_cap(rule['text'])}{by}{on}.{own}{also}", rule)
     return "TO CONFIRM. " + _cap(rule.get("why") or "no rule has been picked") + ". Nobody has picked a rule yet, so no hole size is given on this sheet."
 
 
@@ -1334,7 +1351,7 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
             for j, (ln, (_n, cw)) in enumerate(zip(lines, cols)):
                 for k, t in enumerate(ln):
                     warn = j in (3, 4) and s_unsized(s, j)
-                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and s["trouble"]) else INK, bold=j == 0)
+                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and is_red(s)) else INK, bold=j == 0)
                 x += cw
             page.line([(x0, y + h), (x0 + w, y + h)], PALE, 0.4)
         rows.append((h, ink))
