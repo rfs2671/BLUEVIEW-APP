@@ -12,6 +12,13 @@ _FRAME = re.compile(r"^frame (\S+) (.+?) \(([^()]+)\)$")
 #: "22 in in the slab" is a size and a place, no word said twice
 _TWICE = re.compile(r"\b(and|or|the|of|a|on|to)(?: \1\b)+|(?<!\d )\b(in)(?: in\b)+", re.I)
 
+#: two rooms of one name side by side are read as one name: "BATHROOM BATHROOM"
+_NAME_TWICE = re.compile(r"\b([A-Z][A-Z/&'.-]{3,}(?: [A-Z][A-Z/&'.-]{2,}){0,2})(?: \1)+(?![\w-])")
+
+
+def name_once(text: Any) -> Any:
+    return _NAME_TWICE.sub(r"\1", text) if isinstance(text, str) else text
+
 
 def sentence(text: Any) -> Any:
     """A sentence as a person would write it: a capital after a full stop, no word twice, no word of the program."""
@@ -31,7 +38,11 @@ def what(text: Any) -> Any:
 
 
 def payload(out: Dict[str, Any]) -> Dict[str, Any]:
-    """The answer of the route with its reasons in plain sentences. Places, numbers and identities are not touched."""
+    """The answer of the route with its reasons in plain sentences. Numbers and identities are not touched."""
+    for i in [*(out.get("items") or []), *(p for i in out.get("items") or [] for p in i.get("places") or []), *(out.get("not_checked") or []), *(out.get("inconsistencies") or [])]:
+        for k in ("title", "a", "b", "what", "why", "line", "place", "where", "note", "plain"):
+            if isinstance(i.get(k), str):
+                i[k] = name_once(i[k])
     for n in out.get("not_checked") or []:
         n["what"] = what(n.get("what"))
         for k in ("why", "line"):

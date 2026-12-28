@@ -7,7 +7,6 @@ const path = require('path');
 const { loadEsm } = require('../utils/esmHarness.cjs');
 const L = loadEsm('src/components/modelViewerLook.js');
 const W = loadEsm('src/components/modelViewerWords.js');
-const T = loadEsm('src/components/modelViewerTour.js');
 const ROOT = path.join(__dirname, '..', '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
@@ -92,11 +91,6 @@ ok(!/Door/.test(W.tapSentence({ kind: 'wall', status: 'untyped', tag: 'D1', labe
 ok(W.tapSentence({ kind: 'beam', level: 'FLOOR_2', sheet: 'S-102.00' }, 'Beam', feet) === 'Beam, 2nd floor. Drawing S-102.00.' && W.tapSentence({ kind: 'beam', level: 'FLOOR_2' }, 'Beam', feet) === 'Beam, 2nd floor.', 'other parts keep their words and gain the drawing when the model names one');
 ok(W.tapSentence({ kind: 'door', level: 'FLOOR_5', typical_note: 'typical floor - drawn once, shown on floors 5, 6, 7' }, 'Door', feet).includes('Typical floor - drawn once, shown on floors 5, 6, 7.'), 'a typical-floor part still says so');
 ok(W.tapSentence({ kind: 'door' }, 'Door', feet) === 'Door. Its size was not read.' && W.tapSentence({ kind: 'door', size_w_in: 'x' }, 'Door', feet) === 'Door. Its size was not read.' && !/undefined|null|NaN/.test(W.tapSentence({ kind: 'door', width_in: null, level: null, sheet: null }, 'Door', feet)), 'a door with nothing known says so: no width, floor or sheet is made up');
-
-// ── the tour counts only what the model holds ──────────────────────────────────────────────────────────────────────────
-const cm = (o) => new Map(Object.entries(o));
-ok(T.partsLine(cm({ wall: 40, door: 6, window: 6, column: 6 })) === 'walls, doors, windows and columns', 'a floor caption names walls, doors, windows and columns from the parts of those kinds (a column is never a wall)');
-ok(!/door/.test(T.partsLine(cm({ wall: 40, opening: 3 }))) && T.partsLine(cm({ opening: 3 })) === 'openings', 'openings are openings: never doors');
 
 // ── the counts, from the invented model file itself ────────────────────────────────────────────────────────────────────
 function glbNodes(file) {

@@ -581,12 +581,28 @@ async def _joined(db, pid: str, company_id: str, by, source: str, read_after: bo
             old = had.get(key) or {}
             had[key] = {**f, "sent": max(f["sent"], int(old.get("sent") or 0)) if old.get("size") == f["size"] else f["sent"],
                         "first": old.get("first") or now, "at": now}
-        more["upload"] = {"files": list(had.values())[:MOST_FILES], "seen_at": now,
-                          "since": (run.get("upload") or {}).get("since") or now}
+        up = run.get("upload") or {}
+        more["upload"] = {"files": list(had.values())[:MOST_FILES], "seen_at": now, "since": up.get("since") or now,
+                          "sent_s": _sending_s(up) + _spoke_s(up.get("seen_at"), now)}
     same = {} if last else {"asks": run.get("asks")}
     got = await db[RUNS].update_one({"_id": pid, "run_id": run["run_id"], "state": OPEN, **same},
                                     {**({"$set": more} if more else {}), "$inc": {"asks": 1}})
     return {**run, **more, "asks": int(run.get("asks") or 0) + 1} if got.matched_count or last else None
+
+
+def _spoke_s(before: Any, now: datetime) -> float:
+    """The seconds since the phone's last word, when it was sending all that time; 0 after a silence."""
+    gap = (now - _when(before)).total_seconds() if _when(before) else 0.0
+    return gap if 0 < gap <= UPLOAD_SILENT_S else 0.0
+
+
+def _sending_s(up: dict) -> float:
+    """How long files were on the wire. The hours between an upload that stopped and the next one are nobody's work: counted, they
+    made the line so slow that the finished upload was half of the bar (2026-12-27)."""
+    if up.get("sent_s") is not None:
+        return float(up["sent_s"])
+    first, last = _when(up.get("since")), _when(up.get("seen_at"))
+    return min((last - first).total_seconds(), UPLOAD_SILENT_MOST_S) if first and last else 0.0
 
 
 async def arrived(db, project_id: str, name: str, upload_id: str = "") -> None:
@@ -978,7 +994,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
     chosen = _keyed(up.get("files") or [])
     began, seen, went = _when(up.get("since")), _when(up.get("seen_at")), sum(f["sent"] for f in up.get("files") or [])
     waiting, stopped, n_up = _still_out(chosen, run.get("here") or {}, run.get("came") or {}, kept_as, names, up.get("seen_at"), now,
-                                        went / max((seen - began).total_seconds(), 5.0) if began and seen else 0.0)
+                                        went / max(_sending_s(up), 5.0) if began and seen else 0.0)
     missing, coming = [f["name"] for f in stopped], [f for f in waiting if not any(f is g for g in stopped)]
     # a file of exactly the bytes' number of another one is taken for its copy until it is here (its content says then)
     sizes = {int(r.get("size") or 0) for r in kept.values() if not r.get("is_deleted")}
@@ -997,7 +1013,6 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
                 rows.append((f["name"], row, None, None))
             index["all_pages"] += len(pages)
     upload = {"files": n_up, "here": n_up - len(waiting), "sending": bool(coming), "missing": missing}
-    since = _when(up.get("since"))
     sent = sum(f["sent"] if f in waiting else f["size"] for f in up.get("files") or [])
     calls, mb = await _ahead(db, pid, company_id, [j for j in jobs if j.get("status") in ("queued", "running")],
                              left_pages, clocks_of)
@@ -1121,7 +1136,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         events.append((f"deleted:{len(deleted_names)}:{_names(deleted_names)}"[:200],
                        f"{_names(deleted_names)} {'was' if len(set(deleted_names)) == 1 else 'were'} deleted, so {'it is' if len(set(deleted_names)) == 1 else 'they are'} not read."))
     emptied = _names(deleted_names) if deleted_names and not (there or before or missing or coming or unread) else ""
-    facts = {"files": files, "away_s": away_s, "back_s": back_s, "stuck_s": max(0.0, stuck - at) if stuck else 0.0, "upload": {"sent": sent, "seconds": (_when(up.get("seen_at")) - since).total_seconds() if since and up.get("seen_at") else 0},
+    facts = {"files": files, "away_s": away_s, "back_s": back_s, "stuck_s": max(0.0, stuck - at) if stuck else 0.0, "upload": {"sent": sent, "seconds": _sending_s(up)},
              "workers": page_clock.side_by_side_opened(files, workers), "pages_at_once": side, "ahead_calls": calls, "ahead_mb": mb, "wait_s": wait_s, "reading": reading,
              "questions": questions, "paces": paces or {}, "again": again}
     unread = list(dict.fromkeys(unread))

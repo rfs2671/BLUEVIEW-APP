@@ -63,6 +63,14 @@ class OneFrameForWordsAndInk(unittest.TestCase):
         self.assertEqual(pg.frame_shift, (300.0, -600.0))
         self.assertIsNone(pg.frame_refusal)
 
+    def test_a_letter_of_the_word_beside_it_does_not_unprove_the_shift(self):
+        """A mark set tight against its neighbour ("201" with a small letter over its edge) is still where the drawing has it."""
+        at = [(f"{200 + k}", -260 + 90 * (k % 6), -300 - 90 * (k // 6)) for k in range(12)]
+        pg = self._page((-300, -600, 300, -200), words=at + [("i", x + 19.5, y) for _t, x, y in at])
+        raw = [(t, x, 400 - y - 9, x + 21, 400 - y + 2, "ltr") for t, x, y in at]           # as the words are read, before the shift
+        self.assertEqual(pg._words_agree_with_pdfium(raw, 300, -600), (12, 12))
+        self.assertEqual(pg._words_agree_with_pdfium(raw, 330, -600), (12, 0))              # (another shift: not one of them)
+
     def test_a_page_at_the_origin_is_untouched(self):
         pg = self._page((0, 0, 600, 400))
         self.assertIsNone(pg.frame_shift)

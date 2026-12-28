@@ -890,7 +890,7 @@ def page_facts(page: Any, sheet: str, levels: Sequence[str], rows: Sequence[Dict
     if not any(t["text"] in marks for o in found for t in o.get("tags") or []):
         return []
     words = pts.word_frame(page)[0] or []
-    ppi = dl.sheet_scale(words) or 1.0
+    ppi = dl.page_scale(page, words) or 1.0
     words = pw.spelled_raised(words, page, [o["centre"] for o in found if o.get("centre")], gate.FAR_IN * ppi)
     found = gate.place_marks(found, getattr(page, "drawings", None), ppi, [_mid(w) for w in words])
     proven = ppt.printed_widths(found)

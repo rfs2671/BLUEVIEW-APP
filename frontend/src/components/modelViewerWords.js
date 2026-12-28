@@ -42,7 +42,7 @@ export function floorName(level) {
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
-/** The legend row for stairs: the tour lights it while it shows a stair. */
+/** The legend row for stairs. */
 export const STAIR_LABEL = 'Stairs (as the drawings show them)';
 
 // What each kind of part is called on screen, in the order the legend lists

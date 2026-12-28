@@ -42,6 +42,7 @@ PATHS = {
     ("put", "/projects/{project_id}/plan-settings"),
     ("get", "/projects/{project_id}/plan-clash"),
     ("get", "/projects/{project_id}/plan-clash.xlsx"),
+    ("post", "/projects/{project_id}/plan-clash/answers"),
     ("get", "/projects/{project_id}/plan-glyphs/status"),
     ("get", "/projects/{project_id}/sleeve-drawings"),
     ("put", "/projects/{project_id}/sleeve-drawings/rule"),

@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, isStale, noFloorSheets, outletLine, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText,
+  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, stillAsked,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -18,10 +18,12 @@ import {
 const FEW = 6;
 const EMPTY = { state: 'loading', uri: '', width: 0, height: 0, pages: 1, title: '' };
 
-function Fold({ title, children, start = false }) {
+// `opened`: goes up when a button elsewhere on the page opens this one.
+function Fold({ title, children, start = false, opened = 0 }) {
   const { colors } = useTheme();
   const wash = useWash();
   const [open, setOpen] = useState(start);
+  useEffect(() => { if (opened) setOpen(true); }, [opened]);
   return (
     <View style={[styles.fold, { backgroundColor: wash }]}>
       <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.foldHead}>
@@ -162,40 +164,39 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const [saved, setSaved] = useState(0);
   const rev = revisionOf(data, saved);      // a new reading, or something saved here: the floor and its pictures are fetched again
   const [one, setOne] = useState({ state: 'loading', doc: null });
-  const [busy, setBusy] = useState(null);
+  const [busy, setBusy] = useState([]);           // what is being saved: ids of questions, or the hole size
+  const [asked, setAsked] = useState(0);          // a button over the questions opened them
+  const [given, setGiven] = useState({});         // the questions answered here a moment ago: gone at once, back when the save is refused
   const [error, setError] = useState('');
   const [change, setChange] = useState(false);
   const [all, setAll] = useState(false);
   const [tries, setTries] = useState(0);
 
-  useEffect(() => { setPage(1); setPages(1); setAll(false); setError(''); }, [floor, set, data.made_at]);
+  useEffect(() => { setPage(1); setPages(1); setAll(false); setError(''); setGiven({}); setAsked(0); }, [floor, set, data.made_at]);
   useEffect(() => {
     let live = true;
     setOne((o) => (o.doc && o.doc.key === floor ? o : { state: 'loading', doc: null }));
     if (floor != null) {
-      planToolsAPI.sleeveFloor(projectId, floor, set).then((doc) => { if (live) setOne({ state: 'ok', doc }); })
+      planToolsAPI.sleeveFloor(projectId, floor, set).then((doc) => { if (live) { setOne({ state: 'ok', doc, rev }); setGiven({}); } })
         .catch(() => { if (live) setOne({ state: 'failed', doc: null }); });
     }
     return () => { live = false; };
   }, [projectId, floor, set, rev, tries]);
   const gotPages = useCallback((k) => setPages(k), []);
 
-  const save = async (what, call) => {
-    setBusy(what);
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  const [line] = useState(() => saveLine({ onBusy: setBusy, onDone: async () => { setSaved((r) => r + 1); if (changed.current) await changed.current(); } }));
+  const pickRule = (v) => {
     setError('');
-    try {
-      await call();
-      setChange(false);
-      setSaved((r) => r + 1);
-      if (onChanged) await onChanged();
-    } catch (e) {
-      setError(saveErrorText(e));
-      if (isStale(e)) { setSaved((r) => r + 1); if (onChanged) await onChanged(); }      // the screen was older than the drawing: show what is there now
-    }
-    setBusy(null);
+    return line.save(ruleKey(v), async () => { await planToolsAPI.sleeveRule(projectId, v); setChange(false); }, (e) => setError(saveErrorText(e)));
   };
-  const pickRule = (v) => save(ruleKey(v), () => planToolsAPI.sleeveRule(projectId, v));
-  const answer = (id, value, shown) => save(id, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown));
+  const answer = (id, value, shown) => {
+    setError('');
+    const drop = () => setGiven(({ [id]: _gone, ...rest }) => rest);
+    if (value == null) drop(); else setGiven((g) => ({ ...g, [id]: shown || '' }));
+    return line.save(`${floor}:${id}`, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown), (e) => { drop(); setError(saveErrorText(e)); });
+  };
 
   const text = { color: colors.text.primary };
   const quiet = { color: colors.text.secondary };
@@ -203,7 +204,9 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const doc = one.doc;
   const drawn = !!(at && at.drawn);
   const tall = Math.max(260, Math.min(720, Math.round(win.height * 0.72)));
-  const asks = doc ? doc.questions : [];
+  const asks = doc ? stillAsked(doc.questions, given) : [];
+  const saving = busy.some((k) => !k.startsWith('rule:'));
+  const ruleBusy = busy.find((k) => k.startsWith('rule:')) || null;
   const placed = asks.some((q) => q.kind !== 'ends' && q.n);
   const shown = doc ? (all ? doc.decide : doc.decide.slice(0, FEW)) : [];
   const name = at ? cap(at.label) : '';
@@ -239,7 +242,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
       ) : null}
       {doc && drawn && doc.dims_why ? <Text style={[styles.body, text]}>{`No dimensions on this floor: ${doc.dims_why}. The sleeves are drawn, but cannot be measured from grid lines.`}</Text> : null}
 
-      {rule.needed || change ? <RuleBox rule={rule} busy={String(busy || '').startsWith('rule:') ? busy : null} onPick={pickRule} onCancel={change ? () => setChange(false) : null} />
+      {rule.needed || change ? <RuleBox rule={rule} busy={ruleBusy} onPick={pickRule} onCancel={change ? () => setChange(false) : null} />
         : ruleLine(rule) ? (
           <View style={styles.ruleRow}>
             <Text style={[styles.body, styles.grow, text]}>{ruleLine(rule)}</Text>
@@ -299,6 +302,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           {doc.confirm && doc.confirm.length ? (
             <Fold title={`To confirm (${at ? at.confirm : doc.confirm.length})`} start>
               <Text style={[styles.small, quiet]}>These sleeves have (?) on the drawing.</Text>
+              {asks.length && !asked ? <PlanButton title={`Answer ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`} onPress={() => setAsked((n) => n + 1)} style={styles.left} /> : null}
               {doc.confirm.map((c) => (
                 <Text key={c.sleeves.join('-') + c.text} selectable style={[styles.small, text]}>
                   <Text style={styles.strong}>{`${c.sleeves.length > 1 ? 'Sleeves' : 'Sleeve'} ${c.sleeves.join(', ')}: `}</Text>{`${cap(c.text)}.`}
@@ -307,12 +311,13 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
             </Fold>
           ) : null}
 
+          {saving ? <StatusPill tone="wait">Saving your answer...</StatusPill> : null}
           {asks.length ? (
-            <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`}>
-              {placed ? <FloorPicture projectId={projectId} floor={floor} set={set} view="yes_no" page={1} rev={rev} label={`${name}, the places we ask about`} bigName="Make it bigger" maxHeight={tall} /> : null}
+            <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`} opened={asked}>
+              {placed ? <FloorPicture projectId={projectId} floor={floor} set={set} view="yes_no" page={1} rev={one.rev} label={`${name}, the places we ask about`} bigName="Make it bigger" maxHeight={tall} /> : null}
               {asks.map((q) => (
-                <Question key={`${floor}:${q.id}`} q={q} busy={busy === q.id} onAnswer={answer}
-                          picture={q.kind === 'ends' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="ends" page={1} rev={rev} label={`${name}, the numbered pipe ends`} bigName="Make it bigger" maxHeight={tall} /> : null} />
+                <Question key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer}
+                          picture={q.kind === 'ends' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="ends" page={1} rev={one.rev} label={`${name}, the numbered pipe ends`} bigName="Make it bigger" maxHeight={tall} /> : null} />
               ))}
             </Fold>
           ) : null}
@@ -321,7 +326,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               {doc.answered.map((a) => (
                 <View key={a.id} style={styles.ruleRow}>
                   <Text style={[styles.small, styles.grow, text]}>{answeredLine(a)}</Text>
-                  <PlanButton title="Ask me again" busy={busy === a.id} onPress={() => answer(a.id, null)} />
+                  <PlanButton title="Ask me again" busy={busy.includes(`${floor}:${a.id}`)} onPress={() => answer(a.id, null)} />
                 </View>
               ))}
             </Fold>

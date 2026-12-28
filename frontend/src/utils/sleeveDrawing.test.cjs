@@ -78,5 +78,32 @@ ok(/title="Sleeve drawing"/.test(screen) && /<SleeveDrawing /.test(screen) && /r
 const api = read('src/utils/api.js');
 for (const m of ['sleeves:', 'sleeveFloor:', 'sleevePicture:', 'sleeveRule:', 'sleeveAnswer:']) ok(api.includes(m), `api has ${m}`);
 
-console.log(`${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ── two taps within a second ──
+const SRC = read('src/components/SleeveDrawing.jsx');
+ok(!/view="(ends|yes_no)"[^/]*rev=\{rev\}/.test(SRC) && (SRC.match(/view="(ends|yes_no)"[^/]*rev=\{one\.rev\}/g) || []).length === 2, 'the picture of a question is asked for with the questions it belongs to, never right after an answer');
+ok(/const asks = .*stillAsked\(/.test(SRC), 'a question that was answered is not asked again while its answer is saved');
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const until = async (f) => { for (let k = 0; k < 600 && !f(); k++) await wait(5); };
+(async () => {
+  const Q = [{ id: 'a', shown: '1' }, { id: 'b', shown: '2' }];
+  if (typeof S.saveLine !== 'function') ok(false, 'saves stand in one line');
+  else {
+    let now = 0; let most = 0; const said = []; let busy = []; let fetched = 0;
+    const line = S.saveLine({ onBusy: (b) => { busy = b; }, onDone: async () => { fetched += 1; } });
+    const call = (k, fails) => async () => { now += 1; most = Math.max(most, now); await wait(5); now -= 1; said.push(k); if (fails) throw fails; };
+    line.save('a', call('a')); line.save('a', call('a again')); line.save('b', call('b'));
+    ok(busy.join() === 'a,b', 'both questions say that they are being saved');
+    await until(() => fetched === 1 && !busy.length);
+    ok(most === 1 && said.join() === 'a,b', 'one save at a time, the second tap on the same one is the same answer');
+    ok(fetched === 1 && busy.length === 0, 'the floor is asked for once, after the last of them');
+    const wrong = [];
+    line.save('a', call('a', { response: { status: 409 } }), (e) => wrong.push(e)); await until(() => fetched === 2);
+    ok(wrong.length === 1 && fetched === 2, 'a real change by somebody else is said, and what is there now is fetched');
+    line.save('a', call('a', { response: { status: 500 } }), (e) => wrong.push(e)); await until(() => wrong.length === 2 && !busy.length);
+    ok(wrong.length === 2 && fetched === 2, 'one that was not saved fetches nothing');
+  }
+  if (typeof S.stillAsked === 'function') ok(S.stillAsked(Q, { a: '1' }).map((q) => q.id).join() === 'b' && S.stillAsked(Q, { a: '0' }).length === 2, 'an answered question goes at once; about other places it is asked again');
+  else ok(false, 'an answered question goes at once');
+  console.log(`${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

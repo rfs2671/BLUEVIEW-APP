@@ -13,12 +13,15 @@ never dropped: `unread_doors` finds its swing, on any layer, and it is named."""
 from __future__ import annotations
 
 import itertools
+import logging
 import math
 import re
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_layer_words as plw
+
+log = logging.getLogger(__name__)
 
 #: a leaf is this long (inches), this thick
 LEAF_IN = (10.0, 62.0)
@@ -847,6 +850,34 @@ def sheet_scale(boxes: Sequence[Any]) -> Optional[float]:
     """Points per inch, when every scale note printed on the sheet says the same one."""
     got = _scales(boxes)
     return got.pop() if len(got) == 1 else None
+
+
+def page_scale(page, boxes: Sequence[Any]) -> Optional[float]:
+    """Points per inch of the sheet's plans: the one scale it prints (`sheet_scale`), or, on a sheet that prints none, the
+    one its own dimensions PROVE (lib.plan_scale.read_sheet, the scale its walls are measured at). A sheet that prints two
+    has none, and neither has one with two proven, or with a second drawing half as large as the proven one whose scale is
+    not known: a door is never measured by another drawing's scale."""
+    if len(_scales(boxes)) != 0:
+        return sheet_scale(boxes)
+    got = getattr(page, "_proven_ppi", None)
+    if got is None:
+        got = (_proven_scale(page),)
+        try:
+            page._proven_ppi = got
+        except AttributeError:
+            pass
+    return got[0]
+
+
+def _proven_scale(page) -> Optional[float]:
+    if not getattr(page, "drawings", None) or not getattr(page, "directed_word_boxes", None) or not getattr(page, "width", None):
+        return None
+    from lib import plan_scale
+    try:
+        return plan_scale.proven_ppi(plan_scale.read_sheet(page))
+    except Exception:                                  # one more witness: without it the doors stay unmeasured, as they were
+        log.warning("the sheet's scale could not be read off its dimensions", exc_info=True)
+        return None
 
 
 def many_scales(boxes: Sequence[Any]) -> bool:

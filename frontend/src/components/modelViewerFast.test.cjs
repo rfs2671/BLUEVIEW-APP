@@ -7,7 +7,6 @@ const T = loadEsm('src/components/modelViewerLabels.js');
 const P = loadEsm('src/components/modelViewerPlans.js');
 const L = loadEsm('src/components/modelViewerLook.js');
 const G = loadEsm('src/components/modelViewerGuide.js');
-const TT = loadEsm('src/components/modelViewerTour.js');
 
 let pass = 0, fail = 0;
 function ok(cond, label) { if (cond) { pass++; console.log(`  PASS  ${label}`); } else { fail++; console.log(`  FAIL  ${label}`); } }
@@ -82,7 +81,7 @@ ok(G.shortGaps(['wall', 'door'], []) === 'No windows are drawn here. Some doors 
 ok(G.shortGaps(['column', 'stair'], []) === 'No room walls, doors or windows are drawn here.' && G.shortGaps(['column', 'shear wall'], [], 'at all') === 'No room walls, doors or windows are drawn.', 'a floor with no room walls names them, and the doors and windows that went with them');
 ok(G.shortGaps(['wall', 'door'], [{ what: 'Windows', why: 'x' }]) === 'No windows are drawn here. Some doors may be missing.' && !/indow/.test(G.gapsLine(['wall', 'door'], [{ what: 'Windows', why: 'x' }])), 'the short line always says what is not there; the reason the server gave is not said twice in the long one');
 ok(/room walls, doors or windows/.test(G.gapsLine(['column', 'shear wall'], [])) && G.gapsLine(['column'], [{ what: 'Room walls', why: 'x' }, { what: 'Doors and windows', why: 'x' }]) === '', 'with no word from the server the long line names them as well');
-ok(G.notAll(['column', 'shear wall'], []) === 'Room walls, doors and windows are not drawn.' && G.notAll(['wall', 'door'], []) === 'Windows are not drawn.' && G.notAll(['wall', 'door', 'window'], []) === '', 'what the closing words of the tour must own up to');
+ok(G.notAll(['column', 'shear wall'], []) === 'Room walls, doors and windows are not drawn.' && G.notAll(['wall', 'door'], []) === 'Windows are not drawn.' && G.notAll(['wall', 'door', 'window'], []) === '', 'what the words beside the building must own up to');
 ok(G.noWallsTag(['shear wall', 'column']) === 'Room walls not drawn' && G.noWallsTag(['column']) === 'Walls not drawn', 'the tag on the picture never says "no walls" over a picture with red walls in it');
 ok(G.shortGaps(['area label'], [], 'here', { plan: true }) === 'Only the floor plan is shown here. No parts of this floor could be read.', 'a floor with nothing but names says why it is flat');
 ok(/does not mean the building has none/.test(G.gapsLine(['wall'], [])) && /Count them on the drawings, not here/.test(G.gapsLine(['wall', 'door', 'window'], [])) && /plain wall or a gap/.test(G.gapsLine(['wall', 'door'], [])), 'in full: why, where to count, and what stands in a missing one\'s place');
@@ -95,15 +94,6 @@ ok(G.cutLine(['column', 'stair']) === 'Columns are cut low so you can see inside
 ok(/glass shows where a window is, not how tall/.test(G.heightLine(true, true)) && G.heightLine(false, true) === '', 'heights that no drawing confirms are said to be so');
 ok(G.flatLine(['beam']) === 'Beams are shown as stripes on the floor, because the drawings do not say how high.' && /^Beams, headers and floor framing are/.test(G.flatLine(['joist bay', 'header', 'beam'])) && G.flatLine([]) === '' && G.flatLine(['hold-down zone']) === '', 'what is only an outline on the floor is said to be so');
 ok(G.shortFloor('FLOOR_1') === '1st' && G.shortFloor('ROOF') === 'Roof' && G.shortFloor('FLOOR_12') === '12th', 'a floor on a small button');
-const C = new Map([['FLOOR_1', new Map([['column', 37], ['shear wall', 10], ['stair', 2]])]]);
-const steps = TT.buildTour(['FLOOR_1', 'FLOOR_2', 'FLOOR_3'], C, [{ no: 1, level: 'FLOOR_1', to: 'FLOOR_2', outline: true, readText: 'outline and 13 treads read on A-101; same stair on A-102' }]);
-const about = { kinds: new Map([...C].map(([l, m]) => [l, [...m.keys()]])), arrive: new Map([['FLOOR_3', [1]]]), notDrawn: [], all: ['column', 'shear wall', 'stair'] };
-const said = steps.map((q, i) => G.guideLine(q, i, about));
-ok(said[0].title === '1st floor' && said[0].say === 'We start here. You can see columns, stairs and shear walls.', `the guide starts with one sentence of what is there ("${said[0].say}")`);
-const up = said[steps.findIndex((q) => q.type === 'glide')];
-ok(up.title === 'Stair 1' && up.say === 'This stair goes up to the 2nd floor.' && up.more === 'Read from drawings A-101 and A-102.', 'a stair: where it goes, and the drawings as small print');
-ok(said[steps.findIndex((q) => q.type === 'floor' && q.level === 'FLOOR_2')].say === 'Nothing on this floor could be read yet.' && said[steps.findIndex((q) => q.type === 'lift')].say === 'Next, the 3rd floor.', 'an empty floor says so; a floor with no stair up is just next');
-ok(said[said.length - 1].say === "That's the whole building: 3 floors." && said.every((q) => q.title && q.say && !/undefined|null/.test(q.say + q.more)), 'the closing words are the tour\'s own');
 
 // ── the names beside a stack ─────────────────────────────────────────────────
 {

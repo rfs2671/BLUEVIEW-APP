@@ -145,7 +145,12 @@ def test_property_every_page_is_in_exactly_one_group():
         assert named <= items, (named - items, pages)
         for e in got:
             if e["group"] == "used" and e["page"]["damage"] in ("cut", "conflict", "failed", "missing"):
-                # only the number pairing reads a damaged sheet, and it says which plan it took it for
+                # only the number pairing reads a damaged sheet, and it says which plan it took it for; and the fixture step
+                # reads a plumbing plan whose titles differ in words and name the same floors
+                if e.get("only") == "stacks":
+                    from lib.plan_plumbing_fixtures import agreed_title
+                    assert e["page"]["damage"] == "conflict" and agreed_title(e["page"]) and "fixtures counted" in e["what"], e
+                    continue
                 assert e["what"] in ("the floor plan", "the mechanical plan"), (e["what"], e["page"])
             if e["group"] == "aside" and e["page"]["damage"]:
                 # a title read two ways is no question when each of the two, alone, sets the sheet aside and holds no floor
