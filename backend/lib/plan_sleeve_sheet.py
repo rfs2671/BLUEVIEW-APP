@@ -1245,6 +1245,29 @@ def unsized(doc: dict) -> List[Tuple[Optional[List[int]], str]]:
     return out
 
 
+def from_riser(doc: dict) -> List[Tuple[List[int], str]]:
+    """Where the pipe size of a sleeve is from, when it is not printed on the plan: the riser diagram and the storey, the sleeves of one place together."""
+    by: Dict[str, List[int]] = defaultdict(list)
+    for s in doc["sleeves"]:
+        t = size_from(s)
+        if t:
+            by[t].append(s["no"])
+    return sorted(((v, t) for t, v in by.items()), key=lambda x: x[0])
+
+
+def size_from(s: dict) -> Optional[str]:
+    """"size from P-501, 3rd to 4th floor", of a sleeve whose size a riser diagram gives; None when the plan prints it."""
+    z = s["pipe_size"]
+    return z.get("riser") if z.get("inches") and z.get("riser") and not z.get("on_plan") else None
+
+
+def _riser_sizes(doc: dict, w: float, f: float) -> Optional[_Block]:
+    rows = []
+    for nos, t in from_riser(doc):
+        rows += _para(f"{E.names(nos)}: {t}.", w, f, gap=3.5)
+    return _Block("PIPE SIZES FROM THE RISER DIAGRAMS", rows) if rows else None
+
+
 def unholed(doc: dict) -> List[Tuple[List[int], str]]:
     """Why the hole of a sleeve whose pipe has a size has none itself, the sleeves of one reason together."""
     by: Dict[str, List[int]] = defaultdict(list)
@@ -1517,7 +1540,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         cw = SCHEDULE_W * f / 8.4
         d = DS.blocks(doc, cw, f)
         o = O.blocks(doc, cw, f)
-        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
+        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _riser_sizes(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
 
     def spots(page, cw, y):
         n = max(int((right - left - 26) // (cw + 26)), 1)
@@ -1748,5 +1771,5 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
     return out.getvalue(), im.width, im.height
 
 
-__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
+__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "size_from", "from_riser", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
            "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

@@ -196,21 +196,27 @@ def _stroke_notes(ink: Sequence[dict], near: _Near) -> Tuple[List[dict], set]:
             tall, wide = tb[3] - tb[1], tb[2] - tb[0]
             if tall <= 2 * wide or i in used:
                 continue
-            for ids, polys, box, more in _note_at(ink, near, i, up, tall):
-                if (up, tuple(ids)) in seen:
-                    break
-                seen.add((up, tuple(ids)))
+            def read_(polys, box):
                 key = (len(polys), tuple((round((x - box[0]) / 0.12), round((y - box[1]) / 0.12)) for pl in polys for x, y in pl))
                 if key not in read:
                     read[key] = T.read_line(T.joined(polys))
-                p = _parse(read[key] or "")
+                return read[key] or ""
+            can = _note_at(ink, near, i, up, tall)
+            if can and not _parse(read_(can[-1][1], can[-1][2])):          # what stands up to the mark is no size, so nothing that goes on after it is one
+                continue
+            for ids, polys, box, more in can:
+                if (up, tuple(ids)) in seen:
+                    break
+                seen.add((up, tuple(ids)))
+                text = read_(polys, box)
+                p = _parse(text)
                 if p:
                     used |= set(ids)
                     b = T.box([pl for k in ids for pl in ink[k]["polys"]])
                     out.append(dict(p, box=b, up=up, h=box[3] - box[1], ids=set(ids)))
                     break
                 # what follows is another size or no lettering at all: the size ends at its mark. A word that follows says what the size is of
-                if more and not re.match(r'^[^"]*"\s*(?:[\d?]|$)', read[key] or ""):
+                if more and not re.match(r'^[^"]*"\s*(?:[\d?]|$)', text):
                     break
     return out, used
 
@@ -362,6 +368,7 @@ def _floor_named(text: str) -> Optional[str]:
     t = re.sub(r"\s+", " ", str(text)).strip(" .:-").upper()
     if len(t) > 34 or "?" in t or _FLOOR_WORDS.search(t) or re.search(r"\d['\"]", t):
         return None
+    t = re.sub(r"^[1I]\W?ST\b", "1ST", t)                       # a stroke alone is a 1 or an I
     t = re.sub(r"\bFL$|\bFLR\.?$", "FLOOR", t)
     got = N.floor_keys(t) or N.floor_keys(f"{t} PLAN")
     if len(got) == 1:
@@ -391,8 +398,9 @@ def _rows(words: Sequence[tuple]) -> List[Tuple[str, Box]]:
     return [(" ".join(w[0] for w in r), (min(w[1] for w in r), min(w[2] for w in r), max(w[3] for w in r), max(w[4] for w in r))) for r in out]
 
 
-def _lettered(ink, near: _Near, box: Box, most: float = 30.0) -> List[Tuple[str, Box]]:
-    """The lines of stroke lettering in a part of the sheet, with the box of the block each stands in."""
+def _lettered(ink, near: _Near, box: Box, most: float = 30.0, large: bool = False) -> List[Tuple[str, Box]]:
+    """The lines of stroke lettering in a part of the sheet, with the box of the block each stands in. `large`: only the lettering that stands out from most of
+    it, as a title does."""
     ids = [k for k in near.look(*box) if ink[k]["box"][2] - ink[k]["box"][0] <= most and ink[k]["box"][3] - ink[k]["box"][1] <= most
            and ink[k]["box"][0] >= box[0] and ink[k]["box"][2] <= box[2] and ink[k]["box"][1] >= box[1] and ink[k]["box"][3] <= box[3]]
     size = lambda k: (ink[k]["box"][2] - ink[k]["box"][0], ink[k]["box"][3] - ink[k]["box"][1])        # noqa: E731
@@ -400,7 +408,17 @@ def _lettered(ink, near: _Near, box: Box, most: float = 30.0) -> List[Tuple[str,
     if not tall:
         return []
     h = tall[len(tall) // 2]                                 # a mark beside the lettering (a target, a ring) is larger than its letters
+    if large:
+        first = [k for k in ids if size(k)[1] > 1.35 * h]
+        if len(first) < 6:
+            return []
+        h = sorted(size(k)[1] for k in first)[len(first) // 2]
+        first = [ink[k]["box"] for k in first if 0.7 * h <= size(k)[1] <= 1.3 * h]
+        by = _Near(list(enumerate(first)))                    # the bar of a T is small: it is lettering of the title when it stands among its uprights
+        ids = [k for k in ids for b in [ink[k]["box"]] if any(b[1] >= first[j][1] - 0.15 * h and b[3] <= first[j][3] + 0.15 * h for j in by.look(b[0] - 0.8 * h, b[1], b[2] + 0.8 * h, b[3]))]
     ids = [k for k in ids if size(k)[1] <= 1.5 * h and size(k)[0] <= 1.8 * h]
+    if len(ids) > 1500:                                      # the specks of a hatch
+        ids = [k for k in ids if max(size(k)) >= 0.3 * h]
     if len(ids) > 1500:
         return []
     out = []
@@ -429,8 +447,13 @@ def _floor_lines(page, ink, near: _Near, level: Sequence[_Line], rows) -> List[D
         out = []
         for ln in long:
             best = None
-            for x in (ln.lo, ln.hi):
-                for t, b in _lettered(ink, near, (x - 190, ln.at - 24, x + 190, ln.at + 24), 26.0):
+            wide = [(x - 190, ln.at - 24, x + 190, ln.at + 24) for x in (ln.lo, ln.hi)]
+            # other lettering beside a name may keep it from being read: then what stands right on the line at its end, alone
+            close = [q for x in (ln.lo, ln.hi) for q in ((x - 2, ln.at - 20, x + 110, ln.at + 1), (x - 110, ln.at - 20, x + 2, ln.at + 1))]
+            for part in wide + close:
+                if best is not None and part in close:
+                    break
+                for t, b in _lettered(ink, near, part, 26.0):
                     f = _floor_named(t)
                     h = b[3] - b[1]
                     off = 0.0 if b[1] <= ln.at <= b[3] else min(abs(b[1] - ln.at), abs(b[3] - ln.at))
@@ -478,7 +501,9 @@ def _titled(page, ink, near, diagrams, rows, sheet_title) -> None:
         d["to"] = nxt
         under = [(b[1], t) for t, b in lines_ if d["bottom"] - 6 <= b[1] <= nxt and d["x0"] - 60 <= (b[0] + b[2]) / 2 <= d["x1"]]
         if not under and not lines_:
-            under = [(b[1], t) for t, b in _lettered(ink, near, (d["x0"] - 120, d["bottom"], d["x0"] + 0.7 * (d["x1"] - d["x0"]), min(nxt, d["bottom"] + 340)), 40.0) if _TITLE.search(t.upper())]
+            part = (d["x0"] - 120, d["bottom"], d["x0"] + 0.7 * (d["x1"] - d["x0"]), min(nxt, d["bottom"] + 340))
+            for large in (False, True):
+                under = under or [(b[1], re.sub(r"^\W+(?:\d+\W+)?|\W+$", "", t)) for t, b in _lettered(ink, near, part, 40.0, large) if _TITLE.search(t.upper())]
         d["title"] = re.sub(r"\s+", " ", min(under)[1]).strip() if under else None
         d["services"] = draws(d["title"]) or (draws(sheet_title) if len(diagrams) == 1 or not d["title"] else ())
 
@@ -668,7 +693,8 @@ class _Sheet:
             if len(seen) > 14:
                 continue
             got = self._crossed(seen, b)
-            if got and all(ink[s]["style"] != self.style(k) for k in got[0]):
+            # a line drawn as the pipes are may be a branch, unless it ends in a thin box across them, as no branch does
+            if got and (got[2] is not None and got[2] <= 0.5 * h or all(ink[s]["style"] != self.style(k) for k in got[0])):
                 return seen, got[0], got[1]
         return None
 
@@ -676,7 +702,8 @@ class _Sheet:
         v = self.up[k]
         return max(((self.ink[i]["box"][3] - self.ink[i]["box"][1], self.ink[i]["style"]) for i in v.ids), key=lambda q: q[0])[1]
 
-    def _crossed(self, ids: List[int], note: Box) -> Optional[Tuple[List[int], float]]:
+    def _crossed(self, ids: List[int], note: Box) -> Optional[Tuple[List[int], float, Optional[float]]]:
+        """(the pipes a mark crosses, where, how high its box is when it is one)."""
         segs = [(p, q) for k in ids for pl in self.ink[k]["polys"] for p, q in zip(pl, pl[1:])]
         # a small box: two level strokes over one another
         flat = [(min(p[0], q[0]), max(p[0], q[0]), (p[1] + q[1]) / 2) for p, q in segs if abs(p[1] - q[1]) <= 0.3 and abs(p[0] - q[0]) >= 2.0]
@@ -685,16 +712,16 @@ class _Sheet:
                 if abs(a[0] - c[0]) <= 0.8 and abs(a[1] - c[1]) <= 0.8 and 1.0 <= abs(a[2] - c[2]) <= 12.0 and a[1] - a[0] <= 60:
                     y = (a[2] + c[2]) / 2
                     got = self.crossing(y, a[0] - 0.3, a[1] + 0.3)
-                    return (got, y) if got else None
+                    return (got, y, abs(a[2] - c[2])) if got else None
         for a in sorted(flat, key=lambda f: f[0] - f[1]):
             got = [k for k in self.crossing(a[2], a[0] - 1.0, a[1] + 1.0) if not (note[0] - 0.5 <= self.up[k].at <= note[2] + 0.5)]
             if got:
-                return got, a[2]
+                return got, a[2], None
         for p, q in segs:                                     # a slanted leader or a point that ends on the pipe
             for e in (p, q):
                 got = self.crossing(e[1], e[0] - 1.0, e[0] + 1.0)
                 if len(got) == 1:
-                    return got, e[1]
+                    return got, e[1], None
         return None
 
     # beside --------------------------------------------------------------
@@ -765,19 +792,29 @@ def _segments_at(S: _Sheet, p, by: float = MEET_PT) -> List[Tuple[int, Tuple[flo
     return out
 
 
+def _from_ring(c, a, b) -> bool:
+    """Whether a line from a to b, that begins a little off a ring, points away from the middle of the ring."""
+    n = math.dist(a, b)
+    if n < 2.0 or math.dist(b, c) <= math.dist(a, c):
+        return False
+    return abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / n <= 1.5
+
+
 def _led(S: _Sheet, t: dict, d: dict) -> Optional[int]:
     """The upright pipe a tag's own line leads to: the line that leaves the ring, followed end to end."""
     (cx, cy), r = t["at"], t["r"]
-    out = []
-    for k in S.ends.look(cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2):
+    out, gap = [], 0.35 * r
+    for k in S.ends.look(cx - r - gap, cy - r - gap, cx + r + gap, cy + r + gap):
         for pl in S.ink[k]["polys"]:
             for a, b in ((pl[0], pl[-1]), (pl[-1], pl[0])):
-                if abs(math.dist(a, (cx, cy)) - r) <= 1.2 and math.dist(b, (cx, cy)) > r + 2.0:
+                off = math.dist(a, (cx, cy)) - r
+                if abs(off) <= 1.2 and math.dist(b, (cx, cy)) > r + 2.0 or 0 < off <= gap and _from_ring((cx, cy), a, b):
                     out.append((k, a, b))
-    for u in S.at.look(cx - 1.5, cy - r - 3, cx + 1.5, cy + r + 3):
+    gap = max(gap, 2.5)
+    for u in S.at.look(cx - 1.5, cy - r - gap, cx + 1.5, cy + r + gap):
         v = S.up[u]
-        if abs(v.at - cx) <= 1.2 and (abs(v.lo - (cy + r)) <= 2.5 or abs(v.hi - (cy - r)) <= 2.5) and v.length >= PIPE_PT:
-            down = abs(v.lo - (cy + r)) <= 2.5
+        if abs(v.at - cx) <= 1.2 and (abs(v.lo - (cy + r)) <= gap or abs(v.hi - (cy - r)) <= gap) and v.length >= PIPE_PT:
+            down = abs(v.lo - (cy + r)) <= gap
             return u if v.length > 60 else _next(S, u, down) or u
     found = set()
     for k, a, b in out:
@@ -876,7 +913,9 @@ def _storey(d: dict, y: float) -> Optional[Tuple[Optional[str], Optional[str]]]:
 
 def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
     """The risers of one diagram: [{"tag", "letters", "runs", "why"}], every upright pipe that is the tag's."""
-    tags = [t for t in S.tags if t["tag"] and d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and d["above"] <= t["at"][1] <= d["to"]]
+    # a tag between two diagrams is of the nearer one
+    top, foot = (d["above"] + d["top"]) / 2 if d["above"] else 0.0, (d["bottom"] + d["to"]) / 2 if d["to"] < S.page.height else d["to"]
+    tags = [t for t in S.tags if t["tag"] and d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and top <= t["at"][1] <= foot]
     by: Dict[str, dict] = {}
     for t in tags:
         g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None})

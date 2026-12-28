@@ -1719,14 +1719,15 @@ _TRADE_TITLE = (("sprinkler", r"SPRINKLER|STANDPIPE|FIRE PROTECTION"), ("mechani
 
 
 def other_sheets(pages: Sequence[dict]) -> Dict[str, Any]:
-    """{"floors": {floor: [{sheet_number, title, trade}]}, "diagrams": [sheet]}: the plans of the other trades, floor by floor, and the plumbing riser diagrams. This
-    drawing is made from none of them, and names them."""
+    """{"floors": {floor: [{sheet_number, title, trade}]}, "diagrams": [sheet], "fire_diagrams": [sheet]}: the plans of the other trades, floor by floor, the
+    plumbing riser diagrams, and those of the sprinklers and standpipes. The drawing names them, and says of the riser diagrams which were read."""
     def prefix(p):
         m = re.match(r"[A-Z]+", str(p.get("sheet_number") or "").upper())
         return m.group(0) if m else ""
     sprinkler = any(prefix(p) == "SD" and (str(p.get("discipline") or "").upper() == "SP" or re.search(_TRADE_TITLE[0][1], str(p.get("sheet_title") or "").upper())) for p in pages)
     floors: Dict[str, List[dict]] = defaultdict(list)
     diagrams: List[str] = []
+    fire: List[str] = []
     for p in pages:
         title, pre = str(p.get("sheet_title") or "").upper(), prefix(p)
         if K.is_discipline(p, "P"):
@@ -1734,19 +1735,48 @@ def other_sheets(pages: Sequence[dict]) -> Dict[str, Any]:
                 diagrams.append(str(p.get("sheet_number")))
             continue
         trade = next((t for t, w in _TRADE_TITLE if re.search(w, title)), None) or (_TRADE.get(pre) if pre != "SD" or sprinkler else None)
+        if trade == "sprinkler" and re.search(r"\bRISERS?\b", title) and str(p.get("sheet_number")) not in fire:
+            fire.append(str(p.get("sheet_number")))
         if not trade or pre in ("A", "S", "EN", "FA", "G", "T") or re.search(r"\bENERGY\b|\bRISER\b|\bDIAGRAM\b|\bSCHEDULE|\bNOTES?\b|\bPLOT\b", title):
             continue
         for f in N.floor_keys(p.get("sheet_title")) or (["roof"] if re.search(r"\bROOF\b", title) else []):
             if all(x["sheet_number"] != p.get("sheet_number") for x in floors[f]):
                 floors[f].append({"sheet_number": p.get("sheet_number"), "title": p.get("sheet_title"), "trade": trade})
-    return {"floors": {f: sorted(v, key=lambda x: str(x["sheet_number"])) for f, v in floors.items() if v}, "diagrams": sorted(diagrams)}
+    return {"floors": {f: sorted(v, key=lambda x: str(x["sheet_number"])) for f, v in floors.items() if v}, "diagrams": sorted(diagrams), "fire_diagrams": sorted(fire)}
 
 
 #: the same of a floor of joists, which has no stud rails and no poured slab of its own thickness
 JOISTS_NOT_READ = "The joists are not drawn one by one on the framing plan, so no hole was held against a joist: each hole must fall between two joists, or in a hole the maker of the joist allows."
 
 
-def _not_in(others: Optional[dict], floor: str, joists: Optional[dict] = None) -> List[str]:
+def _listed(v: Sequence[str]) -> str:
+    return f"{', '.join(v[:12])}{f' and {len(v) - 12} more' if len(v) > 12 else ''}"
+
+
+def _diagrams_said(d: List[str], readings: Optional[Sequence[dict]]) -> List[str]:
+    """What was read of the riser diagrams, sheet by sheet, and what was not and why. `readings`: None when the reading of the set did not open them."""
+    if readings is None:
+        return [f"Riser diagrams ({_listed(d)}) are not read: a size they print was not compared with the plan's, and a size the plan does not print is to confirm."] if d else []
+    good, why = [], defaultdict(list)
+    for r in readings:
+        sized = any(z["sizes"] for g in r["diagrams"] for z in g["risers"])
+        if sized:
+            good.append(r["sheet"])
+        else:
+            why[r["why"] or next((g["why"] for g in r["diagrams"] if g.get("why")), None) or "no size on it could be tied to a riser"].append(r["sheet"])
+    for s in d:
+        if all(r["sheet"] != s for r in readings):
+            why["it was not opened"].append(s)
+    out = []
+    if good:
+        out.append(f"Riser diagrams read for pipe sizes: {_listed(good)}. A size printed on the plan is taken first and held against the diagram's; a size only the diagram prints is taken where the riser's tag, the "
+                   "service and the floor are the same on both. Offsets drawn on a diagram are not compared with the plans.")
+    for t, v in sorted(why.items(), key=lambda x: x[1]):
+        out.append(f"No pipe size is from riser diagram{'s' if len(v) > 1 else ''} {_listed(v)}: {t}.")
+    return out
+
+
+def _not_in(others: Optional[dict], floor: str, joists: Optional[dict] = None, readings: Optional[Sequence[dict]] = None) -> List[str]:
     """The notes of what is not in the drawing, with the sheets that hold it by name."""
     out = list(NOT_READ)
     if joists:
@@ -1757,9 +1787,10 @@ def _not_in(others: Optional[dict], floor: str, joists: Optional[dict] = None) -
     if by:
         n = sum(map(len, by.values()))
         out[1] += f" {n} sheet{'s' if n > 1 else ''} of this floor {'were' if n > 1 else 'was'} not used: " + "; ".join(f"{', '.join(v)} ({t})" for t, v in sorted(by.items())) + "."
-    d = (others or {}).get("diagrams") or []
-    if d:
-        out.append(f"Riser diagrams ({', '.join(d[:12])}{f' and {len(d) - 12} more' if len(d) > 12 else ''}) are not read: a size they print was not compared with the plan's, and a size the plan does not print is to confirm.")
+    out += _diagrams_said((others or {}).get("diagrams") or [], readings)
+    fire = (others or {}).get("fire_diagrams") or []
+    if fire:
+        out.append(f"The sprinkler and standpipe riser diagram{'s' if len(fire) > 1 else ''} ({_listed(fire)}) {'were' if len(fire) > 1 else 'was'} not read: the size of such a riser is the one its floor plan prints, or to confirm.")
     return out
 
 
@@ -1783,6 +1814,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     S.opening_notes, S.scale_notes = dict(opening_notes or {}), dict(scale_notes or {})
     S.crossed = None if crossed is None else dict(crossed)
     S.pipe_names = dict(pipe_names or {})
+    S.riser_sheets = None if riser_sheets is None else list(riser_sheets)
     S.corner_said = str((answers or {}).get("riser_corner") or "").lower()
     S.risers = RS.Sizes(riser_sheets, corner=S.corner_said == "yes")
     answers = dict(answers or {})
@@ -1871,7 +1903,7 @@ def _nothing(S: _Set, floor: str, others: Optional[dict]) -> Dict[str, Any]:
     """The parts of a floor's document that has no drawing."""
     joists = _joists(S, floor)
     return {"tolerance": None, "grids": {"status": "not_proven", "why": None, "lines": [], "checks": [], "datum": None}, "sleeves": [], "frame_members": [], "openings": [], "trouble": [],
-            "not_placed": [], "not_read": _not_in(others, floor, joists), "other_sheets": ((others or {}).get("floors") or {}).get(floor) or [], "questions": [], "notes": [],
+            "not_placed": [], "not_read": _not_in(others, floor, joists, S.riser_sheets), "other_sheets": ((others or {}).get("floors") or {}).get(floor) or [], "questions": [], "notes": [],
             **O.nothing(), "checked": _checked(S, floor, None, []), "joists": joists, "opening_notes": _said_of_openings(S, floor), "unnamed_sheets": S.unnamed}
 
 
@@ -1975,7 +2007,9 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                      "against this drawing.")
     if S.order_against and any(m.group for m in S.marks.get(floor, ())):
         n = len(S.order_against)
-        notes.append(f"Which pipe of a row is which service is not known: at {n} row{'s' if n > 1 else ''} of this set ({', '.join(sorted({str(k[0]) for k in S.order_against}))}) the pipes of the floor below show that the circles do NOT stand in the order of the "
+        told = any(m.shown for m in S.marks.get(floor, ()))
+        notes.append(("A pipe of a row carries its service where the plans show it, floor over floor or by a name along its line; the others are named as one of several" if told else "Which pipe of a row is which service is not known") +
+                     f": at {n} row{'s' if n > 1 else ''} of this set ({', '.join(sorted({str(k[0]) for k in S.order_against}))}) the {'plans' if told else 'pipes of the floor below'} show that the circles do NOT stand in the order of the "
                      "note, so that order is not taken for any row.")
     if floor in H.ROOFS and sleeves and W.floors_only(rule.get("quote")):
         notes.append("The note the size of the holes is taken from speaks of floors and not of the roof: ask the engineer whether it holds for the holes of this roof.")

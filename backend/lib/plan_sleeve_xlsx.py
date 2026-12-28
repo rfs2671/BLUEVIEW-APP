@@ -63,9 +63,9 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
             rows.append([d["floor"]["label"], s["no"], H.service_word(s["service"]), (H.riser_words(s) if s.get("tag") or s.get("tag_unread") else ""), H.pipe_words(s), H.hole_words(s),
                          H.dim_words(x, s["tolerance_in"], datum) or "no dimension", H.dim_words(y, s["tolerance_in"], datum) or "no dimension",
                          s["pipe_size"].get("inches"), s["hole"].get("d_in"), _in(x, s), _in(y, s), round(s["tolerance_in"], 2), H.KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]),
-                         ", ".join(map(str, s["trouble"])), "; ".join(s.get("confirm") or ())])
+                         ", ".join(map(str, s["trouble"])), "; ".join(s.get("confirm") or ()), H.size_from(s) or ""])
     sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26),
-                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70)],
+                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70), ("Pipe size from", 60)],
           rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v])
     if any(d.get("duct_info") for d in docs):
         sheet("Ducts and risers", [("Floor", 14), ("No.", 7), ("What", 22), ("Riser", 12), ("Its size", 14), ("Hole", 16), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Across, inches", 13), ("Up, inches", 13),
