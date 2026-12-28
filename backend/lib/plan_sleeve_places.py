@@ -1831,18 +1831,20 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     S.alike_said = str((answers or {}).get("row_pattern") or "").lower()
     against = {k for k, ok in shown.items() if not ok and S.way_round.get(k) != "back"} | {k for k, w in S.way_round.items() if w == "no"}
     S.order_against = sorted(against, key=str)
+    # A yes says that the pipes stand in the order of the note, not from which end: with a row the plans show to run from the other end, the end of a row they show nothing of is not known.
+    S.order_helps = lambda m: _row_of(m) not in against and (S.way_round.get(_row_of(m)) in ("as", "back") or "back" not in S.way_round.values())
     if str(answers.get("row_order") or "").lower() == "yes":
         for ms in S.marks.values():
             for m in ms:
                 k = _row_of(m)
-                if k in against or not m.group or not R.can_order(m):       # what the drawings themselves show of a row stands above an answer for all rows
+                if not m.group or not R.can_order(m) or not S.order_helps(m):       # what the drawings themselves show of a row stands above an answer for all rows
                     continue
                 if S.way_round.get(k) == "back":
                     i, n = m.group_at
                     m.group_at = (n - 1 - i, n)
                     R.in_order(m)
                     m.group_at = (i, n)
-                elif S.way_round.get(k) == "as" or not S.way_round:
+                else:
                     R.in_order(m)
     for ms in S.marks.values():
         for m in ms:
@@ -2264,7 +2266,7 @@ def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor:
         out.append({"id": "hole_rule", "text": "How much larger than the pipe is the hole? The app suggests: " + Z.SUGGESTED["text"] + " (the app's suggestion, not the engineer's).",
                     "why": rule["why"], "sleeve_nos": [s["no"] for s in sleeves if s["pipe_size"]["status"] == "printed"], "answer": None})
     rows = [s["no"] for s in sleeves if s["service"].startswith("one of ")]
-    open_ = [m for m in S.marks.get(floor, ()) if m.group and R.can_order(m)] if not S.order_said and not S.order_against else []
+    open_ = [m for m in S.marks.get(floor, ()) if m.group and not m.shown and R.can_order(m) and S.order_helps(m)] if not S.order_said and not S.order_against else []
     if open_:                                            # asked once for the set: a yes or a no is an answer
         ex = next((m for m in open_ if m.tags), None) or open_[0]
         out.append({"id": "row_order", "text": f"{ex.sheet} draws the pipes of riser {'/'.join(ex.tags) or 'with no tag'} side by side with one note ({', '.join(ex.group)}), and other risers the same way. "

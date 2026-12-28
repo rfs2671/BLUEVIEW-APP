@@ -168,6 +168,18 @@ def test_two_sizes_in_one_storey_or_on_two_diagrams_settle_nothing():
     assert two["status"] == "to_confirm" and "P-501" in two["why"] and "P-502" in two["why"]
 
 
+def test_a_second_diagram_does_not_settle_what_the_first_contradicts():
+    size = lambda y, inches: {"from": "2", "to": "3", "inches": inches, "text": f'{inches:g}"', "at": [0, y, 1, y], "y": y}      # noqa: E731
+    pipe = lambda *z: {"tag": "S-1", "service": "sanitary", "lines": {"3": 300, "2": 420}, "joints": [], "sizes": list(z), "doubt": [], "passes": ["3", "2"], "why": None}   # noqa: E731
+    page = lambda name, *z: {"sheet": name, "diagrams": [{"floors": ["3", "2"], "services": ["sanitary"], "risers": [pipe(*z)]}]}      # noqa: E731
+    both, one_size = page("P-501", size(340, 3.0), size(380, 4.0)), page("P-502", size(360, 4.0))
+    assert RS.Sizes([one_size]).through("S-1", "sanitary", "3")["inches"] == 4.0
+    for held in ([both], [both, one_size], [one_size, both]):
+        got = RS.Sizes(held).through("S-1", "sanitary", "3")
+        assert got["status"] == "to_confirm" and got["inches"] is None and "P-501" in got["why"] and got["clash"]
+    assert "P-502 prints 4" in got["why"]
+
+
 def test_a_floor_line_that_was_not_read_leaves_its_storeys_open():
     page = risers((300, "S", "1", ALL4, False), floors=(("ROOF", 200.0), ("FIFTH FLOOR", 320.0), ("SECOND FLOOR", 440.0), ("FIRST FLOOR", 560.0)))
     assert through(page, "S-1", "sanitary", "2")["inches"] == 4.0                        # from the storey under it, which is whole
@@ -240,6 +252,25 @@ def test_a_circle_known_on_one_floor_is_known_on_the_floors_over_it():
         got = {round(s["at_pt"][0] / M.PPI): s["service"] for s in M.build(rows)[f]["sleeves"]}
         assert got == {100: "hot water", 109: "cold water", 118: "sanitary"}                              # and not in the order of the note
     assert not any(q["id"] == "row_order" for q in M.build(rows)["3"]["questions"])
+
+
+def known(tags, y, name, order=(0, 1, 2)):
+    """A riser of three pipes the floor below tells apart, `order`: which line of the note stands at each place."""
+    codes = ["CW", "S", "HW"]
+    low = [M.riser("1", f"{codes[k]}-{tags}", SV[k], 100 + 9 * i, y, f"{codes[k]} UP") for i, k in enumerate(order)]
+    return low + E.row("2", name, (100, y), NOTE, SV) + E.row("3", name, (100, y), NOTE, SV)
+
+
+def test_a_yes_to_the_order_reaches_a_row_the_plans_show_nothing_of():
+    alone = E.row("2", "P-7", (100, 300), NOTE, SV) + E.row("3", "P-7", (100, 300), NOTE, SV)
+    of = lambda d: {s["service"] for s in d["sleeves"] if s["tag"] == "P-7" and not s["service"].startswith("one of ")}       # noqa: E731
+    asked = lambda d: any(q["id"] == "row_order" for q in d["questions"])                                                     # noqa: E731
+    rows = known(1, 100, "P-1") + alone
+    assert asked(M.build(rows)["3"]) and not of(M.build(rows)["3"])
+    assert of(M.build(rows, answers={"row_order": "yes"})["3"]) == set(SV)
+    # with a row that runs from the other end, a yes does not say from which end this one runs: it is neither taken nor asked for
+    rows = known(1, 100, "P-1", (2, 1, 0)) + alone
+    assert not asked(M.build(rows)["3"]) and not of(M.build(rows, answers={"row_order": "yes"})["3"])
 
 
 def test_the_rows_the_plans_leave_open_are_asked_about_once_when_the_known_rows_stand_alike():

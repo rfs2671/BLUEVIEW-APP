@@ -1101,11 +1101,14 @@ class Sizes:
             return self._no(why) if why else None
         got = [self._one(q, tag, service, floor) for q in rows]
         ok = [g for g in got if g["status"] == "printed"]
+        bad = [g for g in got if g.get("clash")]
+        if bad and ok:                                       # a second diagram does not settle what the first one contradicts
+            return self._no("; ".join(g["why"] for g in bad) + "; " + " and ".join(f"{g['sheet']} prints {g['text']}" for g in ok), "; ".join(g["quote"] for g in bad + ok), clash=True)
         if len({g["inches"] for g in ok}) > 1:
             return self._no("the riser diagrams print different sizes for it: " + " and ".join(f"{g['text']} on {g['sheet']}" for g in ok), "; ".join(g["quote"] for g in ok))
         if ok:
             return ok[0]
-        return next((g for g in got if g.get("clash")), None) or max(got, key=lambda g: g.get("maybe") is not None)
+        return bad[0] if bad else max(got, key=lambda g: g.get("maybe") is not None)
 
     @staticmethod
     def _no(why: str, quote: Optional[str] = None, **more) -> Dict[str, Any]:
