@@ -558,7 +558,7 @@ const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status 
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'Smoke Site', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
+const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'No interior design drawings were found in this project', 'Smoke Site', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
   'Problems to check', 
   'Latest drawings', 'City-filed drawings', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
@@ -1419,6 +1419,10 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
   await waits(SLEEVES.ready.floors['2'].decide[0].text);
   await shot('ready');
+  await tap(/^The list of sleeves/);
+  await waits('(size from P-501, 1st to 2nd floor)');
+  await shot('list');
+  await tap(/^The list of sleeves/);
   await tap(/^Make it bigger$/);
   await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
   // The big view slides sideways under a finger, and opens on the middle of the drawing, not on its corner.

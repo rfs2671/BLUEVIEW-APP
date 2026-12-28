@@ -355,9 +355,14 @@ def test_a_grid_sheet_of_another_set_is_not_opened(monkeypatch):
     from lib import plan_sleeve_store as S
     later = dict(SHEET, page_id="G2", file_name="scan0002.pdf")
     refs = lambda *ids: [{"page_id": i, "file_name": "x.pdf", "page_number": 1, "sheet_number": i, "sheet_title": "PLAN"} for i in ids]  # noqa: E731
-    seen = {}
+    seen = []
     real = GS.candidates
-    monkeypatch.setattr(GS, "candidates", lambda pages, skip: [seen.setdefault(id(pages), []).append(p["page_id"]) or p for p in real(pages, skip)])
+
+    def looked(pages, skip):                             # one entry a call: an id() of a list that is gone is given to the next one
+        got = list(real(pages, skip))
+        seen.append([p["page_id"] for p in got])
+        return got
+    monkeypatch.setattr(GS, "candidates", looked)
 
     def shut(ref):
         raise OSError("no file")
@@ -365,5 +370,5 @@ def test_a_grid_sheet_of_another_set_is_not_opened(monkeypatch):
     st = [dict(r, track=t) for t in ("filed", "post_co") for r in M.columns("2")]
     job = S.job_of([("filed", refs("A2") + [SHEET]), ("post_co", refs("A3") + [later])], rows, st, None)
     S.read(job, shut)
-    got = list(seen.values())
-    assert [sorted(set(g) & {"G1", "G2"}) for g in got] == [["G1"], ["G2"]]
+    got = [g for s in seen for g in [sorted(set(s) & {"G1", "G2"})] if g]
+    assert [g for i, g in enumerate(got) if not i or g != got[i - 1]] == [["G1"], ["G2"]]

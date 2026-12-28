@@ -277,7 +277,7 @@ def _triangle(page: Page, x: float, y: float, no: Any, size: float = 10.2):
 
 def _marker(page: Page, s: dict, x: float, y: float, ppi: float, colour=None):
     """A sleeve: a ring as large as the hole is, a cross on its centre. Without a hole size: a broken ring of the pipe's size, or a small square that is to no scale."""
-    c = colour or (RED if s["trouble"] else colour_of(s["service"]))
+    c = colour or (RED if is_red(s) else colour_of(s["service"]))
     if "rel" in s:
         return DS.mark(page, s, x, y, c)
     d, p = s["hole"].get("d_in"), s["pipe_size"].get("inches")
@@ -1000,7 +1000,7 @@ def plan_alone(doc: dict, under: Optional[Dict[str, bytes]] = None) -> Optional[
 
 def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
     by_no = {s["no"]: s for s in _all(plan.doc)}
-    red = {n for n, s in by_no.items() if s["trouble"]}
+    red = {n for n, s in by_no.items() if is_red(s)}
     ink = (0.16, 0.20, 0.27)
     for d in notes["dims"]:
         c = ink
@@ -1071,6 +1071,8 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
     O.legend(doc, mark)
     if doc["trouble"]:
         mark(dict(base, trouble=[1]), "Red: the engineer must decide. The number in the triangle is the line of the list.")
+        if any(E.only_side_by_side(s) for s in doc["sleeves"]):
+            mark(dict(base, trouble=[1], side_by_side=True), "Its own colour and a triangle: only how far apart the pipes of its riser go is to decide.")
     if any(not s["hole"].get("d_in") and s["pipe_size"].get("inches") for s in doc["sleeves"]):
         mark(dict(base, hole={}), "Broken ring: the hole's size is to confirm. The ring is the size of the pipe, not of the hole.")
     if any(not s["pipe_size"].get("inches") for s in doc["sleeves"]):
@@ -1117,17 +1119,32 @@ def day_words(stamp: Any) -> str:
     return f"{d:%B} {d.day}, {d.year}" if d else str(stamp)[:10]
 
 
+def is_red(s: dict) -> bool:
+    return bool(s["trouble"]) and not E.only_side_by_side(s)
+
+
+QUOTE = '"'
+
+
+def _with_bare(before: str, rule: dict) -> str:
+    """No sheet that is read says how thick the insulation of a pipe is."""
+    return before if rule.get("over") == "insulation" else f"{before}{' ' if before.rstrip(QUOTE).endswith('.') else '. '}{INSULATION}"
+
+
+INSULATION = "The hole is for the bare pipe: where the pipe's insulation goes through the slab too, the hole must be larger."
+
+
 def rule_words(rule: dict) -> str:
     if rule.get("source") == "project_note":
         where = " ".join(x for x in (rule.get("sheet"), f"note {rule['note']}" if rule.get("note") else None) if x)
-        return f"{_cap(rule['text'])}. From the project's own notes, {where}: \"{rule.get('quote')}\""
+        return _with_bare(f"{_cap(rule['text'])}. From the project's own notes, {where}: \"{rule.get('quote')}\"", rule)
     if rule.get("source") == "user_choice":
         by = f", picked by {rule['chosen_by']}" if rule.get("chosen_by") else ""
         on = f" on {day_words(rule['chosen_at'])}" if rule.get("chosen_at") else ""
         own = " It is the app's suggestion, not the engineer's." if rule.get("suggested_by_app") else ""
         note = rule.get("project_note")
         also = f" The project's own notes say otherwise ({note.get('sheet')}): \"{note.get('quote')}\"" if note else ""
-        return f"{_cap(rule['text'])}{by}{on}.{own}{also}"
+        return _with_bare(f"{_cap(rule['text'])}{by}{on}.{own}{also}", rule)
     return "TO CONFIRM. " + _cap(rule.get("why") or "no rule has been picked") + ". Nobody has picked a rule yet, so no hole size is given on this sheet."
 
 
@@ -1245,6 +1262,29 @@ def unsized(doc: dict) -> List[Tuple[Optional[List[int]], str]]:
     return out
 
 
+def from_riser(doc: dict) -> List[Tuple[List[int], str]]:
+    """Where the pipe size of a sleeve is from, when it is not printed on the plan: the riser diagram and the storey, the sleeves of one place together."""
+    by: Dict[str, List[int]] = defaultdict(list)
+    for s in doc["sleeves"]:
+        t = size_from(s)
+        if t:
+            by[t].append(s["no"])
+    return sorted(((v, t) for t, v in by.items()), key=lambda x: x[0])
+
+
+def size_from(s: dict) -> Optional[str]:
+    """"size from P-501, 3rd to 4th floor", of a sleeve whose size a riser diagram gives; None when the plan prints it."""
+    z = s["pipe_size"]
+    return z.get("riser") if z.get("inches") and z.get("riser") and not z.get("on_plan") else None
+
+
+def _riser_sizes(doc: dict, w: float, f: float) -> Optional[_Block]:
+    rows = []
+    for nos, t in from_riser(doc):
+        rows += _para(f"{E.names(nos)}: {t}.", w, f, gap=3.5)
+    return _Block("PIPE SIZES FROM THE RISER DIAGRAMS", rows) if rows else None
+
+
 def unholed(doc: dict) -> List[Tuple[List[int], str]]:
     """Why the hole of a sleeve whose pipe has a size has none itself, the sleeves of one reason together."""
     by: Dict[str, List[int]] = defaultdict(list)
@@ -1311,7 +1351,7 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
             for j, (ln, (_n, cw)) in enumerate(zip(lines, cols)):
                 for k, t in enumerate(ln):
                     warn = j in (3, 4) and s_unsized(s, j)
-                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and s["trouble"]) else INK, bold=j == 0)
+                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and is_red(s)) else INK, bold=j == 0)
                 x += cw
             page.line([(x0, y + h), (x0 + w, y + h)], PALE, 0.4)
         rows.append((h, ink))
@@ -1517,7 +1557,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         cw = SCHEDULE_W * f / 8.4
         d = DS.blocks(doc, cw, f)
         o = O.blocks(doc, cw, f)
-        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
+        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _riser_sizes(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
 
     def spots(page, cw, y):
         n = max(int((right - left - 26) // (cw + 26)), 1)
@@ -1748,5 +1788,5 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
     return out.getvalue(), im.width, im.height
 
 
-__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
+__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "size_from", "from_riser", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
            "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

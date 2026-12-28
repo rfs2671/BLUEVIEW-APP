@@ -1748,6 +1748,7 @@
 "code": "HW",
 "riser": "T-16",
 "pipe": "4\"",
+"pipe_from": "size from P-501, 1st to 2nd floor",
 "hole": "6\"",
 "x": "2'-6 3/4\" right of 1",
 "y": "3'-2\" below A",

@@ -396,7 +396,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               {doc.sleeves.map((s) => (
                 <Text key={s.no} selectable style={[styles.small, text]}>
                   <Text style={styles.strong}>{`${s.no}. ${s.riser ? `${s.riser}, ` : ''}${s.service}. `}</Text>
-                  {[`Pipe ${s.pipe}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.
+                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.
                 </Text>
               ))}
             </Fold>

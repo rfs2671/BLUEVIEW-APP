@@ -11,6 +11,7 @@ sys.path.insert(0, str(HERE))
 
 from openpyxl import load_workbook  # noqa: E402
 
+from lib import plan_design_sheets as D  # noqa: E402
 from lib import plan_takeoff_export as X  # noqa: E402
 from lib import plan_takeoff_pick as K  # noqa: E402
 from lib import plan_takeoff_plain as P  # noqa: E402
@@ -86,14 +87,16 @@ def test_a_floor_the_drawings_refused_is_said_and_not_left_out():
 def test_tile_is_bathroom_floors_only_and_mirrors_are_never_a_count():
     s = src(printed=[room("BATHROOM", 1, 40.0), room("BATH 2", 2, 35.5), room("BEDROOM", 2, 120.0)])
     got = K.pick(s, ["tile"])
-    assert [(r.what, r.qty) for r in got.plain.rows] == [(K.TILE_ROW, 75.5), ("Bathrooms in that area", 2)] and got.notes == (K.TILE_NOTE,)
+    assert [(r.what, r.qty) for r in got.plain.rows] == [(K.TILE_ROW, 75.5), ("Bathrooms in that area", 2)]
+    assert got.notes == (K.TILE_NOTE, D.said((), "Wall tile and tile in other rooms"))
     m = K.pick(s, ["mirrors"], ["2"])
-    assert m.plain.rows == [] and m.notes == (K.MIRROR_NOTE + " For your own check: 4 bathroom sinks were counted.",)
+    assert m.plain.rows == [] and m.notes == (D.said((), "Mirrors") + " For your own check: 4 bathroom sinks were counted.",)
 
 
 def test_the_buttons_are_the_trades_and_floors_that_have_something():
     c = K.choices(src())
-    assert [j["key"] for j in c["jobs"]] == ["framing", "sheetrock", "concrete", "steel", "doors", "plumbing", "equipment", "mirrors"]
+    assert [j["key"] for j in c["jobs"]] == ["framing", "sheetrock", "concrete", "steel", "doors", "plumbing", "equipment", "tile", "mirrors"]
+    assert K.choices(src([]))["jobs"] == []
     assert [f["key"] for f in c["floors"]] == ["1", "2"]
 
 
