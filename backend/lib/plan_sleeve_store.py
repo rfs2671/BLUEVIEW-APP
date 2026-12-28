@@ -77,10 +77,10 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
     refs = {str(p.get("page_id")): p for p in job["pages"]}
     out: List[Dict[str, Any]] = []
     for t in job["tracks"]:
-        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=job["pages"], open_page=open_page, progress=progress)
+        mine = set(t.get("page_ids") or refs)            # another set's grid sheet or mechanical plan is not this set's
+        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=job["pages"], open_page=open_page, progress=progress, mine=mine)
         got["shifts"] = [[a, b, v] for (a, b), v in got["shifts"].items()]
         held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
-        mine = set(t.get("page_ids") or refs)            # another set's mechanical plan is not this set's
         held["trades"] = DU.read_sheets(held, [p for p in job["pages"] if str(p.get("page_id")) in mine], open_page, progress)
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which

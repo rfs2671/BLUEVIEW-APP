@@ -17,7 +17,7 @@ import logging
 import math
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -2090,10 +2090,12 @@ def _stepped(A, B, reach, ppi) -> Optional[Dict[str, Any]]:
     return None
 
 
-def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: Dict[str, float], pages: Sequence[dict], open_page, progress=None) -> Dict[str, Any]:
+def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: Dict[str, float], pages: Sequence[dict], open_page, progress=None,
+                mine: Optional[Collection[str]] = None) -> Dict[str, Any]:
     """What `build_floors` needs beside the stored rows, read once and stored with them: {"scales", "titles", "grids", "rules", "proofs", "shifts",
     "page_sizes"}. `pages`: the set's page references; `open_page(ref)`: the page (lib.plan_page.PlanPage's face). A page that will not open is left out.
-    `progress(done, of, text)` after each page."""
+    `progress(done, of, text)` after each page. `mine`: the page ids of the set being drawn, when `pages` holds another set's too: a grid sheet of another
+    set is not this set's."""
     from lib import plan_sleeve_beams as B
     from lib.plan_structural_concrete import printed_scales, sheet_pt_per_in
     refs = {str(p.get("page_id")): p for p in pages}
@@ -2191,7 +2193,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
     drawn = lambda pid, kind: [r["polygon_s"] for r in S.structure if r.get("element") == kind and r.get("polygon_s") and str((r.get("s_sheet") or {}).get("page_id")) == pid]
     GS.add(out["grids"], {pid: {"sheet": str(sh.get("sheet_number")), "ppi": s_ppi.get(pid), "columns": drawn(pid, "column"), "walls": drawn(pid, "shear_wall")} for pid, sh in sorted(framing.items())},
            sorted({(S.page_of[f], tuple(sorted({str((r.get("s_sheet") or {}).get("page_id")) for r in S.members.get(f, ()) if _page(r) == S.page_of[f]}))) for f in S.sheets if S.page_of.get(f)}),
-           pages, [*frames, *framing, *p_sheets], out["scales"], open_page)
+           pages, [*frames, *framing, *p_sheets], out["scales"], open_page, mine)
     out["shifts"] = _plan_shifts(S, out["scales"], refs, open_page, printed)
     return out
 

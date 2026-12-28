@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -277,11 +277,12 @@ def source_words(src: Dict[str, Any], on: str) -> str:
 
 
 def add(grids: Dict[str, dict], framing: Dict[str, dict], floors: Sequence[Tuple[str, Sequence[str]]], pages: Sequence[dict], skip: Sequence[str], arch_scales: Dict[str, float],
-        open_page: Callable[[dict], Any]) -> None:
+        open_page: Callable[[dict], Any], mine: Optional[Collection[str]] = None) -> None:
     """The grids of sheets of their own, put into `grids` ({framing page id: read_grids}) where a framing plan has none that is proven; a grid laid so has "from".
 
     `framing`: {framing page id: {"sheet", "ppi", "columns", "walls"}}. `floors`: [(the architect's page of a floor, its framing page ids)]: his own grid is kept
-    under his page's id when none of the floor's framing plans got one. `arch_scales`: {his page id: points a real inch}."""
+    under his page's id when none of the floor's framing plans got one. `arch_scales`: {his page id: points a real inch}.
+    `mine`: the page ids of the set these plans are of; a grid sheet of another set is not looked at."""
     from lib.plan_structural_concrete import printed_scales
     refs = {str(p.get("page_id")): p for p in pages}
 
@@ -305,7 +306,7 @@ def add(grids: Dict[str, dict], framing: Dict[str, dict], floors: Sequence[Tuple
         g = G.read_grids(pg, sorted(printed_scales(pg)), ink=True)
         return g, _Ink(pg, g["ppi"]) if g["status"] == "proven" else None
     sheets = []
-    for ref in candidates(pages, skip) if framing else ():
+    for ref in candidates([p for p in pages if mine is None or str(p.get("page_id")) in mine], skip) if framing else ():
         got = opened(ref, look)
         if got and got[0]["status"] != "none_printed":
             sheets.append((ref, *got))

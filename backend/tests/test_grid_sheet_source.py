@@ -342,9 +342,28 @@ def test_a_contradiction_is_a_note_and_the_architects_grid_reaches_the_floor():
 
 def test_the_reading_looks_for_a_grid_sheet_once_the_framing_plans_are_read(monkeypatch):
     seen = []
-    monkeypatch.setattr(P.GS, "add", lambda grids, framing, floors, pages, skip, scales, open_page: seen.append((sorted(framing), sorted(skip), [p["page_id"] for p in pages], floors)))
+    monkeypatch.setattr(P.GS, "add", lambda grids, framing, floors, pages, skip, scales, open_page, mine=None: seen.append((sorted(framing), sorted(skip), [p["page_id"] for p in pages], floors)))
 
     def shut(ref):
         raise OSError("no file")
     P.read_sheets(plumbing=[M.riser("2", "P-1", "sanitary", 100, 100, "both")], structure=M.columns("2"), scales={"A2": M.PPI}, pages=[SHEET], open_page=shut)
     assert seen and seen[0][0] == ["S2"] and {"A2", "S2", "P-102"} <= set(seen[0][1]) and seen[0][2] == ["G1"] and seen[0][3] == [("A2", ("S2",))]
+
+
+def test_a_grid_sheet_of_another_set_is_not_opened(monkeypatch):
+    """A job with a filed set and a later one: each set's framing plans are held against that set's own sheets."""
+    from lib import plan_sleeve_store as S
+    later = dict(SHEET, page_id="G2", file_name="scan0002.pdf")
+    refs = lambda *ids: [{"page_id": i, "file_name": "x.pdf", "page_number": 1, "sheet_number": i, "sheet_title": "PLAN"} for i in ids]  # noqa: E731
+    seen = {}
+    real = GS.candidates
+    monkeypatch.setattr(GS, "candidates", lambda pages, skip: [seen.setdefault(id(pages), []).append(p["page_id"]) or p for p in real(pages, skip)])
+
+    def shut(ref):
+        raise OSError("no file")
+    rows = [dict(M.riser("2", "P-1", "sanitary", 100, 100, "both"), track=t) for t in ("filed", "post_co")]
+    st = [dict(r, track=t) for t in ("filed", "post_co") for r in M.columns("2")]
+    job = S.job_of([("filed", refs("A2") + [SHEET]), ("post_co", refs("A3") + [later])], rows, st, None)
+    S.read(job, shut)
+    got = list(seen.values())
+    assert [sorted(set(g) & {"G1", "G2"}) for g in got] == [["G1"], ["G2"]]
