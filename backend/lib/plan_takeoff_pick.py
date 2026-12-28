@@ -4,12 +4,14 @@ Nothing is counted here: the rows are lib.plan_takeoff_plain's own, put under th
 job: the same wall is framing, sheetrock or concrete, so a row goes to every job its legend entry names, and a wall whose make-up is not known goes to all the
 wall jobs, marked so. A row is never dropped in silence: one with no split by floor stays, without a number, and says that.
 
-TILE is the floor area the plans print in bathrooms, MIRRORS are not read at all: both say what they are not."""
+TILE is the floor area the plans print in bathrooms. MIRRORS and wall tile are on the interior design drawings (lib.plan_design_sheets): both say so, and
+whether the set has any."""
 from __future__ import annotations
 
 import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
+from lib import plan_design_sheets as D
 from lib import plan_takeoff_plain as P
 
 #: (key, what the button says), in the order of a job
@@ -29,8 +31,8 @@ _SINK = re.compile(r"\blavator", re.I)
 NOT_KNOWN = "what this wall is made of is not known, so it is on the framing, sheetrock and concrete lists"
 NO_SPLIT = "the drawings give this number for the whole building, not floor by floor"
 TILE_ROW = "Bathroom floors, area as printed on the plans"
-TILE_NOTE = "Only bathroom floors. Tile on walls, and tile in other rooms, is not read from the drawings yet."
-MIRROR_NOTE = "Mirrors are not read from the drawings yet."
+TILE_NOTE = "Only bathroom floors, as printed on the floor plans."
+NO_TILE = "No bathroom floor area is printed on the floor plans here."
 
 
 class Source(NamedTuple):
@@ -198,11 +200,14 @@ def pick(src: Source, jobs: Iterable[str] = (), floors: Iterable[str] = (), only
             continue
         rows.append(r if known or not want or r.qty is None else r._replace(caveat="; ".join(x for x in (r.caveat, NOT_KNOWN) if x)))
     if "tile" in want:
-        rows += [r for r in _tile(p, fl, src.sheet_floors) if only in (None, r.set_key)]
-        notes.append(TILE_NOTE)
+        tile = [r for r in _tile(p, fl, src.sheet_floors) if only in (None, r.set_key)]
+        rows += tile
+        notes += [TILE_NOTE if tile else NO_TILE, D.said(p.design or (), "Wall tile and tile in other rooms")]
     if "mirrors" in want:
         sinks = [r for x in p.rows if _is_sink(x) and only in (None, x.set_key) for r in [_on_floors(x, fl)] if r and r.qty is not None]
-        notes.append(MIRROR_NOTE + "".join(f" For your own check: {P._fmt(r.qty)} bathroom sinks were counted." for r in sinks[:1]))
+        notes.append(D.said(p.design or (), "Mirrors") + "".join(f" For your own check: {P._fmt(r.qty)} bathroom sinks were counted." for r in sinks[:1]))
+    if not want and p.finishes:
+        notes.append(p.finishes)
     # what was left out, of the trades on this list: the whole building's, since an entry names its floors in words
     trades = {r.trade for r in rows} | {t for t, j in _TRADE.items() if j in want}
     trades |= ({"Walls"} if WALL_JOBS & set(want) else set()) | ({"Structure"} if {"concrete", "steel"} & set(want) else set())
@@ -230,13 +235,13 @@ def _is_sink(r: P.Item) -> bool:
 def choices(src: Source) -> Dict[str, Any]:
     """The buttons of the screen: the jobs that have something to show and the floors any row is split by."""
     p = src.plain
-    have: Set[str] = {"mirrors"} if any(_is_sink(r) for r in p.rows) else set()
+    have: Set[str] = set()
     for r in p.rows:
         have |= jobs_of(r, src.made, _sized(p))[0]
     if p.areas:
         have.add("areas")
-    if any(_BATH.search(q.name) and q.kind != "not_room" for q in p.printed):
-        have.add("tile")
+    if have:                      # always asked for on a job: with nothing to count, the answer says which drawings they come from
+        have |= {"tile", "mirrors"}
     floors = {f for f in p.floors_used() if f != "Other"} | {a.floor for a in p.areas if a.floor != "Other"}
     return {"jobs": [{"key": j, "label": t} for j, t in JOBS if j in have], "floors": [{"key": f, "label": P.floor_label(f)} for f in sorted(floors, key=P._floor_order)]}
 
@@ -256,4 +261,4 @@ def view(got: Picked) -> Dict[str, Any]:
     return {"title": got.title, "where": got.where, "rows": out, "notes": list(got.notes), "left_out": P.left_out_count(p.not_checked)}
 
 
-__all__ = ["JOBS", "LABEL", "Source", "source", "Picked", "pick", "choices", "view", "jobs_of", "NO_SPLIT", "NOT_KNOWN", "TILE_ROW", "MIRROR_NOTE"]
+__all__ = ["JOBS", "LABEL", "Source", "source", "Picked", "pick", "choices", "view", "jobs_of", "NO_SPLIT", "NOT_KNOWN", "TILE_ROW"]

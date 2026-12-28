@@ -96145,9 +96145,11 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     from lib import plan_set_health as _health
     not_read = _health.unread_list(await _sheet_not_read_items(pid))
     from lib import plan_title_block as _ptb
-    title_only = _ptb.single_source_floors(await db.document_page_index.find(
+    from lib import plan_design_sheets as _pds
+    set_pages = await db.document_page_index.find(
         {"project_id": pid, "superseded_by": None},
-        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000))
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000)
+    title_only = _ptb.single_source_floors(set_pages)
     await _let_people_go_first()
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
@@ -96158,7 +96160,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       column_answers=await _column_answers(pid), project_id=pid,
                                       layer_answers=await _layer_answers(pid),
                                       wall_result=await _wall_result(pid, wall_rows),
-                                      not_read=not_read, title_only=title_only)
+                                      not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages))
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)

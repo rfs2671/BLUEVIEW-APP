@@ -238,6 +238,13 @@ class Plain(NamedTuple):
     passed_over: Tuple[NotChecked, ...] = ()   # looked at and shown to be something else: in no number and no question
     more: Tuple[NotChecked, ...] = ()       # what IS in the numbers as "at least", and may be larger
     typical: Tuple[Tuple[str, str], ...] = ()      # (floor, sheet): floors one typical plan is counted for, e.g. ("5", "A-105")
+    design: Any = None                      # the set's interior design sheets (lib.plan_design_sheets), None: nobody looked
+
+    @property
+    def finishes(self) -> str:
+        """What is said of the mirrors, wall tile and other finishes no floor plan shows."""
+        from lib import plan_design_sheets as D
+        return D.said(self.design)
 
     def floor_heading(self, f: str) -> str:
         """The column heading of floor f: "Floor 5 - typical (A-105)" when the figures on it are one plan counted per named floor."""
@@ -1828,7 +1835,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
                  tuple(NotChecked(sk, t, w, n, "check") for (sk, t, w), n in look.items()),
                  tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]),
-                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff))
+                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff), getattr(takeoff, "design", None))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
@@ -2087,7 +2094,7 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"],
                           "at_least": t.get("at_least", 0)}
                          for t in tallies(p, heights)],
-            "room_areas": areas}
+            "room_areas": areas, "finishes": p.finishes}
 
 
 def floor_label(f: str) -> str:
@@ -2254,7 +2261,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
            f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp;&nbsp; <b>Date:</b> {e(generated or '-')}<br>"
            f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"
            + (f"<p class='meta'><b>Only:</b> {e(picked.title)} &nbsp;&nbsp; <b>Where:</b> {e(picked.where)}</p>" if picked else "")
-           + f"<p class='intro'>{e(INTRO)}</p>" + "".join(f"<p class='intro'><b>{e(t)}</b></p>" for t in (picked.notes if picked else ()))]
+           + f"<p class='intro'>{e(INTRO)}</p>" + "".join(f"<p class='intro'><b>{e(t)}</b></p>" for t in (picked.notes if picked else (p.finishes,) if p.finishes else ()))]
     tl = [] if picked else [t for t in tallies(p) if only in (None, t["set"])]
     if tl:
         out.append("<h2>What was counted, trade by trade</h2><ul>" + "".join(f"<li>{e(t['text'])}</li>" for t in tl) + "</ul>")

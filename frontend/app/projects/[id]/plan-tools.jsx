@@ -1613,6 +1613,9 @@ export default function ProjectPlanToolsScreen() {
                     {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} wide={isDesktop} />)}
                   </View>
                 ) : null}
+                {cardQ.canOpen && summaryPart.data && summaryPart.data.finishes ? (
+                  <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{summaryPart.data.finishes}</Text>
+                ) : null}
                 {cardQ.wallLines && cardQ.wallLines.length ? (
                   <Collapsible title={`Walls, floor by floor (${cardQ.wallLines.length})`} colors={colors}>
                     <View style={[styles.tradeLines, isDesktop && styles.tradeCols]}>
