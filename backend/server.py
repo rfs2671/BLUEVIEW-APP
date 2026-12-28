@@ -96343,12 +96343,14 @@ async def _plan_sheet_index(pid: str) -> "tuple[list, list, bool]":
 
 async def _takeoff_summary_build(project_id: str) -> dict:
     from lib import plan_takeoff_plain as _pl
+    from lib import plan_takeoff_pick as _pick
     takeoff, _name, _now = await _takeoff_for(project_id, queue=False)
     await _let_people_go_first()
     progress = await _deck_height_progress(project_id)
     # off the event loop: on a big set the plain page alone is long enough for every other request to wait on it
-    out = await asyncio.to_thread(lambda: _pl.summary(_pl.plain(takeoff, takeoff.height), progress))
-    out[_BLOCKERS_KEY] = _blockers_of(takeoff)
+    source = await asyncio.to_thread(_pick.source, takeoff)
+    out = await asyncio.to_thread(lambda: _pl.summary(source.plain, progress))
+    out[_BLOCKERS_KEY], out[_SOURCE_KEY] = _blockers_of(takeoff), source
     walls_line = await _wall_confirm_progress(project_id)
     if walls_line:
         out["by_trade"] = list(out.get("by_trade") or []) + [walls_line]
@@ -96365,6 +96367,8 @@ async def _takeoff_summary_build(project_id: str) -> dict:
 
 #: a summary built while something could not be read: served, never kept (lib/plan_takeoff_cache.py)
 _DO_NOT_KEEP = "_do_not_keep"
+#: what one trade's list is cut from (lib.plan_takeoff_pick.Source): kept with the summary so that a tap on a trade is answered at once, never sent
+_SOURCE_KEY = "_source"
 
 
 async def _takeoff_built(project_id: str) -> dict:
@@ -96379,7 +96383,7 @@ async def _takeoff_built(project_id: str) -> dict:
 
 async def _takeoff_summary_for(project_id: str) -> dict:
     """The summary the Quantities card shows."""
-    return {k: v for k, v in (await _takeoff_built(project_id)).items() if k != _BLOCKERS_KEY}
+    return {k: v for k, v in (await _takeoff_built(project_id)).items() if k not in (_BLOCKERS_KEY, _SOURCE_KEY)}
 
 
 async def _warm_takeoff_summary(project_id: str) -> None:
@@ -96403,9 +96407,43 @@ async def get_project_takeoff_summary(project_id: str, current_user=Depends(get_
     return await _takeoff_summary_for(project_id)
 
 
+def _takeoff_file_words(picked) -> str:
+    """The name of a download: "Takeoff", or "Takeoff Sheetrock Floor 3" when it holds only that."""
+    if not picked:
+        return "Takeoff"
+    many = len(picked.jobs) > 3 or len(picked.floors) > 3
+    return "Takeoff part" if many else " ".join(["Takeoff", *([picked.title] if picked.jobs else []), *([picked.where] if picked.floors else [])]).replace(",", "")
+
+
+def _takeoff_picked(source, jobs: Optional[str], floors: Optional[str], only: Optional[str] = None):
+    """The takeoff of the trades and floors asked for ("sheetrock,framing", "3,4"), or None when neither is named."""
+    from lib import plan_takeoff_pick as _pick
+    want, on = ([x.strip() for x in (t or "").split(",") if x.strip()] for t in (jobs, floors))
+    if not want and not on:
+        return None
+    if len(want) > 40 or len(on) > 200:
+        raise HTTPException(status_code=422, detail="Too many trades or floors in one list")
+    try:
+        return _pick.pick(source, want, on, only)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@api_router.get("/projects/{project_id}/takeoff-list",
+                dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def get_project_takeoff_list(project_id: str, jobs: Optional[str] = None, floors: Optional[str] = None, set: Optional[str] = None,
+                                   current_user=Depends(get_project_admin_user)):
+    """ONE JOB, SOME FLOORS (lib/plan_takeoff_pick.py): what can be asked for (`jobs`, `floors`), and the list when either is named. The rows are the
+    takeoff's own, from the summary's build: nothing is counted here. Same gate as the downloads."""
+    from lib import plan_takeoff_pick as _pick
+    source = (await _takeoff_built(project_id))[_SOURCE_KEY]
+    got = _takeoff_picked(source, jobs, floors, _takeoff_set(set))
+    return {"choices": _pick.choices(source), "list": _pick.view(got) if got else None}
+
+
 @api_router.get("/projects/{project_id}/takeoff.xlsx",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
+async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None, jobs: Optional[str] = None, floors: Optional[str] = None,
                                    current_user=Depends(get_project_admin_user)):
     """THE TAKEOFF EXPORT (T5, lib/plan_takeoff_export.py): a per-trade Excel
     of every figure the plan gate binds, each line with its sheets, file and
@@ -96413,14 +96451,15 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
     figure it does not, and why. Read-only on the plans: the same evidence a
     count question reads (_glyph_evidence, every family; _area_evidence).
     Each refused line is queued once for the operator (_review_queue_takeoff);
-    the file goes out either way."""
-    from lib import plan_takeoff_export as _tx
+    the file goes out either way. `jobs` and `floors` (get_project_takeoff_list) cut it to a trade's own short file."""
+    from lib import plan_takeoff_export as _tx, plan_takeoff_pick as _pick
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
     from lib import plan_sheet_check as sc
     health = await _spot_health_docs(str(project_id))
     checks, _unbuilt = await _sheet_checks_now(str(project_id), health)
-    content = await asyncio.to_thread(_tx.write, takeoff, project_name=name,
+    picked = _takeoff_picked(await asyncio.to_thread(_pick.source, takeoff), jobs, floors, only) if jobs or floors else None
+    content = await asyncio.to_thread(_tx.write, takeoff, picked=picked, project_name=name,
                                       generated=eastern_date(now), code_sha=_code_sha(), only=only,
                                       not_counted=sc.left_out(sc.with_twins(checks), sc.items_of(health),
                                                               await _spot_groups_now(str(project_id))))
@@ -96430,22 +96469,24 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None,
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":
-                 _plan_words.attachment(name, "Takeoff", eastern_date(now), "xlsx")},
+                 _plan_words.attachment(name, _takeoff_file_words(picked), eastern_date(now), "xlsx")},
     )
 
 
 @api_router.get("/projects/{project_id}/takeoff.pdf",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
+async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None, jobs: Optional[str] = None, floors: Optional[str] = None,
                                   current_user=Depends(get_project_admin_user)):
     """The "Takeoff" page of takeoff.xlsx as a PDF: the same rows and numbers,
     plain words, a table per trade and the short "Not checked" list at the end.
-    Same gate as takeoff.xlsx. `set` cuts it to one drawing set (filed | latest)."""
-    from lib import plan_takeoff_plain as _pl
+    Same gate as takeoff.xlsx. `set` cuts it to one drawing set (filed | latest), `jobs` and `floors` to some trades and floors."""
+    from lib import plan_takeoff_pick as _pick, plan_takeoff_plain as _pl
     only = _takeoff_set(set)
     takeoff, name, now = await _takeoff_for(project_id)
-    page = _pl.html(_pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
-                    generated=eastern_date(now), only=only, walls=_pl.wall_floors(takeoff, only), code_sha=_code_sha())
+    picked = _takeoff_picked(await asyncio.to_thread(_pick.source, takeoff, only), jobs, floors, only) if jobs or floors else None
+    walls = _pl.wall_floors(takeoff, only, picked.floors if picked else ()) if not picked or picked.walls else ()
+    page = _pl.html(picked.plain if picked else _pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
+                    generated=eastern_date(now), only=only, walls=walls, code_sha=_code_sha(), picked=picked)
     page = drawing_files.stamp_page(page, await _drawings_changed_sentence(project_id))
     from weasyprint import HTML  # type: ignore
 
@@ -96456,7 +96497,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None,
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(content=content, media_type="application/pdf",
                     headers={"Content-Disposition":
-                             _plan_words.attachment(name, "Takeoff", eastern_date(now), "pdf")})
+                             _plan_words.attachment(name, _takeoff_file_words(picked), eastern_date(now), "pdf")})
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -97499,16 +97540,38 @@ def _signed_name(user: Any) -> str:
 # histories, and no screen sends it there.
 @api_router.get("/projects/{project_id}/sleeve-drawings",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, ask: bool = False, current_user=Depends(get_project_admin_user)):
     """The floors that have a sleeve drawing, the rule for the size of the holes, and what needs a decision. `status` is "not_ready" until a reading has
-    kept what the drawing is made from. A DRAFT FOR ENGINEER REVIEW, never more."""
+    kept what the drawing is made from. A DRAFT FOR ENGINEER REVIEW, never more. `ask`: the screen has the button that asks for the drawing, so until
+    somebody did, nothing is made and `status` is "not_asked"; `own` names the job's own sleeve sheets."""
     from lib import plan_sleeve_store as _slv
+    own: List[dict] = []
+    if ask:
+        pid = str(project_id)
+        own = _slv.own_sheets(await db["plan_clash"].find({"project_id": pid, "record_type": "clash_sleeve_sheet"}, {"sheet.file_name": 1, "floor": 1}).to_list(500))
+        if not _slv.asked(await db[_slv.ANSWERS].find_one({"project_id": pid}), own):
+            kept = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT}, {"_id": 1})
+            if kept or own:
+                return {"status": "not_asked", "can": bool(kept), "own": own, "floors": [], "sets": []}
     got = await _sleeve_floors(project_id, set)
     if got["status"] != "ready":
         return {"status": got["status"], "floors": [], "sets": []}
     out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
-    out["last_reading_failed"] = got["failed_since"]
+    out["last_reading_failed"], out["own"] = got["failed_since"], own
     return out
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/ask",
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def put_sleeve_ask(project_id: str, current_user=Depends(get_project_admin_user)):
+    """A person asks for the sleeve drawing: until then none is made. The button says how big the holes are, pipe size + 2 inches unless the drawings say
+    otherwise, so that rule goes in with the asking where no note of the drawings speaks of it (lib.plan_sleeve_store.with_ask)."""
+    from lib import plan_sleeve_store as _slv
+    got = await _sleeve_floors(project_id)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=409, detail="The drawings have to be read before a sleeve drawing can be made.")
+    plain = _slv.no_rule_said(got["docs"])
+    return await _sleeve_person(project_id, lambda d, by, at: _slv.with_ask(d, by, at, plain), current_user, lambda d: bool(d.get("asked_at")), True)
 
 
 @api_router.put("/projects/{project_id}/sleeve-drawings/rule",

@@ -7,6 +7,9 @@ PROVEN together; a line no printed figure reaches is left out and named; a figur
 Lines at any angle are read the same way (the distance is square to the family); a grid drawn as an arc is never straightened: it is named and
 refused.
 
+A line may have its COORDINATE for a name (X 25'-0", Y -50'-0": a layout sheet). Such a name proves itself by the drawing: the distance between two lines must be
+the difference of their names, and a line that stands elsewhere than its name says is left out and named.
+
 Pure: a page's drawings and word boxes in, plain data out."""
 from __future__ import annotations
 
@@ -71,6 +74,34 @@ def _name(boxes, c) -> Optional[str]:
     return t if t and NAME.match(t) else None
 
 
+#: a coordinate as a name: a letter, what sets it apart, its sign, feet and inches
+_COORD_NAME = re.compile(r"^([A-Z])\s*([-=:]?)\s*([-+]?)\s*((\d{1,4}(?:\.\d{1,2})?)'(?:\s*-?\s*(\d{1,2})(?:\s+(\d{1,2})/(\d{1,2}))?\")?)$")
+
+
+def _coordinate_name(boxes, c) -> Optional[Tuple[str, str, float]]:
+    """(name, letter, inches) of a bubble that holds a coordinate, on one line or on two ("X-" over 25'-0"). A dash that ends the letter's own word sets it apart;
+    any other dash is a minus."""
+    got = [b for b in boxes if str(b[0]).strip() and math.dist(((b[1] + b[3]) / 2, (b[2] + b[4]) / 2), c[:2]) <= c[2]]
+    if not got:
+        return None
+    way = str(got[0][5] if len(got[0]) > 5 else "ltr")
+    at = {"btt": lambda x, y: (x, -y), "ttb": lambda x, y: (-x, y), "rtl": lambda x, y: (-y, -x)}.get(way, lambda x, y: (y, x))
+    rows: List[List[tuple]] = []
+    for b in sorted(got, key=lambda b: at((b[1] + b[3]) / 2, (b[2] + b[4]) / 2)):
+        v = at((b[1] + b[3]) / 2, (b[2] + b[4]) / 2)
+        if rows and v[0] - rows[-1][0][0] <= 0.2 * c[2]:
+            rows[-1].append((*v, b))
+        else:
+            rows.append([(*v, b)])
+    words = [str(q[2][0]).strip().translate({0x2019: "'", 0x201D: '"', 0x201C: '"', 0x2013: "-", 0x2212: "-"}) for r in rows for q in sorted(r, key=lambda q: q[1])]
+    m = _COORD_NAME.match(" ".join(words))
+    if not m or m.group(8) and not int(m.group(8)):
+        return None
+    minus = m.group(3) == "-" or m.group(2) == "-" and not re.match(r"^[A-Z]-$", words[0])
+    v = 12 * float(m.group(5)) + int(m.group(6) or 0) + (int(m.group(7)) / int(m.group(8)) if m.group(7) else 0.0)
+    return f"{m.group(1)} {'-' if minus and v else ''}{m.group(4)}", m.group(1), -v if minus else v
+
+
 def _segments(drawings) -> List[Tuple[float, float, float, float]]:
     return [(it[1][0], it[1][1], it[2][0], it[2][1]) for d in drawings for it in d.get("items") or () if it[0] == "l"]
 
@@ -108,6 +139,14 @@ def _direction(near: _Near, c) -> List[Tuple[float, float]]:
         elif L > out[k][2]:
             out[k] = (ux, uy, L)
     return [(a, b) for a, b, _l in out]
+
+
+def _on_ink(near: _Near, c, u) -> Tuple[float, float]:
+    """Where the line itself leaves the rim: a bubble may stand a point or two beside the line it names, and the line is what is laid out."""
+    ends = [(math.dist((x, y), (v, w)), x, y) for x, y, v, w in near.ends(c[0], c[1], c[2] + RIM_PT + 1)
+            if abs(math.dist((x, y), c[:2]) - c[2]) <= RIM_PT and (v - x) * u[0] + (w - y) * u[1] > 0.9995 * math.dist((x, y), (v, w)) > 0
+            and abs((x - c[0]) * u[1] - (y - c[1]) * u[0]) <= AIM_PT]
+    return max(ends)[1:] if ends else (c[0] + u[0] * c[2], c[1] + u[1] * c[2])
 
 
 def _reach(segs, c, u) -> Tuple[float, float]:
@@ -180,36 +219,49 @@ def printed_lengths(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     return out
 
 
-def read_grids(page, scales: Any) -> Dict[str, Any]:
+def read_grids(page, scales: Any, ink: bool = False) -> Dict[str, Any]:
     """`_read_at` with the sheet's own scale. A sheet that prints two scales (a plan and a detail) is read at each: the scale at which its grid
     agrees with its dimensions is the plan's, and when two do, neither is."""
     each = [float(v) for v in ([scales] if isinstance(scales, (int, float)) else scales or ()) if v]
     if not each:
-        return _read_at(page, None)
-    got = [_read_at(page, v) for v in each[:4]]
+        return _read_at(page, None, ink)
+    got = [_read_at(page, v, ink) for v in each[:4]]
     proven = [g for g in got if g["status"] == "proven"]
     if len(proven) > 1:
         return dict(got[0], status="not_proven", lines=[], checks=[], why="the sheet prints two scales and its grid agrees with both")
     return proven[0] if proven else got[0]
 
 
-def _read_at(page, ppi: Optional[float]) -> Dict[str, Any]:
+def _read_at(page, ppi: Optional[float], ink: bool = False) -> Dict[str, Any]:
     """{"status": "proven" | "not_proven" | "none_printed", "why", "ppi", "lines": [{name, family, p1_pt, p2_pt, angle_deg}], "checks", "left_out"} in the
-    page's own points. `ppi`: page points per real inch."""
+    page's own points. `ppi`: page points per real inch. `ink`: a line's place is taken from the line and not from the middle of its bubble (always so where the
+    names are coordinates)."""
     none = {"status": "none_printed", "why": "the sheet draws no grid line that ends in a bubble with a name", "lines": [], "checks": [], "left_out": []}
     boxes, drawings = page.directed_word_boxes, page.drawings
-    named = [(c, n) for c in _bubbles(drawings) for n in [_name(boxes, c)] if n]
+    named, coords, inside = [], {}, []
+    for c in _bubbles(drawings):
+        n = _name(boxes, c)
+        k = None if n else _coordinate_name(boxes, c)
+        if k:
+            n, coords[k[0]] = k[0], k[1:]
+            inside.append(c)
+        if n:
+            named.append((c, n))
     if not named:
         return none
     segs = _segments(drawings)
     near = _Near(segs)
     found, bent, open_ = [], [], []
     for c, n in named:
-        ways = [(u, _reach(segs, c, u)[0]) for u in _direction(near, c)]
-        ways = [(u, e) for u, e in ways if e - c[2] >= LONG_PT]
+        ways = []
+        for u in _direction(near, c):
+            at = _on_ink(near, c, u) if ink or n in coords else None
+            e = _reach(segs, (at[0] - u[0] * c[2], at[1] - u[1] * c[2], c[2]) if at else c, u)[0]
+            if e - c[2] >= LONG_PT:
+                ways.append((u, e, at))
         if len(ways) == 1:
-            u, e = ways[0]
-            found.append({"name": n, "c": c, "u": u, "end": e})
+            u, e, at = ways[0]
+            found.append({"name": n, "c": c, "u": u, "end": e, **({"at": at} if at else {})})
         elif not ways and _arc_leaves(drawings, c):
             bent.append(n)
         else:
@@ -221,15 +273,16 @@ def _read_at(page, ppi: Optional[float]) -> Dict[str, Any]:
                            + [{"name": f["name"], "why": "no line runs beside it, so nothing printed can prove its place"} for f in alone] + _not_followed(open_, found, near)}
     if not ppi:
         return dict(out, why="the scale of the sheet was not read, so its grid could not be measured")
-    lengths = printed_lengths(boxes)
+    lengths = [t for t in printed_lengths(boxes) if not any(math.dist((t["x"], t["y"]), c[:2]) <= c[2] for c in inside)]
     for k, fam in enumerate(fams):
-        good, checks, left = _prove(fam, lengths, ppi)
+        good, checks, left = _prove_names(fam, coords, lengths, ppi) if any(f["name"] in coords for f in fam) else _prove(fam, lengths, ppi)
         out["checks"] += checks
         out["left_out"] += left
         for g in good:
             deg = math.degrees(math.atan2(g["u"][1], g["u"][0])) % 180.0
             out["lines"].append({"name": g["name"], "family": k, "p1_pt": [round(v, 2) for v in g["p1"]], "p2_pt": [round(v, 2) for v in g["p2"]],
                                  "angle_deg": round(deg, 3), "curved": False})
+    _right_across([ln for ln in out["lines"] if ln["name"] in coords], out["lines"])
     ang = sorted({(ln["family"], ln["angle_deg"]) for ln in out["lines"]})
     if any(_cross(a[1], b[1]) >= CROSS_DEG for a in ang for b in ang):
         out["status"] = "proven"
@@ -292,9 +345,9 @@ def _families(found: List[dict]) -> Tuple[List[List[dict]], List[dict]]:
         lines: List[dict] = []
         for f in g:
             cx, cy, r = f["c"]
-            off = cx * n[0] + cy * n[1]
-            p1 = (cx + f["u"][0] * r, cy + f["u"][1] * r)
-            p2 = (cx + f["u"][0] * f["end"], cy + f["u"][1] * f["end"])
+            p1 = f.get("at") or (cx + f["u"][0] * r, cy + f["u"][1] * r)
+            off = p1[0] * n[0] + p1[1] * n[1] if f.get("at") else cx * n[0] + cy * n[1]
+            p2 = (p1[0] + f["u"][0] * (f["end"] - r), p1[1] + f["u"][1] * (f["end"] - r))
             same = next((q for q in lines if q["name"] == f["name"] and abs(q["off"] - off) <= 1.0), None)
             if same:                                   # a bubble at each end of one line
                 pts = sorted((same["p1"], same["p2"], p1, p2), key=lambda p: p[0] * u[0] + p[1] * u[1])
@@ -360,6 +413,53 @@ def _prove(fam: List[dict], lengths: Sequence[dict], ppi: float) -> Tuple[List[d
                          "the dimension printed beside it does not agree with the drawing" if wrong.get(i) or any(i == j for v in wrong.values() for j, _t, _r in v)
                          else "no printed dimension proves its place"})
     return [fam[i] for i in best if fam[i]["name"] not in twice], checks, left
+
+
+def _prove_names(fam: List[dict], coords: Dict[str, Tuple[str, float]], lengths: Sequence[dict], ppi: float) -> Tuple[List[dict], List[dict], List[dict]]:
+    """`_prove` for lines that have their coordinate for a name: the most lines that all stand as far apart as their names say are proven together, and a line a
+    printed figure contradicts while none agrees with it is not. Where two groups are equally many, none is believed."""
+    from lib.plan_sleeve_places import feet
+    good, checks, left = _prove(fam, lengths, ppi)
+    ids = [i for i, f in enumerate(fam) if f["name"] in coords]
+    letters = [coords[fam[i]["name"]][0] for i in ids]
+    main = max(sorted(set(letters)), key=letters.count)
+    ids = [i for i, a in zip(ids, letters) if a == main]
+    at, says = {i: fam[i]["off"] / ppi for i in ids}, {i: coords[fam[i]["name"]][1] for i in ids}
+    sets = {}
+    for way in (1.0, -1.0):
+        for i in ids:
+            g = frozenset(j for j in ids if abs((at[j] - at[i]) - way * (says[j] - says[i])) <= max(AGREE_IN, AGREE_SHARE * abs(says[j] - says[i])))
+            sets.setdefault(g, (way, i))
+    most = max(map(len, sets))
+    best = [g for g in sets if len(g) == most]
+    best = best[0] if len(best) == 1 and len({says[i] for i in best[0]}) >= 2 else frozenset()
+    bad = {n for c in checks if not c["ok"] for n in (c["from"], c["to"])} - {n for c in checks if c["ok"] for n in (c["from"], c["to"])}
+    ok = [f for i, f in enumerate(fam) if (i in best and f["name"] not in bad) or (f["name"] not in coords and f in good)]
+    why = {x["name"]: x["why"] for x in left if x["name"] not in coords}
+    for i, f in enumerate(fam):
+        if f in ok or f["name"] not in coords:
+            continue
+        w = "no other line stands as far from it as their names say"
+        if i in best:
+            w = "the dimension printed beside it does not agree with the drawing"
+        elif i in ids and best:
+            way, k = sets[best]
+            j = min(best, key=lambda j: abs(says[j] - says[i]) or 1e9)
+            w = f"its name says {feet(abs(says[i] - says[j]))} from {fam[j]['name']}, and it is drawn {feet(abs(at[i] - at[j]))} from it" if abs(abs(says[i] - says[j]) - abs(at[i] - at[j])) > 0.1 else f"it is drawn on the other side of {fam[j]['name']} than its name says"
+        elif i not in ids:
+            w = f"it runs with the {main} lines"
+        why[f["name"]] = w
+    return ok, checks, [{"name": n, "why": w} for n, w in why.items()]
+
+
+def _right_across(lines: Sequence[dict], every: Sequence[dict]) -> None:
+    """A coordinate is the same all over the building, however short its line is drawn: such lines run as far as any line of the sheet."""
+    for ln in lines:
+        (x0, y0), (x1, y1) = ln["p1_pt"], ln["p2_pt"]
+        L = math.dist((x0, y0), (x1, y1)) or 1.0
+        u = ((x1 - x0) / L, (y1 - y0) / L)
+        t = [(p[0] - x0) * u[0] + (p[1] - y0) * u[1] for q in every for p in (q["p1_pt"], q["p2_pt"])]
+        ln["p1_pt"], ln["p2_pt"] = ([round(x0 + u[0] * v, 2), round(y0 + u[1] * v, 2)] for v in (min(t), max(t)))
 
 
 def moved(grids: Dict[str, Any], place) -> Dict[str, Any]:

@@ -17,6 +17,9 @@ export function sleeveCard({ load, data, running, now }) {
   if (load === 'forbidden') return { tone: 'stop', badge: 'Your account cannot open this', note: '', canOpen: false };
   if (load === 'unavailable') return { tone: 'stop', badge: 'Not ready yet: coming soon', note: '', canOpen: false };
   if (load !== 'ok' || !data) return { tone: 'wait', badge: 'Checking...', note: '', canOpen: false };
+  if (data.status === 'not_asked') {
+    return { tone: 'info', badge: ownSheets(data).length ? 'This job already has a sleeve drawing' : 'Made when you ask for it', note: '', canOpen: true };
+  }
   if (data.status === 'failed') return { tone: 'stop', badge: 'The sleeve drawing could not be made in the last reading', note: '', canOpen: false };
   if (data.status !== 'ready') {
     return { tone: running ? 'wait' : 'idle', badge: running ? 'Being made now. It is ready when the reading is done.' : 'Ready after the drawings are read again', note: '', canOpen: false };
@@ -31,6 +34,19 @@ export function sleeveCard({ load, data, running, now }) {
     note: [ductNote(drawn), decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
     canOpen: true,
   };
+}
+
+// ── nobody asked for the drawing yet ─────────────────────────────────────────
+export const HOLE_WORDS = 'Each hole is sized from the pipe that goes through it: the pipe size plus 2 inches, unless the drawings say otherwise. You can change it after.';
+export const PLACE_WORDS = "The holes are measured from the building's grid lines, on every floor where the drawings show them.";
+/** The job's own sleeve sheets, in words: ["Sleeves.pdf: floors 2, 3 and roof"]. */
+export function ownSheets(data) {
+  return ((data && data.own) || []).filter((o) => o && o.name).map((o) => {
+    const f = (o.floors || []).map((x) => String(x).replace(/_/g, ' ').toLowerCase());
+    const numbers = f.filter((x) => /^\d+$/.test(x));
+    const words = f.length > 1 ? `${f.slice(0, -1).join(', ')} and ${f[f.length - 1]}` : f.join('');
+    return `${o.name}${words ? `: ${numbers.length > 1 ? 'floors ' : numbers.length ? 'floor ' : ''}${words}` : ''}`;
+  });
 }
 
 /** The outlets of fixtures and the holes of ducts, sprinkler and standpipe risers have counts of their own: they are never counted as sleeves. */

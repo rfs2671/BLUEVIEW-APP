@@ -1775,13 +1775,13 @@ FLOOR_SHEET = "By floor"
 NOT_CHECKED_SHEET = "Not checked"
 
 
-def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
+def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str], picked=None) -> None:
     """The three plain sheets, in this order: Takeoff, By floor, Not checked."""
     from openpyxl.styles import Alignment, Font, PatternFill
     from lib import plan_takeoff_plain as _pl
-    p = _pl.plain(takeoff, takeoff.height)
+    p = picked.plain if picked else _pl.plain(takeoff, takeoff.height)
     sets = _pl._sets(p, only)
-    floors = p.floors_used()
+    floors = [f for f in p.floors_used() if not picked or not picked.floors or f in picked.floors]
     fill = PatternFill("solid", fgColor="E8EEF5")
 
     def banner(ws, text):
@@ -1806,13 +1806,19 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(_pl.SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
+    if picked:
+        ws.append(["Only", picked.title])
+        ws.append(["Where", picked.where])
     for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([_pl.INTRO])
     ws.cell(row=ws.max_row, column=1).font = Font(size=11)
+    for t in picked.notes if picked else ():
+        ws.append([t])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     red_fill = PatternFill("solid", fgColor="FBECEC")
     amber_fill = PatternFill("solid", fgColor="FDF3DC")
-    tl = [t for t in _pl.tallies(p) if only in (None, t["set"])]
+    tl = [] if picked else [t for t in _pl.tallies(p) if only in (None, t["set"])]
     if tl:
         ws.append([])
         banner(ws, "What was counted, trade by trade")
@@ -1917,7 +1923,8 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     for i in range(len(floors) + 1):
         wf.column_dimensions[chr(66 + i)].width = 16
 
-    _write_walls(wb, takeoff, only, banner, head)
+    if not picked or picked.walls:
+        _write_walls(wb, takeoff, only, banner, head, picked.floors if picked else ())
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
     nc = [n for n in p.not_checked if n.in_set(only)]
@@ -1952,12 +1959,12 @@ WALLS_SHEET = "Walls by floor"
 _WALL_PIECE_COLUMNS = ("Floor", "Sheet", "What", "Length (feet)", "Why / who", "Wall type", "Where on the sheet (x, y)")
 
 
-def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> None:
+def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head, on: Sequence[str] = ()) -> None:
     """The wall result (lib.plan_wall_confirm.takeoff), as the screen says it: one line per floor, then every piece
     counted, still open and left out, with its length."""
     from openpyxl.styles import Alignment, Font
     from lib import plan_takeoff_plain as _pl
-    floors = _pl.wall_floors(takeoff, only)
+    floors = _pl.wall_floors(takeoff, only, on)
     if not floors:
         return
     ws = wb.create_sheet(WALLS_SHEET)
@@ -1990,10 +1997,11 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
-          code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = ()) -> bytes:
+          code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = (), picked=None) -> bytes:
     """The .xlsx: "Takeoff" first (plain words), then every detailed
     sheet, "Details - <trade>", with the refused sheet last. `only` cuts the
-    file to one drawing set ("filed" or "latest")."""
+    file to one drawing set ("filed" or "latest"). `picked` (lib.plan_takeoff_pick) cuts it to some trades and floors: then the
+    plain sheets only, for whoever orders that trade."""
     from lib import plan_takeoff_plain as _pl
     takeoff = _pl.only_set(takeoff, only)
     from openpyxl import Workbook
@@ -2024,9 +2032,9 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             width = max([len(str(col))] + [len(str(r[i - 1] or "")) for r in rows] or [10])
             ws.column_dimensions[get_column_letter(i)].width = min(max(width + 2, 8), 60)
 
-    _write_plain(wb, takeoff, project_name, generated, only)
+    _write_plain(wb, takeoff, project_name, generated, only, picked)
     trades = takeoff.by_trade()
-    for trade in list(TRADES) + [t for t in trades if t not in TRADES]:
+    for trade in [] if picked else list(TRADES) + [t for t in trades if t not in TRADES]:
         ws = wb.create_sheet()
         ws.title = details(trade)
         sheet(ws, _COLUMNS + (("How many of each size", "Door numbers") if any(ln.numbers for ln in trades.get(trade, [])) else ()), [
@@ -2035,7 +2043,7 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
              ln.unit, ln.set_label, ln.sheets, ln.source, ln.check, ln.sentence,
              *((ln.sizes, ln.numbers) if any(x.numbers for x in trades.get(trade, [])) else ()))
             for ln in trades.get(trade, [])])
-    tr = takeoff.trades
+    tr = None if picked else takeoff.trades
     extra_refused: List[tuple] = []
     if tr is not None:
         from lib import plan_takeoff_trades as _tt
@@ -2063,16 +2071,17 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             sheet(wb.create_sheet(details(SETTLED_SHEET)), ("Item", "Level", "Sheets", "Set", "What it is, and where"), done)
     # NOT SILENT: the places left out without asking, the same list the questions screen reads (plan_sheet_check.not_counted)
     left_out = [r for r in not_counted if only is None or ("filed" if r.get("track", "filed") == "filed" else "latest") == only]
-    if left_out:
+    if left_out and (not picked or not picked.jobs or "doors" in picked.jobs):
         ws = wb.create_sheet(NOT_COUNTED_SHEET)
         sheet(ws, _NOT_COUNTED_COLUMNS, [
             (r.get("floor"), r.get("sheet"), r.get("place"), r.get("mark"), r.get("why"),
              "A person said it is a door or window: counted" if r.get("counted") else "Not counted",
              "Filed set" if r.get("track", "filed") == "filed" else "Latest set") for r in left_out])
-    ws = wb.create_sheet(details(REFUSED_SHEET))
-    sheet(ws, _REFUSED_COLUMNS, [
-        (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
-         ln.source, ln.reason) for ln in takeoff.refused if not ln.counted] + extra_refused)
+    if not picked:
+        ws = wb.create_sheet(details(REFUSED_SHEET))
+        sheet(ws, _REFUSED_COLUMNS, [
+            (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
+             ln.source, ln.reason) for ln in takeoff.refused if not ln.counted] + extra_refused)
     _W.clean_workbook(wb, code_sha, keep=[project_name])
     buf = io.BytesIO()
     wb.save(buf)

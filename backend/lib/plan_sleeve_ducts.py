@@ -1044,7 +1044,8 @@ def _row(doc, S, g, ppi, no, answers) -> Optional[dict]:
         confirm.append("its note says that it runs in the chute: where the slab is open for the chute it needs no sleeve of its own")
     g_rms = next((s["lineup"].get("rms_in") for s in doc["sheets_used"] if s["role"] == "framing" and s["lineup"].get("usable")), None)
     rms = P._lineup_in(use.reg, ppi)[0]
-    parts = [3 * rms if rms is not None else 3.0, 3 * g_rms if g_rms is not None else 0.0, 3 * P.DRAWN_PT / ppi, sh["err_in"] if sh and use is q else 0.0, off]
+    laid = (doc["grids"].get("from") or {}).get("rms_in") or 0.0      # a grid of another sheet came over one more line-up
+    parts = [3 * rms if rms is not None else 3.0, 3 * math.hypot(g_rms or 0.0, laid), 3 * P.DRAWN_PT / ppi, sh["err_in"] if sh and use is q else 0.0, off]
     tol = P._up_eighth(math.sqrt(sum(v * v for v in parts)))
     if m and q:
         apart = math.dist(m.at, (q.at[0] - sh["dx"], q.at[1] - sh["dy"])) / ppi

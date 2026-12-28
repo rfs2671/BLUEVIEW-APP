@@ -21,11 +21,12 @@ section('the names', () => {
   ok(downloadName(' A/B: "C"? <D>|*\\ ', 'takeoff.xlsx', at) === 'A B C D - Takeoff - 2026-12-23.xlsx', 'only safe characters');
   ok(downloadName('', 'takeoff.xlsx', at) === 'Project - Takeoff - 2026-12-23.xlsx' && downloadName('..', 'takeoff.xlsx', at).startsWith('Project - '), 'no name');
   ok(downloadName('x'.repeat(300), 'takeoff.xlsx', at).length <= 100, 'never too long for a phone');
+  ok(downloadName('588 Boyland', 'takeoff.xlsx?jobs=sheetrock&floors=3', at, 'Sheetrock, Floor 3') === '588 Boyland - Takeoff, Sheetrock, Floor 3 - 2026-12-23.xlsx', 'a list of one trade and floor says so in its name');
 });
 section('used on phone and web', () => {
   const tools = read('app/projects/[id]/plan-tools.jsx');
   // the sleeve drawing's files carry DRAFT in their name (sleeveDrawing.fileNameOf); every other file has the one rule's name
-  ok(/a\.download = own \|\| downloadName\(projectName, name\)/.test(tools) && /cacheDirectory\}\$\{encodeURIComponent\(own \|\| downloadName\(projectName, name\)\)/.test(tools)
+  ok(/a\.download = own \|\| downloadName\(projectName, name, undefined, only\)/.test(tools) && /cacheDirectory\}\$\{encodeURIComponent\(own \|\| downloadName\(projectName, name, undefined, only\)\)/.test(tools)
     && /const own = name\.startsWith\('sleeve-drawings\/'\) \? fileNameOf\(/.test(tools), 'web and phone use the same name');
   ok(!/levelog_\$\{/.test(tools) && /downloadName\(projectName, '3d'/.test(tools), 'the 3D file too');
   ok(!/Levelog_\$\{stem\}/.test(read('src/utils/api.js')), 'no internal file name is made');

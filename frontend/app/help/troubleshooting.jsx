@@ -78,11 +78,18 @@ export default function HelpTroubleshooting() {
         </HelpParagraph>
       </HelpSection>
 
+      <HelpSection title="Wrong project name">
+        <HelpParagraph>
+          Open the project, tap Rename beside its name, type the right
+          one and save. A company admin can do this. Only the name changes.
+        </HelpParagraph>
+      </HelpSection>
+
       <HelpSection title="Wrong project address">
         <HelpParagraph>
-          Open the project detail page → tap the project name to edit
-          → fix the address → save. The next 15-minute DOB poll
-          re-resolves the BIN and pulls the correct record set.
+          The address cannot be changed on a screen yet: the DOB records
+          are found by it. Reach out via the chat widget and we will
+          correct it.
         </HelpParagraph>
         <HelpParagraph>
           {tc('helpEditBin')}
