@@ -2198,12 +2198,13 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
     if size["status"] == "printed":
         if not ok:
             return size
-        if g["inches"] == size["inches"]:
-            return dict(size, on_plan=True, riser=g["says"])
+        if size["inches"] in g["sides"]:                    # the size on one side of the slab is no contradiction: the diagram changes it at this floor
+            return dict(size, on_plan=True, riser=g["says"] if g["inches"] == size["inches"] else f"{g['sheet']} prints {' and '.join(map(Z.said, g['sides']))} on the two sides of this floor")
         return dict(size, status="to_confirm", inches=None, text=None, quote=f"{size.get('quote') or size['text']}; {g['quote']}",
                     why=f"the plan and the riser diagram print different sizes: {size['text']} on {size.get('sheet') or m.sheet}, and {g['text']} on {g['sheet']}", against={"plan": size["text"], "riser": g["text"], "says": g["says"]})
     own = sorted({p["inches"] for mark in (m, q) if mark for r in mark.rows for p in Z.own_lines(r, m.service) if p["inches"]})
-    if len(own) > 1 or own and ok and own != [g["inches"]]:         # the plans do not agree among themselves: the diagram is said beside them and settles nothing
+    changes = ok and len(own) > 1 and set(own) <= set(g["sides"]) and g["inches"] == max(own)      # the plans over and under the floor print what the diagram prints over and under it
+    if not changes and (len(own) > 1 or own and ok and own != [g["inches"]]):         # the plans do not agree among themselves: the diagram is said beside them and settles nothing
         return dict(size, why=f"{size['why']}. {g['sheet']} prints {g['text']} for the riser") if ok else size
     if ok:
         return {"status": "printed", "inches": g["inches"], "text": g["text"], "quote": g["quote"], "why": None, "sheet": g["sheet"], "on_plan": False, "riser": g["says"]}

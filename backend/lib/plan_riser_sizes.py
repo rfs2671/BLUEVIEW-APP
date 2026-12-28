@@ -364,7 +364,10 @@ def _floor_named(text: str) -> Optional[str]:
         return None
     t = re.sub(r"\bFL$|\bFLR\.?$", "FLOOR", t)
     got = N.floor_keys(t) or N.floor_keys(f"{t} PLAN")
-    return got[0] if len(got) == 1 else None
+    if len(got) == 1:
+        return got[0]
+    less = re.sub(r"^[1I] (?=\S)|(?<=\S) [1I]$", "", t)       # a dash of a pipe that crosses the name reads as a letter of its own beside it
+    return _floor_named(less) if less != t else None
 
 
 def _rows(words: Sequence[tuple]) -> List[Tuple[str, Box]]:
@@ -523,6 +526,28 @@ def _tags(page, ink, near: _Near, rows) -> List[Dict[str, Any]]:
         if re.fullmatch(r"[A-Z]{1,4}", a or "") and re.fullmatch(r"(?:\d[0-9A-Z.\-/]{0,6}|[A-Z])", b or ""):
             t["tag"] = f"{a}-{b}"
         out.append(t)
+    return out
+
+
+_VTR = re.compile(r"(?:^|\s)(.{1,8}?\")\s*V\.?\s?T\.?\s?R\b", re.I)
+
+
+def _through_roof(S: "_Sheet") -> Dict[tuple, dict]:
+    """{where a tag stands: {"inches", "text", "at"}} of the size printed with the words "vent through roof" beside a tag. Such a size is of the pipe where it
+    goes through the roof, whatever is printed lower down; it is of the tag nearest to it."""
+    rows = [(t, b) for t, b in _rows(S.page.directed_word_boxes) if "V" in t.upper()]
+    out: Dict[tuple, dict] = {}
+    for t in S.tags:
+        (x, y), r = t["at"], t["r"]
+        for text, b in rows + _lettered(S.ink, S.near, (x - 6 * r, y - 2 * r, x + 8 * r, y + 2 * r), 26.0):
+            m = _VTR.search(text)
+            v = _parse(m.group(1)) if m else None
+            if not v:
+                continue
+            c = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+            if math.dist(c, (x, y)) > 8 * r or any(math.dist(c, o["at"]) < math.dist(c, (x, y)) - 0.1 for o in S.tags):
+                continue
+            out[t["at"]] = {"inches": v["inches"], "text": f"{v['text']} VTR", "at": [round(q, 1) for q in b]}
     return out
 
 
@@ -912,6 +937,7 @@ def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
         out["why"] = "its risers carry no tags, so a size on it cannot be tied to a pipe of a plan"
         out["diagrams"] = [{"title": d["title"], "services": list(d["services"]), "floors": [f["floor"] for f in d["floors"]], "risers": []} for d in S.diagrams]
         return out
+    roof = _through_roof(S) if any("vent" in d["services"] and any(f["floor"] == "roof" for f in d["floors"]) for d in S.diagrams) else {}
     for d in S.diagrams:
         got = {"title": d["title"], "services": list(d["services"]), "floors": [f["floor"] for f in d["floors"]], "risers": [], "why": None}
         out["diagrams"].append(got)
@@ -919,6 +945,11 @@ def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
             got["why"] = "its title does not say which pipes it draws"
         for g in _groups(S, d):
             got["risers"] += _risers(S, d, g)
+            at = [roof[p] for p in g["at"] if p in roof]
+            if at and len({v["inches"] for v in at}) == 1:
+                for q in got["risers"]:
+                    if q["tag"] == g["tag"] and q["service"] == "vent":
+                        q["roof"] = at[0]
     return out
 
 
@@ -980,8 +1011,21 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
 
 def _of_storey(under: Optional[str], over: Optional[str]) -> str:
     if under and over:
-        return f"{N.said(under)} to {N.said(over)}"
+        a, b = N.said(under), N.said(over)
+        return f"{a[:-len(' floor')] if a.endswith(' floor') and b.endswith(' floor') else a} to {b}"
     return f"above the {N.said(under)}" if under else f"below the {N.said(over)}"
+
+
+def _skips(under: Optional[str], over: Optional[str]) -> bool:
+    """Whether a floor between two lines of a diagram that follow each other was not read: a size between them may be of another storey. A building may have no 13th floor."""
+    if not (str(under).isdigit() and str(over).isdigit()):
+        return False
+    a, b = int(under), int(over)
+    return b - a > 1 and (a, b) != (12, 14)
+
+
+#: a vent under this size is commonly made larger where it goes through the roof, so frost does not close it
+VTR_IN = 4.0
 
 
 class Sizes:
@@ -1031,7 +1075,7 @@ class Sizes:
     def _one(self, q: dict, tag: str, service: str, floor: str) -> Dict[str, Any]:
         sheet, fl = q["sheet"], q["floors"]
         i = fl.index(floor)
-        sizes = q["sizes"] + self._corner(q)
+        sizes = [z for z in q["sizes"] + self._corner(q) if not _skips(z["from"], z["to"])]
         under = [z for z in sizes if z["to"] == floor]
         over = [z for z in sizes if z["from"] == floor]
         passes = floor in q["passes"]
@@ -1043,15 +1087,22 @@ class Sizes:
                 return self._no(f"{sheet} prints {' and '.join(map(Z.said, vals))} at riser {tag} in one storey ({_of_storey(a, b)})", "; ".join(z["text"] for z in zs), clash=True)
         name = f"riser {tag} on {sheet}"
         a, b = under[0] if under else None, over[0] if over else None
+
         def ok(v, says, zs):
-            return {"status": "printed", "inches": v, "text": Z.said(v), "sheet": sheet, "quote": "; ".join(dict.fromkeys(z["text"] for z in zs)), "says": says, "why": None, "maybe": None}
+            return {"sides": sorted({z["inches"] for z in zs}), "status": "printed", "inches": v, "text": Z.said(v), "sheet": sheet, "quote": "; ".join(dict.fromkeys(z["text"] for z in zs)), "says": says, "why": None, "maybe": None}
+        if service == "vent" and floor == "roof" and not b:
+            if q.get("roof"):
+                return ok(q["roof"]["inches"], f"size from {sheet}, printed at the riser's vent through the roof", [z for z in (a, dict(q["roof"], text=q["roof"]["text"])) if z])
+            if a and a["inches"] < VTR_IN:
+                return self._no(f"{sheet} prints {Z.said(a['inches'])} for riser {tag} under the roof and no size where it goes through the roof, where a vent this small is often made larger", a["text"], maybe=a["inches"])
         if a and b and a["inches"] == b["inches"]:
             return ok(a["inches"], f"size from {sheet}, printed under and over the {N.said(floor)}", [a, b])
         if a or b:
             big = max((z for z in (a, b) if z), key=lambda z: z["inches"])
             words = _of_storey(big["from"], big["to"])
             if passes:
-                other = f"; the storey on the other side prints {Z.said(min(a['inches'], b['inches']))}, and the larger is taken" if a and b else ""
+                small = min((a, b), key=lambda z: z["inches"]) if a and b else None
+                other = f"; {Z.said(small['inches'])} is printed {_of_storey(small['from'], small['to'])}, and the larger is taken" if small else ""
                 return ok(big["inches"], f"size from {sheet}, {words}{other}", [z for z in (a, b) if z])
             return self._no(f"{sheet} prints {Z.said(big['inches'])} ({words}) for riser {tag}, and does not draw the pipe through the line of the {N.said(floor)}", big["text"], maybe=big["inches"])
         if passes:
@@ -1065,7 +1116,9 @@ class Sizes:
                     return ok(lo["inches"], f"size from {sheet}: {Z.said(lo['inches'])} is printed higher up ({_of_storey(lo['from'], lo['to'])}) and lower down ({_of_storey(hi['from'], hi['to'])}), and the pipe runs between them without a joint", [lo, hi])
                 if len(same) == 1:
                     return self._no(f"{sheet} prints no size for riser {tag} right under or over the {N.said(floor)}; {Z.said(lo['inches'])} stands higher up and lower down, and something joins the pipe between them", lo["text"], maybe=lo["inches"])
-        near = [z for z in q["doubt"] if floor in (z["from"], z["to"])]
+        if any(floor in (z["from"], z["to"]) and _skips(z["from"], z["to"]) for z in q["sizes"]):
+            return self._no(f"{sheet} prints a size at riser {tag}, and not every floor line of the diagram by the {N.said(floor)} could be read: which storey it is of, is not known")
+        near = [z for z in q["doubt"] if floor in (z["from"], z["to"]) and not _skips(z["from"], z["to"])]
         vals = {z["inches"] for z in near if z.get("corner")} or {z["inches"] for z in near}
         if near:
             z = near[0]
