@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, LIST_COMING, OUTLETS_LINE, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, stillAsked,
+  DRAFT_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, stillAsked,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -149,6 +149,40 @@ function FileButton({ title, path, deliver, icon, variant, disabled, big = true 
   );
 }
 
+/** Nobody asked for the drawing yet: what it would be, and the button that asks. A job that has its own is told so first. */
+export function SleeveAsk({ projectId, data, online, onAsked }) {
+  const { colors } = useTheme();
+  const [s, setS] = useState({ busy: false, error: '' });
+  const own = ownSheets(data);
+  const text = { color: colors.text.primary };
+  const ask = async () => {
+    setS({ busy: true, error: '' });
+    try { await planToolsAPI.askSleeves(projectId); await onAsked(); setS({ busy: false, error: '' }); } catch (e) { setS({ busy: false, error: saveErrorText(e) }); }
+  };
+  return (
+    <View style={styles.gapBig}>
+      {own.length ? (
+        <View style={styles.gap}>
+          <Text style={[styles.askTitle, text]}>This job already has a sleeve drawing</Text>
+          {own.map((t) => <Text key={t} selectable style={[styles.body, text]}>{t}</Text>)}
+          <Text style={[styles.body, text]}>You do not need a new one. The app compares yours with the plans: see Problems to check.</Text>
+        </View>
+      ) : <Text style={[styles.askTitle, text]}>No sleeve drawing has been made yet</Text>}
+      {data.can === false ? null : (
+        <View style={styles.gap}>
+          <Text style={[styles.body, text]}>{HOLE_WORDS}</Text>
+          <Text style={[styles.body, text]}>{PLACE_WORDS}</Text>
+          <Text style={[styles.body, text]}>It is a draft. An engineer has to check it before anybody builds from it.</Text>
+          <PlanButton big variant={own.length ? 'tonal' : 'primary'} title={own.length ? 'Make a draft anyway' : 'Make the sleeve drawing'} busy={s.busy} disabled={!online}
+                      onPress={ask} style={styles.left} icon={(c) => <PencilRuler size={22} color={c} />} />
+          {!online ? <Text style={[styles.small, text]}>You are offline. Connect to the internet to make it.</Text> : null}
+          {s.error ? <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.status.error }]}>{s.error}</Text> : null}
+        </View>
+      )}
+    </View>
+  );
+}
+
 /** `data`: the floors (list_payload); `set`: which drawings, or null for the server's first; `deliver(path)`: saves or shares a file;
  *  `onChanged()`: a rule or an answer was saved, the floors are to be fetched again. */
 export default function SleeveDrawing({ projectId, data, set, from, online, deliver, onChanged }) {
@@ -216,6 +250,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
       <StatusPill tone="warn">{DRAFT_LINE}</StatusPill>
       {from ? <Text style={[styles.body, text]}>{`From: ${from}`}</Text> : null}
       {data.last_reading_failed ? <Text style={[styles.body, text]}>The last reading could not make this drawing. This one is from the reading before it.</Text> : null}
+      {ownSheets(data).length ? <Text style={[styles.body, text]}>{`This job also has its own: ${ownSheets(data).join('; ')}.`}</Text> : null}
       {noFloorSheets(data) ? <Text style={[styles.body, text]}>{noFloorSheets(data)}</Text> : null}
       {floors.length ? <View style={styles.gap}>
         <Text style={[styles.label, text]}>Which floor?</Text>

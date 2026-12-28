@@ -146,6 +146,10 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         x0, y0, x1, y1 = plan.on
         f.line("GRID", (0.0, 0.0), ((x1 - ox) / k, 0.0))
         f.line("GRID", (0.0, 0.0), (0.0, (oy - (y0 if g["datum"].get("y_up") else y1)) / k))
+        for (a, b), name in plan.datum_lines(g["datum"]):
+            f.line("GRID", at(a), at(b))
+            low = at(b) if name.startswith("X") else at(a)
+            f.text("GRID-NAMES", (low[0], low[1] - 9 / k) if name.startswith("X") else (low[0] - 4 / k, low[1]), 6 / k, name, side=1 if name.startswith("X") else 2)
         f.circle("GRID-NAMES", (0.0, 0.0), 8 / k)
         f.text("GRID-NAMES", (-10 / k, -16 / k), 6 / k, "X 0'-0\"  Y 0'-0\"", side=2)
     for s in doc["sleeves"]:

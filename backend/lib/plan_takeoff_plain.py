@@ -550,13 +550,18 @@ def only_set(takeoff, which: Optional[str]):
                                            if (u.get("note") and not u.get("track")) or keep(u.get("track") or "filed")))
 
 
-def wall_floors(takeoff, only: Optional[str] = None) -> List[Tuple[str, dict]]:
-    """[(label, floor)] of the wall result (lib.plan_wall_confirm.takeoff) for the set(s) asked for."""
-    floors = list((getattr(takeoff, "walls", None) or {}).get("floors") or [])
+def wall_floors(takeoff, only: Optional[str] = None, on: Sequence[str] = ()) -> List[Tuple[str, dict]]:
+    """[(label, floor)] of the wall result (lib.plan_wall_confirm.takeoff) for the set(s) and the floors (`on`: every one) asked for."""
+    floors = [f for f in (getattr(takeoff, "walls", None) or {}).get("floors") or [] if not on or {floor_label_key(x) for x in f.get("floors") or ()} & set(on)]
     keys = [("filed" if f["track"] == "filed" else "latest") for f in floors]
     two = len(set(keys)) > 1
     return [((f"{SET_NAME[k]}: " if two else "") + f["name"][:1].upper() + f["name"][1:], f)
             for k, f in zip(keys, floors) if only in (None, k)]
+
+
+def floor_label_key(f: Any) -> str:
+    """A wall floor's own key ("3", "roof") as the takeoff's rows write it ("3", "Roof")."""
+    return str(f) if str(f).isdigit() else str(f).replace("_", " ").capitalize()
 
 
 def wall_words(f: dict) -> str:
@@ -2237,7 +2242,8 @@ def floor_notes(p: Plain, k: str) -> List[str]:
 
 
 def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None,
-         walls: Sequence[Tuple[str, dict]] = (), code_sha: str = "") -> str:
+         walls: Sequence[Tuple[str, dict]] = (), code_sha: str = "", picked=None) -> str:
+    """`picked` (lib.plan_takeoff_pick): `p` is already cut to some trades and floors, and the page says which."""
     e = _html.escape
     sets = _sets(p, only)
     floors = p.floors_used()
@@ -2247,8 +2253,9 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
            (f"<p class='beta'>{e(_W.BETA_LINE)}</p>" if _W.BETA_LINE else ""),
            f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp;&nbsp; <b>Date:</b> {e(generated or '-')}<br>"
            f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"
-           f"<p class='intro'>{e(INTRO)}</p>"]
-    tl = [t for t in tallies(p) if only in (None, t["set"])]
+           + (f"<p class='meta'><b>Only:</b> {e(picked.title)} &nbsp;&nbsp; <b>Where:</b> {e(picked.where)}</p>" if picked else "")
+           + f"<p class='intro'>{e(INTRO)}</p>" + "".join(f"<p class='intro'><b>{e(t)}</b></p>" for t in (picked.notes if picked else ()))]
+    tl = [] if picked else [t for t in tallies(p) if only in (None, t["set"])]
     if tl:
         out.append("<h2>What was counted, trade by trade</h2><ul>" + "".join(f"<li>{e(t['text'])}</li>" for t in tl) + "</ul>")
     for si, k in enumerate(sets):

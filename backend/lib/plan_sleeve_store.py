@@ -178,6 +178,40 @@ def with_rule(doc: Optional[dict], add_in: Optional[float], by: str, at: str) ->
     return d
 
 
+def own_sheets(rows: Sequence[dict]) -> List[Dict[str, Any]]:
+    """The job's own sleeve sheets, as the clash check read them (record_type clash_sleeve_sheet): [{"name": the file, "floors": [..]}]."""
+    out: Dict[str, List[str]] = {}
+    for r in rows:
+        name, f = str((r.get("sheet") or {}).get("file_name") or "").strip(), str(r.get("floor") or "")
+        if name and f and f not in out.setdefault(name, []):
+            out[name].append(f)
+    return [{"name": k, "floors": sorted(v, key=lambda f: (not f.isdigit(), int(f) if f.isdigit() else 0, f))} for k, v in sorted(out.items())]
+
+
+def asked(doc: Optional[dict], own: Sequence[dict] = ()) -> bool:
+    """Whether a person asked for the drawing. A rule or an answer from before there was a button is asking too, unless the job has sheets of its own."""
+    d = doc or {}
+    return bool(d.get("asked_at") or (not own and (d.get("rule") or d.get("answers"))))
+
+
+def no_rule_said(docs: Sequence[dict]) -> bool:
+    """No note of the drawings speaks of the size of the holes, and nobody picked one: only then may the app's own go in with the asking."""
+    rule = docs[0]["hole_rule"] if docs else {}
+    return bool(docs) and rule.get("source") == "none" and not rule.get("notes")
+
+
+def with_ask(doc: Optional[dict], by: str, at: str, suggest: bool = False) -> Dict[str, Any]:
+    """The answers document of a person who asked for the drawing. `suggest`: no note gives a rule, and the button this person pressed said the size the
+    holes get: pipe size + SUGGESTED. A rule somebody picked is never replaced."""
+    from lib.plan_sleeve_sizes import SUGGESTED
+    d = dict(doc or {})
+    if not d.get("asked_at"):
+        d.update(asked_at=at, asked_by=by, changed_at=at)
+    if suggest and not d.get("rule"):
+        d = with_rule(d, SUGGESTED["add_in"], by, at)
+    return d
+
+
 #: a person looked and cannot tell: nothing is drawn or left out for it, the place stays "to confirm", and it is not put again unless asked for
 NOT_SURE = "not_sure"
 
@@ -393,19 +427,21 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
     """Several floors' files as one."""
     import io
     import pypdfium2 as pdfium
-    out = pdfium.PdfDocument.new()
-    try:
-        for b in pdfs:
-            f = pdfium.PdfDocument(b)
-            try:
-                out.import_pages(f)
-            finally:
-                f.close()
-        buf = io.BytesIO()
-        out.save(buf)
-        return buf.getvalue()
-    finally:
-        out.close()
+    from lib.pdfium_lock import PDFIUM_LOCK
+    with PDFIUM_LOCK:
+        out = pdfium.PdfDocument.new()
+        try:
+            for b in pdfs:
+                f = pdfium.PdfDocument(b)
+                try:
+                    out.import_pages(f)
+                finally:
+                    f.close()
+            buf = io.BytesIO()
+            out.save(buf)
+            return buf.getvalue()
+        finally:
+            out.close()
 
 
 __all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "TakenError", "first_words", "list_payload", "floor_payload",

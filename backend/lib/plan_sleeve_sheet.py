@@ -35,6 +35,8 @@ EDGE, STRIP, BAND = 26.0, 452.0, 34.0
 AROUND = 104.0
 INK, GREY, PALE, PAPER = (0.10, 0.12, 0.15), (0.42, 0.45, 0.49), (0.80, 0.82, 0.84), (1.0, 1.0, 1.0)
 RED, GRID = (0.80, 0.05, 0.08), (0.20, 0.23, 0.28)
+#: the engineer's own X and Y across the building where no grid line is named: one every DATUM_EVERY_FT feet, paler than a grid line
+GRID_FAINT, DATUM_EVERY_FT = (0.54, 0.59, 0.67), 10
 #: a column or wall that ends under the slab: it holds the slab and does not go on through this floor
 UNDER = (0.45, 0.30, 0.62)
 #: letters are 3/32 of an inch high at least, as an engineer's office asks of a sheet that is printed
@@ -482,12 +484,24 @@ class _Plan:
         page.text(*m, text, size, INK, bold=True, angle=ang, anchor="middle")
         taken.add(who, [box], [(*p, *q)])
 
+    def datum_lines(self, z: dict) -> List[Tuple[Tuple[Tuple[float, float], Tuple[float, float]], str]]:
+        """[((from, to), its name)]: the engineer's X and Y drawn across the building as grid lines, one every DATUM_EVERY_FT, the zero lines first."""
+        x0, y0, x1, y1 = self.on
+        ox, oy = self.at(z["at_pt"])
+        up = -1 if z.get("y_up") else 1
+        step = DATUM_EVERY_FT * 12 * self.ppi
+        far = (oy - y0 if up < 0 else y1 - oy) + 6
+        out = [(((ox + k * step, min(y0, oy) - 6), (ox + k * step, max(y1, oy) + 26)), f"X {DATUM_EVERY_FT * k}'-0\"") for k in range(int(max(x1 + 6 - ox, 0) // step) + 1)]
+        return out + [(((min(x0, ox) - 26, oy + up * k * step), (max(x1, ox) + 6, oy + up * k * step)), f"Y {DATUM_EVERY_FT * k}'-0\"") for k in range(int(max(far, 0) // step) + 1)]
+
     def _datum(self, page: Page, taken: T.Taken, z: dict):
         """The engineer's own X and Y: the zero point, and a rule along two sides every five feet."""
         x0, y0, x1, y1 = self.on
         ox, oy = self.at(z["at_pt"])
         up = -1 if z.get("y_up") else 1
         ty, tx = max(y1, oy) + 26, min(x0, ox) - 26
+        for (a, b), _name in self.datum_lines(z):          # right across the building, faint, under everything the sheet says
+            page.line([a, b], GRID_FAINT, 0.7, (14, 4, 3, 4))
         page.line([(ox, ty), (x1 + 6, ty)], GRID, 1.0)
         page.line([(tx, oy), (tx, (y0 - 6) if up < 0 else (y1 + 6))], GRID, 1.0)
         five = 60 * self.ppi
@@ -1694,27 +1708,29 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
     import io
     import pypdfium2 as pdfium
     from PIL import Image
-    f = pdfium.PdfDocument(data)
-    try:
-        p = f[page]
-        w, h = p.get_size()
-        if box is None:
-            im = p.render(scale=wide / w).to_pil().convert("RGB")
-        else:
-            x0, y0, x1, y1 = box
-            k = wide / (x1 - x0)
-            part = p.render(scale=k, crop=(x0, h - y1, w - x1, y0)).to_pil().convert("RGB")
-            half = min((x1 - x0) / 2, w / 2 - EDGE - 2)
-            band = p.render(scale=k, crop=(w / 2 - half, h - EDGE - BAND + 2, w / 2 - half, EDGE + 2)).to_pil().convert("RGB")
-            im = Image.new("RGB", (part.width, part.height + band.height), tuple(int(255 * c) for c in RED))
-            im.paste(band, ((part.width - band.width) // 2, 0))
-            im.paste(part, (0, band.height))
-        im = im.quantize(colours, method=2, dither=0)
-        out = io.BytesIO()
-        im.save(out, "PNG", compress_level=6)
-        return out.getvalue(), im.width, im.height
-    finally:
-        f.close()
+    from lib.pdfium_lock import PDFIUM_LOCK
+    with PDFIUM_LOCK:
+        f = pdfium.PdfDocument(data)
+        try:
+            p = f[page]
+            w, h = p.get_size()
+            if box is None:
+                im = p.render(scale=wide / w).to_pil().convert("RGB")
+            else:
+                x0, y0, x1, y1 = box
+                k = wide / (x1 - x0)
+                part = p.render(scale=k, crop=(x0, h - y1, w - x1, y0)).to_pil().convert("RGB")
+                half = min((x1 - x0) / 2, w / 2 - EDGE - 2)
+                band = p.render(scale=k, crop=(w / 2 - half, h - EDGE - BAND + 2, w / 2 - half, EDGE + 2)).to_pil().convert("RGB")
+                im = Image.new("RGB", (part.width, part.height + band.height), tuple(int(255 * c) for c in RED))
+                im.paste(band, ((part.width - band.width) // 2, 0))
+                im.paste(part, (0, band.height))
+        finally:
+            f.close()
+    im = im.quantize(colours, method=2, dither=0)
+    out = io.BytesIO()
+    im.save(out, "PNG", compress_level=6)
+    return out.getvalue(), im.width, im.height
 
 
 __all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",

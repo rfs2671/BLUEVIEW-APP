@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {
-  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, CloudOff, Download, FileWarning, Files, PencilRuler, RefreshCw, X,
+  ArrowLeft, FileSpreadsheet, FileText, Box, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, CloudOff, Download, FileWarning, Files, PencilRuler, RefreshCw,
 } from 'lucide-react-native';
 import AnimatedBackground from '../../../src/components/AnimatedBackground';
 import { GlassCard } from '../../../src/components/GlassCard';
@@ -29,7 +29,8 @@ import BetaLine from '../../../src/components/BetaLine';
 import ScanNotice from '../../../src/components/ScanNotice';
 import { LABELS, downloadName } from '../../../src/utils/planWords';
 import DrawingsDisagree from '../../../src/components/DrawingsDisagree';
-import SleeveDrawing from '../../../src/components/SleeveDrawing';
+import SleeveDrawing, { SleeveAsk } from '../../../src/components/SleeveDrawing';
+import TakeoffPick from '../../../src/components/TakeoffPick';
 import ClashSpot from '../../../src/components/ClashSpot';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import { AnswerBox, AnswerProgress, HatchBox, SaidStrip, ToldLine } from '../../../src/components/ProblemAnswers';
@@ -208,7 +209,7 @@ function useFollow(part, goingOn, look) {
 }
 
 // Saves or hands over a workbook: a download on the web, the share sheet on a phone.
-async function deliverWorkbook(projectId, name, projectName) {
+async function deliverWorkbook(projectId, name, projectName, only) {
   // the sleeve drawing's files carry DRAFT in their name
   const own = name.startsWith('sleeve-drawings/') ? fileNameOf(name, easternToday()) : null;
   if (Platform.OS === 'web') {
@@ -216,14 +217,14 @@ async function deliverWorkbook(projectId, name, projectName) {
     const url = window.URL.createObjectURL(blob);
     const a = window.document.createElement('a');
     a.href = url;
-    a.download = own || downloadName(projectName, name);
+    a.download = own || downloadName(projectName, name, undefined, only);
     a.click();
     window.setTimeout(() => window.URL.revokeObjectURL(url), 4000);
     return;
   }
   const token = await getToken();
   const base = apiClient.defaults.baseURL || '';
-  const target = `${FileSystem.cacheDirectory}${encodeURIComponent(own || downloadName(projectName, name))}`;
+  const target = `${FileSystem.cacheDirectory}${encodeURIComponent(own || downloadName(projectName, name, undefined, only))}`;
   const { uri, status } = await FileSystem.downloadAsync(
     `${base}/api/projects/${projectId}/${name}`, target, { headers: { Authorization: `Bearer ${token}` } });
   if (status !== 200) {
@@ -260,18 +261,23 @@ function useWorkbook(projectId, name, projectName) {
 // One trade's line from the takeoff, said as the server says it, set so it can be read at a glance: the part before the
 // first colon (the trade, or the floor) in bold on its own line, the rest under it. A figure and its unit (1,525.8 LF)
 // never break across two lines.
-function TradeLine({ line, colors }) {
+function TradeLine({ line, colors, wide }) {
   const wash = useWash();
   const i = line.indexOf(': ');
   const head = i > 0 && i <= 40 && !/[.;]/.test(line.slice(0, i)) ? line.slice(0, i) : '';
   const rest = (head ? line.slice(i + 2) : line).replace(/(\d) (LF|SF)\b/g, '$1\u00A0$2');
   return (
-    <View style={[styles.tradeLine, { backgroundColor: wash }]}>
+    <View style={[styles.tradeLine, wide && styles.tradeHalf, { backgroundColor: wash }]}>
       <Text selectable style={[styles.small, { color: colors.text.primary }]}>
         {head ? <Text style={styles.tradeHead}>{`${head}: `}</Text> : null}{rest}
       </Text>
     </View>
   );
+}
+
+// On a laptop the menu beside the page says it already.
+function PanelBeta() {
+  return useIsDesktop() ? null : <BetaLine />;
 }
 
 // A faint rule between rows inside a surface.
@@ -381,12 +387,14 @@ function ResultTile({ icon, title, meaning, card, note, onPress, open, busy, bus
 const firstSentence = (t) => String(t || '').split(/\.\s/)[0].replace(/\.$/, '');
 
 // One line of the phone's menu: what it is, how it stands, and that it opens. The whole line is the button.
-function MenuRow({ icon, title, status, warn, onPress, colors, first }) {
+function MenuRow({ icon, title, status, warn, onPress, colors, first, chosen }) {
+  const wash = useWash();
   return (
     <>
       {first ? null : <Rule colors={colors} />}
       <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={status ? `${title}. ${status}` : title}
-                 style={({ pressed }) => [styles.menuRow, pressed ? styles.dim : null]}>
+                 accessibilityState={chosen === undefined ? undefined : { selected: chosen }}
+                 style={({ pressed }) => [styles.menuRow, chosen ? [styles.menuChosen, { backgroundColor: wash, borderLeftColor: colors.primary }] : null, pressed ? styles.dim : null]}>
         <IconTile size={48} tone={warn ? 'warn' : undefined}>{icon}</IconTile>
         <View style={styles.menuWords}>
           <Text style={[styles.menuTitle, { color: colors.text.primary }]}>{title}</Text>
@@ -398,17 +406,16 @@ function MenuRow({ icon, title, status, warn, onPress, colors, first }) {
   );
 }
 
-// An opened result: one wide surface under the tiles, with its own title and a Close button.
+// An opened result: on a laptop one wide surface beside the menu, with its own title.
 // On a phone it is a page of its own: the bar at the top has its name and Back, and what is in it gets the whole width.
-function OpenPanel({ title, icon, onClose, right, children, colors, wide }) {
+function OpenPanel({ title, icon, right, children, colors, wide }) {
   if (!wide) return <View>{children}</View>;
   return (
-    <GlassCard style={styles.panelGap} contentStyle={styles.panel} hoverEffect={false}>
+    <GlassCard contentStyle={styles.panel} hoverEffect={false}>
       <View style={styles.panelHead}>
         {icon}
         <Text style={[styles.panelTitle, styles.grow, { color: colors.text.primary }]}>{title}</Text>
         {right || null}
-        <PlanButton title="Close" variant="plain" onPress={onClose} icon={(c) => <X size={20} color={c} />} />
       </View>
       {children}
     </GlassCard>
@@ -878,7 +885,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   };
   return (
     <View style={styles.panelBody} pointerEvents={still ? 'none' : 'auto'}>
-      <BetaLine />
+      <PanelBeta />
       {toCheckWords(count) ? <Text style={[styles.problemLine, { color: colors.text.primary }]}>{toCheckWords(count)}</Text> : null}
       {sum.headline ? (
         <Text style={[toCheckWords(count) ? styles.small : styles.problemLine, { color: colors.text.primary }]}>{toCheckWords(count) ? `The whole list: ${sum.headline}` : sum.headline}</Text>
@@ -1132,7 +1139,7 @@ function ModelPanel({ track, projectName, colors, active, onRetry, floor, onFloo
         active={active}
       />
       {/* (under the picture: the picture is as high as the window allows, pictureHeight) */}
-      <BetaLine />
+      <PanelBeta />
       {floors.length ? (
         <Collapsible title="Pipes against structure, by floor" colors={colors}>
           <FloorLines floors={floors} never={never} colors={colors} />
@@ -1165,6 +1172,9 @@ function FileList({ files: all, colors }) {
 const SECTIONS = { quantities: 'Quantities', '3d': '3D building', problems: 'Problems to check', sleeves: 'Sleeve drawing',
   disagree: 'Drawings that disagree', files: 'Drawing files' };
 
+//: from this width the menu stands beside the page it opens
+const SIDE_BY_SIDE = 1000;
+
 export default function ProjectPlanToolsScreen() {
   const router = useRouter();
   const { id: projectId, only, set: askedSet, floor: askedFloor } = useLocalSearchParams();
@@ -1174,7 +1184,10 @@ export default function ProjectPlanToolsScreen() {
   const { colors } = useTheme();
   const { user, isLoading: authLoading } = useAuth();
   const toast = useToast();
-  const isDesktop = useIsDesktop();
+  // A laptop has room for the menu AND the page it opens, side by side; anything narrower shows one of the two.
+  const wideWeb = useIsDesktop();
+  const { width: pageW } = useWindowDimensions();
+  const isDesktop = wideWeb && pageW >= SIDE_BY_SIDE;
   const { isOnline } = useNetworkStatus();
   const allowed = canUsePlanTools(user);
   const drawn = useAfterFirstPaint();
@@ -1324,7 +1337,7 @@ export default function ProjectPlanToolsScreen() {
   const dateNote = (card, part) => (part && part.changed && !part.asOf && !part.again ? (part.since === 'now' ? 'Updated' : 'Changed since your last visit')
     : card.note && readOn && card.note === `Updated ${readOn}` ? '' : card.note);
 
-  // Which card is open. Until somebody taps one, the list of problems opens by itself when there are some.
+  // Which page is open. On a laptop one always is (the quantities, until somebody picks another).
   // (The new page is made while the old one is still there: `lastOpen` is only ever the old one's then, and is let go when a page is left.)
   const [picked, setPicked] = useState(() => (alone ? '3d' : lastOpen && lastOpen.job === projectId ? lastOpen.card : undefined));       // undefined = nobody chose yet
   useEffect(() => {
@@ -1333,13 +1346,13 @@ export default function ProjectPlanToolsScreen() {
     return () => { if (lastOpen === mine) lastOpen = null; };
   }, [projectId, picked]);
   // On a phone nothing opens by itself: the page is a short menu that fits the screen, and what is tapped is a page of its own.
-  const opensItself = isDesktop && cardP.canOpen && cardP.count > 0 ? 'problems' : null;
-  const openCard = picked !== undefined ? picked : opensItself;
+  const opensItself = isDesktop ? 'quantities' : null;
+  const openCard = isDesktop ? picked || opensItself : picked !== undefined ? picked : opensItself;
   const section = isDesktop ? null : openCard;
   const [disagreeing, setDisagreeing] = useState(0);
   useEffect(() => {
-    if (!isDesktop && bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
-  }, [section, isDesktop]);
+    if (bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
+  }, [openCard, isDesktop]);
   // Android's Back closes the page that is open, only while this screen is the one in front: it stays there under Files.
   useFocusEffect(useCallback(() => {
     if (!section || Platform.OS === 'web') return undefined;
@@ -1368,7 +1381,7 @@ export default function ProjectPlanToolsScreen() {
   // Read from what was tapped last, not from what is drawn: a second tap can come before the page has followed the first.
   const toggle = (name) => {
     tapped3d.current = name === '3d';                   // looked at only when the 3D card is the open one
-    setPicked((p) => ((p !== undefined ? p : opensItself) === name ? null : name));
+    setPicked((p) => (!isDesktop && p === name ? null : name));
   };
   // THE BUTTON ANSWERS FIRST, THE LONG LIST FOLLOWS. What was tapped (the card's row, which drawings) changes at once, by
   // itself (useTapFirst); the page and the panel under it are built right after. For other drawings the old list is
@@ -1459,7 +1472,6 @@ export default function ProjectPlanToolsScreen() {
       { h: 'Problems to check', lines: [cardP.badge] }],
   });
 
-  const { width: pageW } = useWindowDimensions();
   const pageWidth = { maxWidth: pageW >= 1680 ? 1480 : 1180, alignSelf: 'center', width: '100%' };      // on a big screen the building gets the room
 
   // Opened from a link there is no page before this one: Back then goes to the job.
@@ -1531,8 +1543,8 @@ export default function ProjectPlanToolsScreen() {
   // tapped, so what was opened is on the screen where the thumb is, not pages further down. One place in the tree for both:
   // the page's order is the same at every width, for the eye and for a screen reader.
   const panel3d = has3d ? (
-    <View ref={box3d} style={[styles.fullWidth, isDesktop && styles.last, openCard === '3d' ? null : styles.hidden]}>
-      <OpenPanel title="The building" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+    <View ref={box3d} style={[styles.fullWidth, openCard === '3d' ? null : styles.hidden]}>
+      <OpenPanel title="The building" wide={isDesktop} colors={colors}
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <View ref={view3d}>
@@ -1547,8 +1559,8 @@ export default function ProjectPlanToolsScreen() {
     </View>
   ) : null;
   const panelProblems = drawn && openPanel === 'problems' && cardP.canOpen && clash ? (
-    <View style={[styles.fullWidth, isDesktop && styles.last, catchingUp ? styles.dim : null]}>
-      <OpenPanel title="Problems to check" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+    <View style={[styles.fullWidth, catchingUp ? styles.dim : null]}>
+      <OpenPanel title="Problems to check" wide={isDesktop} colors={colors}
                  icon={<AlertTriangle size={26} color={colors.state.attention} />}>
         <ProblemsPanel clash={clash} set={panelSet} colors={colors}
                        onDownload={downloadClashSheet} sheet={clashSheet} online={isOnline} projectId={projectId} onShow={showInView}
@@ -1559,18 +1571,18 @@ export default function ProjectPlanToolsScreen() {
   ) : null;
 
   const panelSleeves = drawn && openPanel === 'sleeves' && cardS.canOpen && sleeves ? (
-    <View style={[styles.fullWidth, isDesktop && styles.last]}>
-      <OpenPanel title="Sleeve drawing" wide={isDesktop} colors={colors} onClose={() => setPicked(null)}
+    <View style={styles.fullWidth}>
+      <OpenPanel title="Sleeve drawing" wide={isDesktop} colors={colors}
                  icon={<PencilRuler size={26} color={colors.primary} />}>
-        <SleeveDrawing key={String(sleeves.set)} projectId={projectId} data={sleeves} set={sleeves.set} online={isOnline}
+        {sleeves.status === 'not_asked' ? <SleeveAsk projectId={projectId} data={sleeves} online={isOnline} onAsked={reloadSleeves} /> : <SleeveDrawing key={String(sleeves.set)} projectId={projectId} data={sleeves} set={sleeves.set} online={isOnline}
                        from={choices.length > 1 ? trackLabel(sleeves.set) : ''}
-                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} />
+                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} />}
       </OpenPanel>
     </View>
   ) : null;
 
   // ── the pieces both layouts are made of ───────────────────────────────────
-  const tileQuantities = <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop]} draw={() => <ResultTile
+  const tileQuantities = <Only on={[readingPart, summaryPart, takeoff, takeoffPdf, askingQuestions, isOnline, colors, isDesktop, looks, projectName]} draw={() => <ResultTile
                 icon={(c) => <FileSpreadsheet size={26} color={c} />}
                 title="Quantities"
                 meaning="Download the Excel list of what the drawings show."
@@ -1580,7 +1592,7 @@ export default function ProjectPlanToolsScreen() {
                 busyText="Getting the Excel list..."
                 colors={colors}
                 lead={(
-                <View style={styles.dlRow}>
+                <View style={[styles.dlRow, isDesktop && styles.dlSide]}>
                   <PlanButton big variant={askingQuestions ? 'tonal' : 'primary'} title="Download Excel" disabled={!downloadsReady} busy={takeoff.busy}
                               hint={downloadsReady ? 'Download Excel' : `Download Excel. ${downloadsWhy}`}
                               onPress={downloadTakeoff} icon={(c) => <Download size={20} color={c} />} />
@@ -1594,16 +1606,20 @@ export default function ProjectPlanToolsScreen() {
                 {!downloadsReady && !(comingWhen && isOnline && !cardQ.canOpen) ? <Text style={[styles.small, { color: colors.text.secondary }]}>{downloadsWhy}</Text> : null}
                 {takeoff.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoff.error}</Text> : null}
                 {takeoffPdf.error ? <Text style={[styles.small, { color: colors.status.error }]}>{takeoffPdf.error}</Text> : null}
+                {downloadsReady ? (
+                  <TakeoffPick projectId={projectId} again={looks} online={isOnline} errorText={downloadErrorText}
+                               deliver={(name, only) => deliverWorkbook(projectId, name, projectName, only)} />) : null}
                 {cardQ.lines && cardQ.lines.length ? (
-                  <View style={styles.tradeLines}>
-                    {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
+                  <View style={[styles.tradeLines, isDesktop && styles.tradeCols]}>
+                    {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} wide={isDesktop} />)}
                   </View>
                 ) : null}
                 {cardQ.wallLines && cardQ.wallLines.length ? (
-                  <View style={styles.tradeLines}>
-                    <Text style={[styles.small, styles.strong, { color: colors.text.primary }]}>Walls, floor by floor</Text>
-                    {cardQ.wallLines.map((l) => <TradeLine key={l} line={l} colors={colors} />)}
-                  </View>
+                  <Collapsible title={`Walls, floor by floor (${cardQ.wallLines.length})`} colors={colors}>
+                    <View style={[styles.tradeLines, isDesktop && styles.tradeCols]}>
+                      {cardQ.wallLines.map((l) => <TradeLine key={l} line={l} colors={colors} wide={isDesktop} />)}
+                    </View>
+                  </Collapsible>
                 ) : null}
                 {cardQ.leftOut && cardQ.leftOut.total > 0 ? <LeftOut info={cardQ.leftOut} colors={colors} onAsk={askingQuestions ? () => router.push(`/projects/${projectId}/plan-questions`) : null} /> : null}
               </ResultTile>} />;
@@ -1708,41 +1724,48 @@ export default function ProjectPlanToolsScreen() {
       <ModelViewer projectId={projectId} set={activeSet} level={floor3d} />
     </View>
   ) : null;
-  const phoneMenu = (
-    <>
+  const at = (name) => (isDesktop ? openCard === name : undefined);
+  const menuRows = (
+    <GlassCard style={styles.cardGap} contentStyle={styles.menu} hoverEffect={false}>
+        <MenuRow first chosen={at('quantities')} colors={colors} title="Quantities" status={firstSentence(cardQ.badge)} warn={cardQ.tone === 'warn' || cardQ.tone === 'stop'}
+                 icon={(c) => <FileSpreadsheet size={24} color={c} />} onPress={toSection('quantities')} />
+        <MenuRow chosen={at('3d')} colors={colors} title="3D building" warn={cardM.tone === 'warn' || cardM.tone === 'stop'}
+                 status={canShow && floors3d.length ? `${floors3d.length} floor${floors3d.length === 1 ? '' : 's'} to look at` : firstSentence(cardM.badge)}
+                 icon={(c) => <Box size={24} color={c} />} onPress={toSection('3d')} />
+        <MenuRow chosen={at('problems')} colors={colors} title="Problems to check" status={firstSentence(cardP.badge)} warn={cardP.tone === 'warn' || cardP.tone === 'stop'}
+                 icon={(c) => <AlertTriangle size={24} color={c} />} onPress={toSection('problems')} />
+        <MenuRow chosen={at('sleeves')} colors={colors} title="Sleeve drawing" status={firstSentence(cardS.badge)} warn={cardS.tone === 'warn' || cardS.tone === 'stop'}
+                 icon={(c) => <PencilRuler size={24} color={c} />} onPress={toSection('sleeves')} />
+        {disagreeing ? (
+          <MenuRow chosen={at('disagree')} colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? `${disagreeing} to look at` : 'Not compared yet'}
+                   icon={(c) => <FileWarning size={24} color={c} />} onPress={toSection('disagree')} />) : null}
+        <MenuRow chosen={at('files')} colors={colors} title="Drawing files" warn={filesWarn}
+                 status={missing.gaps ? 'Some drawings are not in the numbers' : needsLooking(filesPart.data) ? 'Some need a look'
+                   : drawingFiles.length ? `${drawingFiles.length} file${drawingFiles.length === 1 ? '' : 's'}` : ''}
+                 icon={(c) => <Files size={24} color={c} />} onPress={toSection('files')} />
+      </GlassCard>
+  );
+  const jobHead = (
       <View style={styles.phoneHead}>
         {projectName ? <Text style={[styles.phoneName, text]}>{typedName(projectName)}</Text>
           : projectRes.loadState === 'loading' ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
             : <Text style={[styles.phoneName, text]}>This job</Text>}
         <Text style={[styles.small, { color: colors.text.secondary }]}>{readyLine || 'Takeoff & Model'}</Text>
       </View>
+  );
+  const phoneMenu = (
+    <>
+      {jobHead}
       {offlineBar}
       {fresh && (fresh.kind === 'unchecked' || fresh.kind === 'changed') ? (
         <View style={styles.cardGap}><FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} /></View>) : null}
       {nextStep}
       {questionsBox}
-      <GlassCard style={styles.cardGap} contentStyle={styles.menu} hoverEffect={false}>
-        <MenuRow first colors={colors} title="Quantities" status={firstSentence(cardQ.badge)} warn={cardQ.tone === 'warn' || cardQ.tone === 'stop'}
-                 icon={(c) => <FileSpreadsheet size={24} color={c} />} onPress={toSection('quantities')} />
-        <MenuRow colors={colors} title="3D building" warn={cardM.tone === 'warn' || cardM.tone === 'stop'}
-                 status={canShow && floors3d.length ? `${floors3d.length} floor${floors3d.length === 1 ? '' : 's'} to look at` : firstSentence(cardM.badge)}
-                 icon={(c) => <Box size={24} color={c} />} onPress={toSection('3d')} />
-        <MenuRow colors={colors} title="Problems to check" status={firstSentence(cardP.badge)} warn={cardP.tone === 'warn' || cardP.tone === 'stop'}
-                 icon={(c) => <AlertTriangle size={24} color={c} />} onPress={toSection('problems')} />
-        <MenuRow colors={colors} title="Sleeve drawing" status={firstSentence(cardS.badge)} warn={cardS.tone === 'warn' || cardS.tone === 'stop'}
-                 icon={(c) => <PencilRuler size={24} color={c} />} onPress={toSection('sleeves')} />
-        {disagreeing ? (
-          <MenuRow colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? `${disagreeing} to look at` : 'Not compared yet'}
-                   icon={(c) => <FileWarning size={24} color={c} />} onPress={toSection('disagree')} />) : null}
-        <MenuRow colors={colors} title="Drawing files" warn={filesWarn}
-                 status={missing.gaps ? 'Some drawings are not in the numbers' : needsLooking(filesPart.data) ? 'Some need a look'
-                   : drawingFiles.length ? `${drawingFiles.length} file${drawingFiles.length === 1 ? '' : 's'}` : ''}
-                 icon={(c) => <Files size={24} color={c} />} onPress={toSection('files')} />
-      </GlassCard>
+      {menuRows}
       <BetaLine />
     </>
   );
-  const phoneFiles = section === 'files' ? (
+  const phoneFiles = openCard === 'files' ? (
     <View style={styles.phoneGap}>
       {!missing.words ? null : missing.gaps ? <StatusPill tone="warn">{missing.words}</StatusPill> : <Text style={[styles.body2, text]}>{missing.words}</Text>}
       <FileList files={drawingFiles} colors={colors} />
@@ -1752,21 +1775,48 @@ export default function ProjectPlanToolsScreen() {
     </View>
   ) : null;
   const waiting3d = alone && section === '3d' && modelPart.loadState === 'loading';
-  const phonePage = isDesktop ? null : (
-    <View style={styles.fullWidth}>
-      {section ? null : phoneMenu}
-      {section && section !== 'files' && section !== 'quantities' && section !== 'disagree' ? setSwitch : null}
-      {section === 'quantities' ? tileQuantities : null}
-      {section === 'problems' ? (cardP.canOpen && clash ? panelProblems || <ActivityIndicator color={colors.primary} /> : tileProblems) : null}
-      {section === 'sleeves' ? (cardS.canOpen && sleeves ? panelSleeves || <ActivityIndicator color={colors.primary} /> : tileSleeves) : null}
-      {waiting3d ? <ActivityIndicator style={styles.spinner} color={colors.primary} /> : section === '3d' && !canShow ? tileModel : null}
+  const page = openCard;
+  const pages = (
+    <>
+      {isDesktop ? null : page && !['files', 'quantities', 'disagree'].includes(page) ? setSwitch : null}
+      {page === 'quantities' ? tileQuantities : null}
+      {page === 'problems' ? (cardP.canOpen && clash ? panelProblems || <ActivityIndicator color={colors.primary} /> : tileProblems) : null}
+      {page === 'sleeves' ? (cardS.canOpen && sleeves ? panelSleeves || <ActivityIndicator color={colors.primary} /> : tileSleeves) : null}
+      {waiting3d ? <ActivityIndicator style={styles.spinner} color={colors.primary} /> : page === '3d' && !canShow ? tileModel : null}
       {Platform.OS === 'web' ? panel3d : null}
       {phoneFiles}
       {drawn && hero.kind === 'ready' && !alone ? (
-        <View style={section === 'disagree' ? null : styles.hidden}>
+        <View style={page === 'disagree' ? null : styles.hidden}>
           <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} onCount={setDisagreeing} />
         </View>
       ) : null}
+    </>
+  );
+  const phonePage = isDesktop ? null : (
+    <View style={styles.fullWidth}>
+      {page ? null : phoneMenu}
+      {pages}
+    </View>
+  );
+  // ── A LAPTOP: the same menu down the left side, and beside it the page it opened. Each scrolls by itself. ──
+  const sideBySide = !isDesktop ? null : (
+    <View style={[styles.sides, pageWidth]}>
+      {alone ? null : (
+        <ScrollView style={styles.side} contentContainerStyle={styles.sideIn}>
+          {jobHead}
+          {setSwitch}
+          {menuRows}
+          <BetaLine />
+        </ScrollView>
+      )}
+      <ScrollView ref={bodyRef} style={styles.main} contentContainerStyle={styles.mainIn}>
+        {offlineBar}
+        {fresh ? <View style={styles.cardGap}><FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} /></View> : null}
+        {nextStep}
+        {missing.gaps && page !== 'files' ? <View style={styles.cardGap}><StatusPill tone="warn">{missing.words}</StatusPill></View> : null}
+        {page === 'quantities' ? questionsBox : null}
+        {firstTime && page === 'quantities' ? null : pages}
+      </ScrollView>
     </View>
   );
 
@@ -1777,83 +1827,7 @@ export default function ProjectPlanToolsScreen() {
         {isDesktop ? null : ownPage3d || (
           <ScrollView ref={bodyRef} contentContainerStyle={alone ? styles.bodyAlone : styles.bodyPhone}>{phonePage}</ScrollView>
         )}
-        {!isDesktop ? null : <ScrollView ref={bodyRef} contentContainerStyle={styles.body}>
-          <View style={pageWidth}>
-            {/* ── WHICH JOB, and (once read) when the drawings were read ───── */}
-            <Only on={[projectRes, readingPart, summaryPart, modelPart, clashPart, activeSet, isOnline, starting, colors, isDesktop]} draw={() => (
-            <GlassCard style={styles.cardGap} contentStyle={styles.band} hoverEffect={false}>
-              <View style={styles.bandRow}>
-                <IconTile size={52}>{(c) => <Box size={26} color={c} />}</IconTile>
-                <View style={styles.jobWords}>
-                  {projectName ? <Text style={[styles.jobName, text]}>{typedName(projectName)}</Text>
-                    : projectRes.loadState === 'loading'
-                      ? <View style={[styles.jobNameWait, { backgroundColor: colors.border.medium }]} />
-                      : <Text style={[styles.jobName, text]}>This job</Text>}
-                  <Text style={[styles.title, { color: colors.text.secondary }]}>Takeoff &amp; Model</Text>
-                </View>
-                {readyLine ? <StatusPill tone={missing.gaps || changed || unchecked ? 'warn' : readTone}>{readyLine}</StatusPill> : null}
-              </View>
-              <FreshLine line={fresh} colors={colors} online={isOnline} onRetry={reloadAll} quiet={running} />
-              {!missing.words ? null : missing.gaps ? <StatusPill tone="warn">{missing.words}</StatusPill>
-                : <Text style={[styles.body2, text]}>{missing.words}</Text>}
-            </GlassCard>
-            )} />
-            <BetaLine style={styles.cardGap} />
-            {offlineBar}
-
-            {/* ── THE ONE NEXT STEP (until the drawings have been read) ───── */}
-            {nextStep}
-            {/* each drawing file: reading, read, or why it could not be; first when one needs looking at */}
-            {needsLooking(filesPart.data) ? <FileList files={drawingFiles} colors={colors} /> : null}
-
-            {/* a few questions a person can answer by looking at the drawing */}
-            {questionsBox}
-            {allowed ? <ScanNotice projectId={projectId} version={`${hero.kind} ${looks}`} listed={listedFiles} /> : null}
-            {/* ── which drawings (only when there are two) ─────────────────── */}
-            {choices.length > 1 ? (
-              <Only on={[activeSet, sets.join(), colors, isDesktop]} draw={() => <View style={styles.switchBlock}>
-                <View style={styles.switchWords}>
-                  <Text style={[styles.label, text]}>Which drawings?</Text>
-                  <Text style={[styles.small, { color: colors.text.secondary }]}>
-                    Latest = the newest drawings. City-filed = the set filed with the city.
-                  </Text>
-                </View>
-                <Segmented
-                  label="Which drawings?"
-                  value={activeSet}
-                  onChange={setSetKey}
-                  options={choices.map((c) => ({ key: c.track, label: c.label }))}
-                  minWidth={150}
-                  style={styles.switchTrack}
-                />
-              </View>} />
-            ) : null}
-
-            <SectionHeading label={hero.kind === 'unread' ? 'What you get after the reading' : 'Your results'} />
-
-            {/* ── THE THREE RESULTS ────────────────────────────────────────── */}
-            <View style={[styles.tiles, !isDesktop && styles.tilesPhone]}>
-              {tileQuantities}
-
-              {/* `openCard` is what tapModel turns over: with it in the list the tap is never an old one */}
-              {tileModel}
-              {panel3d}
-
-              {tileProblems}
-              {panelProblems}
-
-              {tileSleeves}
-              {panelSleeves}
-            </View>
-
-
-            {/* places where the drawings contradict themselves, each with its picture */}
-            {drawn && hero.kind === 'ready' ? <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} /> : null}
-
-            {/* ── READ AGAIN: quiet, at the bottom, once there is something to refresh ── */}
-            {readAgain}
-          </View>
-        </ScrollView>}
+        {sideBySide}
       </SafeAreaView>
       <ConfirmDialog
         visible={confirmRun && !!confirmBox}
@@ -1888,7 +1862,13 @@ const styles = StyleSheet.create({
   phoneName: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.4 },
   menu: { paddingHorizontal: spacing.md },
   menuRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 76, paddingVertical: spacing.sm },
+  menuChosen: { borderLeftWidth: 4, borderRadius: 12, paddingLeft: spacing.sm, marginLeft: -spacing.sm },
   menuWords: { flex: 1, minWidth: 0 },
+  sides: { flex: 1, flexDirection: 'row', gap: spacing.lg, paddingHorizontal: spacing.lg },
+  side: { width: 330, flexGrow: 0, flexShrink: 0 },
+  sideIn: { paddingBottom: spacing.xl },
+  main: { flex: 1, minWidth: 0 },
+  mainIn: { paddingBottom: spacing.xl * 2 },
   menuTitle: { fontSize: 19, lineHeight: 24, fontWeight: '800', letterSpacing: -0.2 },
   menuStatus: { fontSize: 16, lineHeight: 21, marginTop: 1 },
   phoneGap: { gap: spacing.md },
@@ -1907,6 +1887,8 @@ const styles = StyleSheet.create({
   label: { fontSize: 18, fontWeight: '700' },
   gap2: { gap: 2, marginBottom: spacing.sm },
   tradeLines: { gap: spacing.sm },
+  tradeCols: { flexDirection: 'row', flexWrap: 'wrap' },
+  tradeHalf: { flexGrow: 1, flexBasis: 360 },
   tradeLine: { borderRadius: 12, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   tradeHead: { fontWeight: '800' },
   offlineBar: { borderRadius: 14, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md, minHeight: 48 },
@@ -1920,7 +1902,7 @@ const styles = StyleSheet.create({
   heroButtonDesktop: { minWidth: 320 },
   heroButtonPhone: { alignSelf: 'stretch' },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.lg, alignItems: 'flex-start', marginBottom: spacing.md },
-  tileSlot: { flexGrow: 1, flexBasis: 300, minWidth: 260 },
+  tileSlot: { width: '100%' },
   // One column on a phone: the width is the card's own, and its height is whatever it holds (a basis of 300 would be a height here).
   tileSlotPhone: { flexBasis: 'auto', flexGrow: 0, minWidth: 0, width: '100%' },
   tileBody: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
@@ -1930,6 +1912,7 @@ const styles = StyleSheet.create({
   statusLine: { gap: spacing.xs },
   tileNote: { fontSize: 16, lineHeight: 24 },
   dlRow: { gap: spacing.sm, marginTop: spacing.xs },
+  dlSide: { flexDirection: 'row', flexWrap: 'wrap' },
   openRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48,
              borderTopWidth: 1, paddingTop: spacing.sm, marginTop: 'auto' },
   openText: { fontSize: 18, fontWeight: '700', flexShrink: 1, ...LONGEST_WORD },
@@ -1942,7 +1925,6 @@ const styles = StyleSheet.create({
   afterTiles: { marginTop: spacing.md },
   hidden: { display: 'none' },
   fullWidth: { width: '100%' },
-  last: Platform.OS === 'web' ? { order: 1 } : {},
   tilesPhone: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.md },
   floorHead: { fontSize: 20, fontWeight: '800', marginTop: spacing.md, marginBottom: spacing.xs },
   rule: { height: 1 },
