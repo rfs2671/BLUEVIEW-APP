@@ -98186,6 +98186,28 @@ class SleeveAnswerBody(BaseModel):
     shown: Optional[str] = Field(None, max_length=40)      # what the question showed when it was answered (lib.plan_sleeve_said.shown)
 
 
+async def _sleeve_arch_read(pid: str) -> str:
+    """When the architect's walls and doors were read last: a drawing kept in memory is made again after that."""
+    from lib import plan_model3d as _m3
+    out = []
+    for name in ("plan_walls", _m3.COLLECTION):
+        row = await db[name].find_one({"project_id": pid}, {"created_at": 1}, sort=[("created_at", -1)])
+        out.append(str((row or {}).get("created_at") or ""))
+    return "|".join(out)
+
+
+async def _sleeve_arch_rows(pid: str) -> tuple:
+    """(walls, doors) as the architect's plans were read, for the suggested spread (lib.plan_sleeve_walls). Without them its notes say that it was not held against them."""
+    from lib import plan_model3d as _m3
+    try:
+        walls = await db["plan_walls"].find({"project_id": pid, "payload.kind": "wall"}, {"page_id": 1, "payload.kind": 1, "payload.rect": 1, "payload.pieces": 1, "payload.quads": 1}).to_list(20000)
+        doors = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_DOORS}, {"page_id": 1, "pt_per_ft": 1, "doors": 1, "openings": 1, "windows": 1}).to_list(500)
+        return walls, doors
+    except Exception:
+        logger.exception("the architect's walls could not be read for %s; a suggested spread says it was not held against them", pid)
+        return (), ()
+
+
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
@@ -98205,7 +98227,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
-    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
+    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid))
     choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
     out = {"status": "ready", "person": person, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
@@ -98216,13 +98238,16 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
             beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
             numbers = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_NUMBERS, "track": track})
+            arch_rows = await _sleeve_arch_rows(pid)
 
             def _build():
+                from lib import plan_sleeve_walls as _aw
+                arch = _aw.of_pages(*arch_rows)
                 held = _slv.unpack(row["data"])
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
-                shown = [_spread.spread(d, choice["gap_in"]) for d in plain] if choice else plain
-                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person)), "unnamed": list(held.get("unnamed") or ())}
+                shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
             await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)

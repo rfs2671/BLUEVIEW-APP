@@ -13,7 +13,7 @@ SUGGESTED, NOT ON THE PLANS. The engineer's line about these risers stays, with 
 A row is laid along its own direction, in its own order, about its own middle. A row with a hole within 3 ft of a concrete column is laid out AWAY from it:
 the hole nearest the column stays, the others go away from that one, and no hole within 3 ft of a concrete column comes nearer to it than the plan draws it.
 A row is left as drawn, with the reason, when a hole has no size, when its pipes do not stand in one row, or when a hole would come to a column, a wall, a
-beam, a stair, the edge of an opening or another hole.
+beam, a stair, the edge of an opening or another hole; or, on the architect's plan, into a door opening, out of its wall or past one (lib.plan_sleeve_walls).
 
 Pure: a document in, a document out."""
 from __future__ import annotations
@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_sleeve_engineer as E
+from lib import plan_sleeve_walls as W
 
 #: clear inches between the edges of two holes
 GAP_IN = 2.0
@@ -165,7 +166,7 @@ def _side(v: np.ndarray) -> str:
     return level if min(a, 180 - a) <= 10 else upright if abs(a - 90) <= 10 else f"{upright} and {level}"
 
 
-def _try(row: dict, holes: Dict[Any, Any], laid, members, doc: dict, gap_in: float, ppi: float) -> Dict[Any, Tuple[Any, np.ndarray]]:
+def _try(row: dict, holes: Dict[Any, Any], laid, members, doc: dict, gap_in: float, ppi: float, arch: Optional[W.Page] = None) -> Dict[Any, Tuple[Any, np.ndarray]]:
     """{number: (the hole at its new place, the step)} of a row; _No with the reason when it stays as drawn."""
     of = list(row["of"])
     for _ in range(AGAIN):
@@ -185,7 +186,7 @@ def _try(row: dict, holes: Dict[Any, Any], laid, members, doc: dict, gap_in: flo
             of += more
             continue
         for h, n in zip(order, new):
-            why = _in_the_way(h, n, members, doc, rest, gap_in, ppi)
+            why = _in_the_way(h, n, members, doc, rest, gap_in, ppi) or W.in_the_way(h, n, arch, ppi)
             if why:
                 raise _No(why)
         row["of"] = sorted(of, key=E.order)
@@ -196,11 +197,13 @@ def _try(row: dict, holes: Dict[Any, Any], laid, members, doc: dict, gap_in: flo
 
 # ── the floor ──────────────────────────────────────────────────────────────
 
-def spread(doc: dict, gap_in: float = GAP_IN) -> dict:
+def spread(doc: dict, gap_in: float = GAP_IN, arch: Optional[Dict[str, W.Page]] = None) -> dict:
+    """`arch`: the architect's walls and doors by page (lib.plan_sleeve_walls.of_pages)."""
     from lib import plan_sleeve_places as P
     todo, ppi = rows(doc), (doc.get("frame") or {}).get("ppi")
     if not todo or not ppi:
         return doc
+    page = (arch or {}).get(str(doc["frame"].get("a_page_id")))
     holes = {h.no: h for h in E.holes(doc)}
     members = [(m, P._BLOCKING[m["kind"]], np.array(m["polygon_pt"], float)) for m in doc.get("frame_members") or () if P._BLOCKING.get(m["kind"])]
     step: Dict[Any, np.ndarray] = {}
@@ -213,7 +216,7 @@ def spread(doc: dict, gap_in: float = GAP_IN) -> dict:
                 row["why"] = "its pipes were laid with the rest of the riser"
                 continue
             try:
-                got = _try(row, holes, step, members, doc, gap_in, ppi)
+                got = _try(row, holes, step, members, doc, gap_in, ppi, page)
             except _No as e:
                 row["why"], row["blind"] = str(e), e.blind
                 still.append(row)
@@ -236,7 +239,7 @@ def spread(doc: dict, gap_in: float = GAP_IN) -> dict:
         far = math.hypot(*d) / ppi
         sleeves.append(dict(s, at_pt=at, dims=dims, dims_why=why, plan_at_pt=s["at_pt"], plan_dims=s.get("dims"), moved={"in": round(far, 2), "side": _side(d), "text": f"{_inches(far)} {_side(d)}"}))
     moved = [s["no"] for s in sleeves if s.get("moved")]
-    out = dict(doc, sleeves=sleeves, as_drawn=doc, spread={"gap_in": gap_in, "moved": moved, "done": [{"riser": r["riser"], "of": r["of"], "stays": r.get("stays")} for r in ok],
+    out = dict(doc, sleeves=sleeves, as_drawn=doc, spread={"gap_in": gap_in, "moved": moved, "walls_held": page is not None, "done": [{"riser": r["riser"], "of": r["of"], "stays": r.get("stays")} for r in ok],
                                                          "left": [{"riser": r["riser"], "of": r["of"], "why": r["why"], "blind": r.get("blind") or []} for r in no]})
     line = {r["line"] for r in todo}
     out["trouble"] = [dict(t, text=f"{t['text']} {_said(out['spread'], [r for r in ok if r['line'] == t['no']], [r for r in no if r['line'] == t['no']])}") if t["no"] in line else t for t in doc["trouble"]]
@@ -279,7 +282,7 @@ def words(doc: dict) -> List[str]:
     middle = "about the middle of the row the plan draws" if not by else "away from the column where a row has one within 3 ft" + (", and about the middle of the row the plan draws elsewhere" if len(by) < len(sp["done"]) else "")
     out = [f"{MARK}: the pipes of {n} riser{'s' if n > 1 else ''} are spread along their row, {said(sp['gap_in'])} clear between the edges of the holes, {middle}. {len(sp['moved'])} sleeve{'s stand' if len(sp['moved']) > 1 else ' stands'} where no plan draws them. "
            "A grey broken ring is where the plan draws the pipe; the schedule says how far each was moved. The places on the plans stay the record until the engineer agrees to others."]
-    out.append("The suggested places were held against the columns, walls, beams and stairs of the framing plan, its openings and the other holes of this sheet. They were not held against the architect's walls or the reinforcing: see that each pipe still goes up in its wall.")
+    out.append("The suggested places were held against the columns, walls, beams and stairs of the framing plan, its openings and the other holes of this sheet. " + W.words(bool(sp.get("walls_held"))))
     if by:
         out.append(f"A row with a hole within 3 ft of a concrete column is laid out away from it ({_names(by)}): the hole nearest the column stays where the plan draws it, and no hole within 3 ft of a concrete column stands nearer to it than on the plan.")
     return out
@@ -319,12 +322,12 @@ def _helps(docs: Sequence[dict], skip) -> List[Dict[str, str]]:
     return [{"id": i, "floor": where[i]} for i in sorted(n, key=lambda i: (-n[i], i))]
 
 
-def payload(docs: Sequence[dict], choice: Optional[dict], skip=()) -> Dict[str, Any]:
+def payload(docs: Sequence[dict], choice: Optional[dict], skip=(), arch: Optional[Dict[str, W.Page]] = None) -> Dict[str, Any]:
     """What the screen needs for its button: how many risers of the set stand too near, how many of them the spread moves (or would), and how many it leaves;
     when it can move none, the open questions that can change that. `skip`: the questions somebody looked at and could not tell."""
     risers = lambda ds, of: sum(len({r["riser"] for r in of(d)}) for d in ds)                               # noqa: E731
     plain = [as_drawn(d) for d in docs]
-    docs = docs if choice else [spread(d) for d in docs]
+    docs = docs if choice else [spread(d, arch=arch) for d in docs]
     moved = sum(len((d.get("spread") or {}).get("moved") or ()) for d in docs)
     return {"on": bool(choice), "gap_in": (choice or {}).get("gap_in") or GAP_IN, "risers": risers(plain, rows), "floors": sum(bool(rows(d)) for d in plain), "by": (choice or {}).get("by"),
             "sleeves": moved, "left": risers(docs, lambda d: (d.get("spread") or {}).get("left") or ()), "helps": [] if moved else _helps(docs, skip)}
