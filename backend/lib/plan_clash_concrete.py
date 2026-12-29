@@ -61,10 +61,10 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_clash as C
-from lib import plan_clash_beam_floor
 from lib import plan_clash_match
 from lib import plan_fill_styles
 from lib import plan_member_marks
+from lib import plan_clash_beam_floor
 from lib import plan_scheduled_beams
 from lib import plan_clash_more
 from lib.plan_align import position_basis

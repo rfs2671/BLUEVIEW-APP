@@ -59,12 +59,12 @@ def inches(t: Any) -> Optional[float]:
 
 
 def name_of(t: Any) -> str:
-    """A mark as it is compared: 2BM-3, "2BM - 3" and 2BM3 are one."""
+    """A mark as it is compared: 5BM-9, "5BM - 9" and 5BM9 are one."""
     return re.sub(r"[\s-]+", "", _plain(t)).strip("().,")
 
 
 def _family(k: str) -> str:
-    """The letters of a mark: 2BM3 and 7BM1 are one family, B12 (a bath, a window) is another."""
+    """The letters of a mark: 5BM9 and 6BM9 are one family, B12 (a bath, a window) is another."""
     return re.sub(r"[^A-Z]", "", k)
 
 
