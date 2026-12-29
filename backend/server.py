@@ -98034,7 +98034,7 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
         pg = _open_page(path, int(page["page_number"]))
         try:
             out = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))       # the box clamped to the page, the overlay drawn in that same box
-            here = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height)))
+            here = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height))) if first_path else None
         finally:
             pg.close()
         if out is None:
