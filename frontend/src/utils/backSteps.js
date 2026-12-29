@@ -5,6 +5,7 @@
  *
  *   open(shut) -> close()   `shut` is called when the person goes Back. close() is for the page's own button: it takes its step out again.
  *   let(go)                 before the app itself goes to the page before this one: the steps are taken out first, then `go` runs.
+ *                         From a page on top of the one with the steps, `go` runs at once: it comes back to them, and they stay.
  *
  * A step is the page's own history entry once more, with `step: n` written on it (how many steps are open there). The router keeps its entries by
  * their `id`; the id stays, so to the router nothing happened, and what is a step here never reaches it. No React, and the window is handed in: the
@@ -62,9 +63,10 @@ export function backSteps(win) {
       };
     },
     let(go) {
-      if (!open.length && !mine && !tidying) { go(); return; }
+      const here = state().id === id;                                     // else: a page over the one with the steps, which is still open underneath
+      if ((!open.length || !here) && !mine && !tidying) { go(); return; }
       then.push(go);
-      open.length = 0;
+      if (here) open.length = 0;
       tidy();
     },
     count: () => open.length,

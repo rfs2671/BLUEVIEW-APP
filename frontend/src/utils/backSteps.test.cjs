@@ -73,6 +73,19 @@ const setUp = () => {
     steps.open(() => did.push('building')); r.replace({ path: '/tools', state: 5 });
     await b.press(); ok(did.join() === 'building' && b.url() === '/tools', 'the router writes its entry again: Back still closes the building'); }
 
+  for (const walk of [false, true]) { const { b, r, heard, steps } = setUp(); const did = []; const n = walk ? 2 : 1; const what = walk ? 'the building and the walk' : 'a section';
+    steps.open(() => did.push('section')); if (walk) steps.open(() => did.push('walk'));
+    r.push({ path: '/questions', state: 3 }); steps.let(() => { did.push('gone'); r.go(-1); }); await tick(); await tick();
+    ok(did.join() === 'gone' && b.url() === '/tools' && r.index === 1 && steps.count() === n, `${what} open, to the questions, and the questions' own Back arrow: still open`);
+    const told = heard.length; for (let i = 0; i < n; i += 1) await b.press();
+    ok(did.join() === (walk ? 'gone,walk,section' : 'gone,section') && b.url() === '/tools' && heard.length === told, 'and Back closes it, still on the page, and the router hears nothing');
+    await b.press(); ok(b.url() === '/job' && heard.length === told + 1, 'and only then Back leaves the page'); }
+
+  { const { b, r, steps } = setUp(); const did = [];
+    steps.open(() => did.push('section')); const leave = steps.open(() => did.push('walk'));
+    leave(); r.push({ path: '/questions', state: 3 }); steps.let(() => { did.push('gone'); r.go(-1); }); await tick(); await tick();
+    ok(did.join() === 'gone' && b.url() === '/tools' && steps.count() === 1, 'the arrow in the same moment as something closes: the section under it is still open'); }
+
   const page = read('app/projects/[id]/plan-tools.jsx'); const web = read('src/components/ModelViewer.web.jsx'); const app = read('src/components/ModelViewer.jsx');
   ok(/useBackStep\(Platform\.OS === 'web' && !alone && \(isDesktop \? picked === '3d' : Boolean\(section\)\)/.test(page) && /useBackStep\(walking, endWalk\)/.test(web), 'the page and the walk each have their step');
   ok(/sayWalking\(true\)/.test(web) && /if \(m\.type === WALKING\) setWalking\(!!m\.on\)/.test(app) && /web\.current\.goBack\(\); return true/.test(app), 'in the phone app Back leaves the walk before the building');
