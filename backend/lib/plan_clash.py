@@ -2436,7 +2436,7 @@ def _item_order(i: dict) -> Tuple:
 
 def _order_items(items: List[dict]) -> List[dict]:
     """Engineer items first, then check on site, then where the plans differ; inside each by consequence (a way out, the structure, a
-    fixture, the rest), then the lower floors first. Two items of one place are one; of a long list the places of one sort are one line that
+    fixture, the rest), then the lower floors first, and last the pipes drawn beside concrete with a gap. Two items of one place are one; of a long list the places of one sort are one line that
     holds them (lib.plan_clash_list). The lines past SHOWN_FIRST of a set, by consequence before all else, are marked `more`: they are in the
     list and the workbook, under "more" on the screen. A line for the engineer is never one of them."""
     if any(i.get("floors") for i in items):
@@ -2643,13 +2643,14 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     items += [{k: v for k, v in r.items() if k not in drop_} for r in rows if r.get("record_type") == "clash_more_item"]
     pd = [{k: v for k, v in r.items() if k not in ("record_type", "project_id", "company_id", "_id")}
           for r in rows if r.get("record_type") == "clash_plan_difference"]
+    noted = _learn.note_facts(items + pd, facts)
     notes_ = [i for i in pd if i["status"] == "plan_note"]      # under the drawing's own size limit: a summary line, not an item
     gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared", "plan_ledger")]
     from lib import plan_clash_titles
-    found = _learn.note_facts(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN), facts)
-    items = _learn.note_joined(_order_items(found), found)
+    items = _order_items(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN))
     from lib.plan_clash_concrete import picture_key
+    items = _learn.note_joined(items, noted)
     for it in [p for i in items for p in (i, *(i.get("places") or ()))]:
         said = picture_key(it) if (it.get("crop") or {}).get("box") else None
         if said:                                                   # said right under the picture, so not once more behind the tap
