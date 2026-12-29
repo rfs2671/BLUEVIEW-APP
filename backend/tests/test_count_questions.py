@@ -501,6 +501,22 @@ class EachFloorOnce(unittest.TestCase):
         (why,) = [ln.reason for ln in tk.refused if ln.tag == "WH-1"]
         self.assertIn("M-105.00 shows the same ones as M-100.00", why)
 
+    def test_a_plan_whose_every_ring_was_taken_off_counts_none_and_keeps_no_older_number(self):
+        two = {"100": SPOTS["100"], "105": SPOTS["105"]}
+        for qty in ("9", str(len(two["105"]))):
+            recs = world(qty, spots=two)
+            m, a = model(recs), {}
+            first, second = m["units"]
+            a = said(m, a, first, "no", points=[nq._centre(b) for b in first["boxes"]])
+            self.assertEqual(nq.ring_count(first, a), 0)
+            a = said(m, said(m, a, first, "yes"), second, "yes")
+            tk = X.build(copy.deepcopy(recs), [], {})
+            head = next(ln for ln in tk.refused if ln.tag == "WH-1" and ln.scope == "Building")
+            old = X.Line(head.trade, head.item, "WH-1", X.FLOOR, first["levels"][0], 3.0, "ea", head.set_label, "M-100.00", "", "", "")
+            tk = nq.apply(tk._replace(lines=[*[ln for ln in tk.lines if ln.tag != "WH-1"], old]), m, a)
+            self.assertEqual([(ln.level, ln.qty) for ln in tk.lines if ln.tag == "WH-1"], [(second["levels"][0], float(len(two["105"])))], qty)
+            self.assertEqual(any(f"a person counted {len(two['105'])} on the plans" in ln.reason for ln in tk.refused), qty == "9")
+
     def test_the_schedules_number_confirms_only_a_sum_with_each_floor_once(self):
         three = SPOTS["100"]
         bld = lambda tk: [(ln.scope, ln.qty) for ln in tk.lines if ln.tag == "WH-1"]  # noqa: E731

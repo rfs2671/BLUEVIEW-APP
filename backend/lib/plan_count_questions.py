@@ -525,18 +525,22 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
                     new.append(Line(it["trade"], it["item"], it["mark"], FLOOR, lv, float(n), "ea", it["set_label"], str(p.get("sheet_number") or ""),
                                     f"{p.get('sheet_number')}: {p.get('file_name') or ''} p{p.get('page_number')}", by, ""))
         whole = bool(done) and len(done) == sum(not p.get("once") for p in it["pages"])      # (a mark with no plan to show is never settled)
-        lines = [ln for ln in lines if not (mine(ln) and any(_same_level(ln.level, x.level) for x in new))] + new
+        # a plan whose every ring a person took off counts none: its floors are settled, and no older number of theirs stays
+        settled_on = [lv for p, _u, _n, _a in done for lv in p["levels"]]
+        lines = [ln for ln in lines if not (mine(ln) and any(_same_level(ln.level, lv) for lv in settled_on))] + new
         total = sum(n * len(p["levels"]) for p, _u, n, _a in done)
-        on = _and([lv for p, _u, _n, _a in done for lv in p["levels"]])
+        on = _and(settled_on)
         head = old[0]
         # the plans that are settled have nothing left out any more
-        settled = old if whole else [ln for ln in old if ln.scope == FLOOR and any(_same_level(ln.level, x.level) for x in new)]
+        settled = old if whole else [ln for ln in old if ln.scope == FLOOR and any(_same_level(ln.level, lv) for lv in settled_on)]
         refused = [ln for ln in refused if not any(ln is o for o in settled)]
+        name = it["mark"] if it["source"] == EQUIPMENT else f"{it['mark']} ({it['noun']})"
         if done and it["against"] and (whole or it["scope"] == "floor") and not (whole and it["says"] is not None and total == it["says"]):
-            name = it["mark"] if it["source"] == EQUIPMENT else f"{it['mark']} ({it['noun']})"
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=(
                 f"{name}: a person counted {total} on {'the plans' if whole and it['scope'] == 'building' else on}, but {it['against']}. "
                 "Ask the engineer which one is right")))
+        elif whole and not total:                         # (never gone without a word)
+            refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted none on {on}"))
         rest = [ln for ln in old if not any(ln is o for o in settled)]
         bits = []
         if done and it["scope"] == "building":
