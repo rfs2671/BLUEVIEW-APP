@@ -176,6 +176,36 @@ class OnePipeUnderTwoNumbers(unittest.TestCase):
         self.assertEqual(items[STORM].qty, 2)
         self.assertNotIn("going on", items[STORM].checked_text + look)
 
+    def test_a_lower_end_that_runs_together_with_others_is_nobody_elses(self):
+        """P-2 goes into the pipe P 2,7 under the 3rd floor: it cannot be P-B too. The tag with the comma is on the diagram only."""
+        rows, dg = self.two()
+        dg[0]["diagrams"][0]["together"] = [{"letters": "P", "numbers": ["2", "7"], "service": "storm", "storey": ["2", "3"], "at": [150, 320]}]
+        _g, items, _left, look = said(rows, dg, tens())
+        self.assertNotIn("may be", items[STORM].checked_text + look)
+        # of another service, of another number, or on another floor it explains nothing
+        for k, v in (("service", "vent"), ("numbers", ["3", "7"]), ("storey", ["roof"])):
+            rows, dg = self.two()
+            dg[0]["diagrams"][0]["together"] = [{"letters": "P", "numbers": ["2", "7"], "service": "storm", "storey": ["2", "3"], "at": [150, 320], k: v}]
+            self.assertIn("P-B may be P-2", said(rows, dg, tens())[1][STORM].checked_text)
+
+    def test_an_upper_end_that_runs_together_with_others_is_nobody_elses(self):
+        """V-6 goes up into V-5-6 on the plans of the 2nd and 3rd floors: it is not V-1 going on."""
+        rows = every_floor("V-1", '4" V UP&DN', 100.0, (2, 3, 4, 5)) + every_floor("V-6", '4" V UP&DN', 500.0, (1, 2))
+        dg = [diagram("P-503.00", ["vent"], [dict(ended("V-1", "543", 10.0, 315.0, 100), service="vent"), dict(ended("V-6", "2", 315.0, 515.0, 200), service="vent")])]
+        self.assertIn("V-6 may be V-1", said(rows, dg, tens())[1]["Vent riser numbers"].checked_text)
+        rows += every_floor("V-5", '4" V UP&DN', 700.0, (1, 2)) + every_floor("V-5-6", '4" V UP&DN', 600.0, (2, 3, 4))
+        dg[0]["diagrams"][0]["risers"].append(dict(ended("V-5", "2", 400.0, 515.0, 300), service="vent"))
+        _g, items, _left, look = said(rows, dg, tens())
+        self.assertNotIn("may be", items["Vent riser numbers"].checked_text + look)
+
+    def test_an_end_whose_own_number_stands_on_the_next_sheet_is_nobody_elses(self):
+        for tag, floors in (("P-2", ["2", "1"]), ("P-B", ["roof", "5", "4", "3"])):
+            rows, dg = self.two()
+            dg.append(diagram("P-506.00", ["storm"], [{"tag": tag, "service": None, "sizes": [], "doubt": [], "passes": [], "why": "its pipe is also that of P-8", "at": [1, 1]}]))
+            dg[1]["diagrams"][0]["floors"] = floors
+            _g, items, _left, look = said(rows, dg, tens())
+            self.assertNotIn("may be", items[STORM].checked_text + look, tag)
+
     def test_another_service_is_another_pipe(self):
         rows, dg = self.two()
         for r in rows:
