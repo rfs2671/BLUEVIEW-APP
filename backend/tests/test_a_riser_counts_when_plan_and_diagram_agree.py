@@ -112,7 +112,7 @@ class OneRiser(unittest.TestCase):
     def test_a_number_that_could_not_be_read_leaves_the_count_open(self):
         rows = every_floor("P-1", '2" CW UP&DN') + [pipe(3, None, '2" CW UP&DN', 300.0)]
         _g, items, _left, _l = said(rows, [diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "5432")])], tens())
-        self.assertIn("1 pipe has no number that could be read", items[COLD + AT_LEAST].minimum_why)
+        self.assertIn("1 pipe without a readable number may be more of them", items[COLD + AT_LEAST].minimum_why)
 
     def test_pipes_that_run_together_are_no_riser_more(self):
         rows = every_floor("V-1", '2" V UP&DN') + every_floor("V-2", '2" V UP&DN', 300.0) + [pipe(5, "V-1-2", '3" V UP&DN', 500.0)]
@@ -124,6 +124,104 @@ class OneRiser(unittest.TestCase):
         rows = every_floor("V-1-2", '2" V UP&DN')
         _g, items, _left, _l = said(rows, [diagram("P-503.00", ["vent"], [drawn("V-1-2", "vent", "5432")])], tens())
         self.assertEqual(items["Vent riser numbers"].qty, 1)
+
+
+class NothingUnreadIsSilent(unittest.TestCase):
+    """A count is exact only when nothing that was not read could be one of its risers."""
+    VENT = "Vent riser numbers"
+
+    def two(self, *more):
+        """P-1 cold water and V-1 vent, each on both drawings; `more`: rows beside them."""
+        return every_floor("P-1", '2" CW UP&DN') + every_floor("V-1", '2" V UP&DN', 300.0) + list(more)
+
+    def sheets(self, *water, **more):
+        d = diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "5432"), *water])
+        d["diagrams"][0].update(more)
+        return [d, diagram("P-503.00", ["vent"], [drawn("V-1", "vent", "5432")])]
+
+    def least(self, items):
+        return {k: next(i for w, i in items.items() if w.startswith(k)).minimum for k in (COLD, self.VENT)}
+
+    def upright(self, n, service=None, **more):
+        """An upright pipe with no tag at all on the plan of a floor."""
+        r = pipe(n, None, "", 700.0)
+        r.update(record_type="pipe_symbols", tag_system=None, system=None, note_lines=[],
+                 symbols=[{"kind": "pipe", "x": 740.0, "y": 50.0, "at_arch": [740.0, 50.0], "system": service, **more}])
+        return r
+
+    def test_with_everything_read_both_are_exact(self):
+        _g, items, left, _look = said(self.two(), self.sheets(), tens())
+        self.assertEqual(self.least(items), {COLD: False, self.VENT: False})
+        self.assertNotIn("missing", left)
+
+    def test_an_upright_pipe_of_no_known_service_leaves_every_count_open_and_is_named_once(self):
+        got, items, left, look = said(self.two(self.upright(3)), self.sheets(), tens())
+        self.assertEqual(sum(got["untagged"].values()), 1)
+        self.assertEqual(self.least(items), {COLD: True, self.VENT: True})
+        self.assertIn("1 pipe without a readable number may be more of them", items[COLD + AT_LEAST].minimum_why)
+        self.assertEqual((left + look).count("no riser number that could be read"), 1)
+        self.assertIn("missing from the counts and the feet", left)
+
+    def test_an_upright_pipe_of_a_known_service_leaves_only_that_count_open(self):
+        # drawn bare, not placed on the architect's plan, or going down with a note beside it: it has no number whichever way it is drawn
+        for more in ({}, {"at_arch": None}, {"note": ['2" V DN']}):
+            with self.subTest(more):
+                got, items, _left, _look = said(self.two(self.upright(3, "vent", **more)), self.sheets(), tens())
+                self.assertEqual(sum(got["untagged"].values()), 1)
+                self.assertEqual(self.least(items), {COLD: False, self.VENT: True})
+
+    def test_a_pipe_of_two_services_leaves_only_those_open(self):
+        row = pipe(3, None, "", 700.0, group_systems=["cold water", "hot water"])
+        row.update(tag_system=None, system=None, note_lines=['2" CW UP&DN', '2" HW UP&DN'])
+        _g, items, _left, look = said(self.two(row), self.sheets(), tens())
+        self.assertEqual(self.least(items), {COLD: True, self.VENT: False})
+        self.assertIn("cold water or hot water 1 (on P-103)", look)
+
+    def test_a_tag_without_a_number_and_a_service_leaves_only_that_count_open(self):
+        _g, items, _left, _look = said(self.two(pipe(3, None, '2" V UP&DN', 700.0)), self.sheets(), tens())
+        self.assertEqual(self.least(items), {COLD: False, self.VENT: True})
+
+    def test_a_number_on_the_diagram_with_no_pipe_is_named(self):
+        for q, why, full in ((drawn("P-7", None, "", why="no size stands at its pipe"), "no pipe tied to it", "no pipe that could be tied to the number"),
+                             (drawn("P-7", "cold water", ""), "no floors that could be read", "no floors that could be read")):
+            _g, items, left, _look = said(self.two(), self.sheets(q), tens())
+            self.assertEqual(self.least(items), {COLD: True, self.VENT: False})
+            self.assertIn("P-7 is on a riser diagram with " + why, items[COLD + AT_LEAST].minimum_why)
+            self.assertIn(f"on the riser diagram (P-501) with {full}: P-7. It may be one more cold water riser", left)
+        # the number of a riser that is counted anyway is no riser more
+        _g, items, left, _look = said(self.two(), self.sheets() + [diagram("P-502.00", ["cold water"], [drawn("P-1", None, "")])], tens())
+        self.assertEqual(self.least(items), {COLD: False, self.VENT: False})
+        self.assertNotIn("no pipe that could be tied", left)
+
+    def test_a_circle_on_the_diagram_that_could_not_be_read_is_named(self):
+        _g, items, left, _look = said(self.two(), self.sheets(unread_tags=[{"read": "P/1?", "services": ["cold water"], "at": [1, 1]}]), tens())
+        self.assertEqual(self.least(items), {COLD: True, self.VENT: False})
+        self.assertIn("on the riser diagram (P-501) could not be read", left)
+
+    def test_a_diagram_with_no_readable_number_is_named(self):
+        for services, vent in ((["cold water"], False), ([], True)):
+            _g, items, left, _look = said(self.two(), self.sheets() + [diagram("P-506.00", services, [], "no floor lines with their names could be read on it")], tens())
+            self.assertEqual(self.least(items), {COLD: True, self.VENT: vent})
+            self.assertIn("(P-506) with no riser number that could be read", left)
+
+    def test_a_tag_on_a_plan_without_a_readable_service_is_named(self):
+        got, items, left, _look = said(self.two(*every_floor("P-7", '2" UP&DN', 700.0)), self.sheets(), tens())
+        self.assertEqual(self.least(items), {COLD: True, self.VENT: True})
+        self.assertIn("P-7 is on a plan with no readable service", items[COLD + AT_LEAST].minimum_why)
+        self.assertEqual(left.count("P-7"), 1)
+
+    def test_a_tag_on_a_plan_with_no_pipe_says_so(self):
+        row = pipe(3, "P-7", '2" V UP&DN', 700.0, status="refused", reason="the arrow points at no pipe circle")
+        _g, items, left, _look = said(self.two(row), self.sheets(), tens())
+        self.assertEqual(self.least(items), {COLD: False, self.VENT: True})
+        self.assertIn("with no pipe that could be tied to the number: P-7", left)
+        self.assertNotIn("no service that could be read", left)
+
+    def test_letters_that_name_the_service_leave_only_that_count_open(self):
+        for r in (rows := every_floor("V-7", '2" UP&DN', 700.0)):
+            r.update(tag_system=None, system=None)
+        _g, items, _left, _look = said(self.two(*rows), self.sheets(), tens())
+        self.assertEqual(self.least(items), {COLD: False, self.VENT: True})
 
 
 #: where the floor lines stand on the made-up diagram, 100 to a storey
@@ -273,12 +371,23 @@ class Feet(unittest.TestCase):
         self.assertIsNone(h["person"])
         self.assertIsNone(T._height(h, "4", "5"))
 
+    def test_a_storey_printed_with_two_heights_is_not_the_one_a_person_entered(self):
+        rows = every_floor("P-1", '2" CW UP&DN')
+        dg = [diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "5432")])]
+        two = tens()
+        two["levels"]["intervals"].append(dict(two["levels"]["intervals"][2], inches=108.0))
+        _g, items, _left, _l = said(rows, dg, two, None, {"inches": 120.0, "by": "Pat Example", "at": None})
+        feet = next(i for i in items.values() if i.unit == "LF")
+        self.assertEqual((feet.qty, dict(feet.floors)), (20.0, {"2": 10.0, "4": 10.0}))
+        self.assertIn("the storey above the 3rd floor is not in it: the drawings print two heights for it (9'-0\" and 10'-0\")", feet.minimum_why)
+        self.assertNotIn("Pat Example", feet.minimum_why)
+
     def test_a_storey_with_no_height_of_its_own_is_said(self):
         rows = every_floor("P-1", '2" CW UP&DN')
         _g, items, _left, _l = said(rows, [diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "5432")])], tens(1, 4))
         feet = next(i for i in items.values() if i.unit == "LF")
         self.assertEqual(feet.qty, 20.0)
-        self.assertIn("no height was found for the storey above the 4th floor", feet.minimum_why)
+        self.assertIn("the storey above the 4th floor is not in it: no height was found for it", feet.minimum_why)
 
 
 class Sizes(unittest.TestCase):
