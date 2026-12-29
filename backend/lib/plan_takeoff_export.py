@@ -494,7 +494,7 @@ def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tag
     unread = [r for r in fam.rows if S._unread(r) and S._row_floor(r) == k] if book.opening else []
     if unread:
         return _no_tag_why(unread, tag, tagged) or "a tag or symbol on this floor could not be read"
-    return "nothing located"
+    return (S._not_once(fam, [tag])[0] if tag and tagged else "") or "nothing located"
 
 
 def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
@@ -517,7 +517,10 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
     if not n:
         q = fam.qty.get(tags[0]) if len(tags) == 1 else None
         return ("nothing located" + (f"; the schedule prints QTY {q}" if q else ""))
+    twice = S._not_once(fam, tags)[0]
     st, q = S._qty_check(fam, tags, n)
+    if twice:
+        return twice + (f". The schedule says {q}" if q is not None else "")
     if st == "disagrees":
         return (f"{n} located against the schedule's QTY {q}: they disagree, "
                 "so neither is stated")
