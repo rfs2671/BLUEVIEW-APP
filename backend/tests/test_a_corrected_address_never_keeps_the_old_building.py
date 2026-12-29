@@ -225,7 +225,7 @@ class WhatTheDrawingsSay(unittest.TestCase):
             self.assertIsNone(self.say(same, texts), same)
 
     def test_which_answers_are_another_place(self):
-        for typed, found, other in (("587 Oak Place, Valley", "8 OAK PLACE, Brooklyn", True), ("9 East 299th Street", "9 WEST 299 STREET", True), ("9 E 299", "9 EAST 299 STREET", False),
+        for typed, found, other in (("58 Oak Place, Valley", "5 OAK PLACE, Brooklyn", True), ("9 East 299th Street", "9 WEST 299 STREET", True), ("9 E 299", "9 EAST 299 STREET", False),
                                     ("123-125 Oak St", "123 OAK STREET", False), ("37-12 73rd St", "3712 73 STREET", False), ("37-12 73rd St", "37 73 STREET", True),
                                     ("12A Oak St", "12 OAK STREET", False), ("200 Lenox Ave", "200 MALCOLM X BOULEVARD", False), ("Oak Street", "9 OAK STREET", False), ("9 Oak St", None, False)):
             self.assertEqual(A.another_place(typed, found), other, (typed, found))
