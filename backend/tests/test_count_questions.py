@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -270,6 +271,65 @@ def printed_world(**kw):
     return recs
 
 
+class PrintBesideATag(unittest.TestCase):
+    """lib.plan_tag_words: what belongs to a tag is harmless only word by known word, and a head only a floor plan's title"""
+    proven, sheet, BASE = TheTextProvesACount.proven, TheTextProvesACount.sheet, TheTextProvesACount.BASE
+    MANY = ("TWO", "PAIR", "(TWO)", "2 REQ'D", "x 2", "QTY. 2", "2", "2 THUS", "BOTH SIDES", "(EXISTING)", "(E)", "EXISTING", "TO BE REMOVED", "TO BE RELOCATED",
+            "BY OTHERS", "FUTURE", "ABOVE", "IN APT ABOVE", "ON FLOOR BELOW", "TYP. EACH APT", "FOR 3 UNITS", "ALTERNATE", "50 CFM x 2", "BEDROOM ABOVE", "7FL",
+            "2X", "1X2", "5A,6A")
+    PLAIN = ("50 CFM", "50CFM", "1500W", "208V", "12X8", "6X6 DN 8X6 UP", "7FL 12X8 UP", "GD", "BEDROOM #2", "BATHROOM", "KITCHEN/LIVING ROOM", "APT # 2B", "UH-2")
+
+    def test_any_word_that_is_not_known_to_be_harmless_takes_the_proof(self):
+        for word in self.MANY:
+            self.assertFalse(self.proven([(400, 212, word, 9)]), "under it: " + word)
+            self.assertFalse(self.proven([(440, 200, word, 9)]), "beside it: " + word)
+        for word in self.PLAIN:
+            self.assertTrue(self.proven([(400, 212, word, 9)] if word != "UH-2" else [(440, 200, word, 9)]), word)
+        self.assertFalse(self.proven([(400, 212, "1500W", 9), (400, 223, "208V", 9), (400, 234, "TWO", 9)]), "on the third line under it")
+        self.assertTrue(self.proven([(400, 300, "TWO", 9)]), "a note that is not beside it")
+
+    def test_the_same_word_drawn_as_lines_that_only_the_picture_has(self):
+        self.assertFalse(self.proven(more=[("TYP", (400.0, 204.0, 420.0, 213.0))]))
+        self.assertTrue(self.proven(more=[("BEDROOM", (400.0, 204.0, 440.0, 213.0))]))
+
+    def test_any_head_that_is_no_floor_plans_title_takes_the_proof(self):
+        for head in ("TYPICAL APT LAYOUT", "DEMOLITION PLAN", "ALTERNATE LAYOUT", "FIRST FLOOR EXISTING PLAN", "2ND FLOOR HVAC PLAN - EAST", "GENERAL NOTES", "OPTION B"):
+            self.assertFalse(self.proven([(600, 600, head, 14)]), head)
+        for head in ("DEMOLITION PLAN", "TYPICAL APT LAYOUT", "MATCH LINE - SEE M-103"):
+            self.assertFalse(self.proven([(600, 600, head, 9)]), "in small letters: " + head)
+        for head in ("2ND FLOOR HVAC PLAN", "5TH, 6TH, 7TH FLOOR", "APT # 2B", "BEDROOM #1", "3", 'SCALE: 1/4" = 1\'-0"'):
+            self.assertTrue(self.proven([(600, 600, head, 14)]), head)
+
+    def test_fuzz_a_line_with_one_unknown_word_never_keeps_the_proof(self):
+        import random
+        import string
+        from lib import plan_tag_words as TW
+        rnd = random.Random(20261228)
+        known = ["50 CFM", "1500W", "12X8", "BEDROOM", "GD", "BATHROOM #2", "208V", "5\u00d8"]
+        doubt = ["TWO", "X2", "(2)", "2", "PAIR", "EACH", "TYP.", "TYPICAL", "REQ'D", "EXISTING", "(E)", "EX.", "FUTURE", "OTHERS", "REMOVE", "RELOCATED", "ABOVE", "SIM.",
+                 "NIC", "N.I.C.", "ALT.", "QTY", "SPARE", "ABANDON", "DEMO", "BOTH", "TWIN", "OPP.", "3 EA", "*", "?", "SEE", "ON", "4X"]
+        for _ in range(4000):
+            bad = rnd.choice(doubt) if rnd.random() < 0.5 else "".join(rnd.choice(string.ascii_uppercase + "()'.*") for _i in range(rnd.randint(3, 9))) + "QZ"
+            ws = [rnd.choice(known) for _i in range(rnd.randint(0, 3))]
+            ws.insert(rnd.randint(0, len(ws)), bad)
+            line = " ".join(ws)
+            if ws[0] in ("BEDROOM", "GD") and bad == "2" or re.search(r"BEDROOM 2|2 BEDROOM", line):
+                continue                                                                      # (a room's own number)
+            self.assertFalse(TW.harmless(line, {"WH-1"}, big=rnd.random() < 0.3), line)
+        for _ in range(500):
+            line = " ".join(rnd.choice(known) for _i in range(rnd.randint(1, 4)))
+            self.assertTrue(TW.harmless(line, {"WH-1"}), line)
+
+    def test_fuzz_the_same_on_drawn_sheets_wherever_the_line_stands(self):
+        import random
+        rnd = random.Random(7)
+        for n in range(40):
+            at = rnd.choice([(400, 212), (400, 191), (396, 213), (402 + 24 + rnd.randint(12, 24), 200), (407, 214)])
+            bad = n % 2 == 0
+            word = rnd.choice(self.MANY if bad else [w for w in self.PLAIN if w != "UH-2"])
+            self.assertEqual(self.proven([(*at, word, rnd.choice((7, 8, 9)))]), not bad, (word, at))
+
+
 class AProvenCountIsNotAsked(unittest.TestCase):
     def out(self, recs):
         m = model(recs)
@@ -359,7 +419,7 @@ class WhatIsAsked(unittest.TestCase):
     def _items(self, sizes):
         return [{"source": "equipment", "track": "filed", "set_label": "the filed set", "trade": "Equipment", "item": "F", "mark": mark,
                  "noun": mark, "found": sum(ns), "says": 99, "base": "b", "against": "the schedule says 99", "scope": "building",
-                 "pages": [{"file_id": "f", "file_hash": "h", "page_number": i + 1, "sheet_number": f"M-{i}", "levels": [f"{i}"],
+                 "pages": [{"file_id": "f", "file_hash": "h", "page_number": i + 1, "sheet_number": f"M-{i}", "levels": [f"Floor {i + 1}"],
                             "boxes": [[10 * k, 5, 10 * k + 4, 9] for k in range(n)]} for i, n in enumerate(ns)]} for mark, ns in sizes.items()]
 
     def test_at_most_six_a_set_the_largest_marks_first_whole_marks_only(self):
@@ -378,7 +438,7 @@ class WhatIsAsked(unittest.TestCase):
         self.assertEqual(sorted(len(u["boxes"]) for u in m["units"]), [3, 4, 5, 6, 7, 8])
 
     def test_marks_whose_own_tags_are_in_doubt_come_first_then_the_schedules_then_the_unconfirmed(self):
-        page = lambda i: {"file_id": "f", "file_hash": "h", "page_number": i, "sheet_number": str(i), "boxes": [[0, 0, 1, 1]], "levels": [str(i)]}  # noqa: E731
+        page = lambda i: {"file_id": "f", "file_hash": "h", "page_number": i, "sheet_number": str(i), "boxes": [[0, 0, 1, 1]], "levels": [f"Floor {i}"]}  # noqa: E731
         one = lambda mark, src, against, found, at: {"source": src, "track": "filed", "mark": mark, "item": mark, "noun": mark, "found": found,  # noqa: E731
                                                      "says": None, "against": against, "pages": [page(i) for i in at]}
         got = nq.questions([one("BIG", nq.PLUMBING, "", 90, [1]), one("EQ", nq.EQUIPMENT, "the schedule says 9", 80, [2]),
@@ -391,6 +451,96 @@ class WhatIsAsked(unittest.TestCase):
         m = nq.questions(items, PID)
         self.assertEqual(m["units"], [])
         self.assertIn("Read the drawings again", m["items"][0]["why_not"])
+
+
+class EachFloorOnce(unittest.TestCase):
+    """a mark's number is a sum over floors: a floor on two sheets is never added twice"""
+    DUCT, PIPE = "FIRST FLOOR HVAC DUCT PLAN", "FIRST FLOOR HVAC PIPING PLAN"
+
+    def go(self, titles, spots, qty="3", say=("yes", "yes")):
+        with patch.dict(TITLES, {"100": titles[0], "105": titles[1]}):
+            recs = world(qty, spots={"100": spots[0], "105": spots[1]})
+        m, a = model(recs), {}
+        for u, s in zip(m["units"], say):
+            a = said(m, a, u, s)
+        return m, nq.apply(X.build(copy.deepcopy(recs), [], {}), m, a), a
+
+    def lines(self, tk):
+        return [(ln.level, ln.qty) for ln in tk.lines if ln.tag == "WH-1"]
+
+    def test_a_duct_plan_and_a_piping_plan_of_one_floor_are_one_question_and_one_number(self):
+        three = SPOTS["100"]
+        for other in (three, [(x + 90, y + 30) for x, y in three]):                              # the plan stands elsewhere on its sheet
+            m, tk, _a = self.go((self.DUCT, self.PIPE), (three, other))
+            self.assertEqual([u["sheet_number"] for u in m["units"]], ["M-100.00"])
+            self.assertIn("The same floor is also on sheet M-105.00: it is counted once, from this sheet.", nq.person_question(m["units"][0], {})["help"])
+            self.assertEqual([q for _l, q in self.lines(tk)], [3.0])
+            self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"], [], "3 on the floor, and the schedule says 3")
+        _m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), qty="4")
+        self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"],
+                         ["WH-1: a person counted 3 on the plans, but the schedule says 4. Ask the engineer which one is right"])
+        _m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), say=())
+        (why,) = [ln.reason for ln in tk.refused if ln.tag == "WH-1"]
+        self.assertIn("M-105.00 shows the same ones as M-100.00", why)
+
+    def refused(self, titles, spots, said_in):
+        m, tk, _a = self.go(titles, spots, qty="9")
+        self.assertEqual([u["sheet_number"] for u in m["units"] if "FIRST" in str(u["sheet_title"])], [])
+        self.assertEqual([ln for ln in tk.lines if ln.tag == "WH-1" and "a person" in ln.check], [])
+        (why,) = [ln.reason for ln in tk.refused if ln.tag == "WH-1"]
+        self.assertIn(said_in, why)
+        self.assertTrue(nq.is_own(why))
+
+    def test_two_sheets_of_a_floor_that_differ_are_not_asked_and_not_added(self):
+        three = SPOTS["100"]
+        why = "the app has floor 1 on sheets M-100.00 and M-105.00, and it cannot tell that they show the same ones"
+        self.refused((self.DUCT, self.PIPE), (three, three[:2]), why)
+        self.refused((self.DUCT, self.PIPE), (three, [(700, 600), (100, 640), (640, 90)]), why)       # as many, at other places
+
+    def test_an_enlarged_plan_or_a_part_beside_the_whole_plan_is_not_asked_and_not_added(self):
+        three = SPOTS["100"]
+        for piece in ("ENLARGED FIRST FLOOR HVAC PLAN", "FIRST FLOOR HVAC PART PLAN", "FIRST FLOOR HVAC PLAN - EAST"):
+            self.refused((self.DUCT, piece), (three, three[:1]), "their numbers are not added")
+            self.refused((self.DUCT, piece), (three, three), "their numbers are not added")           # (two halves may have as many each)
+
+    def test_a_sheet_whose_floor_is_not_known_adds_up_with_nothing(self):
+        p = lambda n, levels, **kw: {"file_id": "f", "file_hash": "h", "file_name": "M.pdf", "page_number": n, "page_id": f"p{n}", "sheet_number": f"M-{n}",  # noqa: E731
+                                     "sheet_title": "1ST FLOOR HVAC PLAN", "boxes": [[10, 10, 20, 20]], "levels": levels, "sure": True, **kw}
+        it = {"source": nq.EQUIPMENT, "track": "filed", "set_label": "S", "trade": "Equipment", "item": FAM, "mark": "WH-1", "noun": "WH-1", "found": 2, "says": 2,
+              "base": "b", "against": "the schedule says 2", "scope": "building", "pages": [p(1, ["Floor 1"]), p(2, ["MECHANICAL PLAN"], sure=False)]}
+        m = nq.questions([it], PID)
+        self.assertEqual([u["sheet_number"] for u in m["units"]], ["M-1"])
+        old = X.Line("Equipment", FAM, "WH-1", "Building", "", None, "ea", "S", "", "", "", "", "they disagree")
+        tk = nq.apply(X.build([], [], {})._replace(lines=[], refused=[old]), m, said(m, {}, m["units"][0], "yes"))
+        self.assertEqual([(ln.level, ln.qty) for ln in tk.lines], [("Floor 1", 1.0)])
+        self.assertTrue(any("cannot tell which floor sheet M-2 shows" in ln.reason and not ln.counted for ln in tk.refused), tk.refused)
+        typical = nq.questions([{**it, "pages": [p(1, ["Floor 5", "Floor 6"]), p(2, ["Floor 6", "Floor 7"])]}], PID)
+        self.assertEqual([u["levels"] for u in typical["units"]], [["Floor 5", "Floor 6"], ["Floor 7"]], "the floor both stand for is counted once")
+
+    def test_an_answer_given_before_a_second_sheet_of_the_floor_came_is_not_added_to_it(self):
+        three = SPOTS["100"]
+        with patch.dict(TITLES, {"100": self.DUCT, "105": "SECOND FLOOR HVAC PLAN"}):
+            before = model(world("9", spots={"100": three, "105": three}))
+        a = {}
+        for u in before["units"]:
+            a = said(before, a, u, "yes")
+        self.assertEqual(len(a), 2)
+        for spots, want in ((three, [3.0]), (three[:2], [])):                                       # the second sheet is read again as the first floor's piping
+            with patch.dict(TITLES, {"100": self.DUCT, "105": self.PIPE}):
+                recs = world("9", spots={"100": three, "105": spots})
+            tk = nq.apply(X.build(copy.deepcopy(recs), [], {}), model(recs), a)
+            self.assertEqual([ln.qty for ln in tk.lines if ln.tag == "WH-1" and "a person" in ln.check], want)
+
+    def test_an_answer_for_one_floor_is_asked_again_when_the_plan_is_read_as_more_floors(self):
+        def of(levels):
+            return nq.questions([{"source": nq.PLUMBING, "track": "filed", "set_label": "S", "trade": "Plumbing", "item": "kitchen sink (KS)", "mark": "KS",
+                                  "noun": "kitchen sink", "found": 2 * len(levels), "says": None, "base": "", "against": "", "scope": "building", "whys": [],
+                                  "pages": [{"file_id": "f", "file_hash": "h", "file_name": "P.pdf", "page_number": 1, "page_id": "p", "sheet_number": "P-102",
+                                             "sheet_title": "t", "boxes": [[10, 10, 20, 20], [50, 50, 60, 60]], "levels": levels}]}], PID)
+        one, more = of(["2nd floor"]), of(["2nd floor", "3rd floor", "4th floor"])
+        a = said(one, {}, one["units"][0], "yes")
+        self.assertEqual(nq.state(of(["Floor 2"])["units"][0], a), ("yes", False), "the same floor in other words")
+        self.assertEqual(nq.state(more["units"][0], a), (None, True))
 
 
 # ── what an answer does ────────────────────────────────────────────────────
@@ -686,6 +836,24 @@ class ThroughTheApp(unittest.TestCase):
         a, b, c = asyncio.run(go())
         self.assertEqual([(x["questions"], x.get("coming")) for x in (a, b)], [([], True)] * 2)
         self.assertEqual((len(c["questions"]), "coming" in c, len(begun)), (2, False, 1), "built once, for everybody who asked")
+
+    def test_when_they_cannot_be_built_the_column_questions_come_and_it_says_so(self):
+        h = Harness()
+        qid = h.questions()[0]["id"]
+
+        async def columns(pid):
+            return {"answers": {}, "units": [{"id": "col_1"}]}
+
+        def broken(*_a):
+            raise RuntimeError("x")
+        with patch.object(server, "_count_model_of", broken), patch.object(server, "_column_inputs", columns), \
+                patch("lib.plan_column_questions.person_question", lambda u, *_a: {"id": u["id"], "answer": None}):
+            r = h.send("admin", "GET", "column-questions")
+            self.assertEqual((r.status_code, len(r.json()["questions"])), (200, 1), r.text[:300])
+            self.assertIn("could not be checked just now", r.json()["unchecked"])
+            self.assertEqual(h.send("admin", "GET", f"column-questions/{qid}/crop").status_code, 503)
+            self.assertEqual(h.send("admin", "POST", f"column-questions/{qid}/answer", json={"answer": "yes", "geometry_hash": "x"}).status_code, 503)
+        self.assertNotIn("unchecked", h.send("admin", "GET", "column-questions").json())
 
     def test_the_end_of_a_reading_builds_them(self):
         seen = []

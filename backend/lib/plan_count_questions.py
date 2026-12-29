@@ -13,7 +13,11 @@ how many the PLAN shows. So each plan is one picture with a numbered ring round 
 
 WHAT AN ANSWER REACHES. Its own plan only: the file's content, the page, the mark and the exact places that had a ring. The
 same page in two drawing sets is one look; another page is another question. When the drawing or the app's places change, the
-old answer is not used and the plan is asked about again (`stale`).
+old answer is not used and the plan is asked about again (`stale`); so it is when the plan is read as being for other floors.
+
+EACH FLOOR ONCE. A mark's number is a sum over floors. A floor that stands on two sheets (a duct plan and a piping plan) is
+asked about on one of them when both show the same ones, and the question says so; when they differ, or one is a part of the
+floor, or the floor of a sheet is not known, nothing of theirs is asked or added, and the takeoff says why.
 
 THE DISAGREEMENT NEVER GOES AWAY. A person's number stands beside what the schedule, the riser diagram or the architect's
 plans say, and that they differ is listed under "Counted, but check" for the engineer.
@@ -83,20 +87,105 @@ def _title_floors(title: Any) -> List[str]:
         return []
 
 
-#: a sheet title that says the sheet is a piece of a floor, or a floor drawn once more at another size
-_PIECE = re.compile(r"\b(?:PART(?:IAL)?|ENLARGED|AREA|ZONE|WING|BLOW ?UP|KEY ?PLAN|DETAILS?|SECTIONS?|RISERS?|DIAGRAMS?)\b", re.I)
-
-
 def _proven(rows: Sequence[Dict[str, Any]], pages: Sequence[Dict[str, Any]], held: Any) -> bool:
     """The plans' own number stands without a person: every counted place is printed as text (plan_text_marks.prove), each
     sheet is a whole floor (or the floors its title names) and no floor is on two sheets. `held`: something else keeps these
     numbers back."""
     if not rows or held or not all((r.get("payload") or {}).get("tag_printed") is True for r in rows):
         return False
-    if any(p.get("mixed") or p.get("lost") or not p.get("sure") or _PIECE.search(str(p.get("sheet_title") or "")) for p in pages):
+    from lib.plan_tag_words import floor_title
+    if any(p.get("mixed") or p.get("lost") or not p.get("sure") or not floor_title(p.get("sheet_title")) for p in pages):
         return False
     lv = [x for p in pages for x in p["levels"]]
     return not any(_same_level(a, b) for i, a in enumerate(lv) for b in lv[:i])
+
+
+# ── each floor once ────────────────────────────────────────────────────────
+
+#: the same thing on two plans of one floor stands this near, once the plans are laid over each other (drawing points)
+SAME_PLACE = 36.0
+
+
+def _floors(p: Dict[str, Any]) -> Optional[frozenset]:
+    """the floors a sheet's count is for, or None when they are not proven"""
+    from lib.plan_sheet_roles import title_levels
+    from lib.plan_takeoff_plain import floor_key
+    if p.get("sure") is False or p.get("mixed"):
+        return None
+    out = set()
+    for lv in p["levels"]:
+        got = title_levels(str(lv)) or [k for k in [floor_key(str(lv))] if k != "Other"]
+        if len(got) != 1:
+            return None
+        out.add(str(got[0]))
+    return frozenset(out) or None
+
+
+def _same_ones(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two plans of one floor show the same things: both are whole floors by their titles, and each place of one is a place of
+    the other, where they stand or (three or more) with one plan moved as a whole. An equal number alone is no proof: the two
+    halves of a floor may have as many each."""
+    from lib.plan_tag_words import floor_title
+    if len(a["boxes"]) != len(b["boxes"]) or not all(floor_title(p.get("sheet_title")) for p in (a, b)):
+        return False
+    pa, pb = [_centre(x) for x in a["boxes"]], [_centre(x) for x in b["boxes"]]
+    mid = lambda ps: (sum(p[0] for p in ps) / len(ps), sum(p[1] for p in ps) / len(ps))  # noqa: E731
+    moves = [(0.0, 0.0)] + ([tuple(u - v for u, v in zip(mid(pb), mid(pa)))] if len(pa) >= 3 else [])
+    for dx, dy in moves:
+        left = list(pb)
+        for x, y in pa:
+            near = min(left, key=lambda q: math.dist(q, (x + dx, y + dy)))
+            if math.dist(near, (x + dx, y + dy)) > SAME_PLACE:
+                break
+            left.remove(near)
+        else:
+            return True
+    return False
+
+
+def _sheet(p: Dict[str, Any]) -> str:
+    return str(p.get("sheet_number") or f"page {p.get('page_number')}")
+
+
+def _each_floor_once(pages: List[Dict[str, Any]]) -> None:
+    """A count is a sum over floors, each floor once. Every page gets the floors it is counted for (`levels`), and one of
+      once      its floors are counted on the sheets named here, which show the same ones
+      not_added why its number is not added to the others and not asked about: its floor is not known, or two sheets of one
+                floor differ"""
+    if len(pages) < 2:
+        return
+    from lib.plan_takeoff_plain import floors_phrase
+    on = {id(p): _floors(p) for p in pages}
+    for p in pages:
+        if on[id(p)] is None:
+            p["not_added"] = (f"Not asked: the app cannot tell which floor sheet {_sheet(p)} shows, so it may be a floor that another sheet shows too. "
+                              "Count it by hand")
+    known = [p for p in pages if on[id(p)]]
+    groups: List[List[Dict[str, Any]]] = []
+    for p in known:                                      # sheets that share a floor, also through a third one
+        touch = [g for g in groups if any(on[id(p)] & on[id(q)] for q in g)]
+        groups = [g for g in groups if not any(g is t for t in touch)] + [[q for g in touch for q in g] + [p]]
+    for g in groups:
+        if len(g) < 2:
+            continue
+        if any(on[id(a)] & on[id(b)] and not _same_ones(a, b) for i, a in enumerate(g) for b in g[:i]):
+            shared = {f for i, a in enumerate(g) for b in g[:i] for f in on[id(a)] & on[id(b)]}
+            why = (f"Not asked: the app has {floors_phrase([f if f.isdigit() else f.capitalize() for f in shared])} on sheets {_and(sorted(map(_sheet, g)))}, and it "
+                   "cannot tell that they show the same ones, so their numbers are not added. Count that floor by hand")
+            for p in g:
+                p["not_added"] = why
+            continue
+        taken: Dict[str, Dict[str, Any]] = {}
+        for p in sorted(g, key=lambda p: (-len(on[id(p)]), str(p.get("sheet_number")), p.get("page_number") or 0)):
+            mine = on[id(p)] - set(taken)
+            for q in g:
+                if q is not p and on[id(q)] & on[id(p)]:
+                    p.setdefault("also", []).append(_sheet(q))
+            if not mine:
+                p["once"] = _and(sorted({_sheet(taken[f]) for f in on[id(p)]}))
+                continue
+            p["levels"] = [lv for lv in p["levels"] if _floors({"levels": [lv]}) & mine]
+            taken.update({f: p for f in mine})
 
 
 def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict]) -> List[Dict[str, Any]]:
@@ -228,6 +317,15 @@ def questions(items: Sequence[Dict[str, Any]], project_id: Any = "") -> Dict[str
             if any(p.get("lost") or not p["boxes"] or not p.get("file_id") or not p.get("file_hash") for p in pages) or not pages:
                 it["why_not"] = "Not asked: the app has no picture of every place"
                 continue
+            _each_floor_once(pages)
+            whys = [p["not_added"] for p in pages if p.get("not_added")]
+            it["why_not"] = ". ".join(dict.fromkeys(whys)) or None
+            again = [p for p in pages if p.get("once")]
+            pages = [p for p in pages if not p.get("once") and not p.get("not_added")]
+            if again:
+                there = _and([f"{_sheet(p)} shows the same ones as {p['once']}" for p in again])
+                it["base"] = f"we found {it['found']} on the plans, but {there}" + (f", and {it['against']}" if it["against"] else "") + ", so no number is given"
+                it["found"] = sum(weigh(p) for p in pages)
             if len(pages) <= left:
                 pick = pages
             elif len(pages) > MAX_ASKED and left == MAX_ASKED:
@@ -237,19 +335,21 @@ def questions(items: Sequence[Dict[str, Any]], project_id: Any = "") -> Dict[str
             left -= len(pick)
             for p in pages:
                 if not any(p is x for x in pick):
-                    it["why_not"] = f"Not asked: the app asks about {MAX_ASKED} plans at most. Count it by hand"
+                    cap = f"Not asked: the app asks about {MAX_ASKED} plans at most. Count it by hand"
+                    it["why_not"] = ". ".join(dict.fromkeys(whys + [cap]))
                     continue
                 at = _boxes(p["boxes"])
                 uid = PREFIX + _sha([str(project_id), it["mark"], str(p["file_hash"]), int(p["page_number"] or 0)], 20)
                 u = units.get(uid)
-                if u is not None and u["boxes"] != at:           # the same page, counted another way in another set: its own look
+                if u is not None and (u["boxes"], u["levels"]) != (at, list(p["levels"])):      # the same page, counted another way in another set: its own look
                     uid = PREFIX + _sha([str(project_id), track, it["mark"], str(p["file_hash"]), int(p["page_number"] or 0)], 20)
                     u = units.get(uid)
                 if u is None:
                     u = units[uid] = {"id": uid, "mark": it["mark"], "noun": it["noun"], "source": it["source"], "boxes": at, "tracks": [],
-                                      "against": it["against"], "levels": list(p["levels"]), "settles": weigh(p),
+                                      "against": it["against"], "levels": list(p["levels"]), "settles": weigh(p), "also": list(p.get("also") or ()),
                                       **{k: p.get(k) for k in ("file_id", "file_hash", "page_number", "page_id", "sheet_number", "sheet_title")}}
-                    u["base_hash"] = _sha([str(p["file_hash"]), int(p["page_number"] or 0), it["mark"], [[round(v) for v in b] for b in at]])
+                    u["base_hash"] = _sha([str(p["file_hash"]), int(p["page_number"] or 0), it["mark"], [[round(v) for v in b] for b in at],
+                                            sorted(_floors(p) or map(str, p["levels"]))])        # (read as more floors later: asked again)
                 u["tracks"].append(track)
                 p["unit"] = uid
     return {"units": list(units.values()), "items": items}
@@ -394,6 +494,7 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                      + (f"The rings are as you left them ({changed}). " if changed and ans is None else "")
                      + f"There {'is 1 ring' if n == 1 else f'are {n} rings'}, each with a number.{drawn} Make the picture bigger and look "
                      f"over the whole plan. If one has no ring, or a ring is round something else, answer No and tap it."
+                     + (f" The same floor is also on sheet{'s' if len(u['also']) > 1 else ''} {_and(u['also'])}: it is counted once, from this sheet." if u.get("also") else "")
                      + (f" This one plan is for {len(u['levels'])} floors, and each floor counts the same." if many else "")),
             "finishes": "A Yes makes this the number for this plan" + (f". It stays listed that {u['against']}." if u["against"] and u["source"] == EQUIPMENT
                                                                         else ", with your name on it."),
@@ -500,7 +601,7 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
                 if n:
                     new.append(Line(it["trade"], it["item"], it["mark"], FLOOR, lv, float(n), "ea", it["set_label"], str(p.get("sheet_number") or ""),
                                     f"{p.get('sheet_number')}: {p.get('file_name') or ''} p{p.get('page_number')}", by, ""))
-        whole = bool(done) and len(done) == len(it["pages"])          # (a mark with no plan to show is never settled)
+        whole = bool(done) and len(done) == sum(not p.get("once") for p in it["pages"])      # (a mark with no plan to show is never settled)
         lines = [ln for ln in lines if not (mine(ln) and any(_same_level(ln.level, x.level) for x in new))] + new
         total = sum(n * len(p["levels"]) for p, _u, n, _a in done)
         on = _and([lv for p, _u, _n, _a in done for lv in p["levels"]])

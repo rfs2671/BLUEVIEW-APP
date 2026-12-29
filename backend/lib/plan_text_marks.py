@@ -135,8 +135,13 @@ _PART = re.compile(r"\b(?:KEY ?PLAN|ENLARGED|PART(?:IAL)? PLAN|BLOW ?UP|LEGEND|S
 _POINTS = re.compile(r"\b(?:SEE|REFER|REFERENCE|PER|AS|IN|ON|WITH|FOR|TO|AND|OF|BY|THE|SHOWN|PROVIDE|INDICATED)\b|[.;,]\s*$", re.I)
 #: a head is lettered this much larger than the tags, or is a line of its own of at most HEAD_WORDS words that is no sentence
 HEAD, HEAD_WORDS = 1.25, 5
-#: one tag for several units: "TYP", "(3)", "x2", "QTY 4" beside, over or under it
-_SEVERAL = re.compile(r"^\W*(?:TYP(?:ICAL)?\W*|\(\d{1,3}\)|X ?\d{1,3}|\d{1,3} ?X|QTY\W*\d*|EACH|TOTAL|OF ?\d*)$", re.I)
+#: a drawing of its own, in letters no larger than the tags: a floor plan's title by the one reader of titles, or it takes the proof
+_DRAWING = re.compile(r"\b(?:PLANS?|LAYOUTS?|DEMOLITION|DEMO|REMOVALS?|ALTERNATES?|OPTIONS?|CONTINUED|CONTINUATION)\b", re.I)
+_MATCH_LINE = re.compile(r"\bMATCH ?LINE\b", re.I)
+#: the same said in letters drawn as lines, which only the picture reader sees: its reads are too rough for a closed list, so
+#: these are the words that are looked for
+_DRAWN_DOUBT = re.compile(r"\bTYP(?:ICAL)?\b|\(\d{1,2}\)|\bX ?\d\b|\bREQ\b|REQ'?D|\bQTY\b|\bEACH\b|\bEXIST|\(E\)|\bREMOVED?\b|\bRELOCATE|\bFUTURE\b|"
+                          r"\bOTHERS\b|\bABOVE\b|\bBELOW\b|\bALTERNATE\b", re.I)
 #: a list of tags (a legend, a schedule): another tag straight over or under this one, this near (in text heights)
 LISTED = 4.0
 #: the letters of one mark on one sheet differ by no more than this; a key plan's are smaller, an enlarged plan's larger
@@ -156,6 +161,24 @@ def _tags_in(read: str) -> set:
 
 def _height(b: Sequence[float]) -> float:
     return min(b[2] - b[0], b[3] - b[1])
+
+
+def _other_drawing(lines: Sequence[Tuple[str, float, Box]], tag_h: float, right_edge: float, tags: Iterable[str]) -> str:
+    """Why this is not a sheet with one floor plan on it, "" when it is: every head in large letters is one floor plan's title
+    or says nothing (lib.plan_tag_words), and no line of its own names another drawing."""
+    from lib.plan_sheet_roles import several_plans
+    from lib.plan_tag_words import floor_title, head_ok
+    tags, plans = set(tags), 0
+    for t, h, b in lines:
+        if (b[0] + b[2]) / 2 > right_edge:
+            continue
+        big = h >= HEAD * tag_h
+        short = len(t.split()) <= HEAD_WORDS and not _POINTS.search(t)
+        if big and floor_title(t):
+            plans += 2 if several_plans(t) else 1
+        elif big and not head_ok(t, tags) or _MATCH_LINE.search(t) or short and _DRAWING.search(t) and not floor_title(t):
+            return f"the sheet also shows: {t[:60]}"
+    return "the sheet shows several plans" if plans > 1 else ""
 
 
 def _lines(words: Sequence[Sequence[Any]]) -> List[Tuple[str, float, float]]:
@@ -229,7 +252,8 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
     Refused, each because the text would otherwise prove too much: a sheet with no text; a sheet that also holds a key plan, a
     legend, a detail, an enlarged or a second plan; a tag printed in a line of words, in pieces, in the title block, twice in
     one place, or where nobody can see it; one read by the picture and not printed; one the picture reads as another tag; one
-    in a list; one lettered at two sizes; one said to stand for several."""
+    in a list; one lettered at two sizes; one with print of its own that is not known to say nothing (lib.plan_tag_words)."""
+    from lib import plan_tag_words as TW
     words = list(getattr(page, "directed_word_boxes", None) or [])
     if not words:
         return {"blind": "the sheet has no text", "printed": {}, "bad": {}}
@@ -249,6 +273,8 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
     for t in _in_pieces(words):
         fail(t, "it is printed in pieces")
     alone: List[Tuple[str, Box]] = []
+    tags = {t for t, _b in good}
+    rest = TW.lines(w for w in words if tuple(float(v) for v in w[1:5]) not in at)
     for t, b in good:
         k, h = plain_tag(t), _height(b)
         across = b[2] - b[0] >= b[3] - b[1]
@@ -268,11 +294,16 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
             o = tuple(float(v) for v in w[1:5])
             if o == b:
                 continue
-            dx, dy = max(o[0] - b[2], b[0] - o[2]), max(o[1] - b[3], b[1] - o[3])
-            if _SEVERAL.match(str(w[0])) and dx <= 1.5 * h and dy <= 1.5 * h:
-                fail(k, "it may stand for several")
+            dy = max(o[1] - b[3], b[1] - o[3])
             if across and _MARK.match(str(w[0]).upper()) and plain_tag(w[0]) != k and abs(o[0] - b[0]) <= 1.0 and 0 <= dy <= LISTED * h:
                 fail(k, "it stands in a list")
+        for line, lh, _o in TW.belongs(b, rest):
+            if not TW.harmless(line, tags, big=lh >= HEAD * h):
+                fail(k, f"print beside it may say something about it: {line[:40]}")
+        near = (b[0] - 3 * h, b[1] - 1.5 * h, b[2] + 3 * h, b[3] + 1.5 * h)
+        for r in reads:
+            if _DRAWN_DOUBT.search(str(r[0])) and r[3][0] < near[2] and r[3][2] > near[0] and r[3][1] < near[3] and r[3][3] > near[1]:
+                fail(k, f"print beside it may say something about it: {str(r[0])[:40]}")
         if not _seen(page, b):
             fail(k, "it cannot be seen")
         on.setdefault(k, []).append(b)
@@ -290,10 +321,10 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
     blind = ""
     if on:
         from lib.plan_plumbing_fixtures import drawing_titles
-        heads = _heads(words, max(_height(b) for bs in on.values() for b in bs), right_edge)
-        if heads:
-            blind = f"the sheet also shows: {heads[0][:60]}"
-        elif len(drawing_titles(words, right_edge)) > 1:
+        tag_h = max(_height(b) for bs in on.values() for b in bs)
+        heads = _heads(words, tag_h, right_edge) + _heads([(r[0], *r[3]) for r in reads if not _tags_in(str(r[0]))], tag_h, right_edge)
+        blind = f"the sheet also shows: {heads[0][:60]}" if heads else _other_drawing(TW.lines(words), tag_h, right_edge, tags)
+        if not blind and len(drawing_titles(words, right_edge)) > 1:
             blind = "the sheet shows several plans"
     return {"blind": blind, "printed": on, "bad": bad}
 

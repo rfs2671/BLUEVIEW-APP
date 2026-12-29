@@ -95987,9 +95987,18 @@ async def _warm_count_questions(project_id: str) -> None:
 
 
 async def _count_inputs(pid: str, wait: Optional[float] = None) -> Optional[dict]:
-    """{"answers", "units", "items"} for the list, the picture and the answer, or None (_count_model_now)."""
-    model = await _count_model_now(str(pid), wait)
+    """{"answers", "units", "items"} for the list, the picture and the answer, or None (_count_model_now). When they cannot be
+    built: none of them, and `failed`; "Is this a column?" comes in the same list and is not lost to it."""
+    try:
+        model = await _count_model_now(str(pid), wait)
+    except Exception:
+        logger.exception("count questions could not be built for %s", pid)
+        return {"answers": {}, "units": [], "items": [], "failed": True}
     return None if model is None else {"answers": await _count_answers(str(pid)), **model}
+
+
+#: said where a picture or an answer needs the counts and they could not be built
+_COUNTS_NOT_CHECKED = "the counts on the plans could not be checked just now. Try again in a moment"
 
 
 async def _count_model(pid: str, key: str) -> dict:
@@ -96022,6 +96031,8 @@ async def _count_page(pid: str, u: dict):
 async def _count_crop(pid: str, question_id: str) -> dict:
     from lib import plan_count_questions as nq
     inp = await _count_inputs(pid)
+    if inp.get("failed"):
+        raise HTTPException(status_code=503, detail=_COUNTS_NOT_CHECKED)
     u = question_links.find(inp["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
@@ -96045,6 +96056,8 @@ async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_
     from lib import plan_count_questions as nq
     from lib.plan_spot_questions import floor_box
     inp = await _count_inputs(pid)
+    if inp.get("failed"):
+        raise HTTPException(status_code=503, detail=_COUNTS_NOT_CHECKED)
     u, answers = question_links.find(inp["units"], question_id), inp["answers"]
     if u is None:
         raise HTTPException(status_code=409, detail="that question is no longer open: the drawings were read again")
@@ -96119,7 +96132,7 @@ async def _column_inputs(pid: str) -> dict:
 async def list_column_questions(project_id: str, current_user=Depends(get_project_admin_user)):
     """"Is this a column?" - one question per place the structural reader could not measure, with who answered what - and
     after them "Does every one have a ring?" (lib.plan_count_questions). `coming`: the latter are still being put together, ask
-    again in a moment; the list never waits for them. Admin and PM/SM only. Read only."""
+    again in a moment; the list never waits for them. `unchecked`: they could not be built just now, and why. Admin and PM/SM only. Read only."""
     from lib import plan_column_questions as cq
     from lib import plan_count_questions as nq
     inp, counts = await asyncio.gather(_column_inputs(str(project_id)), _count_inputs(str(project_id), COUNT_LIST_WAIT_S))
@@ -96128,6 +96141,7 @@ async def list_column_questions(project_id: str, current_user=Depends(get_projec
     out = question_links.linked([cq.person_question(u, inp["answers"], i, of) for i, u in enumerate(us, 1)]
                                 + [nq.person_question(u, counts["answers"], i, of) for i, u in enumerate(ns, len(us) + 1)])
     return {"state": "ready" if out else "none", "questions": out, **({} if counts else {"coming": True}),
+            **({"unchecked": _COUNTS_NOT_CHECKED} if counts and counts.get("failed") else {}),
             "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (cq.YES, cq.NO))}}
 
 

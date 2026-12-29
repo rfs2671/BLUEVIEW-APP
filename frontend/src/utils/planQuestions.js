@@ -153,6 +153,7 @@ export function mergeLists(was, got) {
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
   const [columns, read, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
+  if (columns && columns.unchecked) unchecked = true;                             // (the list came, and says that a part of it could not be checked)
   let layers = read;
   if (got.layers && got.layers.part_unread) {
     if (came.rooms) unchecked = true; else lost = true;
