@@ -29,12 +29,23 @@ ok(M.placeCaption({ what: 'APT 5K BEDROOM #2 on A-104', sheet: 'A-104' }) === 'A
 ok(M.pictureButton(false, 2) === 'See it on the drawing' && M.pictureButton(true, 2) === 'Hide the drawing', 'the button words');
 
 const screen = read('app/projects/[id]/plan-tools.jsx');
-ok(/import DrawingsDisagree from/.test(screen) && /<DrawingsDisagree projectId=\{projectId\} allowed=\{allowed\} again=\{looks\} onCount=\{setDisagreeing\} \/>/.test(screen), 'Takeoff & Model shows the section');
+ok(/import DrawingsDisagree from/.test(screen) && /<DrawingsDisagree projectId=\{projectId\} allowed=\{allowed\} again=\{looks\} onCount=\{countDisagreeing\}/.test(screen), 'Takeoff & Model shows the section');
 const api = read('src/utils/api.js');
 ok(/drawing-disagreements`\);/.test(api) && /drawing-disagreements\/\$\{encodeURIComponent\(key\)\}\/\$\{n\}\/crop/.test(api), 'both calls are in the API');
 const comp = read('src/components/DrawingsDisagree.jsx');
 ok(/See it on the drawing|pictureButton/.test(comp) && /drawingDisagreementCrop/.test(comp), 'the component fetches the picture of each place');
 ok(!/\b(rows?|stored|glyph|track|basis)\b/i.test(M.sectionIntro({ state: 'found' }) + M.comparedLine(data)), 'no jargon in the section\'s own words');
 
+// ── the same three answers as in the problems list (backend lib/plan_place_answers.py) ──
+ok(/drawing-disagreements\/answers/.test(comp) && /<AnswerBox /.test(comp) && /<SaidStrip /.test(comp) && /<ToldLine /.test(comp), 'each place takes the three answers, Undo, and says who was first');
+const sleeve = read('src/components/SleeveDrawing.jsx');
+ok(/decide-answers/.test(sleeve) && /<AnswerBox /.test(sleeve) && /view="decide"/.test(sleeve), 'so does what an engineer must decide, each with its own picture');
+ok(/`An engineer must decide \(\$\{doc\.decide\.length\}\)`/.test(sleeve) && /all \|\| far \? doc\.decide : few/.test(sleeve), 'the count and the list of the engineer are the whole list, whatever was answered');
+ok(!/decide\.filter/.test(sleeve) && !/list\.filter/.test(comp), 'no answered line is taken away');
+const { pictureRoom } = loadEsm('src/utils/problemAnswers.js');
+for (const [h, words, n] of [[844, 110, 1], [844, 110, 2], [844, 190, 2], [740, 110, 1], [667, 84, 1]]) {
+  const used = 68 + 252 + 84 + words + n * (pictureRoom(h, words, n) + 32);
+  ok(used <= h, `a phone ${h} high shows the words (${words}), ${n} picture${n > 1 ? 's' : ''} and the three answers together (${used})`);
+}
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

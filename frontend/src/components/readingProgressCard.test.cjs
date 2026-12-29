@@ -32,6 +32,7 @@ const STUBS = {
   'expo-router': { useLocalSearchParams: () => ({ id: 'p1' }), useRouter: () => ({ push: (to) => went.push(to) }) },
   'lucide-react-native': { AlertTriangle: () => null, Check: () => null, Upload: () => null },
   './GlassCard': { GlassCard: ({ children }) => React.createElement('section', null, children) },
+  './FilesLeftOut': { __esModule: true, default: () => null },         // its words: src/utils/projectAddress.test.cjs
   './PlanUI': { IconTile: ({ children }) => children('c'), PlanButton: (props) => { buttons.push(props); return React.createElement('button', null, props.title); } },
   '../context/ThemeContext': { useTheme: () => ({ colors }) },
   '../styles/theme': { spacing: { xs: 4, sm: 8, md: 16, lg: 24 } },

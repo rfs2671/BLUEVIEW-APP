@@ -301,6 +301,15 @@ for (const rel of [NATIVE, WEB]) {
         .includes('token=SESSION'),
      'the authenticated proxy path still carries its token');
 }
+// Every download of the plan screens goes by the signed link or by a header: no screen puts a session token in an address.
+{
+  const root = path.join(__dirname, '..', '..');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const code = (f) => fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+  const files = ['app', 'src'].flatMap((d) => walk(path.join(root, d))).filter((f) => /\.jsx?$/.test(f) && path.basename(f) !== 'pdfSrc.js');
+  const bad = files.filter((f) => /[?&]token=|authorizedPdfUrl/.test(code(f)));
+  ok(files.length > 200 && bad.length === 0, `no screen or helper builds an address with a session token (${bad.map((f) => path.basename(f)).join(', ')})`);
+}
 
 console.log(`\n  ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

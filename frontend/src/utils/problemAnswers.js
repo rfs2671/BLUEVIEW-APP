@@ -209,3 +209,8 @@ export function toldTogether(told) {
   for (const t of told || []) by.set(t.words, [...(by.get(t.words) || []), t.id]);
   return [...by].map(([words, ids]) => ({ id: ids[0], ids, words: ids.length > 1 ? `${ids.length} places: ${words}` : words }));
 }
+
+/** How high the pictures of a line may be, so that its words, its pictures and the three answers are on a phone's screen together. `words`: how high what stands
+ *  over them came out; `n`: how many pictures, each with a line of words over it. */
+const OVER_AND_ANSWERS = 68 + 252 + 84;       // Back and the page's name; "What is it?" and three buttons; the edges and the room between
+export const pictureRoom = (height, words, n) => Math.max(84, Math.min(230, Math.floor((height - OVER_AND_ANSWERS - words) / Math.max(1, n)) - 32));

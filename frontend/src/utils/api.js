@@ -710,6 +710,21 @@ export const projectsAPI = {
     return response.data;
   },
 
+  // A CORRECTED ADDRESS (backend lib/project_address.py): what the city has for it, nothing saved; then the save, with what was shown
+  lookUpAddress: async (projectId, address) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/address/look-up`, { address }, { timeout: 30000 });
+    return response.data;
+  },
+  saveAddress: async (projectId, address, seen) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/address`, { address, seen }, { timeout: 60000 });
+    return response.data;
+  },
+  // { drawings, project, may_edit }: the drawings clearly print another address; else both null
+  drawingsAddress: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-address`);
+    return response.data;
+  },
+
   updateReportSettings: async (projectId, settingsData) => {
     const response = await apiClient.put(`/api/projects/${projectId}/report-settings`, settingsData);
     return response.data;
@@ -2312,9 +2327,9 @@ export const planToolsAPI = {
     return response.data;
   },
   // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no' | 'riser' (the size a question asks about, on its riser diagram). { image: 'data:image/png;base64,...', width, height, pages, title }
-  sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false } = {}) => {
+  sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false, line } = {}) => {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
-      { params: { view, page, large, ...(set ? { set } : {}) }, timeout: 120000 });
+      { params: { view, page, large, ...(set ? { set } : {}), ...(line ? { line } : {}) }, timeout: 120000 });
     return response.data;
   },
   // how many inches larger than the pipe the hole is, for the whole job; null = back to the drawings' own rule
@@ -2359,6 +2374,11 @@ export const planToolsAPI = {
   // What this screen is sending: { files: [{ name, size, sent, over }], read_after } (src/utils/setSending.js)
   setRunSending: async (projectId, body) => {
     const response = await apiClient.post(`/api/projects/${projectId}/plan-set-run/sending`, body, { timeout: 15000 });
+    return response.data;
+  },
+  // A file that was sent and never arrived is not needed, or is after all (`undo`). { run }
+  leaveOutFile: async (projectId, name, undo) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/plan-set-run/left-out`, { name, undo: !!undo });
     return response.data;
   },
   // Starts the plan reading (about an hour). { started, reason? }
@@ -2505,6 +2525,13 @@ export const planToolsAPI = {
     const { items, answer, note, undo } = press;
     const response = await apiClient.post(`/api/projects/${projectId}/plan-clash/answers`,
       { items: items.map(({ id, shown, rev }) => ({ id, shown, rev })), answer: answer || null, undo: !!undo, ...(note != null ? { note } : {}) }, { timeout: 30000 });
+    return response.data;
+  },
+  // The same of a place where the drawings disagree, and of what an engineer must decide on a floor of the sleeve drawing (backend lib/plan_place_answers.py).
+  placeAnswer: async (projectId, path, press, params) => {
+    const { items, answer, note, undo } = press;
+    const response = await apiClient.post(`/api/projects/${projectId}/${path}`,
+      { items: items.map(({ id, shown, rev }) => ({ id, shown, rev })), answer: answer || null, undo: !!undo, ...(note != null ? { note } : {}) }, { params, timeout: 60000 });
     return response.data;
   },
   // What a hatching on the structural drawings means: one question for all the places that have it (src/utils/hatchQuestions.js).

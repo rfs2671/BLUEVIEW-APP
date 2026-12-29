@@ -23,6 +23,7 @@ import ModelViewer from '../../../src/components/ModelViewer';
 import { sayPageIsUp } from '../../../src/utils/buildingInApp';
 import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
 import { learnFloors } from '../../../src/components/modelViewerWords';
+import { lookEvery, oneQuestion } from '../../../src/utils/lookEvery';
 import { backOr } from '../../../src/utils/goBack';
 import { useBackStep } from '../../../src/hooks/useBackStep';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
@@ -40,6 +41,7 @@ import { USUAL_LINE, apartUsual, usualWords } from '../../../src/utils/usuallyFi
 import { CHOICES, answeredItems, isAnswered, keepSpot, nextAfter, openItems, openOrder, saidLine, spotOf, tally, toCheckWords, toldTogether } from '../../../src/utils/problemAnswers';
 import { afterWords, hatchFor, normalizeHatch } from '../../../src/utils/hatchQuestions';
 import ReadingProgress from '../../../src/components/ReadingProgress';
+import DrawingsAddressLine from '../../../src/components/DrawingsAddressLine';
 import useSetRun from '../../../src/hooks/useSetRun';
 import { partWhen } from '../../../src/utils/readingProgress';
 import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
@@ -107,7 +109,7 @@ function usePart(load, online, keep) {
   // `after` (optional): ask again, once this has settled. Until the new answer is here the screen says it is being checked.
   // `quiet`: a look by itself, while the page is open. One that fails now and then changes nothing on the screen.
   const misses = useRef(0);
-  const run = useCallback(async ({ after = null, quiet = false } = {}) => {
+  const [run] = useState(() => oneQuestion(async ({ after = null, quiet = false } = {}) => {
     const n = (seq.current += 1);
     if (after) {
       setPart(showAgain);
@@ -140,7 +142,7 @@ function usePart(load, online, keep) {
       await last;                       // no connection: what is kept here is shown, with its date
       if (n === seq.current) setPart((p) => (key && (!ok || (p.raw && ok(p.raw))) ? showFailed(p, state) : { loadState: state, data: null }));
     }
-  }, []);
+  }));
   // `load` changes when the account arrives (a signed-in user is not known on the first render).
   useEffect(() => { run(); }, [run, load]);
   // Back online: whatever failed for want of a connection tries again.
@@ -205,8 +207,7 @@ function useFollow(part, goingOn, look) {
   const on = goingOn || (was && ['failed', 'offline'].includes(part.loadState));
   useEffect(() => {
     if (!on) return undefined;
-    const t = setInterval(look, 10000);
-    return () => clearInterval(t);
+    return lookEvery(look, 10000);
   }, [on, look]);
 }
 
@@ -400,7 +401,7 @@ function MenuRow({ icon, title, status, warn, onPress, colors, first, chosen }) 
         <IconTile size={48} tone={warn ? 'warn' : undefined}>{icon}</IconTile>
         <View style={styles.menuWords}>
           <Text style={[styles.menuTitle, { color: colors.text.primary }]}>{title}</Text>
-          {status ? <Text numberOfLines={chosen === undefined ? 2 : 3} style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
+          {status ? <Text style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
         </View>
         <ChevronRight size={26} color={colors.text.secondary} />
       </Pressable>
@@ -1361,6 +1362,8 @@ export default function ProjectPlanToolsScreen() {
   const openCard = isDesktop ? picked || opensItself : picked !== undefined ? picked : opensItself;
   const section = isDesktop ? null : openCard;
   const [disagreeing, setDisagreeing] = useState(0);
+  const [disagreeSaid, setDisagreeSaid] = useState(0);
+  const countDisagreeing = useCallback((places, answered = 0) => { setDisagreeing(places); setDisagreeSaid(answered); }, []);
   useEffect(() => {
     if (bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
   }, [openCard, isDesktop]);
@@ -1589,7 +1592,7 @@ export default function ProjectPlanToolsScreen() {
                  icon={<PencilRuler size={26} color={colors.primary} />}>
         {sleeves.status === 'not_asked' ? <SleeveAsk projectId={projectId} data={sleeves} online={isOnline} onAsked={reloadSleeves} /> : <SleeveDrawing key={String(sleeves.set)} projectId={projectId} data={sleeves} set={sleeves.set} online={isOnline}
                        from={choices.length > 1 ? trackLabel(sleeves.set) : ''}
-                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} />}
+                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} who={who} onShow={showInView} />}
       </OpenPanel>
     </View>
   ) : null;
@@ -1692,7 +1695,7 @@ export default function ProjectPlanToolsScreen() {
             ) : null;
   const nextStep = (
     <>
-            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} /> : null}
+            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} mayLeaveOut={mayRun} onChanged={setRun.again} /> : null}
             {showHero ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && officeText(reading.technical)
@@ -1706,6 +1709,7 @@ export default function ProjectPlanToolsScreen() {
               why={!mayRun ? 'Ask a company admin to update from drawings.' : update.why} />
             <DrawingsChanged sentence={unchecked && isOnline ? 'The app could not check if the drawings changed.' : ''}
               buttonLabel="Check again" onPress={reloadAll} />
+            {isOnline && !setRun.live && projectRes.loadState === 'ok' ? <DrawingsAddressLine project={projectRes.data} onChanged={() => reloadProject()} /> : null}
     </>
   );
   const questionsBox = hero.kind === 'ready' && !(setRun.live && run.step === 'questions') ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={looks} /> : null;
@@ -1753,7 +1757,7 @@ export default function ProjectPlanToolsScreen() {
         <MenuRow chosen={at('sleeves')} colors={colors} title="Sleeve drawing" status={firstSentence(cardS.badge)} warn={cardS.tone === 'warn' || cardS.tone === 'stop'}
                  icon={(c) => <PencilRuler size={24} color={c} />} onPress={toSection('sleeves')} />
         {disagreeing ? (
-          <MenuRow chosen={at('disagree')} colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? `${disagreeing} to look at` : 'Not compared yet'}
+          <MenuRow chosen={at('disagree')} colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? toCheckWords({ open: disagreeing - disagreeSaid, answered: disagreeSaid }) || `${disagreeing} to look at` : 'Not compared yet'}
                    icon={(c) => <FileWarning size={24} color={c} />} onPress={toSection('disagree')} />) : null}
         <MenuRow chosen={at('files')} colors={colors} title="Drawing files" warn={filesWarn}
                  status={missing.gaps ? 'Some drawings are not in the numbers' : needsLooking(filesPart.data) ? 'Some need a look'
@@ -1803,7 +1807,7 @@ export default function ProjectPlanToolsScreen() {
       {phoneFiles}
       {drawn && hero.kind === 'ready' && !alone ? (
         <View style={page === 'disagree' ? null : styles.hidden}>
-          <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} onCount={setDisagreeing} />
+          <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} onCount={countDisagreeing} who={who} online={isOnline} onShow={showInView} />
         </View>
       ) : null}
     </>

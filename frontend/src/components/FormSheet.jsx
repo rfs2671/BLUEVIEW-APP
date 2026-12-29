@@ -338,11 +338,11 @@ function buildStyles(colors, isDark) {
       color: colors.text.muted,
       marginTop: spacing.xs,
     },
-    // 44 square at minimum, because this is the exit and it is being tapped
+    // 48 square, because this is the exit and it is being tapped
     // with a gloved thumb on a phone held at a jobsite.
     headerClose: {
-      width: 44,
-      height: 44,
+      width: 48,
+      height: 48,
       alignItems: 'center',
       justifyContent: 'center',
       marginTop: -spacing.sm,

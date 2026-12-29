@@ -110,6 +110,16 @@ export function cadenceStatus(periods, logType, todayStatus) {
 }
 
 /**
+ * Is a log that is owed to EACH worker still owed to one of them? Filing one orientation today does not finish it for the
+ * next man, and the line under the tile says so. The badge then says "Due" too: "Due" beside "Done" was two answers on one
+ * card. A log of one day (`period_start`) is finished by being filed.
+ */
+export function stillOwed(periods, logType) {
+  const row = periodFor(periods, logType);
+  return !!row && row.frequency === 'as_needed' && row.satisfied === false && !row.period_start;
+}
+
+/**
  * The line under a weekly tile, or null.
  *
  * NAMES THE MEN WHEN THE WEEKEND RE-OPENED IT. "Due again" tells a CP to give a
@@ -190,5 +200,6 @@ export default {
   periodFor,
   periodSatisfied,
   cadenceStatus,
+  stillOwed,
   cadenceLabel,
 };

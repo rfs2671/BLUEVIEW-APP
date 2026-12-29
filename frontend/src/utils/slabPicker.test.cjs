@@ -32,6 +32,8 @@ assert.deepStrictEqual(P.prefillParts(10), { whole: 10, frac: 0 });
 assert.deepStrictEqual(P.prefillParts(10.75), { whole: 10, frac: 0.75 });
 for (const bad of [8.625, 8.1, 3.75, 36.25, 40, 0, -8, null, undefined, '', 'x', NaN]) assert.deepStrictEqual(P.prefillParts(bad), { whole: null, frac: 0 }, String(bad));
 assert.ok(fs.readFileSync(path.join(__dirname, '..', 'components', 'ThicknessPicker.jsx'), 'utf8').includes('prefillParts(prefill)'));
+// the list behind it is asked for again while a person chooses, and brings the same figure in a new object: what was tapped stays
+assert.ok(/\}, \[visible, floor\]\);/.test(fs.readFileSync(path.join(__dirname, '..', 'components', 'ThicknessPicker.jsx'), 'utf8')), 'the picker starts again under the finger');
 // the server accepts exactly what the picker sends
 const server = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'backend', 'lib', 'plan_deck_height.py'), 'utf8');
 assert.ok(server.includes('ENTERED_MIN') && /ENTERED_MIN, ENTERED_MAX = 4, 36/.test(server), 'the server range differs from the picker');
