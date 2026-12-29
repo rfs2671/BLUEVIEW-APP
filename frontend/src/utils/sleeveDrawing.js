@@ -140,6 +140,19 @@ export function ruleLine(rule) {
 
 // ── the pipes of a riser that stand too near one another ─────────────────────
 export const SPREAD_MARK = 'SUGGESTED, NOT ON THE PLANS';
+/** What a question about the whole set is about, for the line that says which answers are waited for. */
+const HELPS = {
+  hole_rule: 'how much larger than the pipe the hole is',
+  riser_corner: 'the size in the corner between a riser and its branch',
+  row_order: 'whether the pipes stand in the order of the note',
+  row_pattern: 'whether the pipes of the other risers stand the same way',
+};
+/** "Answer this first: ..." : the open questions that can give the missing sizes, each with the floor that asks it; '' when there is none. */
+export function helpsLine(helps) {
+  const w = (helps || []).filter((h) => HELPS[h.id]).map((h) => `${HELPS[h.id]}${h.floor ? ` (asked on the ${h.floor})` : ''}`);
+  if (!w.length) return '';
+  return `${w.length === 1 ? 'The answer to this question' : 'The answers to these questions'} can give the missing sizes, and then the app can try: ${w.join('; ')}.`;
+}
 /** The box with the button: null when there is nothing to spread, or no hole has a size yet. { title, text, button, on } */
 export function spreadBox(data) {
   const s = data && data.spread;
@@ -148,7 +161,7 @@ export function spreadBox(data) {
   const at = `${n(s.risers, 'riser')} on ${n(s.floors, 'floor')}`;
   if (!s.on && !s.sleeves) {
     return { on: false, title: 'Pipes drawn too close together', button: '',
-      text: `At ${at} the plans draw the pipes closer than their holes fit. The app cannot show them moved apart yet: a pipe of each riser has no size, or there is no room for it. If there are questions about sizes below, answering them can help.` };
+      text: `At ${at} the plans draw the pipes closer than their holes fit. The app cannot show them moved apart yet: at each of them a pipe has no size, or there is no room. ${helpsLine(s.helps)}`.trim() };
   }
   if (!s.on) {
     return { on: false, title: 'Pipes drawn too close together', button: 'Show a suggested spread',
