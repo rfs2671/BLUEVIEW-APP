@@ -24,6 +24,8 @@ import { stairsSay } from './modelViewerStairWords';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
+import { sayWalking } from '../utils/buildingInApp';
+import { useBackStep } from '../hooks/useBackStep';
 import { SIGHT_MS, besideOf, inSight, moveFor, sideWidth, sizeChanged, standingAt } from './modelViewerSight';
 import { readModelFile, readWithLoader } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
@@ -304,6 +306,9 @@ const ModelViewer = forwardRef(function ModelViewer(
     if (why === 'none') setTapped('There is no place to stand on in this building yet: no walls were read.');
     else if (hostRef.current) { try { hostRef.current.focus({ preventScroll: true }); } catch (_e) { /* nothing had the keys */ } setKeyed(false); }
   }, []);
+  // Back leaves the walk, not the page: in a browser by itself, in the phone app the app is told that there is something to leave.
+  useBackStep(walking, endWalk);
+  useEffect(() => { if (!walking) return undefined; sayWalking(true); return () => sayWalking(false); }, [walking]);
   // Closed while somebody walks in it: the walk is over. A phone that took the picture back in the meantime gets it made again when it is looked at.
   useEffect(() => { if (!active) setWalking(false); }, [active]);
   useEffect(() => {

@@ -66,3 +66,10 @@ export function askForSignIn(then) {
 export function sayPageIsUp() {
   try { if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'building-page' })); } catch (_e) { /* a browser */ }
 }
+
+export const WALKING = 'building-walk';
+
+/** On the page's side: somebody is walking through the building, or has left it. The app's Back button then leaves the walk first. */
+export function sayWalking(on) {
+  try { if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({ type: WALKING, on: !!on })); } catch (_e) { /* a browser */ }
+}
