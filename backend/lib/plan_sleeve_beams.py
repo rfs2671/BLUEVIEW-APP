@@ -74,24 +74,25 @@ def _lines(drawings: Sequence[dict]) -> Tuple[List[dict], List[dict]]:
     return out
 
 
-def marks(boxes: Sequence[tuple]) -> List[Tuple[str, float, float, bool]]:
-    """[(mark, x, y, whether it is written up the page)]"""
+def marks(boxes: Sequence[tuple], named=None) -> List[Tuple[str, float, float, bool]]:
+    """[(mark, x, y, whether it is written up the page)]. `named(text)`: what a mark is, for a sheet whose schedule lists them."""
     out = []
     for b in boxes:
         t = re.sub(r"\s+", "", str(b[0]).upper()).strip("().,")
-        if MARK.match(t) and _BM.search(t):
+        if named(t) if named else MARK.match(t) and _BM.search(t):
             out.append((t, (b[1] + b[3]) / 2, (b[2] + b[4]) / 2, str(b[5] if len(b) > 5 else "ltr") in ("btt", "ttb")))
     return out
 
 
-def read_beams(page, ppi: Optional[float], members: Sequence[Sequence[Sequence[float]]] = ()) -> Dict[str, Any]:
-    """{"beams": [{"mark", "polygon_s", "width_in"}], "unread": [marks the sheet prints whose lines were not read]}. `members`: the outlines the structural
+def read_beams(page, ppi: Optional[float], members: Sequence[Sequence[Sequence[float]]] = (), named=None) -> Dict[str, Any]:
+    """{"beams": [{"mark", "polygon_s", "width_in", "ends_apart": how far apart its two lines end at either end}], "unread": [marks the sheet prints whose lines were not
+    read], "missed": [each such place: (mark, x, y)]}. `members`: the outlines the structural
     pass read on this page. A mark of which one place was read and that stands again far outside them all is a row of a schedule."""
-    got = marks(page.directed_word_boxes)
+    got = marks(page.directed_word_boxes, named)
     if not got:
-        return {"beams": [], "unread": []}
+        return {"beams": [], "unread": [], "missed": []}
     if not ppi:
-        return {"beams": [], "unread": sorted({m[0] for m in got})}
+        return {"beams": [], "unread": sorted({m[0] for m in got}), "missed": [m[:3] for m in got]}
     broken, whole = _lines(page.drawings)
     beams: List[Dict[str, Any]] = []
     missed: List[Tuple[str, float, float]] = []
@@ -133,16 +134,18 @@ def read_beams(page, ppi: Optional[float], members: Sequence[Sequence[Sequence[f
         u = p["u"]
         poly = [[round(s * u[0] - o * u[1], 2), round(s * u[1] + o * u[0], 2)] for s, o in ((end[0], p["off"]), (end[1], p["off"]), (end[1], q["off"]), (end[0], q["off"]))]
         if not any(m["mark"] == name and max(min(math.dist(c, d) for d in poly) for c in m["polygon_s"]) <= 2.0 for m in beams):
-            beams.append({"mark": name, "polygon_s": poly, "width_in": round(w / ppi, 1)})
+            beams.append({"mark": name, "polygon_s": poly, "width_in": round(w / ppi, 1),
+                          "ends_apart": None if q in whole else (abs(p["a"] - q["a"]), abs(p["b"] - q["b"]))})
     read = {m["mark"] for m in beams}
     on = [p for q in members for p in q] + [p for m in beams for p in m["polygon_s"]]
-    unread = set()
+    unread, places = set(), []
     for name, x, y in missed:
         xs, ys = [p[0] for p in on] or [x], [p[1] for p in on] or [y]
         px, py = 0.04 * (max(xs) - min(xs)) + 20, 0.04 * (max(ys) - min(ys)) + 20
         if name not in read or min(xs) - px <= x <= max(xs) + px and min(ys) - py <= y <= max(ys) + py:
             unread.add(name)
-    return {"beams": beams, "unread": sorted(unread)}
+            places.append((name, x, y))
+    return {"beams": beams, "unread": sorted(unread), "missed": places}
 
 
 def _ends(p: dict, q: dict) -> Tuple[float, float]:

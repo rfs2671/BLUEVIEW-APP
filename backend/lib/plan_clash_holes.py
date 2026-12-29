@@ -364,7 +364,7 @@ def read_floors(ctx: M.Ctx, track: Any, bad: Optional[Dict[str, List[Optional[st
 
 # ── one sheet on another, by the members both draw ──────────────────────────────────────────────────────
 
-def shift_between(a: Sequence[tuple], b: Sequence[tuple]) -> Optional[Dict[str, Any]]:
+def shift_between(a: Sequence[tuple], b: Sequence[tuple], share: float = ANCHOR_SHARE, rival: float = 0.75) -> Optional[Dict[str, Any]]:
     """How far the plan of `b` is shifted from the plan of `a` (in), from the columns and walls both draw at the same size:
     {"dx", "dy", "err", "n"}. None unless most of the shorter list agrees on ONE shift (a regular column grid agrees with itself one
     bay over: a second shift nearly as good is no proof)."""
@@ -387,12 +387,12 @@ def shift_between(a: Sequence[tuple], b: Sequence[tuple]) -> Optional[Dict[str, 
             if int(m.sum()) > n:
                 best, n = m, int(m.sum())
     small = min(len(a), len(b))
-    if best is None or n < ANCHOR_MIN or n < ANCHOR_SHARE * small:
+    if best is None or n < ANCHOR_MIN or n < share * small:
         return None
     mean = P[best].mean(0)
     away = np.hypot(*(P - mean).T) > 3 * ANCHOR_IN
     second = max((int((away & near(i)).sum()) for c in ranked[:60] for i in cells[c][:1] if away[i]), default=0)
-    if second > 0.75 * n:
+    if second > rival * n:
         return None
     return {"dx": float(mean[0]), "dy": float(mean[1]), "err": float(np.hypot(*(P[best] - mean).T).max()), "n": n}
 

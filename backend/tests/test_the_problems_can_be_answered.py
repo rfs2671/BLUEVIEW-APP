@@ -287,6 +287,20 @@ def test_after_a_change_of_the_drawing_the_place_is_open_again_and_says_what_was
     assert [h["answer"] for h in db[A.COLLECTION].docs[0]["history"]] == ["not_a_problem", "ask_engineer"]
 
 
+@pytest.mark.parametrize("status", ["flag", "within_tolerance"])
+def test_not_a_problem_said_of_an_area_nobody_could_name_is_asked_again_once_it_has_a_name(status):
+    db = db_with(X.unread(300, 300))
+    j = seen(db)
+    assert ask(db, ("admin", "POST", SAY, tap(j, 0)))[0].status_code == 200
+    # the next reading knows what stands there: a beam, and a pipe in it
+    read_again(db, X.item(1, "1 waste pipe drawn in a concrete beam", 300, 300, status=status))
+    j2 = seen(db)
+    beam, = [p for p in places(j2) if "beam" in p["title"]]
+    assert not (j2["answers"].get(beam["id"]) or {}).get("answer"), "the old answer was used for the beam"
+    assert beam["engineer"] is True
+    assert [o["words"] for o in j2["answers_kept"]] == ["Not a problem"], "what was said of the area is kept, beside the list"
+
+
 def test_an_answer_whose_place_left_the_list_is_kept_and_said():
     db = db_with(*X.FEW)
     ask(db, ("admin", "POST", SAY, tap(seen(db), 0)))
