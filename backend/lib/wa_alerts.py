@@ -708,9 +708,15 @@ def source_line(kind: str, rec: Dict[str, Any]) -> str:
     return f"Source: {src}" + (f" · {link}" if link else "")
 
 
+#: Under a NEW violation or stop-work order the city published late (the sync
+#: stamps `posted_late`), whoever wrote the line above it.
+LATE_POST_LINES = ("Posted late by the city.", "Publicado tarde por la ciudad.")
+
+
 def alert_message(kind: str, rec: Dict[str, Any], *, address: str,
                   what: str) -> str:
-    return "\n".join([f"{ICON.get(kind, ORANGE)} {address}", what,
+    late = LATE_POST_LINES if kind in ("violation", "swo") and rec.get("posted_late") else ()
+    return "\n".join([f"{ICON.get(kind, ORANGE)} {address}", what, *late,
                       record_line(kind, rec), source_line(kind, rec)])
 
 

@@ -47148,7 +47148,6 @@ async def nightly_dob_scan():
     permit severity/next_action from those records.
     """
     logger.info("🏗️ DOB nightly scan starting...")
-    await _retry_owed_dob_alerts()
  
     projects = await db.projects.find(
         await unattended_project_filter({
@@ -47171,6 +47170,10 @@ async def nightly_dob_scan():
             total_new += len(new_logs)
         except Exception as e:
             logger.error(f"DOB scan error for project {project.get('name')}: {e}")
+
+    # AFTER the records are read again: an order lifted since the failed try is
+    # known by now, and its old alert is dropped instead of sent.
+    await _retry_owed_dob_alerts()
  
     logger.info(f"🏗️ DOB nightly scan complete: {len(projects)} projects scanned, {total_new} new records")
     # Check for expiring permits across all projects. Reads and writes

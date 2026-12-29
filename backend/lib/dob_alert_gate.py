@@ -386,9 +386,6 @@ def posted_late_now(rec: Dict[str, Any], today: date) -> bool:
                 and (today - seen).days <= NEW_RECORD_MAX_AGE_DAYS)
 
 
-LATE_POST_LINES = ("Posted late by the city.", "Publicado tarde por la ciudad.")
-
-
 def gc_refusal(item: Dict[str, Any], today: date) -> Optional[str]:
     """Why a group alert item must not post, or None when it may."""
     kind, rec = item.get("kind"), item.get("rec") or {}

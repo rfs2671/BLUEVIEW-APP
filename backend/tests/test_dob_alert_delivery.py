@@ -138,6 +138,23 @@ class AFailedEmailIsRetried(unittest.TestCase):
         self.assertEqual(len(w.sent), 1)
         self.assertIn("lifted", w.subjects[0])
 
+    def test_the_scan_reads_dob_before_it_retries(self):
+        """Failed on the last scan, lifted by this one: only the lift goes out."""
+        w = World()
+        w.db.projects.docs[0]["track_dob_status"] = True
+        w.sync(complaint())
+        w.sent.clear()
+        w.mail = "failed"
+        w.sync(complaint("A3"))
+        for d in w.owed:
+            next(x for x in w.db.dob_alert_outbox.docs if x["_id"] == d["_id"])["first_at"] -= timedelta(minutes=15)
+        w.mail, w.answers = "sent", [complaint("L2", "CLOSED", "10/22/2026")]
+        with patch.object(server, "unattended_project_filter", AsyncMock(side_effect=lambda q: {})), \
+                patch.object(server, "check_permit_expirations", AsyncMock()):
+            w._do(server.nightly_dob_scan)
+        self.assertEqual(["lifted" in s for s in w.subjects], [True])
+        self.assertEqual(w.owed, [])
+
     def test_after_22_hours_it_stops_and_says_so(self):
         w = World()
         w.mail = "failed"
@@ -314,6 +331,13 @@ class PostedLate(unittest.TestCase):
         self.assertIsNotNone(gate.gc_refusal(item, TODAY))
         fresh = dict(rec, posted_late=True, detected_at=datetime(2026, 10, 22, 15, tzinfo=UTC))
         self.assertIsNone(gate.gc_refusal(dict(item, rec=fresh), TODAY))
+        for ai in (None, "DOB wrote up work without a permit."):
+            with patch.object(server, "_gc_ai_line", AsyncMock(return_value=ai)):
+                late, plain = (asyncio.run(server._gc_alert_text(dict(item, rec=r), "1 Main St", TODAY))
+                               for r in (fresh, dict(fresh, posted_late=False)))
+            for line in ("Posted late by the city.", "Publicado tarde por la ciudad."):
+                self.assertIn(line, late)
+                self.assertNotIn(line, plain)
         old = dict(fresh, detected_at=datetime(2026, 10, 10, tzinfo=UTC))
         self.assertIsNotNone(gate.gc_refusal(dict(item, rec=old), TODAY))
 
