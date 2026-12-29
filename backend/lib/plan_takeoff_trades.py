@@ -469,6 +469,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     # A WALL'S TYPE IS WORKED OUT IN ONE PLACE (2026-12-24, lib.plan_wall_type): the takeoff, the exports and the 3D model
     # say the same of every wall
     from lib import plan_wall_type as _wt
+    from lib.plan_tag_said import once as _said_once
     typed_by = _wt.Read(wall_rows, layer_answers)
     left_out = typed_by.left_out
     disagree: Dict[tuple, Dict[str, Any]] = {}       # walls of a two-material type: their LF on the "drawings disagree" line
@@ -512,6 +513,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     held: Dict[Tuple[str, str, str], str] = {}       # (track label, sheet, level) -> the open layers, named
 
     for (page_id, track), prs in sorted(by_page.items(), key=lambda kv: (kv[0][1], str(kv[1][0].get("sheet_number")))):
+        prs = _said_once(prs, pt_per_inch) or prs        # (lib.plan_tag_said: nothing is listed twice)
         first = prs[0]
         sheet = str(first.get("sheet_number") or "")
         title = str(first.get("sheet_title") or "")

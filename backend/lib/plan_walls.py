@@ -6708,7 +6708,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
             in_refused[k].append(u["text"])
             continue
         out.append(row(UNATTACHED_TAG, UNATTACHED, tag=u["text"], at=[u["x"], u["y"]], why=u["why"],
-                       **({"candidates": u["candidates"], "box": u.get("box")} if u.get("candidates") else {})))
+                       **({"candidates": u["candidates"], "box": u.get("box")} if u.get("candidates") else {}),
+                       # where its leader runs: is the wall it ends in of its type already (lib.plan_tag_said)?
+                       **({"leaders": u["leaders"]} if u.get("leaders") and "crosses one wall and ends" in str(u["why"]) else {})))
     # the plan itself (the sheet's largest drawing, never a detail beside it) is a picture: said on its row (lib.plan_empty.pictures)
     def size(v):
         return (v["bbox"][2] - v["bbox"][0]) * (v["bbox"][3] - v["bbox"][1])
