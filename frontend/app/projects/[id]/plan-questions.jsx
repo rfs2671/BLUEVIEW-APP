@@ -33,7 +33,7 @@ import {
   NOTHING_TO_ASK, NOT_READ_YET, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, questionForFloors,
   withSaved, answeredRows, answerWords, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
-  isColumnQuestion, COLUMN_ANSWER_NOTES, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
+  isColumnQuestion, COLUMN_ANSWER_NOTES, isCountQuestion, COUNT_ANSWER_NOTES, RINGS_CHANGED, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
@@ -265,7 +265,7 @@ function GroupPictures({ q, loadPic, phone, colors, onAll }) {
 const versionOf = (q) => ({ rev: q.rev, evidence_hash: q.evidence_hash });
 // The picture on the screen: the question, and which of its plans.
 // What is saved on a column or layer question, and who saved it.
-const versionedNote = (q) => `${(isPickQuestion(q) ? typeAnswerNote(q) : isColumnQuestion(q) ? COLUMN_ANSWER_NOTES[q.answer] : q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer]
+const versionedNote = (q) => `${(isPickQuestion(q) ? typeAnswerNote(q) : isCountQuestion(q) ? COUNT_ANSWER_NOTES[q.answer] : isColumnQuestion(q) ? COLUMN_ANSWER_NOTES[q.answer] : q.kind === 'layer_confirm' ? LAYER_ANSWER_NOTES[q.answer]
   : `You answered: ${(q.buttons || {})[q.answer] || q.answer}.`) || ''}${q.provenance ? ` (${q.provenance})` : ''}`;
 
 // "See or change your answers": every answered question, what was answered, who answered, and a button to change it.
@@ -1127,18 +1127,21 @@ export default function PlanQuestionsScreen() {
       const taps = send && f.taps.length;
       const gone = () => turn !== sending.current;
       try {
-        const res = await sendAnswer(() => inOrder(queue, f.name, () => (taps ? planToolsAPI.spotMissing(projectId, f.id, f.taps, f.seen)
+        const res = await sendAnswer(() => inOrder(queue, f.name, () => (isCountQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, 'no', q.geometry_hash, versionOf(q), taps ? f.taps : null)
+          : taps ? planToolsAPI.spotMissing(projectId, f.id, f.taps, f.seen)
           : answersMany(q) ? planToolsAPI.spotAnswerMany(projectId, q.members, q.verdicts.no, q.shown)
             : planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, q.verdicts.no, q.shown, q.seen))));
         if (!taps) {
           visit.seen.set(f.key, 'no');
-          change((qs) => withAnswer(qs, qs.findIndex((x) => pictureKey(x) === f.key), 'no', false, res && res.seen));
+          change((qs) => { const i = qs.findIndex((x) => pictureKey(x) === f.key); return withVersion(withAnswer(qs, i, 'no', false, res && res.seen), i, isCountQuestion(q) ? res : null); });
         }
         if (gone()) { load({ quiet: true, turn }); return; }
-        setSaved(taps ? { text: tappedWords(res), n: Date.now(), long: true } : { text: 'Saved: No.', n: Date.now() });
+        setSaved(taps ? { text: isCountQuestion(q) ? RINGS_CHANGED : tappedWords(res), n: Date.now(), long: true } : { text: 'Saved: No.', n: Date.now() });
         setFollow(null);
         const d = await load({ quiet: true, turn });
         if (gone()) return;
+        const same = taps && d && isCountQuestion(q) ? d.questions.findIndex((x) => nameOf(x) === f.name) : -1;
+        if (same >= 0) { visit.seen.delete(f.key); setIndex(same); return; }      // the same plan, with the rings as they are now
         if (taps && d) { place(d, 0); return; }          // which mark is each one? asked next
         if (taps) visit.skipped.add(f.key);              // no list came: the floor is open until the places are answered
         await goOn(f.key);
@@ -1440,6 +1443,7 @@ export default function PlanQuestionsScreen() {
     : deck && q.pictures && q.pictures.length ? `Sheet ${sheetWords(q.pictures[0])}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
     : sizeQ ? q.alt
+      : isCountQuestion(q) ? `The plan, sheet ${q.sheet}. Every ${q.tag} the app counted has a ring with a number.`
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
       : thick && q.kind === 'tag_wall' ? `The floor plan ${q.where || ''}: each picture shows in red one wall tag ${q.tag || ''}'s leader reaches, the tag boxed.`
       : thick && q.kind === 'wall_between_types' ? `The floor plan ${q.where || ''}: each wall in red lies between walls of two different tags.`
@@ -1463,7 +1467,7 @@ export default function PlanQuestionsScreen() {
   const phoneH = typeQ ? Math.round(Math.max(win.height * 0.3, avail - pagerH - 6)) : deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : myNote ? 0.2 : 0.28), avail));
   const fitW = low ? (picW || Math.round(win.width / 2)) - PAD : win.width - 2 * PAD;
   // (a slab picture on a laptop leaves room for the first answer under it)
-  const picHeight = low ? Math.max(120, (vp || win.height - 70) - PAD - (plans.length > 1 ? 78 : 0)) : phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall || thick ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || isColumnQuestion(q) || isLayerQuestion(q) ? Math.round(win.height * 0.4) : undefined;
+  const picHeight = low ? Math.max(120, (vp || win.height - 70) - PAD - (plans.length > 1 ? 78 : 0)) : phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall || thick ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || (isColumnQuestion(q) && !isCountQuestion(q)) || isLayerQuestion(q) ? Math.round(win.height * 0.4) : undefined;
   const answeredNote = q.answer && yesNo ? (wall ? `${typeQ ? typeAnswerNote(q) : q.unit === 'floors' && q.answer !== 'not_sure' ? `Saved: counted for ${q.buttons[q.answer]}.` : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isColumnQuestion(q) || isLayerQuestion(q) ? versionedNote(q) : withArchitect(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
   const savingWords = saySaving ? 'Saving your answer...' : '';
@@ -1863,8 +1867,8 @@ export default function PlanQuestionsScreen() {
   // ── after a No: tap where a wall is missing ───────────────────────────────
   const tapWordsBlock = following ? (
     <View>
-      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{follow.floor ? TAG_TAP_TITLE : TAP_TITLE}</Text>
-      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? tagTapHelp(q) : TAP_HELP}</Text>
+      <Text style={[phone ? styles.questionPhone : styles.question, text]}>{follow.floor ? q.tap_title || TAG_TAP_TITLE : TAP_TITLE}</Text>
+      <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.floor ? q.tap_help || tagTapHelp(q) : TAP_HELP}</Text>
       <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(follow.taps.length)}</Text>
     </View>) : null;
   const tapButtons = following ? (
@@ -1911,7 +1915,7 @@ export default function PlanQuestionsScreen() {
     const pic = following ? (
       <TapPicture zoom={follow.floor ? 6 : 0} uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
         maxHeight={low ? picHeight : Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
-        label={follow.floor ? 'The floor. Tap each tag with no circle.' : 'The drawing. Tap on a wall the blue lines miss.'}
+        label={follow.floor ? (q.tap_title ? `The plan. ${q.tap_title}.` : 'The floor. Tap each tag with no circle.') : 'The drawing. Tap on a wall the blue lines miss.'}
         onTap={(t, near) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t, near) } : f))} />) : captioned;
     const below = following ? null : (
       <View>
@@ -1982,7 +1986,7 @@ export default function PlanQuestionsScreen() {
     const tapPic = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
         <TapPicture zoom={follow.floor ? (phone ? 6 : 3) : 0} uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
-          label={follow.floor ? 'The floor. Tap each tag with no circle.' : 'The drawing. Tap on a wall the blue lines miss.'}
+          label={follow.floor ? (q.tap_title ? `The plan. ${q.tap_title}.` : 'The floor. Tap each tag with no circle.') : 'The drawing. Tap on a wall the blue lines miss.'}
           onTap={(t, near) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t, near) } : f))} />
       </GlassCard>);
     const tapping = (<View>{tapWordsBlock}{tapButtons}{myNote ? <Notice tone="error" style={styles.noticeFlow}>{myNote}</Notice> : null}</View>);

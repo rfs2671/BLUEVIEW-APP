@@ -208,17 +208,18 @@ export function bannerFor(spot, deck, more) {
   const openIn = (list) => ((list && list.questions) || []).filter((q) => !q.answer).length;
   const lists = more || {};
   const tags = spot && spot.state === 'ready' ? Number(spot.summary && spot.summary.open) || 0 : 0;
-  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns), openIn(lists.layers) + openIn(lists.walls)];
+  const counts = openIn({ questions: ((lists.columns && lists.columns.questions) || []).filter(isCountQuestion) });
+  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns) - counts, openIn(lists.layers) + openIn(lists.walls)];
   const n = noSlabRows(mergeDeck(null, deck)).length;
   const floors = n ? { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
     small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' } : null;
-  const open = tags + heights + columns + sides;
+  const open = tags + heights + columns + counts + sides;
   const tagWords = bannerWords(spot);
   const ask = (words) => ({ words, small, button: 'Answer the questions', primary: true, also: floors });
   if (tagWords && tags === open) return ask(tagWords);             // tags only, or their pictures are still to be made
   if (open) {
-    const about = heights === open ? ' about wall heights' : columns + sides === open
-      ? ` about ${[sides && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}` : ' to answer';
+    const about = heights === open ? ' about wall heights' : columns + counts + sides === open
+      ? ` about ${nameList([sides && 'walls', columns && 'columns', counts && 'counts'].filter(Boolean))}` : ' to answer';
     return ask(`${open} quick question${open === 1 ? '' : 's'}${about}`);
   }
   const done = answeredRows(mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), lists.columns), lists.layers), lists.walls));
@@ -361,7 +362,9 @@ export function mergeWalls(spot, walls) {
 }
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
-export const isColumnQuestion = (q) => !!q && q.kind === 'column_confirm';
+// ... and "Does every one have a ring?" (backend lib/plan_count_questions.py), which comes in the same list and by the same routes
+export const isCountQuestion = (q) => !!q && q.kind === 'count_ringed';
+export const isColumnQuestion = (q) => !!q && (q.kind === 'column_confirm' || isCountQuestion(q));
 
 /** The list with the column questions after it. They are yes / no questions like the others and count among them
  * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
@@ -379,6 +382,15 @@ export const COLUMN_ANSWER_NOTES = {
   no: 'No: it is left out of the column count.',
   not_sure: 'Not sure: the column count of this floor stays unconfirmed. It is asked again later.',
 };
+
+/** The same, for a question about rings. */
+export const COUNT_ANSWER_NOTES = {
+  yes: 'Yes: the rings are the number for this plan.',
+  no: 'No: no number is given for this plan. Count it by hand, or answer No again and tap what is wrong.',
+  not_sure: 'Not sure: no number is given for this plan. It is asked again later.',
+};
+/** After the places were sent: the same plan is asked about once more. */
+export const RINGS_CHANGED = 'Saved. Look at the rings once more.';
 
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag

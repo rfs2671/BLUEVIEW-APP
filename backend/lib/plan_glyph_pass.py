@@ -36,6 +36,8 @@ from lib import plan_emit as emit
 from lib import plan_stairs
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
+from lib import plan_text_marks
+from lib.plan_cells import title_block_edge
 from lib.plan_records import schedule_proven, schedule_rank
 
 log = logging.getLogger(__name__)
@@ -191,7 +193,9 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             return None
         if k not in sweeps:
             try:
-                sweeps[k] = sweep(mech_pg, segs)
+                got = sweep(mech_pg, segs)
+                # a tag the picture reader missed and the file prints as text (lib.plan_text_marks)
+                sweeps[k] = plan_text_marks.with_text(got or [], mech_pg, title_block_edge(segs, mech_pg.width, mech_pg.height))
             except Exception as e:                  # one sheet never sinks the pass; a picture too large for the memory is that sheet's
                 not_read[k] = sheet_failed(failures, mech_p, "symbols", e, fatal=(PlanFileUnavailable,))
                 summary["refused_sheets"].append([mech_p.get("sheet_number"), not_read[k], derive.ROLE_MECHANICAL])

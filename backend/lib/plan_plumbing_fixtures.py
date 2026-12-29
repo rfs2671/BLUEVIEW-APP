@@ -1022,6 +1022,23 @@ def _other_rows(base, marks, risers, untold, every, read, missing) -> List[Dict[
     return out
 
 
+def _ask(lc, levels: Sequence[str], m: str) -> List[Dict[str, Any]]:
+    """Where the tags of a count nothing confirms are, plan by plan, so that a person can be shown them
+    (lib.plan_count_questions): [{the page, "levels", "boxes"}], or [] where one picture is not one floor's count: a floor
+    drawn more than once, or a sheet with several drawings that print the tag."""
+    got: Dict[int, Dict[str, Any]] = {}
+    for lv in levels:
+        ds = lc[lv][m]["drawings"]
+        if len(ds) != 1:
+            return []
+        d = ds[0]
+        e = got.setdefault(id(d), {**_cite(d["page"]), "file_hash": d["page"].get("file_hash"), "sheet_title": d["page"].get("sheet_title"),
+                                   "levels": [], "boxes": [[round(v, 1) for v in t["box"]] for t in d["tags"] if t["mark"] == m]})
+        e["levels"].append(lv)
+    pages = [(e["file_id"], e["page_number"]) for e in got.values()]
+    return list(got.values()) if len(set(pages)) == len(pages) else []
+
+
 def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> List[Dict[str, Any]]:
     """The rows of one fixture mark: one per level it is printed on, or one refusal for the mark."""
     room = (FIXTURES.get(m) or {}).get("rooms", "")
@@ -1050,7 +1067,8 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
     places_all = _places_of([d for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)])
     if conflict_why:
         return [dict(base, scope="building", status="refused", mark=m, item=item, level=None, refused=conflict_why,
-                     places=places_all, check="", evidence={"plan_total": plan_total, "risers": rs})]
+                     places=places_all, check="", evidence={"plan_total": plan_total, "risers": rs, **(
+                         {"ask": _ask(lc, levels, m), "against": _riser_words(rs)} if rs and all(lc[lv][m]["n"] is not None for lv in levels) else {})})]
     rows: List[Dict[str, Any]] = []
     unconfirmed: List[Tuple[str, int, Optional[str]]] = []
     lab = (labels.get(room) or {}) if room else {}
@@ -1113,7 +1131,8 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
                                           + ". No count is given")))
                 return rows
             rows.append(dict(base, scope="building", status="refused", mark=m, item=item, level=None, places=places_all,
-                             check="", evidence={"plan_total": plan_total, "labels": {k: v["n"] for k, v in lab.items()}},
+                             check="", evidence={"plan_total": plan_total, "labels": {k: v["n"] for k, v in lab.items()},
+                                                 "ask": _ask(lc, levels, m), "against": _labels_differ(unconfirmed, room)},
                              refused=(f"{_mark_said(m)}: the plans ({sheets_txt}) show {_n(plan_total, m + ' tag')} in all"
                                       f"{typical_txt}, but nothing confirms it - {'; '.join(bits)}"
                                       + ("" if rs else f"; no riser diagram prints {m}" if not untold.get(m) else
@@ -1126,6 +1145,7 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
                        else "no riser diagram or room label of the set backs the count")
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv,
                                  level_name=level_name(lv), count=None, places=places_all, check="",
+                                 evidence={"ask": _ask(lc, [lv], m), "against": _labels_differ([(lv, n, lab_n)], room)},
                                  refused=f"{_mark_said(m)} on {floors_words([lv])}: "
                                          f"{n} tags, but {why}, so no count is given"))
     for x in missing if any(r["status"] == "counted" for r in rows) else ():
@@ -1134,6 +1154,16 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
                          level_name=level_name(x["level"]) if x["level"] else None, count=None, places=[_cite(x["page"])] if x["page"] else places_all,
                          check="", refused=f"{_mark_said(m)}{on}: {x['why']}, so nothing is counted there and the building has no total"))
     return rows
+
+
+def _labels_differ(unconfirmed: Sequence[Tuple[str, int, Optional[int]]], room: str) -> str:
+    """"the architect's plans print 18 KITCHEN labels on floor 2 and 14 on floor 3", "" where they print none"""
+    groups: Dict[int, List[str]] = defaultdict(list)
+    for lv, _n_, lab_n in unconfirmed:
+        if lab_n is not None:
+            groups[lab_n].append(lv)
+    said = [f"{k}{f' {room} labels' if i == 0 else ''} on {floors_words(lvs)}" for i, (k, lvs) in enumerate(groups.items())]
+    return f"the architect's plans print {', '.join(said)}" if said else ""
 
 
 def _mark_said(m: str) -> str:

@@ -154,6 +154,14 @@ const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1
 ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
 ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
 ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
+// "Does every one have a ring?" comes in the column list and goes through its routes, with its own words
+const RQ = (id, answer) => ({ kind: 'count_ringed', id, group_id: 'counts', spot_id: id, answer, geometry_hash: 'h', tap: true });
+ok(M.isCountQuestion(RQ('r1')) && M.isColumnQuestion(RQ('r1')) && !M.isCountQuestion(CQ('c1')), 'a ring question is told by its kind and belongs to the column list');
+ok(M.bannerFor(null, null, { columns: { questions: [RQ('r1', null), RQ('r2', null)] } }).words === '2 quick questions about counts', 'the banner says what they are about');
+ok(M.bannerFor(null, null, { columns: { questions: [RQ('r1', null), CQ('c1', null)] } }).words === '2 quick questions about columns and counts', 'and names both kinds');
+ok(M.bannerFor(null, null, { columns: { questions: [CQ('c1', null)] } }).words === '1 quick question about columns', 'a column question alone reads as before');
+ok(M.pictureKey(RQ('r1')) !== M.pictureKey({ ...RQ('r1'), geometry_hash: 'h2' }), 'with other rings it is another picture');
+ok(/rings are the number/.test(M.COUNT_ANSWER_NOTES.yes) && /no number/.test(M.COUNT_ANSWER_NOTES.no), 'Yes and No say what they do to the number');
 ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(read('src/utils/questionsAhead.js'))
   && M.QUESTION_LISTS.columns === 'columnQuestions' && /listsAhead\(who, projectId\)/.test(scr) && /planToolsAPI\[call\]\(projectId\)/.test(read('src/utils/questionsAhead.js')) && /column-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
