@@ -898,6 +898,7 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
     table = light_air_rows(word_boxes) if table is None else list(table)
     if not labels and not table and not unread:
         return []
+    from lib import plan_room_questions as _rooms_asked
     TBL, PLAN = "Light & Air table", "plan label"
     by_lab: Dict[tuple, List[PrintedArea]] = {}
     texts: Dict[tuple, str] = {}
@@ -966,6 +967,7 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
         R = [t for t in tab_left if t.name == name]
         in_table = name in tab_vals
         tfigs = sorted({t.value for t in tab_vals.get(name, [])})
+        tags = _rooms_asked.apartment_tags(word_boxes) if L and in_table else []
         for p in L:
             if not in_table:
                 out.append(_stated_row(
@@ -978,7 +980,8 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
                 f"REFUSED: the plan labels this {name} {_fmt(p.value)} SF but no row of the Light & Air "
                 f"table for {name} has that figure (the table has {', '.join(_fmt(v) for v in tfigs)}); "
                 "the plan cannot say whose it is. Neither figure is stated",
-                stated_by=(PLAN, TBL), stated_values={"plan_label": p.value, "table": tfigs}))
+                stated_by=(PLAN, TBL), stated_values={"plan_label": p.value, "table": tfigs},
+                **_rooms_asked.beside_apartment(tags, p.box, table)))      # (for the question that shows both places)
         for t in R:
             for u in apts(t):
                 if L:
@@ -1843,7 +1846,7 @@ def area_rows(results: Iterable[Dict[str, Any]], page: Dict[str, Any], *,
         })
         # a stated row (stated_rooms) says which statements it rests on: only
         # those rows carry the keys, so every other row is what it was
-        for k in ("stated_by", "stated_values", "plan_labels", "left_out"):
+        for k in ("stated_by", "stated_values", "plan_labels", "left_out", "near_apt", "near_apt_box"):
             if k in r:
                 rows[-1]["payload"][k] = r[k]
         if "stated_by" in r:
@@ -2045,6 +2048,8 @@ def stated_text(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             s = (f"Not stated: the apartment table gives {('APT ' + str(u) + ' ') if u else ''}"
                  f"{_figs(sv.get('table'))} SF, but the plan's labels for this room say "
                  f"{_figs(sv.get('plan_label'))} SF. Neither figure is used.")
+    if p.get("person_says"):                 # what a person answered about it (lib.plan_room_questions)
+        s = f"{s} {p['person_says']}"
     return {"kind": kind, "figure": float(fig.replace(",", "")) if fig else None,
             "sentence": s, "detail": str(p.get("why") or "")}
 
