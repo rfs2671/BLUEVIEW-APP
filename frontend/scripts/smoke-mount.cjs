@@ -3307,10 +3307,10 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
-        if (route === '/projects/p1/plan-tools?pt=usual') await usualChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }
         if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
+        if (route === '/projects/p1/plan-tools?pt=usual') await usualChecks(page, errors, theme, PHONE);
         if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
