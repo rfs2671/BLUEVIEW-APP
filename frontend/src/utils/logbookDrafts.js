@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
-import apiClient, { KNOWS_ENDED } from './api';
+import apiClient from './api';
 import { isOfflineError } from './offlineState';
 import { stampDraftOwner } from './accountQueues';
 import { inTurn } from './inTurn';
@@ -601,7 +601,7 @@ export async function appendPhotoToFiledLog({ logbookId, activityId, photoId, ur
       `/api/logbooks/${logbookId}/activity-photo`, form,
       {
         timeout: 60000,
-        params: KNOWS_ENDED,
+        params: { ended: 1 },   // this app keeps the photo when the session has ended (api.js, KNOWS_ENDED)
         headers: isWeb ? { 'Content-Type': undefined } : { 'Content-Type': 'multipart/form-data' },
         transformRequest: (d) => d,
       },

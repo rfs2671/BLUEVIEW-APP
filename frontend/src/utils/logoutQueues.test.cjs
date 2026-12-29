@@ -411,6 +411,23 @@ function makeDevice() {
     ok(d.writes().some((w) => w.who === 'A' && /activity-photo$/.test(w.url)) && d.queued().photos === 0, 'and is sent as A');
   }
 
+  {
+    // Signed in before the company existed; signs in again after a new password, now with one.
+    const d = makeDevice();
+    d.store.set('blueview_token', jwt('user_A', null));
+    d.net.online = false;
+    await d.queueOneOfEach();
+    await d.login('a@x.com', 'user_A');
+    const q = d.queued();
+    ok(q.offline + q.drafts + q.photos === 3, `the same person with a company since keeps his own work (${JSON.stringify(q)})`);
+    d.net.online = true;
+    await d.runStartupDrains();
+    ok(d.writes().filter((w) => w.who === 'A' && w.method !== 'get').length >= 3, 'and it is sent');
+    const v = d.aq.replayVerdict;
+    ok(v('u|c1', 'u|c2') === 'drop' && v('u|', 'u|c1') === 'send' && v('u|', 'u2|c1') === 'drop' && v('u|c1', 'u|') === 'drop',
+      'while one company\'s work still never goes into another, nor one person\'s to the next');
+  }
+
   // ══════════════════════════════════════════════════════════════════════════
   section('3c. Changing my own password keeps me signed in, whatever else is running');
   {

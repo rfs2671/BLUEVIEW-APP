@@ -324,7 +324,7 @@ export const registerAuthRejectedHandler = (fn) => {
 // gets one verification, not six.
 let _verifyInFlight = null;
 // Tells the server this app keeps unsent work when a session is ended (server.py, _session_ended_error).
-export const KNOWS_ENDED = { ended: 1 };
+const KNOWS_ENDED = { ended: 1 };
 const verifySession = () => {
   if (!_verifyInFlight) {
     _verifyInFlight = apiClient

@@ -24,7 +24,7 @@ import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 // recordFinalizeError RAISES that same banner, so a refusal taken here in the
 // foreground leaves the identical durable trace a background one does.
 import { finalizeErrorCode, clearFinalizeError, recordFinalizeError } from '../../src/utils/draftSync';
-import { isOfflineError } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal } from '../../src/utils/offlineState';
 import LogbookStepper from '../../src/components/logbookStepper/LogbookStepper';
 import { buildStepperStyles } from '../../src/components/logbookStepper/styles';
 import { Card, ChipBase, StepHeaderBase } from '../../src/components/logbookStepper/primitives';
@@ -361,7 +361,7 @@ export default function ScaffoldMaintenanceLog() {
       // finalize and a 4xx is the server JUDGING the inspection.
       const offline = isOfflineError(pushErr);
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
       if (refused && submitStatus === 'submitted') {
         const code = finalizeErrorCode(pushErr);
         console.warn('Scaffold inspection REFUSED by the server:', status, code);

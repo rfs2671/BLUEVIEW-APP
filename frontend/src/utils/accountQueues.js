@@ -111,6 +111,8 @@ export const HOLD = 'hold';
  *
  *   stamped item       sent only under its owner; any other account drops it;
  *                      no identity at all holds it (nobody to send it as).
+ *                      An account that had no company yet when it queued the
+ *                      item is the same account once it has one.
  *   unstamped (legacy) judged by the queue's recorded owner the same way.
  *                      With no record either, it is sent — the old behaviour —
  *                      and the caller claims the record for whoever sent it, so
@@ -120,7 +122,7 @@ export function replayVerdict(itemOwner, me, queueOwner) {
   const owner = itemOwner || queueOwner || null;
   if (!owner) return SEND;
   if (!me) return HOLD;
-  return owner === me ? SEND : DROP;
+  return owner === me || (owner.endsWith('|') && me.startsWith(owner)) ? SEND : DROP;
 }
 
 async function readJson(key, fallback) {

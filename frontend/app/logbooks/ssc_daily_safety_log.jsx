@@ -25,7 +25,7 @@ import { compareDraftToServer, submitRefused } from '../../src/utils/draftFreshn
 import { finalizeErrorCode, clearFinalizeError, recordFinalizeError } from '../../src/utils/draftSync';
 // The app-wide OFFLINE discriminator — "offline" has to mean what it means
 // everywhere else: no response at all.
-import { isOfflineError } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal } from '../../src/utils/offlineState';
 import LogbookStepper from '../../src/components/logbookStepper/LogbookStepper';
 import { buildStepperStyles } from '../../src/components/logbookStepper/styles';
 import { Card, ChipBase, StepHeaderBase } from '../../src/components/logbookStepper/primitives';
@@ -375,7 +375,7 @@ export default function SSCDailySafetyLog() {
       // to finalize anything.
       const offline = isOfflineError(pushErr);
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
       if (refused && submitStatus === 'submitted') {
         const code = finalizeErrorCode(pushErr);
         console.warn('Safety log REFUSED by the server:', status, code);

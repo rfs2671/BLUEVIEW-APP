@@ -26,7 +26,7 @@ import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 // foreground leaves the identical durable trace a background one does.
 import { finalizeErrorCode, clearFinalizeError, recordFinalizeError } from '../../src/utils/draftSync';
 import { chooseEditableLog } from '../../src/utils/logbookEditable';
-import { isOfflineError } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal } from '../../src/utils/offlineState';
 import LogbookStepper from '../../src/components/logbookStepper/LogbookStepper';
 import { buildStepperStyles } from '../../src/components/logbookStepper/styles';
 import { Card, ChipBase, StepHeaderBase } from '../../src/components/logbookStepper/primitives';
@@ -498,7 +498,7 @@ export default function ToolboxTalkLog() {
       // was refused, and leave nothing pending for the drain to retry.
       const offline = isOfflineError(pushErr);
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
       if (refused && submitStatus === 'submitted') {
         const code = finalizeErrorCode(pushErr);
         console.warn('Toolbox talk REFUSED by the server:', status, code);

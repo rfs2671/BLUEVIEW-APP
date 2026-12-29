@@ -222,6 +222,9 @@ export const AuthProvider = ({ children }) => {
           if (!(await mine())) return;
           // 401 = token genuinely invalid → wipe and go to login
           if (apiError?.response?.status === 401) {
+            // ... unless it was about a token that has been replaced since, by a
+            // changed password here or in another tab: ask again with the new one.
+            if ((await getToken()) !== token) { validateSession(); return; }
             throw new Error('Token rejected by server');
           }
 
