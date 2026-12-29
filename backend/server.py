@@ -71030,6 +71030,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 clash_res = clash_run["result"]
                 clash_job["told_openings"] = clash_res.pop("told_openings", None)      # what a second comparison (clash_again) is told as well
                 clash_job["hatch_legend"] = clash_res.pop("hatch_legend", None)
+                clash_job["facts"] = dict(clash_job["facts"] or {}, own_sheet=_clash_run.looked(clash_res.pop("own_sheet", None)))
                 opened.update(clash_run.get("opened") or ())        # what its own process opened (_pages_used)
                 unfetched.update(clash_run.get("unfetched") or ())
                 for what, err in clash_run["trouble"]:
@@ -77437,10 +77438,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
             for said in [n] + also.get(n, []):
                 for tags in plan_search.glyph_families_for(subject, {said: f.get("tags") or []}).values():
                     want[n] = tags
-        # and the schedules with a tag that ends in one of these: "HP-1" may be "PTHP-1" cut short (plan_search._cut_short)
+        # and the schedules with a tag that ends in one of these, or that one of these ends in: "HP-1" may be "PTHP-1" cut short
+        # (lib.plan_tag_ends), and is then one of the PTHP-1
         asked = {str(t) for tags in want.values() for t in tags}
         for n, f in fams.items():
-            if n not in want and any(str(x) != t and str(x).endswith(t) for x in f.get("tags") or [] for t in asked):
+            if n not in want and any(str(x) != t and (str(x).endswith(t) or t.endswith(str(x))) for x in f.get("tags") or [] for t in asked):
                 want[n] = f.get("tags") or []
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
@@ -78096,6 +78098,25 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
                                              ceiling_asked, printed, asked_levels, named=bool(named))]
 
 
+#: how long a question waits for the take-off's counts when they are not built yet; then it is answered without them
+CHAT_COUNT_WAIT_S = 12.0
+
+
+async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> List[dict]:
+    """The take-off's own words for the marks asked about, where they say more than the located symbols do (lib.plan_chat_counts)."""
+    from lib import plan_chat_counts as cc
+    try:
+        out = await asyncio.to_thread(cc.at_least, located, subject)
+        if await asyncio.to_thread(cc.in_doubt, located, subject):
+            model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
+            if model:
+                out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)), subject)
+        return out
+    except Exception as e:                       # (then the marks are answered as before: no number)
+        logger.warning(f"take-off counts unavailable for {subject!r}: {e!r}")
+        return []
+
+
 async def search_plans(project_id: str, subject: str, *, intent: str = "",
                        discipline: str = "", floor: str = "",
                        sheet_number: str = "", limit: int = 8,
@@ -78215,7 +78236,8 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
         out += plan_search.value_records(out, chosen[n:], subject, attribute)
     if (intent or "").strip().lower() == "count":
         try:
-            out += await _glyph_evidence(project_id, subject)
+            located = await _glyph_evidence(project_id, subject)
+            out += located + await _takeoff_says(project_id, subject, located)
         except Exception as e:
             # Without the census nothing about a located symbol binds, so a
             # failure here costs those figures and nothing else.
@@ -78318,7 +78340,7 @@ def _render_records_for_model(records: List[dict], subject: str,
     for r in records:
         # Located symbols are shown as their scoped counts, below - one line
         # per row would be 84 lines of OCR'd labels to count by hand.
-        if plan_search.is_glyph_evidence(r):
+        if plan_search.is_glyph_evidence(r) or r.get("record_type") == "takeoff_count":
             continue
         # An area row is shown through its check, below: its quote is a
         # printed figure the check may withhold.
@@ -78376,6 +78398,9 @@ def _render_records_for_model(records: List[dict], subject: str,
     located = plan_search.render_glyph_evidence(records)
     if located:
         lines.append(named(located))
+    from lib import plan_chat_counts
+    if plan_chat_counts.lines(records):
+        lines.append(plan_chat_counts.render(records))
     openings = plan_search.render_opening_evidence(records)
     if openings:
         lines.append(named(openings))
@@ -78749,6 +78774,8 @@ def gate_plan_answer(text: str, records: List[dict], subject: str = "",
     grounded, unsupported = plan_search.answer_is_grounded(
         text, records, intent=intent, aliases=aliases, sources=sources, families=families,
         families_unread=families_unread)
+    from lib import plan_chat_counts
+    grounded = grounded and not plan_chat_counts.overstated(text, records)
     leaked = plan_search.contains_label(text, records)
     if grounded and not leaked:
         return text, "grounded"
@@ -96883,6 +96910,10 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
                                       risers=risers or None)
     takeoff = await _takeoff_with_counts(pid, takeoff, records, plumbing, sources, set_pages)
+    from lib import plan_light_said as _pls
+    ceilings = _pls.ceiling_plans(set_pages)
+    if ceilings:
+        takeoff = _pls.add(takeoff, ceilings, await _plan_file_sources(pid, {p.get("file_id") for p in ceilings}), lights)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -97861,6 +97892,33 @@ async def _clash_payload(project_id: str) -> dict:
                                                               "payload.kind": 1, "payload.picture": 1}).to_list(2000))
 
 
+async def _clash_usual(pid: str, lines: List[dict], docs: List[dict], answers: dict) -> List[dict]:
+    """The places not asked for one by one, because people of THIS company always said such places are fine (lib/plan_clash_learn.py). Never another
+    company's answers. When it cannot be told, every place is asked."""
+    from lib import plan_clash_learn as _learn, plan_clash_answers as _said
+    try:
+        if not any(_learn.can_be_usual(i) and not (answers.get(str(i["id"])) or {}).get("answer") for i in lines):
+            return []
+        company = await _project_company_id(pid, strict=True)
+        if not company:
+            return []
+        theirs: Dict[str, List[dict]] = {}
+        for d in await db[_said.COLLECTION].find({"company_id": company, "project_id": {"$ne": pid}}, {"history": 0, "previous": 0}).to_list(20000):
+            theirs.setdefault(str(d["project_id"]), []).append(d)
+        here = await asyncio.to_thread(_learn.tally, [d for d in docs if str(d.get("company_id")) == company], lines)
+        others = []
+        for n, p in enumerate(sorted(theirs, key=lambda p: max(str(d.get("answered_at") or "") for d in theirs[p]), reverse=True)):
+            listed = None
+            if n < _learn.MOST_JOBS and await _project_company_id(p) == company:
+                stored = await _clash_stored(p)
+                listed = stored["lines"] if stored["payload"].get("status") == "ready" else None
+            others.append(await asyncio.to_thread(_learn.tally, theirs[p], listed))
+        return _learn.usual(lines, answers, here, others)
+    except Exception as e:                                   # noqa: BLE001 - the list itself is whole, and everything on it is asked
+        logger.warning("what is usually fine could not be told for %s (%r)", pid, e)
+        return []
+
+
 async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     """The list with what people said of its lines beside it, never in them: `answers` by the line's id, `answers_kept` (their place is not in the list any
     more). A copy: the list itself is shared between requests. When the answers cannot be read the list is shown without them, and says so."""
@@ -97881,7 +97939,8 @@ async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     asked = payload.get("hatch_asked")
     hatch = _said.hatch_said(asked, await _hatch_answers(pid), me, now) if asked else {}
     line = _said.answered_line(payload, {**answers, **hatch})
-    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
+    usual = await _clash_usual(pid, lines, docs, answers)
+    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"usual": usual} if usual else {}), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
 
 
 def _clash_body(payload: dict) -> bytes:
@@ -97976,52 +98035,42 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     """The picture of one concrete clash item: the real architectural plan cut round the place, the concrete tinted, the member
     outlined and the pipes or holes ringed. Same access rule as the list and the drawing questions' crops (admin and PM/SM only);
     base64 in JSON like theirs. 404 when the item has no plan to cut (the screen then draws its own sketch)."""
-    from lib import plan_clash_concrete as _X
+    from lib import plan_clash_concrete as _X, plan_clash_two_plans as _two
     from lib.plan_page import open_page as _open_page
+    from lib.plan_stacks import COLLECTION as _STACKS
+    from lib.plan_structural import COLLECTION as _STRUCT
     pid = str(project_id)
-    crop = ((await _clash_stored(pid))["by_id"].get(item_id) or {}).get("crop")
+    item = (await _clash_stored(pid))["by_id"].get(item_id) or {}
+    crop = item.get("crop")
     if not crop:
         raise HTTPException(status_code=404, detail="no drawing to show for this item")
-    if not crop.get("drawn_on"):                  # a place the two plans are compared at is shown on both of them
-        from lib.plan_structural import COLLECTION as _STRUCT
-        on = _X.engineers_sheet(crop, await db[_STRUCT].find(
+    # a place two plans are compared at is shown on both of them, each only where it is proven to be (lib.plan_clash_two_plans)
+    pipes = structure = ()
+    if not crop.get("drawn_on"):
+        structure = await db[_STRUCT].find(
             {"project_id": pid, "a_sheet.page_id": crop.get("page_id")},
             {"_id": 0, "a_sheet.page_id": 1, "s_sheet.page_id": 1, "s_sheet.sheet_number": 1, "registration": 1,
-             "polygon_a": 1, "polygon_s": 1}).to_list(5000))
-        if on:
-            crop = dict(crop, drawn_on=on)
-            if crop.get("marks"):                 # a pipe against concrete: the plumbing plan is the other one
-                from lib.plan_stacks import COLLECTION as _STACKS
-                pipes = _X.pipes_sheet(crop, await db[_STACKS].find(
-                    {"project_id": pid, "record_type": "stack", "arch_page_id": crop.get("page_id")},
-                    {"_id": 0, "arch_page_id": 1, "plumbing_page_id": 1, "plumbing_sheet": 1, "at_arch": 1, "stack_at": 1, "registration": 1}).to_list(5000))
-                if pipes:
-                    crop["pipes_on"] = pipes
+             "polygon_a": 1, "polygon_s": 1}).to_list(5000)
+    if crop.get("marks") or crop.get("runs"):
+        pipes = await db[_STACKS].find(
+            {"project_id": pid, "record_type": {"$in": list(_two.RECORDS)}, "arch_page_id": crop.get("page_id")}, _two.FIELDS).to_list(5000)
+    crop = await asyncio.to_thread(_two.lay_out, item, structure, pipes)
     ck = _X.crop_key(pid, item_id, crop)          # the whole crop, not its box: a rerun can move an outline inside the same box
     if ck in _CLASH_CROPS:
         _CLASH_CROPS.move_to_end(ck)
         return _CLASH_CROPS[ck]
     tracks, files = await _glyph_pages(pid)
     page_of = lambda c: next((p for _t, ps in tracks for p in ps if str(p.get("_id") or p.get("page_id")) == str(c["page_id"])), None)      # noqa: E731
-    page = page_of(crop)
-    if page is None:
+    if page_of(crop) is None:
         raise HTTPException(status_code=404, detail="the drawing page is not part of this project's current set")
-    # what is drawn on the engineer's sheet only (a hatching, a fill) is shown there first, the architect's plan of the place under it
-    first = _X.drawn_on(crop)
-    first_page = page_of(first) if first else None
-    # the pipes of a place against concrete are shown on the plumbing plan, which is drawn over the architect's
-    cut, whose, size = crop, "architect's", 1.0
-    pipes = _X.drawn_on(dict(crop, drawn_on=crop["pipes_on"])) if crop.get("pipes_on") else None
-    if pipes and first_page and page_of(pipes):
-        page, cut, whose, size = page_of(pipes), pipes, "plumbing", _X.size_against(crop["pipes_on"])
+    shown = _two.plans(crop, page_of)
     try:
-        path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
-        first_path = await _spot_pdf(files, first_page["file_id"], first_page.get("file_hash")) if first_page else None
+        paths = [await _spot_pdf(files, page_of(c)["file_id"], page_of(c).get("file_hash")) for c, *_name in shown]
     except Exception:
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     # a wide cut (the whole parking row) is rendered at fewer dots so the picture stays about 1400 px across
     # (two plans compared are read closely: more dots, so that the print stays sharp when the picture is made bigger)
-    dpi = max(40, min(150 if first_path else 110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
+    dpi = max(40, min(150 if len(shown) > 1 else 110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
     plans, big = 1, None
 
     def _png(img):
@@ -98032,33 +98081,31 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
 
     def _render():
         nonlocal plans, big
-        pg = _open_page(path, int(page["page_number"]))
-        try:
-            out = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))       # the box clamped to the page, the overlay drawn in that same box
-            here = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height))) if first_path else None
-        finally:
-            pg.close()
-        if out is None:
-            return None, (0, 0)
-        if first_path:
-            pg = _open_page(first_path, int(first_page["page_number"]))
+        cuts = []
+        for path, (cut, short, name, size) in zip(paths, shown):
+            pg = _open_page(path, int(page_of(cut)["page_number"]))
             try:
-                # (both at one real size: a sheet drawn at a smaller scale is rendered at more dots)
-                on = _X.render_crop(pg, first, max(40, min(220, dpi * _X.size_against(crop["drawn_on"]))))
-                there = _X.what_it_is_about(dict(first, box=_X.clamp_box(first["box"], pg.width, pg.height)))
+                # (all at one real size: a sheet drawn at a smaller scale is rendered at more dots; the box clamped to the page, the overlay in it)
+                img = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))
+                at = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height))) if len(shown) > 1 else None
             finally:
                 pg.close()
-            if on is not None:
-                close = _X.pair_picture([(on, f"{first['sheet']}, structural"), (out, f"{cut.get('sheet')}, {whose.split(chr(39))[0]}")], [there, here])
-                out, plans = _X.one_picture([(on, f"{first['sheet']}, the structural plan"), (out, f"{cut.get('sheet')}, the {whose} plan")]), 2
-                if close is not None:             # a phone shows the two close round the place; the whole of both when it is tapped
-                    big, out = (_png(out), out.size), close
+            if img is not None:
+                cuts.append((img, f"{cut.get('sheet')}, {short}", f"{cut.get('sheet')}, {name}", at))
+            elif cut is shown[-1][0]:
+                return None, (0, 0)
+        out = cuts[-1][0]
+        if len(cuts) == 2:
+            close = _X.pair_picture([c[:2] for c in cuts], [c[3] for c in cuts])
+            out, plans = _X.one_picture([(c[0], c[2]) for c in cuts]), 2
+            if close is not None:                 # a phone shows the two close round the place; the whole of both when it is tapped
+                big, out = (_png(out), out.size), close
         return _png(out), out.size
     png, (w, h) = await asyncio.to_thread(_render)
     if png is None:
         raise HTTPException(status_code=404, detail="the place is off the drawing page")
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
-           "sheet": cut.get("sheet"), "plans": plans}
+           "sheet": shown[-1][0].get("sheet"), "plans": plans}
     if big:
         out["big"] = {"image": "data:image/png;base64," + base64.b64encode(big[0]).decode("ascii"), "width": big[1][0], "height": big[1][1]}
     _lru_put(_CLASH_CROPS, ck, out, 64)
@@ -98198,6 +98245,28 @@ class SleeveAnswerBody(BaseModel):
     shown: Optional[str] = Field(None, max_length=40)      # what the question showed when it was answered (lib.plan_sleeve_said.shown)
 
 
+async def _sleeve_arch_read(pid: str) -> str:
+    """When the architect's walls and doors were read last: a drawing kept in memory is made again after that."""
+    from lib import plan_model3d as _m3
+    out = []
+    for name in ("plan_walls", _m3.COLLECTION):
+        row = await db[name].find_one({"project_id": pid}, {"created_at": 1}, sort=[("created_at", -1)])
+        out.append(str((row or {}).get("created_at") or ""))
+    return "|".join(out)
+
+
+async def _sleeve_arch_rows(pid: str) -> tuple:
+    """(walls, doors) as the architect's plans were read, for the suggested spread (lib.plan_sleeve_walls). Without them its notes say that it was not held against them."""
+    from lib import plan_model3d as _m3
+    try:
+        walls = await db["plan_walls"].find({"project_id": pid, "payload.kind": "wall"}, {"page_id": 1, "payload.kind": 1, "payload.rect": 1, "payload.pieces": 1, "payload.quads": 1}).to_list(20000)
+        doors = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_DOORS}, {"page_id": 1, "pt_per_ft": 1, "doors": 1, "openings": 1, "windows": 1}).to_list(500)
+        return walls, doors
+    except Exception:
+        logger.exception("the architect's walls could not be read for %s; a suggested spread says it was not held against them", pid)
+        return (), ()
+
+
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
@@ -98217,7 +98286,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
-    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
+    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid))
     choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
     out = {"status": "ready", "person": person, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
@@ -98228,13 +98297,16 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
             beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
             numbers = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_NUMBERS, "track": track})
+            arch_rows = await _sleeve_arch_rows(pid)
 
             def _build():
+                from lib import plan_sleeve_walls as _aw
+                arch = _aw.of_pages(*arch_rows)
                 held = _slv.unpack(row["data"])
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
-                shown = [_spread.spread(d, choice["gap_in"]) for d in plain] if choice else plain
-                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person)), "unnamed": list(held.get("unnamed") or ())}
+                shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
             await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)

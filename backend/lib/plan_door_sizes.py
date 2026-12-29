@@ -63,7 +63,22 @@ def _inches(m, p: str) -> float:
 
 def read_size(text: str) -> Optional[Dict[str, Any]]:
     """{"n", "width", "sure"} of one text, or None when it is no length. A width no door has is a length all the same
-    ("width" None)."""
+    ("width" None). "height": the inches after it, where the text gives a width BY a height."""
+    t = " ".join(_FEET.sub("'", str(text or "").upper().translate(_SAME)).split())
+    got, high = _read_width(text), None
+    if got and got["width"] is not None:
+        if (m := _SIZE.match(t)) and m["by"]:
+            high = _inches(m, "h")
+        elif m := _BARE.match(t):
+            high = float(m["h"])
+        elif (m := _FT_IN.match(t)) and m["hft"]:
+            high = 12.0 * int(m["hft"]) + int(m["hrest"])
+        if high is not None and HEIGHT_IN[0] <= high <= HEIGHT_IN[1]:
+            got["height"] = high
+    return got
+
+
+def _read_width(text: str) -> Optional[Dict[str, Any]]:
     t = " ".join(_FEET.sub("'", str(text or "").upper().translate(_SAME)).split())
     m = _SIZE.match(t)
     if m:
@@ -203,9 +218,10 @@ def sheet_sizes(page, boxes: Sequence[Any]):
     kept = getattr(page, "_door_sizes", None)
     if kept is None or kept[0] is not page.drawings or kept[1] is not boxes and kept[1] != boxes:
         sizes, unread = door_sizes(boxes)
-        asked = [t["box"] for t in sizes if not t["sure"]] + [b for _p, _t, b in _unread_boxes(boxes, unread)]
+        # (a width BY a height is no dimension's number, whatever line runs by it: the outline of the tag it is in)
+        asked = [t["box"] for t in sizes if not t["sure"] and not t.get("height")] + [b for _p, _t, b in _unread_boxes(boxes, unread)]
         on = dimensions(page.drawings, asked)
-        sizes = [t for t in sizes if t["sure"] or t["box"] not in on]
+        sizes = [t for t in sizes if t["sure"] or t.get("height") or t["box"] not in on]
         unread = [(p, t) for p, t, b in _unread_boxes(boxes, unread) if b not in on]
         kept = (page.drawings, boxes, (sizes, unread))
         page._door_sizes = kept

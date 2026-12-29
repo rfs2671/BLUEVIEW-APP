@@ -32,6 +32,8 @@ SORTS: Dict[str, Tuple[str, str]] = {
     "goes_up": ("{n} places where pipes go up from the open part of a room",
                 "The notes say these pipes only go up from this floor, so no hole in it belongs to them. Most such pipes turn at the ceiling."),
     "fixture": ("{n} places where pipes are drawn in a bathtub or another fixture", "A pipe cannot come up there."),
+    "beside": ("{n} places where a pipe is drawn close beside concrete, not in it",
+               "The pipe is drawn clear of the concrete. How thick it is could not be read, so a thick one could reach it."),
     "wall": ("{n} places where pipes or holes are drawn in or against a concrete wall", "A hole in such a wall can cut its steel bars."),
     "beam": ("{n} places where pipes or holes are drawn in or against a concrete beam", "A hole in a beam can cut its steel bars."),
     "no_hole": ("{n} groups of pipes with no hole drawn near them, or with the hole drawn away from them", "A hole that is not left before the pour has to be drilled afterwards."),
@@ -53,8 +55,10 @@ _DO = {FLAG: "Flag for engineer review before pouring.", SITE: "Check each place
 _DO_STEEL = {FLAG: "Flag for engineer review before framing.", SITE: "Check each place on site before framing.", DIFF: _DO[DIFF]}
 
 
-def _sort_of(i: dict) -> Optional[str]:
+def sort_of(i: dict) -> Optional[str]:
     k, rank, title = i.get("kind"), i.get("rank"), str(i.get("title") or "")
+    if i.get("sort") == "beside" and rank == 0:                 # beside the concrete, and in a way out: the way out is what matters
+        return "way_out"
     if i.get("sort") in SORTS:
         return i["sort"]
     if k in ("exit_width",) or k == "pipes_in_open_floor" and rank == 0:
@@ -406,25 +410,25 @@ def _line(sort: str, places: List[dict], floors_words: Callable[[Sequence[str]],
             "floors": floors, "floors_text": ft, "title": title, "a": title, "place": where, "b": where, "where": where, "story": story, "detail": [], "note": " ".join(story),
             "status": first.get("status"), "rank": min(p.get("rank", 1) for p in places), "crop": first.get("crop"), "sheets": sheets, "tag": None, "per_floor": [],
             "less_certain_floors": [], "label": first.get("label"), "overlap_in": None, "residual_in": None, "counts": {}, "pair_basis": None, "places": places,
-            **({"sort": sort} if sort == "moved" else {})}
+            **({"sort": sort} if sort in ("moved", "beside") else {})}
 
 
 def _one_question(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str]) -> List[dict]:
     """The columns and walls the two plans put in different places are one question to the engineer and one line of any list, long or short: the
-    places inside it, the biggest difference first. So are the walls they draw of another thickness or length."""
+    places inside it, the biggest difference first. So are the walls they draw of another thickness or length, and the pipes drawn beside concrete."""
     out, by = [], defaultdict(list)
     for i in items:
-        if i.get("sort") in ("moved", "walls"):
-            by[(i["sort"], i.get("status"))].append(i)
+        if sort_of(i) in ("moved", "walls", "beside"):
+            by[(sort_of(i), i.get("status"))].append(i)
     said = set()
     for i in items:
-        k = (i.get("sort"), i.get("status"))
+        k = (sort_of(i), i.get("status"))
         same = by.get(k)
         if not same or len(same) < 2:
             out.append(i)
         elif k not in said:
             said.add(k)
-            out.append(_line(i["sort"], sorted(same, key=lambda p: -float(p.get("off_in") or 0.0)), floors_words))
+            out.append(_line(k[0], sorted(same, key=lambda p: -float(p.get("off_in") or 0.0)), floors_words))
     return out
 
 
@@ -439,7 +443,7 @@ def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], li
                 break
             groups: Dict[Tuple, List[dict]] = defaultdict(list)
             for i in mine:
-                s = None if i.get("places") or not i.get("title") else _sort_of(i)
+                s = None if i.get("places") or not i.get("title") else sort_of(i)
                 if s:
                     groups[(s, i.get("status"))].append(i)
             done = {id(p): (k, v) for k, v in groups.items() if len(v) >= least for p in v}
@@ -457,4 +461,4 @@ def fold(items: Sequence[dict], floors_words: Callable[[Sequence[str]], str], li
     return out
 
 
-__all__ = ["LINES_FIRST", "FOLD_AT", "SORTS", "every_place", "join_in_openings", "join_same_place", "agree_with_concrete", "one_line_a_member", "tell_apart", "fold"]
+__all__ = ["LINES_FIRST", "FOLD_AT", "SORTS", "every_place", "join_in_openings", "join_same_place", "agree_with_concrete", "one_line_a_member", "tell_apart", "fold", "sort_of"]

@@ -28,6 +28,7 @@ from lib import plan_door_leaves as dl
 from lib import plan_door_ledger as pdl
 from lib import plan_mark_account as pma
 from lib import plan_door_sizes as pds
+from lib import plan_drawn_widths as pdw
 from lib import plan_layer_words as plw
 from lib import plan_legend_samples as pls
 from lib import plan_openings as popen
@@ -931,7 +932,7 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         else:
             asked.append(o)
     out = [dict(base, subject=_size_words(n, w), width_in=w, leaves=n, count=len(os_), counted=True, places=_places(os_),
-                detail="a door drawn with no tag: its width is printed at it and agrees with what is drawn")
+                detail="a door drawn with no tag: its width is printed at it and agrees with what is drawn" + pdw.printed_note(os_))
            for (n, w), os_ in sorted(by.items())]
     for (n, w, _drawn), os_ in sorted(about.items(), key=lambda kv: (kv[0][:2], -len(kv[1]))):
         k = len(os_)
@@ -2151,7 +2152,8 @@ def _printed_sizes(found: Optional[Sequence[Dict[str, Any]]], mark: str) -> str:
             if w is not None:
                 by[(o["n"], w)] += 1
     said = ", ".join(f"{k} at {_size_words(n, w)}" for (n, w), k in sorted(by.items()))
-    return f" in a schedule; the plan prints widths: {said}" if said else ""
+    full = pdw.printed([o for o in found or [] if o["tags"] and o["tags"][0]["text"] == mark and not o.get("removal")])
+    return f" in a schedule; the plan prints widths: {said}" + (f", full size {full}" if full else "") if said else ""
 
 
 def legend_item(page) -> List[Dict[str, Any]]:

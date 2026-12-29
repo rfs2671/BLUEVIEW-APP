@@ -87,7 +87,7 @@ def place_of(i: dict) -> Dict[str, Any]:
     c = i.get("crop") or {}
     mid = _middle(i)
     return {"id": i["id"], "track": i.get("track"), "kind": _kind(i), "title": str(i.get("title") or i.get("what") or " meets ".join(str(i[k]) for k in ("a", "b") if i.get(k)) or i.get("note") or ""),
-            "where": str(i.get("place") or i.get("where") or ""), "floors": sorted(_floors(i)), "floors_text": i.get("floors_text") or i.get("level"), "sheet": _sheet(i), "status": i.get("status"),
+            "where": str(i.get("place") or i.get("where") or ""), "floors": sorted(_floors(i)), "floors_text": i.get("floors_text") or i.get("level"), "sheet": _sheet(i), "status": i.get("status"), **({"category": i["category"]} if i.get("category") else {}),
             "story": [str(s) for s in i.get("story") or ()], "middle": [round(v, 1) for v in mid] if mid else None, "crop": {k: c[k] for k in ("box", "marks", "hits", "member") if c.get(k)} or None}
 
 
@@ -286,6 +286,8 @@ def columns(a: Optional[dict]) -> List[Any]:
     """"Your answer", "Note", "By", "Date" of one line of the workbook."""
     if not a or not a.get("answer"):
         b = (a or {}).get("before")
+        if not b and (a or {}).get("not_asked"):
+            return [a["not_asked"], None, None, None]
         return [f"{NOT_YET}. This was answered before the drawings changed: {b['words']}", b["note"] or None, ", ".join(x for x in (b["by"], b["role"]) if x), b["date"]] if b else [NOT_YET, None, None, None]
     return [a["words"] + (f". {a['engineer']}" if a.get("engineer") and a["answer"] == NOT else ""), a["note"] or None, ", ".join(x for x in (a["by"], a["role"]) if x), a["date"]]
 

@@ -40,6 +40,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib import plan_count_blocks
 from lib import plan_floor_once as FO
 from lib.plan_dates import day_words
 
@@ -113,7 +114,7 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
     out: List[Dict[str, Any]] = []
     for track, book in books:
         for name, fam in sorted(book.families.items()):
-            if fam.why or fam.plan_only is not None or S._building_refused(book):
+            if fam.why or fam.plan_only is not None or S._building_refused(book, fam):
                 continue
             for tag in fam.tags:
                 rows = S._resolved(fam, [tag])
@@ -128,7 +129,7 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                 pages: Dict[tuple, Dict[str, Any]] = {}
                 for r in rows + [None] + again:
                     if r is None:                        # what the text proves is said of the sheets that are counted
-                        proven = _proven(rows, list(pages.values()), book.invariant or sum(str(x.get("label")) == str(tag) for x in fam.rows) != len(rows))
+                        proven = _proven(rows, list(pages.values()), plan_count_blocks.against(book, name) or sum(str(x.get("label")) == str(tag) for x in fam.rows) != len(rows))
                         if proven:
                             break
                         continue

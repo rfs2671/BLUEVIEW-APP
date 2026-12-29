@@ -1734,7 +1734,7 @@ def _symbols_left(page, symbols: Sequence[Dict[str, Any]], tags: Sequence[Dict[s
         open_ = [i for i in inside if not found[i]["tags"] and found[i]["width_in"] is None
                  and not found[i].get("elevator")]
         drawn = {i: {"drawn": f"; drawn about {dl.drawn_words(found[i], ppi)} wide"} for i in open_
-                 if found[i].get("drawn_in") and not found[i].get("kind") and not found[i].get("sliding")
+                 if found[i].get("drawn_in") and not found[i].get("kind")
                  and (found[i].get("arcs") or not found[i].get("unread"))}
         if len(open_) == 1 and len(inside) == 1:
             out.append(dict(u, **drawn.get(open_[0], {})))
