@@ -163,7 +163,7 @@ def ident(answers: Optional[Dict[str, Any]], floor: Any, make: Callable[[str], s
 
 def given_now(given: Optional[Sequence[dict]], names: Optional[Dict[str, Any]]) -> List[dict]:
     """The numbers ever given, each under today's key of its floor ("was": the key it was given under). One whose floor is not shown to be any of today's is `retired`
-    for every floor it could be: nobody can say which hole it names on a printed sheet, so no other hole gets it."""
+    for every floor it could be: nobody can say which hole it names on a printed sheet, so no new hole gets it. A hole that has it by its own floor keeps it."""
     if not names:
         return list(given or ())
     out = []
@@ -173,7 +173,7 @@ def given_now(given: Optional[Sequence[dict]], names: Optional[Dict[str, Any]]) 
             out.append(g if new == str(g["floor"]) else dict(g, floor=new, was=str(g["floor"])))
         else:
             out += [{"floor": k, "id": None, "no": g["no"], "at": None, "retired": True} for k in names["printed"] if may_be(g["floor"], k)]
-    return sorted(out, key=lambda g: g.get("was") is not None)
+    return out
 
 
 # ---- the marks of a list's lines in the other spelling
