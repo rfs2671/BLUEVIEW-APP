@@ -282,9 +282,11 @@ def _under_name(text: Any) -> Optional[str]:
 
 
 def level_words(level: Any) -> str:
-    """A level's name, as a person reads it: "1st Floor", "Sub-cellar", "Basement"."""
+    """A level's name, as a person reads it: "1st Floor", "Level 2" of a sheet that says no floor, "Sub-cellar", "Basement"."""
     from lib.plan_floor_to_floor import level_label
     from lib.plans.level_suggestion import LABELS
+    if re.fullmatch(r"LEVEL_\d+", str(level)):
+        return f"Level {str(level)[6:]}"
     return _UNDER_LABEL.get(str(level)) or level_label(level) or LABELS.get(level, str(level))
 
 

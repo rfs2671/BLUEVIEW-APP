@@ -457,8 +457,9 @@ def numbered_level(level: Any) -> Optional[int]:
 
 
 def one_numbering(job: Any, titles: Iterable[Any]) -> Any:
-    """`job` as it is, or, when the set numbers EVERY floor as LEVEL n and none as nTH FLOOR, a copy in which LEVEL n is floor n in every level,
-    floor key and title (the title keeps its printed words). A set that uses both keeps them apart: LEVEL 2 may be the first floor there."""
+    """`job` as it is, or, when the set numbers EVERY floor as LEVEL n and none as nTH FLOOR, a copy in which LEVEL n is counted as floor n in
+    every level, floor key and title (the title keeps its printed words), so that two sheets of LEVEL 2 are compared. A set that uses both keeps
+    them apart: LEVEL 2 may be the first floor there. It is a way to count and no more: `as_printed` names the levels again in what comes out."""
     from lib import plan_title_floors as TF
     fams = {t.split("_")[0] for x in titles for t in floors_of(x) if t.split("_")[0] in ("FLOOR", "LEVEL")}
     if fams != {"LEVEL"}:
@@ -474,12 +475,15 @@ def one_numbering(job: Any, titles: Iterable[Any]) -> Any:
 
 
 def as_printed(result: Any) -> Any:
-    """A result of a job from `one_numbering`, with the internal mark taken out of every sentence in it. The titles themselves keep it."""
+    """A result of a job from `one_numbering` as the set prints it: LEVEL n in every key, token and sentence, never floor n
+    (lib.plan_levels_said), and the internal mark taken out."""
+    from lib import plan_levels_said as LS
     from lib import plan_title_floors as TF
     mark, shown = TF.COUNTS_IN_LEVELS, repr(TF.COUNTS_IN_LEVELS)[1:-1]
 
     def word(k: Any, v: str) -> str:
-        return v if k in ("sheet_title", "title") and v.count(mark) == 1 and v.endswith(mark) else v.replace(mark, "").replace(shown, "")
+        v = v.replace(mark, "").replace(shown, "")
+        return v if k == "sheet_title" or k == "title" and v.isupper() else LS.text(k, v)
     return _words_changed(result, word)
 
 
@@ -500,7 +504,7 @@ def _words_changed(job: Any, word: Callable[[Any, str], str]) -> Any:
             out: Any = {}
             seen[id(x)] = out
             for a, b in x.items():
-                out[walk(a) if isinstance(a, (str, tuple)) else a] = walk(b, a)
+                out[walk(a, k) if isinstance(a, (str, tuple)) else a] = walk(b, k if isinstance(a, str) and a.isdigit() else a)
             return out
         first = next(iter(x))
         if isinstance(first, (int, float)) and not any(isinstance(v, (str, dict, list, tuple, set)) for v in x):
