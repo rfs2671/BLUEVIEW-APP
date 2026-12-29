@@ -15,6 +15,7 @@ export const WALK_WORDS = {
   closePlan: 'Close the floor plan',
   aboutLong: 'What this walk is drawn from',
   truth: 'Drawn from the plans. Some doors may be missing, and the steps are drawn to fit between the floors.',
+  wayUnread: 'The plans do not print which way some of the stairs go up.',
   stick: 'Thumb stick: push it the way you want to walk',
   hintTouch: 'Tap the floor to walk there. Drag to look round.',
   hintKeys: 'Click the floor to walk there. Drag to look round. The arrow keys walk and turn.',

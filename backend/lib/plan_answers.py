@@ -10,11 +10,12 @@ from lib.plan_count_questions import COLLECTION as COUNT_ANSWERS
 from lib.plan_deck_height import COLLECTION as DECK_HEIGHT_ANSWERS
 from lib.plan_hatch_meaning import COLLECTION as HATCH_ANSWERS
 from lib.plan_layer_questions import COLLECTION as LAYER_ANSWERS
+from lib.plan_room_questions import COLLECTION as ROOM_ANSWERS
 from lib.plan_sheet_check import COLLECTION as SHEET_CHECKS
 from lib.plan_size_questions import COLLECTION as SIZE_ANSWERS
 from lib.plan_spot_questions import COLLECTION as SPOT_ANSWERS
 from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
 from lib.plan_width_questions import COLLECTION as WIDTH_ANSWERS
 
-ANSWER_COLLECTIONS = (SPOT_ANSWERS, DECK_HEIGHT_ANSWERS, WALL_ANSWERS, COLUMN_ANSWERS, COUNT_ANSWERS, LAYER_ANSWERS, HATCH_ANSWERS,
-                      SHEET_CHECKS, WIDTH_ANSWERS, SIZE_ANSWERS)
+ANSWER_COLLECTIONS = (SPOT_ANSWERS, DECK_HEIGHT_ANSWERS, WALL_ANSWERS, COLUMN_ANSWERS, COUNT_ANSWERS, LAYER_ANSWERS,
+                      HATCH_ANSWERS, SHEET_CHECKS, WIDTH_ANSWERS, SIZE_ANSWERS, ROOM_ANSWERS)

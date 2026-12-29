@@ -24,6 +24,7 @@ from lib.plan_areas import COLLECTION as AREAS  # noqa: E402
 from lib.plan_legend_symbols import COLLECTION as LEGEND  # noqa: E402
 from lib.plan_light_fixtures import COLLECTION as LIGHTS  # noqa: E402
 from lib.plan_set_health import COLLECTION as HEALTH  # noqa: E402
+from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT as SLEEVE_INPUT  # noqa: E402
 from lib.plan_stacks import COLLECTION as STACKS  # noqa: E402
 from lib.plan_structural import COLLECTION as STRUCT  # noqa: E402
 from lib.plan_walls import COLLECTION as WALLS  # noqa: E402
@@ -114,6 +115,20 @@ class EachInputRebuilds(_Harness):
                     await db[coll].insert_one({"project_id": PID, "created_at": "2026-12-16T10:00:00"})
                 TC.CACHE.clear()
                 self._changed(add, coll)
+
+    def test_the_kept_sleeve_reading_the_pipe_risers_are_read_from(self):
+        async def add(db):
+            await db[SLEEVES].insert_one({"project_id": PID, "record_type": SLEEVE_INPUT, "created_at": "2026-12-28T10:00:00"})
+        self._changed(add, SLEEVES)
+
+    def test_the_hole_numbers_a_sleeve_screen_writes_rebuild_nothing(self):
+        async def go():
+            await server._takeoff_summary_for(PID)
+            before = self.builds
+            await server.db[SLEEVES].insert_one({"project_id": PID, "record_type": "sleeve_numbers", "given": []})
+            await server._takeoff_summary_for(PID)
+            self.assertEqual(self.builds, before)
+        self.run_async(go())
 
     def test_a_pass_that_replaces_the_rows_with_the_same_number(self):
         async def seed_and_replace(db):

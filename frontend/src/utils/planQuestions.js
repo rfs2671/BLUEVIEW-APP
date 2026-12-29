@@ -404,13 +404,17 @@ export const RINGS_CHANGED = 'Saved. Look at the rings once more.';
 // thickness (q.choices, pre-filled when there is one: q.prefill), or "None of these, or not all one type" (no), or "Not sure"
 // and a tag whose leader ends where walls meet: the wall it names is PICKED from the walls it reaches (kind 'tag_wall')
 // and a wall between two walls tagged differently past doors or windows: its type is PICKED (kind 'wall_between_types')
+// and a printed room area nobody could name, or that the plan and the apartment table give two figures for: the room, or the
+// figure, is PICKED (kinds 'room_name' and 'room_area', backend lib/plan_room_questions.py)
+export const ROOM_KINDS = ['room_name', 'room_area'];
 export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness', 'tag_wall',
-  'wall_between_types'];
+  'wall_between_types', ...ROOM_KINDS];
+export const isRoomQuestion = (q) => !!q && ROOM_KINDS.includes(q.kind);
 export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
 export const isThicknessQuestion = (q) => !!q && q.kind === 'wall_thickness';
 /** A question answered by picking one of its choices (a type for a thickness, a wall for a tag). */
 export const isPickQuestion = (q) => !!q && (q.kind === 'wall_thickness' || q.kind === 'tag_wall'
-  || q.kind === 'wall_between_types');
+  || q.kind === 'wall_between_types' || isRoomQuestion(q));
 /** The choices of a thickness question in the order shown: the pre-filled one first. */
 export function thicknessChoices(q) {
   const cs = (q && Array.isArray(q.choices)) ? q.choices : [];

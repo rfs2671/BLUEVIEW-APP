@@ -24,6 +24,8 @@ import { stairsSay } from './modelViewerStairWords';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
+import { sayWalking } from '../utils/buildingInApp';
+import { useBackStep } from '../hooks/useBackStep';
 import { SIGHT_MS, besideOf, inSight, moveFor, sideWidth, sizeChanged, standingAt } from './modelViewerSight';
 import { readModelFile, readWithLoader } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
@@ -88,6 +90,8 @@ function touchScreen() {
 }
 
 const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });
+/** Between two long steps: the browser paints and answers taps, so a slow phone never stands still for all of them together. */
+const breath = () => wait(0);
 
 /**
  * A plan drawing as the scene wants it: { bmp, box, cut }. The server sends a picture that reaches well past what was read of the building,
@@ -95,6 +99,7 @@ const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });
  */
 async function planPicture(blob, plan) {
   const bmp = await window.createImageBitmap(blob);
+  await breath();
   if (!plan || !plan.searched) return { bmp, box: null, cut: [] };
   const k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
@@ -103,6 +108,7 @@ async function planPicture(blob, plan) {
   g.imageSmoothingQuality = 'high';
   g.drawImage(bmp, 0, 0, c.width, c.height);
   const rgba = g.getImageData(0, 0, c.width, c.height).data;
+  await breath();
   const grey = new Uint8Array(c.width * c.height);
   for (let i = 0; i < grey.length; i += 1) grey[i] = rgba[i * 4];
   const ink = inkBox(grey, c.width, c.height, plan.box, 1.5, plan.known);
@@ -110,6 +116,7 @@ async function planPicture(blob, plan) {
   const [x0, y0, x1, y1] = ink.px.map((v) => Math.round(v / k));
   const w = Math.min(x1, bmp.width) - x0; const h = Math.min(y1, bmp.height) - y0;
   if (w < 2 || h < 2) return { bmp, box: plan.box, cut: ink.cut };
+  await breath();
   const own = await window.createImageBitmap(bmp, x0, y0, w, h);
   bmp.close();
   return { bmp: own, box: ink.box, cut: ink.cut };
@@ -304,6 +311,9 @@ const ModelViewer = forwardRef(function ModelViewer(
     if (why === 'none') setTapped('There is no place to stand on in this building yet: no walls were read.');
     else if (hostRef.current) { try { hostRef.current.focus({ preventScroll: true }); } catch (_e) { /* nothing had the keys */ } setKeyed(false); }
   }, []);
+  // Back leaves the walk, not the page: in a browser by itself, in the phone app the app is told that there is something to leave.
+  useBackStep(walking, endWalk);
+  useEffect(() => { if (!walking) return undefined; sayWalking(true); return () => sayWalking(false); }, [walking]);
   // Closed while somebody walks in it: the walk is over. A phone that took the picture back in the meantime gets it made again when it is looked at.
   useEffect(() => { if (!active) setWalking(false); }, [active]);
   useEffect(() => {
@@ -451,6 +461,8 @@ const ModelViewer = forwardRef(function ModelViewer(
         return;
       }
       if (disposed) return;
+      await breath();
+      if (disposed) return;
       // The drawing surface and its paints: made ready before the tap, or now, while the building's file is still coming.
       try {
         stage = takeStage() || makeStage(lib);
@@ -477,6 +489,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       const firstBmp = firstPlan ? await Promise.race([firstPlan.catch(() => null), wait(firstAhead ? 160 : 0)]) : null;
       if (disposed) return;
       let read = readModelFile(bytes);
+      await breath();
       bytes = null;
       if (!read) {
         try {

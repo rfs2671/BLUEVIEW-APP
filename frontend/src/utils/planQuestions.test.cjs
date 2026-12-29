@@ -196,6 +196,15 @@ const TG = { kind: 'tag_wall', id: 'g1', prefill: null, choices: [{ value: 'a|1|
 ok(M.isLayerQuestion(TG) && M.isPickQuestion(TG) && M.isPickQuestion(TQ) && !M.isPickQuestion(LQ('l1')) && !M.isThicknessQuestion(TG),
   'a tag at a junction goes through the layer endpoints and is answered by picking a wall, as a thickness is by a type');
 ok(/const thick = isPickQuestion\(q\)/.test(scr), 'the screen shows the choices for both');
+// a printed room area nobody could name, or that is printed two ways: the room, or the figure, is picked
+for (const kind of ['room_name', 'room_area']) {
+  const RQ = { kind, id: 'room-1', prefill: null, choices: [{ value: 'plan', text: '95 sq ft, as on the plan' }, { value: 'table', text: '86 sq ft, as in the apartment table' }], buttons: { no: 'They are two different rooms', not_sure: 'Not sure' } };
+  ok(M.isRoomQuestion(RQ) && M.isLayerQuestion(RQ) && M.isPickQuestion(RQ) && !M.isThicknessQuestion(RQ), `${kind} is asked in the same list, by its choices`);
+  ok(M.typeButtons(RQ).every((b) => !b.selected) && M.wallSend(M.typeButtons(RQ)[1].value).choice === 'table', `${kind}: nothing is picked for the person, and a tap sends its choice`);
+  ok(M.typeAnswerNote({ ...RQ, answer: 'yes', choice: 'plan' }) === 'You picked: 95 sq ft, as on the plan.' && M.typeAnswerNote({ ...RQ, answer: 'no' }) === 'You answered: They are two different rooms.', `${kind}: what was answered is said`);
+  ok(M.mergeLayers({ state: 'none', questions: [] }, { questions: [RQ] }).questions.length === 1, `${kind} reaches the screen`);
+}
+ok(!M.isRoomQuestion(TG) && !M.isRoomQuestion(null) && /isRoomQuestion\(q\) \? q\.alt/.test(scr), 'the picture of a room question is described by its own words');
 const TB = { kind: 'wall_between_types', id: 'b1', prefill: null, choices: [{ value: '8', text: 'Type 8' }, { value: '9', text: 'Type 9' }] };
 ok(M.isLayerQuestion(TB) && M.isPickQuestion(TB) && !M.isThicknessQuestion(TB),
   'a wall between two tags is a layer question whose type is picked');

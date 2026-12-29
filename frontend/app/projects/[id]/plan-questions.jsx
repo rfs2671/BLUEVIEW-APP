@@ -33,7 +33,7 @@ import {
   NOTHING_TO_ASK, NOT_READ_YET, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, questionForFloors,
   withSaved, answeredRows, answerWords, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
-  isColumnQuestion, COLUMN_ANSWER_NOTES, isCountQuestion, COUNT_ANSWER_NOTES, RINGS_CHANGED, isPickQuestion, isLayerQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
+  isColumnQuestion, COLUMN_ANSWER_NOTES, isCountQuestion, COUNT_ANSWER_NOTES, RINGS_CHANGED, isPickQuestion, isLayerQuestion, isRoomQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
@@ -1455,6 +1455,7 @@ export default function PlanQuestionsScreen() {
     : sizeQ ? q.alt
       : isCountQuestion(q) ? `The plan, sheet ${q.sheet}. Every ${q.tag} the app counted has a ring with a number.`
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
+      : isRoomQuestion(q) ? q.alt
       : thick && q.kind === 'tag_wall' ? `The floor plan ${q.where || ''}: each picture shows in red one wall tag ${q.tag || ''}'s leader reaches, the tag boxed.`
       : thick && q.kind === 'wall_between_types' ? `The floor plan ${q.where || ''}: each wall in red lies between walls of two different tags.`
       : thick ? `The floor plans ${q.where || ''}, one under the other. Every wall in red is drawn ${q.title || ''}: no wall-type tag reaches it.`
