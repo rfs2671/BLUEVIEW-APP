@@ -164,6 +164,15 @@ export const unauthorizedVerdict = ({ url, token, nowMs = Date.now() } = {}) => 
 
 export const REFRESHED_TOKEN_HEADER = 'x-refreshed-token';
 
+/**
+ * THE SERVER ENDED THIS SESSION: the password was changed, or the tablet was
+ * switched off. The person signs in again and their unsent work is kept, as
+ * when a session runs out. (Any other refusal of a live token is an account
+ * that is gone.) The text is server.py's SESSION_ENDED.
+ */
+export const sessionWasEnded = (error) => error?.response?.status === 401
+  && error.response.data?.detail === 'Session ended';
+
 const headerValue = (headers, name) => {
   if (!headers) return null;
   if (typeof headers.get === 'function') return headers.get(name);

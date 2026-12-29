@@ -23,7 +23,7 @@ import { compareDraftToServer, submitRefused } from '../../src/utils/draftFreshn
 import compressUnderCap from '../../src/utils/compressPhoto';
 import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 import { finalizeErrorCode, clearFinalizeError, recordFinalizeError } from '../../src/utils/draftSync';
-import { isOfflineError } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal } from '../../src/utils/offlineState';
 import LogbookStepper from '../../src/components/logbookStepper/LogbookStepper';
 import { buildStepperStyles } from '../../src/components/logbookStepper/styles';
 import { Card, ChipBase, StepHeaderBase } from '../../src/components/logbookStepper/primitives';
@@ -448,7 +448,7 @@ export default function FallProtectionLog() {
       // reach it.
       const offline = isOfflineError(pushErr);
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
       if (refused && submitStatus === 'submitted') {
         const code = finalizeErrorCode(pushErr);
         console.warn('Fall protection log REFUSED by the server:', status, code);

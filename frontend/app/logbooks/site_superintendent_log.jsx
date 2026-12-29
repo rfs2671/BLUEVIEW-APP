@@ -93,7 +93,7 @@ import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import {
   finalizeErrorCode, recordFinalizeError, clearFinalizeError,
 } from '../../src/utils/draftSync';
-import { isOfflineError } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal } from '../../src/utils/offlineState';
 // The refusal copy rule, with the one code that also names a man. See its
 // header for why the named sentence is a second key rather than an
 // interpolation into the first.
@@ -1668,8 +1668,7 @@ export default function SiteSuperintendentLog() {
       try {
         await logbooksAPI.finalize(savedId);
       } catch (freezeErr) {
-        const status = freezeErr?.response?.status;
-        if (typeof status === 'number' && status >= 400 && status < 500) {
+        if (isRefusal(freezeErr)) {
           // A JUDGEMENT. The server looked at the log and refused to freeze
           // it, and it will keep refusing until the log changes. Never
           // frozen locally: the device must not claim a lock the record
@@ -1763,7 +1762,7 @@ export default function SiteSuperintendentLog() {
       // superintendent is told a different thing in each.
       const handle = existingLogId || _key;
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
 
       if (refused) {
         // The server judged the log. The draft is untouched and still
