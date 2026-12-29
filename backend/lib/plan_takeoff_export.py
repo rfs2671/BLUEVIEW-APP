@@ -1560,7 +1560,7 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
              intent="attribute")
         if stated is not None:
             ctx.refused[-1] = ctx.refused[-1]._replace(
-                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread", "not_room") else None)
+                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread", "not_room", "no_area") else None)
         if typ and not unit:
             # A ROOM OF A TYPICAL FLOOR belongs to no apartment, so its one printed figure
             # is each named floor's: the line is written once per floor (an apartment of

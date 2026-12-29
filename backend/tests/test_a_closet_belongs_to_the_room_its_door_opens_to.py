@@ -192,3 +192,44 @@ def test_a_figure_with_no_name_stays_a_question_where_the_apartment_table_lists_
 def test_a_shaft_a_place_off_a_corridor_or_one_as_deep_as_a_small_bath_is_not_called_a_closet(kw):
     sf = float(kw.get("fig", "12 SF").split()[0])
     assert figs(read(plan("out", closet="", **kw)), sf) == [("unread", "(no room name read)")]
+
+
+# ---- a closet with no area printed is listed, never as a number
+
+def listed(rows):
+    return [(r["payload"]["closets"], r["payload"]["why"]) for r in rows if A.stated_kind(r) == "no_area"]
+
+
+@pytest.mark.parametrize("turn", range(4))
+@pytest.mark.parametrize("name", ["CLOSET", "CL.", "CL", "WIC"])
+def test_a_closet_with_no_area_is_listed_with_its_room_and_no_number(name, turn):
+    rows = read(plan("pair", closet=name, fig="", turn=turn))
+    assert listed(rows) == [(1, "no area is printed for 1 closet on this plan (1 opens to BEDROOM 2)")]
+    r = next(r for r in rows if r["payload"].get("closets"))
+    assert (r["payload"]["printed_sf"], r["payload"]["computed_sf"], r["status"]) == (None, None, A.REFUSED)
+    assert A.stated_text(r) == {"kind": "no_area", "figure": None, "detail": "",
+                                "sentence": "No area is printed for 1 closet on this plan (1 opens to BEDROOM 2). In no total."}
+    assert sorted(x["payload"]["printed_sf"] for x in rows if A.stated_kind(x) == "plan") == [120.0, 150.0, 310.0]
+    assert asked(rows) == []
+
+
+def test_a_closet_whose_room_the_door_does_not_say_is_listed_too():
+    p = plan("pair", fig="", room="")
+    assert listed(read(p)) == [(1, "no area is printed for 1 closet on this plan (for 1 the door does not say which room)")]
+
+
+@pytest.mark.parametrize("kw", [dict(), dict(closet="CL."), dict(closet="")], ids=str)
+def test_a_closet_with_an_area_is_not_said_to_have_none(kw):
+    assert listed(read(plan("pair", **kw))) == []
+
+
+def test_a_centre_line_or_a_word_in_a_schedule_is_no_closet():
+    p = plan("pair", fig="", closet="")
+    p.say(400, 400, "CL.")                                          # beside a line, in no place
+    p.wall(700, 700, 800, 720), p.say(750, 712, "CLOSET")           # a schedule's box
+    assert listed(read(p)) == []
+    p = plan("pair", fig="", closet="CLOSET")
+    p.wall(700, 700, 800, 720), p.say(750, 712, "CLOSET", h=4.0)
+    assert [n for n, _w in listed(read(p))] == [1]
+    p = plan("pair", fig="", closet="CL", w=180.0, deep=70.0)       # a centre line in a room with one door
+    assert listed(read(p)) == []

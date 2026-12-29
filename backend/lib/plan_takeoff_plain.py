@@ -207,7 +207,7 @@ class PrintedRoom(NamedTuple):
     set_key: str
     unit: str               # the apartment its table heading names, "" at floor level
     name: str
-    kind: str               # twice | plan | table | refused | unread | not_room (a figure that is no room of its own)
+    kind: str               # twice | plan | table | refused | unread | no_area (closets with none) | not_room (a figure that is no room of its own)
     sentence: str           # what a contractor reads, with the printed figure
     sheets: str
     detail: str             # the engineer's reason; never leads a line
@@ -492,6 +492,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
         (r"^not stated: a figure", "the room name printed with the figure could not be read"),
         (r"^not counted as a room: ", re.sub(r"^not counted as a room: ", "", raw, flags=re.I).rstrip(".")),
+        (r"^no area is printed for \d+ closet", re.sub(r"\. In no total\.$", "", raw[:1].lower() + raw[1:])),
         (r"^printed (on|in) the", "the area is printed on the drawing and was not measured (listed under the printed room areas)"),
         (r"tag names no wall|leader reaches no wall", "a wall-type tag on the drawing names no wall that was measured"),
         (r"^the note names no wall", "a parapet note on the drawing names no wall that was measured"),
@@ -1768,7 +1769,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             continue            # square-foot refusals are not walls left out of the length totals
         tn = TRADE_NAME.get(trade, trade)
         why = short_reason(trade, reason, level)
-        no_room = trade == "Areas" and str(reason).lower().startswith("not counted as a room: ")
+        no_room = trade == "Areas" and str(reason).lower().startswith(("not counted as a room: ", "no area is printed for "))
         if no_room and sheet:
             why = f"sheet {sheet}: {why}"
         riser = "leader line runs into too many" in str(reason) or (
