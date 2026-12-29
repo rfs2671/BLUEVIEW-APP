@@ -28,6 +28,8 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tup
 
 from pymongo.errors import DuplicateKeyError
 
+from lib import reading_server
+
 logger = logging.getLogger(__name__)
 
 QUEUE = "plan_run_queue"
@@ -47,6 +49,7 @@ _LONG_AGO = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def concurrency() -> int:
+    """How many readings THIS server takes at once."""
     try:
         return max(1, int(os.environ.get("PLAN_RUN_CONCURRENCY", "").strip() or 1))
     except ValueError:
@@ -90,7 +93,7 @@ async def reserve(db, kind: str, project_id: str, *, company_id: str = "", by: O
     now = datetime.now(timezone.utc)
     fields = {"kind": kind, "project_id": str(project_id), "company_id": str(company_id or ""),
               "status": "queued", "requested_by": by, "auto": bool(auto), "enqueued_at": now,
-              "updated_at": now, "starts": 0, "crashes": 0, "handovers": 0, "owner": None, "slot": None, "lease_until": None,
+              "updated_at": now, "starts": 0, "crashes": 0, "lost": 0, "handovers": 0, "owner": None, "slot": None, "lease_until": None,
               "not_before": None, "started_at": None, "finished_at": None, "error_type": None}
     jid = job_id(kind, project_id)
     try:
@@ -141,6 +144,8 @@ async def took_turn(db, queue: str, company_id: str) -> None:
 
 
 async def claim_slot(db, owner: str, kind: str) -> Optional[str]:
+    if reading_server.is_reader():          # its places are its own: how many there are is a matter of its memory
+        return reading_server.take_place(owner, kind)
     now = datetime.now(timezone.utc)
     until = now + timedelta(seconds=LEASE_SECONDS)
     for sid in _slot_ids(kind):
@@ -158,6 +163,8 @@ async def claim_slot(db, owner: str, kind: str) -> Optional[str]:
 
 
 async def free_slot(db, slot: str, owner: str) -> None:
+    if reading_server.is_reader():
+        return reading_server.leave_place(owner, slot)
     await db[SLOTS].update_one({"_id": slot, "owner": owner}, {"$set": {"owner": None, "lease_until": None}})
 
 
@@ -165,11 +172,39 @@ async def claim_next(db, owner: str, slot: str, kind: str,
                      ready: Callable[[dict], Awaitable[bool]]) -> Optional[dict]:
     """The next job of this kind, in turn order, that `ready` accepts, now
     running under `owner`."""
+    if not reading_server.is_reader():
+        return await _claim_next(db, owner, slot, kind, ready)
+    # SEVERAL READERS CHOOSE ONE AFTER THE OTHER, so that the turns of the companies are counted right. Two that choose
+    # at once all the same (the hold ran out) still never take one job: that is one write
+    if not await reading_server.hold_soon(db, "lock:claim", owner, 30, within=5):
+        return None                         # the next look, in a few seconds, tries again
+    try:
+        return await _claim_next(db, owner, slot, kind, ready, await _full_companies(db, kind))
+    finally:
+        await reading_server.let_go(db, "lock:claim", owner)
+
+
+async def _full_companies(db, kind: str) -> frozenset:
+    """The companies that have as many readings going as one company may have (reading_server.most_for_one_company)."""
+    if kind != "read":
+        return frozenset()
+    most = reading_server.most_for_one_company(max(await reading_server.places(db), reading_server.places_here()))
+    going: Dict[str, int] = {}
+    for j in await db[QUEUE].find({"status": "running", "kind": kind}).to_list(500):
+        company = str(j.get("company_id") or "")
+        going[company] = going.get(company, 0) + 1
+    return frozenset(c for c, n in going.items() if n >= most)
+
+
+async def _claim_next(db, owner: str, slot: str, kind: str, ready: Callable[[dict], Awaitable[bool]],
+                      full: frozenset = frozenset()) -> Optional[dict]:
     now = datetime.now(timezone.utc)
     queued = await db[QUEUE].find({"status": "queued", "kind": kind}).to_list(5000)
     due = [j for j in queued if int(j.get("handovers") or 0) <= MAX_HANDOVERS
            and (not j.get("not_before") or as_utc(j["not_before"]) <= now)]
     for job in service_order(due, await turns_for(db, _turns(kind))):
+        if str(job.get("company_id") or "") in full:
+            continue
         try:
             if not await ready(job):
                 continue
@@ -179,7 +214,7 @@ async def claim_next(db, owner: str, slot: str, kind: str,
         res = await db[QUEUE].update_one(
             {"_id": job["_id"], "status": "queued"},
             {"$set": {"status": "running", "owner": owner, "slot": slot, "started_at": now,
-                      "updated_at": now, "lease_until": now + timedelta(seconds=LEASE_SECONDS)},
+                      "updated_at": now, "lease_until": now + timedelta(seconds=reading_server.lease(LEASE_SECONDS))},
              "$inc": {"starts": 1}})
         if res.matched_count:
             await took_turn(db, _turns(kind), str(job.get("company_id") or ""))
@@ -187,11 +222,13 @@ async def claim_next(db, owner: str, slot: str, kind: str,
     return None
 
 
-async def beat(db, jid: str, owner: str, slot: str) -> None:
-    until = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
-    await db[QUEUE].update_one({"_id": jid, "owner": owner, "status": "running"},
-                               {"$set": {"lease_until": until}})
+async def beat(db, jid: str, owner: str, slot: str) -> bool:
+    """Renew the hold on a running job. False when it is not ours any more."""
+    until = datetime.now(timezone.utc) + timedelta(seconds=reading_server.lease(LEASE_SECONDS))
+    got = await db[QUEUE].update_one({"_id": jid, "owner": owner, "status": "running"},
+                                     {"$set": {"lease_until": until}})
     await db[SLOTS].update_one({"_id": slot, "owner": owner}, {"$set": {"lease_until": until}})
+    return bool(got.matched_count)
 
 
 async def finish(db, jid: str, owner: str, status: str, error_type: Optional[str] = None) -> None:
@@ -213,7 +250,8 @@ async def hand_back(db, jid: str, owner: str) -> None:
 
 
 async def reap(db, held_here: Iterable[str]) -> Tuple[List[dict], List[dict]]:
-    """Runs whose process stopped renewing them: (queued again, given up)."""
+    """Runs whose process stopped renewing them: (queued again, given up). A READER that died is not held against the
+    drawings (`crashes`): it is counted apart (`lost`), with its own far limit."""
     now = datetime.now(timezone.utc)
     held = set(held_here)
     again: List[dict] = []
@@ -225,11 +263,15 @@ async def reap(db, held_here: Iterable[str]) -> Tuple[List[dict], List[dict]]:
         if job["_id"] in held:
             continue
         died = job["status"] == "running"
-        stop = not died or int(job.get("crashes") or 0) >= MAX_CRASHES
+        lost = died and reading_server.is_a_readers(job.get("owner"))
+        stop = not died or (int(job.get("lost") or 0) >= reading_server.MAX_LOST if lost
+                            else int(job.get("crashes") or 0) >= MAX_CRASHES)
         update = {"$set": {"status": "stopped" if stop else "queued", "updated_at": now, "owner": None,
                            "slot": None, "lease_until": None, "finished_at": now if stop else None}}
         if died:
-            update["$inc"] = {"crashes": 1}
+            update["$inc"] = {"lost" if lost else "crashes": 1}
+        if lost and not stop and job.get("lost"):
+            update["$set"]["not_before"] = now + timedelta(seconds=reading_server.LOST_WAIT_SECONDS * int(job["lost"]))
         res = await db[QUEUE].update_one({"_id": job["_id"], **(stale if died else spent)}, update)
         if res.matched_count:
             (given_up if stop else again).append(job)
