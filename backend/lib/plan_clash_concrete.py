@@ -2749,22 +2749,21 @@ def what_it_is_about(crop: dict) -> Optional[List[float]]:
 PAIR_FILLS = 0.8
 
 
-def pair_picture(tiles: Sequence[Tuple[Any, str]], about: Optional[Sequence[float]]):
+def pair_picture(tiles: Sequence[Tuple[Any, str]], abouts: Sequence[Optional[Sequence[float]]]):
     """Two plans of one place in the room of ONE picture, so that a phone shows them and the answers together: each cut to the half round the
-    place, side by side, or one over the other when the place is wide. None when it does not fit in a half, or the two do not lie alike."""
+    place, side by side, or one over the other when the place is wide. `abouts`: where the place is in each (what_it_is_about of its own crop: a
+    sheet drawn the other way up has it at the other end). None when it does not fit in a half, or the two are not of one shape."""
     from PIL import Image, ImageDraw, ImageFont
     (a, _sa), (b, _sb) = tiles
-    if not about or abs(a.width - b.width) > 0.03 * a.width or abs(a.height - b.height) > 0.03 * a.height:
+    if len(abouts) != 2 or not all(abouts) or abs(a.width - b.width) > 0.03 * a.width or abs(a.height - b.height) > 0.03 * a.height:
         return None
     w, h = min(a.width, b.width), min(a.height, b.height)
-    if (about[2] - about[0]) <= PAIR_FILLS / 2:
+    if max(q[2] - q[0] for q in abouts) <= PAIR_FILLS / 2:
         tw, th, beside = w // 2, h, True
-    elif (about[3] - about[1]) <= PAIR_FILLS / 2:
+    elif max(q[3] - q[1] for q in abouts) <= PAIR_FILLS / 2:
         tw, th, beside = w, h // 2, False
     else:
         return None
-    x = int(min(max((about[0] + about[2]) / 2 * w - tw / 2, 0), w - tw))
-    y = int(min(max((about[1] + about[3]) / 2 * h - th / 2, 0), h - th))
     gap = max(4, w // 120)
     size, d = max(12, w // 24), ImageDraw.Draw(a)
     while True:                                          # the names are as large as both of them fit
@@ -2780,6 +2779,9 @@ def pair_picture(tiles: Sequence[Tuple[Any, str]], about: Optional[Sequence[floa
     out = Image.new("RGB", (w + gap, th + bar) if beside else (w, 2 * (th + bar)), (120, 120, 120))
     for n, (t, said) in enumerate(tiles):
         px, py = (n * (tw + gap), 0) if beside else (0, n * (th + bar))
+        q = abouts[n]
+        x = int(min(max((q[0] + q[2]) / 2 * w - tw / 2, 0), w - tw))
+        y = int(min(max((q[1] + q[3]) / 2 * h - th / 2, 0), h - th))
         out.paste((255, 255, 255), (px, py, px + tw, py + bar + th))
         ImageDraw.Draw(out).text((px + 6, py + size * 0.25), said, fill=(20, 20, 20), font=font)
         out.paste(t.convert("RGB").crop((x, y, x + tw, y + th)), (px, py + bar))

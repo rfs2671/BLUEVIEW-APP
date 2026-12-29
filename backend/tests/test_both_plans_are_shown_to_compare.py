@@ -86,7 +86,7 @@ RED, BLUE = (200, 0, 0), (0, 0, 200)
 
 @pytest.mark.parametrize("about, beside", [([0.5, 0.1, 0.55, 0.9], True), ([0.1, 0.5, 0.9, 0.55], False)], ids=["upright wall", "wall across"])
 def test_the_pair_takes_the_room_of_one_picture(about, beside):
-    out = X.pair_picture([(tile(RED), "S-101, structural"), (tile(BLUE), "A-002, architect")], about)
+    out = X.pair_picture([(tile(RED), "S-101, structural"), (tile(BLUE), "A-002, architect")], [about] * 2)
     assert out.width / out.height > 1.1                                                      # (one picture is 600 x 440: the answers stay on the screen)
     one, two = ((150, 300), (450, 300)) if beside else ((300, 120), (300, out.height - 60))
     assert out.getpixel(one) == RED and out.getpixel(two) == BLUE
@@ -96,7 +96,7 @@ def test_the_place_is_in_both_halves_even_at_the_edge():
     a, b = tile(RED), tile(BLUE)
     for t in (a, b):
         t.paste((0, 255, 0), (580, 200, 596, 260))
-    out = X.pair_picture([(a, "S"), (b, "A")], [580 / 600, 200 / 440, 596 / 600, 260 / 440])
+    out = X.pair_picture([(a, "S"), (b, "A")], [[580 / 600, 200 / 440, 596 / 600, 260 / 440]] * 2)
     green = [x for x in range(out.width) if any(out.getpixel((x, y)) == (0, 255, 0) for y in range(200, 300))]
     assert len([x for x in green if x < out.width // 2]) == 16 == len([x for x in green if x > out.width // 2])
 
@@ -104,7 +104,7 @@ def test_the_place_is_in_both_halves_even_at_the_edge():
 @pytest.mark.parametrize("about, second", [([0.1, 0.1, 0.9, 0.9], tile(BLUE)), ([0.5, 0.1, 0.55, 0.9], tile(BLUE, 440, 600)), (None, tile(BLUE))],
                          ids=["too big for a half", "turned", "nothing marked"])
 def test_what_does_not_fit_in_halves_is_not_cut(about, second):
-    assert X.pair_picture([(tile(RED), "S"), (second, "A")], about) is None
+    assert X.pair_picture([(tile(RED), "S"), (second, "A")], [about] * 2) is None
 
 
 def test_what_a_picture_is_about_is_its_outline_not_the_concrete_round_it():
@@ -112,3 +112,19 @@ def test_what_a_picture_is_about_is_its_outline_not_the_concrete_round_it():
     assert X.what_it_is_about(c) == [0.4, 0.25, 0.6, 0.75]
     assert X.what_it_is_about({"box": [0, 0, 100, 200], "tint": [[[10, 20], [30, 20], [30, 40]]]}) == [0.1, 0.1, 0.3, 0.2]
     assert X.what_it_is_about({"box": [0, 0, 100, 200]}) is None
+
+
+def test_a_sheet_drawn_the_other_way_up_is_cut_at_its_own_end():
+    """Turned by half, a sheet's cut has the shape of the architect's and the place at the other end of it."""
+    reg = on(ratio=1.0, rotation=180)
+    c = crop(reg)
+    c["box"] = [c["box"][0] + 80, c["box"][1], c["box"][2] + 300, c["box"][3]]                # the wall is near the left edge
+    first = X.drawn_on(dict(c, drawn_on=X.engineers_sheet(c, [member(reg)])))
+    here, there = X.what_it_is_about(c), X.what_it_is_about(first)
+    assert here[2] < 0.2 and there[0] > 0.8
+    a, b = tile(RED), tile(BLUE)
+    for t, q in ((a, there), (b, here)):
+        t.paste((0, 255, 0), (int(q[0] * 600), 200, int(q[2] * 600), 240))
+    out = X.pair_picture([(a, "S"), (b, "A")], [there, here])
+    green = [x for x in range(out.width) if any(out.getpixel((x, y)) == (0, 255, 0) for y in range(200, 280))]
+    assert any(x < out.width // 2 for x in green) and any(x > out.width // 2 for x in green)

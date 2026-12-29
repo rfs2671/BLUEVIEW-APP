@@ -691,7 +691,7 @@ class CodexSecondRound(unittest.TestCase):
     def test_the_route_draws_through_the_same_clamped_box(self):
         src = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
         i = src.index("async def get_plan_clash_crop")
-        body = src[i:i + 4000]
+        body = src[i:src.index("\n@api_router.", i)]
         self.assertIn("_X.render_crop(", body)
 
 

@@ -98034,6 +98034,7 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
         pg = _open_page(path, int(page["page_number"]))
         try:
             out = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))       # the box clamped to the page, the overlay drawn in that same box
+            here = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height)))
         finally:
             pg.close()
         if out is None:
@@ -98043,10 +98044,11 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
             try:
                 # (both at one real size: a sheet drawn at a smaller scale is rendered at more dots)
                 on = _X.render_crop(pg, first, max(40, min(220, dpi * _X.size_against(crop["drawn_on"]))))
+                there = _X.what_it_is_about(dict(first, box=_X.clamp_box(first["box"], pg.width, pg.height)))
             finally:
                 pg.close()
             if on is not None:
-                close = _X.pair_picture([(on, f"{first['sheet']}, structural"), (out, f"{cut.get('sheet')}, {whose.split(chr(39))[0]}")], _X.what_it_is_about(crop))
+                close = _X.pair_picture([(on, f"{first['sheet']}, structural"), (out, f"{cut.get('sheet')}, {whose.split(chr(39))[0]}")], [there, here])
                 out, plans = _X.one_picture([(on, f"{first['sheet']}, the structural plan"), (out, f"{cut.get('sheet')}, the {whose} plan")]), 2
                 if close is not None:             # a phone shows the two close round the place; the whole of both when it is tapped
                     big, out = (_png(out), out.size), close
