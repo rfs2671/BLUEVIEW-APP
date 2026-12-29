@@ -155,10 +155,10 @@ def taken(typed: Any, found: dict) -> dict:
 
 def only_respelled(project: dict, typed: Any, found: dict) -> bool:
     """A save of the whole project wrote its own address another way ("St" for "Street", or without the borough), and the city's list does not answer with the
-    building it has. Its number is no guess, and nobody corrected anything: it stays."""
+    building it has. Its number is no guess, and nobody corrected anything: it stays. (One end of 123-125 is another number.)"""
     lot = project.get("bbl") or project.get("nyc_bbl")
     here = {"normalized_address": project.get("address") or project.get("location"), "nyc_bin": project.get("nyc_bin"), "bbl": lot}
-    return bool(here["nyc_bin"] and here["normalized_address"] and not elsewhere(typed, here) and found.get("nyc_bin") != here["nyc_bin"]
+    return bool(here["nyc_bin"] and here["normalized_address"] and not elsewhere(typed, here) and _number_as_typed(typed, here["normalized_address"]) and found.get("nyc_bin") != here["nyc_bin"]
                 and not (lot and found.get("bbl") == lot))
 
 
@@ -179,10 +179,10 @@ def _number_as_typed(typed: Any, label: Any) -> bool:
 
 def also_fit(typed: Any, first: dict, others: Iterable[dict]) -> List[str]:
     """The other lots of the city's answer that the typed words fit as well: "100 Oak Street" without a borough is a building in two of them. A neighbour with a letter
-    (100A) or a double number (98-100) is no such place where the city answers with the very number that was typed."""
+    (100A) or a double number (98-100) is no such place where the city answers with the very number that was typed, nor is the same building under another lot."""
     exact = _number_as_typed(typed, first.get("normalized_address"))
     return list(dict.fromkeys(o["normalized_address"] for o in others if o.get("normalized_address") and o.get("bbl") != first.get("bbl") and not elsewhere(typed, o)
-                              and (not exact or _number_as_typed(typed, o["normalized_address"]))))
+                              and not (first.get("nyc_bin") and o.get("nyc_bin") == first["nyc_bin"]) and (not exact or _number_as_typed(typed, o["normalized_address"]))))
 
 
 def _bin_of(record: dict) -> str:

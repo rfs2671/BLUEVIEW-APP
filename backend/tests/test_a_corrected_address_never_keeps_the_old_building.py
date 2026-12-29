@@ -235,6 +235,11 @@ class TheAddress(unittest.TestCase):
         near = [{"normalized_address": f"{n} OAK STREET, Bronx, NY, USA", "bbl": f"200002001{i}", "nyc_bin": f"200001{i}"} for i, n in enumerate(("100A", "98-100", "100-102"))]
         for typed in ("100 Oak Street", "100 Oak St, Bronx", "100 OAK STREET, Bronx, NY, USA"):
             self.assertEqual(A.also_fit(typed, first, near), [], typed)
+        # one building under two lots is one; two buildings are two
+        twice = {"normalized_address": first["normalized_address"], "bbl": "2000020099"}
+        self.assertEqual(A.also_fit("100 Oak Street", first, [{**twice, "nyc_bin": first["nyc_bin"]}]), [])
+        for other in ("2000003", "", None):
+            self.assertEqual(len(A.also_fit("100 Oak Street", first, [{**twice, "nyc_bin": other}])), 1)
         # the number itself on another lot is one; so is the building of the double number when the city has only such
         self.assertEqual(len(A.also_fit("100 Oak Street", first, near + [{"normalized_address": "100 OAK STREET, Queens, NY, USA", "bbl": "4000020010"}])), 1)
         self.assertEqual(len(A.also_fit("100 Oak St", {**EAST, "normalized_address": near[1]["normalized_address"]}, near[2:])), 1)
@@ -285,6 +290,11 @@ class TheAddress(unittest.TestCase):
                 self.assertEqual(w.ask("PUT", "", json={"address": typed}).status_code, 200)
                 p = w.project()
                 self.assertEqual((p["nyc_bin"], p["bbl"], p.get("address_unmatched"), w.kept("dob_logs")), (WEST["nyc_bin"], WEST["bbl"], None, {w.pid: "co"}), (typed, found))
+        w = World()                                         # one end of a double number is another number: a correction, and it is made
+        w.project().update(address="123-125 OAK STREET, Bronx, NY, USA", nyc_bin="2000001", bbl="2000020001", last_dob_sync_at=None)
+        w.found = {**EAST, "normalized_address": "125 OAK STREET, Bronx, NY, USA", "nyc_bin": "2000005", "bbl": "2000020005"}
+        self.assertEqual(w.ask("PUT", "", json={"address": "125 Oak Street, Bronx"}).status_code, 200)
+        self.assertEqual((w.project()["address"], w.project()["nyc_bin"]), ("125 OAK STREET, Bronx, NY, USA", "2000005"))
         w = World()                                         # another side of the street or another borough is another address
         w.found = nothing
         for typed in ("900 East 299 St", "900 West 299 St, Brooklyn"):
