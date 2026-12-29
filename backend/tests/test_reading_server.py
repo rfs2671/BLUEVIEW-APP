@@ -597,9 +597,9 @@ class Sheets(unittest.TestCase):
                 await asyncio.sleep(0.1)
                 alive = not reading.done()
                 H.age_leases(db)
-                await db[R.LOCKS].update_one({"_id": "lock:sheets:p1"}, {"$set": {"owner": "reader:next"}})
+                # taken in one write, as hold() takes it: in two, the first reader could renew in between
                 await db[R.LOCKS].update_one({"_id": "lock:sheets:p1"}, {"$set": {
-                    "lease_until": datetime.now(timezone.utc) + timedelta(seconds=60)}})
+                    "owner": "reader:next", "lease_until": datetime.now(timezone.utc) + timedelta(seconds=60)}})
                 await asyncio.wait_for(reading, 10)
             return alive
         db, alive = self._go("reader", fn)
