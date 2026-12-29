@@ -801,6 +801,8 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   const openLine = useCallback((item) => {
     if (Date.now() < lock.current) return;
     setLast(null);
+    const l = latest.current;
+    if (l.apart.some((o) => o.line === item.id) && !(l.cur && l.cur.line === item.id)) l.bring(boxRef);     // the last line of the page opens under the edge of the screen
     setSpot((s) => {
       const isOpen = latest.current.cur && latest.current.cur.line === item.id;
       return { ...s, at: isOpen ? null : { line: item.id, id: item.places && item.places.length ? null : item.id, places: false, usual: item.usual } };
@@ -812,7 +814,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     setSpot((s) => ({ ...s, at: { line: line.id, id: place ? place.id : null, places } }));
   }, []);
   const latest = useRef({});
-  latest.current = { cur, order, apart, said, goTo, answers, spotAt };
+  latest.current = { cur, order, apart, said, goTo, bring, answers, spotAt };
   const ask = useMemo(() => (canSay ? {
     said,
     say: (items, answer) => {

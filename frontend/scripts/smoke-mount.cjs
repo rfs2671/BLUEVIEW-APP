@@ -1103,9 +1103,7 @@ async function usualChecks(page, errors, theme, phone) {
   await shot('0-closed');
   await line().click({ timeout: 8000 }).catch(() => bad('it does not open'));
   await has(`What are these ${N} places?`);
-  await page.waitForTimeout(1500);
-  await line().evaluate((e) => window.scrollBy(0, 0) || e.scrollIntoView({ block: 'start' })).catch(() => null);
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(1800);       // it comes up by itself: it is the last line, and would open under the edge of the screen
   const all = await page.evaluate(() => {
     const at = (e) => e && e.getBoundingClientRect();
     const on = (r) => r && r.width && r.bottom > 0 && r.top < window.innerHeight;
