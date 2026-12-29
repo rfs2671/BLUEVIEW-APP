@@ -48,7 +48,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from lib.datefmt import strftime as _fmt
-from lib import wa_alerts, wa_gc
+from lib import ecb_case, wa_alerts, wa_gc
 
 NY = ZoneInfo("America/New_York")
 
@@ -155,6 +155,12 @@ def _status_at(pts: List[Point], at: datetime) -> Tuple[Optional[str], bool]:
 
 def _closed_status(status: Optional[str]) -> bool:
     return bool(status) and wa_alerts.is_closed({"current_status": status})
+
+
+def _case_open(r: Dict[str, Any]) -> bool:
+    """An ECB summons whose hearing or balance is still open today was open at
+    any earlier day too, though DOB's word for it is CERTIFICATE ACCEPTED."""
+    return _t(r.get("resolution_state")).lower() in ecb_case.OPEN_CASE_STATES
 
 
 def _link(r: Dict[str, Any]) -> Optional[str]:
@@ -364,7 +370,8 @@ def build(dob_rows: Iterable[Dict[str, Any]], dot_rows: Iterable[Dict[str, Any]]
             continue
         if not issued and (first_seen is None or first_seen > end_at):
             continue
-        closed_end: Optional[bool] = None if uncertain else _closed_status(status_end)
+        closed_end: Optional[bool] = None if uncertain else (
+            _closed_status(status_end) and not _case_open(latest))
         cd = wa_gc.parse_dob_date(latest.get("closed_date"))
         if closed_end is False and cd and cd <= end:
             closed_end = True

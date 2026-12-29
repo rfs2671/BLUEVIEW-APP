@@ -83,6 +83,7 @@ from lib import sheet_pipeline, sheet_serve, sheet_tiles  # noqa: E402
 from lib import drawing_files  # noqa: E402
 from lib import owner_portal  # noqa: E402
 from lib import dob_penalty  # noqa: E402
+from lib import ecb_case, permit_dates  # noqa: E402
 from lib import model_outage  # noqa: E402
 from lib import run_queue  # noqa: E402
 from lib import page_budget  # noqa: E402
@@ -5980,6 +5981,12 @@ class DOBLogResponse(BaseModel):
     # The hearing has not happened: the screen shows "(hearing pending)" after
     # the penalty (lib/dob_penalty; set by get_dob_logs).
     penalty_hearing_pending: Optional[bool] = None
+    # The ECB / OATH hearing and what is still owed (lib/ecb_case).
+    hearing_date: Optional[str] = None
+    hearing_time: Optional[str] = None
+    balance_due: Optional[str] = None
+    # A permit with no deadline left: signed off, complete, cancelled, revoked.
+    permit_finished: Optional[bool] = None
     respondent: Optional[str] = None
     disposition_date: Optional[str] = None
     disposition_comments: Optional[str] = None
@@ -17414,8 +17421,11 @@ async def get_projects_dob_summary(
                 {"$group": {
                     "_id": "$raw_dob_id",
                     "project_id": {"$first": "$project_id"},
+                    "permit_status": {"$first": "$permit_status"},
                     "expiration_date": {"$first": "$expiration_date"},
                 }},
+                # Signed off, cancelled, revoked: nothing to renew.
+                {"$match": {"permit_status": {"$not": permit_dates.MONGO_NOT_LIVE}}},
                 # Mixed-format expiration_date (ISO-with-time / MDY /
                 # null): ISO parses; MDY + null fail -> onError/onNull
                 # null -> excluded by the range below (null is not
@@ -17443,8 +17453,9 @@ async def get_projects_dob_summary(
                 {"$group": {"_id": "$raw_dob_id", "project_id": {"$first": "$project_id"}}},
                 {"$group": {"_id": "$project_id", "n": {"$sum": 1}}},
             ],
-            # ACTIVE permits (Option A): not-expired by date, REVOKED excluded,
-            # Signed-off kept. Dedup FIRST so REVOKED/expiration are judged on
+            # ACTIVE permits (Option A): not-expired by date; REVOKED, signed
+            # off and cancelled excluded (the same rule as permits_expiring, so
+            # expiring stays a subset of active). Dedup FIRST so REVOKED/expiration are judged on
             # the LATEST row. Reuses the SAME UTC today_start as permits_expiring
             # so expiring (today..t30) is always a subset of active (>= today) —
             # UTC-vs-NYC-local boundary logged as a minor known item. Permits
@@ -17461,7 +17472,7 @@ async def get_projects_dob_summary(
                     "permit_status": {"$first": "$permit_status"},
                     "expiration_date": {"$first": "$expiration_date"},
                 }},
-                {"$match": {"permit_status": {"$ne": "REVOKED"}}},
+                {"$match": {"permit_status": {"$not": permit_dates.MONGO_NOT_LIVE}}},
                 {"$addFields": {"_exp": {"$dateFromString": {
                     "dateString": "$expiration_date", "onError": None, "onNull": None,
                 }}}},
@@ -43663,6 +43674,7 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
     # now 2") can be diagnosed from a single sync log line without
     # live-tailing. Reported after the loop completes.
     per_endpoint_stats: List[Dict[str, Any]] = []
+    permit_at: Dict[str, int] = {}      # a permit's place in all_records
 
     async with ServerHttpClient(timeout=20.0) as http_client:
         for ep in endpoints:
@@ -43710,11 +43722,18 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
                         else:
                             dedup_key = f"{ep['record_type']}:{raw_id}"
 
-                        # Skip if we already have this record from another endpoint
+                        # Skip if we already have this record from another
+                        # endpoint -- except a permit whose copy here is NEWER
+                        # (a renewal under another BIN, or a sort order the
+                        # city's text dates broke): it replaces the older one.
+                        replaces = None
                         if dedup_key in seen_ids:
-                            continue
-                        seen_ids.add(dedup_key)
-                        kept_after_dedup += 1
+                            replaces = permit_at.get(dedup_key)
+                            if replaces is None or not permit_dates.newer(rec, all_records[replaces]):
+                                continue
+                        else:
+                            seen_ids.add(dedup_key)
+                            kept_after_dedup += 1
 
                         rec["_record_type"] = ep["record_type"]
                         rec["_id_field"] = id_field
@@ -43746,6 +43765,11 @@ async def _query_dob_apis(nyc_bin: str, project_address: str = "",
                         # DOB's own classification; an order comes from the
                         # stop-work dataset (3usq-5cid) or a complaint DOB
                         # disposed with an order code (lib/complaint_watch).
+                        if replaces is not None:
+                            all_records[replaces] = rec
+                            continue
+                        if ep["record_type"] == "permit":
+                            permit_at[dedup_key] = len(all_records)
                         all_records.append(rec)
                 else:
                     logger.warning(f"DOB API {ep['url']} returned {status_code}")
@@ -45072,6 +45096,11 @@ def _classify_violation_subtype(rec: dict) -> str:
 
 def _classify_resolution_state(rec: dict) -> str:
     """Derive resolution state from violation record fields."""
+    if ecb_case.is_ecb(rec):
+        # An ECB/OATH summons: the correction and the case are two facts
+        # (lib/ecb_case). "CERTIFICATE ACCEPTED" with a hearing ahead or money
+        # owed is not resolved.
+        return ecb_case.state(rec)
     cert_status = str(rec.get("certification_status") or "").upper()
     current_status = str(rec.get("current_status") or "").upper()
     category = str(rec.get("violation_category") or "").upper()
@@ -45236,6 +45265,9 @@ def _extract_violation_fields(rec: dict) -> dict:
     # The ECB/OATH hearing day as its own field (Upcoming reads it; the
     # disposition_date fallback above stays for what already reads that).
     fields["hearing_date"] = rec.get("hearing_date") or rec.get("hearing_date_time") or None
+    if ecb_case.is_ecb(rec):
+        fields["hearing_time"] = ecb_case.hearing_time(rec.get("hearing_time"))
+        fields["balance_due"] = rec.get("balance_due")
     return {k: str(v).strip() if v else None for k, v in fields.items()}
 
 
@@ -45378,22 +45410,12 @@ def _extract_inspection_fields(rec: dict) -> dict:
 def _determine_severity(rec: dict, record_type: str) -> str:
     """Determine severity: 'Action' (needs attention) or 'Good' (no action needed)."""
     if record_type == "permit":
-        exp = rec.get("expiration_date") or rec.get("permit_expiration_date") or rec.get("expired_date") or ""
-        if exp:
-            try:
-                from dateutil import parser as dateparser
-                exp_date = dateparser.parse(str(exp))
-                if exp_date.tzinfo is None:
-                    exp_date = exp_date.replace(tzinfo=timezone.utc)
-                days_left = (exp_date - datetime.now(timezone.utc)).days
-                if days_left <= 30:
-                    return "Action"
-            except Exception:
-                pass
-        status = str(rec.get("permit_status") or rec.get("current_status") or "").lower()
-        if "expired" in status or "revoked" in status:
-            return "Action"
-        return "Good"
+        return permit_dates.advice(rec)[0]
+
+    if record_type == "violation" and ecb_case.is_ecb(rec):
+        # Before the word checks below: "CERTIFICATE ACCEPTED" is not the end
+        # of a summons (lib/ecb_case).
+        return "Good" if ecb_case.state(rec) in _CLOSED_RESOLUTION_STATES else "Action"
 
     if record_type in ("violation", "swo"):
         # Check if dismissed/resolved — should be filtered out, but just in case
@@ -45536,19 +45558,17 @@ def _generate_summary(rec: dict, record_type: str) -> str:
 def _generate_next_action(rec: dict, record_type: str, severity: str) -> str:
     """Generate next action from raw fields."""
     if record_type == "permit":
-        status = str(rec.get("permit_status") or rec.get("current_status") or "").lower()
-        if "expired" in status:
-            return "URGENT: Permit has expired. File renewal application on DOB NOW immediately."
-        if severity == "Action":
-            exp = rec.get("expiration_date") or rec.get("permit_expiration_date") or rec.get("expired_date") or ""
-            return f"Permit expiring {str(exp)[:10]}. Contact expediter to file renewal on DOB NOW before expiration."
-        return "Permit is active and current. No action needed."
+        return permit_dates.advice(rec)[1]
 
     if record_type in ("violation", "swo"):
         # Only an issued order (the stop-work dataset) gets stop-work advice; a
         # violation whose words cite one is a violation (ruling 2026-11-11).
         if record_type == "swo":
             return "STOP ALL WORK. Contact DOB and your attorney immediately to resolve SWO."
+        if ecb_case.is_ecb(rec) and severity == "Action":
+            said = ecb_case.advice(rec)
+            if said:
+                return said
         if severity == "Action":
             return "Active violation. Contact your expediter and schedule correction with DOB."
         return "Violation resolved. No action needed."
@@ -45826,14 +45846,14 @@ async def _with_site_bins(project_id: str, nyc_bin: str, records: list,
     try:
         if not nyc_bin or _is_placeholder_bin(nyc_bin):
             return records
-        added: list = []
+        merged: list = list(records)
         for cand in dob_site_bins.candidate_bins(records, nyc_bin):
             found = await _query_dob_apis(cand, "", answered)
             if dob_site_bins.shares_job(records, nyc_bin, found, cand):
                 for r in found:
                     if isinstance(r, dict):
                         r["_site_bin"] = cand
-                added += dob_site_bins.new_records(list(records) + added, found)
+                merged = dob_site_bins.merge_records(merged, found)
                 if fetched_bins is not None:
                     fetched_bins.append(cand)
                 logger.info(f"[dob-sync] project {project_id}: BIN {cand} is part of the site "
@@ -45850,7 +45870,8 @@ async def _with_site_bins(project_id: str, nyc_bin: str, records: list,
         # away the site-BIN records already found above.
         try:
             done = {re.sub(r"\D", "", str(nyc_bin))} | set(fetched_bins or [])
-            done |= {str(r.get("_site_bin")) for r in added if isinstance(r, dict)}
+            done |= {str(r.get("_site_bin")) for r in merged
+                     if isinstance(r, dict) and r.get("_site_bin")}
             state = await db[SOURCE_SYNC_STATE].find_one({"_id": project_id}) or {}
             lot = ((state.get("watch") or {}).get("bis_complaints") or {}).get("lot_bins") or []
             for cand in [b for b in lot if re.fullmatch(r"\d{7}", str(b)) and b not in done]:
@@ -45858,14 +45879,14 @@ async def _with_site_bins(project_id: str, nyc_bin: str, records: list,
                 for r in found:
                     if isinstance(r, dict):
                         r["_site_bin"] = cand
-                added += dob_site_bins.new_records(list(records) + added, found)
+                merged = dob_site_bins.merge_records(merged, found)
                 if fetched_bins is not None:
                     fetched_bins.append(cand)
                 logger.info(f"[dob-sync] project {project_id}: BIN {cand} is on the same lot per BIS; "
                             f"{len(found)} records")
         except Exception as e:
             logger.warning(f"[dob-sync] lot BINs skipped for project {project_id}: {type(e).__name__}")
-        return list(records) + added
+        return merged
     except Exception as e:
         logger.warning(f"[dob-sync] site BINs skipped for project {project_id}: {type(e).__name__}")
         return records
@@ -45985,19 +46006,7 @@ async def run_dob_sync_for_project(project: dict) -> list:
             heal_records = await _query_dob_apis(healed_bin, project_address,
                                                  answered)
             if heal_records:
-                seen_keys = set()
-                merged = []
-                for rec in raw_records + heal_records:
-                    key = (
-                        rec.get("_record_type", ""),
-                        rec.get("_id_field", ""),
-                        str(rec.get(rec.get("_id_field", "unique_key"), "")),
-                    )
-                    if key in seen_keys:
-                        continue
-                    seen_keys.add(key)
-                    merged.append(rec)
-                raw_records = merged
+                raw_records = dob_site_bins.merge_records(raw_records, heal_records)
                 logger.info(
                     f"DOB BIN auto-heal merged {len(heal_records)} "
                     f"BIN-query records (total after dedup: {len(raw_records)})"
@@ -47448,20 +47457,22 @@ async def _bis_ecb_pass(project: dict, client, pbins: set, *, mode: str, now: da
             _cert = str(row.get("certification_status") or "").strip().upper()
             od_status = None if _cert in ("", "NO COMPLIANCE RECORDED") else _cert
             ecb_state = "ACTIVE" if row.get("active") else "RESOLVE"
+            ecb_res = _classify_resolution_state({
+                "ecb_violation_status": ecb_state, "certification_status": od_status,
+                "hearing_status": row.get("hearing_status"), "balance_due": row.get("balance_due")})
             doc = {
                 "project_id": pid, "company_id": cid, "nyc_bin": b, "record_type": "violation",
                 "raw_dob_id": num, "ecb_violation_number": num, "violation_number": num,
                 "violation_date": (row.get("issue_date") or "").replace("-", ""),
-                "violation_type": row.get("violation_type"), "severity": "Action" if row.get("active") else "Good",
+                "violation_type": row.get("violation_type"),
+                "severity": "Good" if ecb_res in _CLOSED_RESOLUTION_STATES else "Action",
                 # 6bgk-3dad's own words: its status is the certification status,
                 # absent while nothing is certified (BIS prints "NO COMPLIANCE
                 # RECORDED" there). Same words -> the next-day refresh is no change.
                 "current_status": od_status, "status": od_status,
                 "certification_status": od_status,
                 "ecb_violation_status": ecb_state,
-                "resolution_state": _classify_resolution_state({
-                    "ecb_violation_status": ecb_state, "certification_status": od_status,
-                    "hearing_status": row.get("hearing_status")}),
+                "resolution_state": ecb_res,
                 "violation_subtype": "ECB",
                 "status_history": status_hist.new_row_history(od_status, now),
                 "hearing_status": row.get("hearing_status"), "penalty_balance_due": row.get("balance_due"),
@@ -47567,14 +47578,15 @@ async def renewal_digest_daily_cron():
       - Optional shared mailbox alias on companies.renewal_digest_alias_email
     """
     from lib.renewal_digest import (
+        CATCH_UP,
         compute_company_alerts,
         digest_html,
         digest_subject,
-        AlertKind,
     )
 
     started = datetime.now(timezone.utc)
-    today = started
+    # New York's calendar day: a permit's and a hearing's date are both that.
+    today = datetime.fromisoformat(eastern_today()).replace(tzinfo=timezone.utc)
 
     companies = drop_test_companies(
         await db.companies.find({"is_deleted": {"$ne": True}}).to_list(500),
@@ -47589,10 +47601,13 @@ async def renewal_digest_daily_cron():
         # Denormalize project name so the email can render the right
         # project per permit.
         projects = await db.projects.find(
-            {"company_id": company_id, "is_deleted": {"$ne": True}},
+            # ACTIVE: a job marked for deletion is not scanned, so its dates
+            # are frozen; it is not reminded about either.
+            dict(ACTIVE_PROJECT_FILTER, company_id=company_id),
             {"_id": 1, "name": 1, "track_dob_status": 1},
         ).to_list(500)
         project_id_to_name = {str(p["_id"]): p.get("name", "") for p in projects}
+        summonses: list = []
         if not projects:
             permits = []
         else:
@@ -47603,12 +47618,33 @@ async def renewal_digest_daily_cron():
             }, {
                 "_id": 1, "project_id": 1, "job_number": 1,
                 "issuance_date": 1, "permit_class": 1, "filing_system": 1,
-            }).to_list(2000)
-            for p in permits:
+                "expiration_date": 1, "permit_status": 1, "work_type": 1,
+                "raw_dob_id": 1, "status_changed_at": 1, "detected_at": 1,
+            }).to_list(None)
+            summonses = await db.dob_logs.find({
+                "project_id": {"$in": list(project_id_to_name.keys())},
+                "record_type": "violation",
+                "is_deleted": {"$ne": True},
+            }, {
+                "_id": 1, "project_id": 1, "raw_dob_id": 1, "violation_number": 1,
+                "hearing_date": 1, "hearing_time": 1, "hearing_status": 1,
+                "disposition_comments": 1, "balance_due": 1, "penalty_amount": 1,
+                "resolution_state": 1, "status": 1, "current_status": 1,
+                "status_changed_at": 1, "detected_at": 1,
+            }).to_list(None)
+            # The newest row of each record, per JOB: a permit keeps a row per
+            # change, and two jobs on one building share DOB's record ids.
+            def _newest(rows):
+                by_job: Dict[str, list] = {}
+                for r in rows:
+                    by_job.setdefault(str(r.get("project_id")), []).append(r)
+                return [r for job in by_job.values() for r in permit_dates.newest_rows(job)]
+            permits, summonses = _newest(permits), _newest(summonses)
+            for p in permits + summonses:
                 p["project_name"] = project_id_to_name.get(p.get("project_id"), "")
 
         alerts = compute_company_alerts(
-            company=company, permits=permits, today=today,
+            company=company, permits=permits, today=today, summonses=summonses,
         )
         if not alerts:
             skipped_company_count += 1
@@ -47618,8 +47654,10 @@ async def renewal_digest_daily_cron():
         new_alerts = []
         for a in alerts:
             key = a.idempotency_key()
+            sent_before = dict(key)     # CATCH_UP: once per threshold, any day
             key["sent_date"] = today.date().isoformat()
-            existing = await db.renewal_alert_sent.find_one(key)
+            existing = await db.renewal_alert_sent.find_one(
+                sent_before if a.kind in CATCH_UP else key)
             if existing:
                 continue
             new_alerts.append((a, key))
@@ -48043,47 +48081,39 @@ async def _eligibility_shadow_sweep():
 
 
 async def check_permit_expirations():
-    """Check all tracked projects for permits expiring within 14 days. Called by nightly scan."""
+    """Re-word every stored permit against today's date. Called by the DOB scan.
+
+    The words are lib/permit_dates.advice -- the ones the sync itself writes --
+    so the two can never disagree. No row cap: this read stopped at 1,000
+    permits across every company, and the rest silently kept yesterday's text."""
     try:
-        expiring_permits = []
-        cutoff = datetime.now(timezone.utc) + timedelta(days=14)
- 
-        permits = await db.dob_logs.find({
+        today = _Date.fromisoformat(eastern_today())
+        soon = 0
+        async for permit in db.dob_logs.find({
             "record_type": "permit",
             "expiration_date": {"$ne": None},
             "is_deleted": {"$ne": True},
-        }).to_list(1000)
- 
-        for permit in permits:
-            exp_str = permit.get("expiration_date", "")
-            if not exp_str:
-                continue
+        }):
             try:
-                from dateutil import parser as dateparser
-                exp_date = dateparser.parse(str(exp_str))
-                if exp_date.tzinfo is None:
-                    exp_date = exp_date.replace(tzinfo=timezone.utc)
-                days_left = (exp_date - datetime.now(timezone.utc)).days
-                if 0 < days_left <= 30:
-                    await db.dob_logs.update_one(
-                        {"_id": permit["_id"]},
-                        {"$set": {"severity": "Action", "next_action": f"Permit expires in {days_left} days ({str(exp_str)[:10]}). File renewal on DOB NOW."}}
-                    )
-                    expiring_permits.append(permit)
-                elif days_left <= 0:
-                    await db.dob_logs.update_one(
-                        {"_id": permit["_id"]},
-                        {"$set": {"severity": "Action", "next_action": "EXPIRED: Permit has expired. Stop permitted work and file renewal immediately."}}
-                    )
-            except Exception:
-                continue
- 
-        if expiring_permits:
-            logger.info(f"Permit expiration check: {len(expiring_permits)} permits expiring within 14 days")
+                severity, action = permit_dates.advice(permit, today)
+                exp = permit_dates.expiry(permit)
+                if (exp and 0 <= (exp - today).days <= permit_dates.SOON_DAYS
+                        and not permit_dates.finished(permit)):
+                    soon += 1
+                if permit.get("severity") == severity and permit.get("next_action") == action:
+                    continue
+                await db.dob_logs.update_one(
+                    {"_id": permit["_id"]},
+                    {"$set": {"severity": severity, "next_action": action}})
+            except Exception as e:
+                logger.warning(f"Permit expiration check: one permit failed: {type(e).__name__}")
+        if soon:
+            logger.info(f"Permit expiration check: {soon} permits expiring within "
+                        f"{permit_dates.SOON_DAYS} days")
     except Exception as e:
         logger.error(f"Permit expiration check error: {e}")
 
- 
+
 # ==================== DOB COMPLIANCE ENDPOINTS ====================
  
 @api_router.put("/projects/{project_id}/dob-config", dependencies=[Depends(require_approved), Depends(require_project_access)])
@@ -48361,6 +48391,8 @@ async def get_dob_logs(
             log["action_text"] = rendered.get("action_text") or log.get("next_action") or ""
             log["penalty_hearing_pending"] = (
                 dob_penalty.hearing_pending(log) if log.get("penalty_amount") else None)
+            if log.get("record_type") == "permit":
+                log["permit_finished"] = permit_dates.finished(log) or permit_dates.revoked(log)
 
             # Apply post-render filters before serializing.
             if severity_kind and log["severity_kind"] != severity_kind:
@@ -60295,7 +60327,7 @@ def _upcoming_city_events(dob_rows: list, dot_rows: list, today: _Date) -> list:
     for r in latest.values():
         rid = str(r.get("raw_dob_id") or r.get("_id"))
         if r.get("record_type") == "permit":
-            if "REVOKED" in str(r.get("permit_status") or "").upper():
+            if permit_dates.revoked(r) or permit_dates.finished(r):
                 continue
             num = r.get("job_number") or rid
             ev = upcoming.city_event("permit_expiration", "DOB", f"dob:{rid}",
@@ -60308,6 +60340,8 @@ def _upcoming_city_events(dob_rows: list, dot_rows: list, today: _Date) -> list:
             ev = upcoming.city_event("hearing", "DOB", f"dob:{rid}", r.get("hearing_date"),
                                      f"ECB hearing · DOB violation #{num}", today,
                                      str(r.get("description") or "")[:200])
+            if ev:
+                ev["time"] = r.get("hearing_time") or None
         else:
             ev = None
         if ev:
@@ -60377,7 +60411,7 @@ async def _upcoming_city_sync_project(project: dict, today: _Date, now: datetime
                 "agency": ev["agency"],
                 "title": ev["title"],
                 "date": ev["date"],
-                "time": None,
+                "time": ev.get("time"),
                 "status": "open",
                 "key": ev["key"],
                 "quote": "",
@@ -60391,9 +60425,10 @@ async def _upcoming_city_sync_project(project: dict, today: _Date, now: datetime
             report["created"] += 1
         else:
             reopen = cur.get("status") == "cancelled" and cur.get("closed_by") == "city"
-            if not reopen and cur.get("date") == ev["date"] and cur.get("title") == ev["title"]:
+            if (not reopen and cur.get("date") == ev["date"] and cur.get("title") == ev["title"]
+                    and (cur.get("time") or None) == ev.get("time")):
                 continue
-            upd = {"$set": {"date": ev["date"], "title": ev["title"], "detail": ev["detail"],
+            upd = {"$set": {"date": ev["date"], "time": ev.get("time"), "title": ev["title"], "detail": ev["detail"],
                             "updated_at": now}}
             moved = cur.get("date") != ev["date"]
             if reopen:

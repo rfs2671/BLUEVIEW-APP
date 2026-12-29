@@ -70,6 +70,7 @@ const renewalAPI = {
     const now = new Date();
     const renewals = logs
       .filter(l => {
+        if (l.permit_finished) return false;   // signed off or cancelled: nothing to renew
         // Show permits expiring within 30 days or already expired (up to 60 days past)
         if (l.expiration_date) {
           const exp = new Date(l.expiration_date);

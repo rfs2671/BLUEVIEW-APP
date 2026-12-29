@@ -130,6 +130,7 @@ class _Alert:
     project_id: Optional[str]
     project_name: str
     threshold_days: int = 5
+    kind: str = "permit"
 
     def idempotency_key(self):
         return {"project_id": self.project_id, "kind": "permit"}

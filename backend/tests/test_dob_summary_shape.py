@@ -78,9 +78,18 @@ class DobSummaryShapeTest(unittest.IsolatedAsyncioTestCase):
                   "permits_no_expiry"):
             self.assertIn(k, facet)
         tp = facet["total_permits"]
-        # REVOKED excluded (on latest status, after dedup) …
-        self.assertTrue(any(st.get("$match", {}).get("permit_status") == {"$ne": "REVOKED"}
-                            for st in tp), "REVOKED not excluded")
+        # Revoked and finished excluded (on latest status, after dedup), by the
+        # one rule both permit counts use (lib/permit_dates) …
+        import re
+        from lib import permit_dates
+        rule = {"permit_status": {"$not": permit_dates.MONGO_NOT_LIVE}}
+        self.assertIn({"$match": rule}, tp)
+        self.assertIn({"$match": rule}, facet["permits_expiring"])
+        dead = re.compile(permit_dates.MONGO_NOT_LIVE["$regex"], re.IGNORECASE)
+        for st in ("REVOKED", "Signed-off", "Complete", "Cancelled", "Filing Withdrawn"):
+            self.assertTrue(dead.search(st), st)
+        for st in ("Permit Issued", "ISSUED", "RE-ISSUED", "On Hold - Returned Check"):
+            self.assertFalse(dead.search(st), st)
         # … and only not-expired-by-date counted (>= today_start, no upper bound).
         self.assertTrue(any("_exp" in st.get("$match", {}) and "$gte" in st["$match"]["_exp"]
                             and "$lte" not in st["$match"]["_exp"] for st in tp),

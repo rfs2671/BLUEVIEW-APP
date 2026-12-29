@@ -383,7 +383,8 @@ class TheDigestSaysSoInsteadOfSkipping(unittest.TestCase):
         for kind in src_kinds:
             alert = renewal_digest.RenewalAlert(
                 company_id="co1", company_name="Acme GC", kind=kind,
-                threshold_days=7, expiry_date="2026-10-17", expiry_label="Probe")
+                threshold_days=7, expiry_date="2026-10-17", expiry_label="Probe",
+                permit_job_number="Probe")
             if "Probe" in self.html([alert], "Acme GC"):
                 rendered.add(kind)
         self.assertEqual(rendered, src_kinds,

@@ -2196,6 +2196,13 @@ export default {
   compliance: {
     // After a penalty whose hearing has not happened (backend lib/dob_penalty).
     penaltyHearingPending: '(hearing pending)',
+    // An ECB summons: the correction and the case are two facts (backend lib/ecb_case).
+    hearingDate: 'Hearing',
+    balanceDue: 'Still owed',
+    stateCorrectionAccepted: 'Correction accepted, case still open',
+    stateCorrectionRejected: 'Correction rejected by DOB',
+    stateBalanceDue: 'Money still owed',
+    permitFinished: 'Closed',
     title: 'Compliance',
     loadError: 'Could not load compliance data',
     deleteConfirmWeb: 'Delete "{name}"?\n\nThis will permanently remove the project and all its compliance data. This cannot be undone.',

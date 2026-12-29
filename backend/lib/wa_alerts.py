@@ -31,7 +31,7 @@ import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
-from lib import dob_penalty, dot_embargo, dot_summons, dot_sync, wa_gc
+from lib import dob_penalty, dot_embargo, ecb_case, dot_summons, dot_sync, wa_gc
 
 # ── The kinds and their switches ────────────────────────────────────────────
 
@@ -208,6 +208,10 @@ def latest_per_record(rows: Iterable[Dict[str, Any]], key: str = "raw_dob_id"
 
 
 def is_closed(r: Dict[str, Any]) -> bool:
+    if _t(r.get("resolution_state")).lower() in ecb_case.OPEN_CASE_STATES:
+        # An ECB summons whose correction DOB accepted ("CERTIFICATE ACCEPTED"
+        # reads closed below) while the hearing or the money is still open.
+        return False
     for k in ("resolution_state", "complaint_status", "status", "current_status",
               "hearing_status"):
         if status_is_closed(r.get(k)):

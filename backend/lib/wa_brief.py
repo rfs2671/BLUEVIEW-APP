@@ -64,7 +64,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from lib import dob_penalty, dot_sync, source_sync, wa_alerts, wa_gc
+from lib import dob_penalty, dot_sync, ecb_case, permit_dates, source_sync, wa_alerts, wa_gc
 
 try:  # zoneinfo is stdlib; tzdata may be absent on a slim image
     from zoneinfo import ZoneInfo
@@ -181,11 +181,13 @@ def _status(r: Dict[str, Any]) -> str:
               "permit_status"):
         v = _text(r.get(k))
         if v:
-            return v.lower() if k == "resolution_state" else v
+            return v.lower().replace("_", " ") if k == "resolution_state" else v
     return ""
 
 
 def _is_closed(r: Dict[str, Any]) -> bool:
+    if _text(r.get("resolution_state")).lower() in ecb_case.OPEN_CASE_STATES:
+        return False            # the hearing or the balance is still open
     for k in ("resolution_state", "complaint_status", "status", "current_status"):
         # Whole words, negation-aware (wa_alerts.status_is_closed): UNPAID and
         # NOT CERTIFIED are OPEN states, which a prefix test read as closed.
@@ -274,7 +276,8 @@ def _work(r: Dict[str, Any]) -> str:
 
 def _permit_closed(r: Dict[str, Any]) -> bool:
     st = _text(r.get("permit_status")).upper()
-    return st == "REVOKED" or bool(_SIGNED_OFF.search(st)) or wa_alerts.status_is_closed(st)
+    return (st == "REVOKED" or bool(_SIGNED_OFF.search(st)) or wa_alerts.status_is_closed(st)
+            or permit_dates.finished({"permit_status": st}))
 
 
 class PermitFacts(NamedTuple):

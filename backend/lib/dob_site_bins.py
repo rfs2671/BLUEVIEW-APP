@@ -18,7 +18,9 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List
 
-__all__ = ["raw_bin", "raw_job_base", "candidate_bins", "shares_job", "new_records", "MAX_EXTRA_BINS"]
+from lib import permit_dates
+
+__all__ = ["raw_bin", "raw_job_base", "candidate_bins", "shares_job", "new_records", "merge_records", "MAX_EXTRA_BINS"]
 
 MAX_EXTRA_BINS = 2          # extra BINs asked about per project per sync
 _JOB_BASE = re.compile(r"^[A-Za-z]?\d{8,9}")
@@ -71,6 +73,25 @@ def shares_job(own_records: Iterable[Dict[str, Any]], own_bin: str, other_record
 def _key(rec: Dict[str, Any]) -> str:
     ident = str(rec.get(rec.get("_id_field", "unique_key"), ""))
     return f"{rec.get('_record_type')}|{rec.get('_collapsed_permit_id') or ''}|{ident}"
+
+
+def merge_records(have: Iterable[Dict[str, Any]], extra: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """`have` plus the `extra` records it lacks. A PERMIT both hold is kept once,
+    in its NEWEST copy (lib/permit_dates.rank): a renewal can be filed under the
+    lot's other BIN, and keeping the first copy read showed a renewed shed as
+    expired."""
+    out = [r for r in have or [] if isinstance(r, dict)]
+    at = {_key(r): i for i, r in enumerate(out)}
+    for r in extra or []:
+        if not isinstance(r, dict):
+            continue
+        k = _key(r)
+        if k not in at:
+            at[k] = len(out)
+            out.append(r)
+        elif r.get("_record_type") == "permit" and permit_dates.newer(r, out[at[k]]):
+            out[at[k]] = r
+    return out
 
 
 def new_records(have: Iterable[Dict[str, Any]], extra: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
