@@ -92,9 +92,25 @@ def _cells(boxes: Sequence[tuple]) -> List[Tuple[str, float, float, float, float
     return [(" ".join(q[0] for q in r), min(q[1] for q in r), min(q[2] for q in r), max(q[3] for q in r), max(q[4] for q in r)) for r in out]
 
 
+def _both(old: dict, new: dict) -> dict:
+    """One row of two that carry the same mark. Two widths, or two depths, are none; `depths`: what was printed, when it is more than one."""
+    printed = list(dict.fromkeys(d for r in (old, new) for d in r.get("depths") or [r["depth_in"]] if d is not None))
+    out = {k: v for k, v in old.items() if k != "depths"}
+    out.update(width_in=old["width_in"] if old["width_in"] == new["width_in"] else None, depth_in=printed[0] if len(printed) == 1 and not isinstance(printed[0], str) else None)
+    return dict(out, depths=printed) if len(printed) > 1 or printed and isinstance(printed[0], str) else out
+
+
+def two_depths(row: dict) -> Optional[str]:
+    """Why a row of the schedule gives no depth although it prints one; None when that is not so."""
+    ds = row.get("depths") or []
+    if len(ds) < 2:
+        return None
+    return f"the beam schedule prints {'two' if len(ds) == 2 else 'several'} depths for this mark (" + " and ".join(d if isinstance(d, str) else f"{d:g} in" for d in ds) + ")"
+
+
 def schedule(boxes: Sequence[tuple]) -> Dict[str, Any]:
     """{"rows": {mark: {"mark", "width_in", "depth_in"}}, "areas": [the tables' boxes], "unread": why a table that is titled so gave nothing}.
-    A table is read only under its own title and its own column heads; a mark that two rows give different widths has none."""
+    A table is read only under its own title and its own column heads; a mark that two rows give different widths has none, and so has one with two depths ("depths": both)."""
     cells = _cells(boxes)
     rows: Dict[str, dict] = {}
     areas: List[Tuple[float, float, float, float]] = []
@@ -128,23 +144,23 @@ def schedule(boxes: Sequence[tuple]) -> Dict[str, Any]:
                 continue
             line = [q for q in cells if q is not c and min(q[4], c[4]) - max(q[2], c[2]) > -0.9 * (c[4] - c[2]) and q[1] > c[3] - 1]
             under_head = lambda hd: min((q for q in line if abs(mid(q) - mid(hd)) <= max(hd[3] - hd[1], 4 * (hd[4] - hd[2]))), key=lambda q: abs(mid(q) - mid(hd)) + abs(q[2] - c[2]), default=None)      # noqa: E731
-            wide = deep = None
+            wide = deep = said = None                                     # `said`: a depth cell that prints something else than a length
             if near["wide"]:
                 q = under_head(near["wide"])
                 wide = inches(q[0]) if q else None
                 q = under_head(near["deep"]) if near["deep"] else None
-                deep = inches(q[0]) if q else None
+                deep, said = (inches(q[0]), q[0]) if q else (None, None)
             elif near["size"]:
                 q = under_head(near["size"])
                 p = re.split(r"\s*X\s*", q[0]) if q else []
                 if len(p) == 2:
-                    wide, deep = inches(p[0]), inches(p[1])
+                    wide, deep, said = inches(p[0]), inches(p[1]), p[1]
             last = c[4]
             if wide is None:
                 continue
             k, got = name_of(c[0]), got + 1
-            old = rows.get(k)
-            rows[k] = {"mark": c[0], "width_in": wide, "depth_in": deep} if old is None or old["width_in"] == wide else dict(old, width_in=None)
+            row = {"mark": c[0], "width_in": wide, "depth_in": deep, **({"depths": [said]} if deep is None and re.search(r"\d", said or "") else {})}
+            rows[k] = _both(rows[k], row) if k in rows else row
         if got:
             areas.append((min(m[1], x0) - 2 * h, y0 - h, max(c[3] for c in cells if y0 <= c[2] <= last and c[1] <= x1 + 40 * h and c[1] >= m[1] - h), last + h))
         else:
@@ -153,11 +169,11 @@ def schedule(boxes: Sequence[tuple]) -> Dict[str, Any]:
 
 
 def joined(tables: Sequence[Dict[str, Any]]) -> Dict[str, dict]:
-    """The rows of all the set's schedules. A mark that two sheets give different widths has none."""
+    """The rows of all the set's schedules. A mark that two sheets give different widths, or depths, has none."""
     out: Dict[str, dict] = {}
     for t in tables:
         for k, r in (t.get("rows") or {}).items():
-            out[k] = dict(r) if k not in out else out[k] if out[k]["width_in"] == r["width_in"] else dict(out[k], width_in=None)
+            out[k] = _both(out[k], r) if k in out else dict(r)
     return out
 
 
@@ -260,7 +276,7 @@ def read(page, ppi: Optional[float], members: Sequence[dict] = (), of_set: Any =
         elif long_ < LONG * wide and not all(e in ("column", "shear_wall", "beam") for e in ends):
             refused.append({"mark": r["mark"], "why": "its lines are too short for a beam", "polygon": b["polygon_s"]})
         else:
-            beams.append({"mark": r["mark"], "polygon": [tuple(p) for p in b["polygon_s"]], "width_in": r["width_in"], "drawn_in": b["width_in"], "depth_in": r["depth_in"],
+            beams.append({"mark": r["mark"], "polygon": [tuple(p) for p in b["polygon_s"]], "width_in": r["width_in"], "drawn_in": b["width_in"], "depth_in": r["depth_in"], "depth_why": two_depths(r),
                           "length_in": round(long_ / ppi, 1), "ends": ends})
     from lib.plan_member_marks import _dist_to
     for m, x, y in got["missed"]:                                        # a mark that stands on a band of its own name is that one's, written twice
@@ -290,7 +306,7 @@ def into(got: Dict[str, Any], page, ppi: Optional[float], dashed: List[dict], me
             dashed.append(same)
         same["tag"] = b["mark"]
         same["attrs"].pop("tag_reason", None)
-        same["attrs"].update(width_in=b["width_in"], depth_in=b["depth_in"], ends=b["ends"], schedule="beam schedule")
+        same["attrs"].update(width_in=b["width_in"], depth_in=b["depth_in"], ends=b["ends"], schedule="beam schedule", **({"depth_why": b["depth_why"]} if b["depth_why"] else {}))
     from lib.plan_member_marks import _dist_to
     for r in out["refused"]:                                              # a closed broken box is a beam by its own shape, whatever the schedule says of its mark
         at = r.get("at") or (np.mean(np.array(r["polygon"], float), axis=0) if r.get("polygon") else None)

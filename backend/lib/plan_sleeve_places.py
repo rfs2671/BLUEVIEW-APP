@@ -35,6 +35,7 @@ from lib import plan_sheet_kind as K
 from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_ledger as L
 from lib import plan_sleeve_notes as NT
+from lib import plan_sleeve_one_beam as OB
 from lib import plan_sleeve_open as OF
 from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_outlets as O
@@ -1639,21 +1640,6 @@ def _covers(m: dict, poly: np.ndarray, reach: float) -> bool:
     return bool((H._inside(q, poly) | (H._edge_dist(q, poly) <= reach)).all())
 
 
-def _same_beam(m: dict, mark: Any, poly: np.ndarray, reach: float) -> bool:
-    """One beam read two ways: the same mark on the same band, the two a different length. Two beams of one mark that follow one another in line, or
-    cross, are two."""
-    if _BLOCKING.get(m["kind"]) != "beam" or not mark or m.get("tag") != mark:
-        return False
-    side = np.roll(poly, -1, 0) - poly
-    u = side[int(np.argmax(np.hypot(*side.T)))]
-    u = u / (np.hypot(*u) or 1.0)
-    a, c = (np.array(p, float) @ np.array([u, (-u[1], u[0])]).T for p in (m["polygon_pt"], poly))        # along the band, and across it
-    if max(abs(a[:, 1].min() - c[:, 1].min()), abs(a[:, 1].max() - c[:, 1].max())) > reach:
-        return False
-    both = min(a[:, 0].max(), c[:, 0].max()) - max(a[:, 0].min(), c[:, 0].min())
-    return bool(both >= 0.5 * min(np.ptp(a[:, 0]), np.ptp(c[:, 0])))
-
-
 def _under(S: _Set, floor: str, frame: str, ppi: float, here: Sequence[dict]) -> Tuple[List[dict], Dict[str, Any]]:
     """(the columns, walls and posts of the floor below that hold this slab and have no member of this floor standing over them, {"sheets", "why"}): on a
     slab that carries the columns above to other columns below, the ones below are drawn on the plan of the floor below only."""
@@ -1685,7 +1671,7 @@ def _under(S: _Set, floor: str, frame: str, ppi: float, here: Sequence[dict]) ->
 
 
 def _beams(S: _Set, floor: str, frame: str, ppi: float, here: Sequence[dict]) -> Tuple[List[dict], List[Tuple[str, str]]]:
-    """(the beams a framing plan of this floor names and draws in broken lines, [(sheet, mark)] of those it names whose lines were not read)."""
+    """(the beams a framing plan of this floor names and draws in broken lines that are not among `here`, whose own outlines hold both readings then, [(sheet, mark)] of those it names whose lines were not read)."""
     out, unread, seen = [], [], set()
     for r in S.members.get(floor, ()):
         s, reg = r.get("s_sheet") or {}, r.get("registration") or {}
@@ -1697,12 +1683,10 @@ def _beams(S: _Set, floor: str, frame: str, ppi: float, here: Sequence[dict]) ->
         put = _page(r) == frame and reg.get("usable") and not reg.get("turned")
         unread += [(str(s.get("sheet_number")), n) for n in (got["unread"] if put else sorted({b["mark"] for b in got["beams"]} | set(got["unread"])))]
         for k, b in enumerate(got["beams"] if put else ()):
-            poly = np.array([to_arch(x, y, reg) for x, y in b["polygon_s"]], float)
-            if any(_BLOCKING.get(m["kind"]) == "beam" and _covers(m, poly, SAME_MEMBER_IN * ppi) or _same_beam(m, b["mark"], poly, SAME_MEMBER_IN * ppi) for m in here):
-                continue
+            poly = [to_arch(x, y, reg) for x, y in b["polygon_s"]]
             out.append({"id": f"b{len(seen)}-{k}", "kind": "beam", "tag": b["mark"], "polygon_pt": [[round(float(x), 2), round(float(y), 2)] for x, y in poly], "material": None,
                         "sheet": s.get("sheet_number"), "tolerance_in": _lineup_in(reg, ppi)[0]})
-    return out, unread
+    return OB.joined([m for m in here if _BLOCKING.get(m["kind"]) == "beam"], out, SAME_MEMBER_IN * ppi, ppi, _covers, feet), unread
 
 
 def _joists(S: _Set, floor: str) -> Optional[Dict[str, Any]]:
@@ -1987,6 +1971,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     below_, held = _under(S, floor, frame, ppi, members)
     go, no, ask, notes, sh, below, ledger = _through(S, floor, frame, ppi, answers, members)
     members += below_
+    notes += [m.pop("two_ends") for m in members if m.get("two_ends")]
     void = _crossed(S, floor, frame)
     grid = _grids(S, floor, frame, grids)
     # top to bottom in bands of 5 ft, left to right: a crew walks the sheet in the order of the numbers

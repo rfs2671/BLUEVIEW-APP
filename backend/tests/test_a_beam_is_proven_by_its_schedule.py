@@ -107,6 +107,16 @@ class TheSchedule(unittest.TestCase):
         self.assertIsNone(SB.joined([a, b])["5BM2"]["width_in"])
         self.assertEqual(SB.joined([a, b])["5BM1"]["width_in"], 12)
 
+    def test_two_depths_are_no_depth_in_one_table_and_over_the_sheets(self):
+        one = lambda *ds: SB.schedule(table([("5BM-8", '12"', d) for d in ds]))      # noqa: E731
+        for ds in (('24"', '36"'), ('36"', '24"'), ('24"', '36"', '24"'), ('24"', "2?")):
+            for got in (one(*ds)["rows"], SB.joined([one(d) for d in ds]), SB.joined([one(*ds), one(ds[0])])):
+                self.assertEqual((got["5BM8"]["width_in"], got["5BM8"]["depth_in"]), (12, None), ds)
+                self.assertIn("prints two depths", SB.two_depths(got["5BM8"]))
+        self.assertEqual(SB.schedule(table([("5BM-8", "12x24"), ("5BM-8", "12x36")], heads=("MARK", "SIZE")))["rows"]["5BM8"]["depth_in"], None)
+        for ds in (('24"', '24"'), ('24"', "2'-0\""), ('24"', "-")):         # the same depth twice, or none beside it, is that depth
+            self.assertEqual([r["5BM8"]["depth_in"] for r in (one(*ds)["rows"], SB.joined([one(d) for d in ds]))], [24, 24], ds)
+
 
 class TheBeam(unittest.TestCase):
     MARK = [word("5BM-2", 640, 511)]
@@ -116,6 +126,13 @@ class TheBeam(unittest.TestCase):
             beams, refused = read(COLS + band(sliver=sliver), self.MARK + table(ROWS))
             self.assertEqual([(b["tag"], b["attrs"]["width_in"], b["attrs"]["depth_in"], b["attrs"]["ends"]) for b in beams], [("5BM-2", 30, 24, ["column", "column"])])
             self.assertEqual(refused, [])
+
+    def test_a_beam_with_two_depths_says_so_and_gives_none(self):
+        beams, refused = read(COLS + band(), self.MARK + table(ROWS + [("5BM-2", '30"', '36"')]))
+        self.assertEqual([(b["tag"], b["attrs"]["width_in"], b["attrs"]["depth_in"]) for b in beams], [("5BM-2", 30, None)])
+        self.assertEqual(beams[0]["attrs"]["depth_why"], "the beam schedule prints two depths for this mark (24 in and 36 in)")
+        self.assertEqual(refused, [])
+        self.assertNotIn("depth_why", read(COLS + band(), self.MARK + table(ROWS))[0][0]["attrs"])
 
     def test_a_mark_the_schedule_does_not_have_is_no_beam(self):
         beams, refused = read(COLS + band(), [word("5BM-7", 640, 511)] + table(ROWS))
