@@ -18911,6 +18911,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_sleeve_drawings", "plan_sleeve_answers",
     # What a person said of a line of the problems list (lib/plan_clash_answers.py).
     "plan_clash_answers",
+    # DOB alerts still waiting to be delivered.
+    "dob_alert_outbox",
 ]
 
 
@@ -44085,9 +44087,9 @@ async def _send_critical_dob_alert(project: dict, dob_log: dict, *, event: str):
     # emails already sent carries across the deploy.
     # `alert_episode`: which time this order was issued or lifted, so one put
     # back within the 23 hours is not taken for the first.
-    episode = source_sync.as_utc(dob_log.get("alert_episode"))
+    episode = dob_log.get("alert_episode")
     entity_id = (f"dob_log:{raw_dob_id}" + ("" if event == "new" else f":{event}")
-                 + (f":{episode:%Y%m%dT%H%M%S%f}" if episode else "")
+                 + (f":{episode}" if episode else "")
                  if raw_dob_id else f"project:{project.get('_id')}")
     from lib.notifications import send_notification
     undelivered = 0
@@ -44345,9 +44347,9 @@ async def _send_critical_dob_alert_throttled(
     # OWED FIRST, SENT SECOND. This marked the alert sent whatever happened, so
     # one failed request to the mail service lost a full stop-work order for
     # good. The debt is written before the send and cleared only by a delivery.
-    first_at = await _owe_dob_alert(project, dob_log, source, event)
-    if event != "new" and first_at:
-        dob_log = {**dob_log, "alert_episode": first_at}
+    episode = await _owe_dob_alert(project, dob_log, source, event)
+    if event != "new" and episode:
+        dob_log = {**dob_log, "alert_episode": episode}
     if await _send_critical_dob_alert(project, dob_log, event=event) is False:
         logger.warning(f"[dob-alert] not delivered, will retry: project={project_id} "
                        f"raw_dob_id={raw_dob_id} event={event}")
@@ -44377,9 +44379,9 @@ async def _forget_dob_alert_sent(project_id: str, raw_dob_id: str, events) -> No
             logger.warning(f"[dob-alert] could not reset the 24h limit: {type(e).__name__}")
 
 
-async def _owe_dob_alert(project: dict, dob_log: dict, source: str, event: str) -> Optional[datetime]:
-    """Record the debt. Returns when it was first owed: every try of one alert
-    shares it, and a later alert of the same kind has its own."""
+async def _owe_dob_alert(project: dict, dob_log: dict, source: str, event: str) -> Optional[str]:
+    """Record the debt. Returns its id: every try of one alert shares it, and a
+    later alert of the same kind has its own."""
     project_id = str(project.get("_id") or project.get("id") or "")
     raw_dob_id = str(dob_log.get("raw_dob_id") or "")
     if not project_id or not raw_dob_id:
@@ -44396,11 +44398,9 @@ async def _owe_dob_alert(project: dict, dob_log: dict, source: str, event: str) 
                       "ai_summary": dob_log.get("ai_summary"),
                       "next_action": dob_log.get("next_action"),
                       "posted_late": bool(dob_log.get("posted_late"))},
-             "$setOnInsert": {"first_at": datetime.now(timezone.utc)}},
+             "$setOnInsert": {"first_at": datetime.now(timezone.utc), "episode": uuid.uuid4().hex[:12]}},
             upsert=True)
-        # Read back, so the first try and every retry name the same moment
-        # (Mongo keeps milliseconds, Python microseconds).
-        return ((await db[DOB_ALERT_OUTBOX].find_one({"_id": key})) or {}).get("first_at")
+        return ((await db[DOB_ALERT_OUTBOX].find_one({"_id": key})) or {}).get("episode")
     except Exception as e:
         logger.error(f"[dob-alert] could not record an owed alert: {type(e).__name__}")
         return None
@@ -44447,7 +44447,7 @@ async def _retry_owed_dob_alerts(now: Optional[datetime] = None) -> dict:
                 continue
             record = {**row, **{k: o[k] for k in ("ai_summary", "next_action", "posted_late") if o.get(k)}}
             if event != "new":
-                record["alert_episode"] = o.get("first_at")
+                record["alert_episode"] = o.get("episode")
             if await _send_critical_dob_alert(project, record, event=event) is False:
                 out["owed"] += 1
                 continue
