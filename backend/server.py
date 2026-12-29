@@ -97846,10 +97846,10 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|beside)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside)$"), page: int = Query(1, ge=1, le=40),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    `yes_no`), the piece of the riser diagram one asks about (`riser`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
@@ -97867,6 +97867,14 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
         def _render():
             pg = _sheet.ends_page(doc, under, places)
             return (*_sheet.picture(_write([pg], "Question", _sheet.DRAFT), 0, wide), 1, "Question") if pg else None
+    elif view == "riser":
+        looks = _slv.places_of(doc, view)
+        if not looks:                       # read before the pieces were kept: the question stands in words
+            raise HTTPException(status_code=404, detail="There is nothing to show for this question")
+
+        def _render():
+            from lib import plan_riser_look as _look
+            return (*_sheet.picture(_write([_look.page(looks[0], _sheet.DRAFT)], "Question", _sheet.DRAFT), 0, wide), 1, "Question")
     elif view == "beside":
         under = await _sleeve_under(got, doc)
 

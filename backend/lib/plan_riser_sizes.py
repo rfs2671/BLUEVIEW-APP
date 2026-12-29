@@ -1029,7 +1029,7 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
         if s is None:
             continue
         rec = {"from": st[0], "to": st[1], "inches": n["inches"], "text": n["text"], "at": [round(v, 1) for v in n["box"]], "y": round(y, 1)}
-        (found if n["runs"] else doubt)[s].append(rec if n["runs"] else dict(rec, why=n["why"], corner=bool(n.get("corner"))))
+        (found if n["runs"] else doubt)[s].append(rec if n["runs"] else dict(rec, why=n["why"], corner=bool(n.get("corner")), pipe=[round(v, 1) for v in (S.up[ks[0]].at, S.up[ks[0]].lo, S.up[ks[0]].hi)]))
     out = []
     for s in sorted(set(found) | set(doubt) | {v for v in of.values() if v} | ({can[0]} if len(can) == 1 else set())):
         mine = [k for k in runs if of.get(k) == s] or [k for k in runs if of.get(k) is None]
@@ -1165,7 +1165,7 @@ class Sizes:
         if near:
             z = near[0]
             return self._no(f"on {sheet} {' and '.join(map(Z.said, sorted(vals)))} stands at riser {tag} by the {N.said(floor)}, and {z['why']}", "; ".join(dict.fromkeys(z["text"] for z in near)), maybe=next(iter(vals)) if len(vals) == 1 else None,
-                            on=sheet, corner=len(vals) == 1 and all(z.get("corner") for z in near if z["inches"] in vals))
+                            on=sheet, corner=len(vals) == 1 and all(z.get("corner") for z in near if z["inches"] in vals), at=[tag, next(z["at"] for z in near if z["inches"] in vals)])
         return self._no(f"{sheet} draws riser {tag} and prints no size for the {service} pipe by the {N.said(floor)}")
 
 

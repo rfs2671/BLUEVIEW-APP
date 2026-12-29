@@ -358,7 +358,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
     c = doc.get("comparison")
     key = doc["floor"]["key"]
     at = {q["id"]: i for i, q in enumerate(_one_place(doc), 1)}
-    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "yes_no", "shown": shown(q),
+    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "yes_no", "shown": shown(q), **({"picture": "riser"} if q.get("piece") else {}),
               "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe")} for i, x in enumerate(q.get("choices") or (), 1)]}
              for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
     said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
@@ -380,7 +380,10 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
 
 
 def places_of(doc: dict, kind: str) -> List[dict]:
-    """The places a question's picture numbers: the ends of one question (`ends`), or one place for each yes or no question (`yes_no`), in the order of the screen."""
+    """The places a question's picture numbers: the ends of one question (`ends`), or one place for each yes or no question (`yes_no`), in the order of the screen;
+    the kept piece of a riser diagram (`riser`)."""
+    if kind == "riser":
+        return [q["piece"] for q in doc["questions"] if q.get("piece")][:1]
     if kind == "ends":
         return next((q["choices"] for q in doc["questions"] if q["id"].startswith("ends:")), [])
     return [{"at_pt": q["at_pt"], "at_pts": q.get("at_pts"), "service": ""} for q in _one_place(doc)]

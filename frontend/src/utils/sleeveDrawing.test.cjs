@@ -84,6 +84,7 @@ for (const m of ['sleeves:', 'sleeveFloor:', 'sleevePicture:', 'sleeveRule:', 's
 // ── two taps within a second ──
 const SRC = read('src/components/SleeveDrawing.jsx');
 ok(!/view="(ends|yes_no)"[^/]*rev=\{rev\}/.test(SRC) && (SRC.match(/view="(ends|yes_no)"[^/]*rev=\{one\.rev\}/g) || []).length === 2, 'the picture of a question is asked for with the questions it belongs to, never right after an answer');
+ok(/q\.picture === 'riser' \? <FloorPicture[^>]*view="riser"[^>]*rev=\{one\.rev\}/.test(SRC), 'a question about a size on a riser diagram has the picture of that place, fetched with the question');
 ok(/const asks = .*stillAsked\(/.test(SRC), 'a question that was answered is not asked again while its answer is saved');
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (f) => { for (let k = 0; k < 600 && !f(); k++) await wait(5); };

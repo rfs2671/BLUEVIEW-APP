@@ -352,7 +352,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               {placed ? <FloorPicture projectId={projectId} floor={floor} set={set} view="yes_no" page={1} rev={one.rev} label={`${name}, the places we ask about`} bigName="Make it bigger" maxHeight={tall} /> : null}
               {asks.map((q) => (
                 <Question key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer}
-                          picture={q.kind === 'ends' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="ends" page={1} rev={one.rev} label={`${name}, the numbered pipe ends`} bigName="Make it bigger" maxHeight={tall} /> : null} />
+                          picture={q.picture === 'riser' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="riser" page={1} rev={one.rev} label={`${name}, the size we ask about on the riser diagram`} bigName="Make it bigger" maxHeight={tall} />
+                            : q.kind === 'ends' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="ends" page={1} rev={one.rev} label={`${name}, the numbered pipe ends`} bigName="Make it bigger" maxHeight={tall} /> : null} />
               ))}
             </Fold>
           ) : null}

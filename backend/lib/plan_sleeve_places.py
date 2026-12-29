@@ -27,6 +27,7 @@ from lib import plan_grid_sheets as GS
 from lib import plan_note_wraps as NW
 from lib import plan_open_rings as OR
 from lib import plan_pipe_names as PN
+from lib import plan_riser_look as RL
 from lib import plan_riser_sizes as RS
 from lib import plan_sheet_kind as K
 from lib import plan_sleeve_engineer as E
@@ -2244,7 +2245,7 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
         return dict(size, why=f"{size['why']}. {g['sheet']} prints {g['text']} for the riser") if ok else size
     if ok:
         return {"status": "printed", "inches": g["inches"], "text": g["text"], "quote": g["quote"], "why": None, "sheet": g["sheet"], "on_plan": False, "riser": g["says"]}
-    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), corner=g.get("on") if g.get("corner") else None)
+    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), corner=g.get("on") if g.get("corner") else None, **({"corner_at": g["at"]} if g.get("corner") else {}))
 
 
 def _size_in_a_row(m: _Mark) -> str:
@@ -2284,8 +2285,9 @@ def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor:
     corner = [s for s in sleeves if s["pipe_size"].get("corner")] if S.corner_said not in ("yes", "no") else []
     if corner:
         s = corner[0]
+        look = RL.of(S.riser_sheets, s["pipe_size"]["corner"], *s["pipe_size"]["corner_at"])
         out.append({"id": "riser_corner", "text": f"{s['pipe_size']['corner']} prints {Z.said(s['pipe_size']['maybe'])} in the corner between riser {s['tag']} and its branch, and at other risers the same way. Is that the size of the riser?",
-                    "why": "the size stands as near to the branch as to the riser. Look at the riser diagram: a yes takes such a size for the riser at every riser of the set", "sleeve_nos": [x["no"] for x in corner], "answer": None, "at_pt": None})
+                    "why": ("the size in the red box stands as near to the branch as to the blue riser. " if look else "the size stands as near to the branch as to the riser. Look at the riser diagram: ") + ("A" if look else "a") + " yes takes such a size for the riser at every riser of the set", "sleeve_nos": [x["no"] for x in corner], "answer": None, "at_pt": None, **({"piece": look} if look else {})})
     ppi = S.scales.get(S.page_of.get(floor) or "") or 1.0
     for q in ask:
         tags, sv = set(q.pop("tags", None) or ()), q.pop("service", None)
@@ -2476,7 +2478,12 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                     out["rules"] += Z.rules_in(Z.text_of_words(pg.directed_word_boxes), ref.get("sheet_number"))
                     if re.search(r"\bRISERS?\b", str(ref.get("sheet_title") or "").upper()):
                         try:
-                            out["risers"].append(RS.read(pg, str(ref.get("sheet_number")), ref.get("sheet_title")))
+                            got = RS.read(pg, str(ref.get("sheet_number")), ref.get("sheet_title"))
+                            try:
+                                RL.keep(pg, got)            # what a question about it shows; without it the question stands in words
+                            except Exception:
+                                logger.exception("the picture of a size on a riser diagram could not be kept")
+                            out["risers"].append(got)
                         except Exception:
                             logger.exception("a riser diagram could not be read")
                             out["risers"].append({"sheet": str(ref.get("sheet_number")), "diagrams": [], "why": "it could not be read"})

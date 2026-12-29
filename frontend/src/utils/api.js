@@ -2275,7 +2275,7 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
     return response.data;
   },
-  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no'. { image: 'data:image/png;base64,...', width, height, pages, title }
+  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no' | 'riser' (the size a question asks about, on its riser diagram). { image: 'data:image/png;base64,...', width, height, pages, title }
   sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false } = {}) => {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
       { params: { view, page, large, ...(set ? { set } : {}) }, timeout: 120000 });
