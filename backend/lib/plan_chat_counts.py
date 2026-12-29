@@ -16,6 +16,7 @@ missed are missing on some floor, and nobody knows on which.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 RECORD_TYPE = "takeoff_count"
@@ -155,6 +156,25 @@ _PLACE = re.compile(r"\b(?:floors?|levels?|apartments?|apts?\.?|units?|sheets?|p
 _FIGURE = re.compile(rf"(?<![\w.-])[x\u00d7]?\s?({_N})\s?(?:[x\u00d7]|ea\b|pcs?\b)?(?!\w)|\b({_WORDS})\b", re.I)
 
 
+#: a line that is about a place or a sum, and names no mark: it goes on about the one before ("WH-1:", then "- Roof: 2")
+_GOES_ON = re.compile(r"\b(?:floor|level|roof|cellar|basement|mezzanine|bulkhead|penthouse|apartment|apt|unit|total|altogether|in all|all together|of them|each"
+                      r"|there (?:is|are)|\d{1,2}[A-Z])\b", re.I)
+_NUMBER = {w: i for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+                                      "nineteen twenty".split(), 1)}
+
+
+def _figures(book: Any, fam: Any) -> Set[int]:
+    """every number that is a count of this schedule's marks: each mark's and all of them, in the building, on a floor, in an apartment"""
+    from lib import plan_search as S
+    out = set()
+    for tags in [[str(t)] for t in fam.tags] + [list(fam.tags)]:
+        rows = S._resolved(fam, tags)
+        out |= {S._resolved_n(fam, tags), len(rows)}
+        for key in (S._row_floor, lambda r: r.get("unit"), lambda r: (S._row_floor(r), r.get("unit"))):
+            out |= set(Counter(key(r) for r in rows).values())
+    return out - {0}
+
+
 def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "count") -> bool:
     """A figure of a mark the take-off gives as "at least" is said without it, or one of a mark in doubt outside the take-off's own
     sentence: for the building, a floor or an apartment, in digits or in words."""
@@ -164,24 +184,46 @@ def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "coun
     books = S.glyph_books(records)
     if books.totals is None:
         return False
-    marks = {name: doubt(books.totals, fam) for name, fam in books.totals.families.items()}
+    fams = books.totals.families
+    marks = {name: doubt(books.totals, fam) for name, fam in fams.items()}
     if not any(h or w for h, w in marks.values()):
         return False
+    strict = (intent or "").strip().lower() == "count"
+    counts = {} if strict else {name: _figures(books.totals, fam) for name, fam in fams.items()}
     cites = S._citation_texts(records)
+    about: List[Tuple[str, Set[str]]] = []
     for c in S._clauses(without(text, records)):
-        about = [(marks[f.name], tags) for f, tags in S._clause_subjects(c, books.totals) or [] if f.name in marks]
-        about += [(marks[n], S._named_tags(c, f.tags)) for n, f in books.totals.families.items()]      # (also where another word hides whose count it is)
-        held = any(h & set(map(str, tags)) for (h, _w), tags in about)
-        if not held and not any(w & set(map(str, tags)) for (_h, w), tags in about):
+        now = [(f.name, set(map(str, tags))) for f, tags in S._clause_subjects(c, books.totals) or [] if f.name in marks]
+        # (also where another word hides whose count it is)
+        now += [(n, set(map(str, S._named_tags(c, f.tags)))) for n, f in fams.items() if S._named_tags(c, f.tags)]
+        if now or not _GOES_ON.search(c):
+            about = now
+        held = any(marks[n][0] & tags for n, tags in about)
+        if not held and not any(marks[n][1] & tags for n, tags in about):
             continue
         bare = S._strip_citations(c, cites)
-        for tag in sorted({str(t) for f in books.totals.families.values() for t in f.tags}, key=len, reverse=True):
+        for tag in sorted({str(t) for f in fams.values() for t in f.tags}, key=len, reverse=True):
             bare = re.sub(S._ALNUM_BEFORE + re.escape(tag) + S._ALNUM_AFTER, " ", bare, flags=re.I)
         bare = _PLACE.sub(" ", bare if held else _LEAST.sub(" ", bare))
-        said = [m.group(1) or m.group(2) for m in _FIGURE.finditer(bare)]
-        if (intent or "").strip().lower() != "count":                             # "HP-1 is 1.5 tons": only what could be its count
-            most = max((S._resolved_n(f, [str(t)]) for f in books.totals.families.values() for t in f.tags), default=0)
-            said = [v for v in said if not v[0].isdigit() or v.isdigit() and int(v) <= most]
+        said = [(m.group(1) or m.group(2)).lower().replace(",", "") for m in _FIGURE.finditer(bare)]
+        if not strict:                                                            # "HP-1 is 1.5 tons": only what is a count of it
+            mine = set().union(*(counts[n] for n, _t in about))
+            said = [v for v in said if not v[0].isdigit() and _NUMBER.get(v.split()[-1], 0) in mine | {0} or v.isdigit() and int(v) in mine]
         if said:
             return True
     return False
+
+
+def not_as_said(text: str, hits: Sequence[Dict[str, Any]]) -> str:
+    """For an answer no gate has read (a private chat): "" when it keeps the certainty, else what is sent in its place. `hits`: what each
+    search of this turn found, one job a search."""
+    bad = [h.get("records") or [] for h in hits or () if overstated(text, h.get("records") or [], "")]
+    return "\n".join(dict.fromkeys(x for x in map(fallback, bad) if x)) or NO_NUMBER if bad else ""
+
+
+NO_NUMBER = "The take-off does not give an exact number for this. Look at the take-off's list for what it says."
+
+
+def note(instead: str) -> str:
+    return ("Before this goes out: a count in your answer is said more surely than the take-off says it. Keep \"at least\" with every such "
+            f"number, for a floor or an apartment too, or use these words as they are, and answer again: {instead}")

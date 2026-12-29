@@ -65930,7 +65930,7 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
         return int((_time.monotonic() - t) * 1000)
     sources = [system] + [m["content"] for m in messages if isinstance(m.get("content"), str)]
     retries, deflects, calls, last_text, missing = 0, 0, 0, "", []
-    cuts, claimed, yous, file_denied = 0, 0, 0, 0
+    cuts, claimed, yous, file_denied, surer = 0, 0, 0, 0, 0
     done_sends: set = set()
     budget = dm_brain.MAX_TOKENS
     usage: Dict[str, Any] = {"input": 0, "output": 0, "calls": 0, "seconds": 0.0, "models": []}
@@ -66059,6 +66059,15 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
         if missing:
             return done(reply=dm_brain.UNVERIFIED_TEXT, rounds=rounds, unverified=missing,
                         stop="unverified", draft=last_text)
+        from lib import plan_chat_counts
+        instead = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence"))
+        if instead:
+            # A count said more surely than the take-off says it: asked once more, then the take-off's own words go.
+            if surer < 1:
+                surer += 1
+                fix(plan_chat_counts.note(instead), "certainty")
+                continue
+            return done(reply=instead, rounds=rounds, unverified=[], stop="count_certainty", draft=last_text)
         unsupported = [c for c in dm_brain.action_claims(last_text) if c not in acted()]
         if unsupported:
             # "Sent" / "saved" / "cancelled" / "done" only when a tool did it.
@@ -66096,6 +66105,8 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
         return done(reply=last_text, rounds=rounds, unverified=[], stop=choice.finish_reason,
                     cant_answer=dm_brain.cant_answer(last_text), cut_retries=cuts,
                     claim_retries=claimed, you_retries=yous)
+    from lib import plan_chat_counts
+    last_text = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence")) or last_text
     return done(reply=last_text or dm_brain.FAILED_TEXT, rounds=dm_brain.MAX_ROUNDS,
                 unverified=missing, stop="max_rounds")
 

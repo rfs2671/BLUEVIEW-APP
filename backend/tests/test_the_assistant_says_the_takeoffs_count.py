@@ -211,3 +211,56 @@ def test_a_count_that_is_exact_is_sent_as_before():
     assert "at least" not in shown
     for text in ("The first floor has 3 WH-1.", "There are 5 WH-1."):
         assert c.sent(text) == (text, "grounded")
+
+
+# ── a private chat: no gate reads those answers but this one ───────────────
+
+def private(chat, *answers):
+    """what goes out when the model looks the marks up, then says each of `answers` in turn"""
+    from tests.test_dm_brain import FakeLLM, resp, text, use
+    llm = FakeLLM(resp(use("search_plans", {"subject": "WH-1"})), *[resp(text(a)) for a in answers])
+    shown = server._render_records_for_model(chat.records, "WH-1")
+    ctx = {"text": "how many WH-1", "ident": {}, "sent": []}
+
+    async def look(ctx_, name, args):
+        ctx_["plan_evidence"] = [{"subject": "WH-1", "intent": "count", "records": chat.records}]
+        return shown
+
+    async def go():
+        with patch.object(server, "_dm_brain_client", lambda: llm), patch.object(server, "_dm_brain_exec", look):
+            return await server._dm_brain_run(ctx, [{"role": "user", "content": ctx["text"]}], "system")
+    return asyncio.run(go()), llm
+
+
+def test_a_private_chat_asks_again_and_then_says_the_takeoffs_words():
+    c = Chat(lowest())
+    c.ask("WH-1")
+    out, llm = private(c, "The first floor has 3 WH-1.", "The first floor has at least 3 WH-1.")
+    assert (out["reply"], len(llm.calls)) == ("The first floor has at least 3 WH-1.", 3)
+    assert "at least" in llm.calls[-1]["messages"][-1]["content"]
+    out, _ = private(c, "The first floor has 3 WH-1.", "3 WH-1 are on the first floor.")
+    assert (out["reply"], out["stop"]) == (BY, "count_certainty")
+
+
+@pytest.mark.parametrize("text", ["WH-1:\n- Floor 1: 3\n- Roof: at least 2", "There are at least 5 WH-1. There are 3 of them on the first floor.", "The drawings show 5 WH-1.", "The drawings show five WH-1."])
+def test_a_list_under_the_mark_is_read_as_the_marks(text):
+    c = Chat(lowest())
+    c.ask("WH-1")
+    assert private(c, text, text)[0]["reply"] == BY
+
+
+@pytest.mark.parametrize("text", ["WH-1:\n- Floor 1: at least 3\n- Roof: at least 2", "WH-1 is a wall heater, 4 kW.", "At least 5 WH-1. The meeting is at 3."])
+def test_an_answer_that_keeps_the_words_goes_out_as_it_is(text):
+    from lib import plan_chat_counts as cc
+    c = Chat(lowest())
+    c.ask("WH-1")
+    assert cc.not_as_said(text, [{"records": c.records}]) == ""
+
+
+def test_a_private_chat_gives_no_floors_number_of_a_mark_in_doubt():
+    c = Chat(Q.world("7"))
+    c.ask("WH-1")
+    out, _ = private(c, "The first floor has 3 WH-1.", "The first floor has at least 3 WH-1.")
+    assert out["stop"] in ("unverified", "count_certainty") and "3" not in out["reply"]
+    out, _ = private(c, "The plans show 5 WH-1.", "The plans show 5 WH-1.")           # (a number that is in what it was shown)
+    assert out["reply"].startswith(NONE_GIVEN) and out["stop"] == "count_certainty"
