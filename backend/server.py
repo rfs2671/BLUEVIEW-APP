@@ -71858,7 +71858,7 @@ async def _area_evidence(project_id: str) -> List[dict]:
     the question must not hide the row that withholds a figure. As the people's answers leave them (lib.plan_room_questions)."""
     from lib import plan_room_questions as _rq
     rows = await _area_rows_as_read(project_id)
-    return _rq.apply(rows, await _room_answers(project_id))
+    return await asyncio.to_thread(_rq.apply, rows, await _room_answers(project_id))
 
 
 async def _area_rows_as_read(project_id: str) -> List[dict]:
@@ -94173,7 +94173,7 @@ async def _room_area_findings(pid: str) -> Tuple[List[dict], str]:
     """The rooms whose area the plan prints one way and the apartment table another (lib.plan_room_questions), answered or not."""
     from lib import plan_room_questions as rq
     try:
-        return rq.findings(await _area_rows_as_read(pid), await _room_answers(pid)), ""
+        return await asyncio.to_thread(rq.findings, await _area_rows_as_read(pid), await _room_answers(pid)), ""
     except Exception as e:
         logger.exception("room area differences failed for %s: %s", pid, type(e).__name__)
         return [], ROOM_DIFF_UNREAD
@@ -96405,21 +96405,32 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
                                 + [rq.person_question(u, rooms["answers"], i, n) for i, u in enumerate(rs, len(us) + 1)])
     not_asked = list(inp["not_asked"]) + rooms["not_asked"]
     return {"state": "ready" if out else "none", "questions": out, "not_asked": not_asked,
+            **({"part_unread": rooms["unread"]} if rooms["unread"] else {}),        # a part that could not be looked at is said
             "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO)),
                         "not_asked": len(not_asked)}}
 
 
 # ── WHICH ROOM IS THIS, WHICH AREA IS RIGHT (lib.plan_room_questions): in the same list, by the same three routes ──
 
+ROOM_QUESTIONS_UNREAD = "The app could not look for questions about room areas just now. Try again in a few minutes."
+
+
 async def _room_inputs(pid: str) -> dict:
+    """The room questions of a project. A read that fails gives none and says so ("unread"): it never takes the other questions with it."""
     from lib import plan_room_questions as rq
-    rows, answers = await asyncio.gather(_area_rows_as_read(pid), _room_answers(pid))
-    return {"answers": answers, **rq.asked(rows, answers)}
+    try:
+        rows, answers = await asyncio.gather(_area_rows_as_read(pid), _room_answers(pid))
+        return {"answers": answers, "unread": "", **await asyncio.to_thread(rq.asked, rows, answers)}
+    except Exception as e:
+        logger.exception("room questions failed for %s: %s", pid, type(e).__name__)
+        return {"answers": {}, "unread": ROOM_QUESTIONS_UNREAD, "units": [], "not_asked": []}
 
 
 async def _answer_room_question(pid: str, question_id: str, body: LayerAnswer, current_user: dict) -> dict:
     from lib import plan_room_questions as rq
     inp = await _room_inputs(pid)
+    if inp["unread"]:
+        raise HTTPException(status_code=503, detail=inp["unread"])
     answers = inp["answers"]
     u = question_links.find(inp["units"], question_id)
     if u is None or u["geometry_hash"] != body.geometry_hash:
@@ -96462,6 +96473,8 @@ async def layer_question_crop(project_id: str, question_id: str, current_user=De
     pid = str(project_id)
     room = rq.mine(question_id)
     inp = await (_room_inputs(pid) if room else _layer_inputs(pid))
+    if inp.get("unread"):
+        raise HTTPException(status_code=503, detail=inp["unread"])
     u = question_links.find(inp["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")

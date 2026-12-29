@@ -1008,6 +1008,11 @@ def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
         together = _together(S, d)
         if together:
             got["together"] = together
+        lost = [{"read": t["read"], "services": [TAG_SERVICE[t["letters"]]] if t["letters"] in TAG_SERVICE else list(d["services"]), "at": [round(v, 1) for v in t["at"]]}
+                for t in _tags_of(S, d) if t["tag"] is None and re.fullmatch(r"[A-Z]{1,4}", t["letters"] or "") and "?" in str(t["number"] or "?")
+                and not any(math.dist(o["at"], t["at"]) <= 1.0 for o in together)]
+        if lost:                                             # a riser's circle whose number nobody could read: said, never dropped
+            got["unread_tags"] = lost
         for g in _groups(S, d):
             got["risers"] += _risers(S, d, g)
             at = [roof[p] for p in g["at"] if p in roof]

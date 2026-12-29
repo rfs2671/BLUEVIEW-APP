@@ -48,7 +48,7 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
       const { columns, layers, walls } = listsAhead(who, projectId);
       await Promise.all(Object.entries({ columns, layers, walls }).map(([name, p]) => p.then((r) => { more[name] = r; }, () => { missed = true; })));
       if (!live) return;
-      if (more.columns && more.columns.unchecked) missed = true;      // the list came, and says that a part of it could not be checked
+      if ((more.columns && more.columns.unchecked) || (more.layers && more.layers.part_unread)) missed = true;      // the list came, and says that a part of it could not be checked
       const now = bannerFor(s, d, more);
       const coming = !!(more.columns && more.columns.coming) && (asks += 1) <= COMING_ASKS;      // some are still being put together
       setData({ spot: s, deck: d, more, done: !coming });

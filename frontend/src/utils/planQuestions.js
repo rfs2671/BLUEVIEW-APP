@@ -137,6 +137,7 @@ export const isWaiting = (state) => state === 'needs_prepare' || state === 'prep
 
 /** One list from those the server keeps. `got`: one entry for each of QUESTION_LISTS, null for one that did not come, whatever the reason. One
  * that failed never hides the others: what came of it before is kept (`unchecked`), and one that never came is said (`lost`).
+ * The room questions come in the reading of the layers and can fail alone (`part_unread`): the same holds for them.
  * `was`: the list on the screen, or null. */
 export function mergeLists(was, got) {
   const old = (name) => ((was && was.questions) || []).filter((q) => partOf(q) === name);
@@ -151,13 +152,18 @@ export function mergeLists(was, got) {
   const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted, answered: w.answered,
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
-  const [columns, layers, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
-  return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost,
-    unchecked: unchecked || !!(columns && columns.unchecked) };                  // (the list came, and says that a part of it could not be checked)
+  const [columns, read, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
+  if (columns && columns.unchecked) unchecked = true;                             // (the list came, and says that a part of it could not be checked)
+  let layers = read;
+  if (got.layers && got.layers.part_unread) {
+    if (came.rooms) unchecked = true; else lost = true;
+    layers = { ...read, questions: [...(read.questions || []), ...old('layers').filter(isRoomQuestion)] };
+  } else if (got.layers) came.rooms = true;
+  return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost, unchecked };
 }
 
 /** Whether the server said something about question `q` in what it sent (see mergeLists). */
-export const wasRead = (q, got) => !!got[partOf(q)];
+export const wasRead = (q, got) => !!got[partOf(q)] && !(isRoomQuestion(q) && got.layers.part_unread);
 
 /** The end screen when a part of the questions did not come: never "All done" or "Nothing to ask" over questions nobody saw.
  * `lost`: there is a part the person never saw; else the app could not look if there is more. `why`: the server's own reason. */

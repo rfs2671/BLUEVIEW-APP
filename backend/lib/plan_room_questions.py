@@ -123,12 +123,33 @@ def _times(r: Dict[str, Any]) -> int:
 
 
 def _page(r: Dict[str, Any]) -> tuple:
-    return (str(r.get("file_hash") or r.get("file_id") or ""), str(r.get("page_number")))
+    """THE SET OF DRAWINGS, the file and the page. One file may stand in two sets, and an answer is for the set it was given for: every
+    key a row is found by begins here or in _page_of, so none is without its set."""
+    return (_track(r), str(r.get("file_hash") or r.get("file_id") or ""), str(r.get("page_number")))
+
+
+def _page_of(u: Dict[str, Any], p: Dict[str, Any]) -> tuple:
+    """_page of one place of a question."""
+    return (u["track"], str(p["file_hash"] or p["file_id"] or ""), str(p["page_number"]))
+
+
+def _box_key(box: Sequence[float]) -> tuple:
+    return tuple(round(float(v), 1) for v in box or ())
+
+
+def _spot(r: Dict[str, Any]) -> tuple:
+    """The row's own place: its set, its page, its printed box."""
+    return _page(r) + (_box_key(_p(r).get("printed_box")),)
 
 
 def _at(r: Dict[str, Any]) -> tuple:
-    """The row's own place: its page, its printed box, its apartment."""
-    return _page(r) + (tuple(round(float(v), 1) for v in _p(r).get("printed_box") or ()), str(r.get("unit") or ""))
+    """... and its apartment."""
+    return _spot(r) + (str(r.get("unit") or ""),)
+
+
+def _named(r: Dict[str, Any]) -> tuple:
+    """The rows of one room name on one page of one set."""
+    return _page(r) + (str(_p(r).get("name")),)
 
 
 def _kind(r: Dict[str, Any]) -> Optional[str]:
@@ -185,13 +206,13 @@ def _near_box(a: Sequence[float], b: Sequence[float], tol: float = SAME_PT) -> b
 
 
 def _lines(rows: Sequence[Dict[str, Any]]) -> Dict[tuple, List[Dict[str, Any]]]:
-    """{(page, room name): the table's rows whose own label was not found}, one entry a printed row whatever apartments it names."""
+    """{_named: the table's rows whose own label was not found}, one entry a printed row whatever apartments it names."""
     by: Dict[tuple, Dict[tuple, Dict[str, Any]]] = defaultdict(dict)
     for r in rows:
         if _kind(r) != "line" or _table_figure(r) is None or not _p(r).get("printed_box"):
             continue
-        ln = by[(_track(r),) + _page(r) + (str(_p(r).get("name")),)].setdefault(
-            _at(r)[2], {"sf": _table_figure(r), "box": [float(v) for v in _p(r)["printed_box"]], "units": [], "rows": [],
+        ln = by[_named(r)].setdefault(
+            _spot(r), {"sf": _table_figure(r), "box": [float(v) for v in _p(r)["printed_box"]], "units": [], "rows": [],
                         "labels": int(_p(r).get("plan_labels") or 0)})
         ln["units"].append(r.get("unit"))
         ln["rows"].append(r)
@@ -203,7 +224,7 @@ def _lines(rows: Sequence[Dict[str, Any]]) -> Dict[tuple, List[Dict[str, Any]]]:
             low[_page(r)] = min(low.get(_page(r), 9e9), float(b[3]) - float(b[1]))
     for key, v in by.items():
         for ln in v.values():
-            ln["show"] = ln["box"][:3] + [min(ln["box"][3], round(ln["box"][1] + low[key[1:3]], 1))]
+            ln["show"] = ln["box"][:3] + [min(ln["box"][3], round(ln["box"][1] + low[key[:-1]], 1))]
     return {k: list(v.values()) for k, v in by.items()}
 
 
@@ -221,7 +242,7 @@ def _pairs(rows: Sequence[Dict[str, Any]], lines: Dict[tuple, List[Dict[str, Any
     by: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
     for r in rows:
         if _kind(r) == "label":
-            by[(_track(r),) + _page(r) + (str(_p(r).get("name")),)].append(r)
+            by[_named(r)].append(r)
     for key, ls in by.items():
         taken: set = set()
 
@@ -301,7 +322,7 @@ def units(rows: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     for r in sorted((r for r in rows if _kind(r) == "unread" and _p(r).get("printed_box") and _p(r).get("printed_sf") is not None), key=order):
         b = _p(r)["printed_box"]
         reach = 9.0 * max(1.0, b[3] - b[1])
-        g = next((g for g in groups if _page(g[0]) == _page(r) and _track(g[0]) == _track(r) and _p(g[0])["printed_sf"] == _p(r)["printed_sf"]
+        g = next((g for g in groups if _page(g[0]) == _page(r) and _p(g[0])["printed_sf"] == _p(r)["printed_sf"]
                   and any(_near_box(_p(x)["printed_box"], b, reach) for x in g)), None)
         g.append(r) if g is not None else groups.append([r])
     for g in groups:
@@ -317,7 +338,12 @@ def units(rows: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
         join({"kind": NAME_Q, "track": tr, "set_label": _p(r).get("drawing_track_label"), "name": "", "printed": float(_p(r)["printed_sf"]),
               "n": len(g), "offer": offer,
               "places": [dict(_place(r), boxes=[[float(v) for v in _p(x)["printed_box"]] for x in g])]}, lambda x, g=g: x["n"] == len(g))
-    return {"units": [_seal(u) for u in out], "left": left}
+    seen: set = set()
+    for u in map(_seal, out):                           # two pages of a set under one sheet number: each its own question
+        if u["id"] in seen:
+            u["id"] = _qid(u["id"], _page_of(u, u["places"][0]), u.get("letter"), u.get("table"))
+        seen.add(u["id"])
+    return {"units": out, "left": left}
 
 
 # ── what was answered ──────────────────────────────────────────────────────
@@ -491,7 +517,7 @@ def apply(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]], go
     got = got or units(rows)
     on: Dict[tuple, Dict[str, Any]] = {}
     lines = _lines(rows)
-    paired: Dict[tuple, set] = defaultdict(set)          # (set, page, name) -> the table rows an answer gave to a label
+    paired: Dict[tuple, set] = defaultdict(set)          # _named -> the table rows an answer gave to a label
     label_at: Dict[tuple, tuple] = {}
     for u in got["units"]:
         ev = settled(u, answers)
@@ -499,9 +525,9 @@ def apply(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]], go
             continue
         who = _who(ev)
         for p in u["places"]:
-            pg = (str(p["file_hash"] or p["file_id"] or ""), str(p["page_number"]))
+            pg = _page_of(u, p)
             for b in p.get("boxes") or [p["box"]]:
-                at = pg + (tuple(round(v, 1) for v in b),)
+                at = pg + (_box_key(b),)
                 if u["kind"] == NAME_Q:
                     fig = f"{u['printed']:g} SF"
                     on[at] = (dict(name=str(ev["choice"]), stated_by=[_PLAN], person_says=f"The room was named by {who}.",
@@ -511,13 +537,13 @@ def apply(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]], go
                               if ev["answer"] == YES else
                               dict(name="(no room name)", left_out="answered", why=f"{fig} is not a room's area, said {who}"))
                     continue
-                key = (u["track"],) + pg + (u["name"],)
+                key = pg + (u["name"],)
                 label_at[at] = key
                 if ev["answer"] == NO:
                     on[at] = dict(printed_sf=u["printed"], stated_by=[_PLAN], person_says=f"A room of its own, said {who}.",
                                   why=f"stated once, on the plan; not the room of the apartment table's {u['table']:g} SF, said {who}. Not checked")
                     continue
-                tb = tuple(round(v, 1) for v in p["table_box"])
+                tb = _box_key(p["table_box"])
                 paired[key].add(tb)
                 apt = ",".join(p["units"])
                 picked, other = (u["printed"], u["table"]) if ev["choice"] == "plan" else (u["table"], u["printed"])
@@ -533,12 +559,12 @@ def apply(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]], go
     # A TABLE WHOSE EVERY ROW HAS ITS LABEL leaves no row the other labels could disagree with: they are rooms the table does not list
     whole = {k for k, tbs in paired.items()
              if _short_of(lines.get(k, [])) - len(tbs) <= 0}
-    open_labels = {(_track(r),) + _page(r) + (str(_p(r).get("name")),) for r in rows if _kind(r) == "label" and _at(r)[:3] not in on}
+    open_labels = {_named(r) for r in rows if _kind(r) == "label" and _spot(r) not in on}
     out = []
     for r in rows:
         k = _kind(r)
-        ch = on.get(_at(r)[:3]) if k else None
-        key = (_track(r),) + _page(r) + (str(_p(r).get("name")),)
+        ch = on.get(_spot(r)) if k else None
+        key = _named(r)
         if ch is not None:
             out.append(_with(r, **ch))
         elif k == "label" and key in whole and _label_figure(r) is not None:
@@ -570,18 +596,18 @@ def findings(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]])
             continue
         ev = settled(u, answers)
         for p in u["places"]:
-            told.add((str(p["file_hash"] or p["file_id"] or ""), str(p["page_number"]), tuple(round(v, 1) for v in p["box"])))
+            told.add(_page_of(u, p) + (_box_key(p["box"]),))
             s = (f"Sheet {p['sheet']}: the plan prints {u['printed']:g} SF for {u['name']} by apartment {', '.join(p['units'])}, and the apartment table prints "
                  f"{u['table']:g} SF.")
             s += ("" if ev is None else f" {_who(ev)}, said they are two different rooms." if ev["answer"] == NO
                   else f" The takeoff uses {u['printed'] if ev['choice'] == 'plan' else u['table']:g} SF, picked by {_who(ev)}.")
-            out.append(pd._item(KIND_FINDING, p["sheet"], f"{u['name']} {p['units']} {p['box'][:2]}", u["track"], s,
+            out.append(pd._item(KIND_FINDING, p["sheet"], f"{u['name']} {p['units']} {p['box'][:2]} {_page_of(u, p)}", u["track"], s,
                                 [place(p, p["box"], "plan", f"{u['printed']:g} SF", "flagged"), place(p, p["table_box"], "apartment table", f"{u['table']:g} SF", "other")]))
     for r in rows:
-        if _kind(r) != "label" or _at(r)[:3] in told or _label_figure(r) is None:
+        if _kind(r) != "label" or _spot(r) in told or _label_figure(r) is None:
             continue
         p, sf = _place(r), _label_figure(r)
-        out.append(pd._item(KIND_FINDING, p["sheet"], f"{_p(r).get('name')} {p['box'][:2]}", _track(r),
+        out.append(pd._item(KIND_FINDING, p["sheet"], f"{_p(r).get('name')} {p['box'][:2]} {_page(r)}", _track(r),
                             f"Sheet {p['sheet']}: the plan prints {sf:g} SF for {_p(r).get('name')}, and the apartment table has no such figure for a room of "
                             "this name.", [place(p, p["box"], "plan", f"{sf:g} SF", "flagged")]))
     return out
