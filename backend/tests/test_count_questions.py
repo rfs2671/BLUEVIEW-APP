@@ -294,6 +294,17 @@ class AProvenCountIsNotAsked(unittest.TestCase):
         self.assertFalse(nq._proven(rows, [{**p, "sure": False}], None))
         self.assertFalse(nq._proven(rows, [p], {"1": "held"}))
 
+    def test_a_sheet_numbered_another_way_is_a_floor_when_its_title_names_one(self):
+        # (its number says no floor: the title does, or nothing is proven)
+        for title, sure in (("MECHANICAL 3RD FLOOR", True), ("MECHANICAL PLAN", False)):
+            recs = printed_world()
+            for r in recs:
+                if r.get("record_type") == "glyph" and r["page_number"] == 2:
+                    r.update(sheet_number="M-900.00", sheet_title=title)
+                    r["payload"]["arch"] = None
+            page = next(p for it in nq.equipment_items(recs, {}) for p in it["pages"] if p["page_number"] == 2)
+            self.assertEqual(page["sure"], sure, title)
+
     def test_a_typical_plan_counts_on_each_floor_its_title_names(self):
         it = {"source": nq.EQUIPMENT, "track": "filed", "set_label": "S", "trade": "Equipment", "item": FAM, "mark": "WH-1", "noun": "WH-1", "found": 6,
               "says": 7, "base": "b", "against": "the schedule says 7", "scope": "building", "proven": True,

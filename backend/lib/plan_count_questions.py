@@ -135,7 +135,7 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                     if not p["levels"]:
                         k = S._row_floor(r)
                         many = S.typical_levels(r)
-                        p["sure"], p["typical"] = bool(many or k), list(many or ())
+                        p["sure"], p["typical"] = bool(many or k or len(_title_floors(r.get("sheet_title"))) == 1), list(many or ())
                         p["levels"] = [X._floor_word(lv) for lv in many] or (
                             [str(book.titles.get(k) or k)] if k else _title_floors(r.get("sheet_title"))[:1] or [str(r.get("sheet_title") or r.get("sheet_number"))])
                 out.append({"source": EQUIPMENT, "track": str(track or "filed"), "set_label": label, "trade": X._trade(fam),

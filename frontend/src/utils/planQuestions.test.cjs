@@ -91,7 +91,7 @@ const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
 ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen, mark\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
-ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(8, 1) === 8 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
+ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(8, 1) === 12 && M.nextZoom(12, 1) === 12 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
 // ── the deck-height questions (backend lib/plan_deck_height.py): one per floor, after the tag questions ──
 const deckQ = [{ kind: 'deck_height', id: 'a', group_id: 'deck', spot_id: 'a', options: [{ id: 'o1' }], answer: null }];
@@ -337,6 +337,17 @@ ok(M.notCountedButton(saidNo) === 'Undo' && M.notCountedVerdict(saidNo) === 'not
 const saidYes = { floor: '2nd floor', person: true, mark: 'D36', noun: 'door', why: 'Maria answered "It is a tag: D36" on 3 May.', counted: true };
 ok(M.notCountedReason(saidYes) === `Counted. ${saidYes.why}` && M.notCountedButton(saidYes) === 'Undo' && M.notCountedVerdict(saidYes) === 'not_sure' && M.notCountedTitle([saidYes]) === 'Counted by a person (1)', 'a mistaken Yes is shown with who gave it, and can be taken back');
 ok(!/every tag/.test(M.NOTHING_TO_ASK.body), 'nothing to ask never claims that everything was read');
+// a ring to tap is wide enough for a finger when the picture opens: 36 px on a phone, whatever the sheet and the ring
+ok(M.tapZoom(6, 340, 60 / 2300) === 6 && M.tapZoom(6, 340, 26 / 2300) === 12 && M.tapZoom(3, 1000, 26 / 2300) === 4 && M.tapZoom(6, 340, 0) === 6 && M.tapZoom(0, 340, 0.01) === 0,
+  'small rings open the picture larger, others as before');
+ok([20, 24, 32, 45, 60].every((r) => 340 * M.tapZoom(6, 340, r / 2300) * r / 2300 >= M.RING_PX || M.tapZoom(6, 340, r / 2300) === 12), 'a ring is 36 px wide, or the picture is as large as it gets');
+ok((scrOnce.match(/ring=\{image\.ring\}/g) || []).length === 2 && /tapZoom\(start, w, ring\)/.test(read('src/components/TapPicture.jsx')), 'on the phone and on the laptop');
+// the count questions that are still being put together: the others are asked meanwhile, and no end is said
+const waitList = M.mergeLists(null, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'none', questions: [], coming: true }, layers: { questions: [] }, walls: { questions: [] } });
+ok(waitList.coming === true && !waitList.questions.length && !waitList.lost, 'a list that is still coming says so');
+const hereList = M.mergeLists(waitList, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'ready', questions: [RQ('r1')] }, layers: { questions: [] }, walls: { questions: [] } });
+ok(!hereList.coming && hereList.state === 'ready' && hereList.questions.length === 1, 'and once they are here they are asked');
+ok(/const looking = \(coming && open < 0\) \|\|/.test(scrOnce) && /\(data\.coming && !coming\)/.test(scrOnce) && /setTimeout\(\(\) => read\(\)/.test(read('src/components/PlanQuestionsBanner.jsx')), 'never "nothing to ask" before that; both screens ask again by themselves');
 // a whole floor is marked on a bigger picture; two places as near as two tags stay two
 ok((scrOnce.match(/<TapPicture zoom=\{follow\.floor \?/g) || []).length === 2 && /onTap\(tapFraction\(px, py, box\.w, box\.h, ratio\), near\)/.test(read('src/components/TapPicture.jsx')), 'the floor picture opens zoomed in');
 ok(M.toggleTap([{ x: 0.5, y: 0.5 }], { x: 0.512, y: 0.5 }, 24 / 2196).length === 2, 'two tags side by side can both be marked when zoomed in');

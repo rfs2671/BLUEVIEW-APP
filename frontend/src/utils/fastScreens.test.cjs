@@ -131,7 +131,7 @@ const when = () => 'on Dec 18';
     const auth = code('src/context/AuthContext.js');
     ok(/useState\(accountAtStart\)/.test(auth) && /isTokenExpired\(token\) \|\| isSiteDeviceToken\(token\)\) return null/.test(auth), 'the account too, never on a run-out token or a gate tablet');
     ok(/setTimeout\(\(\) => \{ stop = setupAdminPlanPrefetch/.test(code('app/_layout.jsx')), 'saving plans for offline waits until the app has opened');
-    ok(/if \(now && !missed\) keepLast\(key, now\); else if \(!missed\) dropLast\(key\)/.test(code('src/components/PlanQuestionsBanner.jsx')), 'the questions box stands in its place from the start, and goes when there is nothing to ask');
+    ok(/if \(now && !missed\) keepLast\(key, now\); else if \(!missed && !coming\) dropLast\(key\)/.test(code('src/components/PlanQuestionsBanner.jsx')), 'the questions box stands in its place from the start, and goes when there is nothing to ask');
   });
 
   await section('no screen sends a signed-in person away before the router is up', async () => {
@@ -199,6 +199,12 @@ const when = () => 'on Dec 18';
       A.listsAhead('u1', 'p1');
       ok(calls.filter((c) => c === 'deck').length === 2, 'and the next opening asks for it again');
     }
+
+    A = open(); wait.columns = deferred();
+    const some = A.listsAhead('u1', 'p1');
+    wait.columns.go({ questions: [], coming: true }); await some.columns; await tick();
+    A.listsAhead('u1', 'p1');
+    ok(calls.filter((c) => c === 'columns').length === 2 && calls.filter((c) => c === 'walls').length === 1, 'a list the server is still putting together is asked for again, and only that one');
 
     A = open(); A.spotAhead('u1', 'p1');
     ok(A.answersSent() === 0 && !A.answersWaiting() && await A.answersIn() === true, 'nothing answered yet');
