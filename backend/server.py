@@ -17484,7 +17484,7 @@ async def get_projects_dob_summary(
                     "expiration_date": {"$first": "$expiration_date"},
                 }},
                 # Signed off, cancelled, revoked: nothing to renew.
-                {"$match": {"permit_status": {"$not": permit_dates.MONGO_NOT_LIVE}}},
+                {"$match": {"permit_status": {"$not": {"$regex": permit_dates.NOT_LIVE_PATTERN, "$options": "i"}}}},
                 # Mixed-format expiration_date (ISO-with-time / MDY /
                 # null): ISO parses; MDY + null fail -> onError/onNull
                 # null -> excluded by the range below (null is not
@@ -17531,7 +17531,7 @@ async def get_projects_dob_summary(
                     "permit_status": {"$first": "$permit_status"},
                     "expiration_date": {"$first": "$expiration_date"},
                 }},
-                {"$match": {"permit_status": {"$not": permit_dates.MONGO_NOT_LIVE}}},
+                {"$match": {"permit_status": {"$not": {"$regex": permit_dates.NOT_LIVE_PATTERN, "$options": "i"}}}},
                 {"$addFields": {"_exp": {"$dateFromString": {
                     "dateString": "$expiration_date", "onError": None, "onNull": None,
                 }}}},
@@ -47889,7 +47889,7 @@ async def renewal_digest_daily_cron():
         projects = await db.projects.find(
             # ACTIVE: a job marked for deletion is not scanned, so its dates
             # are frozen; it is not reminded about either.
-            dict(ACTIVE_PROJECT_FILTER, company_id=company_id),
+            {**ACTIVE_PROJECT_FILTER, "company_id": company_id},
             {"_id": 1, "name": 1, "track_dob_status": 1},
         ).to_list(500)
         project_id_to_name = {str(p["_id"]): p.get("name", "") for p in projects}

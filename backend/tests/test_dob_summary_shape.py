@@ -82,10 +82,10 @@ class DobSummaryShapeTest(unittest.IsolatedAsyncioTestCase):
         # one rule both permit counts use (lib/permit_dates) …
         import re
         from lib import permit_dates
-        rule = {"permit_status": {"$not": permit_dates.MONGO_NOT_LIVE}}
+        rule = {"permit_status": {"$not": {"$regex": permit_dates.NOT_LIVE_PATTERN, "$options": "i"}}}
         self.assertIn({"$match": rule}, tp)
         self.assertIn({"$match": rule}, facet["permits_expiring"])
-        dead = re.compile(permit_dates.MONGO_NOT_LIVE["$regex"], re.IGNORECASE)
+        dead = re.compile(permit_dates.NOT_LIVE_PATTERN, re.IGNORECASE)
         for st in ("REVOKED", "Signed-off", "Complete", "Cancelled", "Filing Withdrawn"):
             self.assertTrue(dead.search(st), st)
         for st in ("Permit Issued", "ISSUED", "RE-ISSUED", "On Hold - Returned Check"):
