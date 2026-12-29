@@ -1773,7 +1773,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             continue            # square-foot refusals are not walls left out of the length totals
         tn = TRADE_NAME.get(trade, trade)
         why = short_reason(trade, reason, level)
-        no_room = trade == "Areas" and str(reason).lower().startswith(("not counted as a room: ", "no area is printed for "))
+        no_room = trade == "Areas" and re.match(r"not counted as a room: |no area is printed for \d+ closet", str(reason), re.I) is not None
         if no_room and sheet:
             why = f"sheet {sheet}: {why}"
         riser = "leader line runs into too many" in str(reason) or (
