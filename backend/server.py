@@ -97750,7 +97750,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
                 shown = [_spread.spread(d, choice["gap_in"]) for d in plain] if choice else plain
-                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice), "unnamed": list(held.get("unnamed") or ())}
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person)), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
             await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)

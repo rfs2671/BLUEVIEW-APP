@@ -7,6 +7,7 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 HERE = Path(__file__).resolve().parent
@@ -106,6 +107,113 @@ def test_a_hole_does_not_come_within_three_feet_of_a_concrete_column_it_stood_cl
     assert "within 3 ft of a concrete column" in left(doc(*ROW, members=[col]))
 
 
+def concrete(x0, y0, x1, y1):
+    return block("column", x0, y0, x1, y1, "concrete")
+
+
+def clear(d, no, k=0):
+    """Clear inches between a sleeve and the k-th member."""
+    return E._to_poly(next(h for h in E.holes(d) if h.no == no), np.array(d["frame_members"][k]["polygon_pt"], float), 1.0)[0]
+
+
+def test_a_row_by_a_concrete_column_is_laid_out_away_from_it():
+    d = doc(*ROW, members=[concrete(121, -5, 133, 5)])       # 10 in clear of sleeve 3
+    e = SP.spread(d)
+    assert at(e, 3) == at(d, 3) and [at(e, n)[0] for n in (2, 1)] == pytest.approx([101, 94], abs=0.02) and e["spread"]["moved"] == [1, 2]
+    said = " ".join(SP.words(e))
+    assert "P-1: 1 to 3" in said and "laid out away from it" in said and "nearer to it by the suggested spread" not in said
+
+
+def test_a_hole_in_the_middle_of_the_row_stays_when_the_column_is_beside_it():
+    d = doc(*[pipe(n, "P-1", 96 + 4 * n) for n in (1, 2, 3, 4)], members=[concrete(102, 10, 106, 20)])
+    e = SP.spread(d)
+    assert at(e, 2) == at(d, 2) and [at(e, n)[0] for n in (1, 3, 4)] == pytest.approx([96, 112, 120], abs=0.02) and all(clear(e, n) >= clear(d, n) for n in (1, 2, 3, 4))
+
+
+def test_two_pipes_by_a_column_move_one_and_the_note_says_one():
+    e = SP.spread(doc(pipe(1, "P-1", 100), pipe(2, "P-1", 104), members=[concrete(115, -5, 127, 5)]))
+    assert e["spread"]["moved"] == [1] and "1 sleeve stands where no plan draws them" in SP.words(e)[0] and "the pipes of 1 riser are spread" in SP.words(e)[0]
+
+
+def test_a_row_by_a_column_is_never_drawn_together():
+    d = doc(pipe(1, "P-1", 100), pipe(2, "P-1", 104), pipe(3, "P-1", 124), members=[concrete(79, -5, 91, 5)])
+    e = SP.spread(doc(pipe(1, "P-1", 100), pipe(2, "P-1", 104), pipe(3, "P-1", 111), members=[concrete(79, -5, 91, 5)]))
+    assert [at(e, n)[0] for n in (1, 2, 3)] == pytest.approx([100, 108, 116], abs=0.02)
+    assert SP.done(SP.spread(d)) and clear(SP.spread(d), 3) >= clear(d, 3)
+
+
+def test_between_two_columns_the_row_stays_as_drawn_and_says_why():
+    d = doc(*ROW, members=[concrete(75, -5, 87, 5), concrete(121, -5, 133, 5)])       # 10 in clear on both sides
+    e = SP.spread(d)
+    assert not SP.done(e) and "would come nearer to a concrete column" in left(d) and "within 3 ft" in left(d) and "Left as the plan draws them, P-1: 1 to 3" in e["trouble"][0]["text"]
+
+
+def test_a_row_away_from_a_column_still_hits_nothing():
+    assert "no room beside sleeve 4" in left(doc(*ROW, pipe(4, "P-9", 88), members=[concrete(121, -5, 133, 5)]))
+
+
+def test_a_row_with_no_hole_within_three_feet_stays_about_its_middle():
+    e = SP.spread(doc(*ROW, members=[concrete(170, -5, 182, 5)]))
+    assert (at(e, 1)[0] + at(e, 3)[0]) / 2 == pytest.approx(104, abs=0.02) and "laid out away" not in " ".join(SP.words(e))
+
+
+def test_no_hole_near_a_concrete_column_ever_comes_nearer():
+    import random
+    rnd, moved, by, kept = random.Random(11), 0, 0, 0
+    for _ in range(400):
+        a, n, x, y, ps = rnd.uniform(0, math.pi), rnd.randint(2, 6), 100.0, 100.0, []
+        for k in range(n):
+            ps.append(pipe(k + 1, "P-1", x, y, d=rnd.choice((2.0, 4.0, 6.0, 8.0))))
+            step = rnd.uniform(1.0, 9.0)
+            x, y = x + step * math.cos(a), y + step * math.sin(a)
+        ps += [pipe(n + 1 + k, "P-1", x + rnd.uniform(3, 12) * math.cos(a), y + rnd.uniform(3, 12) * math.sin(a)) for k in range(rnd.randint(0, 1))]
+        cols = []
+        for _k in range(rnd.randint(1, 3)):
+            bx, by_ = rnd.uniform(20, 170), rnd.uniform(20, 170)
+            cols.append(concrete(bx, by_, bx + rnd.uniform(10, 30), by_ + rnd.uniform(10, 30)))
+        d = doc(*ps, members=cols)
+        e = SP.spread(d)
+        kept += bool(e is not d and not SP.done(e))
+        for s in e["sleeves"]:
+            if s.get("moved"):
+                moved += 1
+                for k in range(len(cols)):
+                    was, now = clear(d, s["no"], k), clear(e, s["no"], k)
+                    by += now <= 36
+                    assert now > 36 or now >= was - 0.03
+    assert moved > 200 and by > 100 and kept > 20
+
+
+# ── what would let a row move ───────────────────────────────────────────────
+
+BLIND = dict(pipe_size={"inches": None, "status": "to_confirm"}, hole={"d_in": None, "status": "to_confirm"})
+
+
+def asked(*qs, at="2nd floor"):
+    return dict(doc(ROW[0], pipe(2, "P-1", 104, **BLIND), ROW[2], pipe(4, "P-2", 500), pipe(5, "P-2", 504, **BLIND), pipe(6, "P-2", 508)),
+                floor={"key": "2", "label": at}, questions=[{"id": i, "sleeve_nos": n} for i, n in qs])
+
+
+def test_the_screen_is_told_which_answers_can_give_the_sizes_that_are_missing():
+    p = SP.payload([asked(("row_pattern", [5]), ("riser_corner", [2, 5]), ("duct:2:x", [2]))], None)
+    assert p["sleeves"] == 0 and p["helps"] == [{"id": "riser_corner", "floor": "2nd floor"}, {"id": "row_pattern", "floor": "2nd floor"}]
+
+
+def test_a_pipe_beside_the_row_that_the_spread_would_reach_counts_too():
+    """The engineer's line names the pipes that are too close; the one with no size that stands on in the row holds them back as much."""
+    d = dict(doc(pipe(1, "P-1", 100), pipe(2, "P-1", 104), pipe(3, "P-1", 109.5, **BLIND)), floor={"key": "2", "label": "2nd floor"}, questions=[{"id": "riser_corner", "sleeve_nos": [3]}])
+    assert d["trouble"][0]["of"] == [1, 2] and left(d) == "the hole of sleeve 3 has no size yet"
+    assert [h["id"] for h in SP.payload([d], None)["helps"]] == ["riser_corner"]
+
+
+def test_a_question_that_cannot_help_or_was_put_aside_is_not_named():
+    assert SP.payload([asked(("riser_corner", [99]))], None)["helps"] == []
+    assert SP.payload([asked(("riser_corner", [2, 5]))], None, skip={"riser_corner"})["helps"] == []
+    d = asked(("riser_corner", [2]))                       # two holes of the row are not known and the question is about one: a yes does not free the row
+    d["sleeves"] = [dict(s, **BLIND) if s["no"] in (1, 5) else s for s in d["sleeves"]]
+    assert SP.payload([d], None)["helps"] == []
+
+
 def test_a_hole_nobody_knows_the_size_of_is_never_given_a_place():
     d = doc(ROW[0], pipe(2, "P-1", 104, d=None, pipe_size={"inches": None}, hole={"d_in": None, "status": "to_confirm"}), ROW[2])
     assert left(d) == "the hole of sleeve 2 has no size yet" and not SP.done(SP.spread(d))
@@ -135,7 +243,7 @@ def test_any_row_either_fits_or_stays_as_drawn():
         for s in e["sleeves"]:
             if s.get("moved"):
                 moved += 1
-                gap, inside, _d = E._to_poly(hs[s["no"]], __import__("numpy").array(d["frame_members"][0]["polygon_pt"], float), 1.0)
+                gap, inside, _d = E._to_poly(hs[s["no"]], np.array(d["frame_members"][0]["polygon_pt"], float), 1.0)
                 assert not inside and gap > 0.5
                 assert all(E._apart(hs[s["no"]], h, 1.0) >= min(2.0, E.BETWEEN_IN) - 0.03 for m, h in hs.items() if m != s["no"])
     assert moved > 100
