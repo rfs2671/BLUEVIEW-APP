@@ -17970,14 +17970,14 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
     return updated
 
 
-@api_router.post("/projects/{project_id}/address/look-up", dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
+@api_router.post("/projects/{project_id}/address/look-up", dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def look_up_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
     """What a new address would bring: the address as the city writes it, its building number and lot. Nothing is saved."""
     project, typed = await _project_for_address(project_id, admin), " ".join(body.address.split())
     return job_address.shown(project, typed, await fetch_nyc_bin_from_address(typed))
 
 
-@api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
+@api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def save_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
     """The address a person looked up and said yes to. `seen` is what the screen showed: another answer now is shown first."""
     if body.seen is None:

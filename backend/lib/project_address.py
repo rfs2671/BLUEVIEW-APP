@@ -15,8 +15,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from lib import dot_sync
 
-#: what is kept for a building, by the project's id
-OF_THE_BUILDING = ("dob_logs", "dot_logs", "permit_renewals")
+#: what is kept for a building, by the project's id: city records, and the risk figures worked out from them
+OF_THE_BUILDING = ("dob_logs", "dot_logs", "permit_renewals", "risk_scores", "daily_panels", "prediction_models")
 #: what was looked up or set for the old building and says nothing of a new one
 _LOOKED_UP = ("nyc_bin", "bbl", "nyc_bbl", "bbl_source", "bbl_last_synced", "additional_bins", "street_aliases", "dot_setup", "dob_job_snapshot",
               "dob_extracted_scope", "last_dob_sync_at", "first_poll_completed_at", "first_poll_summary", "formatted_address")
