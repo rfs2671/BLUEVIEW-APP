@@ -39,6 +39,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_stair_direction
+
 COLLECTION = "plan_stairs"
 RECORD_TYPE = "stair"
 #: 1 (2026-12-15): first version.
@@ -744,6 +746,7 @@ def read_page(page, scale_sheet=None) -> Dict[str, Any]:
         return out
     sheet = scale_sheet if scale_sheet is not None else plan_scale.read_sheet(page)
     arrows = read_arrows(drawings)
+    heads = plan_stair_direction.read_heads(drawings)
     for v in sheet.viewports:
         bx = v.drawing_bbox
         in_vp_words = [b for b in boxes if bx[0] <= (b[1] + b[3]) / 2 <= bx[2] and bx[1] <= (b[2] + b[4]) / 2 <= bx[3]]
@@ -769,6 +772,7 @@ def read_page(page, scale_sheet=None) -> Dict[str, Any]:
         fills = page_fills(drawings, bx)
         got = read_stairs(segs, in_vp_words, ppi, lays, [a for a in arrows if bx[0] <= a[0] <= bx[2] and bx[1] <= a[1] <= bx[3]],
                           fills)
+        plan_stair_direction.say_travel(got["stairs"], heads)
         for s in got["stairs"]:
             s["viewport"] = v.title
             s["scale_text"] = v.scale_text
@@ -867,7 +871,7 @@ def stair_rows(result: Dict[str, Any], page: Dict[str, Any], *, track: Optional[
                                  "filled_len_in": f.get("filled_len_in"),
                                  "width_basis": f.get("width_basis", "drawn")} for f in s["flights"]],
                        tread_lines=len(tread_lines), treads=tread_lines,
-                       labels=[{k: lb.get(k) for k in ("text", "direction", "risers", "arrow", "x", "y", "distance_ft")}
+                       labels=[{k: lb.get(k) for k in ("text", "direction", "risers", "arrow", "x", "y", "distance_ft") + (("travel",) if lb.get("travel") else ())}
                                for lb in s.get("directions") or []] + [
                                   {k: n.get(k) for k in ("text", "id", "x", "y", "distance_ft")} for n in names],
                        direction=(dirs[0] if len(dirs) == 1 else ("both" if dirs else None)),

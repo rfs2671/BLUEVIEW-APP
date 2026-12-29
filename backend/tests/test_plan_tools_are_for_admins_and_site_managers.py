@@ -48,6 +48,7 @@ PATHS = {
     ("get", "/projects/{project_id}/sleeve-drawings"),
     ("put", "/projects/{project_id}/sleeve-drawings/ask"),
     ("put", "/projects/{project_id}/sleeve-drawings/rule"),
+    ("put", "/projects/{project_id}/sleeve-drawings/spread"),
     ("put", "/projects/{project_id}/sleeve-drawings/{floor}/answer"),
     ("get", "/projects/{project_id}/sleeve-drawings/all/sheets.pdf"),
     ("get", "/projects/{project_id}/sleeve-drawings/all/schedule.xlsx"),

@@ -353,26 +353,26 @@ def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
 
 def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
     from lib.plan_sleeve_said import shown
-    from lib import plan_sleeve_duct_sheet as DS, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H
+    from lib import plan_sleeve_duct_sheet as DS, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
     datum = doc["grids"].get("datum")
     c = doc.get("comparison")
     key = doc["floor"]["key"]
     at = {q["id"]: i for i, q in enumerate(_one_place(doc), 1)}
-    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "yes_no", "shown": shown(q),
+    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "yes_no", "shown": shown(q), **({"picture": "riser"} if q.get("piece") else {}),
               "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe")} for i, x in enumerate(q.get("choices") or (), 1)]}
              for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
     said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
             for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
             "reason": doc.get("reason") if not (doc["sleeves"] or doc.get("ducts") or doc.get("outlets")) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
-            "tolerance": (doc.get("tolerance") or {}).get("text"),
+            "tolerance": (doc.get("tolerance") or {}).get("text"), **({"spread": " ".join(SP.words(doc))} if SP.done(doc) else {}),
             "checked": {"framing": bool((doc.get("checked") or {}).get("framing")), "text": " ".join([H.clear_words(doc)[0], *H.not_held(doc)]), "not_held": H.not_held(doc)}, "opening_notes": list(doc.get("opening_notes") or ()), "not_in": list(doc["not_read"]), "grids_left_out": doc["grids"].get("left_out") or [],
             "confirm": [{"sleeves": nos, "text": t} for nos, t in H.doubts(doc)], "settled": H.not_placed_groups(doc, True),
             "decide": [{"no": t["no"], "text": t["text"], "sleeves": t["of"], "certain": bool(t.get("certain"))} for t in doc["trouble"]],
             "ducts": DS.payload(doc), "not_placed": H.not_placed_groups(doc), "questions": asked, "answered": said,
             "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "pipe_from": H.size_from(s), "hole": H.hole_words(s),
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
-                         "decide": s["trouble"], "confirm": s.get("doubt") or []} for s in doc["sleeves"]],
+                         "decide": s["trouble"], "confirm": s.get("doubt") or [], **({"moved": s["moved"]["text"]} if s.get("moved") else {})} for s in doc["sleeves"]],
             **O.screen(doc),
             "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
                                                       "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ()),
@@ -380,7 +380,10 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
 
 
 def places_of(doc: dict, kind: str) -> List[dict]:
-    """The places a question's picture numbers: the ends of one question (`ends`), or one place for each yes or no question (`yes_no`), in the order of the screen."""
+    """The places a question's picture numbers: the ends of one question (`ends`), or one place for each yes or no question (`yes_no`), in the order of the screen;
+    the kept piece of a riser diagram (`riser`)."""
+    if kind == "riser":
+        return [q["piece"] for q in doc["questions"] if q.get("piece")][:1]
     if kind == "ends":
         return next((q["choices"] for q in doc["questions"] if q["id"].startswith("ends:")), [])
     return [{"at_pt": q["at_pt"], "at_pts": q.get("at_pts"), "service": ""} for q in _one_place(doc)]

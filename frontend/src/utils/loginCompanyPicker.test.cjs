@@ -128,7 +128,7 @@ function apiWith(answers) {
     },
     './cpProfileCache': { clearAllCpProfiles: async () => {} },
     './lastKnown': { wipeLast: async () => {} },
-    './accountQueues': { clearAccountQueues: async () => {} },
+    './accountQueues': { clearAccountQueues: async () => {}, dropOthersWrites: async () => {}, rememberOwner: async () => {} },
     './keptPages': { clearKeptPages: async () => {}, pagesFor: async () => {}, noteAsker: () => {} },
     './projectCache': { dropCachedProject: async () => {} },
     'expo-constants': { expoConfig: { version: '9.9.9' } },

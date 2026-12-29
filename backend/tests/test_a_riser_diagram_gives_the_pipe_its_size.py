@@ -119,6 +119,40 @@ def test_what_is_a_size_and_what_is_not(text, inches, service):
     assert (got and got["inches"], got and got["service"]) == (inches, service)
 
 
+def stepped(gap=0.0):
+    """S-1 comes down, steps aside under the 2nd floor by one level line and goes on as S-2; S-3 stands by itself."""
+    drawn, words = [], []
+    for x, y, n in ((300, 150, "1"), (420, 465, "2"), (600, 150, "3")):
+        d, w = tag(x if n != "2" else x + 20, y if n != "2" else 490, "S", n)
+        drawn, words = drawn + d, words + w
+    drawn += [E.lines((300, 161), (300, 176), width=0.3), E.lines((600, 161), (600, 176), width=0.3), pipe(300, 180, 455), pipe(420, 455, 600), pipe(600, 180, 600),
+              E.lines((300, 455), (420 - gap, 455), width=PIPE)]
+    return sheet("SANITARY RISER DIAGRAM", drawn, words)
+
+
+def test_a_pipe_whose_drawn_line_leads_to_another_tags_pipe_goes_on_under_that_number():
+    r = RS.read(stepped(), "P-501")
+    assert {q["tag"]: q.get("goes_on") for d in r["diagrams"] for q in d["risers"]} == {"S-1": ["S-2"], "S-2": None, "S-3": None}
+    # a line that stops short of the other pipe joins nothing
+    r = RS.read(stepped(gap=12.0), "P-501")
+    assert not any(q.get("goes_on") for d in r["diagrams"] for q in d["risers"])
+
+
+def test_a_tag_of_two_numbers_with_a_mark_between_them_is_kept_as_the_pipe_they_run_together_into():
+    d, w = tag(700, 390, "S", "1,2")
+    r = RS.read(risers((300, "S", "1", {}, False), (420, "S", "2", {}, False), more=[d], said=w), "P-501")
+    assert [(t["letters"], t["numbers"], t["service"], t["storey"]) for t in r["diagrams"][0]["together"]] == [("S", ["1", "2"], "sanitary", ["2", "3"])]
+    assert {q["tag"] for q in r["diagrams"][0]["risers"]} == {"S-1", "S-2"}
+    assert "together" not in RS.read(risers((300, "S", "1", {}, False)), "P-501")["diagrams"][0]
+
+
+def test_a_circle_whose_number_cannot_be_read_is_kept_as_unread():
+    d, w = tag(700, 390, "S", "1?")
+    r = RS.read(risers((300, "S", "1", {}, False), more=[d], said=w), "P-501")
+    assert [(t["read"], t["services"]) for t in r["diagrams"][0]["unread_tags"]] == [("S/1?", ["sanitary"])]
+    assert "unread_tags" not in RS.read(risers((300, "S", "1", {}, False)), "P-501")["diagrams"][0]
+
+
 def test_a_sheet_without_tags_or_without_floor_names_says_so():
     bare = sheet("STORM RISER DIAGRAM", [pipe(300, 180, 600)], [word('4"', 304, 260)])
     assert "no tags" in RS.read(bare, "P-501")["why"]

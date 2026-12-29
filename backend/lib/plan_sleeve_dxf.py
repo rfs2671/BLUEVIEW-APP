@@ -15,6 +15,7 @@ import numpy as np
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
+from lib import plan_sleeve_spread as SP
 
 DRAFT = H.DRAFT
 #: AutoCAD's colour numbers, as near the sheet's as they come
@@ -107,12 +108,16 @@ def _zero(plan) -> Tuple[Tuple[float, float], str]:
     return (plan.on[0], plan.on[3]), "the lower left corner of this plan" + ("" if g["status"] == "proven" else ". No grid line of this floor could be proven")
 
 
+#: a sleeve that stands where no plan draws it is on a layer that says so
+SUGGESTED = "-SUGGESTED-NOT-ON-PLANS"
+
+
 def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     """One floor. A floor without a plan gives a file that says so."""
     f = _File()
     f.layer("DRAFT-NOTE", RED)
     meta = meta or {}
-    head = [f"{DRAFT}. Do not build from this drawing.", f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
+    head = [f"{DRAFT}. Do not build from this drawing.", *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
     made = H.plan_alone(doc)
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"
@@ -155,7 +160,11 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         f.circle("GRID-NAMES", (0.0, 0.0), 8 / k)
         f.text("GRID-NAMES", (-10 / k, -16 / k), 6 / k, "X 0'-0\"  Y 0'-0\"", side=2)
     for s in doc["sleeves"]:
-        name = f.layer(sleeve_layer(s["service"]), _COLOUR.get(s["service"], 7))
+        name = f.layer(sleeve_layer(s["service"]) + (SUGGESTED if s.get("moved") else ""), _COLOUR.get(s["service"], 7))
+        if s.get("moved"):                                 # where the plan draws the pipe, and the step from there
+            was = f.layer("PLAN-PLACE-OF-MOVED-SLEEVE", 9, "DASHED")
+            f.circle(was, on(s["plan_at_pt"]), s["hole"]["d_in"] / 2, None, "DASHED")
+            f.line(was, on(s["plan_at_pt"]), on(s["at_pt"]))
         c = RED if H.is_red(s) else None
         x, y = on(s["at_pt"])
         d, p = s["hole"].get("d_in"), s["pipe_size"].get("inches")
@@ -189,7 +198,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     for s, x, foot, _w, p, e in notes["tags"]:
         c = RED if H.is_red(s) else None
         f.line("SLEEVE-TAGS", at(p), at(e), c)
-        f.text("SLEEVE-TAGS", at((x, foot)), 0.70 * H.S_TAG / k, f"{s['no']}  {H.tag_words(s)}" + (f"  [{', '.join(map(str, s['trouble']))}]" if s["trouble"] else ""), colour=c)
+        f.text("SLEEVE-TAGS", at((x, foot)), 0.70 * H.S_TAG / k, f"{s['no']}  {H.tag_words(s)}" + (f"  [{', '.join(map(str, s['trouble']))}]" if s["trouble"] else "") + (f"  SUGGESTED, moved {s['moved']['text']}" if s.get("moved") else ""), colour=c)
     for d in notes["dims"]:
         run = [d["a"], d["b"]] if d["kind"] == "line" else d["line"]
         for a, b in zip(run, run[1:]):
@@ -207,7 +216,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
                   *(f"TO CONFIRM, {DS.nos(nos)}: {t}." for nos, t in DS.confirms(doc)),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
         [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")] + [str(s["sheet"]) for s in (doc.get("duct_info") or {}).get("sheets") or () if s["used"]])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]
-    f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT)
+    f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT + (f"   SUGGESTED SPREAD, {SP.MARK.split(', ')[1]}" if SP.done(doc) else ""))
     from lib.plan_sleeve_pdf import wrap
     rows = [(ln, "DRAFT-NOTE") for t in say for ln in wrap(t, 1.0, 100.0 * 0.5)]
     trouble = doc["trouble"]

@@ -7567,7 +7567,7 @@ def _jwt_claim(value):
     return None if value is None else str(value)
 
 
-def create_token(user_id: str, email: str, role: str, site_mode: bool = False, project_id: str = None, company_id: str = None) -> str:
+def create_token(user_id: str, email: str, role: str, site_mode: bool = False, project_id: str = None, company_id: str = None, session_key: str = None) -> str:
     payload = {
         "sub": _jwt_claim(user_id),
         "email": _jwt_claim(email),
@@ -7575,10 +7575,60 @@ def create_token(user_id: str, email: str, role: str, site_mode: bool = False, p
         "site_mode": bool(site_mode),
         "project_id": _jwt_claim(project_id),
         "company_id": _jwt_claim(company_id),
+        "sk": _jwt_claim(session_key),
         "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS),
         "iat": datetime.now(timezone.utc)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+# A NEW PASSWORD ENDS THE SESSIONS OPENED WITH THE OLD ONE. Every change of a
+# password also writes a new `session_key` on the account, and a token carries
+# the key it was made under. An account whose password has not changed since
+# this was added has no key, and neither do its tokens: those still match.
+
+def _new_password_fields(password: str) -> dict:
+    """What an EXISTING account's `$set` takes when its password changes."""
+    return {"password": hash_password(password), "session_key": secrets.token_hex(8)}
+
+
+def _session_ended(payload: dict, account: dict) -> bool:
+    return str(payload.get("sk") or "") != str(account.get("session_key") or "")
+
+
+# What a list of accounts or tablets leaves behind in the database.
+_NO_SECRETS = {"password": 0, "session_key": 0}
+
+SESSION_ENDED = "Session ended"
+
+
+def _session_ended_error(request) -> HTTPException:
+    """401, which the app reads by its text: sign in again, unsent work kept.
+
+    An app from before 2026-12-29 does not know the text. It asks /auth/me
+    whether the session is really over, and a 401 THERE makes it delete the
+    logs and photos still waiting on the phone; a 401 to a photo it held for a
+    filed log makes it give that photo up. So those two get a 503 unless the
+    app says (`?ended=1`) that it knows: an old app then shows nothing new,
+    deletes nothing, and signs out once it has updated itself."""
+    if (request is not None
+            and request.url.path.rstrip("/").endswith(("/auth/me", "/activity-photo"))
+            and request.query_params.get("ended") != "1"):
+        return HTTPException(status_code=503, detail=SESSION_ENDED)
+    return HTTPException(status_code=401, detail=SESSION_ENDED)
+
+
+def _offer_fresh_token(response, payload) -> None:
+    """Only once the account has passed every check: a refused session must
+    not be handed a new one."""
+    if response is None:
+        return
+    try:
+        fresh = _reissue_token_if_stale(payload)
+        if fresh:
+            response.headers[REISSUED_TOKEN_HEADER] = fresh
+    except Exception as e:  # pragma: no cover - never fail the request
+        logger.warning(f"token re-issue header not set: {e!r}")
 
 
 def _reissue_token_if_stale(payload) -> Optional[str]:
@@ -7625,6 +7675,7 @@ def _reissue_token_if_stale(payload) -> Optional[str]:
             site_mode=bool(payload.get("site_mode", False)),
             project_id=payload.get("project_id"),
             company_id=payload.get("company_id"),
+            session_key=payload.get("sk"),
         )
     except Exception as e:  # pragma: no cover - defensive; see the docstring
         logger.warning(f"token re-issue skipped: {e!r}")
@@ -7709,25 +7760,15 @@ async def get_current_user(
             logger.error("❌ AUTH FAIL: No user_id in token")
             raise HTTPException(status_code=401, detail="Invalid token")
 
-        # THE ONE CHANCE THIS DEVICE GETS. The token is authentic and not yet
-        # expired -- that is everything needed to extend it, and the branches
-        # below can still refuse the request for other reasons (deleted user,
-        # deactivated device) without this having granted anything: a header
-        # on a 401 response is never read, because the client only adopts a
-        # token off the success path.
-        if response is not None:
-            try:
-                fresh = _reissue_token_if_stale(payload)
-                if fresh:
-                    response.headers[REISSUED_TOKEN_HEADER] = fresh
-            except Exception as e:  # pragma: no cover - never fail the request
-                logger.warning(f"token re-issue header not set: {e!r}")
-
         if site_mode:
             device = await db.site_devices.find_one({"_id": to_query_id(user_id)})
             if not device:
                 logger.error(f"❌ AUTH FAIL: Site device not found - {user_id}")
                 raise HTTPException(status_code=401, detail="Device not found")
+            if not _site_device_is_live(device) or _session_ended(payload, device):
+                logger.warning(f"AUTH: site device switched off, removed or given a new password - {user_id}")
+                raise _session_ended_error(request)
+            _offer_fresh_token(response, payload)
 
             device_data = serialize_id(device)
             device_data["site_mode"] = True
@@ -7750,6 +7791,10 @@ async def get_current_user(
         if not user:
             logger.error(f"❌ AUTH FAIL: User not found - {user_id}")
             raise HTTPException(status_code=401, detail="User not found")
+        if _session_ended(payload, user):
+            logger.warning(f"AUTH: password changed since this session began - {user_id}")
+            raise _session_ended_error(request)
+        _offer_fresh_token(response, payload)
 
         # CAPTURED BEFORE serialize_id, WHICH MUTATES ITS ARGUMENT. That
         # helper does obj["id"] = str(obj["_id"]); del obj["_id"] on the dict it
@@ -10379,6 +10424,9 @@ async def _restore_removed_account(row: dict, fields: dict, by) -> Any:
     keep = {"_id", "id", "created_at", "registration_source"}
     set_ = {k: v for k, v in fields.items() if k not in keep}
     set_.update(owner_portal.restore_set(now, str(by or "")))
+    # A new password came with the request: a phone still signed in from before
+    # the removal must not come back with the account.
+    set_["session_key"] = secrets.token_hex(8)
     unset = {f: "" for f in owner_portal.RESTORE_UNSET["user"]}
     for f in (*SUPERINTENDENT_LICENCE_FIELDS, "pm_access", CHASE_ESCALATION_FIELD):
         if f not in set_ and row.get(f) is not None:
@@ -10497,7 +10545,8 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
             str(user["_id"]),
             user["email"],
             user.get("role", "worker"),
-            company_id=user.get("company_id")
+            company_id=user.get("company_id"),
+            session_key=user.get("session_key")
         )
         return TokenResponse(token=token)
     if len(matched) > 1:
@@ -10507,7 +10556,8 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
             accounts=await _login_company_choices(matched, credentials.email))
 
     # Try site device login (username matches email field in login)
-    device = await db.site_devices.find_one({"username": credentials.email, "is_active": True})
+    device = await db.site_devices.find_one({
+        "username": credentials.email, "is_active": True, "is_deleted": {"$ne": True}})
     if device and verify_password(credentials.password, device.get("password", "")):
         _login_worked(_account, _ip)
         # Update last login
@@ -10529,7 +10579,8 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
             "site_device",
             site_mode=True,
             project_id=device.get("project_id"),
-            company_id=company_id
+            company_id=company_id,
+            session_key=device.get("session_key")
         )
         return TokenResponse(token=token)
     
@@ -10561,7 +10612,8 @@ async def choose_login_company(body: LoginChoiceRequest, request: Request = None
         str(user["_id"]),
         user["email"],
         user.get("role", "worker"),
-        company_id=user.get("company_id")
+        company_id=user.get("company_id"),
+        session_key=user.get("session_key")
     )
     return TokenResponse(token=token)
 
@@ -10686,6 +10738,7 @@ async def register(user_data: UserCreate, request: Request = None, _rate=Depends
 # shipped to the client with nothing to stop it.
 _PRINCIPAL_PRIVATE_FIELDS = frozenset({
     "password",
+    "session_key",
     "password_hash",
     "reset_token",
     "password_reset_token",
@@ -11404,11 +11457,13 @@ async def update_profile(body: UpdateProfileRequest, current_user=Depends(get_cu
 
 
 @api_router.put("/auth/password")
-async def update_password(body: UpdatePasswordRequest, current_user=Depends(get_current_user)):
+async def update_password(body: UpdatePasswordRequest, current_user=Depends(get_current_user),
+                          response: Response = None):
     """
     Change the authenticated user's own password.
     Restricted to company admins (and the platform operator).
     Verifies current password before accepting the new one.
+    Every other session of this account ends; this one is given a new token.
     """
     # Rank guard. This read ("admin", "owner") and the second member was not a
     # rank: every self-serve signup carried it. A company admin power, so it is
@@ -11434,14 +11489,18 @@ async def update_password(body: UpdatePasswordRequest, current_user=Depends(get_
     # at signup is a floor anybody steps off on their second visit.
     assert_password_complexity(body.new_password, field="New password")
 
-    new_hash = hash_password(body.new_password)
+    new_fields = _new_password_fields(body.new_password)
     await db.users.update_one(
         {"_id": to_query_id(current_user["id"])},
         {"$set": {
-            "password": new_hash,
+            **new_fields,
             "updated_at": datetime.now(timezone.utc),
         }}
     )
+    if response is not None:
+        response.headers[REISSUED_TOKEN_HEADER] = create_token(
+            str(user_doc["_id"]), user_doc.get("email"), user_doc.get("role", "worker"),
+            company_id=user_doc.get("company_id"), session_key=new_fields["session_key"])
 
     logger.info(
         f"User {current_user['id']} (role={current_user.get('role')}) "
@@ -12805,7 +12864,7 @@ async def _with_licence_resolved(doc: dict) -> dict:
 
 @api_router.get("/admin/users/{user_id}", response_model=UserResponse)
 async def get_admin_user_by_id(user_id: str, current_user = Depends(get_user_admin), _approved=Depends(require_approved)):
-    user = await db.users.find_one({"_id": to_query_id(user_id), "is_deleted": {"$ne": True}}, {"password": 0})
+    user = await db.users.find_one({"_id": to_query_id(user_id), "is_deleted": {"$ne": True}}, dict(_NO_SECRETS))
     # THE SAME SCOPE AS ITS PUT AND DELETE (security audit P3, extended
     # 2026-10-25): the operator, or an admin of the user's own company. This
     # read was the one by-id route on the account table left unscoped - any
@@ -12899,7 +12958,7 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
                            "dob_superintendent_number", "dob_registration_expiry", "pm_access"}
     update_data = {k: v for k, v in user_data.items() if v is not None and k in ALLOWED_USER_FIELDS and k != "password"}
     if "password" in user_data and user_data["password"]:
-        update_data["password"] = hash_password(user_data["password"])
+        update_data.update(_new_password_fields(user_data["password"]))
     # The email is checked further down, against THIS ACCOUNT'S COMPANY only
     # (one account per email per company, Roy 2026-11-06), case-insensitively:
     # see "THE EMAIL: ONE ACCOUNT PER EMAIL IN THIS ACCOUNT'S COMPANY". A global
@@ -13116,14 +13175,14 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
             logger.warning(f"whatsapp_contacts sync failed for user {user_id}: {e}")
 
     # Audit — especially important for role changes
-    audit_details = {k: v for k, v in update_data.items() if k != "password" and k != "updated_at"}
+    audit_details = {k: v for k, v in update_data.items() if k not in ("password", "session_key", "updated_at")}
     if audit_details:
         await audit_log("user_update", actor_id(admin), "user", user_id, audit_details)
     await audit_pm_access_change(actor_id(admin), user_id, _pm_access_before, _pm_access_after)
     await audit_chase_escalation_change(actor_id(admin), user_id, _chase_before, _chase_after,
                                         "role_change")
 
-    user = await db.users.find_one({"_id": to_query_id(user_id)}, {"password": 0})
+    user = await db.users.find_one({"_id": to_query_id(user_id)}, dict(_NO_SECRETS))
     return UserResponse(**await _with_licence_resolved(serialize_id(user)))
 
 @api_router.delete("/admin/users/{user_id}")
@@ -16548,7 +16607,7 @@ async def create_admin_with_company(admin_data: CreateAdminRequest, current_user
 async def get_admin_accounts(current_user = Depends(get_current_user)):
     """Get all admin accounts (owner only)"""
     
-    admins = await db.users.find({"role": "admin", "is_deleted": {"$ne": True}}, {"password": 0}).to_list(200)
+    admins = await db.users.find({"role": "admin", "is_deleted": {"$ne": True}}, dict(_NO_SECRETS)).to_list(200)
     return serialize_list(admins)
 
 @api_router.delete("/owner/admins/{admin_id}", dependencies=[Depends(require_operator_404)])
@@ -16579,7 +16638,7 @@ async def update_admin_account(admin_id: str, admin_data: dict, current_user = D
     if "company_id" in admin_data:
         update_fields["company_id"] = admin_data["company_id"]
     if "password" in admin_data and admin_data["password"]:
-        update_fields["password"] = hash_password(admin_data["password"])
+        update_fields.update(_new_password_fields(admin_data["password"]))
 
     if not update_fields:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -16617,7 +16676,7 @@ async def update_admin_account(admin_id: str, admin_data: dict, current_user = D
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Admin not found")
     
-    admin = await db.users.find_one({"_id": to_query_id(admin_id)})
+    admin = await db.users.find_one({"_id": to_query_id(admin_id)}, dict(_NO_SECRETS))
     return serialize_id(admin)
 
 # ==================== OWNER PORTAL: COMPANY USERS AND DELETED ITEMS ==========
@@ -16660,7 +16719,7 @@ async def _owner_live_company(company_id: str) -> dict:
 async def _owner_company_users(company_id: str) -> list:
     return await db.users.find(
         {"company_id": company_id, "is_deleted": {"$ne": True}},
-        {"password": 0},
+        dict(_NO_SECRETS),
     ).to_list(2000)
 
 
@@ -16731,7 +16790,7 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
     # any spelling and any state. Other companies' accounts are not looked at.
     matches = await db.users.find(
         {**_company_scope(company_id), "email": _email_ci(email)},
-        {"password": 0},
+        dict(_NO_SECRETS),
     ).to_list(10)
     live = [u for u in matches if u.get("is_deleted") is not True]
     if not live and matches:
@@ -16744,7 +16803,7 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
         if (body.name or "").strip():
             fields["name"] = body.name.strip()
         if body.password:
-            fields["password"] = hash_password(assert_password_complexity(body.password))
+            fields.update(_new_password_fields(assert_password_complexity(body.password)))
         uid = str(await _restore_removed_account(row, fields, op))
         await audit_log("owner_admin_add", op, "user", uid, {
             "company_id": company_id, "email": fields["email"],
@@ -16930,7 +16989,7 @@ async def owner_deleted_items(operator=Depends(require_operator_404)):
         "$or": [{"is_deleted": True}, {"marked_for_deletion": True}],
     }).to_list(5000)
     users = await db.users.find({"is_deleted": True},
-                                {"password": 0}).to_list(10000)
+                                dict(_NO_SECRETS)).to_list(10000)
 
     by_ids = {str(owner_portal.deleted_by_of(d))
               for d in (*deleted_companies, *projects, *users)
@@ -16960,7 +17019,7 @@ async def _owner_deleted_doc(kind: str, item_id: str):
         raise HTTPException(status_code=404, detail="Not Found")
     coll = db[_OWNER_KIND_COLLECTION[kind]]
     doc = await coll.find_one({"_id": to_query_id(item_id)},
-                              {"password": 0} if kind == "user" else None)
+                              dict(_NO_SECRETS) if kind == "user" else None)
     if not doc:
         raise HTTPException(status_code=404, detail=f"{kind.capitalize()} not found")
     deleted = (owner_portal.project_deleted_state(doc) if kind == "project"
@@ -25329,7 +25388,7 @@ async def get_site_devices(admin = Depends(get_admin_user)):
 
     devices = await db.site_devices.find(
         {"is_deleted": {"$ne": True}, "company_id": company_id},
-        {"password": 0},
+        dict(_NO_SECRETS),
     ).to_list(200)
     result = []
     for device in devices:
@@ -25415,7 +25474,7 @@ async def _row_of_company_or_404(coll, row_id: str, admin: dict, not_found: str)
     """The row, if it belongs to the caller's company (its own `company_id`,
     or -- for a row from before that stamp -- its project's); else 404."""
     row = await coll.find_one({"_id": to_query_id(row_id), "is_deleted": {"$ne": True}},
-                              {"password": 0})
+                              dict(_NO_SECRETS))
     if not row:
         raise HTTPException(status_code=404, detail=not_found)
     if is_platform_operator(admin):
@@ -25457,7 +25516,7 @@ async def update_site_device(device_id: str, update_data: dict, admin = Depends(
     if "is_active" in update_data:
         update_fields["is_active"] = update_data["is_active"]
     if "password" in update_data and update_data["password"]:
-        update_fields["password"] = hash_password(update_data["password"])
+        update_fields.update(_new_password_fields(update_data["password"]))
     
     if not update_fields:
         raise HTTPException(status_code=400, detail="No valid fields to update")
@@ -25493,7 +25552,7 @@ async def get_project_site_devices(project_id: str, admin = Depends(get_project_
     """Get all site devices for a specific project"""
     devices = await db.site_devices.find(
         {"project_id": project_id, "is_deleted": {"$ne": True}},
-        {"password": 0}
+        dict(_NO_SECRETS)
     ).to_list(100)
     return serialize_list(devices)
 
@@ -28246,10 +28305,12 @@ async def get_dropbox_auth_url(current_user = Depends(get_current_user)):
 @api_router.get("/dropbox/callback")
 async def dropbox_callback(code: str = None, state: str = None, error: str = None):
     """Handle Dropbox OAuth callback"""
+    import html as _esc
     from fastapi.responses import HTMLResponse
     
     if error:
-        return HTMLResponse(f"<html><body><h2>Dropbox connection failed</h2><p>{error}</p><script>window.close();</script></body></html>")
+        # Whoever wrote the link wrote this text: shown, never run.
+        return HTMLResponse(f"<html><body><h2>Dropbox connection failed</h2><p>{_esc.escape(error[:300])}</p><script>window.close();</script></body></html>")
     
     if not code or not state:
         raise HTTPException(status_code=400, detail="Missing code or state")
@@ -28289,7 +28350,7 @@ async def dropbox_callback(code: str = None, state: str = None, error: str = Non
         return HTMLResponse(
             f"""<html><body style="font-family:sans-serif;padding:40px;background:#0a0e1a;color:#f1f5f9;text-align:center">
             <h2 style="color:#ef4444;margin-bottom:16px">Dropbox Connection Failed</h2>
-            <p style="color:#94a3b8;margin-bottom:12px">{msg}</p>
+            <p style="color:#94a3b8;margin-bottom:12px">{_esc.escape(str(msg)[:300])}</p>
             <p style="color:#64748b;font-size:13px">If this says 'too_many_users': go to dropbox.com/developers/apps
             and either submit the app for Production or add this user email as a Tester.</p>
             <script>setTimeout(()=>window.close(),8000);</script>
@@ -31050,9 +31111,8 @@ def _check_file_download_signature(file_id: str, kind: str, subject: str,
 
 
 def _site_device_is_live(device: dict) -> bool:
-    """A removed or switched-off tablet gets no download link. get_current_user
-    does not ask this of a device JWT; this path does, because a link is the
-    one thing here that outlives the request that minted it."""
+    """A removed or switched-off tablet is signed out (get_current_user) and
+    gets no download link."""
     return not device.get("is_deleted") and device.get("is_active", True) is not False
 
 
@@ -31600,7 +31660,15 @@ async def dropbox_webhook_challenge(challenge: str = ""):
 
 @api_router.post("/dropbox/webhook")
 async def dropbox_webhook_notify(request: Request):
-    """Dropbox webhook notification -- trigger background sync for affected projects."""
+    """Dropbox webhook notification -- trigger background sync for affected projects.
+
+    Dropbox signs the raw body with the app secret. Anything else is refused:
+    an unsigned notice could start syncs for any account id."""
+    signed = hmac.new(DROPBOX_APP_SECRET.encode(), await request.body(), hashlib.sha256).hexdigest()
+    sent = request.headers.get("x-dropbox-signature") or ""
+    if not DROPBOX_APP_SECRET or not hmac.compare_digest(signed.encode(), sent.encode()):
+        logger.warning("Dropbox webhook: refused, signature %s", "wrong" if sent else "missing")
+        raise HTTPException(status_code=403, detail="Invalid signature")
     try:
         body = await request.json()
     except Exception:
@@ -49846,7 +49914,7 @@ async def _find_users_by_phone(phone: str, *, company_id: Any = None) -> list:
             return []
         query["company_id"] = _company_id_filter(company_id)
     try:
-        return await db.users.find(query, {"password": 0}).to_list(20)
+        return await db.users.find(query, dict(_NO_SECRETS)).to_list(20)
     except Exception as e:
         logger.warning(f"user-by-phone lookup failed: {type(e).__name__}")
         return []
@@ -50692,7 +50760,7 @@ async def _company_main_admin(company_id: Any) -> Optional[dict]:
             {"_id": to_query_id(cid), "is_deleted": {"$ne": True}})
         users = await db.users.find(
             {"company_id": _company_id_filter(cid), "is_deleted": {"$ne": True}},
-            {"password": 0}).to_list(500)
+            dict(_NO_SECRETS)).to_list(500)
     except Exception as e:
         logger.warning(f"main admin read failed: {type(e).__name__}")
         return None
@@ -55849,7 +55917,7 @@ async def _redeem_connect_code(code: str, chat: str) -> Optional[dict]:
     try:
         u = await db.users.find_one(
             {"_id": to_query_id(str(row.get("user_id"))),
-             "is_deleted": {"$ne": True}}, {"password": 0})
+             "is_deleted": {"$ne": True}}, dict(_NO_SECRETS))
     except Exception:
         u = None
     return u if wa_dm.is_dm_eligible(u) else None
@@ -71229,7 +71297,7 @@ async def _set_question_people(pid: str) -> Tuple[Optional[dict], List[dict]]:
     cid = str(proj["company_id"])
     users = await db.users.find({"company_id": _company_id_filter(cid), "role": "pm",
                                  "is_deleted": {"$ne": True}},
-                                {"password": 0}).to_list(200)
+                                dict(_NO_SECRETS)).to_list(200)
     return proj, [u for u in users if psq.pm_on_record(u, pid, cid)]
 
 
@@ -71859,10 +71927,28 @@ async def _queue_clash_flags(company_id: Any, project_id: str, flags: List[dict]
 async def _area_evidence(project_id: str) -> List[dict]:
     """Every area row of the project's last glyph pass (lib.plan_areas):
     whole project, every track, like the located symbols - a floor filter on
-    the question must not hide the row that withholds a figure."""
+    the question must not hide the row that withholds a figure. As the people's answers leave them (lib.plan_room_questions)."""
+    from lib import plan_room_questions as _rq
+    rows = await _area_rows_as_read(project_id)
+    return await asyncio.to_thread(_rq.apply, rows, await _room_answers(project_id))
+
+
+async def _area_rows_as_read(project_id: str) -> List[dict]:
     from lib.plan_areas import COLLECTION
     return await db[COLLECTION].find({"project_id": str(project_id)},
                                      {"_id": 0, "created_at": 0}).to_list(2000)
+
+
+async def _room_answers(project_id: str) -> Dict[str, dict]:
+    """What people answered about printed room areas, by question id. When it cannot be read there is none: those areas stay left out."""
+    from lib import plan_room_questions as _rq
+    pid = str(project_id)
+    try:
+        return _one_answer_per_place(await db[_rq.COLLECTION].find({"project_id": pid}).to_list(2000), lambda q: _rq.answer_doc_id(pid, q))
+    except Exception as e:
+        logger.exception("room answers could not be read for %s; built without them", pid)
+        _could_not_read("room answers", e)
+        return {}
 
 
 async def _takeoff_pass_rows(project_id: str, collection: str, *, strict: bool = False) -> List[dict]:
@@ -79873,7 +79959,7 @@ async def _get_checklist_candidates(
     try:
         uq: Dict[str, Any] = {"is_deleted": {"$ne": True},
                               "company_id": company_id}
-        users = await db.users.find(uq, {"password": 0}).to_list(200)
+        users = await db.users.find(uq, dict(_NO_SECRETS)).to_list(200)
         for u in users:
             role = (u.get("role") or "").lower()
             # WHO CAN BE HANDED A CHECKLIST ITEM. Not a permission gate -- a
@@ -94230,6 +94316,8 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     except DeckReadFailed as e:                                # only the slab part is "try again"
         slab, slab_unread = [], str(e.detail)
     legend, wall_unread = await _wall_contradictions(str(project_id))
+    rooms, room_unread = await _room_area_findings(str(project_id))
+    legend, wall_unread = legend + rooms, " ".join(x for x in (wall_unread, room_unread) if x)
     found = slab + legend + found
     slab_unread = " ".join(x for x in (slab_unread, wall_unread) if x)   # every part that could not be checked is said
     if slab_unread:                                            # never "nothing differs" over an unchecked part
@@ -94280,6 +94368,19 @@ async def _wall_contradictions(pid: str) -> Tuple[List[dict], str]:
         logger.exception("wall contradictions failed for %s: %s", pid, type(e).__name__)
         return out, WALL_DIFF_UNREAD
     return out, ""
+
+
+ROOM_DIFF_UNREAD = "The app could not check the room areas for differences just now. Try again in a few minutes."
+
+
+async def _room_area_findings(pid: str) -> Tuple[List[dict], str]:
+    """The rooms whose area the plan prints one way and the apartment table another (lib.plan_room_questions), answered or not."""
+    from lib import plan_room_questions as rq
+    try:
+        return await asyncio.to_thread(rq.findings, await _area_rows_as_read(pid), await _room_answers(pid)), ""
+    except Exception as e:
+        logger.exception("room area differences failed for %s: %s", pid, type(e).__name__)
+        return [], ROOM_DIFF_UNREAD
 
 
 async def _slab_contradictions(pid: str) -> List[dict]:
@@ -94343,6 +94444,8 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
         return await _slab_place_crop(pid, slab["places"][n])
     doc = next((d for d in await _spot_health_docs(pid)
                 if d.get("key") == key and d.get("kind") in _finding_kinds(pd)), None)
+    if doc is None:
+        doc = next((d for d in (await _room_area_findings(pid))[0] if d.get("key") == key), None)
     places = (doc or {}).get("places") or []
     if doc is None and failed is not None:
         raise failed
@@ -95597,9 +95700,10 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
             "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
 
 
-async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
+async def _deck_height_for_takeoff(project_id: str, keep: Optional[dict] = None) -> Optional[dict]:
     """What lib.plan_takeoff_trades needs to turn a person's pick into wall SF, or None when nothing was picked
-    (then the takeoff is exactly what it was). READ ONLY."""
+    (then the takeoff is exactly what it was). READ ONLY. `keep`: gets the questions and answers as they were read, for the
+    storey heights of the pipe risers (lib.plan_takeoff_pipes.heights)."""
     from lib import plan_deck_height as dh
     try:
         inp = await _deck_inputs(str(project_id))
@@ -95610,6 +95714,8 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
         _could_not_read("wall heights people picked", e)
         return None
+    if keep is not None:
+        keep.update(built=inp["built"], answers=inp["answers"])
     qs = inp["built"]["questions"]
     # the floors nothing gives the slab of: their takeoff lines say why
     no_slab = {x["level_token"]: (x["floor"], x["why"]) for x in dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], None)
@@ -95997,6 +96103,203 @@ class ColumnAnswer(BaseModel):
     # question's evidence hash; a missing or stale one is 409 naming who answered
     rev: Optional[int] = None
     evidence_hash: Optional[str] = None
+    # "Does every one have a ring?" (lib.plan_count_questions), a No: the places to put a ring on or take one off
+    taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
+
+
+# ── DOES EVERY ONE OF THEM HAVE A RING? (lib.plan_count_questions; 2026-12-28) ────────────────────────────────────────
+# A count two sources disagree on, or nothing confirms: one picture a plan, every counted place ringed. They come in the column
+# questions' list and through its routes (an id that begins with cnt_), so the screen, its order and its undo are the same.
+
+#: project -> (the takeoff's fingerprint without the answers, the marks in doubt and the plans asked about)
+_COUNT_MODELS: "OrderedDict[str, tuple]" = OrderedDict()
+
+
+async def _count_answers(pid: str) -> Dict[str, dict]:
+    """The people's answers, by question id. Unreadable: none, and every such count stays without a number."""
+    from lib import plan_count_questions as nq
+    try:
+        return _one_answer_per_place(await db[nq.COLLECTION].find({"project_id": str(pid)}).to_list(5000),
+                                     lambda q: nq.answer_doc_id(str(pid), q))
+    except Exception as e:
+        logger.exception("count answers could not be read for %s; takeoff built without them", pid)
+        _could_not_read("count answers", e)
+        return {}
+
+
+def _count_model_of(pid: str, records, plumbing, sources, pages) -> dict:
+    from lib import plan_count_questions as nq
+    items = nq.equipment_items(records, sources) + nq.plumbing_items(plumbing, sources)
+    nq.drop_gone(items, [(p.get("file_id"), p.get("page_number"), p.get("file_hash")) for p in pages])
+    return nq.questions(items, pid)
+
+
+async def _takeoff_with_counts(pid: str, takeoff, records, plumbing, sources, pages):
+    """The takeoff with what people confirmed of these counts, and with the state of the ones still in doubt."""
+    from lib import plan_count_questions as nq
+    try:
+        model = await asyncio.to_thread(_count_model_of, pid, records, plumbing, sources, pages)
+    except Exception as e:                       # (then nothing is asked and nothing is confirmed: the counts stay left out)
+        logger.exception("count questions could not be built for %s", pid)
+        _could_not_read("count questions", e)
+        return takeoff
+    return nq.apply(takeoff, model, await _count_answers(pid)) if model["items"] else takeoff
+
+
+#: how long the list of questions waits for these when they are not built yet; then it opens without them ("coming")
+COUNT_LIST_WAIT_S = 0.5
+#: project -> the build under way
+_COUNT_BUILDS: Dict[str, "asyncio.Task"] = {}
+
+
+def _count_model_task(pid: str, key: str) -> "asyncio.Task":
+    """One build a project at a time: whoever asks meanwhile waits for the same one."""
+    task = _COUNT_BUILDS.get(pid)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _COUNT_BUILDS[pid] = asyncio.create_task(_count_model(pid, key))
+
+        def over(t):
+            if _COUNT_BUILDS.get(pid) is t:
+                del _COUNT_BUILDS[pid]
+            if not t.cancelled() and t.exception():
+                logger.warning("count questions for %s were not built: %r", pid, t.exception())
+        task.add_done_callback(over)
+    return task
+
+
+async def _count_model_now(pid: str, wait: Optional[float] = None) -> Optional[dict]:
+    """{"units", "items"}, from memory when nothing they are made of changed. None: not built within `wait` seconds; the build
+    goes on, and the next caller finds it."""
+    try:
+        key = await _takeoff_summary_fingerprint(pid, with_answers=False)
+    except Exception:
+        key = ""
+    held = _COUNT_MODELS.get(pid)
+    if key and held and held[0] == key:
+        return held[1]
+    task = _count_model_task(pid, key)
+    done, _going = await asyncio.wait({task}, timeout=wait)
+    return task.result() if done else None
+
+
+async def _warm_count_questions(project_id: str) -> None:
+    """The first open of the questions after a reading finds these built. Never raises."""
+    try:
+        await _count_model_now(str(project_id))
+    except Exception as e:
+        logger.warning("count questions warm-up for %s failed: %r", project_id, e)
+
+
+async def _count_inputs(pid: str, wait: Optional[float] = None) -> Optional[dict]:
+    """{"answers", "units", "items"} for the list, the picture and the answer, or None (_count_model_now). When they cannot be
+    built: none of them, and `failed`; "Is this a column?" comes in the same list and is not lost to it."""
+    try:
+        model = await _count_model_now(str(pid), wait)
+    except Exception:
+        logger.exception("count questions could not be built for %s", pid)
+        return {"answers": {}, "units": [], "items": [], "failed": True}
+    return None if model is None else {"answers": await _count_answers(str(pid)), **model}
+
+
+#: said where a picture or an answer needs the counts and they could not be built
+_COUNTS_NOT_CHECKED = "the counts on the plans could not be checked just now. Try again in a moment"
+
+
+async def _count_model(pid: str, key: str) -> dict:
+    """The marks in doubt come from the stored reading alone, so they are kept until that changes (`key`)."""
+    from lib import plan_takeoff_cache as _tc
+    with _tc.reads_watched() as unread:
+        records, plumbing, pages = await asyncio.gather(
+            _glyph_evidence(pid, "", everything=True), _plumbing_evidence(pid),
+            db.document_page_index.find({"project_id": pid, "superseded_by": None},
+                                        {"_id": 0, "file_id": 1, "page_number": 1, "file_hash": 1}).to_list(5000))
+        sources = await _plan_file_sources(pid, {r.get("file_id") for r in records} | {
+            pl.get("file_id") for r in plumbing for pl in (r.get("places") or []) if isinstance(pl, dict)})
+        model = await asyncio.to_thread(_count_model_of, pid, records, plumbing, sources, pages)
+    if key and not unread:
+        _lru_put(_COUNT_MODELS, pid, (key, model), 16)
+    return model
+
+
+async def _count_page(pid: str, u: dict):
+    """The plan of one question, opened (503 when it cannot be fetched). The caller closes it."""
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, u["file_id"], u.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+    return await asyncio.to_thread(_open_page, path, int(u["page_number"]))
+
+
+async def _count_crop(pid: str, question_id: str) -> dict:
+    from lib import plan_count_questions as nq
+    inp = await _count_inputs(pid)
+    if inp.get("failed"):
+        raise HTTPException(status_code=503, detail=_COUNTS_NOT_CHECKED)
+    u = question_links.find(inp["units"], question_id)
+    if u is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    shown = nq.geometry_hash(u, inp["answers"])
+    ck = (pid, u["id"], shown)
+    if ck in _COLUMN_CROPS:
+        _COLUMN_CROPS.move_to_end(ck)
+        return _COLUMN_CROPS[ck]
+    page = await _count_page(pid, u)
+    try:
+        png, w, h, clip = await asyncio.to_thread(nq.render, page, u, inp["answers"])
+    finally:
+        page.close()
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "geometry_hash": shown,
+           "ring": nq.ring_share(u, inp["answers"], clip[2] - clip[0])}
+    _lru_put(_COLUMN_CROPS, ck, out, 64)
+    return out
+
+
+async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_user: dict) -> dict:
+    from lib import plan_count_questions as nq
+    from lib.plan_spot_questions import floor_box
+    inp = await _count_inputs(pid)
+    if inp.get("failed"):
+        raise HTTPException(status_code=503, detail=_COUNTS_NOT_CHECKED)
+    u, answers = question_links.find(inp["units"], question_id), inp["answers"]
+    if u is None:
+        raise HTTPException(status_code=409, detail="that question is no longer open: the drawings were read again")
+    uid, cur, cur_rev = u["id"], answers.get(u["id"]), nq.rev_of(u, answers)
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+
+    def saved(doc):
+        now = {**answers, uid: doc}
+        return {"id": question_links.link_id(uid), "answer": body.answer, "provenance": nq.provenance(doc), "rev": doc["rev"],
+                "evidence_hash": nq.evidence_hash(u, now), "again": bool(doc.get("showed")),
+                "question": question_links.linked([nq.person_question(u, now)])[0]}
+    if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev or body.geometry_hash != nq.geometry_hash(u, answers) \
+            or body.evidence_hash != nq.evidence_hash(u, answers):
+        if cur and cur.get("base_hash") == u["base_hash"] and _same_save_again(cur, body.rev, who, answer=body.answer,
+                                                                               geometry_hash=body.geometry_hash, showed=bool(body.taps)):
+            return saved(cur)
+        raise HTTPException(status_code=409, detail=_answered_since(
+            cur if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
+    points: List[Tuple[float, float]] = []
+    reach = 0.0
+    if body.answer == nq.NO and body.taps:
+        page = await _count_page(pid, u)
+        try:
+            b = floor_box(page)
+        finally:
+            page.close()
+        points, reach = [(b[0] + t.x * (b[2] - b[0]), b[1] + t.y * (b[3] - b[1])) for t in body.taps], nq.REACH * (b[2] - b[0])
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    doc = nq.make_answer(pid, await _project_company_id(pid), u, answers, body.answer, points=points, reach=reach, user_id=who, name=name,
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    ok, now_ = await _store_answer(db[nq.COLLECTION], nq.answer_doc_id(pid, uid), cur_rev, doc)
+    if not ok and not _same_save_again(now_, body.rev, who, answer=body.answer, geometry_hash=body.geometry_hash, showed=bool(body.taps)):
+        raise HTTPException(status_code=409, detail=_answered_since(now_, "question", who))
+    if ok:
+        await audit_log("plan_count_confirmed", who, nq.COLLECTION, uid,
+                        {"project_id": pid, "answer": body.answer, "mark": u["mark"], "sheet": u.get("sheet_number"),
+                         "rings": nq.ring_count(u, {uid: now_}), "taps": len(points), "rev": now_["rev"]})
+    return saved(now_)
 
 
 _COLUMN_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -96031,13 +96334,18 @@ async def _column_inputs(pid: str) -> dict:
 @api_router.get("/projects/{project_id}/column-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def list_column_questions(project_id: str, current_user=Depends(get_project_admin_user)):
-    """"Is this a column?" - one question per place the structural reader could not measure, with who answered what.
-    Admin and PM/SM only. Read only."""
+    """"Is this a column?" - one question per place the structural reader could not measure, with who answered what - and
+    after them "Does every one have a ring?" (lib.plan_count_questions). `coming`: the latter are still being put together, ask
+    again in a moment; the list never waits for them. `unchecked`: they could not be built just now, and why. Admin and PM/SM only. Read only."""
     from lib import plan_column_questions as cq
-    inp = await _column_inputs(str(project_id))
-    us = inp["units"]
-    out = question_links.linked(cq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1))
-    return {"state": "ready" if out else "none", "questions": out,
+    from lib import plan_count_questions as nq
+    inp, counts = await asyncio.gather(_column_inputs(str(project_id)), _count_inputs(str(project_id), COUNT_LIST_WAIT_S))
+    us, ns = inp["units"], counts["units"] if counts else []
+    of = len(us) + len(ns)
+    out = question_links.linked([cq.person_question(u, inp["answers"], i, of) for i, u in enumerate(us, 1)]
+                                + [nq.person_question(u, counts["answers"], i, of) for i, u in enumerate(ns, len(us) + 1)])
+    return {"state": "ready" if out else "none", "questions": out, **({} if counts else {"coming": True}),
+            **({"unchecked": _COUNTS_NOT_CHECKED} if counts and counts.get("failed") else {}),
             "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (cq.YES, cq.NO))}}
 
 
@@ -96047,7 +96355,10 @@ async def column_question_crop(project_id: str, question_id: str, current_user=D
     """The picture of one question: the structural sheet round the outline beside the architect's sheet at the same
     place, the outline boxed in red on both. Base64 in JSON like the other question crops."""
     from lib import plan_column_questions as cq
+    from lib import plan_count_questions as nq
     pid = str(project_id)
+    if nq.is_count_id(question_id):
+        return await _count_crop(pid, question_id)
     inp = await _column_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None:
@@ -96093,7 +96404,10 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
     from lib import plan_column_questions as cq
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
+    from lib import plan_count_questions as nq
     pid = str(project_id)
+    if nq.is_count_id(question_id):
+        return await _answer_count(pid, question_id, body, current_user)
     inp = await _column_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None or u["geometry_hash"] != body.geometry_hash:
@@ -96287,12 +96601,71 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
     """"Are these walls?" - one question per layer per set that draws paired faces and is not a wall layer by name.
     Admin and PM/SM only. Read only."""
     from lib import plan_layer_questions as lq
-    inp = await _layer_inputs(str(project_id))
-    us = inp["units"]
-    out = question_links.linked(lq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1))
-    return {"state": "ready" if out else "none", "questions": out, "not_asked": inp["not_asked"],
+    from lib import plan_room_questions as rq
+    inp, rooms = await asyncio.gather(_layer_inputs(str(project_id)), _room_inputs(str(project_id)))
+    us, rs = inp["units"], rooms["units"]
+    n = len(us) + len(rs)
+    out = question_links.linked([lq.person_question(u, inp["answers"], i, n) for i, u in enumerate(us, 1)]
+                                + [rq.person_question(u, rooms["answers"], i, n) for i, u in enumerate(rs, len(us) + 1)])
+    not_asked = list(inp["not_asked"]) + rooms["not_asked"]
+    return {"state": "ready" if out else "none", "questions": out, "not_asked": not_asked,
+            **({"part_unread": rooms["unread"]} if rooms["unread"] else {}),        # a part that could not be looked at is said
             "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO)),
-                        "not_asked": len(inp["not_asked"])}}
+                        "not_asked": len(not_asked)}}
+
+
+# ── WHICH ROOM IS THIS, WHICH AREA IS RIGHT (lib.plan_room_questions): in the same list, by the same three routes ──
+
+ROOM_QUESTIONS_UNREAD = "The app could not look for questions about room areas just now. Try again in a few minutes."
+
+
+async def _room_inputs(pid: str) -> dict:
+    """The room questions of a project. A read that fails gives none and says so ("unread"): it never takes the other questions with it."""
+    from lib import plan_room_questions as rq
+    try:
+        rows, answers = await asyncio.gather(_area_rows_as_read(pid), _room_answers(pid))
+        return {"answers": answers, "unread": "", **await asyncio.to_thread(rq.asked, rows, answers)}
+    except Exception as e:
+        logger.exception("room questions failed for %s: %s", pid, type(e).__name__)
+        return {"answers": {}, "unread": ROOM_QUESTIONS_UNREAD, "units": [], "not_asked": []}
+
+
+async def _answer_room_question(pid: str, question_id: str, body: LayerAnswer, current_user: dict) -> dict:
+    from lib import plan_room_questions as rq
+    inp = await _room_inputs(pid)
+    if inp["unread"]:
+        raise HTTPException(status_code=503, detail=inp["unread"])
+    answers = inp["answers"]
+    u = question_links.find(inp["units"], question_id)
+    if u is None or u["geometry_hash"] != body.geometry_hash:
+        raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
+    cur_rev, prior = rq.rev_of(u, answers), answers.get(u["id"])
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    same = {"answer": body.answer, "geometry_hash": body.geometry_hash, "choice": body.choice if body.answer == rq.YES else None}
+
+    def saved(cur):
+        now_ = {**answers, u["id"]: cur}
+        return {"id": u["id"], "answer": body.answer, "choice": same["choice"], "rev": cur["rev"],
+                "provenance": rq.provenance(rq.state(u, now_)["event"] or cur), "evidence_hash": rq.evidence_hash(u, now_)}
+    if body.rev is None or int(body.rev) != cur_rev or body.evidence_hash != rq.evidence_hash(u, answers):
+        if _same_save_again(prior, body.rev, who, **same):
+            return saved(prior)
+        raise HTTPException(status_code=409, detail=_answered_since(
+            prior if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    try:
+        doc = rq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name, choice=body.choice, prior=prior,
+                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    ok, cur = await _store_answer(db[rq.COLLECTION], rq.answer_doc_id(pid, u["id"]), cur_rev, doc)
+    if not ok and not _same_save_again(cur, body.rev, who, **same):
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
+    if ok:
+        await audit_log("plan_room_answered", who, rq.COLLECTION, u["id"],
+                        {"project_id": pid, "kind": u["kind"], "answer": body.answer, "choice": same["choice"], "track": u["track"],
+                         "geometry_hash": u["geometry_hash"], "rev": cur["rev"]})
+    return saved(cur)
 
 
 @api_router.get("/projects/{project_id}/layer-questions/{question_id:printed}/crop",
@@ -96300,8 +96673,12 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
 async def layer_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
     """The picture of one question: the floor where the layer draws the most, its paired faces in red. Base64 in JSON."""
     from lib import plan_layer_questions as lq
+    from lib import plan_room_questions as rq
     pid = str(project_id)
-    inp = await _layer_inputs(pid)
+    room = rq.mine(question_id)
+    inp = await (_room_inputs(pid) if room else _layer_inputs(pid))
+    if inp.get("unread"):
+        raise HTTPException(status_code=503, detail=inp["unread"])
     u = question_links.find(inp["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
@@ -96309,7 +96686,7 @@ async def layer_question_crop(project_id: str, question_id: str, current_user=De
     if ck in _LAYER_CROPS:
         _LAYER_CROPS.move_to_end(ck)
         return _LAYER_CROPS[ck]
-    targets = lq.crop_targets(u)
+    targets = (rq if room else lq).crop_targets(u)
     if not targets or not all(t.get("file_id") and t.get("page_number") for t in targets):
         raise HTTPException(status_code=503, detail="the stored rows do not say which drawing page to show")
     _items, _page_of, files = await _spot_current_items(pid)
@@ -96344,6 +96721,9 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
+    from lib import plan_room_questions as rq
+    if rq.mine(question_id):
+        return await _answer_room_question(pid, question_id, body, current_user)
     inp = await _layer_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None and question_links.find(inp["not_asked"], question_id) is not None:
@@ -96406,6 +96786,29 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
             "schedules": schedules}
 
 
+async def _riser_inputs(project_id: str) -> Dict[str, Any]:
+    """{track: lib.plan_takeoff_pipes.read}: the risers of the plumbing plans beside the riser diagrams, from what the newest sleeve reading
+    kept. Read only; {} when none is kept. A failure leaves the pipes as they were said before, and is logged."""
+    from lib import plan_sleeve_store as _slv, plan_takeoff_pipes as _pipes
+    pid = str(project_id)
+    try:
+        rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": _slv.R_INPUT}, {"track": 1, "run": 1, "created_at": 1}).to_list(50)
+        run = max(rows, key=lambda r: str(r.get("created_at") or "")).get("run") if rows else None
+        docs = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": _slv.R_INPUT, "run": run}, {"track": 1, "data": 1}).to_list(50) if rows else []
+
+        def read_all() -> Dict[str, Any]:
+            out = {}
+            for d in docs:
+                held = _slv.unpack(d["data"])
+                out[str(d.get("track") or "filed")] = _pipes.read(held, held.get("plumbing") or [])
+            return out
+        return await asyncio.to_thread(read_all) if docs else {}
+    except Exception as e:
+        logger.exception("pipe risers could not be read for %s; the pipes are listed tag by tag", pid)
+        _could_not_read("pipe risers", e)
+        return {}
+
+
 async def _takeoff_for(project_id: str, queue: bool = True):
     """Everything both downloads share: the takeoff built from the stored rows
     (read only), the project name and the time. Each refused line is queued once
@@ -96418,12 +96821,13 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     from lib.plan_stacks import COLLECTION as _STACKS
     from lib.plan_structural import COLLECTION as _STRUCT
     # asked together: one after the other, every read waits for the answer to the one before it
+    deck_read: dict = {}
     (records, areas, legend, lights, plumbing, wall_rows, stack_rows, structure_rows, settings_in,
-     deck_in) = await asyncio.gather(
+     deck_in, risers) = await asyncio.gather(
         _glyph_evidence(pid, "", everything=True), _area_evidence(pid), _legend_count_evidence(pid),
         _light_fixture_evidence(pid), _plumbing_evidence(pid), _takeoff_pass_rows(pid, _WALLS),
         _takeoff_pass_rows(pid, _STACKS), _takeoff_pass_rows(pid, _STRUCT), _takeoff_settings_inputs(pid),
-        _deck_height_for_takeoff(pid))
+        _deck_height_for_takeoff(pid, deck_read), _riser_inputs(pid))
     fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
@@ -96439,8 +96843,12 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     from lib import plan_design_sheets as _pds
     set_pages = await db.document_page_index.find(
         {"project_id": pid, "superseded_by": None},
-        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000)
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1, "file_id": 1, "page_number": 1, "file_hash": 1}).to_list(5000)
     title_only = _ptb.single_source_floors(set_pages)
+    if risers:
+        from lib import plan_project_settings as _pps, plan_takeoff_pipes as _pipes
+        risers = {"by_track": risers, "heights": _pipes.heights(deck_read.get("built"), deck_read.get("answers"),
+                                                                _pps.for_takeoff(settings_in["plan_settings"]))}
     await _let_people_go_first()
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
@@ -96451,7 +96859,9 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       column_answers=await _column_answers(pid), project_id=pid,
                                       layer_answers=await _layer_answers(pid),
                                       wall_result=await _wall_result(pid, wall_rows),
-                                      not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages))
+                                      not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
+                                      risers=risers or None)
+    takeoff = await _takeoff_with_counts(pid, takeoff, records, plumbing, sources, set_pages)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -96523,9 +96933,9 @@ async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fie
 #: what the plan screens and downloads are built with: these pull in the drawing libraries, seconds of loading
 _PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.plan_takeoff_trades", "lib.plan_takeoff_cache",
                    "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
-                   "lib.plan_set_health", "lib.plan_stacks", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
-                   "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions",
-                   "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_model3d", "lib.plan_clash")
+                   "lib.plan_set_health", "lib.plan_stacks", "lib.plan_takeoff_pipes", "lib.plan_sleeve_store", "lib.plan_sleeve_places", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
+                   "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions", "lib.plan_count_questions",
+                   "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_room_questions", "lib.plan_model3d", "lib.plan_clash")
 _PLAN_LIBRARIES_LOADED = False
 
 
@@ -96559,6 +96969,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
     plan_areas / plan_legend_symbols / plan_light_fixtures / plan_plumbing_counts / plan_set_health   same
     plan_opening_schedules (the schedules the pass read off sheets)            same
+    plan_sleeve_drawings, the kept reading only (pipe risers, _riser_inputs)   same; a sleeve screen that is opened writes
+                                                        hole numbers beside it, and they are in no takeoff
     document_page_index (live pages, superseded_by)     _TAKEOFF_PAGE_FIELDS of each page (updated in place)
     project_files (live files, tracks, names)           _TAKEOFF_FILE_FIELDS of each file row (updated in place)
     plan_set_questions (answers shape the pages)        hash of every question row of the project
@@ -96586,6 +96998,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     pid = str(project_id)
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
+    from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT as SLEEVE_INPUT
     # EVERY STORED ANSWER OF A PERSON IS AN INPUT, whole document: the collections are the registry's (lib.plan_answers)
     from lib.plan_answers import ANSWER_COLLECTIONS
 
@@ -96604,11 +97017,12 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         reading_mark(),
         db[_psq.COLLECTION].find(by_project).to_list(2000),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
+        _coll_mark(SLEEVES, {**by_project, "record_type": SLEEVE_INPUT}),
         *(_coll_mark(c, by_project) for c in colls),
         *(answers(c) for c in ANSWER_COLLECTIONS))
-    drawings, reading, questions, project = asked[:4]
-    marks = dict(zip(colls, asked[4:4 + len(colls)]))
-    spots = [d for got in asked[4 + len(colls):] for d in got]
+    drawings, reading, questions, project, sleeves = asked[:5]
+    marks = {**dict(zip(colls, asked[5:5 + len(colls)])), SLEEVES: sleeves}
+    spots = [d for got in asked[5 + len(colls):] for d in got]
     return _tc.digest(
         marks,
         drawings,
@@ -96685,6 +97099,7 @@ async def _warm_takeoff_summary(project_id: str) -> None:
         await _takeoff_summary_for(project_id)
     except Exception as e:
         logger.warning("takeoff summary warm-up for %s failed: %r", project_id, e)
+    await _warm_count_questions(project_id)
 
 
 @api_router.get("/projects/{project_id}/takeoff-summary",
@@ -97716,6 +98131,11 @@ class SleeveRuleBody(BaseModel):
     add_in: Optional[float] = None
 
 
+class SleeveSpreadBody(BaseModel):
+    """on: show the suggested spread of the pipes of a riser; false goes back to the places the plans draw."""
+    on: bool
+
+
 class SleeveAnswerBody(BaseModel):
     """id: the question's. value: "yes" / "no", "all" / "none", a list of the picked places' ids, or null to ask again."""
     id: str = Field(max_length=80)
@@ -97725,7 +98145,7 @@ class SleeveAnswerBody(BaseModel):
 
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
-    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     pid = str(project_id)
     rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
                                           {"record_type": 1, "track": 1, "run": 1, "created_at": 1}).to_list(50)
@@ -97743,7 +98163,8 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
     key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
-    out = {"status": "ready", "person": person, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+    choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
+    out = {"status": "ready", "person": person, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
     async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
         if key not in _SLEEVE_FLOORS:
@@ -97756,7 +98177,9 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
             def _build():
                 held = _slv.unpack(row["data"])
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
-                return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
+                plain = [_sheet.in_plain_words(d) for d in docs]
+                shown = [_spread.spread(d, choice["gap_in"]) for d in plain] if choice else plain
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person)), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
             await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)
@@ -97812,7 +98235,7 @@ async def _sleeve_sheet(got: dict, doc: dict) -> dict:
 
 
 def _sleeve_file(content: bytes, kind: str, got: dict, what: str, ext: str) -> Response:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{got['meta']['project']}_{what}").strip("_") or "project"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{'SUGGESTED_SPREAD_' if got.get('spread') else ''}{got['meta']['project']}_{what}").strip("_") or "project"
     return Response(content=content, media_type=kind, headers={"Content-Disposition": f'attachment; filename="Levelog_sleeves_DRAFT_{safe}.{ext}"'})
 
 
@@ -97852,7 +98275,7 @@ async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, ask: b
     if got["status"] != "ready":
         return {"status": got["status"], "floors": [], "sets": []}
     out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
-    out["last_reading_failed"], out["own"] = got["failed_since"], own
+    out["last_reading_failed"], out["own"], out["spread"] = got["failed_since"], own, got["spread_said"]
     return out
 
 
@@ -97875,6 +98298,20 @@ async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=De
     """How much larger than the pipe the hole is, for the whole project; null goes back to the drawings' own rule. The one it replaces stays on `history`."""
     from lib import plan_sleeve_store as _slv
     return await _sleeve_person(project_id, lambda d, by, at: _slv.with_rule(d, body.add_in, by, at), current_user, lambda d: (d.get("rule") or {}).get("add_in"), body.add_in)
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/spread",
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def put_sleeve_spread(project_id: str, body: SleeveSpreadBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The suggested spread of the riser pipes the plans draw nearer to one another than their holes fit, shown or not, for one set of drawings (lib.plan_sleeve_spread).
+    Off until somebody asks, and off again when the drawings are read again: the plans' own places stay the record."""
+    from lib import plan_sleeve_spread as _spread
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    track, run = got["track"], got["run"]
+    return await _sleeve_person(project_id, lambda d, by, at: _spread.with_choice(d, track, run, body.on, by, at), current_user,
+                                lambda d: bool(_spread.chosen(d, track, run)), body.on)
 
 
 @api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
@@ -97984,13 +98421,15 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|beside)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside)$"), page: int = Query(1, ge=1, le=40),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
-    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    `yes_no`), the piece of the riser diagram one asks about (`riser`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
+    if view not in ("plan", "sheet"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
+        doc = _spread.as_drawn(doc)
     ck = got["key"] + (floor, view, page if view == "sheet" else 1, large)
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
@@ -98005,6 +98444,14 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
         def _render():
             pg = _sheet.ends_page(doc, under, places)
             return (*_sheet.picture(_write([pg], "Question", _sheet.DRAFT), 0, wide), 1, "Question") if pg else None
+    elif view == "riser":
+        looks = _slv.places_of(doc, view)
+        if not looks:                       # read before the pieces were kept: the question stands in words
+            raise HTTPException(status_code=404, detail="There is nothing to show for this question")
+
+        def _render():
+            from lib import plan_riser_look as _look
+            return (*_sheet.picture(_write([_look.page(looks[0], _sheet.DRAFT)], "Question", _sheet.DRAFT), 0, wide), 1, "Question")
     elif view == "beside":
         under = await _sleeve_under(got, doc)
 

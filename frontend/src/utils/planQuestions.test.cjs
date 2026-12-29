@@ -91,7 +91,7 @@ const apiSrcSeen = read('src/utils/api.js');
 ok(/seen: seen \|\| ''/.test(apiSrcSeen) && /seen: m\.seen \|\| ''/.test(apiSrcSeen), 'both answer calls send the version of the question the screen showed');
 ok(/spotAnswer\(projectId, q\.group_id, q\.spot_id, verdict, q\.shown, q\.seen, mark\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the screen sends what the button says, the question it showed and the version it saw');
 ok(M.isFloorQuestion(L[2]) && !M.isFloorQuestion(L[0]), 'the last question of a group is the whole-floor one');
-ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(8, 1) === 8 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
+ok(M.zoomWidth(375, 2) === 750 && M.nextZoom(1, 1) === 1.5 && M.nextZoom(8, 1) === 12 && M.nextZoom(12, 1) === 12 && M.nextZoom(1, -1) === 1, 'zoom steps stop at both ends');
 
 // ── the deck-height questions (backend lib/plan_deck_height.py): one per floor, after the tag questions ──
 const deckQ = [{ kind: 'deck_height', id: 'a', group_id: 'deck', spot_id: 'a', options: [{ id: 'o1' }], answer: null }];
@@ -154,6 +154,14 @@ const mc = M.mergeColumns({ state: 'none', questions: [] }, { questions: [CQ('c1
 ok(mc.state === 'ready' && mc.questions.length === 2, 'column questions make a list to answer');
 ok(M.mergeColumns({ state: 'none' }, null).state === 'none' && M.mergeColumns({ state: 'none' }, { questions: [] }).state === 'none', 'no column list changes nothing');
 ok(/size is left to be measured/.test(M.COLUMN_ANSWER_NOTES.yes) && /left out/.test(M.COLUMN_ANSWER_NOTES.no), 'Yes and No say what they do to the count');
+// "Does every one have a ring?" comes in the column list and goes through its routes, with its own words
+const RQ = (id, answer) => ({ kind: 'count_ringed', id, group_id: 'counts', spot_id: id, answer, geometry_hash: 'h', tap: true });
+ok(M.isCountQuestion(RQ('r1')) && M.isColumnQuestion(RQ('r1')) && !M.isCountQuestion(CQ('c1')), 'a ring question is told by its kind and belongs to the column list');
+ok(M.bannerFor(null, null, { columns: { questions: [RQ('r1', null), RQ('r2', null)] } }).words === '2 quick questions about counts', 'the banner says what they are about');
+ok(M.bannerFor(null, null, { columns: { questions: [RQ('r1', null), CQ('c1', null)] } }).words === '2 quick questions about columns and counts', 'and names both kinds');
+ok(M.bannerFor(null, null, { columns: { questions: [CQ('c1', null)] } }).words === '1 quick question about columns', 'a column question alone reads as before');
+ok(M.pictureKey(RQ('r1')) !== M.pictureKey({ ...RQ('r1'), geometry_hash: 'h2' }), 'with other rings it is another picture');
+ok(/rings are the number/.test(M.COUNT_ANSWER_NOTES.yes) && /no number/.test(M.COUNT_ANSWER_NOTES.no), 'Yes and No say what they do to the number');
 ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(read('src/utils/questionsAhead.js'))
   && M.QUESTION_LISTS.columns === 'columnQuestions' && /listsAhead\(who, projectId\)/.test(scr) && /planToolsAPI\[call\]\(projectId\)/.test(read('src/utils/questionsAhead.js')) && /column-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
@@ -188,6 +196,15 @@ const TG = { kind: 'tag_wall', id: 'g1', prefill: null, choices: [{ value: 'a|1|
 ok(M.isLayerQuestion(TG) && M.isPickQuestion(TG) && M.isPickQuestion(TQ) && !M.isPickQuestion(LQ('l1')) && !M.isThicknessQuestion(TG),
   'a tag at a junction goes through the layer endpoints and is answered by picking a wall, as a thickness is by a type');
 ok(/const thick = isPickQuestion\(q\)/.test(scr), 'the screen shows the choices for both');
+// a printed room area nobody could name, or that is printed two ways: the room, or the figure, is picked
+for (const kind of ['room_name', 'room_area']) {
+  const RQ = { kind, id: 'room-1', prefill: null, choices: [{ value: 'plan', text: '95 sq ft, as on the plan' }, { value: 'table', text: '86 sq ft, as in the apartment table' }], buttons: { no: 'They are two different rooms', not_sure: 'Not sure' } };
+  ok(M.isRoomQuestion(RQ) && M.isLayerQuestion(RQ) && M.isPickQuestion(RQ) && !M.isThicknessQuestion(RQ), `${kind} is asked in the same list, by its choices`);
+  ok(M.typeButtons(RQ).every((b) => !b.selected) && M.wallSend(M.typeButtons(RQ)[1].value).choice === 'table', `${kind}: nothing is picked for the person, and a tap sends its choice`);
+  ok(M.typeAnswerNote({ ...RQ, answer: 'yes', choice: 'plan' }) === 'You picked: 95 sq ft, as on the plan.' && M.typeAnswerNote({ ...RQ, answer: 'no' }) === 'You answered: They are two different rooms.', `${kind}: what was answered is said`);
+  ok(M.mergeLayers({ state: 'none', questions: [] }, { questions: [RQ] }).questions.length === 1, `${kind} reaches the screen`);
+}
+ok(!M.isRoomQuestion(TG) && !M.isRoomQuestion(null) && /isRoomQuestion\(q\) \? q\.alt/.test(scr), 'the picture of a room question is described by its own words');
 const TB = { kind: 'wall_between_types', id: 'b1', prefill: null, choices: [{ value: '8', text: 'Type 8' }, { value: '9', text: 'Type 9' }] };
 ok(M.isLayerQuestion(TB) && M.isPickQuestion(TB) && !M.isThicknessQuestion(TB),
   'a wall between two tags is a layer question whose type is picked');
@@ -329,6 +346,19 @@ ok(M.notCountedButton(saidNo) === 'Undo' && M.notCountedVerdict(saidNo) === 'not
 const saidYes = { floor: '2nd floor', person: true, mark: 'D36', noun: 'door', why: 'Maria answered "It is a tag: D36" on 3 May.', counted: true };
 ok(M.notCountedReason(saidYes) === `Counted. ${saidYes.why}` && M.notCountedButton(saidYes) === 'Undo' && M.notCountedVerdict(saidYes) === 'not_sure' && M.notCountedTitle([saidYes]) === 'Counted by a person (1)', 'a mistaken Yes is shown with who gave it, and can be taken back');
 ok(!/every tag/.test(M.NOTHING_TO_ASK.body), 'nothing to ask never claims that everything was read');
+// a ring to tap is wide enough for a finger when the picture opens: 36 px on a phone, whatever the sheet and the ring
+ok(M.tapZoom(6, 340, 60 / 2300) === 6 && M.tapZoom(6, 340, 26 / 2300) === 12 && M.tapZoom(3, 1000, 26 / 2300) === 4 && M.tapZoom(6, 340, 0) === 6 && M.tapZoom(0, 340, 0.01) === 0,
+  'small rings open the picture larger, others as before');
+ok([20, 24, 32, 45, 60].every((r) => 340 * M.tapZoom(6, 340, r / 2300) * r / 2300 >= M.RING_PX || M.tapZoom(6, 340, r / 2300) === 12), 'a ring is 36 px wide, or the picture is as large as it gets');
+ok((scrOnce.match(/ring=\{image\.ring\}/g) || []).length === 2 && /tapZoom\(start, w, ring\)/.test(read('src/components/TapPicture.jsx')), 'on the phone and on the laptop');
+// the count questions that are still being put together: the others are asked meanwhile, and no end is said
+const waitList = M.mergeLists(null, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'none', questions: [], coming: true }, layers: { questions: [] }, walls: { questions: [] } });
+ok(waitList.coming === true && !waitList.questions.length && !waitList.lost, 'a list that is still coming says so');
+const hereList = M.mergeLists(waitList, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'ready', questions: [RQ('r1')] }, layers: { questions: [] }, walls: { questions: [] } });
+ok(!hereList.coming && hereList.state === 'ready' && hereList.questions.length === 1, 'and once they are here they are asked');
+ok(/const looking = \(coming && open < 0\) \|\|/.test(scrOnce) && /\(data\.coming && !coming\)/.test(scrOnce) && /setTimeout\(\(\) => read\(\)/.test(read('src/components/PlanQuestionsBanner.jsx')), 'never "nothing to ask" before that; both screens ask again by themselves');
+const partList = M.mergeLists(null, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'ready', questions: [RQ('r1')], unchecked: 'x' }, layers: { questions: [] }, walls: { questions: [] } });
+ok(partList.lost === true && partList.questions.length === 1 && !hereList.unchecked && /columns\.unchecked\) \|\| \(more\.layers && more\.layers\.part_unread\)\) missed = true/.test(read('src/components/PlanQuestionsBanner.jsx')), 'a list that says a part of it could not be checked is shown, and the end is not said');
 // a whole floor is marked on a bigger picture; two places as near as two tags stay two
 ok((scrOnce.match(/<TapPicture zoom=\{follow\.floor \?/g) || []).length === 2 && /onTap\(tapFraction\(px, py, box\.w, box\.h, ratio\), near\)/.test(read('src/components/TapPicture.jsx')), 'the floor picture opens zoomed in');
 ok(M.toggleTap([{ x: 0.5, y: 0.5 }], { x: 0.512, y: 0.5 }, 24 / 2196).length === 2, 'two tags side by side can both be marked when zoomed in');
@@ -505,6 +535,23 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(names.join() === Object.keys(every).join() && kinds(full) === 'spot,deck_height,column_confirm,layer_confirm,wall_confirm' && !full.lost && !full.unchecked, 'all of them came, in the order they are asked');
   ok(names.every((n) => { const x = M.mergeLists(null, { ...every, [n]: null }); return x.lost && x.questions.length === names.length - 1 && x.state === 'ready'; }), 'one did not come at opening: the others are asked, and it is said');
   ok(names.every((n) => { const x = M.mergeLists(full, { ...every, [n]: null }); return !x.lost && x.unchecked && kinds(x) === kinds(full); }), 'one did not come later: its questions stay, and the end does not say All done');
+  // the room questions come in the same reading as the layers: when that part alone could not be read, it is said and nothing disappears
+  const rm = { kind: 'room_area', id: 'r1' }, half = { ...every, layers: { questions: [LQ('l1')], part_unread: 'X' } };
+  const h0 = M.mergeLists(null, half), h1 = M.mergeLists(M.mergeLists(null, { ...every, layers: { questions: [LQ('l1'), rm] } }), half);
+  ok(h0.lost && kinds(h0) === kinds(full) && M.mergeLists(h0, half).lost && !M.mergeLists(h0, every).lost, 'the room questions could not be read at opening: the others are asked, and it is said');
+  ok(!h1.lost && h1.unchecked && h1.questions.some((q) => q.id === 'r1') && !M.wasRead(rm, half) && M.wasRead(LQ('l1'), half) && M.wasRead(rm, every), 'or later: they stay, and nothing is taken as read');
+  ok(/missingWhy\(got\)/.test(read('app/projects/[id]/plan-questions.jsx')) && M.missingWhy && M.missingWhy(half) === 'X', 'and the end screen gives the reason of the server');
+  // the count questions come in the same reading as the columns, and can fail alone too, or not be built yet
+  const ct = { kind: 'count_ringed', id: 'n1', group_id: 'n1' }, withCt = { ...every, columns: { questions: [CQ('c1'), ct] } };
+  const noCt = { ...every, columns: { questions: [CQ('c1')], unchecked: 'the counts could not be checked just now' } }, ctComing = { ...every, columns: { questions: [CQ('c1')], coming: true } };
+  const c0 = M.mergeLists(null, noCt), c1 = M.mergeLists(M.mergeLists(null, withCt), noCt), c2 = M.mergeLists(M.mergeLists(null, withCt), ctComing);
+  ok(c0.lost && !c0.unchecked && kinds(c0) === kinds(full) && M.mergeLists(c0, noCt).lost && !M.mergeLists(c0, withCt).lost, 'the counts could not be checked at opening: some questions did not open');
+  ok(!c1.lost && c1.unchecked && c1.questions.filter((q) => q.id === 'n1').length === 1 && c1.questions.length === full.questions.length + 1, 'or later: the count questions stay');
+  ok(!M.wasRead(ct, noCt) && !M.wasRead(ct, ctComing) && M.wasRead(CQ('c1'), noCt) && M.wasRead(ct, withCt), 'nothing is taken as read');
+  ok(c2.coming && !c2.lost && !c2.unchecked && c2.questions.some((q) => q.id === 'n1') && !M.mergeLists(null, ctComing).lost, 'while they are put together again they stay, and it is no fault');
+  ok(!M.mergeLists(c1, every).questions.some((q) => q.id === 'n1') && !M.mergeLists(c1, every).unchecked, 'a full reading without it takes it off');
+  ok(M.missingWhy(noCt) === noCt.columns.unchecked && M.missingWhy(half) === 'X' && M.missingWhy(every) === '' && /missingWhy\(got\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the end screen gives the reason of the server for both');
+  ok(M.notAllWords(true, noCt.columns.unchecked).body === 'The counts could not be checked just now. Your saved answers are safe.', 'as a sentence');
   const prep = M.mergeLists(null, { ...every, spot: { state: 'preparing', questions: [], progress: { pages_total: 5 } } });
   const still = M.mergeLists(prep, { ...every, spot: null });
   ok(still.state === 'preparing' && still.progress.pages_total === 5, 'a wait goes on through one lost reading');

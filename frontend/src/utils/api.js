@@ -1,14 +1,14 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
-import { clearAccountQueues } from './accountQueues';
+import { clearAccountQueues, dropOthersWrites, rememberOwner } from './accountQueues';
 import { wipeLast } from './lastKnown';
 import { clearKeptPages, pagesFor, noteAsker } from './keptPages';
 import { dropCachedProject } from './projectCache';
 import Constants from 'expo-constants';
 import { uploadIdFor, uploadDone, uploadTimeoutMs, uploadTimeoutError } from './uploadIdentity';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, samePerson, sessionWasEnded, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -134,6 +134,7 @@ export const setToken = async (token, { renewed = false } = {}) => {
   // A RENEWED token is the same person's and is written at once: anything waited for here is time in which they may sign
   // out, and this write would bring the ended session back.
   if (!renewed) {
+    await dropOthersWrites(token);
     try { if ((await pagesFor(token)) || !samePerson(await getToken(), token)) await wipeLast(); } catch (_e) { /* best effort */ }
   }
   try {
@@ -191,6 +192,7 @@ export const removeStoredUser = async () => {
 // that cannot be restored at boot. So this is where they are emptied, before
 // the token goes. clearAccountQueues never throws.
 export const clearAuth = async () => {
+  try { await rememberOwner(); } catch (_e) { /* best effort */ }
   await clearAccountQueues();
   await removeToken();
   await removeStoredUser();
@@ -282,6 +284,8 @@ export const parseRateLimitError = (err) => {
 // before this one) leaves the device exactly as it was, and refreshedTokenFrom
 // refuses anything that is not a live JWT rather than writing it over a token
 // that is currently working.
+// AND ONLY FOR THE TOKEN IT WAS ASKED WITH. A slow answer to the token from before a password change would otherwise
+// put a renewal of that ended session over the new one. (updatePassword stores its own new token.)
 // AND ONLY FOR THE PERSON WHO ASKED. An answer can arrive after a sign-out, or after somebody else has signed in on the
 // same phone: a renewed token of the first person is then not stored, and a refusal of theirs (handleUnauthorized) is
 // not a refusal of the session that is here now.
@@ -297,7 +301,7 @@ apiClient.interceptors.response.use(
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
-      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh, { renewed: true }); });
+      if (fresh) getToken().then((now) => { if (samePerson(fresh, now) && askedWith(response.config) === now) setToken(fresh, { renewed: true }); });
     } catch (_e) { /* never let the success path throw */ }
     return response;
   },
@@ -311,6 +315,7 @@ apiClient.interceptors.response.use(
 // carried on looking perfectly fine, and the device only revealed it at the
 // next cold boot — as a login screen, with no explanation and, on a site
 // device, no password. This is the missing wire that makes the comment true.
+const PASSWORD_PATH = '/api/auth/password';
 let _onAuthRejected = null;
 export const registerAuthRejectedHandler = (fn) => {
   _onAuthRejected = typeof fn === 'function' ? fn : null;
@@ -319,10 +324,12 @@ export const registerAuthRejectedHandler = (fn) => {
 // De-dupes the corroborating call: a screen that fires six requests at once
 // gets one verification, not six.
 let _verifyInFlight = null;
+// Tells the server this app keeps unsent work when a session is ended (server.py, _session_ended_error).
+const KNOWS_ENDED = { ended: 1 };
 const verifySession = () => {
   if (!_verifyInFlight) {
     _verifyInFlight = apiClient
-      .get('/api/auth/me')
+      .get('/api/auth/me', { params: KNOWS_ENDED })
       // Alive, or an answer we cannot read (offline, 500, timeout). Both mean
       // "no evidence against the session", and no evidence never clears it.
       .then(() => true)
@@ -348,6 +355,7 @@ const endSession = async () => {
  * does every page kept for a quick start: whoever signs in next is not shown them.
  */
 export const expireSession = async () => {
+  try { await rememberOwner(); } catch (_e) { /* best effort */ }
   try { await removeToken(); } catch (_e) { /* best effort */ }
   try { await removeStoredUser(); } catch (_e) { /* best effort */ }
   try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
@@ -369,12 +377,30 @@ export const expireSession = async () => {
  * /api/auth/me is a real revocation — a soft-deleted user, a deactivated
  * device, a rotated secret — and it is cleared and announced immediately.
  */
+// THIS BROWSER OR PHONE IS CHANGING ITS OWN PASSWORD: the old token is refused
+// from the moment the server has the new password, and the new token is still on
+// its way. A refusal meanwhile, in any tab, waits to see which token there is
+// then. Kept in storage because every tab shares the one sign-in.
+const PASSWORD_CHANGE_KEY = 'bv_password_change';
+const passwordChangeOver = async (token) => {
+  for (;;) {
+    const age = Date.now() - Number(await AsyncStorage.getItem(PASSWORD_CHANGE_KEY));
+    // (Older than its own request can last: the app was closed in the middle.)
+    if (!(age >= 0 && age < DEFAULT_TIMEOUT_MS + 5000) || (await getToken()) !== token) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+
 export const handleUnauthorized = async (error) => {
   try {
     const url = error?.config?.url || '';
+    // The change itself was refused: nobody has anything to wait for.
+    if (url.endsWith(PASSWORD_PATH)) await AsyncStorage.removeItem(PASSWORD_CHANGE_KEY);
+    else await passwordChangeOver(askedWith(error?.config));
     const token = await getToken();
     const sent = askedWith(error?.config);
     if (sent && sent !== token) return;
+    if (token && sessionWasEnded(error)) { await expireSession(); return; }
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
@@ -386,7 +412,9 @@ export const handleUnauthorized = async (error) => {
       // identity request, so a 401 on it comes back here as REJECTED and
       // stops above rather than asking again.
       const alive = await verifySession();
-      if (!alive) await endSession();
+      // The answer is about `token`. If that is no longer the one stored, the
+      // session was already closed, or replaced, while we asked.
+      if (!alive && (await getToken()) === token) await endSession();
     }
   } catch (_e) {
     // A failure to DECIDE must never itself destroy credentials. Doing
@@ -496,7 +524,7 @@ export const authAPI = {
   },
 
   getMe: async () => {
-    const response = await apiClient.get('/api/auth/me');
+    const response = await apiClient.get('/api/auth/me', { params: KNOWS_ENDED });
     return response.data;
   },
 
@@ -510,8 +538,16 @@ export const authAPI = {
   },
 
   updatePassword: async (data) => {
-    const response = await apiClient.put('/api/auth/password', data);
-    return response.data;
+    await AsyncStorage.setItem(PASSWORD_CHANGE_KEY, String(Date.now()));
+    try {
+      const response = await apiClient.put(PASSWORD_PATH, data);
+      // Every session of this account has ended, this one included: go on with the new token.
+      const fresh = refreshedTokenFrom(response);
+      if (fresh && samePerson(fresh, await getToken())) await setToken(fresh, { renewed: true });
+      return response.data;
+    } finally {
+      await AsyncStorage.removeItem(PASSWORD_CHANGE_KEY);
+    }
   },
 
   // Apple 5.1.1(v). A REQUEST, not a deletion — see the server note. A CP
@@ -2275,7 +2311,7 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
     return response.data;
   },
-  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no'. { image: 'data:image/png;base64,...', width, height, pages, title }
+  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no' | 'riser' (the size a question asks about, on its riser diagram). { image: 'data:image/png;base64,...', width, height, pages, title }
   sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false } = {}) => {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
       { params: { view, page, large, ...(set ? { set } : {}) }, timeout: 120000 });
@@ -2284,6 +2320,11 @@ export const planToolsAPI = {
   // how many inches larger than the pipe the hole is, for the whole job; null = back to the drawings' own rule
   sleeveRule: async (projectId, addIn) => {
     const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/rule`, { add_in: addIn });
+    return response.data;
+  },
+  // the suggested spread of riser pipes that stand too near one another, shown (true) or not; the plans' own places are what is shown first
+  sleeveSpread: async (projectId, on, set) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/spread`, { on }, { params: set ? { set } : {}, timeout: 60000 });
     return response.data;
   },
   // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
@@ -2412,10 +2453,11 @@ export const planToolsAPI = {
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the outlines the picture showed (a stale one is a 409)
   // version: { rev, evidence_hash } as for wallAnswer
-  columnAnswer: async (projectId, id, answer, geometryHash, version) => {
+  // taps: after a No to "Does every one have a ring?" (kind 'count_ringed'), the places tapped, each a fraction of the picture
+  columnAnswer: async (projectId, id, answer, geometryHash, version, taps) => {
     const response = await apiClient.post(
       `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/answer`,
-      { answer, geometry_hash: geometryHash, ...answerVersion(version) });
+      { answer, geometry_hash: geometryHash, ...answerVersion(version), ...(taps && taps.length ? { taps } : {}) });
     return response.data;
   },
   // ARE THESE WALLS? (backend lib/plan_layer_questions.py): one question per layer per set that draws paired faces and is

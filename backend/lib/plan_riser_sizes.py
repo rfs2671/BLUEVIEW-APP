@@ -543,7 +543,7 @@ def _tags(page, ink, near: _Near, rows) -> List[Dict[str, Any]]:
                 polys = [pl for k in ids if k not in bar for b in [ink[k]["box"]] if b[2] - b[0] <= 1.7 * r and b[3] - b[1] <= 0.95 * r and b[0] >= cx - r and b[2] <= cx + r
                          and (b[3] <= y + 0.1 if up else b[1] >= y - 0.1) and b[1] >= cy - r and b[3] <= cy + r for pl in ink[k]["polys"]]
                 text = T.read_line(T.joined(polys)).replace(" ", "") if polys else ""
-            half.append(re.sub(r"[^A-Z0-9.\-?/]", "", text.upper()))
+            half.append(re.sub(r"[^A-Z0-9.\-?/,&]", "", text.upper()))
         a, b = half
         if re.fullmatch(r"[0-9][0-9A-Z.\-/]{0,6}", a or "") and re.fullmatch(r"[A-Z]{1,4}", b or ""):
             a, b = b, a
@@ -911,14 +911,30 @@ def _storey(d: dict, y: float) -> Optional[Tuple[Optional[str], Optional[str]]]:
     return None, fs[-1]["floor"]
 
 
-def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
-    """The risers of one diagram: [{"tag", "letters", "runs", "why"}], every upright pipe that is the tag's."""
+def _tags_of(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
     # a tag between two diagrams is of the nearer one
     top, foot = (d["above"] + d["top"]) / 2 if d["above"] else 0.0, (d["bottom"] + d["to"]) / 2 if d["to"] < S.page.height else d["to"]
-    tags = [t for t in S.tags if t["tag"] and d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and top <= t["at"][1] <= foot]
+    return [t for t in S.tags if d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and top <= t["at"][1] <= foot]
+
+
+def _together(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
+    """The tags lettered with two or more numbers and a mark between them ("S 14,16"): the pipe those risers run together into, and the storey the tag
+    stands in. The mark itself may be no letter anybody can read; the numbers on both sides of it must be."""
+    out = []
+    for t in _tags_of(S, d):
+        nums = re.split(r"[?,&/]", str(t["number"] or ""))
+        if t["tag"] is None and t["letters"] and re.fullmatch(r"[A-Z]{1,4}", t["letters"]) and len(nums) > 1 and all(re.fullmatch(r"\d{1,3}", x) for x in nums):
+            out.append({"letters": t["letters"], "numbers": nums, "service": TAG_SERVICE.get(t["letters"]) or (d["services"][0] if len(d["services"]) == 1 else None),
+                        "storey": list(_storey(d, t["at"][1]) or ()), "at": [round(v, 1) for v in t["at"]]})
+    return out
+
+
+def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
+    """The risers of one diagram: [{"tag", "letters", "runs", "why"}], every upright pipe that is the tag's."""
+    tags = [t for t in _tags_of(S, d) if t["tag"]]
     by: Dict[str, dict] = {}
     for t in tags:
-        g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None})
+        g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None, "on": []})
         g["at"].append(t["at"])
         k = _led(S, t, d)
         k = _by_side(S, t, d) if k is None else k
@@ -934,7 +950,14 @@ def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
         edge = list(g["runs"])
         while edge:
             k = edge.pop()
-            more = [u for down in (True, False) for u in [_step_aside(S, k, down)] if u is not None]
+            aside = {down: _step_aside(S, k, down) for down in (True, False)}
+            more = [u for u in aside.values() if u is not None]
+            for down, u in aside.items():                    # the drawn line leads from this pipe to one that has a tag of its own
+                if u is not None and u not in g["runs"] and len(first[u]) == 1:
+                    o = next(iter(first[u]))
+                    (up, low), k_up = ((g, o), k) if down else ((by[o], g["tag"]), u)
+                    if (k_up, low) not in up["on"]:
+                        up["on"].append((k_up, low))
             if not own:
                 for n in S.notes:
                     if k in n["runs"] and n.get("lines", 1) > 1:
@@ -982,6 +1005,14 @@ def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
         out["diagrams"].append(got)
         if not d["services"]:
             got["why"] = "its title does not say which pipes it draws"
+        together = _together(S, d)
+        if together:
+            got["together"] = together
+        lost = [{"read": t["read"], "services": [TAG_SERVICE[t["letters"]]] if t["letters"] in TAG_SERVICE else list(d["services"]), "at": [round(v, 1) for v in t["at"]]}
+                for t in _tags_of(S, d) if t["tag"] is None and re.fullmatch(r"[A-Z]{1,4}", t["letters"] or "") and "?" in str(t["number"] or "?")
+                and not any(math.dist(o["at"], t["at"]) <= 1.0 for o in together)]
+        if lost:                                             # a riser's circle whose number nobody could read: said, never dropped
+            got["unread_tags"] = lost
         for g in _groups(S, d):
             got["risers"] += _risers(S, d, g)
             at = [roof[p] for p in g["at"] if p in roof]
@@ -1029,7 +1060,7 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
         if s is None:
             continue
         rec = {"from": st[0], "to": st[1], "inches": n["inches"], "text": n["text"], "at": [round(v, 1) for v in n["box"]], "y": round(y, 1)}
-        (found if n["runs"] else doubt)[s].append(rec if n["runs"] else dict(rec, why=n["why"], corner=bool(n.get("corner"))))
+        (found if n["runs"] else doubt)[s].append(rec if n["runs"] else dict(rec, why=n["why"], corner=bool(n.get("corner")), pipe=[round(v, 1) for v in (S.up[ks[0]].at, S.up[ks[0]].lo, S.up[ks[0]].hi)]))
     out = []
     for s in sorted(set(found) | set(doubt) | {v for v in of.values() if v} | ({can[0]} if len(can) == 1 else set())):
         mine = [k for k in runs if of.get(k) == s] or [k for k in runs if of.get(k) is None]
@@ -1043,6 +1074,9 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
         marks = [i for n in S.notes for i in (n.get("mark") or ((),))[0]]
         joints = sorted({round(y, 1) for k in mine for y in S.joints(k, marks)} | {round(y, 1) for k in mine for y in (S.up[k].lo, S.up[k].hi)})
         out.append(dict(base, service=s, lines={f["floor"]: round(f["y"], 1) for f in d["floors"]}, joints=joints, sizes=sorted(found[s], key=lambda q: q["y"]), doubt=sorted(doubt[s], key=lambda q: q["y"]), passes=passes, why=None))
+        on = sorted({t for k, t in g["on"] if k in mine})
+        if on:                                               # the tags its pipe goes on under, lower down, after stepping aside
+            out[-1]["goes_on"] = on
     return out or [dict(base, service=None, sizes=[], doubt=[], passes=[], why="no size stands at its pipe")]
 
 
@@ -1165,7 +1199,7 @@ class Sizes:
         if near:
             z = near[0]
             return self._no(f"on {sheet} {' and '.join(map(Z.said, sorted(vals)))} stands at riser {tag} by the {N.said(floor)}, and {z['why']}", "; ".join(dict.fromkeys(z["text"] for z in near)), maybe=next(iter(vals)) if len(vals) == 1 else None,
-                            on=sheet, corner=len(vals) == 1 and all(z.get("corner") for z in near if z["inches"] in vals))
+                            on=sheet, corner=len(vals) == 1 and all(z.get("corner") for z in near if z["inches"] in vals), at=[tag, next(z["at"] for z in near if z["inches"] in vals)])
         return self._no(f"{sheet} draws riser {tag} and prints no size for the {service} pipe by the {N.said(floor)}")
 
 

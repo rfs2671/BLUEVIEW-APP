@@ -1,0 +1,200 @@
+"""WHICH PRINT ROUND A TAG, AND WHICH HEADS OF A SHEET, LEAVE A PRINTED TAG ONE THING ON THE PLAN.
+
+A tag printed as text proves one piece of equipment on the plan only when nothing near it says otherwise ("x 2", "2 REQ'D",
+"TO BE REMOVED", "BY OTHERS"), and only on a floor plan. What a drafter may write to say otherwise has no end, so the rule is
+the other way round, with closed lists: the print that belongs to a tag is harmless when EVERY word of it is known to be (a
+rating, a duct's size, a damper's letters, a room's or an apartment's name, another tag), and a head is a floor plan's when the
+one reader of titles reads its floors and every other word of it is known. Anything else takes the proof. That costs a
+question or an "at least", never a number.
+
+Pure: words in, answers out.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Iterable, List, Sequence, Tuple
+
+Box = Tuple[float, float, float, float]
+
+# ── a floor plan's title ───────────────────────────────────────────────────
+
+_TITLE_WORDS = frozenset("""FLOOR FLOORS FLR FL LEVEL LEVELS PLAN PLANS ROOF CELLAR SUBCELLAR BASEMENT PENTHOUSE MEZZANINE BULKHEAD HVAC MECHANICAL
+MECH PLUMBING DUCT DUCTS DUCTWORK PIPING VENTILATION HEATING COOLING EQUIPMENT PROPOSED NEW TYPICAL TYP AND TO THRU THROUGH FIRST SECOND THIRD
+FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH ELEVENTH TWELFTH""".split())
+
+
+def floor_title(title: Any) -> List[str]:
+    """The floors of a title that is a whole floor's plan and says nothing else ("2ND FLOOR HVAC PLAN", "5TH, 6TH, 7TH FLOOR");
+    [] for any other: a part or an enlarged plan, a demolition plan, a layout, a word nobody listed."""
+    from lib.plan_sheet_roles import more_floors, not_a_plan, title_levels
+    t = str(title or "").upper()
+    try:
+        levels = [str(x) for x in title_levels(t) or ()]
+        if not levels or not_a_plan(t) or more_floors(t):
+            return []
+    except Exception:
+        return []
+    for w in re.findall(r"[A-Z0-9']+|[^\sA-Z0-9']", t):
+        if w in _TITLE_WORDS or w in ",&-/.+:\u2013" or re.fullmatch(r"\d{1,2}(?:ST|ND|RD|TH)", w) or w.isdigit() and str(int(w)) in levels:
+            continue
+        return []
+    return levels
+
+
+_SYSTEMS = {"DUCT": "duct", "DUCTS": "duct", "DUCTWORK": "duct", "PIPING": "piping"}
+
+
+def system_of(title: Any) -> str:
+    """The one system a whole floor's plan is titled for ("duct", "piping"), or "": the title names none, or both, or is no
+    whole floor's. Only two plans of one floor for two systems are known to show the same floor twice; two alike titles may be
+    two wings or two buildings."""
+    got = {_SYSTEMS[w] for w in re.findall(r"[A-Z]+", str(title or "").upper()) if w in _SYSTEMS}
+    return got.pop() if len(got) == 1 and floor_title(title) else ""
+
+
+# ── print that says nothing about how many ─────────────────────────────────
+
+_NUM = r"\d+(?:[.,]\d+)?"
+_UNIT = r"(?:CFM|KW|VAC|HZ|PH|BTUH?|MBH|GPM|GPH|LBS|HP|KVA|MCA|MOCP|AMPS?|TONS?)"
+_RATING = re.compile(rf"^(?:{_NUM}{_UNIT}|\d{{2,}}[AVW]|\d{{3}}/\d/60)$")
+_RATED = re.compile(rf"^{_UNIT}$")
+_INCH = "[\"\u201d\u2033]"
+_SIZE = re.compile(rf"^(?:([1-9]\d{{0,2}}){_INCH}?[X\u00d7]([1-9]\d{{0,2}}){_INCH}?|\d{{1,2}}{_INCH}?[\u00d8\u00f8\u2300]|[\u00d8\u00f8\u2300]\d{{1,2}}{_INCH}?|"
+                   rf"\d{{1,3}}{_INCH}|\d{{1,3}}'-?\d{{0,2}}{_INCH}?)$")
+#: said of a duct whose size stands in the same line: the way it runs, and the floors it comes from
+_RUNS = re.compile(r"^(?:UP|DN|DOWN|\d{1,2}FL)$")
+_DAMPERS = frozenset("GD MD FD SD VD FSD".split())
+_ROOM_SHORT = frozenset("CL CLO CLOS WIC W.I.C KIT".split())
+_APT = re.compile(r"^#?\d{1,2}[A-WYZ]$")                    # ("2X" is a number of them)
+#: a room whose name may end in a bare number
+_NUMBERED = frozenset("BEDROOM BATHROOM BATH STAIR ELEVATOR".split())
+_SCALE = re.compile(rf"^SCALE\s*:?\s*[\d/ ]+{_INCH}\s*=\s*\d+'\s*-?\s*\d*{_INCH}?$")
+#: what stands in a circle: a drawing's number, a grid line's name
+_BUBBLE = re.compile(r"^(?:[A-Z]{1,2}|[A-Z]?\.?\d{1,2}(?:\.\d)?)$")
+
+
+def _is_size(w: str) -> bool:
+    m = _SIZE.match(w)
+    return bool(m) and (m.group(1) is None or min(int(m.group(1)), int(m.group(2))) >= 4)        # ("1X2" may be a number of them)
+
+
+def harmless(line: Any, tags: Iterable[str] = (), big: bool = False) -> bool:
+    """Every word of this line of print is known to say nothing about how many a tag stands for, or whether it is there.
+    `tags`: the sheet's own tags; `big`: the line is lettered larger than the tags (an apartment's name)."""
+    from lib.plan_areas import _NAME_ROOM_WORDS
+    ws = [w for w in (x.strip(",;:").rstrip(".") for x in str(line or "").upper().split()) if w]
+    tags, sized, before = set(tags), any(_is_size(w) for w in ws), ""
+    if not big and sum(len(_APT.findall(w)) for w in ws) > 1:
+        return False                                        # ("APT 2A 3A 4A" in small letters: one tag for three apartments)
+    for i, w in enumerate(ws):
+        room = [p for p in re.split(r"[/&-]", w) if p]
+        ok = (w in tags or w in _DAMPERS or _RATING.match(w) or _is_size(w)
+              or bool(_RATED.match(w)) and bool(re.fullmatch(_NUM, before))
+              or bool(re.fullmatch(_NUM, w)) and i + 1 < len(ws) and bool(_RATED.match(ws[i + 1]))
+              or sized and _RUNS.match(w)
+              or w in _ROOM_SHORT or bool(room) and all(p in _NAME_ROOM_WORDS and p != "WORK" for p in room)
+              or before in _NUMBERED and re.fullmatch(r"\d", w) or before == "room" and re.fullmatch(r"#\d{1,2}|[&/]", w)
+              or before in _NUMBERED and re.fullmatch(r"#\d{1,2}|[&/]", w)
+              or w == "APT" or w == "#" and before == "APT"
+              or _APT.match(w) and before in ("APT", "#", "apt")
+              or big and all(_APT.match(p) for p in w.split(",") if p))
+        if not ok:
+            return False
+        before = w if w in _NUMBERED else "room" if room and room[0] in _NAME_ROOM_WORDS else "apt" if _APT.match(w) or "," in w else w
+    return True
+
+
+def head_ok(line: Any, tags: Iterable[str] = ()) -> bool:
+    """A line in large letters that is no title of a drawing: a room's or an apartment's name, a scale, a number in a circle"""
+    t = re.sub(r"\s+", " ", str(line or "").upper()).strip()
+    return bool(_SCALE.match(t) or _BUBBLE.match(t)) or t in ("UP", "DN", "DOWN") or harmless(t, tags, big=True)
+
+
+# ── the lines of a sheet, and the ones that belong to a tag ────────────────
+
+def lines(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box]]:
+    """[(text, letter height, box)] of the sheet's words ((text, x0, top, x1, bottom, direction)), each way they are written:
+    a word is on another's line when it is lettered at its size, stands level with it and no further than a space or two off."""
+    turn = {"btt": lambda b: (-b[3], b[0], -b[1], b[2]), "ttb": lambda b: (b[1], -b[2], b[3], -b[0])}
+    by: dict = {}
+    for w in words:
+        b = tuple(float(v) for v in w[1:5])
+        d = str(w[5]) if len(w) > 5 else "ltr"
+        by.setdefault(d, []).append((turn[d](b) if d in turn else b, str(w[0]), b))
+    out: List[Tuple[str, float, Box]] = []
+    for ws in by.values():
+        rows: List[List[Any]] = []
+        for v, t, b in sorted(ws, key=lambda x: (x[0][0], x[0][1])):
+            h = max(v[3] - v[1], 0.1)
+            r = next((r for r in reversed(rows[-400:]) if -h <= v[0] - r[2][2] <= 1.2 * max(h, r[1]) and max(h, r[1]) <= 1.2 * min(h, r[1])
+                      and abs(v[1] - r[2][1]) + abs(v[3] - r[2][3]) <= 0.6 * h), None)
+            if r is None:
+                rows.append([t, h, v, b])
+            else:
+                r[0], r[2] = f"{r[0]} {t}", v
+                r[3] = (min(r[3][0], b[0]), min(r[3][1], b[1]), max(r[3][2], b[2]), max(r[3][3], b[3]))
+        out += [(r[0], r[1], r[3]) for r in rows]
+    return out
+
+
+#: print this near a tag (in the tag's text heights) belongs to it: level with it, or on the lines over and under it
+LEVEL_REACH, REACH = 3.0, 1.5
+#: ... and so does the next line under or over one that does
+NEXT_LINE = 0.9
+
+
+def _gaps(a: Box, b: Box, across: bool) -> Tuple[float, float]:
+    dx, dy = max(a[0] - b[2], b[0] - a[2]), max(a[1] - b[3], b[1] - a[3])
+    return (dx, dy) if across else (dy, dx)
+
+
+def belongs(tag: Box, others: Sequence[Tuple[str, float, Box]]) -> List[Tuple[str, float, Box]]:
+    """the lines of print that belong to the tag at `tag`; `others`: the sheet's lines, the tags left out"""
+    across = tag[2] - tag[0] >= tag[3] - tag[1]
+    h = max(0.1, min(tag[2] - tag[0], tag[3] - tag[1]))
+    near = [ln for ln in others if max(_gaps(tag, ln[2], True)) <= 12 * h]
+    got = []
+    for ln in near:
+        along, off = _gaps(tag, ln[2], across)
+        if along <= REACH * h and off <= REACH * h or along <= LEVEL_REACH * h and off <= -0.3 * h:
+            got.append(ln)
+    i = 0
+    while i < len(got):
+        for ln in near:
+            along, off = _gaps(got[i][2], ln[2], across)
+            if not any(ln is g for g in got) and along <= 0 and off <= NEXT_LINE * min(ln[1], got[i][1]) and ln[1] <= 1.2 * h:
+                got.append(ln)
+        i += 1
+    return got
+
+
+# ── what a sheet's notes say of its equipment ──────────────────────────────
+
+#: things a tag may stand for, as a note calls them
+_THINGS = re.compile(r"\b(?:UNITS?|HEATERS?|EQUIPMENT|FANS?|CONDENSERS?|CONDITIONERS?|HANDLERS?|PUMPS?|BOILERS?|FURNACES?)\b")
+#: said of them, their tags are not one new thing each
+_NOT_ONE = re.compile(r"\bEXISTING\b|\bEXIST\b|\(E\)|\bNOT NEW\b|\bRE-?USED?\b|\bREMOVED?\b|\bRELOCATED?\b|\bFUTURE\b|\bBY OTHERS\b|\bNOT IN CONTRACT\b|"
+                      r"\bTYP(?:ICAL)? (?:OF|FOR)\b|\bREPRESENTS?\b")
+
+
+def _sentences(rows: Sequence[Tuple[str, float, Box]]) -> List[str]:
+    """the sentences of a sheet's print, a note that goes on over several lines read as one"""
+    left = sorted((r for r in rows if r[2][2] - r[2][0] >= r[2][3] - r[2][1]), key=lambda r: (r[2][1], r[2][0]))
+    notes: List[List[Any]] = []
+    for t, h, b in left:
+        n = next((n for n in reversed(notes[-200:]) if -0.5 * h <= b[1] - n[2][3] <= 1.2 * h and abs(b[0] - n[2][0]) <= 4 * h
+                  and max(h, n[1]) <= 1.2 * min(h, n[1]) and not re.match(r"\s*\(?(?:\d{1,2}|[A-Z])[.)]", t)), None)
+        if n is None:
+            notes.append([t, h, b])
+        else:
+            n[0], n[2] = f"{n[0]} {t}", b
+    return [x for n in notes for x in re.split(r"[.;]\s+", re.sub(r"\bTYP\.", "TYP", re.sub(r"\s+", " ", n[0].upper()))) if x]
+
+
+def note_against(rows: Sequence[Tuple[str, float, Box]], tags: Iterable[str]) -> str:
+    """The sentence of the sheet's notes that says its equipment is existing, not new, by others or typical of several, "" for
+    none: a word of the closed list in one sentence with one of the sheet's tags, a tag's letters, or what such things are called"""
+    kinds = {re.match(r"[A-Z]+", t).group(0) for t in tags if re.match(r"[A-Z]{2,}", t)}
+    named = re.compile(r"(?<![A-Z0-9])(?:" + "|".join(sorted(map(re.escape, set(tags) | kinds | {k + "S" for k in kinds}), key=len, reverse=True))
+                       + r")(?![A-Z0-9])") if kinds else None
+    return next((x for x in _sentences(rows) if _NOT_ONE.search(x) and (_THINGS.search(x) or named and named.search(x))), "")

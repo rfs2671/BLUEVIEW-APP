@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, ActivityIndicator, Linking } from 'react-native';
+import { View, StyleSheet, ActivityIndicator, BackHandler, Linking } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Box } from 'lucide-react-native';
 import Text from './PlanText';
@@ -7,7 +7,7 @@ import { getStoredUser, getToken } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import { PlanButton, IconTile, useWash } from './PlanUI';
-import { NEEDS_SIGN_IN, WEB_ORIGIN, buildingUrl, isOurs, isSignIn, startScript } from '../utils/buildingInApp';
+import { NEEDS_SIGN_IN, WALKING, WEB_ORIGIN, buildingUrl, isOurs, isSignIn, startScript } from '../utils/buildingInApp';
 
 /**
  * THE 3D BUILDING IN THE PHONE APP. A phone draws it in the web view the app already ships for its drawings: the page is LeveLog's
@@ -29,9 +29,17 @@ export default function ModelViewer({ projectId, set, level }) {
   const [turn, setTurn] = useState(0);
   const up = useRef(false);
   const web = useRef(null);
+  const [walking, setWalking] = useState(false);      // somebody is inside the building
+  // The phone's Back leaves the walk first; the building's own page is closed by the next one (plan-tools.jsx). Asked last, answered first.
+  useEffect(() => {
+    if (!walking) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (!web.current) return false; web.current.goBack(); return true; });
+    return () => sub.remove();
+  }, [walking]);
   useEffect(() => {
     let live = true;
     up.current = false;
+    setWalking(false);
     setState('opening');
     Promise.all([getToken(), getStoredUser()]).then(([token, user]) => {
       if (!live) return;
@@ -45,12 +53,13 @@ export default function ModelViewer({ projectId, set, level }) {
   // The floor it opens on; after that the floor buttons in the page are the person's own.
   const url = useMemo(() => buildingUrl(projectId, { set, level }), [projectId, set, level]);
   const before = useMemo(() => (who ? startScript({ ...who, dark: isDark }) : ''), [who, isDark]);
-  const fail = useCallback(() => setState('failed'), []);
+  const fail = useCallback(() => { setWalking(false); setState('failed'); }, []);
   const onMessage = useCallback((e) => {
     let m = null;
     try { m = JSON.parse(e.nativeEvent.data); } catch (_e) { return; }
     if (!m || !isOurs(e.nativeEvent.url)) return;
     if (m.type === 'building-page') { up.current = true; setState('up'); }
+    if (m.type === WALKING) setWalking(!!m.on);
     if (m.type === NEEDS_SIGN_IN && web.current) web.current.injectJavaScript(before);      // startScript looks at the address itself
   }, [before]);
   const may = useCallback((r) => {

@@ -4,7 +4,7 @@ import Text from './PlanText';
 import { useTheme } from '../context/ThemeContext';
 import { PlanButton } from './PlanUI';
 import { spacing } from '../styles/theme';
-import { tapFraction, tapPosition, nextZoom, ZOOM_LEVELS } from '../utils/planQuestions';
+import { tapFraction, tapPosition, nextZoom, tapZoom, ZOOM_LEVELS } from '../utils/planQuestions';
 
 // The drawing picture with big round markers where a person tapped "a wall is missing here". A tap on the picture adds a
 // marker; a tap on a marker takes it away (the parent's `onTap` decides which, see toggleTap). Markers are 48pt.
@@ -18,10 +18,11 @@ export default function TapPicture({ zoom, ...rest }) {
   return zoom ? <ZoomTap start={zoom} {...rest} /> : <TapArea {...rest} />;
 }
 
-function ZoomTap({ start, uri, width, height, taps, onTap, maxHeight, label }) {
+function ZoomTap({ start, ring, uri, width, height, taps, onTap, maxHeight, label }) {
   const { colors } = useTheme();
-  const [zoom, setZoom] = useState(start);
   const [w, setW] = useState(0);
+  const [picked, setZoom] = useState(0);
+  const zoom = picked || tapZoom(start, w, ring);        // `ring`: the smallest ring's share of the picture's width
   const ratio = width && height ? width / height : 900 / 625;
   const inner = Math.round(w * zoom);
   const boxH = Math.round(Math.min(maxHeight || 480, inner / ratio || maxHeight || 480));

@@ -27,7 +27,7 @@ import { freezeIfImmediate } from '../../src/utils/logbookTiming';
 import { finalizeErrorCode, clearFinalizeError, recordFinalizeError } from '../../src/utils/draftSync';
 // The app-wide OFFLINE discriminator — "offline" has to mean what it means
 // everywhere else: no response at all.
-import { isOfflineError } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal } from '../../src/utils/offlineState';
 import LogbookStepper from '../../src/components/logbookStepper/LogbookStepper';
 import { buildStepperStyles } from '../../src/components/logbookStepper/styles';
 import { Card, ChipBase, StepHeaderBase } from '../../src/components/logbookStepper/primitives';
@@ -385,7 +385,7 @@ export default function ExcavationMonitoringLog() {
       // refused, and leave nothing pending for the drain to retry.
       const offline = isOfflineError(pushErr);
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
       if (refused && submitStatus === 'submitted') {
         const code = finalizeErrorCode(pushErr);
         console.warn('Excavation log REFUSED by the server:', status, code);

@@ -160,7 +160,8 @@ class TheListIsScopedAtTheQuery(unittest.TestCase):
         src = (BACKEND / "server.py").read_text(encoding="utf-8-sig")
         i = src.index("async def get_site_devices")
         body = src[i:src.index("@api_router", i)]
-        self.assertIn('{"password": 0}', body)
+        self.assertIn('dict(_NO_SECRETS)', body)
+        self.assertEqual(server._NO_SECRETS["password"], 0)
 
     def test_the_project_lookup_no_longer_decides_visibility(self):
         """It resolves a display name and nothing else. Read as CODE: the
