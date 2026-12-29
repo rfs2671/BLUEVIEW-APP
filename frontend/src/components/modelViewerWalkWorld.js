@@ -5,7 +5,7 @@
  *   walls are solid   a person is a round thing nine inches about its middle; it slides along what it touches (moveBy)
  *   doors             the wall is open where the plan has a door or a gap; a door leaf never stops anybody
  *   floors            a floor's slab reaches as far as its own walls and those of the floor under it (modelViewerWalkGrid.js)
- *   stairs            only those the model carries, as steps (modelViewerWalkStairs.js); a stair that is only a printed name is a place
+ *   stairs            only those the model carries, as steps, the way up that the plans print (modelViewerWalkStairs.js); a stair that is only a printed name is a place
  *   a missing door    is never made up: throughWall() says where the other side is, for a person who asks for it
  * A floor is worked out the first time it is needed (`floorAt`): one storey costs little, a tower of them all at once would not.
  */
@@ -89,7 +89,7 @@ export function makeWorld(parts, levels, names = []) {
   });
   const world = { grid, storeys, stairs: [], places: [], floors: levels.map(() => null), names, own };
 
-  // ── the stairs, the same way up on every floor ─────────────────────────────────────────────────────────────────────────
+  // ── the stairs: the way up as printed, else the same way on every floor ─────────────────────────────────────────────────────────────────────────
   const treads = new Map();
   for (const p of parts) if (p.style === 'stair treads' && p.extras.stair_no != null) treads.set(`${p.lvl}|${p.extras.stair_no}`, patchesOf(p));
   const shafts = [];
@@ -100,44 +100,53 @@ export function makeWorld(parts, levels, names = []) {
     if (lo == null || hi == null || !(storeys[hi].base > storeys[lo].base + 2)) continue;
     const no = x.stair_no == null ? shafts.length + 1 : Number(x.stair_no);
     const outline = x.outline_read === true || (x.outline_read == null && treads.has(`${p.lvl}|${x.stair_no}`));
-    shafts.push({ no, lo, hi, outline, rects: outline ? patchesOf(p) : [], lines: treads.get(`${p.lvl}|${x.stair_no}`) || [], x: (p.box.min.x + p.box.max.x) / 2, z: (p.box.min.z + p.box.max.z) / 2 });
+    shafts.push({ no, lo, hi, outline, rects: outline ? patchesOf(p) : [], lines: treads.get(`${p.lvl}|${x.stair_no}`) || [], up: Array.isArray(x.way_up) ? x.way_up : null, x: (p.box.min.x + p.box.max.x) / 2, z: (p.box.min.z + p.box.max.z) / 2 });
   }
   world.shafts = shafts;
+  const make = (s, flip, said) => makeRun(s.rects, s.lines, storeys[s.lo].base, storeys[s.hi].base, flip, said);
   const say = [];
   for (const no of [...new Set(shafts.map((s) => s.no))]) {
     const mine = shafts.filter((s) => s.no === no).sort((a, b) => a.lo - b.lo);
     const drawn = [];
     let lead = null;
     for (const s of mine) {
-      const run = s.outline && grid && s.rects.every(square) ? makeRun(s.rects, s.lines, storeys[s.lo].base, storeys[s.hi].base) : null;
+      const run = s.outline && grid && s.rects.every(square) ? make(s, false) : null;
       if (!run) { world.places.push({ no, lo: s.lo, hi: s.hi, x: s.x, z: s.z }); continue; }
       // every storey of one stair is told from the same end, whichever way its flights came out of the file
       const e = run.ends;
       if (!lead) lead = e;
       const as = Math.hypot(e[0].x - lead[0].x, e[0].z - lead[0].z) + Math.hypot(e[1].x - lead[1].x, e[1].z - lead[1].z);
       const other = Math.hypot(e[1].x - lead[0].x, e[1].z - lead[0].z) + Math.hypot(e[0].x - lead[1].x, e[0].z - lead[1].z);
-      drawn.push({ s, turned: other < as - 0.01, run });
+      drawn.push({ s, turned: other < as - 0.01, run, read: s.up && s.up.length ? make(s, false, s.up) : null });
     }
-    if (drawn.length) say.push({ no, drawn, lead });
+    if (!drawn.length) continue;
+    // printed on one storey at least, and nowhere the other way: the stair goes so on the storeys that print nothing too
+    const told = drawn.filter((d) => d.read);
+    for (const d of drawn) if (!d.read) {
+      const all = told.map((t) => make(d.s, false, t.s.up));
+      d.like = all.length && all.every((r) => r && Math.hypot(r.ends[0].x - all[0].ends[0].x, r.ends[0].z - all[0].ends[0].z) < 1.5) ? all[0] : null;
+    }
+    say.push({ no, drawn, lead, known: drawn.find((d) => d.read || d.like) });
   }
-  const runOf = (d, flip) => makeRun(d.s.rects, d.s.lines, storeys[d.s.lo].base, storeys[d.s.hi].base, d.turned !== flip);
+  say.sort((a, b) => Number(!!b.known) - Number(!!a.known) || a.no - b.no);      // what was read comes first: its neighbour is set by it
+  const runOf = (d, flip) => make(d.s, d.turned !== flip);
   const set = [];
   for (const q of say) {
     const score = [false, true].map((flip) => q.drawn.reduce((n, d) => {
       const e = d.turned !== flip ? [d.run.ends[1], d.run.ends[0]] : d.run.ends;
-      return n + openBefore(world, d.s.lo, e[0]) + openBefore(world, d.s.hi, e[1]);
+      return n + openBefore(world, d.s.lo, e[0]) + openBefore(world, d.s.hi, e[1]) - (d.read || d.like ? 0 : 2 * wallAcross(world, d.s.lo, runOf(d, flip)));
     }, 0));
     let flip = score[1] > score[0] + 0.2;
-    if (Math.abs(score[1] - score[0]) <= 0.2) {
+    if (!q.known && Math.abs(score[1] - score[0]) <= 0.2) {
       // Nothing says which way: two stairs side by side go opposite ways, so one leads on into the other; a lone one goes away from the corner.
       const dir = (f) => { const [a, b] = f ? [q.lead[1], q.lead[0]] : q.lead; return [b.x - a.x, b.z - a.z]; };
       const by = set.find((o) => Math.hypot(o.mx - (q.lead[0].x + q.lead[1].x) / 2, o.mz - (q.lead[0].z + q.lead[1].z) / 2) < 12);
       const d = dir(false);
       flip = by ? d[0] * by.dx + d[1] * by.dz > 0 : d[0] + d[1] < -1e-6;
     }
-    const [a, b] = flip ? [q.lead[1], q.lead[0]] : q.lead;
+    const [a, b] = q.known ? (q.known.read || q.known.like).ends : flip ? [q.lead[1], q.lead[0]] : q.lead;
     set.push({ mx: (a.x + b.x) / 2, mz: (a.z + b.z) / 2, dx: b.x - a.x, dz: b.z - a.z });
-    for (const d of q.drawn) world.stairs.push({ no: q.no, lo: d.s.lo, hi: d.s.hi, id: world.stairs.length, ...runOf(d, flip) });
+    for (const d of q.drawn) world.stairs.push({ no: q.no, lo: d.s.lo, hi: d.s.hi, id: world.stairs.length, read: !!d.read, ...(d.read || d.like || runOf(d, flip)) });
   }
   return world;
 }
@@ -177,6 +186,18 @@ function openBefore(world, i, end) {
     best += Math.min(1, d / BODY_FT) / 3;
   }
   return best;
+}
+
+/** 1 when a wall of the floor stands across the foot of a stair (nobody could step onto it), else 0. Walls under its high end are no hindrance. */
+function wallAcross(world, i, run) {
+  const { way } = run; const tris = world.bare.get(i); const o = { x: 0, z: 0 };
+  for (let k = 0; k < way.s.length && way.y[k] < run.y0 + 3; k += 2) {
+    for (let t = 0; t < tris.length; t += 6) {
+      if (Math.min(tris[t], tris[t + 2], tris[t + 4]) > way.x[k] + 1 || Math.max(tris[t], tris[t + 2], tris[t + 4]) < way.x[k] - 1) continue;
+      if (toTriangle(way.x[k], way.z[k], tris, t, o) < 0.04) return 1;
+    }
+  }
+  return 0;
 }
 
 // ── a floor, made ready ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -418,7 +439,8 @@ export function wayOn(world, f, x, z, tx, tz) {
   if (!a || !b) return null;
   const w = wayTo(world.grid, f.free, f.far, a.cell, b.cell);
   if (!w) return null;
-  return { ...w, short: w.short || Math.hypot(b.x - tx, b.z - tz) > 3 };
+  const off = Math.hypot(b.x - tx, b.z - tz);
+  return { ...w, short: w.short || off > 3 || (off > 0.5 && !sees(world, f, b.x, b.z, tx, tz)) };      // two feet away behind a wall is not there
 }
 
 /** Whether no wall stands between two spots. (An open door may.) */

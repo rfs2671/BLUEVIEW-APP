@@ -232,7 +232,7 @@ export default function ModelViewerWalk({ lend, lib, calm, onLeave }) {
         </View>
       ) : null}
 
-      {open === 'about' ? <View style={[styles.about, card]} accessibilityLiveRegion="polite"><Text style={[styles.say, { color: ink }]}>{WALK_WORDS.truth}</Text></View> : null}
+      {open === 'about' ? <View style={[styles.about, card]} accessibilityLiveRegion="polite"><Text style={[styles.say, { color: ink }]}>{WALK_WORDS.truth}{world && world.stairs.some((q) => !q.read) ? ` ${WALK_WORDS.wayUnread}` : ''}</Text></View> : null}
 
       {open === 'floors' && ready ? (
         <View style={[styles.list, card]}>
