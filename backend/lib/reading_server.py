@@ -6,6 +6,7 @@ ONE SETTING, read here and nowhere else: the environment variable PLAN_READING.
     "off"           the web server queues readings and shows how far they are, and never reads.
     "reader"        a server that ONLY reads: it takes readings from the same queue, answers one health address, and
                     starts none of the web app's jobs (no scheduler, WhatsApp, reminder, billing or mail).
+    any other word  the server does not start: a misspelt "reader" would be a second whole web app.
 
 Everything in this file is used in "off" and "reader" only. With the setting unset no line here writes or decides anything.
 
@@ -35,6 +36,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from pymongo.errors import DuplicateKeyError
+
+from lib import page_clock
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +71,16 @@ SERVICE_LEASE_SECONDS = 300
 READING_SECONDS = 65 * 60
 
 
+class NotKnown(RuntimeError):
+    """PLAN_READING says something else than its three words."""
+
+
 def mode() -> str:
     said = os.environ.get(SETTING, "").strip().lower()
-    return said if said in (OFF, READER) else WEB
+    if said not in ("", WEB, OFF, READER):
+        raise NotKnown(f"{SETTING} is {said!r}, and that is not known. It must be web, off or reader, or not be there at all. "
+                       "This server does not start until it is put right.")
+    return said or WEB
 
 
 def is_reader() -> bool:
@@ -82,10 +92,13 @@ def web_reads() -> bool:
     return mode() == WEB
 
 
+def may_read(ready) -> bool:
+    """Whether this server takes anything to read. `ready()`: (all is there, what is missing). A READER WITHOUT ITS STORAGE, ITS
+    KEY OR PDFTOPPM TAKES NOTHING: it would fail one reading after the other that another one can do."""
+    return web_reads() or (is_reader() and bool(ready()[0]))
+
+
 def describe() -> str:
-    said = os.environ.get(SETTING, "").strip()
-    if said and said.lower() not in (WEB, OFF, READER):
-        return f"{SETTING}={said!r} IS NOT KNOWN (web, off or reader): this server works as \"web\""
     return {WEB: "this server answers people and reads drawings",
             OFF: "this server never reads drawings: another one does",
             READER: "this server only reads drawings"}[mode()]
@@ -165,6 +178,8 @@ class Both:
     async def __aexit__(self, *exc):
         try:
             await let_go(self.db, self.name, self.owner)
+        except Exception as e:                      # what was done under it is done; it frees itself after HOLD seconds
+            logger.warning("%s was not given back: %r", self.name, e)
         finally:
             self.local.release()
 
@@ -222,8 +237,19 @@ async def say_gone(db, owner: str) -> None:
 
 
 async def there(db) -> List[dict]:
-    """The readers heard of lately."""
-    return await db[READERS].find({"at": {"$gt": _now() - timedelta(seconds=GONE_SECONDS)}}).to_list(200)
+    """The readers heard of lately, that can read."""
+    return await db[READERS].find({"at": {"$gt": _now() - timedelta(seconds=GONE_SECONDS)}, "ready": {"$ne": False}}).to_list(200)
+
+
+async def left_behind(db, job: dict) -> bool:
+    """A run or a file that says "running", whose server is gone, with no reader there to take it again. (With one there it
+    is taken again in a moment.) Never on a web server that reads: it does that itself."""
+    if web_reads() or job.get("status") != "running":
+        return False
+    until = job.get("lease_until")
+    if not isinstance(until, datetime) or (until if until.tzinfo else until.replace(tzinfo=timezone.utc)) >= _now():
+        return False
+    return not await there(db)
 
 
 async def places(db) -> int:
@@ -287,8 +313,10 @@ async def service_place(db, service: str = "service", look: float = 0.5):
                 await asyncio.sleep(look)
     except Exception as e:
         logger.warning("the calls of the other readers are not known: %r", e)
+    stood = time.monotonic() - began
+    page_clock.paused(stood)            # nor is it the page's own time, from which the time left is told
     try:
-        yield time.monotonic() - began
+        yield stood
     finally:
         if mine is not None:
             try:
@@ -381,7 +409,8 @@ _LAST_BEAT: Dict[str, float] = {}
 async def beat_once(s) -> None:
     """Say that this reader is there, and how far its readings are: the screens ask a server that does not know."""
     owner = s._RUN_OWNER
-    await say_here(s.db, owner, commit=s._code_sha())
+    ready, why = s._plan_index_ready()
+    await say_here(s.db, owner, commit=s._code_sha(), ready=ready, **({} if ready else {"cannot_read": _missing(why)}))
     _LAST_BEAT[owner] = time.monotonic()
     await s.db[READERS].delete_many({"at": {"$lt": _now() - timedelta(days=1)}})        # left by readers that died
     for pid in list(s._GLYPH_PASS_RUNNING):
@@ -419,14 +448,25 @@ async def leads(db, owner: str) -> bool:
     return web_reads() or await hold(db, "lock:lead", owner, LEAD_SECONDS)
 
 
+#: THE READER'S OWN HEALTH ADDRESS, and not the web app's. /api/health, which a web service is checked on, says 503 on a
+#: reader: a web service that was given PLAN_READING=reader by mistake is then not put in the place of the one that works
+HEALTH = "/reader/health"
+WEB_HEALTH = ("/api/health", "/health")
+
+
+def _missing(why: str) -> str:
+    """What is missing, by name: no path, no value."""
+    return re.sub(r"\(.*?\)", "", why).strip()
+
+
 def health(s) -> Tuple[int, dict]:
     said = _LAST_BEAT.get(s._RUN_OWNER)
     ready, why = s._plan_index_ready()
     up = said is not None and time.monotonic() - said <= 5 * GONE_SECONDS
-    return (200 if up else 503), {
-        "status": "healthy" if up and ready else "degraded" if up else "starting", "mode": READER,
+    return (200 if up and ready else 503), {
+        "status": "cannot read" if not ready else "healthy" if up else "starting", "mode": READER,
         "reading": reading_now(s._RUN_OWNER), "places": places_here(), "commit": s._code_sha(),
-        **({} if ready else {"cannot_read_sheets": re.sub(r"\(.*\)", "", why).strip()})}
+        **({} if ready else {"cannot_read": _missing(why)})}
 
 
 def make_app(s):
@@ -447,8 +487,13 @@ def make_app(s):
     async def say():
         code, body = health(s)
         return JSONResponse(body, status_code=code)
-    for path in ("/api/health", "/health"):
-        app.add_api_route(path, say, methods=["GET", "HEAD"])
+
+    async def not_the_app():
+        return JSONResponse({"status": "not the web app", "mode": READER, "message": f"This server only reads drawings "
+                             f"({SETTING}=reader). Its own health address is {HEALTH}."}, status_code=503)
+    app.add_api_route(HEALTH, say, methods=["GET", "HEAD"])
+    for path in WEB_HEALTH:
+        app.add_api_route(path, not_the_app, methods=["GET", "HEAD"])
     return app
 
 
@@ -459,7 +504,10 @@ async def start(s) -> List[asyncio.Task]:
     s._r2_client = s._get_r2_client()
     s.POPPLER_OK, s.POPPLER_DETAIL = await asyncio.to_thread(s._check_poppler)
     if not s.POPPLER_OK:
-        logger.error("POPPLER CHECK: FAILED: %s. Sheets wait.", s.POPPLER_DETAIL)
+        logger.error("POPPLER CHECK: FAILED: %s", s.POPPLER_DETAIL)
+    ready, why = s._plan_index_ready()
+    if not ready:
+        logger.error("THIS READER CANNOT READ AND TAKES NOTHING: %s", why)
     try:                                # the first word before the work, so that a health check is not told "starting" for long
         await beat_once(s)
     except Exception as e:
@@ -520,11 +568,22 @@ class OffWatch:
             await s._warm_takeoff_summary(job["project_id"])
             await s._warm_model3d(job["project_id"])
 
+    async def _waits(self) -> bool:
+        """Anything a reader would take now: in line, or left behind by one that is gone."""
+        db, now = self.s.db, _now()
+        left = {"status": "running", "lease_until": {"$lt": now}}
+        looks = [("plan_run_queue", [{"status": "queued"}, left]),
+                 ("plan_index_jobs", [{"status": "queued", "not_before": None}, {"status": "queued", "not_before": {"$lte": now}}, left])]
+        if not self.s.SHEET_TILES_OFF:
+            looks.append((self.s.sheet_pipeline.JOBS, [{"status": "queued"}, left]))
+        for where, either in looks:
+            if await db[where].find_one({"$or": either}, {"_id": 1}):
+                return True
+        return False
+
     async def _anybody_there(self) -> None:
         db = self.s.db
-        waits = await db["plan_run_queue"].find_one({"status": "queued"}, {"_id": 1}) or await db["plan_index_jobs"].find_one(
-            {"status": "queued", "not_before": None}, {"_id": 1})
-        if not waits or await there(db):
+        if not await self._waits() or await there(db):
             self.alone = None
             return
         self.alone = self.alone or time.monotonic()

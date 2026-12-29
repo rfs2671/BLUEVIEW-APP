@@ -293,6 +293,9 @@ def _now_words(sit: dict, est: dict, now: Optional[datetime] = None) -> Tuple[Op
                 detail = f"{min(int((st.get('done') or {}).get(stage) or 0), n)} of {_n(n, 'sheet', 'sheets')}"
             detail = PLAN_WORDS[stage] + (f": {detail}" if detail else "")
         return key, WORDS[key], detail
+    if sit.get("nobody") and (idx["open"] or not up["sending"]) and (idx["open"] or rd.get("state") == "queued" or q.get("state") == "running"):
+        from lib import reading_server
+        return "sheets" if idx["open"] else "plans" if rd.get("state") == "queued" else "questions", "Waiting for our turn", reading_server.NOBODY_READS
     if q.get("state") == "running":
         n = int(q.get("pages") or 0)
         return "questions", WORDS["questions"], f"{min(int(q.get('done') or 0), n)} of {_n(n, 'page', 'pages')} looked at" if n else ""
@@ -398,6 +401,8 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
     """(view, fields of the run to keep). `sit` is gather()'s."""
     facts = sit["facts"]
     est = plan_eta.estimate(facts)
+    if sit.get("nobody"):                   # nobody can say when it goes on
+        est = dict(est, no_end=True)
     # A FILE THAT CAME IS NOT MISSING: what was said of it goes
     away = f"missing:{'|'.join(sorted(sit['upload']['missing']))}"[:200]
     notes: List[dict] = [dict(n) for n in run.get("notes") or [] if not n["key"].startswith("missing:") or n["key"] == away]
@@ -460,7 +465,7 @@ def look(run: dict, sit: dict, now: datetime) -> Tuple[dict, dict]:
     promise = None if held else {"from": _iso(start), "to": _iso(end), "base": base}
 
     key, words, detail = _now_words(sit, est, now)
-    busy = _busy_words(est, sit["index"], now) if no_end else ""
+    busy = _busy_words(est, sit["index"], now) if no_end and not sit.get("nobody") else ""
     if busy not in detail:                  # the floor plans are read while the sheets of a later drawing wait
         detail = f"{detail}. {busy}" if detail else busy
     by_step: Dict[str, List[plan_eta.Piece]] = {}
@@ -895,12 +900,14 @@ def _twins(jobs: List[dict], clocks: Dict[str, dict], older: Dict[str, dict], ke
 
 async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: Optional[dict] = None,
                  question_pages=None, paces: Optional[dict] = None, workers: int = 1, readings_at_once: int = 1,
-                 service: Optional[dict] = None, set_units=None, reading_left=None, without_at=None, readers: int = 0) -> dict:
+                 service: Optional[dict] = None, set_units=None, reading_left=None, without_at=None, readers: int = 0,
+                 nobody: bool = False) -> dict:
     """Everything look() needs, read from the queues and the page clocks. `service`: page_clock.SERVICE.said(), the
     reading service while it turns everybody away. `set_units()`: {file id: what the floor-plan reading works on in it}
     of the sheets already read. `reading_left(queue row)`: (seconds, variance) left of another job's reading. `without_at(since)`: when the work
     goes on without the sheets that were not answered since then. `readers`: how many readings all reading servers take
-    together, where others than the web server read (lib.reading_server); 0 where it reads itself."""
+    together, where others than the web server read (lib.reading_server); 0 where it reads itself. `nobody`: they should, and
+    none of them is there."""
     from lib import page_budget, page_clock
     pid, company_id = str(project_id), str(run.get("company_id") or "")
     opened = _when(run.get("opened_at")) or now
@@ -1051,6 +1058,11 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
         rows.append((str(r.get("name") or ""), {"pages": n, "mb": sum(w[0] for w in weight) or n * plan_eta.MB_A_PAGE}, fid, older[fid].get("hash")))
     q_rows = await db["plan_run_queue"].find({"status": {"$in": ["queued", "running"]}, "kind": "read"}).to_list(200)
     mine = await db["plan_run_queue"].find_one({"_id": f"read:{pid}"}) or {}
+    # (a server of before may still be at work on it)
+    at_work = lambda j: j.get("status") == "running" and (_when(j.get("lease_until")) or now) > now   # noqa: E731
+    nobody = nobody and not any(at_work(j) for j in jobs + [mine])
+    if nobody and mine.get("status") == "running":      # left behind by a reader that is gone
+        mine = dict(mine, status="queued")
 
     async def units() -> Dict[str, Any]:
         known: Dict[str, dict] = {}
@@ -1165,5 +1177,5 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
     for name in unread:
         events.append((f"unread:{name}", f"{name} could not be read. The work goes on with the other drawings."))
     return {"facts": facts, "names": names, "there": there, "keys": keys, "events": events, "limit_until": limit_until, "upload": upload,
-            "held": held, "never_came": list(never_came(run).values()), "emptied": emptied, "files_here": sum(1 for r in kept.values() if not r.get("is_deleted")),
+            "nobody": nobody, "held": held, "never_came": list(never_came(run).values()), "emptied": emptied, "files_here": sum(1 for r in kept.values() if not r.get("is_deleted")),
             "index": index, "outcome": outcome, "unread": unread, "file_ids": [str(j["_id"]) for j in jobs]}

@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import day_clock
 import plan_run_harness as H
 from plan_run_harness import server
 from test_plan_runs_queue import _Case, _world
@@ -29,9 +30,15 @@ from lib import page_clock, plan_set_run, reading_server as R, run_queue as Q
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-def setting(value=None, **more):
-    env = {R.SETTING: value or "", **{k: str(v) for k, v in more.items()}}
-    return patch.dict(os.environ, env)
+@contextlib.contextmanager
+def setting(value=None, ready=True, **more):
+    """PLAN_READING, and a reader that has its keys, its storage and pdftoppm (`ready`; False: as this machine is)."""
+    with patch.dict(os.environ, {R.SETTING: value or "", **{k: str(v) for k, v in more.items()}}):
+        if value != "reader" or not ready:
+            yield
+        else:
+            with patch.object(server, "_plan_index_ready", lambda: (True, "")):
+                yield
 
 
 async def yes(_job):
@@ -62,12 +69,23 @@ def run(go):
 
 class TheSetting(unittest.TestCase):
 
-    def test_three_values_and_everything_else_is_as_it_was(self):
-        for said, want in ((None, "web"), ("", "web"), ("web", "web"), ("off", "off"), (" Reader ", "reader"), ("raeder", "web")):
+    def test_three_values_and_unset_is_as_it_was(self):
+        for said, want in ((None, "web"), ("", "web"), ("  ", "web"), ("web", "web"), ("off", "off"), (" Reader ", "reader")):
             with setting(said):
                 self.assertEqual(R.mode(), want, said)
-        with setting("raeder"):
-            self.assertIn("IS NOT KNOWN", R.describe())
+
+    def test_a_word_that_is_not_known_does_not_start(self):
+        """A misspelt "reader" was a second whole web app, with its reminders and messages."""
+        with setting("raeder"), self.assertRaises(R.NotKnown) as got:
+            R.mode()
+        for word in ("PLAN_READING", "raeder", "web, off or reader"):
+            self.assertIn(word, str(got.exception))
+        env = {**os.environ, R.SETTING: "raeder", "QWEN_API_KEY": "", "PYTHONUTF8": "1"}
+        out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, '.')\nimport server\nprint('STARTED')"],
+                             cwd=BACKEND, env=env, capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("STARTED", out.stdout)
+        self.assertIn("web, off or reader", out.stderr.strip().splitlines()[-1], "the last line of the log says what to do")
 
     def test_it_is_read_in_one_place(self):
         for path in [BACKEND / "server.py", *(BACKEND / "lib").glob("*.py")]:
@@ -206,17 +224,19 @@ class WhatTheReaderStarts(unittest.TestCase):
                     names = {t.get_name() for t in asyncio.all_tasks() if t is not me}
                     rows = [r["_id"] for r in db[R.READERS].docs]
                     async with H.httpx.AsyncClient(transport=H.httpx.ASGITransport(app=app), base_url="http://t") as c:
-                        got = [(await c.get(p)).status_code for p in ("/api/health", "/health", "/api/projects", "/api/version", "/docs")]
-                        said = (await c.get("/api/health")).json()
+                        got = [(await c.get(p)).status_code for p in (R.HEALTH, "/api/health", "/health", "/api/projects", "/api/version", "/docs")]
+                        said, web = (await c.get(R.HEALTH)).json(), (await c.get("/api/health")).json()
                 left = [t for t in asyncio.all_tasks() if t is not me]
-                return names, rows, got, said, left
-            names, rows, got, said, left = asyncio.run(go())
+                return names, rows, got, said, web, left
+            names, rows, got, said, web, left = asyncio.run(go())
         self.assertEqual(names, set(R.READER_TASKS), "exactly the reader's own tasks run")
         self.assertEqual(sorted(began), sorted([*R.READER_TASKS, "closed"]))
         self.assertEqual(never, [])
         self.assertEqual(rows, [server._RUN_OWNER])
         self.assertEqual(db[R.READERS].docs, [], "it says that it left")
-        self.assertEqual(got, [200, 200, 404, 404, 404])
+        self.assertEqual(got, [200, 503, 503, 404, 404, 404], "the address the web service is checked on says no: a web service "
+                         "that was made a reader by mistake is not put in the place of the one that works")
+        self.assertIn(R.HEALTH, web["message"])
         self.assertEqual((said["mode"], said["reading"], said["places"]), ("reader", 0, 1))
         self.assertEqual(left, [])
 
@@ -227,9 +247,48 @@ class WhatTheReaderStarts(unittest.TestCase):
                 "print('CLOCK', server.scheduler.running, len(server.scheduler.get_jobs()))\n")
         env = {**os.environ, R.SETTING: "reader", "QWEN_API_KEY": "", "PYTHONUTF8": "1"}
         out = subprocess.run([sys.executable, "-c", code], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=300)
-        self.assertIn("ROUTES ['/api/health', '/health']", out.stdout, out.stderr[-2000:])
+        self.assertIn("ROUTES ['/api/health', '/health', '/reader/health']", out.stdout, out.stderr[-2000:])
         self.assertIn("OWNER reader:", out.stdout)
         self.assertIn("CLOCK False 0", out.stdout)
+
+
+class AReaderThatCannotRead(unittest.TestCase):
+    """No storage, no key of the paid service, no pdftoppm: it must not stand in the way of one that can."""
+
+    def test_it_takes_nothing_says_so_and_is_not_counted(self):
+        took = []
+
+        async def ran(job, _slot):
+            took.append(job["_id"])
+
+        async def tile(*_a):
+            took.append("tile")
+
+        async def go():
+            db = H.YieldingDB()
+            with contextlib.ExitStack() as st:
+                for name, value in (("db", db), ("_RUN_OWNER", "reader:bad"), ("_run_job", ran), ("QWEN_API_KEY", ""),
+                                    ("_r2_client", object()), ("POPPLER_OK", False), ("POPPLER_DETAIL", "secret/path")):
+                    st.enter_context(patch.object(server, name, value))
+                st.enter_context(patch.object(server.sheet_pipeline, "claim", tile))
+                await R.beat_once(server)
+                await Q.reserve(db, "read", "p1", company_id="co")
+                await server._run_dispatch()
+                await server._run_tick()
+                tiles = asyncio.create_task(server._sheet_tile_worker())
+                await H.settle()
+                tiles.cancel()
+                server._GLYPH_PASS_RUNNING.clear()
+                server._RUN_LOCAL.clear()
+                return db, R.health(server), await R.there(db), await R.places(db)
+        with setting("reader", ready=False):
+            db, (code, body), there, places = run(go)
+        self.assertEqual(took, [])
+        self.assertEqual((there, places), ([], 0), "the web server says that nobody reads, and the operators are told")
+        self.assertEqual(code, 503)
+        self.assertIn("QWEN_API_KEY not set", body["cannot_read"])
+        self.assertNotIn("secret", str(body))
+        self.assertEqual([d["_id"] for d in db[R.LOCKS].docs], [], "nor does it hold what another one needs")
 
 
 # ── the queue ───────────────────────────────────────────────────────────────
@@ -461,6 +520,21 @@ class Sheets(unittest.TestCase):
         self.assertIsNone(before, "still held")
         self.assertEqual(after["project_id"], "p1")
 
+    def test_a_look_asks_for_a_project_once_and_not_once_a_file(self):
+        async def fn(db):
+            await self._files(db, *[(f"f{i}", "p1", "co-a") for i in range(60)], *[(f"g{i}", "p2", "co-a") for i in range(3)])
+            first = await server._claim_plan_index_job("reader:1")
+            asked, real = [], R.take_project
+
+            async def take_project(_db, pid, worker):
+                asked.append(pid)
+                return await real(_db, pid, worker)
+            with patch.object(R, "take_project", take_project):
+                second = await server._claim_plan_index_job("reader:2")
+            return first["project_id"], asked, second["project_id"]
+        _db, got = self._go("reader", fn)
+        self.assertEqual(got, ("p1", ["p1", "p2"], "p2"))
+
     def test_a_file_gives_way_only_to_one_that_can_be_taken(self):
         async def fn(db):
             await self._files(db, ("f1", "p1", "co-a"), ("f2", "p2", "co-b"), ("f3", "p2", "co-b"))
@@ -589,9 +663,42 @@ class ThePaidService(unittest.TestCase):
         self.assertGreater(R.SERVICE_LEASE_SECONDS, server.PLAN_INDEX_CALL_TIMEOUT)
 
     def test_the_time_in_line_is_not_the_pages(self):
-        src = (BACKEND / "server.py").read_text(encoding="utf-8")
-        self.assertIn("async with reading_server.service_place(db) as stood_in_line", src)
-        self.assertIn("_page_deadline += stood_in_line", src)
+        """Whole files on the clock that jumps: the other readers have every place for longer than a page may take at all.
+        The page is read, and its own time, from which the time left is told, is that of its call."""
+        line = 2 * server.PLAN_INDEX_PAGE_BUDGET
+
+        async def go(d):
+            pid = await d.company("co-a")
+            for i in range(R.SERVICE_CALLS):
+                await R.hold(d.db, f"service:{i}", "reader:other", line)
+            d.start()
+            await d.send("co-a", pid, [("AR.pdf", 3)], read_after=False)
+            while d.job("AR.pdf")["status"] in ("queued", "running"):
+                await asyncio.sleep(10)
+            return d, d.job("AR.pdf")["status"], next(iter(d.db[page_clock.COLLECTION].docs))["times"]
+        with setting("reader"):
+            d, status, times = day_clock.run(go, lambda page, n, now: (200, {}, 30))
+        self.assertEqual((status, len(d.paid)), ("done", 3))
+        self.assertGreaterEqual(min(t for t, _p, _c in d.posts), line)
+        self.assertEqual(len(times), 3)
+        for t in times.values():
+            self.assertAlmostEqual(t["wait_s"], 30, delta=5)
+
+
+class TheSharedLock(unittest.TestCase):
+
+    def test_what_was_done_under_it_stands_when_it_cannot_be_given_back(self):
+        async def boom(*_a):
+            raise ConnectionError("the database is away for a moment")
+
+        async def go():
+            local = asyncio.Lock()
+            with patch.object(R, "let_go", boom), self.assertLogs(R.logger, "WARNING"):
+                async with R.shared(local, H.YieldingDB(), "switch:p"):
+                    pass
+            return local.locked()
+        with setting("reader"):
+            self.assertFalse(run(go))
 
 
 # ── how long, and which place ───────────────────────────────────────────────
@@ -701,10 +808,11 @@ class ThroughTheApp(_Case):
                 self.assertEqual(self.passes.live, 1)
                 await db[Q.QUEUE].update_one({"_id": f"read:{pid}"}, {"$set": {"owner": "reader:next"}})
                 await db[server.GLYPH_PASS_RUNS].update_one({"project_id": pid}, {"$set": {"by": "reader:next"}})
-                await H.until(lambda: self.passes.live == 0)
-            return dict(db[Q.QUEUE].docs[0]), [dict(d) for d in db[server.GLYPH_PASS_RUNS].docs]
-        job, runs = self.drive(db, go, env={R.SETTING: "off"})
-        self.assertEqual(self.passes.live, 0)
+                await H.until(lambda: self.passes.live == 0, 5)
+                live = self.passes.live         # now: the end of the test stops every reading
+            return dict(db[Q.QUEUE].docs[0]), [dict(d) for d in db[server.GLYPH_PASS_RUNS].docs], live
+        job, runs, live = self.drive(db, go, env={R.SETTING: "off"})
+        self.assertEqual(live, 0)
         self.assertEqual((job["status"], job["owner"], job["handovers"]), ("running", "reader:next", 0))
         self.assertEqual([(d["result"], d.get("by")) for d in runs], [("running", "reader:next")], "the other's record is not touched")
 
@@ -758,6 +866,37 @@ class ThroughTheApp(_Case):
         self.assertEqual((rd["state"], rd["place"], rd["ahead_s"]), ("queued", 2, 3600.0))
         words = plan_set_run._now_words(sit, {"needs": {"ahead": 3600}})
         self.assertEqual(words[2], "Your drawings are 2nd in line.")
+
+    def test_the_only_reader_dies_and_the_person_is_not_told_that_it_goes_on(self):
+        db, pids = _world(("co-a",))
+        pid = pids["co-a"][0]
+
+        async def go(c):
+            await self.run_for(c, "co-a", pid)
+            job = db[Q.QUEUE].docs[0]
+            out = []
+            for minutes, names in ((5, ()), (-1, ()), (-1, ("reader:next",))):
+                job.update(status="running", owner="reader:dead", started_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+                           lease_until=datetime.now(timezone.utc) + timedelta(minutes=minutes))
+                await here(db, *names)
+                run_ = await db[plan_set_run.RUNS].find_one({"_id": pid})
+                now = datetime.now(timezone.utc)
+                view, _keep = plan_set_run.look(run_, await server._set_run_situation(pid, run_, now), now)
+                out.append((await self.status(c, "co-a", pid), view))
+            return out
+        alive, dead, again = self.drive(db, go, env={R.SETTING: "off"})
+        self.assertTrue(alive[0]["running"], "its hold is not over")
+        st, view = dead
+        self.assertEqual((st["running"], st["queue"]["state"], st["queue"]["message"]), (False, "queued", R.NOBODY_READS))
+        self.assertEqual((view["state"], view["detail"], view["ready_to"], view["no_end"]), ("working", R.NOBODY_READS, None, True))
+        self.assertTrue(all(p["ready_to"] is None for p in view["parts"]))
+        self.assertTrue(again[0]["running"], "another reader is there: it takes it in a moment")
+        self.assertNotIn(R.NOBODY_READS, again[1]["detail"])
+
+    def test_the_bar_says_it_of_the_sheets_too(self):
+        sit = {"nobody": True, "upload": {"sending": False}, "index": {"open": True, "away": None},
+               "facts": {"reading": {"state": "off"}, "questions": {"state": "off"}}}
+        self.assertEqual(plan_set_run._now_words(sit, {"needs": {"ahead": 0}})[0::2], ("sheets", R.NOBODY_READS))
 
     def test_unset_nothing_of_this_is_written(self):
         db, pids = _world(("co-a",))
@@ -838,6 +977,35 @@ class WhatTheWebServerStillDoes(unittest.TestCase):
                 return with_one
         self.assertEqual(run(go), [])
         self.assertEqual(told, ["no_reading_server"])
+
+    def test_they_hear_it_whatever_was_left_behind(self):
+        """The only reader dies while it works and nothing else is in line; a file whose pause is over; a sheet's pictures."""
+        now = datetime.now(timezone.utc)
+        ago, later = now - timedelta(minutes=5), now + timedelta(minutes=5)
+        jobs, tiles = server.PLAN_INDEX_JOBS, server.sheet_pipeline.JOBS
+        for where, row, waits in (
+                (Q.QUEUE, {"status": "running", "lease_until": ago}, True), (Q.QUEUE, {"status": "running", "lease_until": later}, False),
+                (Q.QUEUE, {"status": "done"}, False),
+                (jobs, {"status": "running", "lease_until": ago}, True), (jobs, {"status": "running", "lease_until": later}, False),
+                (jobs, {"status": "queued", "not_before": None}, True), (jobs, {"status": "queued", "not_before": ago}, True),
+                (jobs, {"status": "queued", "not_before": later}, False), (jobs, {"status": "done"}, False),
+                (tiles, {"status": "queued"}, True), (tiles, {"status": "running", "lease_until": ago}, True), (tiles, {"status": "done"}, False)):
+            told = []
+
+            async def alert(step, *_a, **_k):
+                told.append(step)
+
+            async def go():
+                db = H.YieldingDB()
+                db[where].docs.append({"_id": "x", "project_id": "p", **row})
+                with patch.object(server, "db", db), patch.object(server, "_plan_alert", alert), setting("off"):
+                    w = R.OffWatch(server)
+                    await w._anybody_there()
+                    w.alone = w.alone and time.monotonic() - R.NOBODY_SECONDS - 1
+                    await w._anybody_there()
+            with self.subTest(where=where, **{k: v for k, v in row.items() if k == "status"}, waits=waits):
+                run(go)
+                self.assertEqual(told, ["no_reading_server"] if waits else [])
 
 
 if __name__ == "__main__":

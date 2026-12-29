@@ -4,41 +4,56 @@ One web server answers everybody and also reads the drawings. A reading takes 40
 helper processes, one runs at a time for all companies, and a release starts it again from the beginning. This page is how
 to give the reading to a second service of the same repository.
 
-**Nothing changes until step 3.** Everything hangs on one variable, `PLAN_READING`:
+Everything hangs on one variable, `PLAN_READING`. While it is set nowhere, nothing changes:
 
 | `PLAN_READING` | The server |
 |---|---|
 | not set, or `web` | answers people and reads drawings: as today |
 | `off` | answers people, puts readings in line and shows how far they are, and never reads |
 | `reader` | only reads. One health address, and none of the web app's own jobs: no scheduler, WhatsApp, reminder, billing or mail |
+| any other word | **does not start.** The last line of the log says which word it was and which ones there are |
 
-Any other word works as `web`, and the start of the log says `IS NOT KNOWN`.
+**NEVER PUT `PLAN_READING` INTO A SHARED GROUP OF VARIABLES.** Each service has its own value. Shared, the web service would
+become a reader too, and the app would be gone for everybody.
 
 ## Switching it on
 
-Do it when no drawing is being read, and in this order. Between steps 2 and 3 both servers read. That is fine for minutes,
-not for days: no reading is taken twice, but a web server that still reads does not know the reading service's hold on the
-sheets of a job, so each can have a different file of the same job at once (as when two web servers overlap at a release
-today). It also makes its own calls to the paid sheet reader on top, and mails about a reading that went wrong on the
-reading service go out only once the web service is `off`.
+Do it when no drawing is being read, and in this order. **From step 3 on the new service takes readings;** from step 4 on it
+is the only one that does. Between the two both servers read. That is fine for minutes, not for days: no reading is taken
+twice, but a web server that still reads does not know the reading service's hold on the sheets of a job, so each can have a
+different file of the same job at once (as when two web servers overlap at a release today). It also makes its own calls to
+the paid sheet reader on top, and mails about a reading that went wrong on the reading service go out only once the web
+service is `off`.
 
 1. **Release the code** with nothing set. Look that a reading works as before.
-2. **Make the reading service.** In the same Railway project, add a service from the same GitHub repository and branch.
-   Before its first start:
-   - **Start command:** the same as the web service has. If that one has none, leave it empty here too.
-   - **Variables:** copy all of the web service's (a shared group is best, so that the two never differ), then add
-     `PLAN_READING` = `reader` **on this service only**. It cannot start without `MONGO_URL`, `DB_NAME`, `JWT_SECRET` and
-     `APP_BASE_URL`; it cannot read without `QWEN_API_KEY` (with `QWEN_MODEL` and `QWEN_API_BASE`, if the web service has
-     them), the `R2_...` ones and those of the text reader for scans (AWS).
-   - **Health check path:** `/api/health`.
-   - **Public address:** none is needed. Do not give it the web app's address.
-   - **Memory:** 8 GB (see below). **Copies (replicas):** 1.
-   - Start it. Look at the first lines of its log: `PLAN_READING: this server only reads drawings`.
-     **If that line says anything else, stop the service:** it is running as a second web app.
-3. **Switch the reading off on the web service:** set `PLAN_READING` = `off` there and let it start again. Its log says
+2. **Look at the web service's settings and write down three things:** its start command (it may have none), its variable
+   `PORT` (it may have none), and its health check path. **The health check path of the web service should be `/api/health`.**
+   The repository has no file that sets it, so only the Railway page can tell. If it is empty, set it before going on. Why:
+   a reader answers "no" (503) on `/api/health`. If the *web* service is ever given `reader` by mistake, Railway then sees
+   that the new one is not up and keeps the old one running. With no health check, or with the reader's address there, the
+   app would be offline.
+3. **Make the reading service.** In the same Railway project, make an *empty* service, so that nothing starts before it
+   is ready. Then, in this order:
+   1. **`PLAN_READING` = `reader`, before any other variable and before the first start.** Without it the service is a second
+      whole web app, that sends every reminder and message a second time.
+   2. `PORT` = `8001`. The container is built from the `Dockerfile`, whose last line always listens on 8001 and does not look
+      at `PORT`; Railway asks for the health on `PORT`. The `Procfile`, which does use `$PORT`, is not what runs when there is
+      a `Dockerfile`. If the web service has a start command of its own with `$PORT` in it, 8001 is right too.
+   3. The web service's other variables. It does not start without `MONGO_URL`, `DB_NAME`, `JWT_SECRET` and `APP_BASE_URL`. It
+      takes nothing without `QWEN_API_KEY` (with `QWEN_MODEL` and `QWEN_API_BASE`, if the web service has them) and the
+      `R2_...` ones. The text reader for scans needs the AWS ones.
+   4. **Start command:** the same as the web service; none if that one has none.
+   5. **Health check path:** `/reader/health`. Not `/api/health`: there a reader always says no.
+   6. **Public address:** none is needed. Do not give it the web app's address. **Memory:** 8 GB (see below).
+      **Copies (replicas):** 1.
+   7. Now connect it to the same GitHub repository and branch, and let it start. Look at its log for
+      `PLAN_READING: this server only reads drawings`. **If that line is not there, stop the service at once.**
+      `THIS READER CANNOT READ AND TAKES NOTHING` names what is missing; it leaves all the work to the others until that is
+      put right.
+4. **Switch the reading off on the web service:** set `PLAN_READING` = `off` there and let it start again. Its log says
    `PLAN_READING: this server never reads drawings: another one does`.
-4. **Look that it works** (next part).
-5. **More at once:** give the reading service more copies, one at a time. Two or three are enough to begin with. Do not
+5. **Look that it works** (next part).
+6. **More at once:** give the reading service more copies, one at a time. Two or three are enough to begin with. Do not
    raise `PLAN_RUN_CONCURRENCY` instead: a copy with its own memory cannot take down another one's reading.
 
 ## Is it working?
@@ -46,12 +61,14 @@ reading service go out only once the web service is `off`.
 - Start a reading of a job in Takeoff & Model. Within about half a minute the bar moves. Start a second one of another
   company: with one copy it says *"Your drawings are next."*, a third one says *"Your drawings are 2nd in line."*, with a
   time when the time is known.
-- The reading service's health address, if it has one, answers
+- The reading service answers on `/reader/health` (Railway asks it; from outside only if you gave it an address)
   `{"status": "healthy", "mode": "reader", "reading": 1, "places": 1, "commit": "..."}`. `reading` is how many run on that
-  copy. `cannot_read_sheets` names a variable that is missing.
-- *"Your drawings are in line. The reading is paused on our side and goes on by itself."* means that **no reading service
-  is alive.** Nothing is lost. The operators get a mail (`no reading server`) after ten minutes, and one an hour.
-- In the database: `plan_readers` has one row a copy, renewed every 20 seconds; `plan_run_queue` has the readings, with
+  copy. With `cannot_read` it answers 503, names the variable that is missing, and takes nothing.
+- *"Your drawings are in line. The reading is paused on our side and goes on by itself."* means that **no reading
+  service is there that can read:** none runs, or the ones that run miss a variable. It is said also of a reading that was going on
+  when the last one died, once its hold is over (5 minutes). Nothing is lost. The operators get a mail (`no reading server`)
+  after ten minutes more, and one an hour.
+- In the database: `plan_readers` has one row a copy, renewed every 20 seconds (`ready` false: it takes nothing); `plan_run_queue` has the readings, with
   `owner` beginning `reader:`.
 
 ## Switching back, in one step
@@ -104,6 +121,9 @@ from the beginning. Do not leave both reading for days (see the top of *Switchin
 
 ## Not certain
 
-The names of the Railway settings above are from memory and were not tried: nothing was made or changed there. How long
+The names of the Railway settings above, and that Railway keeps the old version running while the new one says 503 on the
+health check path, are from memory and were not tried: nothing was made or changed there. That `PORT` decides where Railway
+asks for the health is from memory too. A reader with a *wrong* key (not a missing one) is not found out by its health
+address: its readings go wrong and the operators get the usual mail. How long
 Railway waits after its stop signal decides whether a reading is handed back at once (a few seconds are enough) or only
 after the 5-minute hold runs out; look for a setting about *draining* and give it 30 seconds or more.

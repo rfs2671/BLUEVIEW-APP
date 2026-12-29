@@ -86,6 +86,7 @@ from lib import dob_penalty  # noqa: E402
 from lib import model_outage  # noqa: E402
 from lib import run_queue  # noqa: E402
 from lib import reading_server  # noqa: E402
+reading_server.mode()           # PLAN_READING says a word that is not known: this server does not start
 from lib import page_budget  # noqa: E402
 from lib import page_clock  # noqa: E402
 from lib import open_pages  # noqa: E402
@@ -73689,9 +73690,14 @@ async def _claim_plan_index_job(worker: str) -> Optional[dict]:
     order = run_queue.service_order(rows, await run_queue.turns_for(db, "index"), last=waited)
     if page_clock.SERVICE.said():
         order.sort(key=waited)
+    taken = set()
     for row in order:
-        if reading_server.is_reader() and not await reading_server.take_project(db, row["project_id"], worker):
-            continue                        # another reader has a file of this project
+        if reading_server.is_reader():
+            if row["project_id"] in taken:
+                continue
+            if not await reading_server.take_project(db, row["project_id"], worker):
+                taken.add(row["project_id"])    # another reader has a file of this project: asked once a look, not once a file
+                continue
         job = await db[PLAN_INDEX_JOBS].find_one_and_update(
             {"_id": row["_id"], **due},
             {"$set": {"status": "running", "worker": worker, "started_at": now, "updated_at": now,
@@ -74220,7 +74226,7 @@ async def _sheet_tile_worker() -> None:
     logger.warning(f"Sheet tile worker started ({worker})")
     while True:
         try:
-            if SHEET_TILES_OFF or not _r2_client:
+            if SHEET_TILES_OFF or not _r2_client or not reading_server.may_read(_plan_index_ready):
                 await asyncio.sleep(60)
                 continue
             job = await sheet_pipeline.claim(db, worker)
@@ -91838,8 +91844,8 @@ async def _run_ready(job: dict) -> bool:
 
 async def _run_dispatch() -> None:
     """Start as many queued runs as there are free slots, of each kind. None on a web server that never reads
-    (lib.reading_server): the reading server finds them in the queue."""
-    if reading_server.mode() == reading_server.OFF:
+    (lib.reading_server): the reading server finds them in the queue. None on a reader that cannot read."""
+    if not reading_server.may_read(_plan_index_ready):
         return
     for kind in run_queue.KINDS:
         for _ in range(run_queue.slots_for(kind)):
@@ -92166,12 +92172,13 @@ def _general_reading_s() -> float:
 async def _set_run_situation(pid: str, run: dict, now: datetime) -> dict:
     tracker = _GLYPH_PASS_PROGRESS.get(pid)
     state = tracker.last_state() if tracker is not None and (not tracker.finished or pid in _GLYPH_PASS_RUNNING) else None
-    readers = 0 if reading_server.web_reads() else max(await reading_server.places(db), run_queue.concurrency())
+    there = None if reading_server.web_reads() else await reading_server.places(db)
+    readers = 0 if there is None else max(there, run_queue.concurrency())
     return await plan_set_run.gather(
         db, pid, run, now, pass_state=state, question_pages=_question_pages, paces=await _set_run_paces(pid),
         workers=max(1, open_pages.workers_for(99)), readings_at_once=readers or run_queue.concurrency(), readers=readers,
         service=page_clock.SERVICE.for_the_bar(), set_units=lambda: _set_units(pid), reading_left=_reading_ahead_left,
-        without_at=lambda since: _without_them_at(pid, since))
+        without_at=lambda since: _without_them_at(pid, since), nobody=there == 0)
 
 
 async def _set_run_read(pid: str, run: dict) -> Tuple[bool, Optional[str]]:
@@ -92543,7 +92550,7 @@ async def plan_set_progress(project_id: str, current_user=Depends(get_project_ad
 async def _run_tick() -> None:
     """Take back the runs a dead process left, start what is waiting, and look at every open set's progress. Of several
     readers one looks after the bars and what was left behind, and each after the project it reads itself."""
-    if reading_server.mode() == reading_server.OFF:
+    if not reading_server.may_read(_plan_index_ready):
         return
     leads = False
     try:
@@ -92669,6 +92676,8 @@ async def _run_queue_view(job: Optional[dict]) -> Optional[dict]:
     if not job or job.get("status") not in run_queue.ACTIVE:
         return None
     if job["status"] == "running":
+        if await reading_server.left_behind(db, job):
+            return {"state": "queued", "ahead": 0, "place": 1, "eta_s": None, "message": reading_server.NOBODY_READS}
         return {"state": "running", "ahead": 0, "message": None, "eta_s": None}
     line = await run_queue.place_in_line(db, job)
     if not await _run_ready(job):
@@ -92696,11 +92705,11 @@ async def _readers_queue_view(job: dict, line: dict) -> dict:
     before = len({str(j.get("project_id")) for j in line["before"]} - {str(job.get("project_id"))})
     out = {"state": "queued", "ahead": before, "place": before + 1, "eta_s": None,
            "message": reading_server.place_words(before + 1)}
-    if job.get("kind") != "read":
-        return out
     places = await reading_server.places(db)
     if not places:
         return {**out, "message": reading_server.NOBODY_READS}
+    if job.get("kind") != "read":
+        return out
     now, company = datetime.now(timezone.utc), str(job.get("company_id") or "")
 
     async def left(j: dict) -> Optional[float]:
