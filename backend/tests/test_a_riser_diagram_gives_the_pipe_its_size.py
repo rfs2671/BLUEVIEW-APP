@@ -146,6 +146,13 @@ def test_a_tag_of_two_numbers_with_a_mark_between_them_is_kept_as_the_pipe_they_
     assert "together" not in RS.read(risers((300, "S", "1", {}, False)), "P-501")["diagrams"][0]
 
 
+def test_a_circle_whose_number_cannot_be_read_is_kept_as_unread():
+    d, w = tag(700, 390, "S", "1?")
+    r = RS.read(risers((300, "S", "1", {}, False), more=[d], said=w), "P-501")
+    assert [(t["read"], t["services"]) for t in r["diagrams"][0]["unread_tags"]] == [("S/1?", ["sanitary"])]
+    assert "unread_tags" not in RS.read(risers((300, "S", "1", {}, False)), "P-501")["diagrams"][0]
+
+
 def test_a_sheet_without_tags_or_without_floor_names_says_so():
     bare = sheet("STORM RISER DIAGRAM", [pipe(300, 180, 600)], [word('4"', 304, 260)])
     assert "no tags" in RS.read(bare, "P-501")["why"]
