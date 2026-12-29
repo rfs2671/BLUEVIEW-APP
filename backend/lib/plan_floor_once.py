@@ -4,7 +4,7 @@ One floor may stand on two sheets of a trade: a duct plan and a piping plan, the
 the sheets up then counts it twice, and a doubled number can even be the schedule's by chance (3 and 3, and the schedule says
 6). So before a number of several sheets is confirmed, asked about or compared:
 
-  the same ones on both   one of the sheets is counted (once(), split())
+  the same ones on both   the duct plan and the piping plan of a floor, every place the same: one of them is counted (once(), split())
   anything else           nothing is added and nothing confirms the sum, and the reason names the sheets (not_once())
 
 Used by the schedule's agreement (lib.plan_search: equipment, doors and windows), by the picture questions
@@ -50,12 +50,10 @@ def floors_of(p: Dict[str, Any]) -> Optional[frozenset]:
     return frozenset(out) or None
 
 
-def same_ones(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    """Two plans of one floor show the same things: both are whole floors by their titles, and each place of one is a place of
-    the other, where they stand or (three or more) with one plan moved as a whole. An equal number alone is no proof: the two
-    halves of a floor may have as many each. `at`: where the drawing's title stands, for two drawings on one sheet."""
-    from lib.plan_tag_words import floor_title
-    if len(a["boxes"]) != len(b["boxes"]) or not all(floor_title(p.get("sheet_title")) for p in (a, b)):
+def same_places(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Each place of one drawing is a place of the other: where they stand, moved as their titles are (`at`, two drawings on one
+    sheet), or (three or more) with one plan moved as a whole."""
+    if len(a["boxes"]) != len(b["boxes"]):
         return False
     pa, pb = [_centre(x) for x in a["boxes"]], [_centre(x) for x in b["boxes"]]
     mid = lambda ps: (sum(p[0] for p in ps) / len(ps), sum(p[1] for p in ps) / len(ps))  # noqa: E731
@@ -70,6 +68,15 @@ def same_ones(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         else:
             return True
     return False
+
+
+def same_ones(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two plans of one floor show the same things: their titles say that they are the whole floor for two different systems (the
+    duct plan and the piping plan), and the places are the same. Neither alone is a proof: two wings, or twin buildings, laid out
+    alike have the same places under one and the same title, and their things are to be added."""
+    from lib.plan_tag_words import system_of
+    x, y = system_of(a.get("sheet_title")), system_of(b.get("sheet_title"))
+    return bool(x and y and x != y) and same_places(a, b)
 
 
 def sheet_name(p: Dict[str, Any]) -> str:

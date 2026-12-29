@@ -137,7 +137,8 @@ export const isWaiting = (state) => state === 'needs_prepare' || state === 'prep
 
 /** One list from those the server keeps. `got`: one entry for each of QUESTION_LISTS, null for one that did not come, whatever the reason. One
  * that failed never hides the others: what came of it before is kept (`unchecked`), and one that never came is said (`lost`).
- * The room questions come in the reading of the layers and can fail alone (`part_unread`): the same holds for them.
+ * The room questions come in the reading of the layers and can fail alone (`part_unread`), the count questions in that of the columns
+ * (`unchecked`; `coming`: not built yet): the same holds for them.
  * `was`: the list on the screen, or null. */
 export function mergeLists(was, got) {
   const old = (name) => ((was && was.questions) || []).filter((q) => partOf(q) === name);
@@ -152,24 +153,36 @@ export function mergeLists(was, got) {
   const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted, answered: w.answered,
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
-  const [columns, read, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
-  if (columns && columns.unchecked) unchecked = true;                             // (the list came, and says that a part of it could not be checked)
-  let layers = read;
-  if (got.layers && got.layers.part_unread) {
-    if (came.rooms) unchecked = true; else lost = true;
-    layers = { ...read, questions: [...(read.questions || []), ...old('layers').filter(isRoomQuestion)] };
-  } else if (got.layers) came.rooms = true;
+  const read = (name) => part(name, { questions: old(name) });
+  // questions that come in another list and can fail alone: those of before stay, and it is said
+  const inside = (name, whole, own, is) => {
+    if (!got[name] || !partMissing(name, got)) { if (got[name]) came[own] = true; return whole; }
+    const kept = old(name).filter(is).filter((q) => !(whole.questions || []).some((x) => x.id === q.id));
+    if (!got[name].coming || got[name].unchecked) { if (came[own] || kept.length) unchecked = true; else lost = true; }
+    return { ...whole, questions: [...(whole.questions || []), ...kept] };
+  };
+  const columns = inside('columns', read('columns'), 'counts', isCountQuestion);
+  const layers = inside('layers', read('layers'), 'rooms', isRoomQuestion);
+  const walls = read('walls');
   return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost, unchecked };
 }
 
+/** The list came without the questions that can fail alone: the rooms' in the layers, the counts' in the columns. */
+const partMissing = (name, got) => !!got[name] && !!(name === 'layers' ? got[name].part_unread : name === 'columns' && (got[name].unchecked || got[name].coming));
+
+/** The server's own reason for a part that did not come, '' when all of it did. */
+export const missingWhy = (got) => (got.layers && got.layers.part_unread) || (got.columns && got.columns.unchecked) || '';
+
 /** Whether the server said something about question `q` in what it sent (see mergeLists). */
-export const wasRead = (q, got) => !!got[partOf(q)] && !(isRoomQuestion(q) && got.layers.part_unread);
+export const wasRead = (q, got) => !!got[partOf(q)] && !((isRoomQuestion(q) || isCountQuestion(q)) && partMissing(partOf(q), got));
+
+const asSentence = (t) => `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? '' : '.'}`;
 
 /** The end screen when a part of the questions did not come: never "All done" or "Nothing to ask" over questions nobody saw.
  * `lost`: there is a part the person never saw; else the app could not look if there is more. `why`: the server's own reason. */
 export const notAllWords = (lost, why) => ({
   title: lost ? 'Some questions did not open.' : 'The app could not look for more questions.',
-  body: `${why || 'Try again in a moment.'} Your saved answers are safe.`,
+  body: `${asSentence(why || 'Try again in a moment.')} Your saved answers are safe.`,
 });
 
 /** A list that said `coming` is asked for again this often, and this many times at most: then the app says it could not look. */

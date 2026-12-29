@@ -38,7 +38,7 @@ import {
   TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
   pictureKey, SKIP, SETTLE_MS, skippedOpen, skippedWords, skippedLine, pictureFailedWords, NO_PICTURE, NO_PICTURE_HELP, notTakenWords,
-  notTakenBrief, mergeLists, wasRead, isWaiting, notAllWords, LOOKING, COMING_MS, COMING_ASKS, openWords, openFailWords, prepareFailWords, goneWords, goneDone, placesFailWords,
+  notTakenBrief, mergeLists, missingWhy, wasRead, isWaiting, notAllWords, LOOKING, COMING_MS, COMING_ASKS, openWords, openFailWords, prepareFailWords, goneWords, goneDone, placesFailWords,
   changesNotSaved, changeWords, LAST_NOT_SAVED, openCount, lowWindow, imageKey,
 } from '../../../src/utils/planQuestions';
 import {
@@ -407,7 +407,7 @@ export default function PlanQuestionsScreen() {
     await Promise.all(Object.entries(lists).map(([name, p]) => p.then((r) => { got[name] = r; }, (e) => { errors.push(e); got[name] = null; })));
     if (mine < reads.shown) return listNow.current;    // a list read later is on screen already
     if (errors.some(isRefusal)) dropLast(lastAt);      // not this person's to see any more: not on the next visit either
-    setFailSaid(errors.length ? openFailWords(errors) : (got.layers && got.layers.part_unread) || '');
+    setFailSaid(errors.length ? openFailWords(errors) : missingWhy(got));
     if (!Object.values(got).some(Boolean)) {
       if (quiet) return null;
       if (listNow.current && listNow.current.checking) put(null);

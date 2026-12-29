@@ -41,6 +41,17 @@ def floor_title(title: Any) -> List[str]:
     return levels
 
 
+_SYSTEMS = {"DUCT": "duct", "DUCTS": "duct", "DUCTWORK": "duct", "PIPING": "piping"}
+
+
+def system_of(title: Any) -> str:
+    """The one system a whole floor's plan is titled for ("duct", "piping"), or "": the title names none, or both, or is no
+    whole floor's. Only two plans of one floor for two systems are known to show the same floor twice; two alike titles may be
+    two wings or two buildings."""
+    got = {_SYSTEMS[w] for w in re.findall(r"[A-Z]+", str(title or "").upper()) if w in _SYSTEMS}
+    return got.pop() if len(got) == 1 and floor_title(title) else ""
+
+
 # ── print that says nothing about how many ─────────────────────────────────
 
 _NUM = r"\d+(?:[.,]\d+)?"
@@ -73,6 +84,8 @@ def harmless(line: Any, tags: Iterable[str] = (), big: bool = False) -> bool:
     from lib.plan_areas import _NAME_ROOM_WORDS
     ws = [w for w in (x.strip(",;:").rstrip(".") for x in str(line or "").upper().split()) if w]
     tags, sized, before = set(tags), any(_is_size(w) for w in ws), ""
+    if not big and sum(len(_APT.findall(w)) for w in ws) > 1:
+        return False                                        # ("APT 2A 3A 4A" in small letters: one tag for three apartments)
     for i, w in enumerate(ws):
         room = [p for p in re.split(r"[/&-]", w) if p]
         ok = (w in tags or w in _DAMPERS or _RATING.match(w) or _is_size(w)
@@ -153,3 +166,35 @@ def belongs(tag: Box, others: Sequence[Tuple[str, float, Box]]) -> List[Tuple[st
                 got.append(ln)
         i += 1
     return got
+
+
+# ── what a sheet's notes say of its equipment ──────────────────────────────
+
+#: things a tag may stand for, as a note calls them
+_THINGS = re.compile(r"\b(?:UNITS?|HEATERS?|EQUIPMENT|FANS?|CONDENSERS?|CONDITIONERS?|HANDLERS?|PUMPS?|BOILERS?|FURNACES?)\b")
+#: said of them, their tags are not one new thing each
+_NOT_ONE = re.compile(r"\bEXISTING\b|\bEXIST\b|\(E\)|\bNOT NEW\b|\bRE-?USED?\b|\bREMOVED?\b|\bRELOCATED?\b|\bFUTURE\b|\bBY OTHERS\b|\bNOT IN CONTRACT\b|"
+                      r"\bTYP(?:ICAL)? (?:OF|FOR)\b|\bREPRESENTS?\b")
+
+
+def _sentences(rows: Sequence[Tuple[str, float, Box]]) -> List[str]:
+    """the sentences of a sheet's print, a note that goes on over several lines read as one"""
+    left = sorted((r for r in rows if r[2][2] - r[2][0] >= r[2][3] - r[2][1]), key=lambda r: (r[2][1], r[2][0]))
+    notes: List[List[Any]] = []
+    for t, h, b in left:
+        n = next((n for n in reversed(notes[-200:]) if -0.5 * h <= b[1] - n[2][3] <= 1.2 * h and abs(b[0] - n[2][0]) <= 4 * h
+                  and max(h, n[1]) <= 1.2 * min(h, n[1]) and not re.match(r"\s*\(?(?:\d{1,2}|[A-Z])[.)]", t)), None)
+        if n is None:
+            notes.append([t, h, b])
+        else:
+            n[0], n[2] = f"{n[0]} {t}", b
+    return [x for n in notes for x in re.split(r"[.;]\s+", re.sub(r"\bTYP\.", "TYP", re.sub(r"\s+", " ", n[0].upper()))) if x]
+
+
+def note_against(rows: Sequence[Tuple[str, float, Box]], tags: Iterable[str]) -> str:
+    """The sentence of the sheet's notes that says its equipment is existing, not new, by others or typical of several, "" for
+    none: a word of the closed list in one sentence with one of the sheet's tags, a tag's letters, or what such things are called"""
+    kinds = {re.match(r"[A-Z]+", t).group(0) for t in tags if re.match(r"[A-Z]{2,}", t)}
+    named = re.compile(r"(?<![A-Z0-9])(?:" + "|".join(sorted(map(re.escape, set(tags) | kinds | {k + "S" for k in kinds}), key=len, reverse=True))
+                       + r")(?![A-Z0-9])") if kinds else None
+    return next((x for x in _sentences(rows) if _NOT_ONE.search(x) and (_THINGS.search(x) or named and named.search(x))), "")

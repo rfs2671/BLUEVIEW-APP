@@ -139,9 +139,11 @@ HEAD, HEAD_WORDS = 1.25, 5
 _DRAWING = re.compile(r"\b(?:PLANS?|LAYOUTS?|DEMOLITION|DEMO|REMOVALS?|ALTERNATES?|OPTIONS?|CONTINUED|CONTINUATION)\b", re.I)
 _MATCH_LINE = re.compile(r"\bMATCH ?LINE\b", re.I)
 #: the same said in letters drawn as lines, which only the picture reader sees: its reads are too rough for a closed list, so
-#: these are the words that are looked for
+#: these are the words that are looked for; in printed text too, near a tag
 _DRAWN_DOUBT = re.compile(r"\bTYP(?:ICAL)?\b|\(\d{1,2}\)|\bX ?\d\b|\bREQ\b|REQ'?D|\bQTY\b|\bEACH\b|\bEXIST|\(E\)|\bREMOVED?\b|\bRELOCATE|\bFUTURE\b|"
                           r"\bOTHERS\b|\bABOVE\b|\bBELOW\b|\bALTERNATE\b", re.I)
+#: printed text with one of these words this near a tag (in its text heights) takes the proof, whether it belongs to the tag or not
+NOTE_REACH = 6.0
 #: a list of tags (a legend, a schedule): another tag straight over or under this one, this near (in text heights)
 LISTED = 4.0
 #: the letters of one mark on one sheet differ by no more than this; a key plan's are smaller, an enlarged plan's larger
@@ -300,6 +302,9 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
         for line, lh, _o in TW.belongs(b, rest):
             if not TW.harmless(line, tags, big=lh >= HEAD * h):
                 fail(k, f"print beside it may say something about it: {line[:40]}")
+        for line, _lh, o in rest:                # a little further off: only a word that says it
+            if _DRAWN_DOUBT.search(line) and max(TW._gaps(b, o, True)) <= NOTE_REACH * h and not TW.harmless(line, tags):
+                fail(k, f"print near it may say something about it: {line[:40]}")
         near = (b[0] - 3 * h, b[1] - 1.5 * h, b[2] + 3 * h, b[3] + 1.5 * h)
         for r in reads:
             if _DRAWN_DOUBT.search(str(r[0])) and r[3][0] < near[2] and r[3][2] > near[0] and r[3][1] < near[3] and r[3][3] > near[1]:
@@ -326,6 +331,9 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
         blind = f"the sheet also shows: {heads[0][:60]}" if heads else _other_drawing(TW.lines(words), tag_h, right_edge, tags)
         if not blind and len(drawing_titles(words, right_edge)) > 1:
             blind = "the sheet shows several plans"
+        if not blind:
+            note = TW.note_against(rest, tags)
+            blind = f"a note on the sheet says of its equipment: {note[:80]}" if note else ""
     return {"blind": blind, "printed": on, "bad": bad}
 
 

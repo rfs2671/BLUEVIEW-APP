@@ -738,11 +738,13 @@ def _by_level(drawings: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[str, An
     return out
 
 
-def _same_drawing(ds: Sequence[Dict[str, Any]], m: str) -> bool:
-    """Several drawings of one floor print this mark at the same places"""
-    from lib.plan_floor_once import same_ones
+def _same_drawing(ds: Sequence[Dict[str, Any]], m: str, told: bool = False) -> bool:
+    """Several drawings of one floor print this mark at the same places. That they are one floor drawn again, and not two wings laid
+    out alike, takes more: a number from elsewhere that is the one drawing's (the riser diagrams, the rooms), or (`told`) titles
+    that say so (lib.plan_floor_once.same_ones)."""
+    from lib.plan_floor_once import same_ones, same_places
     ps = [{"boxes": [t["box"] for t in d.get("tags") or [] if t["mark"] == m], "sheet_title": d.get("title"), "at": d.get("at")} for d in ds]
-    return all(same_ones(ps[0], p) for p in ps[1:])
+    return all((same_ones if told else same_places)(ps[0], p) for p in ps[1:])
 
 
 def _level_counts(drawings: Sequence[Dict[str, Any]], marks: Iterable[str]) -> Dict[str, Dict[str, Any]]:
@@ -1214,7 +1216,8 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
         ds = by_lv[lv]
         d = ds[0]
         cfrd, od = d["marks"].get("CFRD", 0) + d["marks"].get("RD", 0), d["marks"].get("OD", 0)
-        same = all([x["marks"].get(m, 0) for x in ds] == [ds[0]["marks"].get(m, 0)] * len(ds) and _same_drawing(ds, m) for m in marks if any(x["marks"].get(m) for x in ds))
+        same = all([x["marks"].get(m, 0) for x in ds] == [ds[0]["marks"].get(m, 0)] * len(ds) and _same_drawing(ds, m, told=True)
+                   for m in marks if any(x["marks"].get(m) for x in ds))
         sym = drain_symbols(pages[id(d["page"])], d)
         shown[lv] = {"sym": sym, "cfrd": cfrd, "od": od, "same": same,
                      "ok": same and sym["orphan_tags"] == 0 and sym["symbols"] == max(cfrd, od)}
@@ -1244,8 +1247,8 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv, level_name=level_name(lv),
                                  count=None, places=_places_of(ds), check="",
                                  refused=_drain_mismatch_reason(where_the, sh["cfrd"], sh["od"], sym) if sh["same"] or len(ds) < 2 else
-                                 f"Roof drains: the plans draw {where} more than once and do not show the same drain tags at the same places, "
-                                 "so no count is given"))
+                                 f"Roof drains: the plans draw {where} more than once, and whether they show the same drains or two parts of it "
+                                 "is not said, so no count is given"))
                 continue
             typical = len(d["levels"]) > 1
             parts = ["counted from the printed drain tags (a roof drain and its overflow drain are tagged beside one "
@@ -1277,6 +1280,11 @@ def _heater_rows(base, sched, sched_page, all_d, read, missing=()) -> List[Dict[
                              refused=f"{tag}: the plans draw a floor more than once "
                                      + (f"and do not show the {tag} tags at the same places" if apart else f"with different numbers of {tag} tags")
                                      + ", so no count is given"))
+            continue
+        if any(lc[lv][m]["copies"] > 1 and not _same_drawing(lc[lv][m]["drawings"], m, told=True) for lv in levels):
+            rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
+                             refused=f"{tag}: the plans draw a floor more than once, and whether they show the same ones or two parts of it is not said, "
+                                     f"so no count is given{f'. The {table} says {qty}' if qty is not None else ''}"))
             continue
         said = (sched.get("twice") or {}).get(tag)
         if said:
