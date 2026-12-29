@@ -5413,7 +5413,7 @@ def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
     # Without level evidence, or without such a clause, nothing changes.
     """
     if any(plan_chat_counts.is_one(r) for r in records or ()):          # the take-off's own sentences, word for word
-        text = plan_chat_counts.without(text, records)
+        text = plan_chat_counts.settled_out(plan_chat_counts.without(text, records), records, intent)
         records = [r for r in records if not plan_chat_counts.is_one(r)]
     if not _has_level_evidence(records):
         return _answer_is_grounded(text, records, intent, aliases, sources, families, families_unread)

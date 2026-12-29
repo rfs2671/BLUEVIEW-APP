@@ -25,6 +25,10 @@ class Figure(NamedTuple):
     owner: FrozenSet[str]   # the marks it is said of; UNKNOWN: none is named
     named: bool             # named in its own clause or right at it; False: only by what was talked about before
     goes_on: bool           # its sentence only goes on about what came before ("- Roof: 2", "There are 5 of them")
+    soft: bool = False      # it says the same in other words ("5 or more", "minimum 5", "5+"): right only where 5 is the take-off's own number
+    where: str = ""         # the words that can say of which floor or apartment it is said
+    holds: bool = False     # a number of the rooms or apartments that have one, not of the marks ("5 rooms have one")
+    digits: bool = True     # written in digits
 
 
 class Mark(NamedTuple):
@@ -105,11 +109,11 @@ _THINGS = frozenset(("floors levels stories storeys apartments apts rooms bedroo
                      "\u05e6\u05d9\u05de\u05e2\u05e8\u05df \u05de\u05e2\u05e0\u05d8\u05e9\u05df \u05d0\u05e8\u05d1\u05e2\u05d8\u05e2\u05e8 \u05e4\u05dc\u05e2\u05e0\u05e2\u05e8 "
                      "\u05e4\u05e8\u05d0\u05d2\u05e2\u05e1").split())
 #: "Apartments: 5" may be how many of the mark are in them
-_HOLDS_IT = frozenset("apartments apts rooms bedrooms bathrooms apartamentos cuartos habitaciones banos \u05d3\u05d9\u05e8\u05d5\u05ea".split())
+_HOLDS_IT = frozenset("apartments apts rooms bedrooms bathrooms apartamentos cuartos habitaciones banos \u05d3\u05d9\u05e8\u05d5\u05ea \u05e6\u05d9\u05de\u05e2\u05e8\u05df".split())
 #: the words between a figure and what it counts end here
 _STOP = frozenset(("on in at per for and or but with from to by as is are was were have has had so vs plus minus than that which who if when where while because about "
                    "en por para con y o e pero de_ que son es hay esta estan al "
-                   "\u05d0\u05d5\u05d9\u05e3 \u05d0\u05d9\u05df \u05d0\u05d5\u05df \u05e4\u05d0\u05e8 \u05de\u05d9\u05d8 \u05d6\u05e2\u05e0\u05e2\u05df \u05d0\u05d9\u05d6 \u05d1\u05d9\u05d9").split())
+                   "\u05d0\u05d5\u05d9\u05e3 \u05d0\u05d5\u05d9\u05e4\u05df \u05d0\u05d9\u05e0\u05e2\u05dd \u05d0\u05d9\u05df \u05d0\u05d5\u05df \u05e4\u05d0\u05e8 \u05de\u05d9\u05d8 \u05d6\u05e2\u05e0\u05e2\u05df \u05d0\u05d9\u05d6 \u05d1\u05d9\u05d9").split())
 #: words that say nothing about whose the figure is
 _PLAIN = frozenset(("of the them these those it its a an total totals count counts number numbers quantity qty amount units unit pieces piece pcs pc ea each items places locations spots all "
                     "altogether x exactly only just confirmed shown located counted found in whole building roof floor level cellar basement mezzanine bulkhead penthouse there here we you i "
@@ -126,6 +130,15 @@ _LEAST_BEFORE = re.compile(r"(?:\bat\s+least|\b(?:no|not)\s+(?:fewer|less)\s+tha
                            r"|\u05de\u05d9\u05e0\u05d3\u05e1\u05d8\u05e0\u05e1))\s*$", re.I)
 _LEAST_AFTER = re.compile(r"\s+(?:at\s+least|al\s+menos|por\s+lo\s+menos|como\s+minimo|\u05dc\u05e4\u05d7\u05d5\u05ea)(?!\w)(?!\s*\d)", re.I)
 
+#: the same said another way: it is let through only where the number is the take-off's own (lib.plan_chat_counts)
+_SOFT_BEFORE = re.compile(r"(?:\u2265|>=|=>|\bmin(?:imum|imo)?\b\.?(?:\s+(?:of|de))?\s*[:=]?|(?<!\w)\u05de\u05d9\u05e0\u05d9\u05de\u05d5\u05dd(?:\s+\u05e4\u05d5\u05df)?\s*[:=]?)\s*$", re.I)
+_SOFT_AFTER = re.compile(r"\s?\+(?!\s*\d)|(?:\s+(?:[^\W\d_]+|[\ue000-\uf8fe])){0,3}?\s+(?:or\s+more|o\s+mas|\u05d0\u05d3\u05e2\u05e8\s+\u05de\u05e2\u05e8)(?!\w)", re.I)
+#: "the building has 5 apartments" is about the building; "... 5 apartments with one" is not
+_BUILDING = re.compile(r"\b(?:building|house|project|job|tower|property|edificio|casa|proyecto|torre)\b|\u05d1\u05d9\u05dc\u05d3\u05d9\u05e0\u05d2|\u05d4\u05d5\u05d9\u05d6", re.I)
+_WITH_ONE = re.compile(r"\b(?:with|have|has|get|gets|need|needs|that|which|where|con|tienen?|necesitan?|que|llevan?)\b|(?<!\w)(?:\u05de\u05d9\u05d8|\u05d4\u05d0\u05d1\u05df|\u05d4\u05d0\u05d8|\u05d5\u05d5\u05d0\u05e1)(?!\w)", re.I)
+_WHEN = frozenset("today tomorrow tonight sharp monday tuesday wednesday thursday friday saturday sunday hoy manana lunes martes miercoles jueves viernes sabado domingo "
+                  "\u05d4\u05f2\u05e0\u05d8 \u05d4\u05d9\u05d9\u05e0\u05d8 \u05de\u05d0\u05e8\u05d2\u05df".split())
+
 #: written so that no figure in it is a count: blanked before the figures are read
 _NAME_WORD = re.compile(_NAMING + r"(?!\w)", re.I)
 _N = r"\d[\d,]*(?:\.\d+)?"
@@ -133,7 +146,10 @@ _NOT_COUNTS = [re.compile(p, re.I) for p in (
     r"https?://\S+|\S+\.pdf\b",
     r"\b\d{4}-\d{2}-\d{2}(?:T\S+)?|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\b\.?)?",
     rf"\b{_MONTH}\.?\s+\d{{1,2}}\b(?:,?\s+\d{{4}}\b)?|\b\d{{1,2}}\s+(?:de\s+)?{_MONTH}\b(?:,?\s+(?:de\s+)?\d{{4}}\b)?",
-    r"\d+\s*[/\u2044]\s*\d+",                                                                               # a half, a day of a month, a scale
+    r"(?<![\d/])\d*[13579]\s*[/\u2044]\s*(?:2|4|8|16|32|64)\b(?!\s*[/\u2044])"
+    r"(?!\s*(?:$|[.,;!)\n]|confirmed|found|counted|shown|installed|done|on\b|confirmad|encontrad))",               # a half, 13/16
+    r"(?:\b(?:on|by|since|until|till|before|after|from|dated?|issued|due|updated|uploaded|revised|scheduled|revision|inspection|meeting|delivery|inspeccion|reunion|cita|entrega|of|el|del|desde|hasta|fechad[oa]|fecha|scale|scale\s+is|escala)|\u05e4\u05d5\u05df|\u05d1\u05d9\u05d6)"
+    r"\s*:?\s+\d{1,2}\s*[/\u2044]\s*\d+\b",                                                                 # by 5/3, scale 1/5 ("5/5 confirmed" is a count)
     r"\d+\s*'\s*-?\s*\d+(?:\s+\d+\s*[/\u2044]\s*\d+)?\s*\"?",                                               # 12'-6"
     rf"(?<![\w.]){_N}\s*[\"']?\s*x\s*{_N}(?:\s*[\"'])?(?!\w)",                                              # 12 x 14
     r"[$\u20ac#]\s*\d[\d,.]*",
@@ -257,13 +273,14 @@ def read(text: str, marks: Sequence[Mark], kind_of: Any = None, others: Iterable
         char[c] = m.key
         tag = r"[-\u2010-\u2015\s]?".join(re.escape(p) for p in re.split(r"[-\s]+", fold(m.tag)))
         t = re.sub(rf"(?<![^\W\d])(?<![_-]){tag}(?:'?s)?(?!\w|[.,]\d|-\w)", f" {c} ", t, flags=re.I if re.search(r"\d", m.tag) else 0)
+    whole = t
     for p in _NOT_COUNTS:
         t = p.sub(_blank, t)
 
     def stranger(m: "re.Match[str]") -> str:
         c = next((c for c, key in char.items() if key == m.group(0).upper()), None) or chr(0xE000 + len(char))
         char[c] = m.group(0).upper()
-        return f" {c} "
+        return c + " " * (len(m.group(0)) - 1)
     t = re.sub(r"(?<![\w-])[A-Z]{1,5}-\d{1,2}[A-Z]?(?!\w|-\w|\.\d)", stranger, t)
     # the numbers of a list's lines: 1., 2., 3. one after another, each with words after it
     want = 1
@@ -275,11 +292,14 @@ def read(text: str, marks: Sequence[Mark], kind_of: Any = None, others: Iterable
     out: List[Figure] = []
     talk: FrozenSet[str] = UNKNOWN
     foreign = False                                        # the talk is about something else that is known to this turn
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+|;", t):
+    ends = [m.span() for m in re.finditer(r"(?<=[.!?])(?<!\bmin\.)(?<!\bapt\.)(?<!approx\.)\s+|\n+|;", t, re.I)]
+    heading = ""                                           # "First floor:" on the line before
+    for start, end in zip([0] + [e for _s, e in ends], [s for s, _e in ends] + [len(t)]):
+        sentence, full = t[start:end], re.sub(r"[\ue000-\uf8ff]", " ", whole[start:end])
         toks = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(sentence)]
         if not toks:
             continue
-        spanish = bool(re.search(r"\b(?:hay|son|el|la|los|las|en|de|del|total|piso|para|edificio|necesita|que|unidades|cuantos|cuantas|muestran|planos)\b", sentence, re.I)
+        spanish = bool(re.search(r"\b(?:hay|son|el|la|los|las|en|de|del|total|piso|para|edificio|necesita|que|tienen?|uno|cuartos|habitaciones|apartamentos|lugares|calentadores|unidades|cuantos|cuantas|muestran|planos)\b", sentence, re.I)
                        or re.search(r"[\u00bf\u00a1\u00f1\u00e1\u00e9\u00ed\u00f3\u00fa]", str(text)))
         # clauses, as (first token, one past the last); ":" and "(" keep a label with its figure
         cuts = [0] + [k + 1 for k, (w, _a, _b) in enumerate(toks) if w == ","] + [len(toks)]
@@ -291,10 +311,12 @@ def read(text: str, marks: Sequence[Mark], kind_of: Any = None, others: Iterable
                 if keys:
                     named.append((a, keys))
         named.sort(key=lambda x: x[0])
-        words = {_stem(w.lower()) for w, _a, _b in toks if re.match(_LETTER, w)}
+        words = {_stem(w.lower().split("'")[0]) for w, _a, _b in toks if re.match(_LETTER, w)}
         alien = bool(words & others) and not named
-        for v, i, j, article in _numbers(sentence, toks, spanish):
-            a, b = next((a, b) for a, b in clauses if a <= i < b)
+        numbers = _numbers(sentence, toks, spanish)
+        for v, i, j, article in numbers:
+            part = next(k for k, (a, b) in enumerate(clauses) if a <= i < b)
+            a, b = clauses[part]
             before, after = sentence[:toks[i][1]], sentence[toks[j - 1][2]:]
             if after[:1] in "\"'" and after[:1] and before.count(after[0]) % 2:
                 after = after[1:]                          # (the end of a quotation, no inches)
@@ -313,8 +335,13 @@ def read(text: str, marks: Sequence[Mark], kind_of: Any = None, others: Iterable
             own = frozenset(kind_of(" ".join(noun))) if noun and kind_of is not None else UNKNOWN
             if article and at is None and not own:
                 continue                                                                                      # "un calentador" may be any one
-            if at is None and (noun[:1] and noun[0] in _THINGS or not own and any(w in _THINGS for w in noun[:3])):
+            thing = next((w for w in noun[:1 if own else 3] if w in _THINGS), "") if at is None else ""
+            holds = thing in _HOLDS_IT and "dwelling" not in noun and not (
+                _BUILDING.search(before[toks[a][1]:]) and not _WITH_ONE.search(sentence[toks[j - 1][2]:toks[b - 1][2]]))
+            if thing and not holds:
                 continue
+            if not toks[i][0][0].isdigit() and re.search(rf"\b{_MONTH}\.?\s+$", before, re.I):
+                continue                                                                                      # "December five"
             label = re.fullmatch(rf"\W*((?:{_LETTER}+\s+){{0,2}}{_LETTER}+)\s*[:=]\s*", before)
             label = label.group(1).lower().split() if label else []
             if label and label[-1] in _THINGS - _HOLDS_IT and not (kind_of is not None and kind_of(" ".join(label))) and not set(label) & (set(_ONES) | {"per"}):
@@ -322,12 +349,12 @@ def read(text: str, marks: Sequence[Mark], kind_of: Any = None, others: Iterable
             name = re.search(rf"(?<!\w){_NAMING}\s+(?:no\.?\s*)?$", before, re.I)
             if name and not toks[i][0][0].isdigit() and not _SAID_WHICH.search(before[:name.start()]):
                 continue                                                                                      # "floor five"
-            strange = [w for w in noun if w not in _PLAIN] if at is None and not own else []
+            strange = [w for w in noun if w not in _PLAIN] if at is None and not own and not holds else []
             if strange and (any(_stem(w) in others for w in strange)
                             or any(re.search(rf"(?<![\w.-]){v}\s+(?:\w+\s+)?{re.escape(strange[0])}\b|\b{re.escape(strange[0])}\W{{1,3}}{v}\b(?![.,:]\d)", x) for x in said)):
                 continue
             here = [(k, m) for k, m in named if a <= k < b]
-            if not named and words - _bare() - {"at"} and not _COUNTING.search(sentence) and re.search(r"(?:\bat|\ba\s+las?|\bat\s+around|\bum)\s*$", before, re.I):
+            if not named and (not noun or noun[0] in _WHEN) and words - _bare() - {"at"} and not _COUNTING.search(sentence) and re.search(r"(?:\bat|\ba\s+las?|\bat\s+around|\bum)\s*$", before, re.I):
                 continue                                                                                      # "the meeting is at 3"
             owner, close = UNKNOWN, False
             if at is not None:
@@ -354,13 +381,82 @@ def read(text: str, marks: Sequence[Mark], kind_of: Any = None, others: Iterable
                     continue
                 if owner and all(known.get(o) is not None and v not in known[o] or not far and known.get(o) is None for o in owner):
                     owner = UNKNOWN                        # another mark was spoken of, and this is no number of it
-            out.append(Figure(v, bool(_LEAST_BEFORE.search(before) or _LEAST_AFTER.match(after)), owner, close, bool(_GOES_ON.search(sentence)) or not words - _bare()))
+            soft = bool(_SOFT_BEFORE.search(before) or _SOFT_AFTER.match(after))
+            out.append(Figure(v, bool(_LEAST_BEFORE.search(before) or _LEAST_AFTER.match(after)), owner, close, bool(_GOES_ON.search(sentence)) or not words - _bare(),
+                              soft, _where(full, toks, clauses, part, numbers, i, heading), holds, toks[i][0][0].isdigit()))
+        heading = full if sentence.rstrip().endswith(":") else ""
         if named:
             talk, foreign = named[-1][1], False
         elif alien:
             talk, foreign = UNKNOWN, True
         elif not _GOES_ON.search(sentence) and words - _bare():
             foreign = False
+    return out
+
+
+def _where(full: str, toks: List[Tuple[str, int, int]], clauses: List[Tuple[int, int]], n: int, numbers: Sequence[Tuple[int, int, int, bool]], i: int, heading: str) -> str:
+    """The words that can say of which place a figure is said: its clause (its own part of it, where more figures stand in it), the clauses
+    beside it that have no figure, and the heading over it."""
+    def text(k: int) -> str:
+        return full[toks[clauses[k][0]][1]:toks[clauses[k][1]][1] if clauses[k][1] < len(toks) else len(full)]       # (a blanked name at its end too)
+
+    def figures(k: int) -> int:
+        return sum(clauses[k][0] <= x[1] < clauses[k][1] for x in numbers)
+    here = text(n)
+    if figures(n) > 1:
+        first = toks[clauses[n][0]][1]
+        at, off = toks[i][1] - first, 0
+        colons = [k for k in (m.end() for m in re.finditer(":", here)) if any(toks[x[1]][1] - first < k for x in numbers if clauses[n][0] <= x[1])]
+        if colons:                                         # "at least 5: at least 3 on floor 1 ..." is two parts, "Floor 1: 3 ..." one
+            cut = [0, *colons, len(here)]
+            a, b = next((a, b) for a, b in zip(cut, cut[1:]) if a <= at < b)
+            here, at = here[a:b], at - a
+        for part in re.split(r"(\b(?:and|y)\b|&|\u05d0\u05d5\u05df|\()", here):
+            if off <= at < off + len(part):
+                here = part
+                break
+            off += len(part)
+    beside = [text(k) for k in (n - 1, n + 1) if 0 <= k < len(clauses) and not figures(k)]
+    return ", ".join([heading, *beside, here])
+
+
+#: a place in Spanish or Yiddish, as the drawings' English has it
+_ORDINAL = {"primer": "1st", "primero": "1st", "segundo": "2nd", "tercer": "3rd", "tercero": "3rd", "cuarto": "4th", "quinto": "5th", "sexto": "6th", "septimo": "7th", "octavo": "8th",
+            "noveno": "9th", "decimo": "10th", "\u05e2\u05e8\u05e9\u05d8\u05df": "1st", "\u05e6\u05d5\u05d5\u05d9\u05d9\u05d8\u05df": "2nd", "\u05d3\u05e8\u05d9\u05d8\u05df": "3rd",
+            "\u05e4\u05e2\u05e8\u05d8\u05df": "4th", "\u05e4\u05d9\u05e0\u05e4\u05d8\u05df": "5th"}
+_PLACES = [(r"piso|planta|nivel|\u05e9\u05d8\u05d0\u05e7", "floor"), (r"pisos|plantas|niveles", "floors"), (r"techo|azotea|cubierta|\u05d3\u05d0\u05da", "roof"),
+           (r"sotano|\u05e7\u05e2\u05dc\u05e2\u05e8", "cellar"), (r"apartamento|departamento|\u05d3\u05d9\u05e8\u05d4", "apartment"),
+           (r"cada|\u05d9\u05e2\u05d3\u05e2\u05e8|\u05d9\u05e2\u05d3\u05df", "each")]
+
+
+def place(where: str) -> Optional[str]:
+    """`where` with its places in English; None when it says "each" or "per": then the figure is of no one place"""
+    for w, en in _ORDINAL.items():
+        where = re.sub(rf"(?<!\w){w}(?!\w)", en, where, flags=re.I)
+    for p, en in _PLACES:
+        where = re.sub(rf"(?<!\w)(?:{p})(?!\w)", en, where, flags=re.I)
+    where = re.sub(r"\b(?:floor|level)\s+(\d{1,2})\b", r"\1th floor", where, flags=re.I)
+    where = re.sub(rf"(?<!\w)(?:\d+|{'|'.join(map(re.escape, _ONES))})\s+(?:floors|levels|apartments|rooms)\b", " ", where, flags=re.I)       # "on 2 floors"
+    return None if re.search(r"\b(?:each|every|per)\b", where, re.I) else where
+
+
+#: weight, size and power, directly at a figure; and a figure in digits that is said as the lowest it can be (for the group's gate)
+PROPERTY = re.compile(rf"(?<![\w.,/-])({_N})\s?-?\s?(lbs?|pounds?|kg|k?w|kilowatts?|watts?|kva|k?v|volts?|amps?|hp|tons?|btuh?|mbh|cfm|gpm|psi|sq\.?\s?ft|s\.?f|ft|feet|inch(?:es)?|mm|cm"
+                      r"|libras?|kilos?|vatios|voltios|toneladas?|pies|pulgadas?|\u05e4\u05d5\u05e0\u05d8|\u05e4\u05d9\u05e1)\b(?!/)\.?", re.I)
+
+
+#: the number of a floor
+FLOOR_NAME = re.compile(r"(?<!\w)(?:floor|level|piso|planta|nivel|\u05e9\u05d8\u05d0\u05e7)\s+(\d{1,2})(?!\w|[.,]\d)", re.I)
+
+
+def lowest_in_digits(text: str) -> List[Tuple[int, int, int]]:
+    """(value, start, end) in `text` itself of each figure in digits that `read` finds "least" or "soft" """
+    out = []
+    for m in re.finditer(rf"(?<![\w.,/-]){_N}(?!\w)", text):
+        before = fold(text[:m.start()])
+        after = fold(text[m.end():])
+        if m.group(0).replace(",", "").isdigit() and (_LEAST_BEFORE.search(before) or _LEAST_AFTER.match(after) or _SOFT_BEFORE.search(before) or _SOFT_AFTER.match(after)):
+            out.append((int(m.group(0).replace(",", "")), m.start(), m.end()))
     return out
 
 
@@ -374,4 +470,4 @@ def _bare() -> Set[str]:
     return _BARE
 
 
-__all__ = ["Figure", "Mark", "UNKNOWN", "ASKS", "fold", "read", "things_asked"]
+__all__ = ["Figure", "Mark", "UNKNOWN", "ASKS", "fold", "read", "things_asked", "place", "lowest_in_digits", "PROPERTY"]
