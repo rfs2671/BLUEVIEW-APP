@@ -305,6 +305,10 @@ export const AuthProvider = ({ children }) => {
       setSiteProject(null);
     }
 
+    // What this person had not sent when their last session ended goes now, not
+    // at the next restart. Not waited for: the sign-in is done.
+    drainAccountQueues().catch(() => {});
+
     return normalizedUser;
   };
 

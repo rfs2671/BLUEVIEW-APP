@@ -1,7 +1,7 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearAllCpProfiles } from './cpProfileCache';
-import { clearAccountQueues } from './accountQueues';
+import { clearAccountQueues, dropOthersWrites, rememberOwner } from './accountQueues';
 import { wipeLast } from './lastKnown';
 import { clearKeptPages, pagesFor, noteAsker } from './keptPages';
 import { dropCachedProject } from './projectCache';
@@ -134,6 +134,7 @@ export const setToken = async (token, { renewed = false } = {}) => {
   // A RENEWED token is the same person's and is written at once: anything waited for here is time in which they may sign
   // out, and this write would bring the ended session back.
   if (!renewed) {
+    await dropOthersWrites(token);
     try { if ((await pagesFor(token)) || !samePerson(await getToken(), token)) await wipeLast(); } catch (_e) { /* best effort */ }
   }
   try {
@@ -323,7 +324,7 @@ export const registerAuthRejectedHandler = (fn) => {
 // gets one verification, not six.
 let _verifyInFlight = null;
 // Tells the server this app keeps unsent work when a session is ended (server.py, _session_ended_error).
-const KNOWS_ENDED = { ended: 1 };
+export const KNOWS_ENDED = { ended: 1 };
 const verifySession = () => {
   if (!_verifyInFlight) {
     _verifyInFlight = apiClient
@@ -353,6 +354,7 @@ const endSession = async () => {
  * does every page kept for a quick start: whoever signs in next is not shown them.
  */
 export const expireSession = async () => {
+  try { await rememberOwner(); } catch (_e) { /* best effort */ }
   try { await removeToken(); } catch (_e) { /* best effort */ }
   try { await removeStoredUser(); } catch (_e) { /* best effort */ }
   try { await clearAllCpProfiles(); } catch (_e) { /* best effort */ }
@@ -374,14 +376,26 @@ export const expireSession = async () => {
  * /api/auth/me is a real revocation — a soft-deleted user, a deactivated
  * device, a rotated secret — and it is cleared and announced immediately.
  */
-let _passwordChange = null;           // while this device changes its own password
+// THIS BROWSER OR PHONE IS CHANGING ITS OWN PASSWORD: the old token is refused
+// from the moment the server has the new password, and the new token is still on
+// its way. A refusal meanwhile, in any tab, waits to see which token there is
+// then. Kept in storage because every tab shares the one sign-in.
+const PASSWORD_CHANGE_KEY = 'bv_password_change';
+const passwordChangeOver = async (token) => {
+  for (;;) {
+    const age = Date.now() - Number(await AsyncStorage.getItem(PASSWORD_CHANGE_KEY));
+    // (Older than its own request can last: the app was closed in the middle.)
+    if (!(age >= 0 && age < DEFAULT_TIMEOUT_MS + 5000) || (await getToken()) !== token) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
 
 export const handleUnauthorized = async (error) => {
   try {
     const url = error?.config?.url || '';
-    // Refused because this very device is changing the password: its new token
-    // is on the way, and the check below then finds this refusal is not about it.
-    if (_passwordChange && !url.endsWith(PASSWORD_PATH)) await _passwordChange;
+    // The change itself was refused: nobody has anything to wait for.
+    if (url.endsWith(PASSWORD_PATH)) await AsyncStorage.removeItem(PASSWORD_CHANGE_KEY);
+    else await passwordChangeOver(askedWith(error?.config));
     const token = await getToken();
     const sent = askedWith(error?.config);
     if (sent && sent !== token) return;
@@ -523,8 +537,7 @@ export const authAPI = {
   },
 
   updatePassword: async (data) => {
-    let done;
-    _passwordChange = new Promise((resolve) => { done = resolve; });
+    await AsyncStorage.setItem(PASSWORD_CHANGE_KEY, String(Date.now()));
     try {
       const response = await apiClient.put(PASSWORD_PATH, data);
       // Every session of this account has ended, this one included: go on with the new token.
@@ -532,8 +545,7 @@ export const authAPI = {
       if (fresh && samePerson(fresh, await getToken())) await setToken(fresh, { renewed: true });
       return response.data;
     } finally {
-      _passwordChange = null;
-      done();
+      await AsyncStorage.removeItem(PASSWORD_CHANGE_KEY);
     }
   },
 

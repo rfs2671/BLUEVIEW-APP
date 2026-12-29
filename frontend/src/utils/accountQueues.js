@@ -55,6 +55,10 @@ export const DRAFT_OWNER_KEY = 'logbook_pending_owner';
 // their own stamp. Claimed by the first owner seen, removed with the queues.
 export const QUEUE_OWNER_KEY = 'bv_queue_owner';
 
+// Whose session ran out or was ended here, until the next sign-in. What that
+// session was still doing when it stopped is queued under this name.
+export const LAST_OWNER_KEY = 'bv_last_owner';
+
 const DRAFT_PREFIX = 'logbook_draft:';
 // api.js's getToken reads this key. Read here directly rather than imported:
 // api.js imports THIS module (clearAuth), and the cycle is not worth one string.
@@ -86,6 +90,16 @@ export async function currentOwner() {
   } catch (_e) {
     return null;
   }
+}
+
+async function lastOwner() {
+  try { return (await AsyncStorage.getItem(LAST_OWNER_KEY)) || null; } catch (_e) { return null; }
+}
+
+/** The session is about to end and its unsent work stays. Called while the token is still there. */
+export async function rememberOwner() {
+  const me = await currentOwner();
+  if (me) await AsyncStorage.setItem(LAST_OWNER_KEY, me);
 }
 
 export const SEND = 'send';
@@ -139,7 +153,7 @@ async function claimQueueOwner(me) {
  * account's — they were queued in this same session.
  */
 export async function ownerForEnqueue() {
-  const me = await currentOwner();
+  const me = (await currentOwner()) || (await lastOwner());
   await claimQueueOwner(me);
   return me;
 }
@@ -222,6 +236,48 @@ export async function openReplay(token) {
   };
 }
 
+/**
+ * SOMEBODY SIGNS IN. What another account left unsent goes NOW, before a screen
+ * can open it: a draft's key is the project, the log and the day, so the next
+ * person's editor would show it, and his own save would file it as his. The
+ * drains drop the same items, but only when they next run. The person's own
+ * work is not touched. NEVER THROWS: a sign-in must complete.
+ */
+export async function dropOthersWrites(token) {
+  try {
+    const me = ownerOfToken(token);
+    if (!me) return;
+    const last = await lastOwner();
+    const queueOwner = (await AsyncStorage.getItem(QUEUE_OWNER_KEY)) || last;
+    const others = (owner) => replayVerdict(owner || null, me, queueOwner) === DROP;
+
+    const pending = await readList(DRAFT_PENDING_KEY);
+    const owners = await readJson(DRAFT_OWNER_KEY, {});
+    const gone = pending.filter((k) => others(owners[k]));
+    const lists = await Promise.all([OFFLINE_QUEUE_KEY, FILED_PHOTO_QUEUE_KEY].map(async (key) => {
+      const all = await readList(key);
+      return { key, all, mine: all.filter((it) => !others(it && it.ownerId)) };
+    }));
+    if (gone.length || lists.some((l) => l.mine.length !== l.all.length)) {
+      _epoch += 1;                       // a drain still running must not write them back
+      if (gone.length) {
+        await AsyncStorage.setItem(DRAFT_PENDING_KEY, JSON.stringify(pending.filter((k) => !gone.includes(k))));
+        for (const k of gone) {
+          if (typeof k === 'string' && k.startsWith(DRAFT_PREFIX)) await AsyncStorage.removeItem(k);
+        }
+      }
+      for (const l of lists) {
+        if (l.mine.length !== l.all.length) await AsyncStorage.setItem(l.key, JSON.stringify(l.mine));
+      }
+    }
+    if (queueOwner && queueOwner !== me) {
+      for (const k of ACCOUNT_KEYS) await AsyncStorage.removeItem(k);
+      await AsyncStorage.setItem(QUEUE_OWNER_KEY, me);
+    }
+    await AsyncStorage.removeItem(LAST_OWNER_KEY);
+  } catch (_e) { /* the drains judge every item again */ }
+}
+
 /** How many writes are still waiting on this device. */
 export async function countPendingWrites() {
   const [offline, drafts, photos] = await Promise.all([
@@ -254,7 +310,7 @@ export async function clearAccountQueues() {
   try { counts = await countPendingWrites(); } catch (_e) { /* still clear */ }
   const pending = await readList(DRAFT_PENDING_KEY);
   const keys = [...new Set([
-    OFFLINE_QUEUE_KEY, DRAFT_PENDING_KEY, DRAFT_OWNER_KEY, FILED_PHOTO_QUEUE_KEY, QUEUE_OWNER_KEY,
+    OFFLINE_QUEUE_KEY, DRAFT_PENDING_KEY, DRAFT_OWNER_KEY, FILED_PHOTO_QUEUE_KEY, QUEUE_OWNER_KEY, LAST_OWNER_KEY,
     ...ACCOUNT_KEYS,
     ...pending.filter((k) => typeof k === 'string' && k.startsWith(DRAFT_PREFIX)),
   ])];

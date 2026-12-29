@@ -7605,10 +7605,12 @@ def _session_ended_error(request) -> HTTPException:
 
     An app from before 2026-12-29 does not know the text. It asks /auth/me
     whether the session is really over, and a 401 THERE makes it delete the
-    logs and photos still waiting on the phone. So that one question gets a 503
-    unless the app says (`?ended=1`) that it knows: an old app then shows
-    nothing new, deletes nothing, and signs out once it has updated itself."""
-    if (request is not None and request.url.path.rstrip("/").endswith("/auth/me")
+    logs and photos still waiting on the phone; a 401 to a photo it held for a
+    filed log makes it give that photo up. So those two get a 503 unless the
+    app says (`?ended=1`) that it knows: an old app then shows nothing new,
+    deletes nothing, and signs out once it has updated itself."""
+    if (request is not None
+            and request.url.path.rstrip("/").endswith(("/auth/me", "/activity-photo"))
             and request.query_params.get("ended") != "1"):
         return HTTPException(status_code=503, detail=SESSION_ENDED)
     return HTTPException(status_code=401, detail=SESSION_ENDED)
@@ -16672,7 +16674,7 @@ async def update_admin_account(admin_id: str, admin_data: dict, current_user = D
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Admin not found")
     
-    admin = await db.users.find_one({"_id": to_query_id(admin_id)})
+    admin = await db.users.find_one({"_id": to_query_id(admin_id)}, dict(_NO_SECRETS))
     return serialize_id(admin)
 
 # ==================== OWNER PORTAL: COMPANY USERS AND DELETED ITEMS ==========

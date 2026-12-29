@@ -150,6 +150,9 @@ def test_the_app_is_told_in_words_it_knows(db):
     js = (BACKEND.parent / "frontend/src/utils/sessionSurvival.js").read_text(encoding="utf-8")
     assert "detail === 'Session ended'" in js
     assert call("GET", "/api/auth/me", token).status_code == 503
+    photo = {"data": {"activity_id": "a", "photo_id": "p"}, "files": {"file": ("p.jpg", b"x", "image/jpeg")}}
+    assert call("POST", "/api/logbooks/x/activity-photo", token, **photo).status_code == 503
+    assert call("POST", "/api/logbooks/x/activity-photo?ended=1", token, **photo).status_code == 401
     r = call("GET", "/api/projects", token)
     assert (r.status_code, r.json()["detail"]) == (401, "Session ended")
 
@@ -196,6 +199,13 @@ def test_the_session_key_is_never_sent_to_anyone(db):
         r = call("GET", path, token)
         assert r.status_code == 200, (path, r.text)
         assert "KEEP-ME-HERE" not in r.text and "session_key" not in r.text, path
+
+
+def test_editing_an_admin_returns_no_secret(db):
+    db.users.docs[0]["is_platform_operator"] = True
+    r = call("PUT", f"/api/owner/admins/{ADMIN}", sign_in(), json={"password": "An0ther-Str0ng!pw"})
+    assert r.status_code == 200, r.text
+    assert "session_key" not in r.text and '"password"' not in r.text
 
 
 def test_every_hashed_password_is_a_new_account_or_goes_through_the_helper():

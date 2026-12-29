@@ -93,7 +93,7 @@ function makeDevice() {
     wire.push({ via: 'axios', method: c.method, url, who: whoIs(auth) });
     if (!net.online) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
     if (net.password && url === '/api/auth/password') {
-      net.ended = true;                              // the old sessions are over from here on
+      net.ended = !net.keepOpen;                     // the old sessions are over from here on
       await net.password.answers;
       return { data: {}, headers: { 'x-refreshed-token': net.password.token }, status: 200, config: c };
     }
@@ -374,6 +374,44 @@ function makeDevice() {
   }
 
   // ══════════════════════════════════════════════════════════════════════════
+  section('3a-2. What A leaves behind is never B\'s: not sent, and not there to open');
+  {
+    const d = makeDevice();
+    await d.login('a@x.com', 'user_A');
+    d.net.online = false;
+    await d.queueOneOfEach();
+    d.store.set('logbook_filed_photo_rejected', JSON.stringify([{ photoId: 'old' }]));
+    d.net.online = true;
+    d.net.ended = true;
+    await d.api.authAPI.getMe().catch(() => null);
+    // the screen that was refused queues its photo and its draft only now, with nobody signed in
+    await d.photoQueue.queueFiledPhoto({ logbookId: 'log9', activityId: 'act1', photoId: 'ph2', uri: 'file:///docs/ph2.jpg' });
+    await d.drafts.markPending(DRAFT_KEY);
+    d.net.ended = false;
+    await d.api.authAPI.login('b@x.com', 'pw');
+    ok(await d.drafts.readDraft(DRAFT_KEY) === null, 'A\'s draft is gone before B\'s editor can open it');
+    const q = d.queued();
+    ok(q.offline + q.drafts + q.photos === 0, `nothing of A's is waiting under B (${JSON.stringify(q)})`);
+    ok(!d.store.has('logbook_filed_photo_rejected'), 'nor the list of A\'s refused photos');
+    await d.runStartupDrains();
+    ok(d.writes().filter((w) => w.who === 'B').length === 0, 'and nothing of A\'s is sent as B');
+  }
+  {
+    // Nothing was queued before the refusal, so no queue names an owner yet.
+    const d = makeDevice();
+    await d.login('a@x.com', 'user_A');
+    d.net.ended = true;
+    await d.api.authAPI.getMe().catch(() => null);
+    await d.photoQueue.queueFiledPhoto({ logbookId: 'log9', activityId: 'act1', photoId: 'ph2', uri: 'file:///docs/ph2.jpg' });
+    ok(JSON.parse(d.store.get('logbook_filed_photo_queue'))[0].ownerId === 'user_A|company_1', 'a photo refused as the session ended carries A\'s name');
+    d.net.ended = false;
+    await d.login('a@x.com', 'user_A');
+    ok(d.queued().photos === 1, 'and is still there when A is back');
+    await d.runStartupDrains();
+    ok(d.writes().some((w) => w.who === 'A' && /activity-photo$/.test(w.url)) && d.queued().photos === 0, 'and is sent as A');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
   section('3c. Changing my own password keeps me signed in, whatever else is running');
   {
     const mine = (n) => [{ alg: 'HS256' }, { sub: 'user_A', n, exp: Math.floor(Date.now() / 1000) + 86400 }]
@@ -400,6 +438,25 @@ function makeDevice() {
     await e.api.authAPI.updatePassword({});
     late(); await slow; await pause();
     ok(e.store.get('blueview_token') === next, 'a late renewal of the old session does not replace the new one');
+
+    const g = makeDevice();
+    await g.login('a@x.com', 'user_A');
+    g.store.set('bv_password_change', String(Date.now()));       // another tab is changing it
+    g.net.ended = true;
+    const tab2 = g.api.authAPI.getMe().catch(() => null);
+    await new Promise((r) => setTimeout(r, 30));
+    g.store.set('blueview_token', next); g.store.delete('bv_password_change');
+    await tab2;
+    ok(g.store.get('blueview_token') === next, 'nor does a second tab that was refused in the middle');
+
+    const h = makeDevice();
+    await h.login('a@x.com', 'user_A');
+    h.net.revoke = true;                                          // the account itself is gone
+    h.net.password = { token: next, answers: Promise.reject(Object.assign(new Error('x'), { response: { status: 401, data: { detail: 'User not found' } } })) };
+    h.net.password.answers.catch(() => {});
+    h.net.keepOpen = true;
+    const settled = await Promise.race([h.api.authAPI.updatePassword({}).catch(() => 'refused'), new Promise((r) => setTimeout(() => r('stuck'), 1500))]);
+    ok(settled === 'refused' && !h.store.has('blueview_token'), `a refused change ends, and a removed account is signed out (${settled})`);
 
     const f = makeDevice();
     await f.login('a@x.com', 'user_A');
