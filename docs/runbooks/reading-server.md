@@ -16,7 +16,11 @@ Any other word works as `web`, and the start of the log says `IS NOT KNOWN`.
 
 ## Switching it on
 
-Do it when no drawing is being read, and in this order. Between steps 2 and 3 both servers read; that is safe.
+Do it when no drawing is being read, and in this order. Between steps 2 and 3 both servers read. That is fine for minutes,
+not for days: no reading is taken twice, but a web server that still reads does not know the reading service's hold on the
+sheets of a job, so each can have a different file of the same job at once (as when two web servers overlap at a release
+today). It also makes its own calls to the paid sheet reader on top, and mails about a reading that went wrong on the
+reading service go out only once the web service is `off`.
 
 1. **Release the code** with nothing set. Look that a reading works as before.
 2. **Make the reading service.** In the same Railway project, add a service from the same GitHub repository and branch.
@@ -54,7 +58,7 @@ Do it when no drawing is being read, and in this order. Between steps 2 and 3 bo
 
 **Delete `PLAN_READING` on the web service** (or set it to `web`). When it has started again it reads as today, and takes
 what waits in line. Then stop the reading service when it suits; what it was reading goes back in line and starts again
-from the beginning. If both run on for a while, that is safe too.
+from the beginning. Do not leave both reading for days (see the top of *Switching it on*).
 
 ## Releases
 
