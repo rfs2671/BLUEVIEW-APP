@@ -2286,6 +2286,11 @@ export const planToolsAPI = {
     const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/rule`, { add_in: addIn });
     return response.data;
   },
+  // the suggested spread of riser pipes that stand too near one another, shown (true) or not; the plans' own places are what is shown first
+  sleeveSpread: async (projectId, on, set) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/spread`, { on }, { params: set ? { set } : {}, timeout: 60000 });
+    return response.data;
+  },
   // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
   // `shown`: the question's own mark of what it showed; the server refuses an answer to a question that has changed since (409)
   sleeveAnswer: async (projectId, floor, id, value, set, shown) => {

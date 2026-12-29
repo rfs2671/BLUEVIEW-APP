@@ -257,6 +257,7 @@ def _side_by_side(found: List[dict]) -> List[dict]:
     if blind:
         text += f". The size of {', '.join(map(str, blind))} is not known: {'they were' if len(blind) > 1 else 'it was'} taken as the smallest hole that is formed"
     one = _line(of, "row", text, True, min(-(t["overlap_in"] or 0.0) if t["overlap_in"] is not None else t["gap_in"] for t in rows), 0.0)
+    one["rows"] = [{"riser": t["riser"], "of": t["of"]} for t in rows]
     return [t for t in found if not t.get("riser")] + [one]
 
 

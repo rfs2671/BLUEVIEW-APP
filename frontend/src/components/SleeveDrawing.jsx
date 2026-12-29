@@ -8,7 +8,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, stillAsked,
+  DRAFT_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, spreadBox, stillAsked,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -188,6 +188,7 @@ export function SleeveAsk({ projectId, data, online, onAsked }) {
 export default function SleeveDrawing({ projectId, data, set, from, online, deliver, onChanged }) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
+  const wash = useWash();
   const [picked, setPicked] = useState(null);
   const floors = data.floors || [];
   const floor = floors.some((f) => f.key === picked) ? picked : firstFloor(floors);
@@ -225,6 +226,11 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
     setError('');
     return line.save(ruleKey(v), async () => { await planToolsAPI.sleeveRule(projectId, v); setChange(false); }, (e) => setError(saveErrorText(e)));
   };
+  const spread = spreadBox(data);
+  const pickSpread = (on) => {
+    setError('');
+    return line.save('spread', () => planToolsAPI.sleeveSpread(projectId, on, set), (e) => setError(saveErrorText(e)));
+  };
   const answer = (id, value, shown) => {
     setError('');
     const drop = () => setGiven(({ [id]: _gone, ...rest }) => rest);
@@ -239,7 +245,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const drawn = !!(at && at.drawn);
   const tall = Math.max(260, Math.min(720, Math.round(win.height * 0.72)));
   const asks = doc ? stillAsked(doc.questions, given) : [];
-  const saving = busy.some((k) => !k.startsWith('rule:'));
+  const saving = busy.some((k) => !k.startsWith('rule:') && k !== 'spread');
   const ruleBusy = busy.find((k) => k.startsWith('rule:')) || null;
   const placed = asks.some((q) => q.kind !== 'ends' && q.n);
   const shown = doc ? (all ? doc.decide : doc.decide.slice(0, FEW)) : [];
@@ -284,6 +290,13 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
             <PlanButton title="Change" hint="Change the hole size" onPress={() => setChange(true)} />
           </View>
         ) : null}
+      {spread ? (
+        <View style={[styles.ask, { backgroundColor: wash }]}>
+          {spread.on ? <StatusPill tone="warn">{spread.title}</StatusPill> : <Text style={[styles.askTitle, text]}>{spread.title}</Text>}
+          <Text style={[styles.body, text]}>{spread.text}</Text>
+          {spread.button ? <PlanButton big variant="tonal" title={spread.button} busy={busy.includes('spread')} disabled={!online} onPress={() => pickSpread(!spread.on)} style={styles.left} /> : null}
+        </View>
+      ) : null}
       {error ? <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.status.error }]}>{error}</Text> : null}
 
       {floors.length ? <View style={styles.gap}>
@@ -393,11 +406,12 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           ) : null}
           {doc.sleeves.length ? (
             <Fold title={`The list of sleeves (${doc.sleeves.length})`}>
+              {doc.spread ? <Text selectable style={[styles.small, text]}>{doc.spread}</Text> : null}
               {doc.tolerance ? <Text style={[styles.small, quiet]}>{doc.tolerance}</Text> : null}
               {doc.sleeves.map((s) => (
                 <Text key={s.no} selectable style={[styles.small, text]}>
                   <Text style={styles.strong}>{`${s.no}. ${s.riser ? `${s.riser}, ` : ''}${s.service}. `}</Text>
-                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.
+                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.{s.moved ? ` Moved ${s.moved} from the plan: suggested, not on the plans.` : ''}
                 </Text>
               ))}
             </Fold>

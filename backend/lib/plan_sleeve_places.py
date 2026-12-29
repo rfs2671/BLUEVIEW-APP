@@ -1918,6 +1918,22 @@ def _said_of_openings(S: _Set, floor: str) -> List[Dict[str, str]]:
     return out
 
 
+def dims_at(at: Sequence[float], grid: dict, ppi: float) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Optional[str]]:
+    """(the dimensions of a place from the proven grid lines or the engineer's zero point, why there are none)"""
+    if grid["datum"]:
+        dims = G.to_datum(at, grid["datum"]["at_pt"], grid["datum"]["y_up"], ppi)
+        for k, d in dims.items():
+            neg = d["side"] in (("left",) if k == "x" else ("below",) if grid["datum"]["y_up"] else ("above",))
+            d["text"] = f"{d['grid']} {'-' if neg else ''}{feet(d['distance_in'])}"
+        return dims, None
+    if grid["status"] != "proven":
+        return None, grid["why"]
+    dims = G.to_grid(at, grid, ppi)
+    for d in (dims or {}).values():
+        d["text"] = f"{feet(d['distance_in'])} {d['side']}{' of' if d['side'] in ('left', 'right') else ''} {d['grid']}"
+    return dims, None if dims else G.why_none(at, grid)
+
+
 def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_sizes: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
     frame = S.page_of.get(floor)
     a = S.pages.get(frame) or {}
@@ -1965,19 +1981,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         tol = _up_eighth(math.sqrt(sum(v * v for v in parts)))
         tols.append((parts, tol))
         size = _by_riser(S, m, q, floor, _size(m, q, floor), rule)
-        dims, why = None, None
-        if grid["datum"]:
-            dims = G.to_datum(x["at"], grid["datum"]["at_pt"], grid["datum"]["y_up"], ppi)
-            for k_, d in dims.items():
-                neg = d["side"] in (("left",) if k_ == "x" else ("below",) if grid["datum"]["y_up"] else ("above",))
-                d["text"] = f"{d['grid']} {'-' if neg else ''}{feet(d['distance_in'])}"
-        elif grid["status"] == "proven":
-            dims = G.to_grid(x["at"], grid, ppi)
-            why = None if dims else G.why_none(x["at"], grid)
-            for d in (dims or {}).values():
-                d["text"] = f"{feet(d['distance_in'])} {d['side']}{' of' if d['side'] in ('left', 'right') else ''} {d['grid']}"
-        else:
-            why = grid["why"]
+        dims, why = dims_at(x["at"], grid, ppi)
         doubt = _doubts(m, q, x)
         gone = next((t for sheet, areas in void or () for t in [OF.said(x["at"], areas, sheet, ppi)] if t), None)
         apart = f"the plan of the floor below draws this riser {feet(x['far'])} from here: the two plans do not agree on its place" if x["far"] is not None else None
@@ -2038,7 +2042,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     if lowest:
         notes.append("This is the lowest slab the plans draw: pipes through it go into the ground or the space below, and it is taken as the floor these plans call "
                      f"the {N.said(floor)}.")
-    return E.decided(_counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings,
+    return E.decided(_counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings, crossed=void,
                          trouble=[], not_read=[t for t in empty["not_read"] if t not in NOT_READ[2:]] if outlets["outlet_counts"]["looked"] else empty["not_read"], other_sheets=empty["other_sheets"], checked=_checked(S, floor, frame, members, no_lines, held), joists=empty["joists"], opening_notes=empty["opening_notes"],
                          unnamed_sheets=S.unnamed, questions=ask, notes=notes + [L.words(ledger, len(sleeves))] * bool(ledger["marks"]), ledger=ledger, **outlets), no))
 

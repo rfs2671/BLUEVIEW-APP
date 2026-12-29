@@ -97578,6 +97578,11 @@ class SleeveRuleBody(BaseModel):
     add_in: Optional[float] = None
 
 
+class SleeveSpreadBody(BaseModel):
+    """on: show the suggested spread of the pipes of a riser; false goes back to the places the plans draw."""
+    on: bool
+
+
 class SleeveAnswerBody(BaseModel):
     """id: the question's. value: "yes" / "no", "all" / "none", a list of the picked places' ids, or null to ask again."""
     id: str = Field(max_length=80)
@@ -97587,7 +97592,7 @@ class SleeveAnswerBody(BaseModel):
 
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
-    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     pid = str(project_id)
     rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
                                           {"record_type": 1, "track": 1, "run": 1, "created_at": 1}).to_list(50)
@@ -97605,7 +97610,8 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
     key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
-    out = {"status": "ready", "person": person, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+    choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
+    out = {"status": "ready", "person": person, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
     async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
         if key not in _SLEEVE_FLOORS:
@@ -97618,7 +97624,9 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
             def _build():
                 held = _slv.unpack(row["data"])
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
-                return {"raw": docs, "docs": [_sheet.in_plain_words(d) for d in docs], "unnamed": list(held.get("unnamed") or ())}
+                plain = [_sheet.in_plain_words(d) for d in docs]
+                shown = [_spread.spread(d, choice["gap_in"]) for d in plain] if choice else plain
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
             await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)
@@ -97674,7 +97682,7 @@ async def _sleeve_sheet(got: dict, doc: dict) -> dict:
 
 
 def _sleeve_file(content: bytes, kind: str, got: dict, what: str, ext: str) -> Response:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{got['meta']['project']}_{what}").strip("_") or "project"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{'SUGGESTED_SPREAD_' if got.get('spread') else ''}{got['meta']['project']}_{what}").strip("_") or "project"
     return Response(content=content, media_type=kind, headers={"Content-Disposition": f'attachment; filename="Levelog_sleeves_DRAFT_{safe}.{ext}"'})
 
 
@@ -97714,7 +97722,7 @@ async def get_sleeve_drawings(project_id: str, set: Optional[str] = None, ask: b
     if got["status"] != "ready":
         return {"status": got["status"], "floors": [], "sets": []}
     out = _slv.list_payload(got["docs"], got["person"], sets=got["sets"], track=got["track"], made_at=got["made_at"], date=got["meta"]["date"], unnamed=got["unnamed"])
-    out["last_reading_failed"], out["own"] = got["failed_since"], own
+    out["last_reading_failed"], out["own"], out["spread"] = got["failed_since"], own, got["spread_said"]
     return out
 
 
@@ -97737,6 +97745,20 @@ async def put_sleeve_rule(project_id: str, body: SleeveRuleBody, current_user=De
     """How much larger than the pipe the hole is, for the whole project; null goes back to the drawings' own rule. The one it replaces stays on `history`."""
     from lib import plan_sleeve_store as _slv
     return await _sleeve_person(project_id, lambda d, by, at: _slv.with_rule(d, body.add_in, by, at), current_user, lambda d: (d.get("rule") or {}).get("add_in"), body.add_in)
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/spread",
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def put_sleeve_spread(project_id: str, body: SleeveSpreadBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The suggested spread of the riser pipes the plans draw nearer to one another than their holes fit, shown or not, for one set of drawings (lib.plan_sleeve_spread).
+    Off until somebody asks, and off again when the drawings are read again: the plans' own places stay the record."""
+    from lib import plan_sleeve_spread as _spread
+    got = await _sleeve_floors(project_id, set)
+    if got["status"] != "ready":
+        raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
+    track, run = got["track"], got["run"]
+    return await _sleeve_person(project_id, lambda d, by, at: _spread.with_choice(d, track, run, body.on, by, at), current_user,
+                                lambda d: bool(_spread.chosen(d, track, run)), body.on)
 
 
 @api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/answer",
@@ -97850,9 +97872,11 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
     `yes_no`), the piece of the riser diagram one asks about (`riser`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
-    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_store as _slv
+    from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
+    if view not in ("plan", "sheet"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
+        doc = _spread.as_drawn(doc)
     ck = got["key"] + (floor, view, page if view == "sheet" else 1, large)
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
