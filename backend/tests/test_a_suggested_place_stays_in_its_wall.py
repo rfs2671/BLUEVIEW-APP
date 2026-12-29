@@ -138,3 +138,24 @@ def test_an_opening_without_a_round_measure_is_looked_at_by_its_middle():
     old, new, on = (E._Hole(1, at, 0.0, True, 0.5, {}) for at in ((100, 0), (105, 0), (116, 0)))
     page = W.of_pages([wall((60, -3, 110, 3))], ())[PAGE]
     assert W.in_the_way(old, new, page, 1.0) is None and "come out of its wall" in W.in_the_way(old, on, page, 1.0)
+
+
+def test_a_place_in_a_wall_that_crosses_its_own_is_not_offered():
+    along, across = wall((60, -3, 112, 3), axis="h"), wall((112, -40, 120, 40), axis="v")
+    e = spread(doc(*ROW), [along, across])
+    assert not e["spread"]["moved"] and why(e) == "sleeve 3 would stand in a wall that crosses its own on the architect's plan"
+    assert [s["at_pt"] for s in e["sleeves"]] == [s["at_pt"] for s in ROW]
+
+
+def test_a_wall_that_runs_on_in_pieces_or_beside_it_is_no_crossing_wall():
+    assert spread(doc(*ROW), [wall((60, -3, 112, 3), axis="h"), wall((112, -3, 116, 3), axis="h"), wall((116, -3, 150, 3), axis="h")])["spread"]["moved"] == [1, 3]
+    assert spread(doc(*ROW), [LONG, wall((112, 3, 150, 9), axis="h")])["spread"]["moved"] == [1, 3]
+
+
+def test_a_wall_that_ends_against_its_own_wall_is_none_in_the_way():
+    assert spread(doc(*ROW), [LONG, wall((108, 3, 116, 60), axis="v")])["spread"]["moved"] == [1, 3]
+
+
+def test_a_slanted_wall_that_crosses_is_seen():
+    e = spread(doc(*ROW), [wall((60, -3, 112, 3), axis="h"), wall((100, -20, 130, 20), axis="h", quads=[[[118, -20], [126, -20], [112, 20], [104, 20]]])])
+    assert "crosses its own" in why(e)
