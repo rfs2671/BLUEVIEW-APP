@@ -192,6 +192,7 @@ export const removeStoredUser = async () => {
 // that cannot be restored at boot. So this is where they are emptied, before
 // the token goes. clearAccountQueues never throws.
 export const clearAuth = async () => {
+  try { await rememberOwner(); } catch (_e) { /* best effort */ }
   await clearAccountQueues();
   await removeToken();
   await removeStoredUser();

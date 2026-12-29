@@ -412,6 +412,22 @@ function makeDevice() {
   }
 
   {
+    // The account is removed, and the submit is what finds out: the form queues its log after everything was cleared.
+    const d = makeDevice();
+    await d.login('a@x.com', 'user_A');
+    await d.drafts.writeDraft(DRAFT_KEY, { data: { topic: 'Ladders' }, status: 'submitted' });
+    d.net.revoke = true;
+    await d.api.authAPI.getMe().catch(() => null);
+    ok(!d.store.has('blueview_token'), 'the removed account is signed out');
+    await d.api.clearAuth();                                       // and once more, with nobody signed in
+    await d.drafts.markPending(DRAFT_KEY);
+    d.net.revoke = false;
+    await d.login('b@x.com', 'user_B');
+    ok(d.queued().drafts === 0 && await d.drafts.readDraft(DRAFT_KEY) === null, 'its signed log is not waiting under the next person');
+    await d.runStartupDrains();
+    ok(d.writes().filter((w) => w.who === 'B').length === 0, 'and is not sent as him');
+  }
+  {
     // Signed in before the company existed; signs in again after a new password, now with one.
     const d = makeDevice();
     d.store.set('blueview_token', jwt('user_A', null));

@@ -55,9 +55,10 @@ export const DRAFT_OWNER_KEY = 'logbook_pending_owner';
 // their own stamp. Claimed by the first owner seen, removed with the queues.
 export const QUEUE_OWNER_KEY = 'bv_queue_owner';
 
-// Whose session ran out or was ended here, until the next sign-in. What that
-// session was still doing when it stopped is queued under this name.
-export const LAST_OWNER_KEY = 'bv_last_owner';
+// Whose session was the last to stop here, in whatever way, until the next
+// sign-in. What it was still doing then is queued under this name, so clearing
+// the queues leaves it: a form can queue its log a moment AFTER the clear.
+export const LAST_OWNER_KEY = 'logbook_last_owner';
 
 const DRAFT_PREFIX = 'logbook_draft:';
 // api.js's getToken reads this key. Read here directly rather than imported:
@@ -96,7 +97,7 @@ async function lastOwner() {
   try { return (await AsyncStorage.getItem(LAST_OWNER_KEY)) || null; } catch (_e) { return null; }
 }
 
-/** The session is about to end and its unsent work stays. Called while the token is still there. */
+/** The session is about to end. Called while the token is still there; without one it changes nothing. */
 export async function rememberOwner() {
   const me = await currentOwner();
   if (me) await AsyncStorage.setItem(LAST_OWNER_KEY, me);
@@ -312,7 +313,7 @@ export async function clearAccountQueues() {
   try { counts = await countPendingWrites(); } catch (_e) { /* still clear */ }
   const pending = await readList(DRAFT_PENDING_KEY);
   const keys = [...new Set([
-    OFFLINE_QUEUE_KEY, DRAFT_PENDING_KEY, DRAFT_OWNER_KEY, FILED_PHOTO_QUEUE_KEY, QUEUE_OWNER_KEY, LAST_OWNER_KEY,
+    OFFLINE_QUEUE_KEY, DRAFT_PENDING_KEY, DRAFT_OWNER_KEY, FILED_PHOTO_QUEUE_KEY, QUEUE_OWNER_KEY,
     ...ACCOUNT_KEYS,
     ...pending.filter((k) => typeof k === 'string' && k.startsWith(DRAFT_PREFIX)),
   ])];
