@@ -94,7 +94,7 @@ class VerticalRules(unittest.TestCase):
         self.assertIn("SW-3", C.describe(r["flags"][0])["b"])
 
     def test_beam_at_this_level_flags_but_a_beam_below_is_not_used_and_is_counted(self):
-        at = run([struct("beam", box(100, 100, 80, 10))], [stack(140, 105)])
+        at = run([struct("beam", box(100, 100, 80, 10))], [dict(stack(140, 105), note_lines=["4\" DN"])])
         self.assertEqual(at["flags"][0]["kind"], "vertical_through_beam")
         below = run([struct("beam", box(100, 100, 80, 10), drawn_as="below")], [stack(140, 105)])
         self.assertEqual(below["flags"], [])

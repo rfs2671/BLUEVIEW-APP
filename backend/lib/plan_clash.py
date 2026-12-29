@@ -3075,7 +3075,7 @@ def skipped_shapes(results: Dict[str, dict]) -> List[dict]:
             out.append({"track": t, "s_sheet": p.get("s_sheet") or {"sheet_number": p.get("s")}, "a_sheet": p.get("a_sheet"),
                         "levels": [str(v) for v in (p.get("levels") or [p.get("level")])], "registration": p.get("registration"),
                         "areas": p.get("unread_areas") or [], "elements": p.get("elements"), "unreadable": p.get("unreadable"),
-                        "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or [],
+                        "note_symbols": p.get("note_symbols") or 0, "untied_marks": p.get("untied_marks") or [], "beams_refused": p.get("beams_refused") or [],
                         "ink_looked": p.get("ink_looked"), "marks_checked": p.get("marks_checked"), "ppi": p.get("ppi"), "viewport": p.get("viewport"),
                         "members": p.get("members")})
     return out

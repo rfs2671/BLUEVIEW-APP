@@ -2459,7 +2459,7 @@ def sheet_material(page) -> Optional[str]:
     return None if studs == bars else STEEL_STUDS if studs else CONCRETE
 
 
-def read_structure(page, said: Any = None, ppi: Optional[float] = None) -> Dict[str, Any]:
+def read_structure(page, said: Any = None, ppi: Optional[float] = None, beams: Any = None) -> Dict[str, Any]:
     """The elements of one framing plan: the layered reader (`read_elements`, cold-formed
     framing) when the drawing names layers, else the geometry reader for a concrete frame
     (lib.plan_structural_concrete) - a sheet with no layer names offers `read_elements` nothing
@@ -2468,16 +2468,16 @@ def read_structure(page, said: Any = None, ppi: Optional[float] = None) -> Dict[
     textured concrete columns. Layers alone never say either."""
     from lib import plan_structural_concrete as SC
     if not any(d.get("layer") for d in page.drawings):
-        return SC.read_concrete(page)
+        return SC.read_concrete(page, of_set=beams)
     m = sheet_material(page) or (said() if callable(said) else said)
     if m == CONCRETE:
-        return SC.read_concrete(page)
+        return SC.read_concrete(page, of_set=beams)
     got = read_elements(page, ppi)
     if m == STEEL_STUDS:
         for e in got["elements"]:
             e["evidence"] = dict(e.get("evidence") or {}, framing=STEEL_STUDS)
     elif material_of(got["elements"]) is None and any(d.get("colour") for d in page.drawings):
-        other = SC.read_concrete(page, by_layer=False)
+        other = SC.read_concrete(page, by_layer=False, of_set=beams)
         if sum(e["element"] in ("column", "shear_wall") for e in other["elements"]) >= CONCRETE_MEMBERS_MIN:
             return other
     # what else is surely drawn as something solid, on a layer this reader does not go by. (A joist bay is a floor, no thing.)
@@ -2971,6 +2971,8 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
         if not kept:
             kept.append(_set_material(pairing["pairs"], open_page))
         return kept[0]
+    from lib.plan_scheduled_beams import of_pages
+    beam_rows = of_pages(pages, open_page)
     _legend: List[Any] = []
 
     def set_legend():
@@ -3013,7 +3015,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                     return SC.underlay_sheet(scaled) if under else PS.load_sheet(scaled)
                 from lib.plan_lineup import at_one_scale
                 rg = dict(at_one_scale(rg, apg, spg, AL.at_another_scale(asheet, ssheet, scaled_sheet, census=PS.register_offset)))
-                got = read_structure(spg, said, AL._lazy(ssheet.get("pt_per_in")))
+                got = read_structure(spg, said, AL._lazy(ssheet.get("pt_per_in")), beam_rows)
                 if not rg.get("usable"):         # a near miss of the corners, proven by the walls: read against the drawings like any other
                     near = walls_prove([e for e in got["elements"] if (e.get("attrs") or {}).get("drawn_as") != "below"], asheet, rg)
                     if near.get("usable"):
@@ -3117,6 +3119,7 @@ def run_track(pages: Sequence[dict], open_page: Callable[[dict], Any], *,
                 pair_summary["reader"] = "concrete"
                 pair_summary["note_symbols"] = got.get("note_symbols") or 0
                 pair_summary["untied_marks"] = got.get("untied_marks") or []
+                pair_summary["beams_refused"] = [{k: b[k] for k in ("mark", "why", "as_drawn") if k in b} for b in got.get("beams_refused") or []]
                 pair_summary.update(marks_checked=bool(got.get("marks_checked")), ppi=(got.get("evidence") or {}).get("ppi"),
                                     viewport=got.get("viewport"),
                                     members=[[e["element"], [[round(float(x), 1), round(float(y), 1)] for x, y in e["polygon"]]]

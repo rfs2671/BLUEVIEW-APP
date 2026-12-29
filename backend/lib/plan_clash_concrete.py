@@ -65,6 +65,8 @@ from lib import plan_clash_hung
 from lib import plan_clash_match
 from lib import plan_fill_styles
 from lib import plan_member_marks
+from lib import plan_clash_beam_floor
+from lib import plan_scheduled_beams
 from lib import plan_clash_more
 from lib.plan_align import position_basis
 from lib.plan_parts import whose_words
@@ -1603,6 +1605,10 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
     unread_by, unread_sheets = unread_areas(skips)
     found: Dict[Tuple, dict] = {}
     keys = sorted(set(els) | set(prow_by) | set(sl_by) | set(unread_by), key=lambda k: (str(k[0]), str(k[1])))
+    title_of = lambda k: next((C._sheet(q["a_sheet"]).get("sheet_title") for q in (els.get(k) or []) + (prow_by.get(k) or []) if q.get("a_sheet")), None) or (idx.get(str(k[1])) or {}).get("sheet_title")      # noqa: E731
+    by_slab = plan_clash_beam_floor.Floors([(k[0], k[1], floors_of(title_of(k)), _ppi(scales, k[1])) for k in keys],
+                                           lambda t_, a_, f_: _risers(prow_by.get((t_, a_), []), _ppi(scales, a_), level_name(f_)),
+                                           lambda t_, a_, f_: [e for e in els.get((t_, a_)) or [] if e.get("level") is None or str(e.get("level")) in (level_name(f_), f_)])
     for key in keys:
         track, a_pid = key
         a_ref = None
@@ -1695,8 +1701,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 nc.append("no sleeve sheet is placed for this floor: sleeves are not checked, and no riser is compared with a sleeve")
             sideways = [r_ for r_ in pipe_rows if r_.get("segments") or r_.get("curves") or r_.get("runs")]
             here_ = lambda el_: any(e["element"] == el_ and (e.get("attrs") or {}).get("drawn_as") != "below" for e in elements)
-            cnt["sideways_against"] = [w_ for w_, el_ in (("columns", "column"), ("walls", "shear_wall"), ("beams", "beam")) if sideways and here_(el_)
-                                       and (el_ != "beam" or any(not (r_.get("runs") or r_.get("ceiling")) for r_ in sideways))]
+            cnt["sideways_against"] = [w_ for w_, el_ in (("columns", "column"), ("walls", "shear_wall")) if sideways and here_(el_)]
             if sideways:
                 ck.append("horizontal pipe runs against the columns and shear walls drawn at this level")
             elif pipe_rows:
@@ -1705,14 +1710,15 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             else:
                 nc.append("no horizontal pipe is placed on this plan" + (f" for {C._K.level_words((level_name(fl),))}" if all_pipes else "")
                           + ": runs are not checked")
-            nc.append("beam depth and pipe height are not drawn: a run across a beam is flagged by its plan position only"
-                      if sideways and cnt["beams"] else "pipe heights are not drawn: every flag is a plan-view flag")
+            nc.append("pipe heights are not drawn: every flag is a plan-view flag")
             if any(r_.get("runs") for r_ in pipe_rows):
                 nc.append("ceiling pipes hang under the slab above: the beams of the floor above, and how deep they are, are not checked against them")
             nc.append("ducts and sprinklers are not checked: they are on their own drawings, which are not read here")
             nc.append("rebar is not read")
             # ── the structure, drawn at or below ────────────────────────
             reach: Dict[int, float] = {}                       # of the risers and holes of this floor
+            over_beams: set = set()
+            in_beams = by_slab.for_beams(track, a_pid, fl, risers + loose, ppi) if cnt["beams"] else []      # (a beam hangs under the slab: what passes it)
             if elements:
                 for e in sorted(elements, key=lambda r: (str(r.get("element")), _centre(r["polygon_a"])[1], _centre(r["polygon_a"])[0])):
                     elem = e["element"]
@@ -1726,7 +1732,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     s_view = e.get("registration")
                     e_box = [f_(q[a_] for q in e["polygon_a"]) for f_ in (min, max) for a_ in (0, 1)]
                     # vertical: risers, then sleeves
-                    for source, things in (("riser", risers + loose), ("sleeve", my_sleeves)):
+                    for source, things in (("riser", in_beams if elem == "beam" else risers + loose), ("sleeve", my_sleeves)):
                         keep, within = [], []
                         for t in things:
                             if id(t) not in reach:
@@ -1739,6 +1745,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                 continue
                             ent = dict(ent, **_thing_label(t), plumbing_sheet=t.get("plumbing_sheet") or t.get("sheet"),
                                        residual=res)
+                            if t.get("site_why"):
+                                ent.update(within_tolerance=True, site_why=t["site_why"], tolerance_basis=t["site_why"].rstrip("."))
                             ent["_thing"] = t
                             # only a pipe drawn in or on the concrete is told there; one that merely stands near it still needs its hole
                             if source == "riser" and not (ent.get("size_unread") and not ent.get("symbol_overlap_in") and not ent.get("centre_inside")):
@@ -1771,8 +1779,10 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     if drawn_as == "below" or not pipe_rows:
                         continue
                     for prow in pipe_rows:
-                        if elem == "beam" and (prow.get("runs") or prow.get("ceiling")):
-                            continue            # a ceiling pipe hangs under the slab above: the beams there are NOT checked
+                        if elem == "beam":       # it passes no slab, so it is in no beam of this floor: said, and the beams above it are NOT checked
+                            if plan_clash_beam_floor.crosses(prow, e["polygon_a"]):
+                                over_beams.add(_plain_sheet_no({"sheet_number": prow.get("plumbing_sheet")}))
+                            continue
                         pieces = []
                         for kind_, i, ptsl, system in C._pieces(prow):
                             if not C.path_near_poly(ptsl, e["polygon_a"]) or C.path_poly_dist(ptsl, e["polygon_a"]) > 0:
@@ -1824,6 +1834,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                 it["counts"] = {"pieces": len(ents), "runs": len(C.components([dict(x, points=x["points"]) for x in ents])),
                                                 "risers": 0, "entries": len(ents)}
                                 out_list.append(it)
+            if over_beams:
+                nc.append(plan_clash_beam_floor.over_words(over_beams))
             # ── design risers against sleeves: differences, never clashes ──
             if risers and my_sleeves:
                 rd = riser_sleeve_differences(risers, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct, book=book)
@@ -1857,6 +1869,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 if sk_.get("marks_checked") is False and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
                         and level_name(fl) in (sk_.get("levels") or []):
                     nc.append(f"{_plain_sheet_no(sk_.get('s_sheet'))}: {plan_member_marks.NOT_CROSS_CHECKED}")
+                if sk_.get("beams_refused") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid and level_name(fl) in (sk_.get("levels") or []):
+                    nc += plan_scheduled_beams.lines(sk_["beams_refused"], _plain_sheet_no(sk_.get("s_sheet")))
                 if sk_.get("untied_marks") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
                         and level_name(fl) in (sk_.get("levels") or []):
                     for m_ in sk_["untied_marks"]:
@@ -2513,7 +2527,7 @@ def _geo_of(it: dict) -> dict:
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"), "laid": it.get("laid"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in")}
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in", "site_why")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
@@ -2958,6 +2972,10 @@ def site_sentence(members: Sequence[dict]) -> str:
     the concrete it is drawn when it does not reach it. A wording that says "less than an inch" while the overlap is 1.8 in is the defect
     this prevents: the number in the sentence IS the number on the entry, to one decimal."""
     ents = [e for m in members for e in (m.get("entries") or (m.get("_geo") or {}).get("measures") or []) if isinstance(e, dict)]
+    told = list(dict.fromkeys(e["site_why"] for e in ents if e.get("site_why")))
+    if told:                                                 # nobody knows whether these pass the slab: no number is said of them, only of the others
+        rest = [e for e in ents if not e.get("site_why")]
+        return " ".join(told + [site_sentence([{"entries": rest, "residual_in": line_up_error(members)}]) if rest else SITE_TAIL])
     ov = max((float(e.get("overlap_in") or 0) for e in ents), default=0.0)
     dp = max((float(e.get("centre_depth_in") or 0) for e in ents if e.get("what") == "riser"), default=0.0)
     deep = max(ov, dp)
