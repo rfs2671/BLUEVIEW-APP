@@ -3386,8 +3386,11 @@ def _book_values(clause: str, book: GlyphBook, zero: bool = False) -> set:
     return out
 
 
+_least = plan_chat_counts.figure
+
+
 def _apartment_text(book: GlyphBook, fam: GlyphFamily, k: str,
-                    note: bool = True) -> str:
+                    note: bool = True, least: bool = False) -> str:
     """The per-apartment part of floor k's line, from one book. `note` False
     leaves out the owner's-set label (_track_note): the two-track render
     labels figures itself."""
@@ -3400,7 +3403,7 @@ def _apartment_text(book: GlyphBook, fam: GlyphFamily, k: str,
                 "predate the reading of which units continue on "
                 "another sheet)")
     elif per is not None:
-        out += (f"; each unit ({', '.join(counts)}) has {per}" + _whole_note(book, counts)
+        out += (f"; each unit ({', '.join(counts)}) has {_least(per, least)}" + _whole_note(book, counts)
                 + (_track_note(book, fam, k, counts) if note else ""))
     elif cont and any(cont.values()) and not counts:
         out += (f"; {', '.join(u for u in book.units[k] if cont.get(u))} "
@@ -3408,7 +3411,7 @@ def _apartment_text(book: GlyphBook, fam: GlyphFamily, k: str,
     elif counts:
         # A zero is never bound (glyph_values), so it is not printed as
         # a figure either.
-        out += ("; per unit " + ", ".join(f"{u} {n}" for u, n in counts.items() if n)) if any(counts.values()) else ""
+        out += ("; per unit " + ", ".join(f"{u} {_least(n, least)}" for u, n in counts.items() if n)) if any(counts.values()) else ""
         out += _whole_note(book, [u for u, n in counts.items() if n])
         if note:
             out += _track_note(book, fam, k, [u for u, n in counts.items() if n])
@@ -3424,7 +3427,7 @@ def _apartment_text(book: GlyphBook, fam: GlyphFamily, k: str,
     return out
 
 
-def _tracks_apartment_text(books: GlyphBooks, name: str, k: str) -> str:
+def _tracks_apartment_text(books: GlyphBooks, name: str, k: str, least: bool = False) -> str:
     """Floor k's per-apartment figures across the drawing tracks: the same
     in every track that has the floor -> stated once, unlabelled; different
     -> both, each with its set, and the reader told to name the set; one
@@ -3444,8 +3447,8 @@ def _tracks_apartment_text(books: GlyphBooks, name: str, k: str) -> str:
             and all(_apartment_text(b, f, k, note=False)
                     == _apartment_text(*have[lead][:2], k, note=False)
                     for b, f, _c in have.values()):
-        return _apartment_text(*have[lead][:2], k, note=False)
-    fmt = lambda v: str(v) if v else "none placed"        # noqa: E731
+        return _apartment_text(*have[lead][:2], k, note=False, least=least)
+    fmt = lambda v: _least(v, least) if v else "none placed"        # noqa: E731
     agree, differ, alone = [], [], {}
     for u in units:
         vals = {t: c[u] for t, (_b, _f, c) in have.items() if u in c}
@@ -3518,6 +3521,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
                 lines.append(f"{head}: NOT COUNTED - {fam.why}. State no count of these.")
             continue
         lines.append(f"{head}:")
+        held, low = plan_chat_counts.doubt(book, fam)
         floors = sorted({_row_floor(r) for r in fam.rows if _row_floor(r)} | refused_k)
         for k in floors:
             where = " / ".join(sorted(book.sheets.get(k) or [])) or k
@@ -3535,11 +3539,13 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
                 continue
             per_tag = [(t, _floor_count(book, fam, [t], k)) for t in fam.tags]
             per_tag = [(t, n) for t, n in per_tag if n]
-            line = f"- {label}: " + ", ".join(f"{t} {n}" for t, n in per_tag)
-            if len(per_tag) > 1:
-                line += f"; {total} in all"
-            line += (_tracks_apartment_text(books, name, k) if two
-                     else _apartment_text(book, fam, k))
+            doubtful = [t for t, _n in per_tag if t in held]        # the take-off gives no number for these, on no floor (lib.plan_chat_counts)
+            per_tag, least = [(t, n) for t, n in per_tag if t not in held], any(t in low for t, _n in per_tag)
+            line = f"- {label}: " + ", ".join([f"{t} {_least(n, t in low)}" for t, n in per_tag] + [f"{t}: state no number" for t in doubtful])
+            if len(per_tag) > 1 and not doubtful:
+                line += f"; {_least(total, least)} in all"
+            line += ("" if doubtful else _tracks_apartment_text(books, name, k, least) if two
+                     else _apartment_text(book, fam, k, least=least))
             lines.append(line)
         if fam.why or _building_refused(book, fam):
             lines.append(f"- Whole building: NOT AVAILABLE - "
@@ -3564,14 +3570,14 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
             elif st == "agrees":
                 parts.append(f"{t} {n_t} (agrees with the schedule's QTY {q})")
             elif st == "unreadable":
-                parts.append(f"{t} {n_t} (the schedule's QTY cell cannot be read: "
+                parts.append(f"{t} {_least(n_t, t in low)} (the schedule's QTY cell cannot be read: "
                              f"{fam.qty.get(t)!r} - not checked)")
             elif n_t:
-                parts.append(f"{t} {n_t}")
+                parts.append(f"{t} {_least(n_t, t in low)}")
         n = _building_count(book, fam, fam.tags)
         line = "- Whole building: " + "; ".join(parts)
         if n and len([t for t in fam.tags if _resolved(fam, [t])]) > 1 and not disagree:
-            line += f"; {n} in all"
+            line += f"; {_least(n, bool(low))} in all"
         lines.append(line)
     return "\n".join(lines)
 

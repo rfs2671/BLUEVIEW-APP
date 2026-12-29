@@ -78107,8 +78107,7 @@ async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> L
         out = await asyncio.to_thread(cc.at_least, located, subject)
         if await asyncio.to_thread(cc.in_doubt, located, subject):
             model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
-            if model:
-                out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)), subject)
+            out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)) if model else {}, subject)
         return out
     except Exception as e:                       # (then the marks are answered as before: no number)
         logger.warning(f"take-off counts unavailable for {subject!r}: {e!r}")
@@ -78773,7 +78772,7 @@ def gate_plan_answer(text: str, records: List[dict], subject: str = "",
         text, records, intent=intent, aliases=aliases, sources=sources, families=families,
         families_unread=families_unread)
     from lib import plan_chat_counts
-    grounded = grounded and not plan_chat_counts.overstated(text, records)
+    grounded = grounded and not plan_chat_counts.overstated(text, records, intent)
     leaked = plan_search.contains_label(text, records)
     if grounded and not leaked:
         return text, "grounded"
