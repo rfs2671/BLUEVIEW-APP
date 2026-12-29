@@ -65,7 +65,7 @@ ok(H.normalizeHatch(null).questions.length === 0 && H.normalizeHatch({ questions
     await wait(2);
     if (taken) { server.h1 = { answer: taken, rev: server.h1.rev + 1 }; taken = null; }
     if (body.rev !== server.h1.rev || body.evidence_hash !== `h1@${server.h1.rev}`) throw Object.assign(new Error('409'), { response: { status: 409, data: { detail: { message: 'Ann answered this question since your screen loaded.' } } } });
-    server.h1 = { answer: body.answer, rev: server.h1.rev + 1 };
+    server.h1 = { answer: body.answer === 'undo' ? null : body.answer, rev: server.h1.rev + 1 };
     return now();
   };
   const make = () => A.makeSayer({ retryMs: 5, send: (p) => H.sendHatch({ post, list: async () => ({ questions: [now()] }) }, p) });
@@ -83,7 +83,11 @@ ok(H.normalizeHatch(null).questions.length === 0 && H.normalizeHatch({ questions
   ok(calls[2].answer === 'below' && server.h1.answer === 'below', 'and gives it back at the server');
   s.say([L], { undo: true, back: {} });
   await until(() => !s.waiting());
-  ok(calls[3].answer === 'not_sure' && s.now().h1.answer === null, 'nothing was there: the question is open again');
+  ok(calls[3].answer === 'undo' && s.now().h1.answer === null && !s.now().h1.unsure, 'nothing was there: the answer is taken back, and the question is not answered "Not sure"');
+  ok(H.normalizeHatch({ questions: [now()] }).said.h1.unsure === false, 'nor when the screen is loaded again');
+  s.say([L], { undo: true, back: { h1: { answer: null, unsure: true, rev: 1 } } });
+  await until(() => !s.waiting());
+  ok(calls[4].answer === 'not_sure' && s.now().h1.unsure, 'a tap after "Not sure" that is undone is "Not sure" again');
   taken = 'here';
   s.say([L], { answer: 'below' });
   await until(() => !s.waiting());

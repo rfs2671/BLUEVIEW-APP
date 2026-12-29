@@ -1044,6 +1044,11 @@ def floors_problem(rg: Optional[dict]) -> Optional[str]:
 _STANDS = frozenset(("wall", "shear wall", "bearing wall", "braced frame", "column"))
 
 
+def _no_rooms_label(p: Dict[str, Any]) -> str:
+    from lib.plan_room_names import why
+    return why(p.get("name"), p.get("printed_sf"))
+
+
 #: words that only say that a figure is an area ("UNIT AREA:"): no room is called that
 _AREA_HEADING = re.compile(r"\s*(?:(?:UNIT|ROOM|FLOOR|APARTMENT|APT\.?|NET|GROSS|TOTAL|USABLE)\s+)*AREA\s*[:=]?\s*", re.I)
 
@@ -1351,9 +1356,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
-        if (a.get("payload") or {}).get("left_out"):
+        if (a.get("payload") or {}).get("left_out") or _no_rooms_label(a.get("payload") or {}):
             refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],
-                        f"it is no room's label: {(a.get('payload') or {}).get('why')}", "area")
+                        f"it is no room's label: {_no_rooms_label(a['payload']) or a['payload'].get('why')}", "area")
             continue
         if "Light & Air table" in ((a.get("payload") or {}).get("stated_by") or ()):
             # a figure read from the apartment table: its box is the table row, not the room - never drawn there

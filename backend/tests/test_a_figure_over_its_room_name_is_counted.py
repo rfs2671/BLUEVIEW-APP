@@ -128,7 +128,7 @@ def test_a_dimension_under_the_name_is_not_its_figure():
 
 
 def test_a_short_name_with_a_dot_is_read():
-    assert rooms_of(over("CL.", "8.24", 400, 200)) == [("CL.", 8.24)]
+    assert rooms_of(over("CL.", "8.24", 400, 200)) == [("CLOSET", 8.24)]
 
 
 @pytest.mark.parametrize("words, end, why", [
