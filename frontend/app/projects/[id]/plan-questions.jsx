@@ -407,7 +407,7 @@ export default function PlanQuestionsScreen() {
     await Promise.all(Object.entries(lists).map(([name, p]) => p.then((r) => { got[name] = r; }, (e) => { errors.push(e); got[name] = null; })));
     if (mine < reads.shown) return listNow.current;    // a list read later is on screen already
     if (errors.some(isRefusal)) dropLast(lastAt);      // not this person's to see any more: not on the next visit either
-    setFailSaid(errors.length ? openFailWords(errors) : '');
+    setFailSaid(errors.length ? openFailWords(errors) : (got.layers && got.layers.part_unread) || '');
     if (!Object.values(got).some(Boolean)) {
       if (quiet) return null;
       if (listNow.current && listNow.current.checking) put(null);

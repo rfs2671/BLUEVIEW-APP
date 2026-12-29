@@ -479,8 +479,8 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
     left_ps += [p for p in rest if p.left]
     unread += [p for p in rest if not p.left]
     from lib import plan_enclosed_names as _round
-    unread, spaces, read = _round.settle(page, boxes, unread, rooms)
-    left_ps, rooms = left_ps + spaces, rooms + read
+    unread, spaces = _round.settle(page, boxes, unread)
+    left_ps = left_ps + spaces
     out += [unread_row(p, why) for p in unread]
     if figures is not None:
         figures += [{"box": b, "value": v, "end": end} for end, its in (

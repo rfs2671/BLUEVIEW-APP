@@ -6,7 +6,8 @@ by the drawing's own lines (flooded from the figure), and the names whose print 
 
   one name, of a space that is no room    listed with that reason, never asked, never counted (and so are the spaces beside it
                                           in the row with the same figure and no name in them)
-  one name, of a room, one figure there   the figure is that room's, as printed
+  one name, of a room                     asked, with that name first: the figure may be a closet's that prints no name, and a guess
+                                          never beats a tag
   anything else                           asked, with the names printed there (or, when the place is not closed, nearest) first
 
 A name is made of the closed lists' words from end to end. A line that mixes one of them with a word the lists do not hold
@@ -26,6 +27,8 @@ _PART = re.compile(r"^(?:#?\d{0,2}[A-Z]?|[/&\-])$")
 REACH, STEP = 30.0, 1 / 9
 #: a name further than this from a figure whose place is not closed is not offered (text heights)
 NEAR = 9.0
+#: the way from a figure to the name is at least this share of the place's own width, and begins this near to them (text heights)
+OPEN, WALK = 0.6, 1.5
 #: a name reaches into a place when this much of its print is inside it (a letter over the line is not in the next room)
 INSIDE = 0.12
 
@@ -165,19 +168,49 @@ def _gap(a: Sequence[float], words: Sequence[tuple]) -> float:
     return (max(b[0] - a[2], a[0] - b[2], 0) ** 2 + max(b[1] - a[3], a[1] - b[3], 0) ** 2) ** 0.5
 
 
-def settle(page: Any, words: Sequence[tuple], unread: Sequence[Any], named: Sequence[Any]) -> Tuple[List[Any], List[Any], List[Any]]:
-    """(still unread, no room of its own, read) of the figures `unread` (lib.plan_areas.PrintedArea). `named`: the figures that have
-    a name. Those still unread carry `near`, the names a question offers first."""
+def _one_space(place, box: Sequence[float], words: Sequence[tuple], h: float) -> bool:
+    """The figure and the name stand in ONE open space: the way between them is nowhere much narrower than the space is wide. A closet
+    that opens into a yard through a doorway is in the same closed-off place, and is another space. What stands free inside (the circle
+    round a space's number) is walked round."""
+    import numpy as np
+    from scipy import ndimage
+    mask, (x, y), s = place
+    free = ndimage.binary_fill_holes(mask)
+    wide = ndimage.distance_transform_edt(free)
+    room = ndimage.label(wide >= OPEN * wide.max())[0]
+
+    def near(boxes) -> set:
+        """The wide parts of the place that a short walk from the print reaches."""
+        at = np.zeros_like(mask)
+        for b in boxes:
+            at[max(0, int((b[1] - y) / s)):max(0, int((b[3] - y) / s) + 1), max(0, int((b[0] - x) / s)):max(0, int((b[2] - x) / s) + 1)] = True
+        got = ndimage.binary_dilation(at & free, mask=free, iterations=max(1, int(WALK * h / s)))
+        return set(np.unique(room[got])) - {0}
+    return bool(near([box]) & near([w[1:5] for w in words]))
+
+
+def _size(place) -> Tuple[float, float, float]:
+    """(top, width, height) of a place."""
+    import numpy as np
+    mask, (_x, y), s = place
+    i, j = np.nonzero(mask)
+    return y + float(i.min()) * s, float(j.max() - j.min()) * s, float(i.max() - i.min()) * s
+
+
+def settle(page: Any, words: Sequence[tuple], unread: Sequence[Any]) -> Tuple[List[Any], List[Any]]:
+    """(still unread, no room of its own) of the figures `unread` (lib.plan_areas.PrintedArea). Those still unread carry `near`, the
+    names a question offers first."""
     from lib import plan_areas as A
     if not unread:
-        return [], [], []
+        return [], []
     names = _names(words)
     figs = [(b, last) for b, last, _v in A.sf_figures(words)]
     try:
         drawings = getattr(page, "drawings", None) or []
     except Exception:                                   # a page whose lines cannot be read proves no place
         drawings = []
-    still, left, read, bare = [], [], [], []
+    still, left = [], []
+    spaces, bare = [], []                               # [(the figure, its place's size)]
     for p in unread:
         h = max(3.0, p.box[3] - p.box[1])
         own = next(((b, last) for b, last in figs if abs(b[1] - p.box[0]) < 1 and abs(b[2] - p.box[1]) < 1), None)
@@ -186,40 +219,36 @@ def settle(page: Any, words: Sequence[tuple], unread: Sequence[Any], named: Sequ
         place = place_of(drawings, box, words) if drawings and close else None
         there = [g for g in close if place is not None and _inside(place, g[1])]
         sure = sorted({g[0] for g in there if g[2]}, key=lambda n: min(_gap(box, g[1]) for g in there if g[0] == n))
-        if p.unread.endswith("with no room name read beside it") and len(sure) == 1 and all(g[2] for g in there):
-            name = sure[0]
-            if is_no_room(name):
-                p.name, p.unread, p.left = name, "", "space"
-                p.why = f"{p.value:g} SF stands under \"{name}\", which is no room"
-                left.append(p)
-                continue
-            at = next(g for g in there if g[0] == name)[1]
-            taken = any(_gap(q.box, at) <= 1.8 * h for q in named)
-            alone = sum(1 for b, last in figs if _inside(place, [b])) == 1
-            if len(there) == 1 and alone and not taken and (A._is_room_name(name) or A._is_a_space(name)):
-                p.name, p.unread = name, ""
-                read.append(p)
-                continue
+        nameless = p.unread.endswith("with no room name read beside it")
+        if nameless and len(sure) == 1 and all(g[2] for g in there) and is_no_room(sure[0]) and _one_space(place, box, [w for g in there for w in g[1]], h):
+            p.name, p.unread, p.left = sure[0], "", "space"
+            p.why = f"{p.value:g} SF stands under \"{p.name}\", which is no room"
+            left.append(p)
+            spaces.append((p, _size(place)))
+            continue
         nearest = sorted((g for g in close if g[2] and _gap(box, g[1]) <= NEAR * h), key=lambda g: _gap(box, g[1]))
         p.near = list(dict.fromkeys(sure or [g[0] for g in nearest]))[:2]
         still.append(p)
-        if place is not None and not there and p.unread.endswith("with no room name read beside it"):
-            bare.append(p)
-    # A ROW OF LIKE SPACES: the name is printed once in the middle of the row, and its print does not reach the outer ones
+        if nameless and place is not None and not there:
+            bare.append((p, _size(place)))
+    # A ROW OF LIKE SPACES: the name is printed once in the middle of the row, and its print does not reach the outer ones, which are
+    # drawn to the same size and in line with the one it does reach
     more = True
     while more:
         more = False
-        for p in bare:
+        for p, size in list(bare):
             h = max(3.0, p.box[3] - p.box[1])
-            of = next((q for q in left if q.left == "space" and q.value == p.value and abs(q.box[1] - p.box[1]) <= 0.3 * h
-                       and abs(q.box[0] - p.box[0]) <= NEAR * h), None)
-            if of is not None and any(q is p for q in still):
+            of = next((q for q, its in spaces if q.value == p.value and abs(q.box[1] - p.box[1]) <= 0.3 * h and abs(q.box[0] - p.box[0]) <= NEAR * h
+                       and all(abs(a - b) <= 0.5 * h for a, b in zip(size, its))), None)
+            if of is not None:
                 p.name, p.unread, p.left, p.near = of.name, "", "space", ()
                 p.why = f"{p.value:g} SF stands in the same row of spaces as \"{of.name}\", which is no room"
                 left.append(p)
+                spaces.append((p, size))
+                bare = [b for b in bare if b[0] is not p]
                 still = [q for q in still if q is not p]
                 more = True
-    return still, left, read
+    return still, left
 
 
 __all__ = ["settle", "is_no_room", "place_of", "NO_ROOM_WORDS"]
