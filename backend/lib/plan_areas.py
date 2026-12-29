@@ -134,6 +134,8 @@ _METRIC = re.compile(r"^(?:SM|S\.M\.?|SQM|SQ\.?\s*M|M2|M\u00b2)(?![A-Za-z])", re
 _LENGTH = re.compile(r"^\s*(?:['\u2019\"\u201d\u2033\u2032]|-\s*\d)")
 #: "50 x" before the figure (never "=": "10' x 12' = 120 SF" is the room's own area)
 _CALC_BEFORE = re.compile(r"\d[\d,.]*['\"\u2019\u201d%)]*\s*[xX\u00d7*]$")
+#: "1064SF X 9.5% =" before the figure: a share of another area
+_SHARE_BEFORE = re.compile(r"(?:\d\s*%|\d\s*S\.?F\.?\s*[xX\u00d7*]\s*[\d.]+)\s*=$", re.I)
 _LIMIT_AFTER = re.compile(r"^(?:MAX|MAXIMUM|MIN|MINIMUM|PER|REQ'?D|REQUIRED|ALLOWED|PERMITTED)(?![A-Za-z])", re.I)
 
 
@@ -192,7 +194,7 @@ def _in_a_calculation(ltr: Sequence[tuple], b: tuple, last: tuple, h: float) -> 
     if _LIMIT_AFTER.match(after):
         return LEFT_LIMIT, after
     before = " ".join(_beside(ltr, b, h, -1))
-    if _CALC_BEFORE.search(before):
+    if _CALC_BEFORE.search(before) or _SHARE_BEFORE.search(before):
         return LEFT_CALC, before
     # the division printed on the line under the figure: a line that STARTS with it
     under = [c for c in ltr if last[4] - 0.2 * h <= c[2] <= last[4] + 0.9 * h and c[3] > b[1] - h and c[1] < last[3]
@@ -360,6 +362,13 @@ def _no_rooms_name(name: str) -> bool:
     if bad == {"AREA"} and ws & (_SPACE_WORDS | _ROOM_WORDS) and not name.rstrip().endswith(":") and name.split()[-1] == "AREA":
         return False
     return bool(bad)
+
+
+def _is_a_space(name: str) -> bool:
+    """"INDOOR RECREATION AREA": a space of the closed list and AREA. The same words are the same space whether its figure is
+    printed "1061SF" or "1061 SF"."""
+    ws = [w.strip(".,()") for w in name.upper().split()]
+    return bool(ws) and ws[-1] == "AREA" and bool(set(ws) & _SPACE_WORDS) and not set(ws) & _NOT_ROOM_WORDS
 
 
 def table_for_floors(table: Sequence[TableRow], sheet_levels: Sequence[str],
@@ -599,7 +608,7 @@ def _label_name(ltr: Sequence[tuple], b: tuple, h: float):
     near = [c for c in ltr if abs(c[4] - yb) < 0.5 * h and c not in run and c is not b
             and (0 <= c[1] - run[-1][3] <= h or 0 <= run[0][1] - c[3] <= h
                  or (c[1] < run[-1][3] and c[3] > run[0][1]))]
-    if any(_DIM_WORD.match(c[0]) for c in near):
+    if any(_DIM_WORD.match(c[0]) and not _stands_apart(c, run, h) for c in near):
         return ("", "the label above the figure runs into a printed dimension, so its name is not read whole")
     return " ".join(words)
 
@@ -628,7 +637,7 @@ def printed_room_labels(word_boxes: Sequence[tuple], left: Optional[List[Printed
             _keep(out, left, PrintedArea("room", float(m.group(1).replace(",", "")), f"{m.group(1)} SF",
                                          tuple(b[1:5]), name="", unread=name[1]), ltr, b, b, h)
             continue
-        if not name or set(name.split()) & _NOT_A_ROOM or not _is_room_name(name):
+        if not name or _no_rooms_name(name) or not (_is_room_name(name) or _is_a_space(name)):
             continue
         _keep(out, left, PrintedArea("room", float(m.group(1).replace(",", "")),
                                      f"{name} {m.group(1)} SF", tuple(b[1:5]), name=name), ltr, b, b, h)
@@ -1040,6 +1049,10 @@ def _name_above(ltr: Sequence[tuple], b: tuple, h: float):
     row = sorted([c for c in ltr if abs(c[4] - yb) < 0.5 * h and c[0].strip()], key=lambda c: c[1])
     whole = _joined(row, anchor, h)
     if any(_DIM_WORD.match(c[0]) for c in whole):
+        unit = [c for c in ltr if abs(c[4] - b[4]) <= 0.4 * h and 0 <= c[1] - b[3] <= 3 * h and _UNIT_PIECE.match(c[0])]
+        own = _clear_of_dimensions([c for c in whole if not _QUALIFIER.match(c[0])], b, h, max(unit, key=lambda c: c[3], default=None))
+        if own:
+            return " ".join(c[0].upper() for c in own)
         return ("", "the label above the figure runs into a printed dimension, so its name is not read whole")
     own = _own_line([c for c in whole if not _QUALIFIER.match(c[0])], h)
     if own:
@@ -1094,6 +1107,53 @@ def _own_line(line: Sequence[tuple], h: float) -> List[tuple]:
     if any(q[1] - p[3] > h for p, q in zip(own, own[1:])):
         return []
     return own
+
+
+# ── a dimension drawn across a name ────────────────────────────────────────
+#
+# A dimension line runs through the room, so its figure often lands on the room's name: 11'-11" over the first letters of
+# STAIRS, 20'-3" at the end of BICYCLE ROOM. It is no part of the name. It is told apart only when the drawing shows two
+# prints, and only when what is left is a name made of the closed lists' words from end to end: a name that may have
+# lost a word ("MASTER 12'-0\" BEDROOM") is still not read.
+
+#: what may stand in a name beside its room words: a number, "#2", "/"
+_NAME_PART = re.compile(r"^(?:#?\d{0,2}[A-Z]?|[/&\-])$")
+#: "SQ." and "FT." after a figure: the label is as wide as both
+_UNIT_PIECE = re.compile(r"^(?:S\.?F\.?|SQ\.?|FT\.?|SQ\.?FT\.?)$", re.I)
+#: the pieces of a dimension that hold no foot or inch mark: "x", "-", "1/2"
+_DIM_PIECE = re.compile(r"^(?:[xX\u00d7\-]|\d+/\d+[\"\u201d\u2033]?|\d+)$")
+
+
+def _stands_apart(c: tuple, name: Sequence[tuple], h: float) -> bool:
+    """`c`, a dimension beside a room's name, is another print than the name: the name is whole without it (each of its words is
+    of the closed lists, one of them a room's), and `c` is printed over it, off its baseline, in another size, or a gap away."""
+    parts = [w for n in name for w in ([n[0].upper()] if n[0].upper() in _SHORT_ROOM_WORDS
+                                       else re.split(r"[/&\-]", n[0].upper().strip("(),.:"))) if w]
+    rooms = [w in _NAME_ROOM_WORDS or w in _SHORT_ROOM_WORDS for w in parts]
+    if not any(rooms) or not all(r or _NAME_PART.match(w) for r, w in zip(rooms, parts)):
+        return False
+    return (all(abs(c[4] - n[4]) > 0.12 * h or abs((c[4] - c[2]) - (n[4] - n[2])) > 0.05 * h for n in name)
+            or any(min(c[3], n[3]) - max(c[1], n[1]) > 0.05 * h for n in name)
+            or min(max(c[1] - n[3], n[1] - c[3]) for n in name) > 1.2 * h)
+
+
+def _clear_of_dimensions(line: Sequence[tuple], b: tuple, h: float, last: Optional[tuple] = None) -> List[tuple]:
+    """The words of a room's name on a line that a dimension runs into, or [] when the two cannot be told apart: every
+    dimension stands apart from the name (_stands_apart), and the name is joined and centred on its figure."""
+    dims = [c for c in line if _DIM_WORD.match(c[0])]
+    more = True
+    while more:                                     # "24\" x 84\"": the pieces between are the dimension's
+        more = [c for c in line if c not in dims and _DIM_PIECE.match(c[0])
+                and any(abs(c[4] - d[4]) <= 0.05 * h and max(c[1] - d[3], d[1] - c[3]) <= h for d in dims)]
+        dims += more
+    rest = [c for c in line if c not in dims]
+    own = _own_line(rest, h) or rest
+    if not own or any(q[1] - p[3] > h for p, q in zip(own, own[1:])) or max(c[4] for c in own) - min(c[4] for c in own) > BASELINE * h:
+        return []
+    if not all(_stands_apart(d, own, h) for d in dims):
+        return []
+    x0, x1 = b[1], (last or b)[3]
+    return own if abs((own[0][1] + own[-1][3]) - (x0 + x1)) <= max(own[-1][3] - own[0][1], x1 - x0) else []
 
 
 # ── a name under its figure ────────────────────────────────────────────────
@@ -1248,12 +1308,13 @@ def _name_line(ltr: Sequence[tuple], b: tuple, last: tuple, h: float, side: int)
     first = min(near, key=gap)
     row = sorted((c for c in ltr if c[0].strip() and abs(c[4] - first[4]) < 0.5 * h), key=lambda c: c[1])
     whole = _joined(row, [c for c in near if abs(c[4] - first[4]) < 0.5 * h], h)
-    words = _own_line(whole, h) or whole
+    clear = _clear_of_dimensions(whole, b, h, last) if any(_DIM_WORD.match(c[0]) for c in whole) else []
+    words = clear or _own_line(whole, h) or whole
     while len(words) > 1 and _PARTITION_TAG.match(words[0][0].upper()) and not _is_a_rooms(words[:1]):
         words = words[1:]
     if not _is_a_rooms(words):
         return None
-    if any(_DIM_WORD.match(c[0]) for c in whole):
+    if not clear and any(_DIM_WORD.match(c[0]) for c in whole):
         return None, "the label beside the figure runs into a printed dimension, so its name is not read whole"
     if len(words) > 6 or not all(_UNDER_WORD.match(c[0].upper()) for c in words):
         return None
