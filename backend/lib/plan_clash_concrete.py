@@ -61,6 +61,7 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_clash as C
+from lib import plan_clash_hung
 from lib import plan_clash_match
 from lib import plan_fill_styles
 from lib import plan_member_marks
@@ -1797,6 +1798,10 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                         for system, ps in sorted(bysys.items()):
                             keep = [p_ for p_ in ps if not C.within_tolerance(p_["overlap_in"], res)]
                             tolp = [p_ for p_ in ps if C.within_tolerance(p_["overlap_in"], res)]
+                            deep_ = None
+                            if keep:                       # only just deeper than the line-up error: the plumbing plan itself says it (lib.plan_clash_hung)
+                                sure, deep_ = plan_clash_hung.stands(keep, res, prow, e["polygon_a"], ppi, facts.get("own_sheet"))
+                                keep, tolp = (keep, tolp) if sure else ([], ps)
                             # ALL the pieces of the run at this member are ONE item, and its deepest true overlap says what it is: a dash of it that
                             # only just reaches the concrete is not a second place, and never a milder one
                             for part, out_list, tl in ((keep + tolp, flags, False),) if keep else ((tolp, tol_items, True),):
@@ -1809,6 +1814,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                                 res, ppi, str(prow.get("plumbing_sheet")), note, drawn_as, tl,
                                                 C.basis_of(g["basis"], track, a_pid, level_name(fl)))
                                 it["system"] = system
+                                if deep_ and not tl:
+                                    it.update(own_sheet_in=round(deep_, 1), own_sheet=_sheet_plain(prow.get("plumbing_sheet")))
                                 it["flag_id"] = C._flag_id(*(["tolerance"] if tl else []), "H", track, a_pid, fl, e.get("tag"),
                                                            round(_centre(e["polygon_a"])[0], 1), round(_centre(e["polygon_a"])[1], 1),
                                                            prow.get("plumbing_sheet"), system)
@@ -2501,7 +2508,7 @@ def _geo_of(it: dict) -> dict:
     src = "run" if any(e.get("points") for e in ents) and not any("x" in e for e in ents) else \
         ("sleeve" if it.get("source") == "sleeve" else "riser")
     return {"source": src, "element": fr.get("element"), "whats": what, "c": it.get("centre_pt"), "n": len(ents),
-            "kinds": kinds, "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
+            "kinds": kinds, "systems": plan_clash_hung.systems(ents), "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"), "laid": it.get("laid"),
@@ -2671,23 +2678,6 @@ def engineers_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
             continue
         found.setdefault((str(s["page_id"]), repr(sorted(lay.items()))), {"page_id": str(s["page_id"]), "sheet": _sheet_plain(s.get("sheet_number")), **lay})
     return next(iter(found.values())) if len(found) == 1 else None
-
-
-def pipes_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
-    """Where the plumbing plan of a picture's pipes lies, as `engineers_sheet`, from the stored pipes (lib.plan_stacks) of that architect's page: the
-    one sheet whose own pipes stand at every ring of the picture. None for a pipe drawn sideways, or when two sheets draw them all."""
-    marks = [m for m in crop.get("marks") or [] if len(m) >= 2]
-    at: Dict[tuple, dict] = {}
-    for r in rows:
-        a, s, on = r.get("at_arch"), r.get("stack_at"), r.get("registration") or {}
-        if str(r.get("arch_page_id")) != str(crop.get("page_id")) or not r.get("plumbing_page_id") or not a or not s or on.get("usable") is not True:
-            continue
-        lay = {k: on[k] for k in LAY if on.get(k) is not None}
-        if "dx" in lay and "dy" in lay and _lands([a], [s], lay):
-            k = (str(r["plumbing_page_id"]), repr(sorted(lay.items())))
-            at.setdefault(k, {"on": {"page_id": k[0], "sheet": _sheet_plain(r.get("plumbing_sheet")), **lay}, "pts": []})["pts"].append(a)
-    good = [v["on"] for v in at.values() if marks and all(any(math.dist(m[:2], p[:2]) <= LANDS_PT for p in v["pts"]) for m in marks)]
-    return good[0] if len(good) == 1 else None
 
 
 def size_against(on: dict) -> float:
@@ -2870,7 +2860,7 @@ def picture_key(it: dict) -> Optional[str]:
         if crop.get("holes"):
             out.append("Green: the holes of the sleeve drawing")
         if crop.get("runs"):
-            out.append("Blue line: the clear width that is left" if kind == "exit_width" else "Blue: the pipes drawn sideways")
+            out.append("Blue line: the clear width that is left" if kind == "exit_width" else f"Blue: {it.get('runs_are') or 'the pipes drawn sideways'}")
     said = ". ".join(out) + "." if out else ""
     return " ".join(x for x in (said, ring) if x) or None
 
@@ -2973,6 +2963,8 @@ def site_sentence(members: Sequence[dict]) -> str:
     if deep >= 0.05:
         what = "overlapping the concrete" if ov >= dp else "with the middle of the circle inside the concrete"
         err = line_up_error(members)
+        if err is not None and ov >= dp and round(deep, 1) > round(err, 1):
+            return f"Drawn {what} by up to {deep:.1f} in, which is {plan_clash_hung.NOT_CLEAR.format(err)}. {SITE_TAIL}"
         return (f"Drawn {what} by up to {deep:.1f} in, which is within the drawing's own placement error{f' ({err:.1f} in)' if err is not None else ''}. {SITE_TAIL}")
     touching, away, sym = gap_summary(ents)
     line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
@@ -3369,6 +3361,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     story: List[str] = []            # the first level: at most two short sentences
     detail: List[dict] = []          # behind "More detail"
     detail.append({"label": "Floors", "value": ft[:1].upper() + ft[1:] + "."})
+    hung_: Optional[Tuple[str, bool]] = None           # the pipe hung under the ceiling that the title names, and whether its kind is told
     if g["source"] == "riser":
         # a tag serving several kinds marks several circles and the drawing does not say which is which: with fewer circles
         # here than kinds, what is at this spot is not all of them
@@ -3459,7 +3452,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         if less:
             detail.append({"label": "Less certain", "value": f"On {floors_words(less)} it only touches as drawn."})
     else:     # a ceiling run on its own
-        title = f"A pipe hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
+        hung_ = plan_clash_hung.who(flag_m or base)
+        title = f"{hung_[0]} hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
         story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."] if inside \
             else [site_sentence(cl)]
     for says in dict.fromkeys(x for m in cl for x in m.get("riser_says") or ()):
@@ -3467,13 +3461,19 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     for says in dict.fromkeys(x for m in cl for x in m.get("part_says") or ()):
         detail.append({"label": "This part of the sheet", "value": says[:1].upper() + says[1:] + "."})
     if status == "flag" and not inside:                    # the pipe that goes up is within the error, the ceiling pipe at the same place is not
-        title = f"A pipe hung under the ceiling drawn across {thing}"
+        hung_ = plan_clash_hung.who([m for m in runs if m["status"] != "within_tolerance"])
+        title = f"{hung_[0]} hung under the ceiling drawn across {thing}"
         story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."]
         detail.append({"label": "Also here", "value": site_sentence(base)})
     if status == "flag":
         said = engineer_numbers(base + runs, noun)
         if said:
             story = [f"{story[0]} {said}".strip()] + story[1:]
+    if hung_ and not hung_[1]:
+        story = [f"{plan_clash_hung.NOT_READ} {story[0]}"] + story[1:]
+    own_ = plan_clash_hung.own_words(base + runs, noun)
+    if own_:
+        detail.append({"label": "On the plumbing plan", "value": own_})
     for w, f_ in _differ_floors(base + runs).items():
         detail.append({"label": "The two plans", "value": on_floors(w, f_, floors, floors_words)})
     ap = rep.get("approval")
@@ -3508,7 +3508,10 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     flagged = _typical_first(flag_m) + [m for m in runs if m["status"] != "within_tolerance"]
     crop = next((m.get("crop") for m in (flagged if status == "flag" else []) if m.get("crop")), None) \
         or next((m.get("crop") for m in first if m.get("crop")), None)
+    shows = next((m for m in cl if crop is not None and m.get("crop") is crop), None)
     it = dict(rep)
+    if shows and crop.get("runs"):
+        it["runs_are"] = plan_clash_hung.under_picture([shows])
     # an overlap that is small beside the line-up error of the two drawings is most likely no overlap at all: it comes last
     err = line_up_error(base) or 0.0
     slight = status != "flag" and _deepest([e for m in base for e in (m["_geo"].get("measures") or [])]) <= err / 2

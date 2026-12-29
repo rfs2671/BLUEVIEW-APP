@@ -2250,7 +2250,7 @@ def item_view(it: dict) -> Dict[str, Any]:
             "a": d["a"], "b": d["b"], "where": d["where"], "status": _status_of(it),
             "label": it.get("label"), "note": note, "kind": kind, "overlap_in": it.get("overlap_in"),
             "residual_in": it.get("residual_in"), "counts": c, "sheets": d["sheets"],
-            "pair_basis": basis_words(it.get("pair_basis"), d["sheets"]), **{k: it[k] for k in ("riser_says", "part_says") if it.get(k)}}
+            "pair_basis": basis_words(it.get("pair_basis"), d["sheets"]), **{k: it[k] for k in ("riser_says", "part_says", "own_sheet_in", "own_sheet") if it.get(k)}}
 
 
 def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[str],
@@ -2637,8 +2637,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     notes_ = [i for i in pd if i["status"] == "plan_note"]      # under the drawing's own size limit: a summary line, not an item
     gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared", "plan_ledger")]
-    from lib import plan_clash_titles
-    items = _order_items(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN))
+    from lib import plan_clash_disputed, plan_clash_titles
+    items = _order_items(plan_clash_titles.on_site_only(plan_clash_disputed.fold(items + pd, rows), rows, STATUS_FLAG, STATUS_WITHIN))
     from lib.plan_clash_concrete import picture_key
     for it in [p for i in items for p in (i, *(i.get("places") or ()))]:
         said = picture_key(it) if (it.get("crop") or {}).get("box") else None
