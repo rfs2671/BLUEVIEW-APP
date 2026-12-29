@@ -174,6 +174,12 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     if in_levels:
         from lib import plan_sheet_kind as K
         res = K.as_printed(res)                          # LEVEL 2 was counted as floor 2 to be compared: it is told as level 2
+    try:                                                 # what the sheets print for each floor, so that an answer outlives another spelling of it (lib.plan_floor_names)
+        from lib.plan_floor_names import of_tracks
+        res["floor_names"] = of_tracks(given["by_track"])
+    except Exception as e:
+        logger.exception("plan clash floor names failed: %r", e)
+        trouble.append(("floor names", repr(e)))
     return {"result": res, "trouble": trouble}
 
 

@@ -61,12 +61,18 @@ def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], s
     """What the reading hands over: {"tracks": [{track, plumbing, structure, holes}], "pages"}. The rows of the job's own sleeve sheets go
     into `holes` and nowhere else; not even a scale read beside them is handed on."""
     from lib.plan_sleeve_places import of_a_sleeve_sheet
-    out = []
+    from lib import plan_floor_names as FN
+    from lib.plan_floors_by_the_set import spelled_for
+    out, spelled = [], spelled_for(by_track)
     for track, pages in by_track:
         plumbing = [r for r in stacks if (r.get("track") or "filed") == track and not of_a_sleeve_sheet(r)]
         if not plumbing:
             continue
-        out.append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": [r for r in structure if (r.get("track") or "filed") == track],
+        framing = [r for r in structure if (r.get("track") or "filed") == track]
+        used = {str(p.get("page_id")) for p in pages} | {str(r.get("plumbing_page_id")) for r in plumbing} | {str((r.get("s_sheet") or {}).get("page_id")) for r in framing}
+        # another set's sheet is titled as this set names its floors, and what each floor's sheets print goes along with it
+        out.append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": framing,
+                    "titles": {str(p.get("page_id")): p.get("sheet_title") for p in spelled[track]}, "floor_names": FN.of_pages(p for p in spelled[track] if str(p.get("page_id")) in used),
                     "holes": [r for r in (sleeve_read or {}).get("sleeves") or () if (r.get("track") or "filed") == track]})
     return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps]}
 
@@ -78,14 +84,18 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
     out: List[Dict[str, Any]] = []
     for t in job["tracks"]:
         mine = set(t.get("page_ids") or refs)            # another set's grid sheet or mechanical plan is not this set's
-        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=job["pages"], open_page=open_page, progress=progress, mine=mine)
+        named = t.get("titles") or {}
+        pages = [dict(p, sheet_title=named[str(p.get("page_id"))]) if named.get(str(p.get("page_id")), p.get("sheet_title")) != p.get("sheet_title") else p for p in job["pages"]]
+        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=pages, open_page=open_page, progress=progress, mine=mine)
         got["shifts"] = [[a, b, v] for (a, b), v in got["shifts"].items()]
         held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
-        held["trades"] = DU.read_sheets(held, [p for p in job["pages"] if str(p.get("page_id")) in mine], open_page, progress)
+        if t.get("floor_names"):
+            held["floor_names"] = t["floor_names"]
+        held["trades"] = DU.read_sheets(held, [p for p in pages if str(p.get("page_id")) in mine], open_page, progress)
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
             continue
-        out.append({"record_type": R_INPUT, "track": t["track"], "version": VERSION, "data": pack(held)})
+        out.append({"record_type": R_INPUT, "track": t["track"], "version": VERSION, "data": pack(held), **({"floor_names": t["floor_names"]} if t.get("floor_names") else {})})
         if len(out[-1]["data"]) > MOST_BYTES:            # said as a failure, never as "nothing to draw"
             raise ValueError("what the sleeve drawing is made from is too large to keep")
         want: Dict[str, Dict[str, dict]] = {"plumbing": {}, "framing": {}}
@@ -238,6 +248,8 @@ def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: 
             raise ValueError("The answer is yes, no or not sure")
         held[qid] = {"id": qid, "value": value if isinstance(value, list) else str(value).lower(), "text": (question or old).get("text"), "choices": choices, "floor": (old or {}).get("floor") if question is None else str(floor), "by": by, "at": at}
         places = (old or {}).get("places") if question is None else question.get("places")
+        if (old or {}).get("first_floor"):                          # its id is made of the key the floor had then (lib.plan_floor_names)
+            held[qid]["first_floor"] = old["first_floor"]
         if places:                                                  # what the answer is about: a place that comes later is not (lib.plan_sleeve_said)
             held[qid]["places"] = places
         # one look on several floors is answered for each of the floors its question names
@@ -288,12 +300,14 @@ def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict]
 def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[Sequence[dict]] = None, given: Optional[Sequence[dict]] = None, **base) -> List[Dict[str, Any]]:
     """The `sleeve_floor` documents from what a reading kept and what a person said; then, and only then, the job's own sleeve sheet beside each.
     `given`: the numbers the holes were given before (lib.plan_sleeve_numbers)."""
-    from lib import plan_sleeve_ducts as DU, plan_sleeve_numbers as NO, plan_sleeve_places as P, plan_sleeve_said as SD
+    from lib import plan_floor_names as FN, plan_sleeve_ducts as DU, plan_sleeve_numbers as NO, plan_sleeve_places as P, plan_sleeve_said as SD
     person = person or {}
     said = {a["id"]: a["value"] for a in person.get("answers") or () if a["value"] != NOT_SURE}
     said[SD.KEY] = SD.records(person)
     if given:
-        said[NO.KEY] = NO.by_floor(given)
+        said[NO.KEY] = NO.by_floor(given, held.get("floor_names"))
+    if person.get("answers"):
+        said[FN.KEY] = FN.older(person, held.get("floor_names"))
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),

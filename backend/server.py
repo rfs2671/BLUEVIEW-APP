@@ -71293,6 +71293,7 @@ async def _plan_mark_cross_check(pid: str, company_id: Any, clash_skips: List[di
     again = await asyncio.to_thread(clash_again, checked)
     again["plan_differences"] = clash_res.get("plan_differences")
     again["more"] = clash_res.get("more")
+    again["floor_names"] = clash_res.get("floor_names")
     # never over a newer pass's list, or over its word that it failed
     current = await db[_clash.COLLECTION].find_one({"project_id": str(pid), "record_type": "clash_summary"})
     if (current or {}).get("computed_at") != stored_at or await db[_clash.COLLECTION].find_one(
@@ -94573,11 +94574,11 @@ async def _drawing_disagreements(project_id: str) -> Tuple[dict, List[dict]]:
                          for d in found]}, found
 
 
-async def _place_said(pid: str, name: str, lines: List[dict], user) -> dict:
+async def _place_said(pid: str, name: str, lines: List[dict], user, lists: Optional[List[str]] = None, as_now=lambda docs: docs) -> dict:
     """{"answers"} of one list of lib.plan_place_answers; when they cannot be read the list is shown without them, and says so."""
     from lib import plan_place_answers as _pa
     try:
-        docs = await db[_pa.COLLECTION].find({"project_id": pid, "list": name}).to_list(20000)
+        docs = as_now(await db[_pa.COLLECTION].find({"project_id": pid, "list": {"$in": lists} if lists else name}).to_list(20000))
     except Exception as e:
         logger.exception("the answers to a list could not be read for %s", pid)
         _could_not_read("place answers", e)
@@ -96372,6 +96373,7 @@ async def _count_answers(pid: str) -> Dict[str, dict]:
 def _count_model_of(pid: str, records, plumbing, sources, pages) -> dict:
     from lib import plan_count_questions as nq
     items = nq.equipment_items(records, sources) + nq.plumbing_items(plumbing, sources)
+    nq.printed_titles(items, pages)
     nq.drop_gone(items, [(p.get("file_id"), p.get("page_number"), p.get("file_hash")) for p in pages])
     return nq.questions(items, pid)
 
@@ -96454,7 +96456,7 @@ async def _count_model(pid: str, key: str) -> dict:
         records, plumbing, pages = await asyncio.gather(
             _glyph_evidence(pid, "", everything=True), _plumbing_evidence(pid),
             db.document_page_index.find({"project_id": pid, "superseded_by": None},
-                                        {"_id": 0, "file_id": 1, "page_number": 1, "file_hash": 1}).to_list(5000))
+                                        {"_id": 0, "file_id": 1, "page_number": 1, "file_hash": 1, "sheet_title": 1}).to_list(5000))
         sources = await _plan_file_sources(pid, {r.get("file_id") for r in records} | {
             pl.get("file_id") for r in plumbing for pl in (r.get("places") or []) if isinstance(pl, dict)})
         model = await asyncio.to_thread(_count_model_of, pid, records, plumbing, sources, pages)
@@ -96517,7 +96519,7 @@ async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_
                 "question": question_links.linked([nq.person_question(u, now)])[0]}
     if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev or body.geometry_hash != nq.geometry_hash(u, answers) \
             or body.evidence_hash != nq.evidence_hash(u, answers):
-        if cur and cur.get("base_hash") == u["base_hash"] and _same_save_again(cur, body.rev, who, answer=body.answer,
+        if nq.of_this_picture(cur, u) and _same_save_again(cur, body.rev, who, answer=body.answer,
                                                                                geometry_hash=body.geometry_hash, showed=bool(body.taps)):
             return saved(cur)
         raise HTTPException(status_code=409, detail=_answered_since(
@@ -98179,15 +98181,17 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
     return await _say_of_lines(pid, body, current_user, (await _clash_stored(pid))["lines"], _said.COLLECTION)
 
 
-async def _say_of_lines(pid: str, body: ClashAnswer, current_user, lines: List[dict], collection: str, name: Optional[str] = None) -> dict:
-    """One press stored for the lines of one list. `name`: the list, where a collection holds several (lib.plan_place_answers)."""
+async def _say_of_lines(pid: str, body: ClashAnswer, current_user, lines: List[dict], collection: str, name: Optional[str] = None,
+                        lists: Optional[List[str]] = None, as_now=lambda docs: docs, beside: Optional[dict] = None) -> dict:
+    """One press stored for the lines of one list. `name`: the list, where a collection holds several (lib.plan_place_answers); `lists`: also those it was kept
+    under before, `as_now` their answers as they stand for today's lines; `beside` is stored with the answer."""
     from lib import plan_clash_answers as _said, plan_place_answers as _pa
     me, who = _user_key(current_user), _signed_name(current_user)
     by = {str(i["id"]): i for i in lines}
     coll, now = db[collection], datetime.now(timezone.utc)
     gone, changed = (_pa.GONE, _pa.CHANGED) if name else (_said.GONE, _said.CHANGED)
-    docs = await coll.find({"project_id": pid, **({"list": name} if name else {})}).to_list(20000)
-    bound, _gone = _said.bind(docs, lines)
+    docs = await coll.find({"project_id": pid, **({"list": {"$in": lists} if lists else name} if name else {})}).to_list(20000)
+    bound, _gone = _said.bind(as_now(docs), lines)
     company = await _project_company_id(pid)
     answers: Dict[str, dict] = {}
     conflicts: Dict[str, str] = {}
@@ -98209,8 +98213,9 @@ async def _say_of_lines(pid: str, body: ClashAnswer, current_user, lines: List[d
                     break
                 new = _said.make(doc, i, project_id=pid, company_id=company, answer=body.answer, note=note, undo=body.undo, over=sent.rev,
                                  user_id=me, name=who, role=str((current_user or {}).get("role") or ""), at=now.isoformat())
-                new.update({"list": name} if name else {})
+                new.update({"list": name, **(beside or {})} if name else {})
                 ok, doc = await _store_answer(coll, doc_id, int((doc or {}).get("rev") or 0), new)
+                doc = next(iter(as_now([doc])), doc) if doc else doc
                 if ok:
                     wrote.append(sent.id)
                     break
@@ -98483,7 +98488,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     pid = str(project_id)
     rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
-                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1}).to_list(50)
+                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1, "floor_names": 1}).to_list(50)
     held = sorted((r for r in rows if r.get("record_type") == _slv.R_INPUT), key=lambda r: str(r.get("created_at") or ""), reverse=True)
     held = [r for r in held if r.get("run") == held[0].get("run")]
     if not held:
@@ -98493,13 +98498,15 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
         raise HTTPException(status_code=404, detail="That set of drawings has no sleeve drawing")
     track = track or names[0]
     run, made = held[0].get("run"), held[0].get("created_at")
-    person = _slv.of_set(await db[_slv.ANSWERS].find_one({"project_id": pid}), track)      # an answer is about the set it was given on
+    from lib import plan_floor_names as _fn
+    named = next((r.get("floor_names") for r in held if str(r.get("track") or "filed") == track), None)      # what the set calls its floors today
+    person = _slv.of_set(_fn.person_now(await db[_slv.ANSWERS].find_one({"project_id": pid}), track, named), track)      # an answer is about the set it was given on
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
     key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid))
     choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
-    out = {"status": "ready", "person": person, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+    out = {"status": "ready", "person": person, "floor_names": named, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
     async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
         if key not in _SLEEVE_FLOORS:
@@ -98519,18 +98526,18 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
                 return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
-            await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
+            await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"), named)
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)
         _SLEEVE_FLOORS.move_to_end(key)
         out.update(_SLEEVE_FLOORS[key])
     return out
 
 
-async def _sleeve_keep_numbers(pid: str, track: str, had: Optional[dict], docs: List[dict], company_id: Any) -> None:
+async def _sleeve_keep_numbers(pid: str, track: str, had: Optional[dict], docs: List[dict], company_id: Any, names: Optional[dict] = None) -> None:
     """A number that is about to be shown is remembered first, so that no later answer or reading gives it to another hole (lib.plan_sleeve_numbers)."""
     from lib import plan_sleeve_numbers as _no, plan_sleeve_store as _slv
     from pymongo.errors import DuplicateKeyError
-    new = _no.given_by(docs, (had or {}).get("given"))
+    new = _no.given_by(docs, (had or {}).get("given"), names)
     if not new:
         return
     if had is None:
@@ -98548,6 +98555,10 @@ async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tu
     if got["status"] != "ready":
         raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
     doc = next((d for d in got["docs"] if str(d["floor"]["key"]) == floor), None)
+    if doc is None and got.get("floor_names"):      # a screen or a link from before the set gave this floor its number
+        from lib.plan_floor_names import now_of
+        now = now_of(floor, None, got["floor_names"])
+        doc = next((d for d in got["docs"] if str(d["floor"]["key"]) == now), None)
     if doc is None:
         raise HTTPException(status_code=404, detail="That floor is not in the plumbing drawings")
     return got, doc
@@ -98675,8 +98686,11 @@ async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody,
         now = held(d)
         if now != seen and body.value is not None and not (now and me and now.get("by_id") == me):
             raise _slv.TakenError(_slv.first_words(now))
-        return _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, floor, {"by_id": me, "shown": body.shown})
-    return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a])
+        new = _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, str(doc["floor"]["key"]), {"by_id": me, "shown": body.shown})
+        return _fn.stamped(new, got["track"], got["floor_names"])
+    from lib import plan_floor_names as _fn         # what was said under an older key of a floor is stored under today's with this answer
+    return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a],
+                                as_now=lambda d: _fn.person_now(d, got["track"], got["floor_names"]))
 
 
 def _user_key(user: Any) -> str:
@@ -98687,7 +98701,7 @@ _SLEEVE_TRIES = 6
 _NOT_SEEN = object()
 
 
-async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_SEEN) -> dict:
+async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_SEEN, as_now=lambda d: d) -> dict:
     """A person's rule or answer stored with who and when. `part(document)`: the one thing that is changed, the rule or an answer. What is already as this
     person wants it is done. Another change that landed in between is no reason to refuse this one, which is made again on top of it, unless it changed
     the same thing: then the second person is told, and nothing is lost."""
@@ -98696,7 +98710,7 @@ async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_S
     pid, who, before = str(project_id), _signed_name(user), _NOT_SEEN
     for n in range(_SLEEVE_TRIES):
         old = await db[_slv.ANSWERS].find_one({"project_id": pid})
-        held = {k: v for k, v in (old or {}).items() if k != "_id"}
+        held = as_now({k: v for k, v in (old or {}).items() if k != "_id"})
         is_now = part(held)
         if n and want is not _NOT_SEEN and is_now == want:                  # the same tap, sent twice
             return {"ok": True, "changed_at": held.get("changed_at")}
@@ -98756,7 +98770,9 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
     from lib import plan_place_answers as _pa
     got, doc = await _sleeve_floor(project_id, floor, set)
     out, lines = _slv.floor_payload(doc, got["person"]), _pa.decide_lines(doc, got["track"])
-    beside = await _place_said(str(project_id), _pa.floor_list(got["track"], floor), lines, current_user)
+    key, names = doc["floor"]["key"], got["floor_names"]
+    beside = await _place_said(str(project_id), _pa.floor_list(got["track"], key), lines, current_user, _pa.lists_of_floor(got["track"], key) if names else None,
+                               lambda ds: _pa.of_today(ds, doc, got["track"], names))
     return dict(out, decide=_pa.beside(out["decide"], lines, beside["answers"]), **beside)
 
 
@@ -98766,15 +98782,19 @@ async def answer_sleeve_decide(project_id: str, floor: str, body: ClashAnswer, s
     """What a person says of one thing the engineer must decide: kept beside it. It stays on the list, on the sheet and in every file."""
     from lib import plan_place_answers as _pa
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return await _say_of_lines(str(project_id), body, current_user, _pa.decide_lines(doc, got["track"]), _pa.COLLECTION, _pa.floor_list(got["track"], floor))
+    key, names = str(doc["floor"]["key"]), got["floor_names"]
+    printed = ((names or {}).get("printed") or {}).get(key)
+    return await _say_of_lines(str(project_id), body, current_user, _pa.decide_lines(doc, got["track"]), _pa.COLLECTION, _pa.floor_list(got["track"], key),
+                               _pa.lists_of_floor(got["track"], key) if names else None, lambda ds: _pa.of_today(ds, doc, got["track"], names),
+                               {"floor_printed": printed} if printed and printed != [key] else None)
 
 
 async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
     """The floors for a workbook, with what people said beside the engineer's list."""
     from lib import plan_place_answers as _pa
     pid = got["key"][0]
-    held = await db[_pa.COLLECTION].find({"project_id": pid, "list": {"$in": [_pa.floor_list(got["track"], d["floor"]["key"]) for d in docs]}}).to_list(20000)
-    return [_pa.with_said(d, got["track"], held, "", datetime.now(timezone.utc)) for d in docs]
+    held = await db[_pa.COLLECTION].find({"project_id": pid, "list": {"$in": sorted({x for d in docs for x in _pa.lists_of_floor(got["track"], d["floor"]["key"])})}}).to_list(20000)
+    return [_pa.with_said(d, got["track"], held, "", datetime.now(timezone.utc), got["floor_names"]) for d in docs]
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",

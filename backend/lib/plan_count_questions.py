@@ -195,6 +195,14 @@ def plumbing_items(rows: Sequence[Dict[str, Any]], sources: Dict[str, dict]) -> 
     return list(out.values())
 
 
+def printed_titles(items: Sequence[Dict[str, Any]], pages: Iterable[Dict[str, Any]]) -> None:
+    """Each page with the title its sheet prints (the page index keeps it; the reading's own may carry the number the set gave the floor)."""
+    of = {(str(p.get("file_id")), int(p.get("page_number") or 0), str(p.get("file_hash"))): p.get("sheet_title") for p in pages}
+    for it in items:
+        for p in it["pages"]:
+            p["title_printed"] = of.get((str(p.get("file_id")), int(p.get("page_number") or 0), str(p.get("file_hash"))))
+
+
 def drop_gone(items: Sequence[Dict[str, Any]], live: Iterable[Tuple[Any, Any, Any]]) -> None:
     """A page that is not one of the job's current drawings any more is asked about by nobody, and no answer to it is used."""
     now = {(str(f), int(n or 0), str(h)) for f, n, h in live}
@@ -272,6 +280,10 @@ def questions(items: Sequence[Dict[str, Any]], project_id: Any = "") -> Dict[str
                                       **{k: p.get(k) for k in ("file_id", "file_hash", "page_number", "page_id", "sheet_number", "sheet_title")}}
                     u["base_hash"] = _sha([str(p["file_hash"]), int(p["page_number"] or 0), it["mark"], [[round(v) for v in b] for b in at],
                                             sorted(FO.floors_of(p) or map(str, p["levels"]))])        # (read as more floors later: asked again)
+                    # the same rings on the same page, stored while the set did not yet number the one floor its title names ("LEVEL 2 PLAN")
+                    was = str(p.get("title_printed") or "")
+                    u["base_was"] = [_sha([str(p["file_hash"]), int(p["page_number"] or 0), it["mark"], [[round(v) for v in b] for b in at], [was]])] if (
+                        was and was != str(p.get("sheet_title") or "") and len(p["levels"]) == 1 and not p.get("mixed")) else []
                 u["tracks"].append(track)
                 p["unit"] = uid
     return {"units": list(units.values()), "items": items}
@@ -287,10 +299,15 @@ def _doc(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Optional[Dict
     return (answers or {}).get(u["id"])
 
 
+def of_this_picture(a: Optional[Dict[str, Any]], u: Dict[str, Any]) -> bool:
+    """The answer was given on these rings of this page; what the set calls the floor may be another word since."""
+    return bool(a) and (a.get("base_hash") == u["base_hash"] or bool(a.get("base_hash")) and a["base_hash"] in (u.get("base_was") or ()))
+
+
 def edits(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Tuple[List[List[float]], List[int]]:
     """(the places a person added, the numbers of the rings a person took off), of an answer to THIS picture's places"""
     a = _doc(u, answers)
-    if not a or a.get("base_hash") != u["base_hash"]:
+    if not of_this_picture(a, u):
         return [], []
     return ([[float(v) for v in p] for p in a.get("added") or []],
             [int(i) for i in a.get("removed") or [] if 0 <= int(i) < len(u["boxes"])])
@@ -306,7 +323,7 @@ def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Tuple[Option
     a = _doc(u, answers)
     if not a:
         return None, False
-    if a.get("base_hash") != u["base_hash"]:
+    if not of_this_picture(a, u):
         return None, True
     if a.get("answer") == NO and a.get("showed"):
         return None, False

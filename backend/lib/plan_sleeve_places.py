@@ -22,6 +22,7 @@ from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_clash_holes as H
+from lib import plan_floor_names as FN
 from lib import plan_grid_lines as G
 from lib import plan_grid_sheets as GS
 from lib import plan_note_wraps as NW
@@ -1017,16 +1018,16 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
 
     def question(m, q, text, at, also=(), doubt=None):
         """`also`: another reading of the same riser (a tag whose arrow was lost) that ends as this mark does. `doubt`: what stays unsure after a yes."""
-        i = _id(floor, m, at)
-        a = str(answers.get("pass:" + i) or "").lower()
+        qid = FN.ident(answers, floor, lambda f: "pass:" + _id(f, m, at))
+        a = str(answers.get(qid) or "").lower()
         if a == "yes":
             add(m, q, "person", "a person said it goes through this floor's slab", at, doubt=doubt)
         elif a == "no":
             stays(m, "a person said it does not go through this floor's slab", settled=True)
         else:
-            ask.append({"id": "pass:" + i, "text": f"Does the {_name(m)} go through the {_slab(floor)}?", "why": text, "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at], "answer": None, "tags": list(m.tags),
+            ask.append({"id": qid, "text": f"Does the {_name(m)} go through the {_slab(floor)}?", "why": text, "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at], "answer": None, "tags": list(m.tags),
                         "service": m.service})
-            stays(m, text, asked="pass:" + i)
+            stays(m, text, asked=qid)
         book.give(also, *book.end[m.ids[0]])
 
     here_words = f"the plan of {the_floor(floor)}"
@@ -1821,6 +1822,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     S.risers = RS.Sizes(riser_sheets, corner=S.corner_said == "yes")
     answers = dict(answers or {})
     S.fixtures, S.fixture_floors, S.answers = fixtures, {}, answers
+    NO.settle(answers, [*S.floors, *S.storeys])
     S.order_said = str(answers.get("row_order") or "").lower() in ("yes", "no")
     shown = _order_shown(S)
     for pid, v in S.pipe_names.items():

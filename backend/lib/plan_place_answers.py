@@ -61,6 +61,53 @@ def decide_lines(doc: dict, track: Any) -> List[dict]:
     return out
 
 
+def lists_of_floor(track: Any, floor: Any) -> List[str]:
+    """The lists the answers of one floor may be kept under: its own, and those of the other names this floor can have had."""
+    f = str(floor)
+    more = {"level_1", "ground"} if f == "1" else {"1", "ground"} if f == "level_1" else {"1", "level_1"} if f == "ground" else {f"level_{f}"} if f.isdigit() else {f[6:]} if re.fullmatch(r"level_\d+", f) else set()
+    return [floor_list(track, x) for x in [f, *sorted(more)]]
+
+
+def of_today(docs: Sequence[dict], doc: dict, track: Any, names: Optional[Dict[str, Any]]) -> List[dict]:
+    """The answers of a floor's lines, those given while the floor had another key too (lib.plan_floor_names): their line and their mark as they are called today
+    where nothing but the floor's name differs. One of a floor that is not shown to be this one is left out."""
+    from lib import plan_floor_names as FN
+    key = str(doc["floor"]["key"])
+    lines, was, out = decide_lines(doc, track), {}, []
+    for d in docs:
+        f = str(d.get("list") or "")[len(floor_list(track, "")):]
+        if FN.now_of(f, d.get(FN.PRINTED), names if names and key in names["printed"] else None) != key:
+            continue
+        if f != key:
+            if f not in was:
+                was[f] = decide_lines(dict(doc, floor=dict(doc["floor"], key=f), trouble=[dict(t, text=_told(str(t.get("text") or ""), names, key, f)) for t in doc.get("trouble") or ()]), track)
+            pair = next(((n, o) for n, o in zip(lines, was[f]) if o["id"] == (d.get("place") or {}).get("id")), None)
+            if pair:
+                d = _as(d, *pair)
+                d["previous"] = _as(d["previous"], *pair) if d.get("previous") else d.get("previous")
+        out.append(d)
+    return out
+
+
+def _as(d: dict, now: dict, was: dict) -> dict:
+    return dict(d, place=dict(d.get("place") or {}, id=now["id"]), shown=now["shown"] if d.get("shown") == was["shown"] else d.get("shown"))
+
+
+def _told(text: str, names: Dict[str, Any], key: str, old: str) -> str:
+    """The words of a line with its floors called as they were."""
+    from lib.plan_sleeve_places import the_floor
+    from lib.plan_sleeve_titles import said
+    to = {k: v[0] for k, v in names["printed"].items() if len(v) == 1 and v[0] != k and old != key and not old.isdigit()}
+    if old.isdigit():
+        to = {k: k[6:] for k in names["printed"] if re.fullmatch(r"level_\d+", k)}
+    to[key] = old
+    for say in (the_floor, said):
+        words = {say(k): say(v) for k, v in to.items() if say(k) != say(v)}
+        if words:
+            text = re.sub("|".join(r"(?<!\w)" + re.escape(w) + r"(?!\w)" for w in sorted(words, key=len, reverse=True)), lambda m: words[m.group(0)], text)
+    return text
+
+
 #: paper left round the holes of a line in its picture, and the least piece of the sheet that is shown (points on the sheet)
 _ROUND, _LEAST = 60.0, 300.0
 
@@ -99,10 +146,11 @@ def beside(rows: Sequence[dict], lines: Sequence[dict], answers: Dict[str, dict]
     return [{**r, "id": i["id"], "shown": i["shown"], "said": answers.get(i["id"])} for r, i in zip(rows, lines)]
 
 
-def with_said(doc: dict, track: Any, docs: Sequence[dict], me: str = "", now: Any = None) -> dict:
+def with_said(doc: dict, track: Any, docs: Sequence[dict], me: str = "", now: Any = None, names: Optional[Dict[str, Any]] = None) -> dict:
     """The floor with each answer on its line, for a file. A copy: the floor itself is shared between requests."""
     lines = decide_lines(doc, track)
-    mine = [d for d in docs if d.get("list") == floor_list(track, doc["floor"]["key"])]
+    on = set(lists_of_floor(track, doc["floor"]["key"]) if names else [floor_list(track, doc["floor"]["key"])])
+    mine = of_today([d for d in docs if d.get("list") in on], doc, track, names)
     return dict(doc, trouble=beside(doc.get("trouble") or (), lines, said(mine, lines, me, now))) if mine and lines else doc
 
 
@@ -117,4 +165,4 @@ def _plainly(v: Optional[str]) -> Optional[str]:
     return v.replace("before the drawings changed", "before this changed") if isinstance(v, str) else v
 
 
-__all__ = ["COLLECTION", "DISAGREE", "GONE", "CHANGED", "floor_list", "disagree_lines", "decide_lines", "said", "beside", "look_at", "with_said", "columns"]
+__all__ = ["COLLECTION", "DISAGREE", "GONE", "CHANGED", "floor_list", "lists_of_floor", "of_today", "disagree_lines", "decide_lines", "said", "beside", "look_at", "with_said", "columns"]

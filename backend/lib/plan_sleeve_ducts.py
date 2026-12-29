@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_duct_marks as D
+from lib import plan_floor_names as FN
 from lib import plan_grid_lines as G
 from lib import plan_sheet_kind as K
 from lib import plan_sleeve_engineer as E
@@ -572,7 +573,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         size, n = _through(m.says, D.UP if up else D.DOWN), len(places)
         many = f"{n} more round mark{'s' if n > 1 else ''}"
         said_ = f"{m.sheet}{', the floor below,' if up else ''} draws {many} in a row with the one it calls \"{m.note}\", with no size or direction at {'them' if n > 1 else 'it'}"
-        ident = f"duct:{f}:" + hashlib.sha1(f"{f}|{trade}|row|{m.sheet}|{m.note}|{sorted((round(p[0]), round(p[1])) for p in m.alike)}".encode()).hexdigest()[:10]
+        ident = FN.ident(answers, f, lambda f: f"duct:{f}:" + hashlib.sha1(f"{f}|{trade}|row|{m.sheet}|{m.note}|{sorted((round(p[0]), round(p[1])) for p in m.alike)}".encode()).hexdigest()[:10])
         said = str(answers.get(ident) or "").lower()
         if said == "yes" and places[0] is not None:
             for a, p in zip(m.alike, places):
@@ -603,7 +604,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
 
     def query(x, at, says, rest, m, q, sh):
         """One yes or no of a person about one mark: does it come up through this slab."""
-        ident = f"duct:{f}:" + hashlib.sha1(f"{f}|{trade}|{round(at[0])}|{round(at[1])}|{x.note}".encode()).hexdigest()[:10]
+        ident = FN.ident(answers, f, lambda f: f"duct:{f}:" + hashlib.sha1(f"{f}|{trade}|{round(at[0])}|{round(at[1])}|{x.note}".encode()).hexdigest()[:10])
         off = P._outside(outline, at, ppi) if ppi and outline is not None else 0.0
         if off > 0:
             rest += f". The place is {P.feet(off)} outside the columns and walls the framing plan draws"
@@ -783,7 +784,7 @@ def _shafts(doc, T, f, b, sh, go, ask, answers, out) -> None:
         n, at = len(rows), [x[2] for x, _o in rows]
         say = f"{sheet} draws {'a' if n == 1 else n} crossed outline{'' if n == 1 else 's'} of {w} x {h} in here with no size and no UP or DN that could be read, and {other}, the floor below, " + (
             f"draws {'one' if n == 1 else 'one of that size at each place'}{' of that size at the same place' if n == 1 else ''}" if sh else "which could not be laid under it, draws one of that size in the same way")
-        ident = f"duct:{f}:" + hashlib.sha1(f"{f}|shaft|{sorted((round(p[0]), round(p[1])) for p in at)}".encode()).hexdigest()[:10]
+        ident = FN.ident(answers, f, lambda f: f"duct:{f}:" + hashlib.sha1(f"{f}|shaft|{sorted((round(p[0]), round(p[1])) for p in at)}".encode()).hexdigest()[:10])
         said = str(answers.get(ident) or "").lower()
         if said == "yes":
             for x, _o in rows:
@@ -952,7 +953,7 @@ def _bare(doc, T, f, b, sh, go, ask, answers, out) -> None:
         done = False
         for k in range(many):
             at = [d[k] for _x, d in rows if len(d) > k]
-            ident = f"duct:{f}:" + hashlib.sha1(f"{f}|bare|{sorted((round(p[0]), round(p[1])) for p in at)}".encode()).hexdigest()[:10]
+            ident = FN.ident(answers, f, lambda f: f"duct:{f}:" + hashlib.sha1(f"{f}|bare|{sorted((round(p[0]), round(p[1])) for p in at)}".encode()).hexdigest()[:10])
             said = str(answers.get(ident) or "").lower()
             if said == "yes":
                 for p in at:
