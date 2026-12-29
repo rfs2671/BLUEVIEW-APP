@@ -226,6 +226,12 @@ class TheReminderCountsToTheCitysDate(unittest.TestCase):
                 seen.setdefault(a.threshold_days, a.days)
         self.assertEqual(seen, {30: 22, 14: 14, 7: 7, 1: 1, 0: 0})
 
+    def test_two_jobs_on_one_building_are_each_told(self):
+        s = stored(summons())
+        keys = [a.idempotency_key() for p in ("p", "q")
+                for a in alerts([row(project_id=p)], [dict(s, project_id=p)])]
+        self.assertEqual(len({str(sorted(k.items())) for k in keys}), 4)
+
     def test_finished_revoked_and_unissued_have_no_deadline(self):
         for st in ("Signed-off", "Cancelled", "Complete", "REVOKED"):
             self.assertEqual(alerts([row(permit_status=st)]), [], st)

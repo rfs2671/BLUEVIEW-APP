@@ -129,13 +129,18 @@ class RenewalAlert:
         """One alert per (company, kind, expiry, threshold) per day.
         Sending again same-day is a no-op; sending tomorrow with a
         different threshold (T-7 after yesterday's T-14) is a new row."""
-        return {
+        key = {
             "company_id": self.company_id,
             "kind": self.kind.value,
             "expiry_date": self.expiry_date,
             "threshold_days": self.threshold_days,
             "permit_id": self.permit_id,
         }
+        if self.kind in CATCH_UP:
+            # These carry DOB's own record id, which two jobs on one building
+            # share: each job is told on its own.
+            key["project_id"] = self.project_id
+        return key
 
 
 # ── Threshold logic ──────────────────────────────────────────────────
