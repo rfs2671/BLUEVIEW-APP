@@ -146,28 +146,11 @@ def without(text: str, records: Sequence[Dict[str, Any]]) -> str:
     return text
 
 
-_N = r"\d[\d,]*(?:\.\d+)?"
-_WORDS = (r"(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty"
-          r"|hundred|dozen|a\s+(?:couple|pair|single)|(?:only|just|exactly|is|are|has|have)\s+one)")
-#: a number said as the lowest it can be
-_LEAST = re.compile(rf"\b(?:at\s+least|no\s+fewer\s+than|a\s+minimum\s+of)\s+(?:{_N}|{_WORDS}|one)(?![\w-])|(?<![\w.-])(?:{_N}|{_WORDS}|one)\s+or\s+more\b", re.I)
-#: a place, not a count: "floor 2", "floors 2, 3 and 4" is split at its commas, "2nd floor", "apartment 2"
-_PLACE = re.compile(r"\b(?:floors?|levels?|apartments?|apts?\.?|units?|sheets?|pages?)\s+#?\d+[A-Z]?\b|\b\d+(?:st|nd|rd|th)\b", re.I)
-_FIGURE = re.compile(rf"(?<![\w.-])[x\u00d7]?\s?({_N})\s?(?:[x\u00d7]|ea\b|pcs?\b)?(?!\w)|\b({_WORDS})\b", re.I)
-
-
-#: a line that is about a place or a sum, and names no mark: it goes on about the one before ("WH-1:", then "- Roof: 2")
-_GOES_ON = re.compile(r"\b(?:floor|level|roof|cellar|basement|mezzanine|bulkhead|penthouse|apartment|apt|unit|total|altogether|in all|all together|of them|each"
-                      r"|there (?:is|are)|\d{1,2}[A-Z])\b", re.I)
-_NUMBER = {w: i for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
-                                      "nineteen twenty".split(), 1)}
-
-
-def _figures(book: Any, fam: Any) -> Set[int]:
-    """every number that is a count of this schedule's marks: each mark's and all of them, in the building, on a floor, in an apartment"""
+def _figures(book: Any, fam: Any, tag: str) -> Set[int]:
+    """every number that is a count of this mark, or of all its schedule's marks with it: in the building, on a floor, in an apartment"""
     from lib import plan_search as S
     out = set()
-    for tags in [[str(t)] for t in fam.tags] + [list(fam.tags)]:
+    for tags in ([tag], list(map(str, fam.tags))):
         rows = S._resolved(fam, tags)
         out |= {S._resolved_n(fam, tags), len(rows)}
         for key in (S._row_floor, lambda r: r.get("unit"), lambda r: (S._row_floor(r), r.get("unit"))):
@@ -175,52 +158,85 @@ def _figures(book: Any, fam: Any) -> Set[int]:
     return out - {0}
 
 
-def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "count") -> bool:
-    """A figure of a mark the take-off gives as "at least" is said without it, or one of a mark in doubt outside the take-off's own
-    sentence: for the building, a floor or an apartment, in digits or in words."""
+def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "count", subject: str = "", question: str = "",
+               beside: Sequence[Sequence[Dict[str, Any]]] = (), elsewhere: Sequence[str] = (), about: Sequence[str] = ()) -> bool:
+    """A figure of a mark the take-off gives as "at least" is said without it, or one of a mark in doubt outside the take-off's own sentence:
+    for the building, a floor or an apartment, in digits or in words, whether or not the mark is named (lib.plan_count_figures says whose a
+    figure is). One nobody can be named for counts as the mark's when it is one of the mark's numbers and the mark's count was asked.
+    `subject`, `question`: what was looked up and what the person wrote; `beside`, `elsewhere`, `about`: the records of the turn's other plan
+    look-ups, what its other tools returned, and what those look-ups were about."""
+    from lib import plan_count_figures as F
     from lib import plan_search as S
     if not any(S.is_glyph_evidence(r) for r in records or ()):
         return False
-    books = S.glyph_books(records)
-    if books.totals is None:
+    book = S.glyph_books(records).totals
+    if book is None:
         return False
-    fams = books.totals.families
-    marks = {name: doubt(books.totals, fam) for name, fam in fams.items()}
-    if not any(h or w for h, w in marks.values()):
+    marks = {name: doubt(book, fam) for name, fam in book.families.items()}
+    held, low = (set().union(*(m[i] for m in marks.values())) for i in (0, 1))
+    if not held and not low:
         return False
     strict = (intent or "").strip().lower() == "count"
-    counts = {} if strict else {name: _figures(books.totals, fam) for name, fam in fams.items()}
-    cites = S._citation_texts(records)
-    about: List[Tuple[str, Set[str]]] = []
-    for c in S._clauses(without(text, records)):
-        now = [(f.name, set(map(str, tags))) for f, tags in S._clause_subjects(c, books.totals) or [] if f.name in marks]
-        # (also where another word hides whose count it is)
-        now += [(n, set(map(str, S._named_tags(c, f.tags)))) for n, f in fams.items() if S._named_tags(c, f.tags)]
-        if now or not _GOES_ON.search(c):
-            about = now
-        held = any(marks[n][0] & tags for n, tags in about)
-        if not held and not any(marks[n][1] & tags for n, tags in about):
+    books = [book] + [b for b in (S.glyph_books(rs).totals for rs in beside if any(S.is_glyph_evidence(r) for r in rs)) if b is not None]
+    known: Dict[str, Set[int]] = {}
+    for b in books:
+        for fam in b.families.values():
+            for t in map(str, fam.tags):
+                known.setdefault(t.upper(), set()).update(_figures(b, fam, t))
+    ours = {t.upper() for t in held | low}
+    for r in records:                                                             # (the numbers its own sentences give: the schedule's too)
+        if is_one(r) and str(r["mark"]).upper() in ours:
+            t = str(r["mark"]).upper()
+            known[t] = known.get(t, set()) | {f.value for f in F.read(" ".join([*r["payload"]["says"], r["payload"]["instead"]]), [F.Mark(t, t, None)]) if t in f.owner}
+
+    def kind_of(clause: str) -> Set[str]:
+        if not re.search(r"[A-Za-z]{2}", clause):
+            return set()
+        return {str(t).upper() for b in books for _f, tags in S._clause_subjects(clause, b) or [] for t in tags}
+
+    # whose count was asked: the marks named, else every mark of what was looked up
+    wanted = strict or bool(F.ASKS.search(F.fold(question)) and (not intent or S._named_tags(question, held | low) or kind_of(question) & ours))
+    named = {t.upper() for t in S._named_tags(f"{subject} {question}", {str(t) for b in books for f in b.families.values() for t in f.tags})}
+    looked_up = {str(r["mark"]).upper() for r in records if is_one(r)}            # (search_plans adds these only where a count was asked)
+    asked = (ours & named if named or re.search(r"\b[A-Z]+-\d", str(subject).upper()) else ours) if wanted else ours & looked_up
+    mine = {w for n, m in marks.items() if m[0] or m[1] for w in S.family_words(n)}
+
+    def ours_too(rs: Sequence[Dict[str, Any]]) -> bool:                           # (the same thing looked up again by another name)
+        return bool(S._named_tags(" ".join(f"{r.get('quote') or ''} {r.get('label') or ''} {' '.join(map(str, r.get('tags') or []))}" for r in rs), held | low))
+    # nouns of other things: what the other look-ups were about, and what else the person asked the number of
+    said = [a for a, rs in zip(about, beside) if not ours_too(rs)]
+    phrases = [(p, bool(S._named_tags(p, held | low) or kind_of(p) & ours)) for p in F.things_asked(question)]
+    said += [p for p, us in phrases if not us] if any(us for _p, us in phrases) else []
+    others = {S._stem(w) for a in said for w in re.findall(r"[^\W\d_]{3,}", F.fold(a))}
+    quotes = [str(r.get("quote") or "") for rs in (records, *beside) for r in rs if not S.is_glyph_evidence(r) and not is_one(r)]
+    bare = S._strip_citations(without(text, records), S._citation_texts(records))
+    for f in F.read(bare, [F.Mark(t, t, frozenset(v)) for t, v in known.items()], kind_of, others - mine, [*elsewhere, *quotes]):
+        of = f.owner & ours or (asked if not f.owner else set())
+        if not of or not f.named and not asked and not f.goes_on:
             continue
-        bare = S._strip_citations(c, cites)
-        for tag in sorted({str(t) for f in fams.values() for t in f.tags}, key=len, reverse=True):
-            bare = re.sub(S._ALNUM_BEFORE + re.escape(tag) + S._ALNUM_AFTER, " ", bare, flags=re.I)
-        bare = _PLACE.sub(" ", bare if held else _LEAST.sub(" ", bare))
-        said = [(m.group(1) or m.group(2)).lower().replace(",", "") for m in _FIGURE.finditer(bare)]
-        if not strict:                                                            # "HP-1 is 1.5 tons": only what is a count of it
-            mine = set().union(*(counts[n] for n, _t in about))
-            said = [v for v in said if not v[0].isdigit() and _NUMBER.get(v.split()[-1], 0) in mine | {0} or v.isdigit() and int(v) in mine]
-        if said:
+        if not any(f.value in known[t] for t in of) and not (strict and f.named):
+            continue
+        if not f.least or any(t.upper() in of for t in held):
             return True
     return False
 
 
-def not_as_said(text: str, hits: Sequence[Dict[str, Any]]) -> str:
+def not_as_said(text: str, hits: Sequence[Dict[str, Any]], question: str = "", trace: Sequence[Dict[str, Any]] = ()) -> str:
     """For an answer no gate has read (a private chat): "" when it keeps the certainty, else what is sent in its place. `hits`: what each
-    search of this turn found, one job a search."""
-    bad = [h.get("records") or [] for h in hits or () if overstated(text, h.get("records") or [], "")]
+    search of this turn found, one job a search; `question`: what the person wrote; `trace`: what every tool of the turn returned."""
+    hits = [h for h in hits or () if h.get("records")]
+    told = [str(t.get("result") or "") for t in trace or () if t.get("tool") not in PLAN_TOOLS]
+    bad = []
+    for h in hits:
+        rest = [x for x in hits if x is not h and x.get("subject") != h.get("subject")]
+        if overstated(text, h["records"], h.get("intent") or "", h.get("subject") or "", question, [x["records"] for x in rest], told,
+                      [x.get("subject") or "" for x in rest]):
+            bad.append(h["records"])
     return "\n".join(dict.fromkeys(x for x in map(fallback, bad) if x)) or NO_NUMBER if bad else ""
 
 
+#: tools whose answer is the plans' own: a figure in it is what is being checked, not another thing's
+PLAN_TOOLS = ("search_plans", "query_plan", "send_plan_file")
 NO_NUMBER = "The take-off does not give an exact number for this. Look at the take-off's list for what it says."
 
 

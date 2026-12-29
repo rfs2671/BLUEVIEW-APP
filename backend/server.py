@@ -66232,7 +66232,7 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
             return done(reply=dm_brain.UNVERIFIED_TEXT, rounds=rounds, unverified=missing,
                         stop="unverified", draft=last_text)
         from lib import plan_chat_counts
-        instead = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence"))
+        instead = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence"), ctx.get("text") or "", trace)
         if instead:
             # A count said more surely than the take-off says it: asked once more, then the take-off's own words go.
             if surer < 1:
@@ -66278,7 +66278,7 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
                     cant_answer=dm_brain.cant_answer(last_text), cut_retries=cuts,
                     claim_retries=claimed, you_retries=yous)
     from lib import plan_chat_counts
-    last_text = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence")) or last_text
+    last_text = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence"), ctx.get("text") or "", trace) or last_text
     return done(reply=last_text or dm_brain.FAILED_TEXT, rounds=dm_brain.MAX_ROUNDS,
                 unverified=missing, stop="max_rounds")
 
@@ -78961,7 +78961,7 @@ def gate_plan_answer(text: str, records: List[dict], subject: str = "",
         text, records, intent=intent, aliases=aliases, sources=sources, families=families,
         families_unread=families_unread)
     from lib import plan_chat_counts
-    grounded = grounded and not plan_chat_counts.overstated(text, records, intent)
+    grounded = grounded and not plan_chat_counts.overstated(text, records, intent, subject)
     leaked = plan_search.contains_label(text, records)
     if grounded and not leaked:
         return text, "grounded"
