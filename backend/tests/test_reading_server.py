@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import copy
 import os
 import subprocess
 import sys
@@ -872,36 +873,74 @@ class ThroughTheApp(_Case):
         words = plan_set_run._now_words(sit, {"needs": {"ahead": 3600}})
         self.assertEqual(words[2], "Your drawings are 2nd in line.")
 
+    async def bar(self, c, co, pid):
+        return (await c.request(f"{co}@t.test", "GET", f"/api/projects/{pid}/plan-set-run")).json()["run"]
+
+    def says_that_nobody_reads(self, view):
+        self.assertEqual((view["state"], view["words"], view["detail"]), ("working", "Waiting for our turn", R.NOBODY_READS))
+        self.assertEqual((view["ready_from"], view["ready_to"], view["no_end"]), (None, None, True))
+        self.assertEqual([p for p in view["parts"] if p["ready_from"] or p["ready_to"]], [])
+        self.assertEqual((view["asleep"], view.get("asleep_words") or ""), (False, ""), "not \"The server is starting again\"")
+
     def test_the_only_reader_dies_and_the_person_is_not_told_that_it_goes_on(self):
+        db, pids = _world(("co-a",))
+        pid = pids["co-a"][0]
+        dt = lambda minutes: datetime.now(timezone.utc) + timedelta(minutes=minutes)      # noqa: E731
+
+        async def go(c):
+            await self.run_for(c, "co-a", pid)
+            row = db[plan_set_run.RUNS].docs[0]
+            row["view"] = {"run_id": row["run_id"], "state": "working", "words": "Reading the floor plans", "detail": "3 of 9 sheets", "bar": .3,
+                           "computed_at": dt(-30).isoformat(), "ready_from": dt(10).isoformat(), "ready_to": dt(20).isoformat(), "no_end": False,
+                           "steps": [], "parts": [{"key": "sheets", "ready": True, "ready_from": None, "ready_to": None},
+                                                  {"key": "lists", "ready": False, "ready_from": dt(10).isoformat(), "ready_to": dt(20).isoformat()}]}
+            job, out = db[Q.QUEUE].docs[0], []
+            for minutes, names in ((5, ()), (-1, ()), (-1, ("reader:next",))):
+                job.update(status="running", owner="reader:dead", started_at=dt(-30), lease_until=dt(minutes))
+                await here(db, *names)
+                kept = copy.deepcopy([db[n].docs for n in (plan_set_run.RUNS, Q.QUEUE, R.LOCKS, R.READERS)])
+                out.append((await self.status(c, "co-a", pid), await self.bar(c, "co-a", pid)))
+                self.assertEqual(kept, [db[n].docs for n in (plan_set_run.RUNS, Q.QUEUE, R.LOCKS, R.READERS)], "a look writes nothing")
+            row["view"].update(state="waiting", words="Waiting for 1 file", detail="Not sent: B.pdf.")
+            await R.say_gone(db, "reader:next")
+            return out, await self.bar(c, "co-a", pid)
+        (alive, dead, again), waiting = self.drive(db, go, env={R.SETTING: "off"})
+        self.assertTrue(alive[0]["running"], "its hold is not over")
+        self.assertEqual(alive[1]["detail"], "3 of 9 sheets")
+        self.assertEqual((dead[0]["running"], dead[0]["queue"]["state"], dead[0]["queue"]["message"]), (False, "queued", R.NOBODY_READS))
+        self.says_that_nobody_reads(dead[1])
+        self.assertEqual((dead[1]["bar"], dead[1]["parts"][0]["ready"]), (.3, True), "what is there stays there")
+        self.assertTrue(again[0]["running"], "another reader is there: it takes it in a moment")
+        self.assertEqual(again[1]["detail"], "3 of 9 sheets")
+        self.assertEqual((waiting["words"], waiting["detail"], waiting["asleep"]), ("Waiting for 1 file", "Not sent: B.pdf.", False),
+                         "what is a person's to do is still said")
+
+    def test_a_new_upload_that_nobody_reads(self):
         db, pids = _world(("co-a",))
         pid = pids["co-a"][0]
 
         async def go(c):
-            await self.run_for(c, "co-a", pid)
-            job = db[Q.QUEUE].docs[0]
-            out = []
-            for minutes, names in ((5, ()), (-1, ()), (-1, ("reader:next",))):
-                job.update(status="running", owner="reader:dead", started_at=datetime.now(timezone.utc) - timedelta(minutes=30),
-                           lease_until=datetime.now(timezone.utc) + timedelta(minutes=minutes))
-                await here(db, *names)
-                run_ = await db[plan_set_run.RUNS].find_one({"_id": pid})
-                now = datetime.now(timezone.utc)
-                view, _keep = plan_set_run.look(run_, await server._set_run_situation(pid, run_, now), now)
-                out.append((await self.status(c, "co-a", pid), view))
-            return out
-        alive, dead, again = self.drive(db, go, env={R.SETTING: "off"})
-        self.assertTrue(alive[0]["running"], "its hold is not over")
-        st, view = dead
-        self.assertEqual((st["running"], st["queue"]["state"], st["queue"]["message"]), (False, "queued", R.NOBODY_READS))
-        self.assertEqual((view["state"], view["detail"], view["ready_to"], view["no_end"]), ("working", R.NOBODY_READS, None, True))
-        self.assertTrue(all(p["ready_to"] is None for p in view["parts"]))
-        self.assertTrue(again[0]["running"], "another reader is there: it takes it in a moment")
-        self.assertNotIn(R.NOBODY_READS, again[1]["detail"])
-
-    def test_the_bar_says_it_of_the_sheets_too(self):
-        sit = {"nobody": True, "upload": {"sending": False}, "index": {"open": True, "away": None},
-               "facts": {"reading": {"state": "off"}, "questions": {"state": "off"}}}
-        self.assertEqual(plan_set_run._now_words(sit, {"needs": {"ahead": 0}})[0::2], ("sheets", R.NOBODY_READS))
+            r = await c.request("co-a@t.test", "POST", f"/api/projects/{pid}/plan-set-run/sending", json={
+                "read_after": True, "files": [{"name": "A.pdf", "size": 9, "sent": 9, "id": "u1"}]})
+            self.assertEqual(r.status_code, 200, r.text)
+            job = {"_id": "f", "project_id": pid, "company_id": "co-a", "status": "queued", "not_before": None, "file_name": "A.pdf",
+                   "enqueued_at": datetime.now(timezone.utc)}
+            db[server.PLAN_INDEX_JOBS].docs.append(job)
+            out = [await self.bar(c, "co-a", pid)]
+            job.update(status="running", lease_until=datetime.now(timezone.utc) + timedelta(minutes=3))     # a web server of before
+            out.append(await self.bar(c, "co-a", pid))
+            job.update(status="queued")
+            await here(db, "reader:x")
+            out.append(await self.bar(c, "co-a", pid))
+            await R.say_gone(db, "reader:x")
+            with setting(None):
+                out.append(await self.bar(c, "co-a", pid))
+            await db[plan_set_run.RUNS].update_one({"_id": pid}, {"$set": {"state": "done"}})
+            return out, await self.bar(c, "co-a", pid)
+        (nobody, *others), over = self.drive(db, go, env={R.SETTING: "off"})
+        self.says_that_nobody_reads(nobody)
+        self.assertEqual([v["words"] for v in others], ["Getting started"] * 3, "at work, a reader there, a web server that reads")
+        self.assertNotEqual(over["detail"], R.NOBODY_READS, "a run that is over waits for nobody")
 
     def test_unset_nothing_of_this_is_written(self):
         db, pids = _world(("co-a",))

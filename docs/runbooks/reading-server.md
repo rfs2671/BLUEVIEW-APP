@@ -32,6 +32,10 @@ service is `off`.
    a reader answers "no" (503) on `/api/health`. If the *web* service is ever given `reader` by mistake, Railway then sees
    that the new one is not up and keeps the old one running. With no health check, or with the reader's address there, the
    app would be offline.
+
+   **If the web service has no start command and no `PORT`, do it in this order:** first set `PORT` = `8001` there, then the
+   health check path. (It listens on 8001 whatever `PORT` says. A health check that asks on another port never gets an
+   answer, and the next release would not come up.) Then **see one release of the web service go through** before going on.
 3. **Make the reading service.** In the same Railway project, make an *empty* service, so that nothing starts before it
    is ready. Then, in this order:
    1. **`PLAN_READING` = `reader`, before any other variable and before the first start.** Without it the service is a second
@@ -46,7 +50,9 @@ service is `off`.
    5. **Health check path:** `/reader/health`. Not `/api/health`: there a reader always says no.
    6. **Public address:** none is needed. Do not give it the web app's address. **Memory:** 8 GB (see below).
       **Copies (replicas):** 1.
-   7. Now connect it to the same GitHub repository and branch, and let it start. Look at its log for
+   7. **Look once more: `PLAN_READING` is `reader` and `PORT` is `8001`.** Pasting a block of variables can replace the whole
+      list, and with it these two.
+   8. Now connect it to the same GitHub repository and branch, and let it start. Look at its log for
       `PLAN_READING: this server only reads drawings`. **If that line is not there, stop the service at once.**
       `THIS READER CANNOT READ AND TAKES NOTHING` names what is missing; it leaves all the work to the others until that is
       put right.

@@ -252,6 +252,18 @@ async def left_behind(db, job: dict) -> bool:
     return not await there(db)
 
 
+async def nobody_reads(db, project_id: Any) -> bool:
+    """On a web server that never reads: no reader is there, and nothing of this project is at work (a server of before
+    may still be). Only looks."""
+    if mode() != OFF or await there(db):
+        return False
+    at_work = {"project_id": str(project_id), "status": "running", "lease_until": {"$gt": _now()}}
+    for where in ("plan_run_queue", "plan_index_jobs"):
+        if await db[where].find_one(at_work, {"_id": 1}):
+            return False
+    return True
+
+
 async def places(db) -> int:
     """How many readings can run at once now, by all readers."""
     return sum(int(r.get("places") or 1) for r in await there(db))

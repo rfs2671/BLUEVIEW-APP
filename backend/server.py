@@ -92172,13 +92172,12 @@ def _general_reading_s() -> float:
 async def _set_run_situation(pid: str, run: dict, now: datetime) -> dict:
     tracker = _GLYPH_PASS_PROGRESS.get(pid)
     state = tracker.last_state() if tracker is not None and (not tracker.finished or pid in _GLYPH_PASS_RUNNING) else None
-    there = None if reading_server.web_reads() else await reading_server.places(db)
-    readers = 0 if there is None else max(there, run_queue.concurrency())
+    readers = 0 if reading_server.web_reads() else max(await reading_server.places(db), run_queue.concurrency())
     return await plan_set_run.gather(
         db, pid, run, now, pass_state=state, question_pages=_question_pages, paces=await _set_run_paces(pid),
         workers=max(1, open_pages.workers_for(99)), readings_at_once=readers or run_queue.concurrency(), readers=readers,
         service=page_clock.SERVICE.for_the_bar(), set_units=lambda: _set_units(pid), reading_left=_reading_ahead_left,
-        without_at=lambda since: _without_them_at(pid, since), nobody=there == 0)
+        without_at=lambda since: _without_them_at(pid, since))
 
 
 async def _set_run_read(pid: str, run: dict) -> Tuple[bool, Optional[str]]:
@@ -92544,7 +92543,10 @@ async def plan_set_progress(project_id: str, current_user=Depends(get_project_ad
     run = await db[plan_set_run.RUNS].find_one({"_id": pid})
     read = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"}, {"_id": 1}) \
         or await db[PLAN_RECORDS].find_one({"project_id": pid, "record_type": "glyph"}, {"_id": 1})
-    return {"run": plan_set_run.served(run, datetime.now(timezone.utc)), "read_before": bool(read)}
+    view = plan_set_run.served(run, datetime.now(timezone.utc))
+    if view and run.get("state") == plan_set_run.OPEN and await reading_server.nobody_reads(db, pid):
+        view = plan_set_run.nobody_reads(view, reading_server.NOBODY_READS)
+    return {"run": view, "read_before": bool(read)}
 
 
 async def _run_tick() -> None:
