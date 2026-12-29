@@ -73719,14 +73719,14 @@ def _plan_index_turn_pages() -> int:
 
 
 async def _another_company_waits(company_id: str) -> bool:
-    rows = await _plan_jobs_due(datetime.now(timezone.utc))
+    rows = await reading_server.not_held(db, await _plan_jobs_due(datetime.now(timezone.utc)))
     return any(str(r.get("company_id") or "") != str(company_id or "") for r in rows)
 
 
 async def _gives_way(file_id: str, waited: float) -> bool:
     """A file that has only waited for the reading service, for `waited` seconds, lets another one have its turn: at
     once one that has not met the busy service itself (it may need nothing of it, or be answered), and in time any."""
-    rows = await _plan_jobs_due(datetime.now(timezone.utc))
+    rows = await reading_server.not_held(db, await _plan_jobs_due(datetime.now(timezone.utc)), file_id)
     return any(str(r["_id"]) != file_id and (r.get("wait_reason") != SERVICE_WAIT or waited >= PLAN_INDEX_HOLD_SECONDS)
                for r in rows)
 

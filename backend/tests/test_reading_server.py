@@ -461,6 +461,16 @@ class Sheets(unittest.TestCase):
         self.assertIsNone(before, "still held")
         self.assertEqual(after["project_id"], "p1")
 
+    def test_a_file_gives_way_only_to_one_that_can_be_taken(self):
+        async def fn(db):
+            await self._files(db, ("f1", "p1", "co-a"), ("f2", "p2", "co-b"), ("f3", "p2", "co-b"))
+            a, b = await server._claim_plan_index_job("reader:1"), await server._claim_plan_index_job("reader:2")
+            held = await server._another_company_waits("co-a"), await server._gives_way("f1", 0), await server._gives_way("f2", 0)
+            await R.leave_project(db, "p2", "reader:2")
+            return a["_id"], b["_id"], held, await server._another_company_waits("co-a")
+        _db, got = self._go("reader", fn)
+        self.assertEqual(got, ("f1", "f2", (False, False, True), True))
+
     def test_nor_while_a_web_server_has_a_file_of_it(self):
         async def fn(db):
             await self._files(db, ("f1", "p1", "co-a"), ("f2", "p1", "co-a"))

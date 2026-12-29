@@ -319,6 +319,16 @@ async def leave_project(db, project_id: Any, worker: str) -> None:
     await let_go(db, _of_project(project_id), worker)
 
 
+async def not_held(db, rows: List[dict], file_id: str = "") -> List[dict]:
+    """The files somebody could take now. A reader gives way only to one of these: to a project that another reader has
+    already it would give way for nothing, and open its own file again. The project of `file_id` is the asker's own."""
+    if not is_reader() or not rows:
+        return rows
+    held = {str(d["_id"]) for d in await db[LOCKS].find({"lease_until": {"$gt": _now()}}).to_list(5000)}
+    own = (await db["plan_index_jobs"].find_one({"_id": file_id}, {"project_id": 1}) or {}).get("project_id") if file_id else None
+    return [r for r in rows if r.get("project_id") == own or _of_project(r.get("project_id")) not in held]
+
+
 def claim_counts(row: dict) -> Dict[str, int]:
     """What taking this file counts as. A file a dead READER had is not one more try of the file."""
     left = row.get("status") == "running" and is_a_readers(row.get("worker")) and int(row.get("lost") or 0) < MAX_LOST
