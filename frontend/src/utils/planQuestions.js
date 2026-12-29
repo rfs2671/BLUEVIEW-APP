@@ -152,7 +152,8 @@ export function mergeLists(was, got) {
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
   const [columns, layers, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
-  return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost, unchecked };
+  return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost,
+    unchecked: unchecked || !!(columns && columns.unchecked) };                  // (the list came, and says that a part of it could not be checked)
 }
 
 /** Whether the server said something about question `q` in what it sent (see mergeLists). */

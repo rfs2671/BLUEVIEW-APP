@@ -357,6 +357,8 @@ ok(waitList.coming === true && !waitList.questions.length && !waitList.lost, 'a 
 const hereList = M.mergeLists(waitList, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'ready', questions: [RQ('r1')] }, layers: { questions: [] }, walls: { questions: [] } });
 ok(!hereList.coming && hereList.state === 'ready' && hereList.questions.length === 1, 'and once they are here they are asked');
 ok(/const looking = \(coming && open < 0\) \|\|/.test(scrOnce) && /\(data\.coming && !coming\)/.test(scrOnce) && /setTimeout\(\(\) => read\(\)/.test(read('src/components/PlanQuestionsBanner.jsx')), 'never "nothing to ask" before that; both screens ask again by themselves');
+const partList = M.mergeLists(null, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'ready', questions: [RQ('r1')], unchecked: 'x' }, layers: { questions: [] }, walls: { questions: [] } });
+ok(partList.unchecked === true && partList.questions.length === 1 && !hereList.unchecked && /columns\.unchecked\) missed = true/.test(read('src/components/PlanQuestionsBanner.jsx')), 'a list that says a part of it could not be checked is shown, and the end is not said');
 // a whole floor is marked on a bigger picture; two places as near as two tags stay two
 ok((scrOnce.match(/<TapPicture zoom=\{follow\.floor \?/g) || []).length === 2 && /onTap\(tapFraction\(px, py, box\.w, box\.h, ratio\), near\)/.test(read('src/components/TapPicture.jsx')), 'the floor picture opens zoomed in');
 ok(M.toggleTap([{ x: 0.5, y: 0.5 }], { x: 0.512, y: 0.5 }, 24 / 2196).length === 2, 'two tags side by side can both be marked when zoomed in');
