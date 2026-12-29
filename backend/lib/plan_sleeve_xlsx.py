@@ -83,8 +83,10 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
                 r["place_basis"], ", ".join(map(str, r["trouble"])), "; ".join(list(r["doubt"]) + list(r["confirm"]))] for d in docs for r in d.get("ducts") or ()], lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[13]), (14, r[13])) if v])
         sheet("Ducts, risers not placed", [("Floor", 14), ("How many", 10), ("Which", 30), ("Sheet", 14), ("Goes through this slab?", 20), ("Why it has no hole here", 100)],
               [[d["floor"]["label"], g["count"], ", ".join(g["names"]), g["sheet"], "no" if no else "not known", g["reason"]] for d in docs for no in (False, True) for g in DS.unread(d, no)])
-    sheet("Engineer must decide", [("Floor", 14), ("Line", 7), ("Holes", 26), ("What stands in the way", 90)],
-          [[d["floor"]["label"], t["no"], ", ".join(map(str, t["of"])), t["text"]] for d in docs for t in d["trouble"]], lambda r: (2,))
+    from lib.plan_place_answers import columns as said_columns
+    more, said = said_columns(docs)                          # what people said stands beside a line, never in its place
+    sheet("Engineer must decide", [("Floor", 14), ("Line", 7), ("Holes", 26), ("What stands in the way", 90)] + more,
+          [[d["floor"]["label"], t["no"], ", ".join(map(str, t["of"])), t["text"]] + said(t) for d in docs for t in d["trouble"]], lambda r: (2,))
     sheet("Not placed", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why it has no sleeve here", 90)],
           [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d)])
     if any(H.not_placed_groups(d, True) for d in docs):

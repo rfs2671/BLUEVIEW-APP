@@ -424,7 +424,7 @@ def drawn(doc: dict, under: Dict[str, bytes], meta: dict) -> Dict[str, Any]:
         x0, y0, x1, y1 = s["plan"].on
         p = s["pages"][0]
         box = (max(x0 - H.AROUND, H.EDGE), max(y0 - H.AROUND, H.EDGE + H.BAND), min(x1 + H.AROUND, p.w - H.EDGE - H.STRIP), min(y1 + H.AROUND, p.h - H.EDGE))
-    return {"pdf": write(s["pages"], f"Sleeve shop drawing, {doc['floor']['label']}, {meta.get('project') or 'project'}", H.DRAFT), "titles": s["titles"], "plan": box, "conflicts": len(s["conflicts"])}
+    return {"pdf": write(s["pages"], f"Sleeve shop drawing, {doc['floor']['label']}, {meta.get('project') or 'project'}", H.DRAFT), "titles": s["titles"], "plan": box, "moved": (s["plan"].dx, s["plan"].dy) if box else None, "conflicts": len(s["conflicts"])}
 
 
 def joined(pdfs: Iterable[bytes]) -> bytes:

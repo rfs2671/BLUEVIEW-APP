@@ -20,7 +20,7 @@ sys.path.insert(0, str(BACKEND))
 from lib.plan_answers import ANSWER_COLLECTIONS  # noqa: E402
 
 #: plan collections that hold what a PASS read or worked out, not what a person answered
-NO_ANSWER = {"plan_walls", "plan_areas", "plan_structural", "plan_stacks", "plan_stairs", "plan_model3d", "plan_clash", "plan_clash_answers",
+NO_ANSWER = {"plan_walls", "plan_areas", "plan_structural", "plan_stacks", "plan_stairs", "plan_model3d", "plan_clash", "plan_clash_answers", "plan_place_answers",
              "plan_legend_counts", "plan_light_fixture_counts", "plan_plumbing_counts", "plan_set_health",
              "plan_opening_schedules", "plan_ocr_reads",
              "plan_sleeve_drawings",  # what a reading keeps for the sleeve pages (lib.plan_sleeve_store)
@@ -95,7 +95,8 @@ def answer_collections_in(modules, server_src):
 
 #: written from a person's request, and what they hold is not their answer about the drawings. Say why.
 WRITTEN_BUT_NO_ANSWER = {"plan_sleeve_answers": "a person's hole rule and answers for the sleeve pages: no takeoff number reads them",
-                          "plan_clash_answers": "what a person said of a line of the problems list: it stands beside the list and changes no number"}
+                          "plan_clash_answers": "what a person said of a line of the problems list: it stands beside the list and changes no number",
+                          "plan_place_answers": "the same of the drawings that disagree and of what an engineer must decide: it changes no number"}
 
 
 def lib_sources():

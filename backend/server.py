@@ -18902,6 +18902,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_sleeve_drawings", "plan_sleeve_answers",
     # What a person said of a line of the problems list (lib/plan_clash_answers.py).
     "plan_clash_answers",
+    # The same of "Drawings that disagree" and of what an engineer must decide (lib/plan_place_answers.py).
+    "plan_place_answers",
 ]
 
 
@@ -94323,6 +94325,16 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
     `none` (compared, and nothing disagreed). `compared` says what was compared. `slab_unread`: the slab thickness
     comparison or the wall one could not be made just now (the words say which); the other findings are still listed."""
+    from lib import plan_place_answers as _pa
+    out, found = await _drawing_disagreements(str(project_id))
+    lines = {i["id"]: i for i in _pa.disagree_lines(found)}
+    for f in out["findings"]:
+        f.update({k: lines[f["key"]][k] for k in ("shown", "engineer")} if f["key"] in lines else {})
+    return dict(out, **await _place_said(str(project_id), _pa.DISAGREE, list(lines.values()), current_user))
+
+
+async def _drawing_disagreements(project_id: str) -> Tuple[dict, List[dict]]:
+    """(what the list shows, the findings behind it)"""
     from lib import plan_disagree as pd
     docs = await _spot_health_docs(str(project_id), strict=True)
     found = [d for d in docs if d.get("kind") in _finding_kinds(pd)]
@@ -94361,7 +94373,19 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
                                       "role": pl.get("role"), "what": pl.get("what"), "box": pl.get("box"),
                                       "page_number": pl.get("page_number")}
                                      for i, pl in enumerate(d.get("places") or [])]}
-                         for d in found]}
+                         for d in found]}, found
+
+
+async def _place_said(pid: str, name: str, lines: List[dict], user) -> dict:
+    """{"answers"} of one list of lib.plan_place_answers; when they cannot be read the list is shown without them, and says so."""
+    from lib import plan_place_answers as _pa
+    try:
+        docs = await db[_pa.COLLECTION].find({"project_id": pid, "list": name}).to_list(20000)
+    except Exception as e:
+        logger.exception("the answers to a list could not be read for %s", pid)
+        _could_not_read("place answers", e)
+        return {"answers": {}, "answers_unread": True}
+    return {"answers": _pa.said(docs, lines, _user_key(user), datetime.now(timezone.utc))}
 
 
 WALL_DIFF_UNREAD = "The app could not check the walls for differences just now. Try again in a few minutes."
@@ -97921,11 +97945,18 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
     no line leaves the list. The same press twice is one answer. 409 when somebody else answered first, or the place changed or left the list; of
     several places the others are saved, and `conflicts` names those that were not."""
     from lib import plan_clash_answers as _said
-    pid, me, who = str(project_id), _user_key(current_user), _signed_name(current_user)
-    lines = (await _clash_stored(pid))["lines"]
+    pid = str(project_id)
+    return await _say_of_lines(pid, body, current_user, (await _clash_stored(pid))["lines"], _said.COLLECTION)
+
+
+async def _say_of_lines(pid: str, body: ClashAnswer, current_user, lines: List[dict], collection: str, name: Optional[str] = None) -> dict:
+    """One press stored for the lines of one list. `name`: the list, where a collection holds several (lib.plan_place_answers)."""
+    from lib import plan_clash_answers as _said, plan_place_answers as _pa
+    me, who = _user_key(current_user), _signed_name(current_user)
     by = {str(i["id"]): i for i in lines}
-    coll, now = db[_said.COLLECTION], datetime.now(timezone.utc)
-    docs = await coll.find({"project_id": pid}).to_list(20000)
+    coll, now = db[collection], datetime.now(timezone.utc)
+    gone, changed = (_pa.GONE, _pa.CHANGED) if name else (_said.GONE, _said.CHANGED)
+    docs = await coll.find({"project_id": pid, **({"list": name} if name else {})}).to_list(20000)
     bound, _gone = _said.bind(docs, lines)
     company = await _project_company_id(pid)
     answers: Dict[str, dict] = {}
@@ -97937,9 +97968,9 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
         i = by.get(sent.id)
         doc = bound.get(sent.id)
         if i is None or i["shown"] != sent.shown:
-            conflicts[sent.id] = _said.GONE if i is None else _said.CHANGED
+            conflicts[sent.id] = gone if i is None else changed
         else:
-            doc_id = str(doc["_id"]) if doc else _said.new_id(pid, sent.id, docs)
+            doc_id = str(doc["_id"]) if doc else _said.new_id(pid, f"{name}|{sent.id}" if name else sent.id, docs)
             for _n in range(4):
                 do = _said.check(doc, i, sent.rev, me, body.answer, note, body.undo)
                 if do == "taken":
@@ -97948,6 +97979,7 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
                     break
                 new = _said.make(doc, i, project_id=pid, company_id=company, answer=body.answer, note=note, undo=body.undo, over=sent.rev,
                                  user_id=me, name=who, role=str((current_user or {}).get("role") or ""), at=now.isoformat())
+                new.update({"list": name} if name else {})
                 ok, doc = await _store_answer(coll, doc_id, int((doc or {}).get("rev") or 0), new)
                 if ok:
                     wrote.append(sent.id)
@@ -97959,11 +97991,20 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
     for k in range(0, len(body.items), 20):
         await asyncio.gather(*(one(x) for x in {x.id: x for x in body.items[k:k + 20]}.values()))
     if wrote:
-        await audit_log("plan_problem_answered", me, _said.COLLECTION, pid,
-                        {"project_id": pid, "answer": body.answer, "undo": body.undo, "places": wrote[:50], "count": len(wrote)})
+        await audit_log("plan_problem_answered", me, collection, pid,
+                        {"project_id": pid, **({"list": name} if name else {}), "answer": body.answer, "undo": body.undo, "places": wrote[:50], "count": len(wrote)})
     if conflicts and len(conflicts) == len({x.id for x in body.items}):
         raise HTTPException(status_code=409, detail={"message": next(iter(conflicts.values())), "conflicts": conflicts, "answers": answers})
     return {"answers": answers, "conflicts": conflicts}
+
+
+@api_router.post("/projects/{project_id}/drawing-disagreements/answers",
+                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def answer_drawing_disagreement(project_id: str, body: ClashAnswer, current_user=Depends(get_project_admin_user)):
+    """What a person says of one place where the drawings disagree: kept beside it as in the problems list. The place stays on the list."""
+    from lib import plan_place_answers as _pa
+    _out, found = await _drawing_disagreements(str(project_id))
+    return await _say_of_lines(str(project_id), body, current_user, _pa.disagree_lines(found), _pa.COLLECTION, _pa.DISAGREE)
 
 
 _CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -98461,7 +98502,7 @@ async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, cu
     got = await _sleeve_floors(project_id, set)
     if got["status"] != "ready":
         raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
-    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, got["docs"], got["meta"]), _XLSX, got, "all_floors", "xlsx")
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, await _sleeve_with_said(got, got["docs"]), got["meta"]), _XLSX, got, "all_floors", "xlsx")
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}",
@@ -98469,22 +98510,42 @@ async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, cu
 async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """One floor in words: what the engineer must decide, what is not placed and why, the questions, the schedule."""
     from lib import plan_sleeve_store as _slv
+    from lib import plan_place_answers as _pa
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return _slv.floor_payload(doc, got["person"])
+    out, lines = _slv.floor_payload(doc, got["person"]), _pa.decide_lines(doc, got["track"])
+    beside = await _place_said(str(project_id), _pa.floor_list(got["track"], floor), lines, current_user)
+    return dict(out, decide=_pa.beside(out["decide"], lines, beside["answers"]), **beside)
+
+
+@api_router.post("/projects/{project_id}/sleeve-drawings/{floor}/decide-answers",
+                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def answer_sleeve_decide(project_id: str, floor: str, body: ClashAnswer, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """What a person says of one thing the engineer must decide: kept beside it. It stays on the list, on the sheet and in every file."""
+    from lib import plan_place_answers as _pa
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    return await _say_of_lines(str(project_id), body, current_user, _pa.decide_lines(doc, got["track"]), _pa.COLLECTION, _pa.floor_list(got["track"], floor))
+
+
+async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
+    """The floors for a workbook, with what people said beside the engineer's list."""
+    from lib import plan_place_answers as _pa
+    pid = got["key"][0]
+    held = await db[_pa.COLLECTION].find({"project_id": pid, "list": {"$in": [_pa.floor_list(got["track"], d["floor"]["key"]) for d in docs]}}).to_list(20000)
+    return [_pa.with_said(d, got["track"], held, "", datetime.now(timezone.utc)) for d in docs]
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside)$"), page: int = Query(1, ge=1, le=40),
-                             large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
+                             large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), the piece of the riser diagram one asks about (`riser`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    `yes_no`), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
-    if view not in ("plan", "sheet"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
+    if view not in ("plan", "sheet", "decide"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
         doc = _spread.as_drawn(doc)
-    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large)
+    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large) + ((line,) if view == "decide" else ())
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
         return _SLEEVE_PICTURES[ck]
@@ -98512,6 +98573,13 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
         def _render():
             pg = _sheet.beside_page(doc, under, got["meta"])
             return (*_sheet.picture(_write([pg], "Beside the job's sleeve sheet", _sheet.DRAFT), 0, wide), 1, "Beside the job's sleeve sheet") if pg else None
+    elif view == "decide":
+        from lib import plan_place_answers as _pa
+        one, made = next((i for i in _pa.decide_lines(doc, got["track"]) if i["id"] == line), None), await _sleeve_sheet(got, doc)
+        piece = _pa.look_at(doc, made, one) if one else None
+
+        def _render():
+            return (*_sheet.picture(made["pdf"], 0, 2400 if large else 1000, piece), 1, made["titles"][0]) if piece else None
     else:
         made = await _sleeve_sheet(got, doc)
         n = len(made["titles"])
@@ -98543,7 +98611,7 @@ async def get_sleeve_sheet_pdf(project_id: str, floor: str, set: Optional[str] =
 async def get_sleeve_schedule(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floor's sleeves as a workbook."""
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, [doc], got["meta"]), _XLSX, got, doc["floor"]["label"], "xlsx")
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, await _sleeve_with_said(got, [doc]), got["meta"]), _XLSX, got, doc["floor"]["label"], "xlsx")
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/drawing.dxf",
