@@ -32,6 +32,8 @@ _BOROUGH = re.compile(r"\b(BRONX|BROOKLYN|QUEENS|MANHATTAN|STATEN[ \t]+ISLAND)\b
 _NEAR = 90
 
 MIN_SHEETS, SHARE_RELATED, SHARE_ANY = 10, 0.25, 0.5
+#: an address on fewer than half of the sheets (engineers often leave it out) counts when no sheet prints the project's own and nothing else comes near it
+SHARE_ALONE, LEAD_ALONE = 0.4, 8
 
 
 def _street(v: Any) -> str:
@@ -229,7 +231,7 @@ def drawings_say(project_address: Any, sheets: int, on: Dict[Tuple[str, str], in
     if not others:
         return None
     near = [(k, n) for k, n in others if k[0] == mine[0] and _apart(k[1])[1] == _apart(mine[1])[1] or k[1] == mine[1]]    # EAST for WEST, or its number
-    for found, share, lead in ((near, SHARE_RELATED, 1.5), (others, SHARE_ANY, 2)):
+    for found, share, lead in ((near, SHARE_RELATED, 1.5), (others, SHARE_ANY, 2), ([] if own else others, SHARE_ALONE, LEAD_ALONE)):
         if found and found[0][1] >= max(MIN_SHEETS, 10 * own, share * sheets, lead * (found[1][1] if len(found) > 1 else 0)):
             return _nice(spelled[found[0][0]])
     return None

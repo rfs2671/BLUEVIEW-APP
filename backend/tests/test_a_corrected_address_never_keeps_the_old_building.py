@@ -235,6 +235,14 @@ class WhatTheDrawingsSay(unittest.TestCase):
                               ("37-12 73RD STREET, Queens, NY, USA", "37-12 73rd Street, Queens"), ("9 Oak St, NY 10001", "9 Oak St"), ("", "")):
             self.assertEqual(A.name_of(address), name)
 
+    def test_an_address_on_under_half_of_the_sheets(self):
+        job, office, bare = "900 EAST 299TH ST\nBRONX", "12 OAK AVENUE\nBRONX", "GENERAL NOTES"
+        for sheets, said in (([job] * 45 + [office] * 4 + [bare] * 51, "900 East 299th St, Bronx"),       # alone, and nothing near it
+                             ([job] * 45 + [office] * 20 + [bare] * 35, None),                            # two addresses: which one is the job's is not clear
+                             ([job] * 30 + [bare] * 70, None),                                            # too few
+                             ([job] * 45 + ["7 ELM PLACE\nBROOKLYN"] + [bare] * 54, None)):               # the project's own is printed too
+            self.assertEqual(A.drawings_say("7 ELM PLACE, Brooklyn, NY, USA", *A.printed(sheets)), said)
+
     def test_nothing_is_said_when_it_is_not_clear(self):
         few = [self.TITLE.format(a="900 EAST 299TH STREET")] * 9 + ["NOTES"] * 9
         self.assertIsNone(self.say("900 West 299 St", few))
