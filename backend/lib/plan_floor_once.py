@@ -182,12 +182,13 @@ def split(rows: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Di
 
 def not_once(rows: Sequence[Dict[str, Any]]) -> Tuple[str, set]:
     """("", none) when the rows of ONE mark hold each floor once; else (why their sum is no count, the sheets that share a
-    floor). A sheet whose title names no floor is told from the others only by the plan its number goes with."""
+    floor). A sheet whose title names no floor is told from the others only by the plan its number goes with, and only when
+    each of the others has one too."""
     if len({_row_page(r) for r in rows}) < 2:
         return "", set()
     from lib.plan_takeoff_plain import floors_phrase
     pages = _pages(rows)
-    unknown = [p for p in pages if not p["on"] and not p["arch"]]
+    unknown = [p for p in pages if not p["on"] and (not p["arch"] or any(not q["arch"] for q in pages))]
     shared, sheets = set(), []
     for i, a in enumerate(pages):
         for b in pages[:i]:

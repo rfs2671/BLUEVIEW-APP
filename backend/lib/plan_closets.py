@@ -7,8 +7,8 @@ and two places are looked at:
   the closet's own    exactly one door on it, whose every leaf stands outside it
   the one outside     the names printed in it: exactly one, of a room
 
-A place with only a figure is a closet when all of that holds, it is no larger than one, is drawn to its printed area and prints no word
-of what it is ("HWH", "W/D").
+A place with only a figure is a closet when all of that holds, it is no larger and no deeper than one, is drawn to its printed area,
+prints no word or letter of what it is ("HWH", "W/D", an elevator's "E") and opens to a room, not to a corridor.
 
 Anything else is no answer, with the reason: no door read, two doors, a door that slides or whose swing is not certain, one that swings
 in (a bath's, a machine room's), a place outside that is not closed, that prints no name, or two.
@@ -33,6 +33,8 @@ WALL_IN = 14.0
 THIN_WALL_IN = 7.0
 #: an unnamed place larger than this is not taken for a closet (square feet): the smallest full bathroom is larger
 CLOSET_SF = 30.0
+#: ... nor one deeper than this: a small bathroom, whose fixtures are drawn and not named, is (inches)
+DEEP_IN = 42.0
 #: ... nor one whose drawn size is not its printed area's
 SIZE_OFF = 0.25
 
@@ -43,6 +45,8 @@ log = logging.getLogger(__name__)
 #: words that say how large a place is, not what it is
 _UNIT = frozenset(("SF", "S.F", "SQ", "FT", "SQFT", "SQ.FT", "NET", "GROSS"))
 Answer = namedtuple("Answer", "room why likely")            # likely: the room to offer first in a question, or ""
+#: a place off one of these is as often a shaft, a meter or a janitor's closet: asked
+SHARED = frozenset("CORRIDOR HALL HALLWAY LOBBY STAIR STAIRS VESTIBULE PASSAGE".split())
 CLOSET_WORDS = frozenset("CL CLO CLOS CLOSET WIC W.I.C".split())
 
 
@@ -157,11 +161,12 @@ def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None) -> Answ
     mask = np.isin(lab, list(own))
     off = ""
     if sf is not None:
-        if sf > CLOSET_SF or any(_round._inside((mask, (x, y), s), [w]) for w in d.words
+        if sf > CLOSET_SF or any(re.fullmatch("[A-Za-z]", w[0].strip(".,:()")) and _round._inside((mask, (x, y), s), [w]) for w in d.words) or any(_round._inside((mask, (x, y), s), [w]) for w in d.words
                                  if len(re.findall("[A-Za-z]", w[0])) > 1 and w[0].upper().strip(".,:()0123456789") not in _UNIT):
             return Answer("", "it prints what it is, or is larger than a closet", "")
         drawn = ndimage.binary_fill_holes(mask).sum() * STEP_IN ** 2 / 144
-        off = "it is not drawn to its printed area" if abs(drawn - sf) > SIZE_OFF * sf else ""
+        deep = min(np.ptp(v) for v in np.nonzero(mask)) * STEP_IN
+        off = "it is not drawn to its printed area" if abs(drawn - sf) > SIZE_OFF * sf else "it is deeper than a closet" if deep > DEEP_IN else ""
 
     big = {int(k) for k, c in enumerate(np.bincount(lab.ravel())) if k and c * STEP_IN ** 2 >= 144}      # (a wall's inside is no place)
 
@@ -202,6 +207,8 @@ def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None) -> Answ
         return Answer("", "the room outside its door is not closed off", likely)
     if len(names) != 1 or not likely or not all(g[2] for g in there):
         return Answer("", "the room outside its door prints no name" if not names else "more than one name is printed outside its door", likely)
+    if sf is not None and not off and set(likely.split()) & SHARED:
+        off = "its door opens to a space the building shares"
     return Answer("" if off else likely, off, likely)
 
 
@@ -212,9 +219,10 @@ def name_of(room: str) -> str:
 def settle(page: Any, rooms: Sequence[Any], unread: Sequence[Any], listed: Sequence[str]) -> Tuple[List[Any], List[Any], Dict[tuple, str]]:
     """(the rooms, still unread, {a closet's box: why it is that room's}) of a sheet's figures (lib.plan_areas.PrintedArea): a printed
     closet, and a figure with no name in a place that is one, are called "CLOSET OF" the room. A name the apartment table lists too
-    stays as it is, because the two are paired by it."""
+    stays as it is, because the two are paired by it; and where the table lists closets, a figure with no name may be one of its rows,
+    so it is asked and not counted beside it."""
     named = [p for p in rooms if is_closet(p.name) and p.name not in listed]
-    bare = [p for p in unread if p.value <= CLOSET_SF and p.unread.endswith("with no room name read beside it")]
+    bare = [] if any(is_closet(n) for n in listed) else [p for p in unread if p.value <= CLOSET_SF and p.unread.endswith("with no room name read beside it")]
     if not named and not bare:
         return list(rooms), list(unread), {}
     try:

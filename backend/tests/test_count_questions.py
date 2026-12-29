@@ -546,6 +546,15 @@ class EachFloorOnce(unittest.TestCase):
             self.assertEqual([ln for ln in X.build(copy.deepcopy(recs), [], {}).lines if ln.tag == "WH-1"], [])
             self.assertFalse(S.answer_is_grounded("There are 4 WH-1 wall heaters in the building.", recs, intent="count", sources=[])[0], qty)
 
+    def test_a_sheet_that_names_no_floor_is_no_other_floor_beside_a_sheet_with_no_plan_of_its_own(self):
+        from lib import plan_floor_once as F
+        def row(page, title, arch):
+            return {"page_id": f"p{page}", "file_id": "f", "page_number": page, "sheet_number": f"M-{page}", "sheet_title": title,
+                    "bbox": [9, 9, 19, 19], "payload": {"arch": {"sheet_number": arch} if arch else {}}}
+        ground, pipes = row(100, "HVAC DUCT PLAN", "A-100"), row(105, "1ST FLOOR PIPING PLAN", "")
+        self.assertIn("cannot tell which floor sheet M-100 shows", F.not_once([ground, pipes])[0])
+        self.assertEqual(F.not_once([ground, row(105, "2ND FLOOR HVAC PLAN", "A-101")])[0], "", "each goes with a plan of its own")
+
     def test_doors_of_a_floor_on_two_plans_are_not_added(self):
         def door(n, page, title, x, **more):
             return {"glyph_status": "resolved", "label": "A", "page_id": f"p{page}", "file_id": "f", "page_number": page, "sheet_number": f"A-{page}",

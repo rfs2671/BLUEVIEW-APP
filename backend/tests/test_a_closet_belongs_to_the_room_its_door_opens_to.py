@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import plan_areas as A  # noqa: E402
+from lib import plan_closets as K  # noqa: E402
 from lib import plan_room_questions as rq  # noqa: E402
 from lib import plan_takeoff_plain as plain  # noqa: E402
 from test_a_name_in_the_same_place_is_not_asked import Page, WHY, asked, figs, path, rooms, text  # noqa: E402
@@ -177,3 +178,17 @@ def test_a_sheet_without_a_scale_or_without_lines_reads_as_it_did():
     p = plan("out")
     p.lines = []
     assert figs(read(p), 12.0) == [("plan", "CLOSET")]
+
+
+def test_a_figure_with_no_name_stays_a_question_where_the_apartment_table_lists_closets(monkeypatch):
+    """The table's own CLOSET row may be this very place: naming the figure too would count its area twice."""
+    was, said = K.settle, [("plan", "CLOSET OF BEDROOM 2")]
+    for listed, want in ((["KITCHEN"], said), (["CLOSET", "KITCHEN"], [("unread", "(no room name read)")])):
+        monkeypatch.setattr(K, "settle", lambda page, rooms, unread, _listed, listed=listed: was(page, rooms, unread, listed))
+        assert figs(read(plan("out", closet="")), 12.0) == want
+
+
+@pytest.mark.parametrize("kw", [dict(extra="E"), dict(extra="X"), dict(room="CORRIDOR"), dict(room="PUBLIC HALL"), dict(fig="25 SF", deep=50.0)], ids=str)
+def test_a_shaft_a_place_off_a_corridor_or_one_as_deep_as_a_small_bath_is_not_called_a_closet(kw):
+    sf = float(kw.get("fig", "12 SF").split()[0])
+    assert figs(read(plan("out", closet="", **kw)), sf) == [("unread", "(no room name read)")]
