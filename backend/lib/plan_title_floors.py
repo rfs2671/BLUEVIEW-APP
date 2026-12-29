@@ -1427,6 +1427,8 @@ def floor_reason(title: Any) -> Optional[str]:
     if said.numbers is None:
         return f"which floor it shows cannot be told: {said.why}"
     if said.names and not said.numbers:
+        if all(re.match(r"level \d|ground floor$", n) for n in said.names):       # lib.plan_floors_by_the_set found no proof of its number
+            return f"its title says {' and '.join(said.names)}, and no title of the set shows which floor that is, counted from the street"
         return f"its title says {' and '.join(said.names)}, which is no numbered floor the app can place"
     return None
 
