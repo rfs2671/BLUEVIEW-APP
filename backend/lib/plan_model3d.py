@@ -188,6 +188,8 @@ def _flat_words(s: dict) -> str:
     at = s.get("attrs") or {}
     if at.get("schedule") and at.get("depth_in"):
         return f"flat outline at the level line - {float(at['depth_in']):g} in deep by the {at['schedule']}, how high it hangs is not drawn"
+    if at.get("schedule") and at.get("depth_why"):
+        return f"flat outline at the level line - {at['depth_why']}, so none is given here"
     return FLAT_OUTLINE
 
 
