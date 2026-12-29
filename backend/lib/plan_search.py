@@ -1867,17 +1867,22 @@ def _kind_clause(scope: Optional[str]) -> Any:
 def glyph_family_filter(project_id: str, page_ids: Sequence[str],
                         family: str, tags: Sequence[str],
                         track: Optional[str] = None,
-                        scope: Optional[str] = None) -> Dict[str, Any]:
+                        scope: Optional[str] = None,
+                        also_named: Sequence[str] = ()) -> Dict[str, Any]:
     """Every glyph row of one family on the project's current pages: rows
     carrying one of its tags, and rows the pass ran for it that could not
     name themselves - of one drawing track, when `track` is given (rows of
     EMIT_VERSION 7 carry one) - and of the doors-and-windows pass only when
-    `scope` is OPENING, never otherwise. `glyph_in_census` is the same
-    predicate in Python."""
+    `scope` is OPENING, never otherwise. `also_named`: other names the same
+    printed table was read under (plan_glyph_pass._join_two_names); a pass from
+    before they were joined located each symbol again under them, and those
+    rows are left out. `glyph_in_census` is the same predicate in Python."""
     flt = {"project_id": str(project_id), "page_id": {"$in": list(page_ids)},
            "record_type": "glyph", "tier": _GLYPH_TIER,
            "$or": [{"label": {"$in": list(tags)}}, {"payload.family": family}],
            "payload.kind": _kind_clause(scope)}
+    if also_named:
+        flt["payload.family"] = {"$nin": sorted(also_named)}
     if track is not None:
         flt["payload.track"] = track
     return flt
@@ -1905,7 +1910,8 @@ def glyph_census(kind: str, project_id: str, page_ids: Sequence[str], count: int
                  plan_only: Optional[Dict[str, Any]] = None,
                  scope: Optional[str] = None,
                  reads: Optional[Dict[str, Sequence[str]]] = None,
-                 qty_readings: Optional[Dict[str, Sequence[str]]] = None) -> Dict[str, Any]:
+                 qty_readings: Optional[Dict[str, Sequence[str]]] = None,
+                 also_named: Sequence[str] = ()) -> Dict[str, Any]:
     """What the database said, at question time, about one filter - and, for
     a family, what its schedule's QTY column prints per tag (`qty`, read by
     schedule_quantities), so a building total can be checked against it.
@@ -1923,6 +1929,8 @@ def glyph_census(kind: str, project_id: str, page_ids: Sequence[str], count: int
         out["track"] = track
     if scope is not None:
         out["scope"] = scope
+    if also_named:
+        out["also_named"] = sorted(also_named)
     if plan_only is not None:
         # A PLAN-ONLY FAMILY (lib.plan_only): no schedule lists it; what the
         # set said about it AT QUESTION TIME - which details and notes name
@@ -1995,6 +2003,8 @@ def glyph_in_census(row: Dict[str, Any], census: Dict[str, Any]) -> bool:
         return (row.get("glyph_status") == _tally.UNSUPPORTED_UNIT
                 and isinstance(unit, str) and unit.startswith("sheet:"))
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    if payload.get("family") in (census.get("also_named") or ()):
+        return False
     return (row.get("label") in (census.get("tags") or ())
             or payload.get("family") == census.get("family"))
 
@@ -2051,6 +2061,8 @@ class GlyphFamily(NamedTuple):
     plan_only: Optional[Dict[str, Any]] = None
     #: located rows of sheets that show a floor's own ones once more (lib.plan_floor_once): in no count
     again: Sequence[Dict[str, Any]] = ()
+    #: tag -> (the longer tags it may be the end of, {page: sheet}): _cut_short
+    cut: Dict[str, Tuple[List[str], Dict[str, str]]] = {}
 
 
 class GlyphBook(NamedTuple):
@@ -2154,7 +2166,8 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
             why = _plan_only_why(mine, po)
         located, again = _each_floor_once(located)
         families[name] = GlyphFamily(name, tags, located, why,
-                                     dict(c.get("qty") or {}), po, again)
+                                     dict(c.get("qty") or {}), po, again,
+                                     {} if po is not None or c.get("scope") == OPENING else _cut_short(tags, located, rows))
 
     levels: Dict[str, set] = {}
     titles: Dict[str, str] = {}
@@ -2535,9 +2548,63 @@ def _each_floor_once(located: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]
     return [r for r in located if id(r) not in gone] if gone else located, again
 
 
-def _not_once(fam: GlyphFamily, tags: Sequence[str]) -> Tuple[str, set]:
-    """(why the building's sum of one of these tags is no count: a floor stands on two sheets of it; the sheets), or ("", none)"""
+def _tags_on_pages(rows: Sequence[Dict[str, Any]]) -> Dict[str, set]:
+    on: Dict[str, set] = {}
+    for r in rows:
+        if r.get("glyph_status") == _tally.RESOLVED and r.get("label") and _row_kind(r) != OPENING:
+            on.setdefault(str(r.get("page_id")), set()).add(str(r["label"]))
+    return on
+
+
+def ends_of_others(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The located rows whose tag is the end of a longer tag on the same page: whether the page's text prints them has to be asked."""
+    on = _tags_on_pages(rows)
+    return [r for r in rows if r.get("glyph_status") == _tally.RESOLVED and r.get("label") and _row_kind(r) != OPENING
+            and any(x != r["label"] and x.endswith(str(r["label"])) for x in on.get(str(r.get("page_id")), ()))]
+
+
+def said_in_text(rows: Sequence[Dict[str, Any]], text_of: Dict[str, str]) -> None:
+    """Marks (`payload.in_text`) each of those rows whose page prints that tag, whole, in its own text at least as often as it was located."""
+    # (a page that is in two drawing sets is located once in each)
+    key = lambda r: (str(r.get("page_id")), str(r["label"]), str((r.get("payload") or {}).get("track")))      # noqa: E731
+    n: Dict[Tuple[str, str, str], int] = {}
+    for r in rows:
+        n[key(r)] = n.get(key(r), 0) + 1
+    for r in rows:
+        page, tag = str(r.get("page_id")), str(r["label"])
+        if len(re.findall(rf"(?<![A-Z0-9-]){re.escape(tag)}(?![A-Z0-9])", str(text_of.get(page) or "").upper())) >= n[key(r)]:
+            r["payload"] = dict(r.get("payload") or {}, in_text=True)
+
+
+def _cut_short(tags: Sequence[str], located: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> Dict[str, Tuple[List[str], Dict[str, str]]]:
+    """A TAG THAT IS THE END OF A LONGER ONE ON THE SAME SHEET: where tags are read off the picture, "PTHP-1" with its first letters
+    lost is "HP-1". Where a sheet carries both, the short one there is not proven to be itself, unless the sheet's own text prints it
+    (said_in_text)."""
+    on = _tags_on_pages(rows)
+    out: Dict[str, Tuple[List[str], Dict[str, str]]] = {}
     for t in tags:
+        longer, sheets = set(), {}
+        for r in located:
+            if r.get("glyph_status") != _tally.RESOLVED or r.get("label") != t or not re.match(r"[A-Z]", str(t)) \
+                    or (r.get("payload") or {}).get("in_text"):
+                continue
+            whole = {x for x in on.get(str(r.get("page_id")), ()) if x != t and x.endswith(t)}
+            if whole:
+                longer |= whole
+                sheets[plan_floor_once._row_page(r)] = plan_floor_once.sheet_name(r)
+        if longer:
+            out[t] = (sorted(longer), sheets)
+    return out
+
+
+def _not_once(fam: GlyphFamily, tags: Sequence[str]) -> Tuple[str, set]:
+    """(why the building's sum of one of these tags is no count: a floor stands on two sheets of it, or it may be the end of a longer
+    tag; the sheets), or ("", none)"""
+    for t in tags:
+        if t in fam.cut:
+            longer, sheets = fam.cut[t]
+            return (f"some of the {t} tags on {' and '.join(sorted(set(sheets.values())))} may be {' or '.join(longer)} with its first letters not read, "
+                    f"so {plan_floor_once.NOT_ADDED}"), set(sheets)
         why, on = plan_floor_once.not_once(_resolved(fam, [t]))
         if why:
             return why, on

@@ -772,7 +772,7 @@ def unread_areas(skips: Sequence[dict]) -> Tuple[Dict[Tuple, List[dict]], List[d
                 shape = polys[0]
             by[(track, a_pid)].append({"polys": polys, "shape": shape, "ring": ring, "style": k.get("style"), "ink": k.get("ink"),
                                        "ink_shape": " ".join(f"{v:.0f}" for v in b) if k.get("ink") or k.get("style") else None, "levels": set(pr.get("levels") or []),
-                                       "lay": {q: reg.get(q) for q in ("dx", "dy", "ratio", "rotation")}, "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
+                                       "lay": {q: reg.get(q) for q in LAY}, "s_view": C._margin_view(reg), "s_sheet": pr.get("s_sheet"), "a_sheet": pr.get("a_sheet")})
     rows = [{"track": t, "sheet": sh, "count": len(v)} for (t, sh), v in sorted(counts.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))]
     return by, rows
 
@@ -2637,6 +2637,61 @@ def render_crop(page, crop: dict, dpi: float):
     return draw_crop(img, dict(crop, box=box), dpi)
 
 
+#: all that says how a sheet is laid on the architect's (lib.plan_align.to_sheet_point): its size against his is `scale` or `ratio` (lib.plan_lineup.scale_of)
+LAY = ("dx", "dy", "scale", "ratio", "rotation")
+#: a stored outline carried back to its own sheet lands this near (pt) where the sheet draws it, or the sheet is not shown
+LANDS_PT = 1.0
+
+
+def _lands(a: Sequence, s: Sequence, lay: dict) -> bool:
+    from lib.plan_align import to_sheet_point
+    return bool(a) and len(a) == len(s) and all(math.dist(to_sheet_point(float(p[0]), float(p[1]), lay), q[:2]) <= LANDS_PT for p, q in zip(a, s))
+
+
+def engineers_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
+    """Where the structural plan of a picture's place lies: {"page_id", "sheet", and how the sheet is laid on the architect's}, from the stored
+    structural rows of that architect's page. A place where the two plans are compared is shown on both, each as it is drawn: one plan with the
+    other's outline laid over it cannot be compared by eye. None when nothing of the structural plan is in the picture, when its sheet is not
+    known, when two sheets could be it, or when its place on the architect's plan is not proven."""
+    if tint_of(crop) == "unread" or not (crop.get("member") or crop.get("members") or crop.get("plans")):
+        return None
+    named = str((crop.get("plans") or [""])[0]).split(",")[0].strip()
+    found = {}
+    for r in rows:
+        s, on = r.get("s_sheet") or {}, r.get("registration") or {}
+        if str((r.get("a_sheet") or {}).get("page_id")) != str(crop.get("page_id")) or not s.get("page_id") or on.get("usable") is not True \
+                or on.get("dx") is None or on.get("dy") is None or named and _sheet_plain(s.get("sheet_number")) != named:
+            continue
+        lay = {k: on[k] for k in LAY if on.get(k) is not None}
+        if not _lands(r.get("polygon_a") or [], r.get("polygon_s") or [], lay):
+            continue
+        found.setdefault((str(s["page_id"]), repr(sorted(lay.items()))), {"page_id": str(s["page_id"]), "sheet": _sheet_plain(s.get("sheet_number")), **lay})
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def pipes_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
+    """Where the plumbing plan of a picture's pipes lies, as `engineers_sheet`, from the stored pipes (lib.plan_stacks) of that architect's page: the
+    one sheet whose own pipes stand at every ring of the picture. None for a pipe drawn sideways, or when two sheets draw them all."""
+    marks = [m for m in crop.get("marks") or [] if len(m) >= 2]
+    at: Dict[tuple, dict] = {}
+    for r in rows:
+        a, s, on = r.get("at_arch"), r.get("stack_at"), r.get("registration") or {}
+        if str(r.get("arch_page_id")) != str(crop.get("page_id")) or not r.get("plumbing_page_id") or not a or not s or on.get("usable") is not True:
+            continue
+        lay = {k: on[k] for k in LAY if on.get(k) is not None}
+        if "dx" in lay and "dy" in lay and _lands([a], [s], lay):
+            k = (str(r["plumbing_page_id"]), repr(sorted(lay.items())))
+            at.setdefault(k, {"on": {"page_id": k[0], "sheet": _sheet_plain(r.get("plumbing_sheet")), **lay}, "pts": []})["pts"].append(a)
+    good = [v["on"] for v in at.values() if marks and all(any(math.dist(m[:2], p[:2]) <= LANDS_PT for p in v["pts"]) for m in marks)]
+    return good[0] if len(good) == 1 else None
+
+
+def size_against(on: dict) -> float:
+    """How many of the architect's points one point of the sheet is."""
+    from lib.plan_lineup import scale_of
+    return scale_of(on)
+
+
 def drawn_on(crop: dict) -> Optional[dict]:
     """The same place on the structural sheet the thing is drawn on, as a crop of that sheet, or None."""
     from lib.plan_align import to_sheet_point
@@ -2647,17 +2702,22 @@ def drawn_on(crop: dict) -> Optional[dict]:
     b = crop["box"]
     P = [to(q) for q in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]))]
     k = math.dist(P[0], P[1]) / max(math.dist((b[0], b[1]), (b[2], b[1])), 1e-9)
+    if crop.get("tint_of") != "unread":                       # two plans compared: the structural one with its own outline
+        mems = ([crop["member"]] if crop.get("member") else []) + list(crop.get("members") or [])
+        both = {"members": [[to(q) for q in m] for m in mems], "tint": [] if mems else [[to(q) for q in p] for p in crop.get("tint") or []]}
+    else:
+        both = {}
     return {"page_id": on["page_id"], "sheet": on["sheet"], "tint_of": crop.get("tint_of"), "member": [], "hits": [],
             "box": [min(q[0] for q in P), min(q[1] for q in P), max(q[0] for q in P), max(q[1] for q in P)],
             "tint": [[to(q) for q in p] for p in crop.get("tint") or []], "runs": [[to(q) for q in r] for r in crop.get("runs") or []],
-            "marks": [[*to(m), *[float(v) * k for v in m[2:]]] for m in crop.get("marks") or []]}
+            "marks": [[*to(m), *[float(v) * k for v in m[2:]]] for m in crop.get("marks") or []], **both}
 
 
 def one_picture(tiles: Sequence[Tuple[Any, str]]):
     """Pictures one under the other (side by side is too small on a phone), each with the sheet it is cut from over it."""
     from PIL import Image, ImageDraw, ImageFont
     w = max(t.width for t, _s in tiles)
-    size = max(16, w // 50)
+    size = max(16, w // 40)
     try:
         font = ImageFont.load_default(size)
     except TypeError:                                    # an older Pillow has one size
@@ -2669,6 +2729,60 @@ def one_picture(tiles: Sequence[Tuple[Any, str]]):
         ImageDraw.Draw(out).text((8, y + size * 0.3), said, fill=(20, 20, 20), font=font)
         out.paste(t.convert("RGB"), (0, y + bar))
         y += bar + t.height
+    return out
+
+
+def what_it_is_about(crop: dict) -> Optional[List[float]]:
+    """[x0, y0, x1, y1] of all the picture marks at its place, as shares of the picture (0 to 1), or None. The concrete round it (tint) is not
+    the thing where an outline or a ring says what is."""
+    x0, y0, x1, y1 = (float(v) for v in crop["box"])
+    pts = [q for m in ([crop["member"]] if crop.get("member") else []) + list(crop.get("members") or []) + list(crop.get("hits") or []) for q in m]
+    pts += [q for m in crop.get("marks") or [] for q in ((m[0] - m[2], m[1] - m[2]), (m[0] + m[2], m[1] + m[2]))]
+    pts = pts or [q for p in crop.get("tint") or [] for q in p]
+    if not pts or x1 <= x0 or y1 <= y0:
+        return None
+    xs, ys = [min(max((float(q[0]) - x0) / (x1 - x0), 0.0), 1.0) for q in pts], [min(max((float(q[1]) - y0) / (y1 - y0), 0.0), 1.0) for q in pts]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+#: the place has to fit in this share of its half of a pair, or the pair is not cut down
+PAIR_FILLS = 0.8
+
+
+def pair_picture(tiles: Sequence[Tuple[Any, str]], about: Optional[Sequence[float]]):
+    """Two plans of one place in the room of ONE picture, so that a phone shows them and the answers together: each cut to the half round the
+    place, side by side, or one over the other when the place is wide. None when it does not fit in a half, or the two do not lie alike."""
+    from PIL import Image, ImageDraw, ImageFont
+    (a, _sa), (b, _sb) = tiles
+    if not about or abs(a.width - b.width) > 0.03 * a.width or abs(a.height - b.height) > 0.03 * a.height:
+        return None
+    w, h = min(a.width, b.width), min(a.height, b.height)
+    if (about[2] - about[0]) <= PAIR_FILLS / 2:
+        tw, th, beside = w // 2, h, True
+    elif (about[3] - about[1]) <= PAIR_FILLS / 2:
+        tw, th, beside = w, h // 2, False
+    else:
+        return None
+    x = int(min(max((about[0] + about[2]) / 2 * w - tw / 2, 0), w - tw))
+    y = int(min(max((about[1] + about[3]) / 2 * h - th / 2, 0), h - th))
+    gap = max(4, w // 120)
+    size, d = max(12, w // 24), ImageDraw.Draw(a)
+    while True:                                          # the names are as large as both of them fit
+        try:
+            font = ImageFont.load_default(size)
+        except TypeError:                                # an older Pillow has one size
+            font = ImageFont.load_default()
+            break
+        if size <= 12 or max(d.textlength(s, font=font) for _t, s in tiles) <= tw - 12:
+            break
+        size -= 1
+    bar = int(size * 1.6)
+    out = Image.new("RGB", (w + gap, th + bar) if beside else (w, 2 * (th + bar)), (120, 120, 120))
+    for n, (t, said) in enumerate(tiles):
+        px, py = (n * (tw + gap), 0) if beside else (0, n * (th + bar))
+        out.paste((255, 255, 255), (px, py, px + tw, py + bar + th))
+        ImageDraw.Draw(out).text((px + 6, py + size * 0.25), said, fill=(20, 20, 20), font=font)
+        out.paste(t.convert("RGB").crop((x, y, x + tw, y + th)), (px, py + bar))
     return out
 
 
@@ -2803,7 +2917,7 @@ def draw_crop(img, crop: dict, dpi: float):
         cx, cy = px((x, y))
         rr = r * sc
         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=(230, 0, 230, 255), width=max(3, int(sc * 1.5)))
-    if crop.get("plans"):
+    if crop.get("plans") and not crop.get("drawn_on"):   # (shown beside the structural plan, each picture has its plan's name over it)
         _name_plans(d, crop["plans"], sc)
     return out.convert("RGB")
 

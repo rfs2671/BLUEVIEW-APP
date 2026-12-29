@@ -21,14 +21,15 @@ import { zoomWidth, nextZoom, firstZoom, ZOOM_LEVELS } from '../utils/planQuesti
 // anything this part does not draw itself. state 'none': there never was one. `onBroken`: it came, but could not be drawn.
 const DOUBLE_TAP_MS = 320;
 
-// `bigUri`: a sharper picture for the big view, once it is there (`onOpen` is told when somebody opens it, so it is fetched only then).
+// `bigUri`: a sharper picture for the big view, once it is there (`onOpen` is told when somebody opens it, so it is fetched only then); `bigRatio`: its
+// width over its height, where it shows more of the drawing than the small one.
 // a mouse has no finger to slide with
 const byMouse = () => Platform.OS === 'web' && typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
 // `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
 const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title, noBigButton,
   failWords = 'The picture did not load.', onRetry, onBroken,
-  bigUri, onOpen, waiting, startMiddle, top }, ref) {
+  bigUri, bigRatio, onOpen, waiting, startMiddle, top }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -37,8 +38,9 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
   const lastTap = useRef(0);
   useEffect(() => { if (open && onOpen) onOpen(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const ratio = width && height ? width / height : 900 / 625;
+  const wide = (bigUri && bigRatio) || ratio;        // of the picture in the big view
   const ready = state === 'ok' && !!uri;
-  const viewW = Math.max(280, whole ? Math.min(win.width - 8, (win.height - 200) * ratio) : win.width - 8);
+  const viewW = Math.max(280, whole ? Math.min(win.width - 8, (win.height - 200) * wide) : win.width - 8);
   const w = zoomWidth(viewW, zoom);
   const side = useRef(null);
   // a picture wider than the screen opens, and grows, round its middle: what it is about is there
@@ -63,7 +65,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
     if (!startMiddle || placed.current || !vw || !vh) return;
     placed.current = true;
     setTimeout(() => {
-      if (down.current) down.current.scrollTo({ y: Math.max(0, (w / ratio - vh) / 2), animated: false });
+      if (down.current) down.current.scrollTo({ y: Math.max(0, (w / wide - vh) / 2), animated: false });
     }, 0);
   };
   // a double tap inside the big view: in (to 3x) and out (to 1x)
@@ -108,7 +110,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
             <ScrollView ref={side} horizontal bounces={false} style={{ width: win.width }} onLayout={centre}
                         contentContainerStyle={{ width: Math.max(w, win.width), justifyContent: 'center' }} nestedScrollEnabled>
               <Pressable onPress={flip} accessibilityLabel={label}>
-                <Image source={{ uri: bigUri || uri }} style={{ width: w, height: w / ratio, backgroundColor: '#ffffff' }} resizeMode="contain" />
+                <Image source={{ uri: bigUri || uri }} style={{ width: w, height: w / wide, backgroundColor: '#ffffff' }} resizeMode="contain" />
               </Pressable>
             </ScrollView>
           </ScrollView>

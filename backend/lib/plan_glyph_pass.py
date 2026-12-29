@@ -48,6 +48,53 @@ def derive_legend_sheet(page: Dict[str, Any]) -> bool:
     return bool(re.search(r"(?i)\b(?:legends?|symbols?)\b", str(page.get("sheet_title") or ""))) and plan_sheet_kind.is_discipline(page, "A")
 
 
+def _cells(s: Dict[str, Any], mark: str) -> Optional[set]:
+    """What the table prints in the row of `mark`, letters and digits only; None when no single row carries it. A cell its two
+    readings disagree about says nothing."""
+    plain = lambda c: re.sub(r"[^A-Z0-9]", "", str(c or "").upper())
+    rows = [r for r in s.get("rows") or [] if isinstance(r, (list, tuple)) and any(plain(c) == plain(mark) for c in r)]
+    if len(rows) != 1:
+        return None
+    return {plain(c) for c in rows[0] if "DISAGREE" not in str(c).upper()} - {"", plain(mark)}
+
+
+def _one_table(a: Dict[str, Any], b: Dict[str, Any], marks: Sequence[str]) -> bool:
+    """Two readings are one printed table: the same sheet, two different readers, and for every one of `marks` most of what the row
+    with less in it prints is in the other's row too (three cells or more). Two tables that only share marks do not pass."""
+    sheet = [str(s.get("sheet_number") or s.get("sheet") or "").strip().upper() for s in (a, b)]
+    if not sheet[0] or sheet[0] != sheet[1] or not marks or (a.get("tier") or "") == (b.get("tier") or ""):
+        return False
+    for m in marks:
+        x, y = _cells(a, m), _cells(b, m)
+        if x is None or y is None:
+            return False
+        both = len(x & y)
+        if both < 3 or both * 3 < min(len(x), len(y)) * 2:
+            return False
+    return True
+
+
+def _join_two_names(out: Dict[str, Dict[str, Any]], best: Dict[str, Dict[str, Any]]) -> None:
+    """ONE TABLE READ UNDER TWO NAMES IS ONE SCHEDULE. An OCR grid reads "EXHAUST SCHEDULE" where the vision read says "EXHAUST FAN
+    SCHEDULE": as two families every symbol of it was located twice, the sheet's own count was contradicted, and that refused every
+    equipment count of the set. The reading that lists every mark of the other stays; the other's name is kept in `also_named`.
+    Where the better reading lists fewer marks and is proven, nothing is joined: neither list may be shortened or filled."""
+    names = [n for n in sorted(out) if out[n]["tags"]]
+    for i, one in enumerate(names):
+        for two in names[i + 1:]:
+            if one not in out or two not in out:
+                continue
+            a, b = set(out[one]["tags"]), set(out[two]["tags"])
+            if not (a <= b or b <= a):
+                continue
+            keep, drop = sorted((one, two), key=lambda n: (-len(set(out[n]["tags"])), schedule_rank(best[n]), n))
+            if schedule_rank(best[drop]) < schedule_rank(best[keep]) and not out[drop].get("picture"):
+                continue
+            if _one_table(best[keep], best[drop], sorted(a & b)):
+                out[keep]["also_named"] = sorted({drop, *(out[keep].get("also_named") or ()), *(out[drop].get("also_named") or ())})
+                del out[drop]
+
+
 def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """name -> {"tags", "corroborations", "tier", "sheet"}, best tier first.
 
@@ -93,6 +140,7 @@ def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
                            lambda o: psm.expand_tags(psym.closed_set_from_schedule(o.get("columns") or [],
                                                                                    o.get("rows") or [])[0]))
         out[name].pop("other_table_lists", None)        # an equipment heading's other tables are legends as often
+    _join_two_names(out, best)
     return out
 
 
