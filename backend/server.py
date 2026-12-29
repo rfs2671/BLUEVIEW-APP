@@ -85,6 +85,7 @@ from lib import owner_portal  # noqa: E402
 from lib import dob_penalty  # noqa: E402
 from lib import model_outage  # noqa: E402
 from lib import run_queue  # noqa: E402
+from lib import reading_server  # noqa: E402
 from lib import page_budget  # noqa: E402
 from lib import page_clock  # noqa: E402
 from lib import open_pages  # noqa: E402
@@ -69855,7 +69856,8 @@ async def _ocr_page_text(project_id: str, jpeg_bytes: bytes) -> Tuple[str, Optio
         return "", "page_ocr_not_configured"
     await record_vision_call(db, endpoint=VISION_PLAN_INDEX_OCR, project_id=project_id)
     try:
-        return (await asyncio.to_thread(_textract_lines, jpeg_bytes)) or "", None
+        async with reading_server.service_place(db, "scan"):
+            return (await asyncio.to_thread(_textract_lines, jpeg_bytes)) or "", None
     except Exception as e:
         logger.warning(f"textract failed for project {project_id}: {e!r}")
         return "", f"ocr_failed:{type(e).__name__}"
@@ -71022,6 +71024,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         if refused:
             summary["refused"] = refused
             return summary
+    await _still_our_reading(pid)
     summary["written"] = await _write_glyph_records(pid, rows)
     summary["set_health"] = await _write_set_health(pid, health)
     summary["opening_schedules_read"] = await _write_opening_schedules(pid, schedules_read)
@@ -72792,9 +72795,11 @@ async def _index_single_page(
             asked_at = _time.monotonic()
             went_out += 1
             resp, call_exc = None, None
-            page_clock.SERVICE.sent(refusals)
             try:
-                async with ServerHttpClient(timeout=call_timeout) as client_http:
+                async with reading_server.service_place(db) as stood_in_line, ServerHttpClient(timeout=call_timeout) as client_http:
+                    _page_deadline += stood_in_line         # behind the other readers' calls: not this page's time
+                    asked_at += stood_in_line
+                    page_clock.SERVICE.sent(refusals)
                     resp = await client_http.post(
                         f"{QWEN_API_BASE}/chat/completions",
                         headers={
@@ -73573,7 +73578,7 @@ async def _enqueue_plan_index(project_id: str, company_id: str, file_record: dic
         "error": None, "attempts": 0, "deferrals": 0, "profile": None, "rerun": False,
         "worker": None, "lease_until": None, "wait_reason": None, "turn_yields": 0,
         "failed_pages": [], "passes": 0, "rereading": source.startswith("reindex"),
-        "service_pages": 0, "service_since": None, "service_asks": 0, "service_beside": 0, "ask_again": False, "quiet": False,
+        "service_pages": 0, "service_since": None, "service_asks": 0, "service_beside": 0, "ask_again": False, "quiet": False, "lost": 0,
     }
     on_insert = {"created_at": now, "pages_total": None}
     if resume:
@@ -73685,13 +73690,17 @@ async def _claim_plan_index_job(worker: str) -> Optional[dict]:
     if page_clock.SERVICE.said():
         order.sort(key=waited)
     for row in order:
+        if reading_server.is_reader() and not await reading_server.take_project(db, row["project_id"], worker):
+            continue                        # another reader has a file of this project
         job = await db[PLAN_INDEX_JOBS].find_one_and_update(
             {"_id": row["_id"], **due},
             {"$set": {"status": "running", "worker": worker, "started_at": now, "updated_at": now,
-                      "lease_until": now + timedelta(seconds=PLAN_INDEX_LEASE_SECONDS)},
-             "$inc": {"attempts": 1}},
+                      "lease_until": now + timedelta(seconds=reading_server.lease(PLAN_INDEX_LEASE_SECONDS))},
+             "$inc": reading_server.claim_counts(row)},
             return_document=_ReturnDocument.AFTER,
         )
+        if reading_server.is_reader() and not job:
+            await reading_server.leave_project(db, row["project_id"], worker)
         if job:
             await run_queue.took_turn(db, "index", str(job.get("company_id") or ""))
             return job
@@ -73807,7 +73816,7 @@ async def _plan_index_heartbeat(file_id: str, project_id: str, worker: str) -> N
         try:
             await db[PLAN_INDEX_JOBS].update_one(
                 {"_id": file_id, "project_id": project_id, "worker": worker},
-                {"$set": {"lease_until": now + timedelta(seconds=PLAN_INDEX_LEASE_SECONDS),
+                {"$set": {"lease_until": now + timedelta(seconds=reading_server.lease(PLAN_INDEX_LEASE_SECONDS)),
                           "updated_at": now}})
         except Exception as e:
             logger.warning(f"plan index lease renewal failed for {file_id}: {e!r}")
@@ -74104,7 +74113,7 @@ def _plan_index_ready() -> Tuple[bool, str]:
 async def _plan_index_worker() -> None:
     import socket as _socket
     import uuid as _uuid
-    worker = f"{_socket.gethostname()}:{os.getpid()}:{_uuid.uuid4().hex[:6]}"
+    worker = reading_server.new_name(f"{_socket.gethostname()}:{os.getpid()}:{_uuid.uuid4().hex[:6]}")
     logger.warning(f"Plan index worker started ({worker})")
     loop = asyncio.get_event_loop()
     last_pause_log = -1e9
@@ -74125,7 +74134,10 @@ async def _plan_index_worker() -> None:
                 continue
             logger.info(f"Plan index: claimed {job.get('file_name')} "
                         f"(attempt {job.get('attempts')}, {job.get('pages_done') or 0} pages done)")
-            await _run_plan_index_job(job, worker)
+            if reading_server.is_reader():
+                await reading_server.read_file(db, job, worker, _run_plan_index_job)
+            else:
+                await _run_plan_index_job(job, worker)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -75348,7 +75360,8 @@ _SWITCHED = ("document_page_index", "document_page_chunks", PLAN_RECORDS)
 
 def _switch_lock(project_id: str) -> asyncio.Lock:
     """One per project: a switch that is slow or cannot finish holds nobody else's."""
-    return _SWITCH_LOCKS.setdefault((asyncio.get_running_loop(), str(project_id)), asyncio.Lock())
+    return reading_server.shared(_SWITCH_LOCKS.setdefault((asyncio.get_running_loop(), str(project_id)), asyncio.Lock()),
+                                 db, f"switch:{project_id}")
 
 
 class SwitchStuck(HTTPException):
@@ -91703,6 +91716,17 @@ async def run_plan_glyph_pass(project_id: str, current_user=Depends(get_admin_us
     return {"started": True}
 
 
+class ReadingTakenOver(Exception):
+    """This reader stood still for longer than its hold: another one reads the project."""
+
+
+async def _still_our_reading(pid: str) -> None:
+    """Asked right before the rows of a reading are written. Raises ReadingTakenOver."""
+    if reading_server.is_reader() and run_queue.job_id("read", pid) in _RUN_LOCAL:
+        if (await run_queue.get(db, "read", pid) or {}).get("owner") != _RUN_OWNER:
+            raise ReadingTakenOver(pid)
+
+
 async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
     """One queued reading: (how the queue records it, the error's type name)."""
     # PROGRESS AND THE LAST RESULT (2026-10-27): the status route reads
@@ -91762,9 +91786,11 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
         logger.exception("plan glyph pass %s failed: %r", pid, e)
         tracker.finish(FAILED, error=e)
         outcome = ("failed", type(e).__name__)
+        job["taken_over"] = job.get("taken_over") or isinstance(e, ReadingTakenOver)
     finally:
         beat.cancel()
-        await _record_glyph_pass_result(pid, tracker, **({"pages_read": pages_read} if finished_ok else {}))
+        if not job.get("taken_over"):       # else the record is the other reader's by now
+            await _record_glyph_pass_result(pid, tracker, **({"pages_read": pages_read} if finished_ok else {}))
         if finished_ok:             # the run record is final now, so the warmed answer is the one a page open finds
             await _warm_takeoff_summary(pid)
             await _warm_model3d(pid)
@@ -91780,7 +91806,7 @@ async def _run_reading(pid: str, job: dict) -> Tuple[str, Optional[str]]:
 # the run. They are rows in the database now. Every few seconds (_run_loop)
 # this process takes back what a dead process left and starts what waits.
 
-_RUN_OWNER = f"{os.getpid()}:{uuid.uuid4().hex}"
+_RUN_OWNER = reading_server.new_name(f"{os.getpid()}:{uuid.uuid4().hex}")
 #: job id -> the asyncio task running it in THIS process
 _RUN_LOCAL: Dict[str, Any] = {}
 _RUN_LOOP_TASK = None
@@ -91811,7 +91837,10 @@ async def _run_ready(job: dict) -> bool:
 
 
 async def _run_dispatch() -> None:
-    """Start as many queued runs as there are free slots, of each kind."""
+    """Start as many queued runs as there are free slots, of each kind. None on a web server that never reads
+    (lib.reading_server): the reading server finds them in the queue."""
+    if reading_server.mode() == reading_server.OFF:
+        return
     for kind in run_queue.KINDS:
         for _ in range(run_queue.slots_for(kind)):
             slot = await run_queue.claim_slot(db, _RUN_OWNER, kind)
@@ -91829,13 +91858,24 @@ async def _run_dispatch() -> None:
             _RUN_LOCAL[job["_id"]] = asyncio.create_task(_run_job(job, slot))
 
 
-async def _run_beat(jid: str, slot: str) -> None:
+async def _run_beat(jid: str, slot: str, job: Optional[dict] = None) -> None:
+    """Renews the hold on a run. A READER THAT LOST IT STOPS: another one reads that project by now, and two that write
+    the rows of one project would count everything twice."""
+    heard = _monotonic()
     while True:
         await asyncio.sleep(run_queue.BEAT_SECONDS)
+        ours = True
         try:
-            await run_queue.beat(db, jid, _RUN_OWNER, slot)
+            ours = await run_queue.beat(db, jid, _RUN_OWNER, slot)
+            heard = _monotonic()
         except Exception as e:
             logger.warning("plan run %s: lease not renewed: %r", jid, e)
+            ours = _monotonic() - heard < reading_server.LEASE_SECONDS - run_queue.BEAT_SECONDS
+        if not ours and job is not None and reading_server.is_reader() and jid in _RUN_LOCAL:
+            job["taken_over"] = True
+            logger.error("plan run %s is another reader's now: stopped here", jid)
+            _RUN_LOCAL[jid].cancel()
+            return
 
 
 #: A HUNG RUN IS ONE THAT DOES NOT GET FURTHER, not one that is long. A ten-story set takes about two hours to read (7,410 s
@@ -91925,7 +91965,7 @@ async def _run_capped(job: dict) -> Tuple[str, Optional[str]]:
 
 async def _run_job(job: dict, slot: str) -> None:
     jid, kind, pid = job["_id"], job["kind"], job["project_id"]
-    beat = asyncio.create_task(_run_beat(jid, slot))
+    beat = asyncio.create_task(_run_beat(jid, slot, job))
     shutting_down = False
     try:
         try:
@@ -91938,7 +91978,7 @@ async def _run_job(job: dict, slot: str) -> None:
             logger.exception("plan run %s failed: %r", jid, e)
             status, error_type = "failed", type(e).__name__
         await run_queue.finish(db, jid, _RUN_OWNER, status, error_type)
-        if status != "done":
+        if status != "done" and not job.get("taken_over"):
             await _plan_alert(f"{'read' if kind == 'read' else 'questions'}_{status}", pid,
                               f"{jid}:{job.get('enqueued_at')}:{status}", error_type)
     finally:
@@ -92095,22 +92135,41 @@ async def _reading_ahead_left(job: dict) -> Tuple[float, float]:
     tracker = _GLYPH_PASS_PROGRESS.get(pid)
     running = job.get("status") == "running"
     state = tracker.estimate_state() if running and tracker is not None and not tracker.finished else None
+    if running and state is None and not reading_server.web_reads():    # another reader's: it says itself how long
+        said = await _said_by_its_reader(pid)
+        if said:
+            return said
     began = run_queue.as_utc(job.get("started_at")) if running else None
     spent = max(0.0, (datetime.now(timezone.utc) - began).total_seconds()) if began else 0.0
     last = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "ok"}, {"duration_s": 1}) or {}
     paces = await _set_run_paces(pid)
     if state is not None and not (state.get("units") or state.get("planned")):
         state = None                        # it has not said yet what it works on
-    return tuple(plan_eta.reading_left(state, spent, float(last.get("duration_s") or RUN_GENERAL_SECONDS),
+    return tuple(plan_eta.reading_left(state, spent, float(last.get("duration_s") or _general_reading_s()),
                                        paces["own_runs"], paces["other_runs"]))
+
+
+async def _said_by_its_reader(pid: str) -> Optional[Tuple[float, float]]:
+    """(seconds, variance) left of a reading that runs on another server, as that one last said it."""
+    kept = await db[GLYPH_PASS_RUNS].find_one({"project_id": pid, "result": "running"}, {"live": 1})
+    est = reading_server.live(kept).get("estimate") or {}
+    if est.get("low_s") is None or est.get("high_s") is None:
+        return None
+    low, high = float(est["low_s"]), float(est["high_s"])
+    return (low + high) / 2, ((high - low) / 4) ** 2
+
+
+def _general_reading_s() -> float:
+    return RUN_GENERAL_SECONDS if reading_server.web_reads() else reading_server.READING_SECONDS
 
 
 async def _set_run_situation(pid: str, run: dict, now: datetime) -> dict:
     tracker = _GLYPH_PASS_PROGRESS.get(pid)
     state = tracker.last_state() if tracker is not None and (not tracker.finished or pid in _GLYPH_PASS_RUNNING) else None
+    readers = 0 if reading_server.web_reads() else max(await reading_server.places(db), run_queue.concurrency())
     return await plan_set_run.gather(
         db, pid, run, now, pass_state=state, question_pages=_question_pages, paces=await _set_run_paces(pid),
-        workers=max(1, open_pages.workers_for(99)), readings_at_once=run_queue.concurrency(),
+        workers=max(1, open_pages.workers_for(99)), readings_at_once=readers or run_queue.concurrency(), readers=readers,
         service=page_clock.SERVICE.for_the_bar(), set_units=lambda: _set_units(pid), reading_left=_reading_ahead_left,
         without_at=lambda since: _without_them_at(pid, since))
 
@@ -92405,8 +92464,15 @@ async def _set_run_step(pid: str, run: dict) -> None:
     await plan_set_run.keep(db, pid, run, fields)
 
 
-async def _set_runs_tick() -> None:
+async def _set_runs_tick(leads: bool = True) -> None:
     runs = await db[plan_set_run.RUNS].find({"state": plan_set_run.OPEN}).to_list(200)
+    if not leads:                       # another reader looks after them: only this one knows how far its own reading is
+        for run in [r for r in runs if str(r["_id"]) in _GLYPH_PASS_RUNNING]:
+            try:
+                await _set_run_step(str(run["_id"]), run)
+            except Exception as e:
+                logger.warning(f"plan set run {run.get('_id')}: not looked at: {e!r}")
+        return
     has = {str(r["_id"]) for r in runs}
     for job in await db[run_queue.QUEUE].find({"kind": "read", "status": {"$in": list(run_queue.ACTIVE)}}).to_list(200):
         if str(job.get("project_id")) not in has:       # a reading with no bar (started before this one existed)
@@ -92475,17 +92541,28 @@ async def plan_set_progress(project_id: str, current_user=Depends(get_project_ad
 
 
 async def _run_tick() -> None:
-    """Take back the runs a dead process left, start what is waiting, and look at every open set's progress."""
+    """Take back the runs a dead process left, start what is waiting, and look at every open set's progress. Of several
+    readers one looks after the bars and what was left behind, and each after the project it reads itself."""
+    if reading_server.mode() == reading_server.OFF:
+        return
+    leads = False
     try:
-        await _run_tick_queues()
+        leads = await reading_server.leads(db, _RUN_OWNER)
+        await _run_tick_queues(leads)
     finally:
         try:
-            await _set_runs_tick()
+            await _set_runs_tick(leads)
         except Exception as e:
             logger.error(f"set progress not looked over: {e!r}")
 
 
-async def _run_tick_queues() -> None:
+async def _run_tick_queues(leads: bool = True) -> None:
+    if leads:
+        await _tidy_the_queues()
+    await _reap_and_dispatch()
+
+
+async def _tidy_the_queues() -> None:
     try:            # a switch a restart left is finished even if nobody reads
         marked = await db.project_files.find(
             {"switching": {"$exists": True}}, {"project_id": 1}).to_list(100)
@@ -92509,6 +92586,9 @@ async def _run_tick_queues() -> None:
         await _queue_left_behind()
     except Exception as e:
         logger.error(f"saved drawings not looked over: {e!r}")
+
+
+async def _reap_and_dispatch() -> None:
     again, given_up = await run_queue.reap(db, _RUN_LOCAL)
     for job in given_up:
         pid, step = job["project_id"], "read" if job["kind"] == "read" else "questions"
@@ -92519,7 +92599,7 @@ async def _run_tick_queues() -> None:
                 logger.warning("plan run %s: stopped state not recorded: %r", job["_id"], e)
         await _plan_alert(f"{step}_gave_up", pid, f"{job['_id']}:{job.get('enqueued_at')}:gave_up")
     for job in again:
-        if int(job.get("crashes") or 0) >= 1:      # this was at least its second
+        if int(job.get("crashes") or 0) >= 1 or int(job.get("lost") or 0) >= 1:      # this was at least its second
             step = "read" if job["kind"] == "read" else "questions"
             await _plan_alert(f"{step}_restarting_repeatedly", job["project_id"],
                               f"{job['_id']}:{job.get('enqueued_at')}:restarting")
@@ -92599,6 +92679,8 @@ async def _run_queue_view(job: Optional[dict]) -> Optional[dict]:
         else:
             message = "These start when the drawings are read."
         return {"state": "queued", "ahead": line["ahead"], "eta_s": None, "message": message}
+    if not reading_server.web_reads():
+        return await _readers_queue_view(job, line)
     message = run_queue.line_words(line["ahead"])
     eta = await _run_wait_estimate(line, str(job.get("company_id") or ""))
     now = datetime.now(timezone.utc)
@@ -92608,6 +92690,49 @@ async def _run_queue_view(job: Optional[dict]) -> Optional[dict]:
     return {"state": "queued", "ahead": line["ahead"], "message": message, "eta_s": eta}
 
 
+async def _readers_queue_view(job: dict, line: dict) -> dict:
+    """The same, where other servers read (lib.reading_server): the place in line, and when a place is free among all
+    readers. No time when nobody can say it: no reader there, or a reading that is past its own."""
+    before = len({str(j.get("project_id")) for j in line["before"]} - {str(job.get("project_id"))})
+    out = {"state": "queued", "ahead": before, "place": before + 1, "eta_s": None,
+           "message": reading_server.place_words(before + 1)}
+    if job.get("kind") != "read":
+        return out
+    places = await reading_server.places(db)
+    if not places:
+        return {**out, "message": reading_server.NOBODY_READS}
+    now, company = datetime.now(timezone.utc), str(job.get("company_id") or "")
+
+    async def left(j: dict) -> Optional[float]:
+        took, spent = None, 0.0
+        if j.get("status") == "running":
+            said = await _said_by_its_reader(str(j["project_id"]))
+            if said:
+                return said[0]
+            began = run_queue.as_utc(j.get("started_at"))
+            spent = (now - began).total_seconds() if began else 0.0
+        if company and str(j.get("company_id") or "") == company:
+            took = (await db[GLYPH_PASS_RUNS].find_one({"project_id": j["project_id"], "result": "ok"}, {"duration_s": 1})
+                    or {}).get("duration_s")
+        took = float(took or _general_reading_s()) - spent
+        return took if took > 0 else None
+    going, waiting = [await left(j) for j in line["running"]], [await left(j) for j in line["before"]]
+    if None in going or None in waiting:
+        return out
+    wait = reading_server.starts_in([(s, 0.0) for s in going], [(s, 0.0) for s in waiting], places)[0]
+    own = sorted(s for s, j in zip(going, line["running"]) if str(j.get("company_id") or "") == company)
+    if len(own) >= reading_server.most_for_one_company(places):     # its company has its share: one of those ends first
+        wait = max(wait, own[0])
+    return {**out, "eta_s": int(wait) or None}
+
+
+async def _mail_plan_alert(event_key: str, step: str, project_id: Any, error_type: Optional[str] = None) -> None:
+    await _operator_alert(
+        f"plan_alert:{event_key}", "plan_run_alert", f"Plan reading: {step.replace('_', ' ')}",
+        f"Step: {step}\n\nProject id: {project_id}" + (f"\n\nError type: {error_type}" if error_type else ""),
+        {"step": step, "project_id": str(project_id or "")}, tag="plan-runs")
+
+
 async def _plan_alert(step: str, project_id: Any, event_key: str, error_type: Optional[str] = None) -> None:
     """Tell the platform, once per event: Sentry's explicit capture (log records
     are not captured here) and the operators' email. A step and a project id
@@ -92615,17 +92740,17 @@ async def _plan_alert(step: str, project_id: Any, event_key: str, error_type: Op
     try:
         try:
             await db[PLAN_ALERTS].insert_one({"_id": event_key, "step": step, "project_id": str(project_id or ""),
-                                              "at": datetime.now(timezone.utc)})
+                                              "at": datetime.now(timezone.utc),
+                                              # a reader sends no mail: the web server does (reading_server.OffWatch)
+                                              **({"mail": True, "error_type": error_type} if reading_server.is_reader() else {})})
         except DuplicateKeyError:
             return
         msg = f"[plan-runs] {step} project={project_id}" + (f" error={error_type}" if error_type else "")
         logger.error(msg)
         if _SENTRY_AVAILABLE and sentry_sdk is not None:
             sentry_sdk.capture_message(msg, level="error")
-        await _operator_alert(
-            f"plan_alert:{event_key}", "plan_run_alert", f"Plan reading: {step.replace('_', ' ')}",
-            f"Step: {step}\n\nProject id: {project_id}" + (f"\n\nError type: {error_type}" if error_type else ""),
-            {"step": step, "project_id": str(project_id or "")}, tag="plan-runs")
+        if not reading_server.is_reader():
+            await _mail_plan_alert(event_key, step, project_id, error_type)
     except Exception as e:
         logger.warning(f"[plan-runs] alert not sent for {step}: {type(e).__name__}")
 
@@ -97070,6 +97195,8 @@ async def _drawings_being_read() -> bool:
     """A drawing reading runs, for any project: a pass here, a pass of the server this one replaces (its heartbeat is
     fresh), or a file being read or waiting to be. True when it cannot tell."""
     from lib.plan_pass_progress import still_alive_elsewhere
+    if reading_server.mode() == reading_server.OFF:
+        return False                        # another server reads, and takes nothing from the people here
     if _GLYPH_PASS_RUNNING:
         return True
     try:
@@ -98008,6 +98135,7 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
     # A pass this process does not know, whose heartbeat is fresh, is another process still working
     # (a redeploy overlap): running, never "stopped". Stale for three beats: it ended.
     elsewhere = tracker is None and still_alive_elsewhere(recorded, stale_s)
+    said = reading_server.live(recorded) if elsewhere else {}       # the reader's own word of how far it is
     count = await db[PLAN_RECORDS].count_documents({"project_id": pid, "record_type": "glyph"})
     # Only where nothing was ever counted: a job with no usable page is not "read",
     # whatever an earlier run recorded.
@@ -98030,11 +98158,11 @@ async def plan_glyph_pass_status(project_id: str, current_user=Depends(get_proje
             **({"held_reason": held} if (held := await _held_for_pages(
                 pid, await _reindex_in_flight(pid))) else {}),
             "progress": (tracker.snapshot() if tracker is not None
-                         else ({"running": True, "stage": recorded.get("stage"),
+                         else said.get("progress") or ({"running": True, "stage": recorded.get("stage"),
                                 "started_at": recorded.get("started_at"), "sheets_done": 0,
                                 "sheets_total": 0, "sub": None, "eta_s": None}
                                if elsewhere else None)),
-            "estimate": await _glyph_pass_estimate(pid, tracker),
+            "estimate": said.get("estimate") or await _glyph_pass_estimate(pid, tracker),
             "last_result": last}
 
 
@@ -100544,12 +100672,12 @@ async def startup_event():
         logger.error(f"POPPLER CHECK: FAILED — {POPPLER_DETAIL}. Plan indexing is PAUSED "
                      f"(queued files wait) and annotation screenshots are disabled.")
 
-    # The plan index queue survives restarts; this drains it.
-    global _PLAN_INDEX_WORKER_TASK
-    _PLAN_INDEX_WORKER_TASK = asyncio.create_task(_plan_index_worker())
-
-    global _SHEET_TILE_WORKER_TASK
-    _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
+    # The plan index queue survives restarts; this drains it. NOT WHERE ANOTHER SERVER READS (lib.reading_server)
+    global _PLAN_INDEX_WORKER_TASK, _SHEET_TILE_WORKER_TASK
+    logger.warning("%s: %s", reading_server.SETTING, reading_server.describe())
+    if reading_server.web_reads():
+        _PLAN_INDEX_WORKER_TASK = asyncio.create_task(_plan_index_worker())
+        _SHEET_TILE_WORKER_TASK = asyncio.create_task(_sheet_tile_worker())
 
     global _PLAN_LIBRARIES_TASK
     _PLAN_LIBRARIES_TASK = asyncio.create_task(_load_plan_libraries_at_start())
@@ -100562,7 +100690,8 @@ async def startup_event():
 
     # The plan-reading queue: resumes what the last process was running.
     global _RUN_LOOP_TASK
-    _RUN_LOOP_TASK = asyncio.create_task(_run_loop())
+    _RUN_LOOP_TASK = asyncio.create_task(
+        _run_loop() if reading_server.web_reads() else reading_server.OffWatch(sys.modules[__name__]).loop())
 
     # ── EVERY UNIQUE BUILD GOES THROUGH THE RESILIENT HELPER ───────────────
     #
@@ -102663,3 +102792,9 @@ async def startup_event():
         logger.error(f"card_audit init failed: {_init_err!r}")
 
     logger.info("Levelog API started successfully with Sync v2.0")
+
+
+# THE SERVER THAT ONLY READS (PLAN_READING=reader, lib.reading_server) is this same module with another web side: one health
+# address. The routes, the start-up and every job of the app above stay with the app, which nobody serves then.
+if reading_server.is_reader():
+    app = reading_server.make_app(sys.modules[__name__])

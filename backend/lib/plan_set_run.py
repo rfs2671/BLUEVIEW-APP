@@ -313,6 +313,10 @@ def _now_words(sit: dict, est: dict, now: Optional[datetime] = None) -> Tuple[Op
         return "send", WORDS["send"], f"{up['here']} of {_n(up['files'], 'file', 'files')} sent"
     if rd.get("state") == "queued":
         if est["needs"]["ahead"] > 30:
+            place = rd.get("place")
+            if place:
+                from lib import reading_server
+                return "plans", "Waiting for our turn", reading_server.place_words(place)
             return "plans", "Waiting for our turn", "Another job's drawings are being read first."
         return "plans", "Every sheet is read", "The floor plans are next."
     return "questions", "Finishing", ""
@@ -817,6 +821,19 @@ def _still_out(chosen: Dict[str, dict], here: dict, came: Dict[str, int], kept_a
     return waiting, [f for f in waiting if f.get("over") or silent_s(f) > silent], len(files) - len(gone)
 
 
+async def _place_among_readers(db, mine: dict, reading: Dict[str, Any], reading_left, readers: int) -> None:
+    """The place in line, in the order the readings are really taken in, and when a reader is free for this one."""
+    from lib import reading_server, run_queue
+    line = await run_queue.place_in_line(db, mine)
+
+    async def left(j: dict) -> Tuple[float, float]:
+        got = await reading_left(j) if reading_left is not None else None
+        return got or (float(reading_server.READING_SECONDS), 0.0)
+    reading["ahead_s"], reading["ahead_var"] = reading_server.starts_in(
+        [await left(j) for j in line["running"]], [await left(j) for j in line["before"]], readers)
+    reading["place"] = 1 + len({str(j.get("project_id")) for j in line["before"]} - {str(mine.get("project_id"))})
+
+
 async def _ahead(db, pid: str, company_id: str, ours: List[dict], left_pages: int, clocks_of) -> Tuple[float, float]:
     """(calls, MB) of other jobs' pages that will be read before ours are through. Companies take turns of
     TURN_PAGES; the same company's older files come first."""
@@ -878,11 +895,12 @@ def _twins(jobs: List[dict], clocks: Dict[str, dict], older: Dict[str, dict], ke
 
 async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: Optional[dict] = None,
                  question_pages=None, paces: Optional[dict] = None, workers: int = 1, readings_at_once: int = 1,
-                 service: Optional[dict] = None, set_units=None, reading_left=None, without_at=None) -> dict:
+                 service: Optional[dict] = None, set_units=None, reading_left=None, without_at=None, readers: int = 0) -> dict:
     """Everything look() needs, read from the queues and the page clocks. `service`: page_clock.SERVICE.said(), the
     reading service while it turns everybody away. `set_units()`: {file id: what the floor-plan reading works on in it}
     of the sheets already read. `reading_left(queue row)`: (seconds, variance) left of another job's reading. `without_at(since)`: when the work
-    goes on without the sheets that were not answered since then."""
+    goes on without the sheets that were not answered since then. `readers`: how many readings all reading servers take
+    together, where others than the web server read (lib.reading_server); 0 where it reads itself."""
     from lib import page_budget, page_clock
     pid, company_id = str(project_id), str(run.get("company_id") or "")
     opened = _when(run.get("opened_at")) or now
@@ -1091,6 +1109,8 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
             ahead, ahead_var = ahead + left[0], ahead_var + left[1]
         reading["ahead_s"] = ahead / max(1, readings_at_once)
         reading["ahead_var"] = ahead_var / max(1, readings_at_once) ** 2
+        if readers and mine.get("status") == "queued":
+            await _place_among_readers(db, mine, reading, reading_left, readers)
 
     # the picture questions
     asked = await db["plan_run_queue"].find_one({"_id": f"questions:{pid}"}) or {}
