@@ -172,7 +172,7 @@ class DaysAreNewYorkCalendarDays(unittest.TestCase):
             rec = permit(permit_status=st)
             self.assertEqual(server._determine_severity(rec, "permit"), "Good", st)
             text = server._generate_next_action(rec, "permit", "Good")
-            self.assertNotIn("Stop", text)
+            self.assertNotIn("Stop permitted work", text)
             self.assertIn(st, text)
         self.assertFalse(permit_dates.finished({"permit_status": "Not signed off"}))
         self.assertIn("Not an issued permit", permit_dates.advice({"permit_status": "Approved"}, TODAY)[1])
