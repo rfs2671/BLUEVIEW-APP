@@ -125,6 +125,11 @@ def plain_tag(t: Any) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(t).upper())
 
 
+def _tags_in(read: str) -> set:
+    """the tags one read of the picture holds, a line of print's too, and one whose hyphen stands between spaces"""
+    return {plain_tag(t) for x in (read, re.sub(r"\s*-\s*", "-", read), read.replace(" ", "")) for t in _TOKEN.findall(x)}
+
+
 def _height(b: Sequence[float]) -> float:
     return min(b[2] - b[0], b[3] - b[1])
 
@@ -206,7 +211,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]
         return {"blind": "the sheet has no text", "printed": {}, "bad": {}}
     bad: Dict[str, str] = {}
     fail = lambda t, why: bad.setdefault(plain_tag(t), why)  # noqa: E731
-    marks = _tag_reads(reads)
+    marks = [(t, r[3]) for r in reads for t in [str(r[0]).upper()] if _tags_in(t)]
     good = printed(page, right_edge)
     at = {b for _t, b in good}
     on: Dict[str, List[Box]] = {}
@@ -223,7 +228,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]
     for t, b in good:
         k, h = plain_tag(t), _height(b)
         across = b[2] - b[0] >= b[3] - b[1]
-        said = [{plain_tag(x) for x in _TOKEN.findall(r)} for r, o in marks if _over(b, o)]
+        said = [_tags_in(r) for r, o in marks if _over(b, o)]
         if any(s and k not in s for s in said):
             fail(k, "the picture reads another tag there")
             for s in said:
@@ -253,8 +258,8 @@ def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]
         if k not in bad and not _looks_like(page, b, [o for o in on[k] if (k, o) not in alone]):
             fail(k, "it could not be seen for certain")
     for r, o in marks:
-        for t in _TOKEN.findall(r):
-            if not any(k == plain_tag(t) and _over(b, o) for k, b in every):
+        for t in _tags_in(r):
+            if not any(k == t and _over(b, o) for k, b in every):
                 fail(t, "it is drawn and not printed as text")
     blind = ""
     if on:

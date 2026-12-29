@@ -207,7 +207,9 @@ class TheTextProvesACount(unittest.TestCase):
 
     def test_a_place_only_the_picture_has_or_one_where_the_two_read_different_tags_proves_nothing(self):
         self.assertFalse(self.proven(more=[("WH-1", (700.0, 100.0, 724.0, 109.0))]))
+        self.assertFalse(self.proven(more=[("PROVIDE WH-1 HERE", (700.0, 100.0, 790.0, 109.0))]), "a drawn note names it")
         self.assertFalse(self.proven(reads_as={1: "UH-2"}))
+        self.assertFalse(self.proven(reads_as={1: "UH-2", 3: "WH-1"}), "two wrong reads that leave the same total")
 
     def test_a_tag_in_a_note_a_list_or_the_title_block_or_in_pieces_proves_nothing(self):
         self.assertFalse(self.proven([(500, 600, "PROVIDE WH-1 HERE", 9)]))

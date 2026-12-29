@@ -91,7 +91,9 @@ class EveryCollectionTheBuildReadsRebuildsIt(_Harness):
             await ask()
             # one row each, and only what the counts are checked against in it (server._read_after_counts)
             one = {server.PLAN_READ_FILES: {"read_at": "2026-12-22T10:00:00", "sheets": [], "counted": []},
-                   server.GLYPH_PASS_RUNS: {"result": "ok", "started_at": "2026-12-19T10:00:00"}}
+                   server.GLYPH_PASS_RUNS: {"result": "ok", "started_at": "2026-12-19T10:00:00"},
+                   # what a reading keeps there; a sleeve screen that is opened writes other rows, which change no count
+                   "plan_sleeve_drawings": {"record_type": "sleeve_input"}}
             for coll in sorted(seen - {"projects"}):          # the project row: its settings, below
                 before = self.builds[which]
                 await ask()
