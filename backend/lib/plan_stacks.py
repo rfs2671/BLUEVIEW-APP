@@ -2879,9 +2879,13 @@ def _page_opened_once(open_page: Callable) -> Callable:
 
 
 def plumbing_per_track(tracks: Sequence[Tuple[str, List[dict]]]) -> Dict[str, List[dict]]:
-    """{track: the plumbing sheets its stacks are read from}: its own plumbing plans, else the filed set's."""
+    """{track: the plumbing sheets its stacks are read from}: its own plumbing plans, else the filed set's, with their floors named as
+    the track itself names them (lib.plan_floors_by_the_set.lent)."""
+    from lib.plan_floors_by_the_set import lent
     by = {t: [p for p in ps if _is_p(p) and (is_plan(p) or is_riser_diagram(p))] for t, ps in tracks}
-    return {t: ps if any(map(is_plan, ps)) else by.get("filed", []) for t, ps in by.items()}
+    filed = {str(p.get("page_id")) for t, ps in tracks if t == "filed" for p in ps}
+    return {t: ps if t == "filed" or any(map(is_plan, ps)) else lent(by.get("filed", []), [p for p in dict(tracks)[t] if str(p.get("page_id")) not in filed])
+            for t, ps in by.items()}
 
 
 def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
@@ -2978,8 +2982,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
     for track, pages in tracks:
         arch = [p for p in pages if _K_is_arch(p)]
         from lib import plan_sheet_kind as _SK
-        mine = {str(p.get("page_id")) for p in own[track]}
-        pr = pair_by_title_level([p for p in plans if str(p.get("page_id")) in mine], arch, drawings_of=_SK.drawings_reader(open_page))
+        read = {str(p.get("page_id")) for p in plans}
+        pr = pair_by_title_level([p for p in own[track] if is_plan(p) and str(p.get("page_id")) in read], arch, drawings_of=_SK.drawings_reader(open_page))
         pairing[track] = {"series": pr["series"],
                           "pairs": [(p["sheet_number"], a["sheet_number"], o) for p, a, o in pr["pairs"]],
                           "below_slab": [(p["sheet_number"], a["sheet_number"])

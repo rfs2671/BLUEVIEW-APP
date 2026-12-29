@@ -3217,8 +3217,11 @@ def pages_per_track(tracks: Sequence[Tuple[str, List[dict]]], source: str = "fil
         if _structural_pages(ps) or t == source or source not in by:
             out.append((t, list(ps), None))
         else:
-            mine = {str(q.get("page_id")) for q in ps}
-            out.append((t, list(ps) + [p for p in _structural_pages(by[source]) if str(p.get("page_id")) not in mine], source))
+            from lib.plan_floors_by_the_set import lent
+            mine, theirs = {str(q.get("page_id")) for q in ps}, {str(q.get("page_id")) for q in by[source]}
+            borrowed = [p for p in _structural_pages(by[source]) if str(p.get("page_id")) not in mine]
+            # its floors named as THIS set names them: what the filed set proves of its LEVEL 1 is not said of this one's
+            out.append((t, list(ps) + lent(borrowed, [q for q in ps if str(q.get("page_id")) not in theirs]), source))
     return out
 
 

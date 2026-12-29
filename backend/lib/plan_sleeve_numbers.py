@@ -4,6 +4,8 @@ a new reading of the drawings, never gives it to another hole.
     keep(rows, given, ppi, prefix)   the rows with the number each was given before; a new one takes the next that was never used
     given_by(docs, given)            what to remember of the floors as they stand: only what is not remembered yet
 
+A number follows its floor when the set gives it another key, and one of a floor that is not known any more is retired (lib.plan_floor_names.given_now).
+
 `given`: [{"floor", "id", "no", "at"}], everything ever numbered, the holes that are gone too: their numbers are not used again. A hole is the one it was
 by its id, or by standing where it stood (an answer that names the pipe changes what the id is made of, and not the hole).
 Pure of the database."""
@@ -17,24 +19,54 @@ from typing import Any, Dict, List, Optional, Sequence
 SAME_PLACE_IN = 2.0
 #: under this name the floors' answers carry what was given, by floor
 KEY = "numbers given"
+#: in it, until the floors of the set are known (`settle`): the numbers as they were stored, and what the sheets print
+_AS_STORED = ("as stored",)
 
 
 def _n(no: Any) -> int:
     return int(re.sub(r"\D", "", str(no)) or 0)
 
 
-def by_floor(given: Optional[Sequence[dict]]) -> Dict[str, List[dict]]:
-    out: Dict[str, List[dict]] = {}
+def by_floor(given: Optional[Sequence[dict]], names: Optional[Dict[str, Any]] = None) -> Dict[Any, Any]:
+    out: Dict[Any, Any] = {_AS_STORED: (list(given or ()), names)}
     for g in given or ():
         out.setdefault(str(g["floor"]), []).append(g)
+    return out
+
+
+def settle(answers: Optional[Dict[str, Any]], floors: Sequence[Any]) -> None:
+    """Once the floors of the set are known (`floors`), each number is put under the one it belongs to today, or retired."""
+    from lib.plan_floor_names import given_now
+    held = (answers or {}).get(KEY) or {}
+    if _AS_STORED not in held:
+        return
+    given, names = held[_AS_STORED]
+    now = {"printed": {**{str(f): [str(f)] for f in floors}, **((names or {}).get("printed") or {})}}
+    for f in [f for f in held if f != _AS_STORED]:
+        del held[f]
+    for g in given_now(given, now):
+        held.setdefault(str(g["floor"]), []).append(g)
+
+
+def _nobodys(mine: Sequence[dict], reach: float) -> set:
+    """The numbers no hole gets any more: of a floor that is not known to be this one, and those that two floors now shown to be one gave to two holes."""
+    out = {_n(g["no"]) for g in mine if g.get("retired")}
+    by: Dict[int, List[dict]] = {}
+    for g in mine:
+        by.setdefault(_n(g["no"]), []).append(g)
+    for n, gs in by.items():
+        if len({g.get("was") for g in gs}) > 1 and any(a.get("was") != b.get("was") and not (a.get("at") and b.get("at") and math.dist(a["at"], b["at"]) <= reach) for i, a in enumerate(gs) for b in gs[:i]):
+            out.add(n)
     return out
 
 
 def keep(rows: List[dict], answers: Optional[Dict[str, Any]], floor: Any, ppi: Optional[float], prefix: str = "") -> List[dict]:
     """`rows` in the order they would be numbered; each with its "no", sorted by it."""
     mine = [g for g in ((answers or {}).get(KEY) or {}).get(str(floor)) or () if (str(g["no"]).startswith(prefix) if prefix else isinstance(g["no"], int))]
+    after = max([_n(g["no"]) for g in mine], default=0)
     no: Dict[int, int] = {}
-    used: set = set()
+    used = _nobodys(mine, SAME_PLACE_IN * (ppi or 1.0))
+    mine = [g for g in mine if _n(g["no"]) not in used]
     of = {}
     for g in mine:
         of.setdefault(g["id"], g)
@@ -49,7 +81,6 @@ def keep(rows: List[dict], answers: Optional[Dict[str, Any]], floor: Any, ppi: O
         if d <= SAME_PLACE_IN * (ppi or 1.0) and i not in no and n not in used:
             no[i] = n
             used.add(n)
-    after = max([_n(g["no"]) for g in mine], default=0)
     for i, r in enumerate(rows):
         if i not in no:
             after += 1
@@ -58,8 +89,11 @@ def keep(rows: List[dict], answers: Optional[Dict[str, Any]], floor: Any, ppi: O
     return [r for _k, r in sorted(((no[i], r) for i, r in enumerate(rows)), key=lambda t: t[0])]
 
 
-def given_by(docs: Sequence[dict], given: Optional[Sequence[dict]] = None) -> List[dict]:
+def given_by(docs: Sequence[dict], given: Optional[Sequence[dict]] = None, names: Optional[Dict[str, Any]] = None) -> List[dict]:
+    """`names`: what the sheets of each floor print (lib.plan_floor_names), kept with a number where that is not the floor's own key."""
+    from lib.plan_floor_names import PRINTED
     had = {(str(g["floor"]), g["id"]) for g in given or ()}
-    return [{"floor": str(d["floor"]["key"]), "id": r["id"], "no": r["no"], "at": [float(v) for v in r["at_pt"]] if r.get("at_pt") else None}
+    was = {k: {PRINTED: v} for k, v in ((names or {}).get("printed") or {}).items() if v and v != [k]}
+    return [{"floor": str(d["floor"]["key"]), "id": r["id"], "no": r["no"], "at": [float(v) for v in r["at_pt"]] if r.get("at_pt") else None, **was.get(str(d["floor"]["key"]), {})}
             for d in docs for kind in ("sleeves", "ducts", "outlets") for r in d.get(kind) or ()
             if r.get("id") and r.get("no") is not None and (str(d["floor"]["key"]), r["id"]) not in had]

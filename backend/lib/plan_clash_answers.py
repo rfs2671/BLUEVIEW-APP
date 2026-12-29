@@ -15,6 +15,7 @@ import re
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib import plan_floor_names as FN
 from lib.plan_clash_list import ONE_SPOT_PT, _floors, _middle, every_place
 from lib.plan_dates import day_words
 
@@ -87,7 +88,7 @@ def place_of(i: dict) -> Dict[str, Any]:
     c = i.get("crop") or {}
     mid = _middle(i)
     return {"id": i["id"], "track": i.get("track"), "kind": _kind(i), "title": str(i.get("title") or i.get("what") or " meets ".join(str(i[k]) for k in ("a", "b") if i.get(k)) or i.get("note") or ""),
-            "where": str(i.get("place") or i.get("where") or ""), "floors": sorted(_floors(i)), "floors_text": i.get("floors_text") or i.get("level"), "sheet": _sheet(i), "status": i.get("status"), **({"category": i["category"]} if i.get("category") else {}),
+            "where": str(i.get("place") or i.get("where") or ""), "floors": sorted(_floors(i)), **({"printed": i["spelled"]["printed"]} if (i.get("spelled") or {}).get("printed") is not None else {}), "floors_text": i.get("floors_text") or i.get("level"), "sheet": _sheet(i), "status": i.get("status"), **({"category": i["category"]} if i.get("category") else {}),
             "story": [str(s) for s in i.get("story") or ()], "middle": [round(v, 1) for v in mid] if mid else None, "crop": {k: c[k] for k in ("box", "marks", "hits", "member") if c.get(k)} or None}
 
 
@@ -97,14 +98,18 @@ def _far(p: dict, i: dict) -> Optional[float]:
     """How far the place of an answer is from a line of the list (pt on the drawing), or None when it is another place."""
     if p.get("track") != i.get("track") or p.get("kind") != _kind(i) or p.get("sheet") != _sheet(i):
         return None
-    a, b = set(p.get("floors") or ()), _floors(i)
-    if a and b and not a & b:
+    if not FN.floors_meet(p, _floors(i), i):
         return None
     m, n = p.get("middle"), _middle(i)
     if m and n:
         d = math.dist(m, n)
         return d if d <= ONE_SPOT_PT else None
     return 0.0 if not m and not n and (p.get("title"), p.get("where")) == (place_of(i)["title"], place_of(i)["where"]) else None
+
+
+def _as_shown(doc: dict, i: dict) -> bool:
+    """The line shows what it showed when it was answered, whatever the set calls the floor today."""
+    return doc.get("shown") == i.get("shown") or FN.same_but_for_the_name(doc.get("place") or {}, doc.get("shown"), i)
 
 
 def bind(docs: Sequence[dict], lines: Sequence[dict]) -> Tuple[Dict[str, dict], List[dict]]:
@@ -122,7 +127,7 @@ def bind(docs: Sequence[dict], lines: Sequence[dict]) -> Tuple[Dict[str, dict], 
         if i is not None and str(i["id"]) not in got and i.get("track") == d["place"].get("track"):
             take(d, i)
     for d in list(left):
-        i = next((i for i in lines if d.get("shown") and i.get("shown") == d["shown"] and str(i["id"]) not in got), None)
+        i = next((i for i in lines if d.get("shown") and _as_shown(d, i) and str(i["id"]) not in got), None)
         if i is not None:
             take(d, i)
     pairs = sorted(((f, n, k) for n, d in enumerate(left) for k, i in enumerate(lines) if str(i["id"]) not in got for f in [_far(d["place"], i)] if f is not None))
@@ -150,7 +155,7 @@ def clean_note(v: Any) -> str:
 
 
 def stands(doc: Optional[dict], i: dict) -> bool:
-    return bool(doc and doc.get("answer") and doc.get("shown") == i.get("shown"))
+    return bool(doc and doc.get("answer") and _as_shown(doc, i))
 
 
 def check(doc: Optional[dict], i: dict, rev: int, me: str, answer: Optional[str], note: Optional[str], undo: bool) -> str:

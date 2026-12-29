@@ -1,5 +1,5 @@
 """THE NUMBER OF A FLOOR THE SET GIVES A NAME ("GROUND FLOOR", "LEVEL 2"). Pure: the pages of a set in, the same pages out, a title
-the SET itself numbers written with that number.
+the SET itself numbers written with that number. A SET is one drawing track: the filed set proves nothing of the post-CO set.
 
 One title alone cannot number them, and lib.plan_floor_phrase says so: GROUND may stand under a 1ST FLOOR, and LEVEL 1 may be the
 cellar. The sheets of the whole set can, by a closed list of proofs; short of one of them the title stays as printed, and the sheet is
@@ -30,6 +30,8 @@ from lib import plan_floor_phrase as PHRASE
 from lib.plan_title_floors import floors_read, readable
 
 GROUND = "ground floor"
+#: where a page keeps the title its sheet prints, when the set gave it another
+PRINTED = "title_printed"
 _LEVEL = re.compile(r"level (\d+)(?:-(\d+))?$")
 #: names beside GROUND that say nothing of the 1st floor
 _ELSEWHERE = re.compile(r"(?:.* )?roof(?: terrace)?$|attic$|lower level$")
@@ -165,19 +167,78 @@ def _written(title: str, know: Dict[str, Any]) -> Optional[str]:
     return new
 
 
-def numbered(tracks: Sequence[Tuple[str, List[dict]]]) -> List[Tuple[str, List[dict]]]:
-    """[(drawing track, its pages)] with the titles this set numbers written so; every other page is the same object."""
-    pages = [p for _t, ps in tracks for p in ps]
+def _key(p: dict) -> str:
+    return str(p.get("page_id") or p.get("_id") or "")
+
+
+def _know(pages: Sequence[dict]) -> Dict[str, Any]:
+    """What the titles of ONE drawing set prove (`facts`), nothing when they print no such name."""
     if not any(_MAY_BE.search(str(p.get("sheet_title") or "")) for p in pages):
-        return list(tracks)
+        return {"levels": None, "ground": False}
     know = facts(pages)
     if know["ground"]:                                  # a sheet with no title may be the 1st floor's
         bare = {p.get("file_id") for p in pages if not str(p.get("sheet_title") or "").strip()}
         know["ground"] = not any(p.get("file_id") in bare and GROUND in floors_read(p.get("sheet_title")).names for p in pages)
-    if not any(know.values()):
-        return list(tracks)
+    return know
 
-    def one(p: dict) -> dict:
-        new = _written(str(p.get("sheet_title") or ""), know)
-        return p if new is None else dict(p, sheet_title=new)
-    return [(t, [one(p) for p in ps]) for t, ps in tracks]
+
+def _one(p: dict, know: Dict[str, Any]) -> dict:
+    new = _written(str(p.get("sheet_title") or ""), know) if any(know.values()) else None
+    return p if new is None else dict(p, sheet_title=new, **{PRINTED: p.get("sheet_title")})
+
+
+def _as_the_sheet_prints(p: dict) -> dict:
+    return {**{k: v for k, v in p.items() if k != PRINTED}, "sheet_title": p[PRINTED]} if PRINTED in p else p
+
+
+def _names(title: Any) -> set:
+    t = str(title or "")
+    return {"level" if _LEVEL.match(n) else n for n in floors_read(t).names if n == GROUND or _LEVEL.match(n)} if _MAY_BE.search(t) else set()
+
+
+def lent(pages: Sequence[dict], own: Sequence[dict]) -> List[dict]:
+    """Sheets of another drawing set, with their floors named as the set they are laid beside names its own. `own`: that set's own sheets.
+
+    What the one set proves of LEVEL 1 is not said of the other's. So a sheet that prints LEVEL 2, laid beside a set whose LEVEL 2 is not shown to be a
+    numbered floor, is LEVEL 2 there too: the two are put together by the name both print, and never by a number one of them only has. Beside a
+    set that proves its own levels it gets their numbers, and beside one that prints no such name it keeps what its own set proves."""
+    printed = [_as_the_sheet_prints(p) for p in own]
+    know = _know(printed)
+    unproven = {n for p in printed for n in _names(_one(p, know).get("sheet_title"))}
+    out = []
+    for p in pages:
+        bare = _as_the_sheet_prints(p)
+        here = _one(bare, know)
+        out.append(here if here is not bare else bare if _names(bare.get("sheet_title")) & unproven else p)
+    return out
+
+
+def numbered(tracks: Sequence[Tuple[str, List[dict]]]) -> List[Tuple[str, List[dict]]]:
+    """[(drawing track, its pages)] with the titles each set numbers written so, the printed one kept beside it (PRINTED); every other page is
+    the same object. Each set proves its own floors and no other's: a post-CO set of LEVEL 1 and LEVEL 2 may count its cellar, whatever
+    the filed set prints. A sheet of an earlier track that a later one is read with is no proof there (`lent`)."""
+    out: List[Tuple[str, List[dict]]] = []
+    theirs: Dict[str, dict] = {}
+    for t, ps in tracks:
+        own = [p for p in ps if _key(p) not in theirs]
+        know = _know(own)
+        got = {id(p): _one(p, know) for p in own}
+        others = [p for p in ps if id(p) not in got]
+        got.update({id(p): q for p, q in zip(others, lent([theirs[_key(p)] for p in others], own))} if others else {})
+        out.append((t, [got[id(p)] for p in ps]))
+        for p in own:
+            if _key(p):
+                theirs[_key(p)] = got[id(p)]
+    return out
+
+
+def spelled_for(tracks: Sequence[Tuple[str, List[dict]]]) -> Dict[str, List[dict]]:
+    """{track: every page of the job, each once, its floors named as this track names them}: its own as they are, another set's as `lent`."""
+    out, seen = {}, set()
+    for t, ps in tracks:
+        own = [p for p in ps if _key(p) not in seen]
+        mine = {_key(p) for p in ps}
+        others = {_key(p): p for t2, qs in tracks if t2 != t for p in qs if _key(p) not in mine}
+        out[t] = list(ps) + lent(list(others.values()), own)
+        seen |= {_key(p) for p in own}
+    return out

@@ -2265,7 +2265,7 @@ def pass_rows(result: Dict[str, Any], *, project_id: str, company_id: Optional[s
     rows.append({"record_type": "clash_summary", "emit_version": EMIT_VERSION, "project_id": str(project_id),
                  "company_id": company_id, "computed_at": now.isoformat(), "summary": result.get("summary"),
                  "nothing_compared": result.get("nothing_compared"),
-                 "limits": result.get("limits") or limits_for(())})
+                 "limits": result.get("limits") or limits_for(()), **({"floor_names": result["floor_names"]} if result.get("floor_names") else {})})
     return rows
 
 
@@ -2588,7 +2588,22 @@ def _drop_said_twice(out: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
-    """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract)."""
+    """GET /api/projects/{id}/plan-clash from the stored rows (see the route contract). Each line also carries what its mark was when the same set
+    called its floors another way (lib.plan_floor_names.other_marks): an answer given then still stands."""
+    rows = list(rows)
+    out = _whole_payload(rows)
+    names = next((r.get("floor_names") for r in rows if r.get("record_type") == "clash_summary"), None)
+    if names and out.get("status") == "ready":
+        from lib import plan_clash_answers as A
+        from lib import plan_floor_names as FN
+        try:
+            FN.other_marks(rows, A.answerable(out), names, lambda again: A.answerable(_whole_payload(again)), A.shown)
+        except Exception:                                # the list itself is whole; an answer from before the floor's new name is asked again
+            logging.getLogger(__name__).exception("the marks under the floors' other names could not be made")
+    return out
+
+
+def _whole_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     out = _route_payload(rows)
     h = _headline(out.get("items") or [], _open_places(out.get("not_checked") or []), _apart(out.get("inconsistencies") or [])) if out.get("status") == "ready" else None
     if h:
