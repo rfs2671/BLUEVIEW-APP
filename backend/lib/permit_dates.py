@@ -40,7 +40,7 @@ _NOT_ISSUED = re.compile(r"^(approved|in process|pre-filing|pending|on hold - re
 
 #: The same rule for a Mongo $match on `permit_status` (no negated form exists
 #: in the files above): revoked is not live either.
-MONGO_NOT_LIVE = {"$regex": _FINISHED + "|^revoked$", "$options": "i"}
+NOT_LIVE_PATTERN = _FINISHED + "|^revoked$"
 
 
 def status(row: Dict[str, Any]) -> str:
