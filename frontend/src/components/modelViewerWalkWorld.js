@@ -9,7 +9,8 @@
  *   a missing door    is never made up: throughWall() says where the other side is, for a person who asks for it
  * A floor is worked out the first time it is needed (`floorAt`): one storey costs little, a tower of them all at once would not.
  */
-import { cellAt, colOf, distanceTo, goingFar, gridOver, groundField, insideField, markTriangles, patches, rowOf, toTriangle, wayTo, xOf, zOf } from './modelViewerWalkGrid';
+import { drain, once } from '../utils/slices';
+import { cellAt, colOf, distanceSteps, goingSteps, gridOver, insideSteps, markTriangles, onGroundSteps, patches, rowOf, toTriangle, wayTo, xOf, zOf } from './modelViewerWalkGrid';
 import { makeRun, onWay, patchesOf } from './modelViewerWalkStairs';
 
 export const BODY_FT = 0.75;          // nine inches
@@ -67,7 +68,8 @@ const boxTris = (b) => [b.x0, b.z0, b.x1, b.z0, b.x1, b.z1, b.x0, b.z0, b.x1, b.
  *   parts   [{ style, legendKind, lvl, box, pos, idx, from, to, extras }]     levels  [{ level, base }] from the bottom up
  *   names   [{ level, x, z, text, apartment }]
  */
-export function makeWorld(parts, levels, names = []) {
+export const makeWorld = (parts, levels, names = []) => drain(worldSteps(parts, levels, names));
+export function* worldSteps(parts, levels, names = []) {
   const at = new Map(levels.map((l, i) => [l.level, i]));
   const own = levels.map(() => []);
   const all = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
@@ -87,7 +89,9 @@ export function makeWorld(parts, levels, names = []) {
     const joined = next != null && Math.abs(next - top) < 1.5;
     return { level: l.level, base: l.base, top: joined ? next : top, joined };
   });
-  const world = { grid, storeys, stairs: [], places: [], floors: levels.map(() => null), names, own };
+  const world = { grid, storeys, stairs: [], places: [], floors: levels.map(() => null), names, own, jobs: new Map() };
+  yield;
+  for (const list of own) { let n = 0; for (const q of list) { shapesOf(q); if (++n % 200 === 0) yield; } yield; }
 
   // ── the stairs: the way up as printed, else the same way on every floor ─────────────────────────────────────────────────────────────────────────
   const treads = new Map();
@@ -127,6 +131,7 @@ export function makeWorld(parts, levels, names = []) {
       d.like = all.length && all.every((r) => r && Math.hypot(r.ends[0].x - all[0].ends[0].x, r.ends[0].z - all[0].ends[0].z) < 1.5) ? all[0] : null;
     }
     say.push({ no, drawn, lead, known: drawn.find((d) => d.read || d.like) });
+    yield;
   }
   say.sort((a, b) => Number(!!b.known) - Number(!!a.known) || a.no - b.no);      // what was read comes first: its neighbour is set by it
   const runOf = (d, flip) => make(d.s, d.turned !== flip);
@@ -147,6 +152,7 @@ export function makeWorld(parts, levels, names = []) {
     const [a, b] = q.known ? (q.known.read || q.known.like).ends : flip ? [q.lead[1], q.lead[0]] : q.lead;
     set.push({ mx: (a.x + b.x) / 2, mz: (a.z + b.z) / 2, dx: b.x - a.x, dz: b.z - a.z });
     for (const d of q.drawn) world.stairs.push({ no: q.no, lo: d.s.lo, hi: d.s.hi, id: world.stairs.length, read: !!d.read, ...(d.read || d.like || runOf(d, flip)) });
+    yield;
   }
   return world;
 }
@@ -200,54 +206,62 @@ function wallAcross(world, i, run) {
   return 0;
 }
 
+/** markTriangles, put down between two bunches of them. */
+function* markSteps(g, tris, mask) { const each = 6 * 400; for (let k = 0; k < tris.length; k += each) { markTriangles(g, tris.slice(k, k + each), mask); yield; } }
+
 // ── a floor, made ready ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The outline and wall distances of a floor: all that its neighbours' slabs need of it. */
-function groundOf(world, i) {
-  if (!world.ground) world.ground = world.storeys.map(() => null);
-  if (world.ground[i]) return world.ground[i];
+const groundOf = (world, i) => drain(groundSteps(world, i));
+const groundSteps = (world, i) => once(world.jobs, `ground ${i}`, () => ground(world, i));
+function* ground(world, i) {
   const g = world.grid;
   const { tris, kinds } = solidTris(world, i);
   const solid = new Uint8Array(g.w * g.h);
-  markTriangles(g, tris, solid);
-  const wallFar = distanceTo(g, solid);
-  let field = insideField(g, wallFar);
-  if (i === 0) field = groundField(g, solid, field);
-  world.ground[i] = { tris, kinds, solid, wallFar, field };
-  return world.ground[i];
+  yield* markSteps(g, tris, solid);
+  const wallFar = yield* distanceSteps(g, solid);
+  let field = yield* insideSteps(g, wallFar);
+  if (i === 0) field = yield* onGroundSteps(g, solid, field);
+  return { tris, kinds, solid, wallFar, field };
 }
 
 /** The slab under floor i (and, for i = the number of floors or an unjoined floor, over it): its field, above 0 where there is slab. */
-export function slabField(world, i) {
-  const own = i < world.storeys.length ? groundOf(world, i).field : null;
-  const under = i > 0 && world.storeys[i - 1].joined ? groundOf(world, i - 1).field : null;
+export const slabField = (world, i) => drain(slabSteps(world, i));
+export function* slabSteps(world, i) {
+  const own = i < world.storeys.length ? (yield* groundSteps(world, i)).field : null;
+  const under = i > 0 && world.storeys[i - 1].joined ? (yield* groundSteps(world, i - 1)).field : null;
   if (!under) return own;
   const out = Float32Array.from(own);
   for (let k = 0; k < out.length; k++) if (under[k] > out[k]) out[k] = under[k];
   return out;
 }
 /** The lid over a floor that no other floor stands on. Only walls as high as a room carry it: a low wall round a roof does not. */
-export function roofField(world, i) {
+export const roofField = (world, i) => drain(roofSteps(world, i));
+export function* roofSteps(world, i) {
   const g = world.grid; const base = world.storeys[i].base; const tall = []; let low = false;
   for (const q of world.own[i]) {
     if (q.over || q.kind === 'door' || q.kind === 'column') continue;
     if (q.p.box.max.y - base < 6.5) { low = true; continue; }
     for (const s of shapesOf(q)) for (const v of s.tris) tall.push(v);
   }
-  if (!low) return groundOf(world, i).field;
+  if (!low) return (yield* groundSteps(world, i)).field;
   const solid = new Uint8Array(g.w * g.h);
-  markTriangles(g, tall, solid);
-  return insideField(g, distanceTo(g, solid));
+  yield* markSteps(g, tall, solid);
+  return yield* insideSteps(g, yield* distanceSteps(g, solid));
 }
 /** Every box of ground the stairs take out of the slab under floor i. */
 export const holesAt = (world, i) => world.stairs.filter((s) => s.hi === i).flatMap((s) => s.holes);
 
 export function floorAt(world, i) {
-  if (world.floors[i]) return world.floors[i];
+  return world.floors[i] || drain(floorSteps(world, i));
+}
+/** The same, to be put down and carried on: what was begun a piece at a time and is needed now is only finished. */
+export const floorSteps = (world, i) => once(world.jobs, `floor ${i}`, () => floor(world, i));
+function* floor(world, i) {
   const g = world.grid; const st = world.storeys[i];
-  const { tris, kinds, solid, wallFar, field } = groundOf(world, i);
+  const { tris, kinds, solid, wallFar, field } = yield* groundSteps(world, i);
   // On a roof the whole roof is walked on, not only the little house the stair comes up in.
-  const open = i > 0 && /ROOF|BULKHEAD/i.test(st.level) ? slabField(world, i) : field;
+  const open = i > 0 && /ROOF|BULKHEAD/i.test(st.level) ? yield* slabSteps(world, i) : field;
   const steps = world.stairs.filter((s) => s.lo === i || s.hi === i);
   const all = [...tris]; const kind = [...kinds];
   for (const s of steps) for (const b of s.holes) { all.push(...boxTris(b)); kind.push(2, 2); }
@@ -263,6 +277,7 @@ export function floorAt(world, i) {
       if (!edge && from >= 0) { all.push(...boxTris({ x0: g.x0 + (from - 0.5) * g.c, x1: g.x0 + (x - 0.5) * g.c, z0: g.z0 + (r - 0.5) * g.c, z1: g.z0 + (r + 0.5) * g.c })); kind.push(3, 3); from = -1; }
     }
   }
+  yield;
   const T = Float32Array.from(all); const K = Uint8Array.from(kind);
   const bw = Math.ceil((g.w * g.c) / BUCKET) + 1; const bh = Math.ceil((g.h * g.c) / BUCKET) + 1;
   const lists = Array.from({ length: bw * bh }, () => []);
@@ -271,12 +286,14 @@ export function floorAt(world, i) {
     const r0 = Math.max(0, Math.floor((Math.min(T[k + 1], T[k + 3], T[k + 5]) - 1.5 - g.z0) / BUCKET)); const r1 = Math.min(bh - 1, Math.floor((Math.max(T[k + 1], T[k + 3], T[k + 5]) + 1.5 - g.z0) / BUCKET));
     for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) lists[r * bw + c].push(k);
   }
+  yield;
   const start = new Int32Array(lists.length + 1); let n = 0;
   lists.forEach((l, k) => { start[k] = n; n += l.length; });
   start[lists.length] = n;
   const item = new Int32Array(n); n = 0;
   for (const l of lists) for (const k of l) item[n++] = k;
   const f = { i, base: st.base, top: st.top, tris: T, kind: K, bw, bh, start, item, field: open, wallFar, solid, free: null, leaf: null, far: null, patch: null, main: 0, mouths: [], room: null };
+  yield;
   // Where a person can stand, square by square: exactly as the walls stop them, so a way that is found can be walked.
   const block = new Uint8Array(solid);
   for (const s of steps) for (const b of s.holes) markTriangles(g, boxTris(b), block, 0.01);
@@ -284,17 +301,17 @@ export function floorAt(world, i) {
   f.leaf = new Uint8Array(g.w * g.h); f.doors = [];                // an open door stops nobody, but nobody looks through it
   for (const q of world.own[i]) if (q.kind === 'door' && !q.over) for (const s of shapesOf(q)) { markTriangles(g, s.tris, f.leaf); f.doors.push((s.x0 + s.x1) / 2, (s.z0 + s.z1) / 2); }
   for (const s of steps) for (const b of s.holes) markTriangles(g, boxTris(b), f.leaf, 0.01);      // nor is a stairwell something to look along
-  f.far = distanceTo(g, block);
+  yield;
+  f.far = yield* distanceSteps(g, block);
   f.free = new Uint8Array(g.w * g.h);
-  for (let k = 0; k < f.free.length; k++) {
-    const d = f.far[k];
-    f.free[k] = d > BODY_FT + g.c * 1.6 ? 1 : d > BODY_FT - g.c * 1.2 && clear(world, f, xOf(g, k), zOf(g, k), BODY_FT + 0.02) ? 1 : 0;
-  }
+  const stand = (from, to) => { for (let k = from; k < to; k++) { const d = f.far[k]; f.free[k] = d > BODY_FT + g.c * 1.6 ? 1 : d > BODY_FT - g.c * 1.2 && clear(world, f, xOf(g, k), zOf(g, k), BODY_FT + 0.02) ? 1 : 0; } };
+  for (let k = 0; k < f.free.length; k += g.w * 40) { stand(k, Math.min(f.free.length, k + g.w * 40)); yield; }
   const p = patches(g, f.free);
   f.patch = p.of; f.size = p.size;
   f.main = p.size.reduce((b, v, k) => (k && v > (p.size[b] || 0) ? k : b), 0);
-  world.floors[i] = f;
+  yield;
   for (const s of steps) for (const e of [0, 1]) if ((e === 0 ? s.lo : s.hi) === i) f.mouths.push(mouthOf(world, f, s, e));
+  world.floors[i] = f;
   return f;
 }
 
@@ -399,16 +416,19 @@ export function longestView(world, f, x, z, ways = 36) {
  * WHERE A WALK BEGINS on a floor: a free spot in its biggest connected part, with room round it and the longest view. The same every
  * time. Null when nobody can stand on this floor.
  */
-export function startOn(world, i) {
-  const f = floorAt(world, i); const g = world.grid;
+export const startOn = (world, i) => drain(startSteps(world, i));
+export const startSteps = (world, i) => once(world.jobs, `start ${i}`, () => start(world, i));
+function* start(world, i) {
+  const f = yield* floorSteps(world, i); const g = world.grid;
   if (!f.main) return null;
-  if (f.begin) return f.begin;
   const list = [];
   for (let k = 0; k < f.free.length; k++) if (f.patch[k] === f.main) list.push(k);
   let best = null; let score = -Infinity;
-  const inside = daylight(world, i);
+  const inside = yield* daySteps(world, i);
   const every = Math.max(1, Math.floor(list.length / 420));
+  let looked = 0;
   for (let n = Math.floor(every / 2); n < list.length; n += every) {
+    if (++looked % 40 === 0) yield;
     const k = list[n]; const x = xOf(g, k); const z = zOf(g, k);
     const room = Math.min(f.far[k], 4);
     if (room < 1.4 && score > 0) continue;
@@ -429,7 +449,6 @@ export function startOn(world, i) {
     if (s > score) { score = s; best = { x, z, yaw: v.yaw, far: v.far }; }
   }
   if (!best) { const k = list[0]; best = { x: xOf(g, k), z: zOf(g, k), yaw: 0, far: 0 }; }
-  f.begin = best;
   return best;
 }
 
@@ -525,15 +544,18 @@ export function nameHere(world, f, x, z) {
 }
 
 /** How bright each square of a floor is by day, 0..1: light comes in where the outer wall is open and fades on its way through the rooms. */
-export function daylight(world, i) {
-  const f = floorAt(world, i); const g = world.grid; const n = g.w * g.h;
+export const daylight = (world, i) => drain(daySteps(world, i));
+export const daySteps = (world, i) => once(world.jobs, `day ${i}`, () => day(world, i));
+function* day(world, i) {
+  const f = yield* floorSteps(world, i); const g = world.grid; const n = g.w * g.h;
   const open = new Uint8Array(n); const from = new Uint8Array(n);
   let any = false;
   for (let k = 0; k < n; k++) open[k] = f.solid[k] || f.field[k] <= 0 ? 0 : 1;
   for (let k = g.w; k < n - g.w; k++) if (open[k] && (f.field[k - 1] <= 0 || f.field[k + 1] <= 0 || f.field[k - g.w] <= 0 || f.field[k + g.w] <= 0)) { from[k] = 1; any = true; }
   const out = new Float32Array(n);
   if (!any) return out.fill(0.4);
-  const d = goingFar(g, open, from, 60);
+  yield;
+  const d = yield* goingSteps(g, open, from, 60);
   for (let k = 0; k < n; k++) out[k] = open[k] ? Math.exp(-d[k] / 13) : 0;
   return out;
 }

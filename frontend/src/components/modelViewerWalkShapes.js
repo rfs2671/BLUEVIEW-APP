@@ -3,8 +3,9 @@
  * handed in as `cut`). For one floor: its walls and doors just as the model file has them, the slab under it with the holes of its stairs, the
  * lid over it where no floor is above, and the steps of the stairs that go up from it.
  */
-import { ringArea, rings } from './modelViewerWalkGrid';
-import { SLAB_FT, holesAt, roofField, slabField } from './modelViewerWalkWorld';
+import { drain, once } from '../utils/slices';
+import { ringArea, rings, softenSteps } from './modelViewerWalkGrid';
+import { SLAB_FT, daySteps, floorSteps, holesAt, roofSteps, slabSteps } from './modelViewerWalkWorld';
 
 const list = () => ({ pos: [], nrm: [] });
 function tri(o, a, b, c, n) { o.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); for (let i = 0; i < 3; i++) o.nrm.push(n[0], n[1], n[2]); }
@@ -117,10 +118,31 @@ export function partShapes(world, i) {
 }
 
 /** Everything of one floor. `cut` (outer ring, hole rings) -> triangles as rows of three corner numbers. */
-export function floorShapes(world, i, cut) {
+export const floorShapes = (world, i, cut) => drain(shapeSteps(world, i, cut));
+export const shapeSteps = (world, i, cut) => once(world.jobs, `shapes ${i}`, () => shapes(world, i, cut));
+function* shapes(world, i, cut) {
   const g = world.grid; const st = world.storeys[i]; const next = world.storeys[i + 1];
-  const slab = slabShapes(piecesOf(g, cutHoles(g, slabField(world, i), holesAt(world, i))), st.base - SLAB_FT, st.base, cut);
+  const field = yield* slabSteps(world, i); yield;
+  const pieces = piecesOf(g, cutHoles(g, field, holesAt(world, i))); yield;
+  const slab = slabShapes(pieces, st.base - SLAB_FT, st.base, cut); yield;
   // No floor stands on this one: it gets a plain lid, so nobody looks up into nothing.
-  const lid = st.joined && next ? null : slabShapes(piecesOf(g, roofField(world, i)), st.top - SLAB_FT, st.top, cut);
-  return { parts: partShapes(world, i), slab, lid, stairs: world.stairs.filter((s) => s.lo === i).map(stairShapes) };
+  let lid = null;
+  if (!(st.joined && next)) { const over = piecesOf(g, yield* roofSteps(world, i)); yield; lid = slabShapes(over, st.top - SLAB_FT, st.top, cut); yield; }
+  const parts = partShapes(world, i); yield;
+  return { parts, slab, lid, stairs: world.stairs.filter((s) => s.lo === i).map(stairShapes) };
+}
+
+/** How a floor is lit, a dot for every square of its grid: how near a wall is, and how much daylight comes there. */
+export const lightSteps = (world, i) => once(world.jobs, `light ${i}`, () => light(world, i));
+function* light(world, i) {
+  const f = yield* floorSteps(world, i); const near = yield* softenSteps(world.grid, f.solid, 1.1); const day = yield* daySteps(world, i);
+  const px = new Uint8Array(near.length * 4);
+  for (let k = 0; k < near.length; k++) { px[k * 4] = Math.min(255, near[k] * 255); px[k * 4 + 1] = day[k] * 255; px[k * 4 + 3] = 255; }
+  return px;
+}
+
+/** All that has to be worked out before a floor can be drawn: its shapes, its light and the light of the floor under it (whose ceiling it is). `lit` says which light is there already. */
+export function* readySteps(world, i, cut, lit = () => false) {
+  yield* shapeSteps(world, i, cut);
+  for (const q of [i, i - 1]) if (q >= 0 && !lit(q)) yield* lightSteps(world, q);
 }

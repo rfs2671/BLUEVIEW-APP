@@ -7,8 +7,9 @@ import { PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { LONGEST_WORD } from '../styles/wordWidth';
 import { STUDIO } from './modelViewerStudio';
-import { makeWalk } from './modelViewerWalkScene';
-import { makeWorld, floorAt, freeNear } from './modelViewerWalkWorld';
+import { makeWalk, walkSteps } from './modelViewerWalkScene';
+import { inSlices } from '../utils/slices';
+import { floorAt, freeNear } from './modelViewerWalkWorld';
 import { boundsOn, drawPlan, fitPlan, namesOn, planImage, toDots, toFeet } from './modelViewerWalkPlan';
 import { WALK_WORDS, floorTitle, stairButton } from './modelViewerWalkWords';
 
@@ -19,7 +20,7 @@ import { WALK_WORDS, floorTitle, stairButton } from './modelViewerWalkWords';
  * It lies over the whole page, on the drawing surface of the building (lend), and gives it back when it closes. TAPPING THE FLOOR IS ENOUGH to see
  * the whole building; everything else is for people who like it.
  *
- * Props: lend(element) -> { renderer, parts, levels, names, from, back() } from the scene; lib the 3D library; calm less motion; onLeave().
+ * Props: lend(element) -> { renderer, parts, levels, names, from, back() } from the scene (lend(null) the same without the surface); lib the 3D library; calm less motion; onLeave().
  */
 
 const STICK = 62;                       // how far the stick goes, in dots
@@ -81,19 +82,24 @@ export default function ModelViewerWalk({ lend, lib, calm, onLeave }) {
   const openRef = useRef(open); openRef.current = open;
 
   // ── the surface, borrowed ──────────────────────────────────────────────────────────────────────────────────────────────
-  // Working the floors out takes a slow phone a second or two: the building stays in sight and the words "Going inside" are painted first.
+  // Working the floors out takes a slow phone a second or two: the building stays in sight under the words "Going inside", and the work is done in
+  // short turns, so that Leave and Back answer at once. The surface is taken when the first floor is ready.
   useEffect(() => {
-    let end = null; let timer = 0;
-    const frame = requestAnimationFrame(() => { timer = setTimeout(() => { end = enter(); }, 0); });
-    return () => { cancelAnimationFrame(frame); clearTimeout(timer); if (end) end(); };
+    let end = null; let stop = () => {};
+    const none = (e) => { if (e && window.__mvStats) console.error(e); leaveRef.current('none'); };
+    const frame = requestAnimationFrame(() => {
+      const wares = lend(null);
+      if (!wares) { none(); return; }
+      stop = inSlices(walkSteps(lib.THREE, wares), (world) => { if (world) end = enter(world); else none(); }, { ms: 16, failed: none });
+    });
+    return () => { cancelAnimationFrame(frame); stop(); if (end) end(); };
   }, []);
-  const enter = () => {
+  const enter = (world) => {
     const loan = lend(stageRef.current);
     if (!loan) { leaveRef.current('none'); return null; }
     let walk = null;
     try {
-      const world = makeWorld(loan.parts, loan.levels, loan.names);
-      walk = world.grid && makeWalk({
+      walk = makeWalk({
         THREE: lib.THREE, renderer: loan.renderer, stage: stageRef.current, world, dark: isDark, calm, from: loan.from, stats: window.__mvStats || null,
         on: { change: setNow, frame: (me) => { for (const f of marks.current) f(me); if (darkRef.current) darkRef.current.style.opacity = me.dark.toFixed(3); } },
       });

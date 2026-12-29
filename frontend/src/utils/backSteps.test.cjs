@@ -10,7 +10,8 @@ let pass = 0; let fail = 0;
 const ok = (c, m) => { if (c) { pass += 1; console.log('  PASS ', m); } else { fail += 1; console.log('  FAIL ', m); } };
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', '..', p), 'utf8');
 const { backSteps } = loadEsm('src/utils/backSteps.js');
-const tick = () => new Promise((r) => { setTimeout(r, 5); });
+// long enough for a move, what is told of it, and a move that answers it: counted in turns, not in milliseconds, so a busy computer says the same
+const tick = async () => { for (let i = 0; i < 6; i += 1) await new Promise((r) => { setTimeout(r, 2); }); };
 
 /** A browser window: entries, a place among them, and moves that are told of a moment later. Listeners that ask to be first are first. */
 function browser(first = '/job') {
