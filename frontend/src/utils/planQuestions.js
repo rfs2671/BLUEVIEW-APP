@@ -165,6 +165,9 @@ export const notAllWords = (lost, why) => ({
   body: `${why || 'Try again in a moment.'} Your saved answers are safe.`,
 });
 
+/** A list that said `coming` is asked for again this often, and this many times at most: then the app says it could not look. */
+export const COMING_MS = 5000, COMING_ASKS = 24;
+
 /** While the list is read again after the last answer: a No can bring a new question, and tags come about ten at a time. */
 export const LOOKING = { title: 'Looking for more questions', body: 'This can take a moment. You can leave this page.' };
 
@@ -370,6 +373,8 @@ export const isColumnQuestion = (q) => !!q && (q.kind === 'column_confirm' || is
  * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
 export function mergeColumns(spot, cols) {
   const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
+  // the server is still putting some of these together: they are asked for again, and no end is said meanwhile
+  if (cols && cols.coming) return mergeColumns({ ...(spot || { state: 'none', questions: [], summary: {} }), coming: true }, { questions: c });
   if (!c.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const state = mergedState(base.state);
@@ -454,7 +459,13 @@ export const WALL_ANSWER_NOTES = {
 };
 
 /** Zoom steps for the big picture: times the width of the screen. */
-export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
+export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8, 12];
+/** A ring a person is to tap is at least this wide on the screen when the tap picture opens. */
+export const RING_PX = 36;
+/** How much bigger the tap picture opens: `least`, or the first level at which its smallest ring (`share` of the picture's
+ * width) is RING_PX in a box `w` wide. */
+export const tapZoom = (least, w, share) => (!least || !share || !w ? least
+  : ZOOM_LEVELS.find((z) => z >= least && w * z * share >= RING_PX) || ZOOM_LEVELS[ZOOM_LEVELS.length - 1]);
 // A short, wide window (a phone on its side, a zoomed laptop page): the picture goes beside the question. Under 480 wide it is a phone
 // held upright whose keyboard took the rest.
 export const lowWindow = (w, h) => w >= 480 && w > h && h < 600;

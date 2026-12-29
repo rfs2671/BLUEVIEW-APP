@@ -160,6 +160,158 @@ class ATagTheFilePrints(unittest.TestCase):
 
 # ── what is asked ──────────────────────────────────────────────────────────
 
+class TheTextProvesACount(unittest.TestCase):
+    """lib.plan_text_marks.census / prove: a made-up sheet with three WH-1, and one thing at a time that would make its text prove too much"""
+    BASE = ((100, 200, "WH-1", 9), (400, 200, "WH-1", 9), (300, 500, "WH-1", 9), (600, 400, "UH-2", 9))
+
+    def sheet(self, extra=(), unread=(), reads_as=(), more=(), base=BASE, hidden=(), strokes=()):
+        """(rows, Reads) of a sheet: `unread` numbers of BASE the picture reader missed, `reads_as` {number: the tag it read}"""
+        doc = fitz.open()
+        p = doc.new_page(width=1000, height=700)
+        for n, (x, y, t, size) in enumerate(base):
+            p.insert_text((x, y), t, fontsize=size, render_mode=3 if n in hidden else 0)
+        for x, y, t, size in extra:
+            p.insert_text((x, y), t, fontsize=size)
+        for a, b, w in strokes:
+            p.draw_line(a, b, width=w)
+        path = os.path.join(tempfile.mkdtemp(), "m.pdf")
+        doc.save(path)
+        doc.close()
+        from lib.plan_page import open_page
+        from lib.plan_takeoff import located_labels
+        page = open_page(path, 1)
+        try:
+            words = [w for w in page.directed_word_boxes if w[0] in ("WH-1", "UH-2") and w[1] < 900]
+            seen = [(dict(reads_as).get(n, w[0]), (w[1] + w[3]) / 2, (w[2] + w[4]) / 2, tuple(w[1:5])) for n, w in enumerate(words) if n not in unread]
+            seen += [(t, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b) for t, b in more]
+            with patch("lib.plan_cells.title_block_edge", lambda *_a: 900.0):
+                got = TM.on_sheet(seen, page, [])
+        finally:
+            page.close()
+        at = located_labels(got, ["WH-1", "UH-2"], None, True)
+        rows = [{"label": t, "page_id": "p", "bbox": next(r[3] for r in got if abs(r[1] - x) < 30 and abs(r[2] - y) < 30), "payload": {"family": FAM}}
+                for t, x, y in at]
+        return rows, got
+
+    def proven(self, *a, others=None, **kw):
+        rows, got = self.sheet(*a, **kw)
+        TM.prove(rows, {"p": got, **(others or {})})
+        marked = {r["label"] for r in rows if r["payload"].get("tag_printed")}
+        self.assertTrue(all(bool(r["payload"].get("tag_printed")) == (r["label"] in marked) for r in rows), "a mark is proven whole or not at all")
+        return "WH-1" in marked
+
+    def test_a_tag_printed_at_every_place_proves_the_count_also_where_only_the_text_was_read(self):
+        self.assertTrue(self.proven())
+        self.assertTrue(self.proven(unread=(1,)))
+        self.assertEqual(len([r for r in self.sheet(unread=(1,))[0] if r["label"] == "WH-1"]), 3)
+
+    def test_a_place_only_the_picture_has_or_one_where_the_two_read_different_tags_proves_nothing(self):
+        self.assertFalse(self.proven(more=[("WH-1", (700.0, 100.0, 724.0, 109.0))]))
+        self.assertFalse(self.proven(reads_as={1: "UH-2"}))
+
+    def test_a_tag_in_a_note_a_list_or_the_title_block_or_in_pieces_proves_nothing(self):
+        self.assertFalse(self.proven([(500, 600, "PROVIDE WH-1 HERE", 9)]))
+        self.assertFalse(self.proven([(930, 600, "WH-1", 9)]), "the title block")
+        self.assertFalse(self.proven([(500, 600, "WH-1", 9), (500, 612, "UH-2", 9)]), "a list of tags")
+        self.assertFalse(self.proven([(500, 600, "WH-", 9), (500, 611, "1", 9)]), "letters over number")
+
+    def test_a_key_plan_a_legend_a_detail_and_an_enlarged_plan_on_the_sheet_prove_nothing(self):
+        for head in ("KEY PLAN", "LEGEND", "WALL HEATER DETAIL", "ENLARGED LOBBY PLAN", "RISER DIAGRAM"):
+            self.assertFalse(self.proven([(600, 600, head, 9)]), head)
+            self.assertFalse(self.proven([(600, 600, head + " AT FIRST FLOOR EAST SIDE", 14)]), head)
+        self.assertTrue(self.proven([(500, 600, "SEE RISER DIAGRAM ON SHEET 9", 9)]), "a note that names one is none")
+
+    def test_two_plans_on_one_sheet_or_tags_in_two_sizes_prove_nothing(self):
+        self.assertTrue(self.proven([(200, 650, "FIRST FLOOR PLAN", 16), *[(700, 30 + 12 * i, "SOME WORDS HERE", 9) for i in range(9)]]))
+        self.assertFalse(self.proven([(200, 650, "FIRST FLOOR PLAN", 16), (600, 650, "SECOND FLOOR PLAN", 16),
+                                      *[(700, 30 + 12 * i, "SOME WORDS HERE", 9) for i in range(9)]]))
+        self.assertFalse(self.proven([(600, 600, "WH-1", 6)]), "a key plan with no title")
+
+    def test_a_tag_that_stands_for_several_proves_nothing(self):
+        for word in ("TYP.", "(3)", "X2"):
+            self.assertFalse(self.proven([(400, 212, word, 9)]), word)
+
+    def test_hidden_text_proves_nothing_also_where_other_lines_leave_ink(self):
+        self.assertFalse(self.proven(hidden=(1,), unread=(1,)))
+        self.assertFalse(self.proven(hidden=(1,), unread=(1,), strokes=[((380, 197), (460, 197), 1.5)]), "a duct line runs there")
+        self.assertFalse(self.proven(hidden=(1,), unread=(1,), strokes=[((380, 197), (460, 197), 14)]), "a solid wall")
+        self.assertTrue(self.proven(unread=(1,), strokes=[((380, 197), (460, 197), 0.7)]), "a tag a thin line runs through can be seen")
+
+    def test_every_sheet_that_was_read_has_to_agree(self):
+        clean = self.sheet(base=((100, 200, "UH-2", 9),))[1]
+        noted = self.sheet([(500, 600, "PROVIDE WH-1 HERE", 9)], base=((100, 200, "UH-2", 9),))[1]
+        self.assertTrue(self.proven(others={"q": clean}))
+        self.assertFalse(self.proven(others={"q": noted}))
+        self.assertFalse(self.proven(others={"q": None}), "a sheet that could not be read")
+        self.assertFalse(self.proven(others={"q": [("UH-2", 1.0, 1.0, (0.0, 0.0, 2.0, 2.0))]}), "a sheet with no text")
+
+
+def printed_world(**kw):
+    recs = world(**kw)
+    for r in recs:
+        if r.get("record_type") == "glyph":
+            r["payload"]["tag_printed"] = True
+    return recs
+
+
+class AProvenCountIsNotAsked(unittest.TestCase):
+    def out(self, recs):
+        m = model(recs)
+        return m, nq.apply(X.build(copy.deepcopy(recs), [], {}), m, {})
+
+    def test_the_plans_number_stands_floor_by_floor_and_the_schedules_is_for_the_engineer(self):
+        m, tk = self.out(printed_world())
+        self.assertEqual(m["units"], [])
+        got = [ln for ln in tk.lines if ln.tag == "WH-1"]
+        self.assertEqual([(ln.scope, ln.qty, ln.check) for ln in got], [("Floor", 3.0, nq.PRINTED), ("Floor", 2.0, nq.PRINTED)])
+        said_ = [ln for ln in tk.refused if ln.tag == "WH-1"]
+        self.assertEqual([(ln.counted, ln.reason) for ln in said_], [(True, "WH-1: the plans show 5, but the schedule says 7. Ask the engineer which one is right")])
+        s = PL.summary(plain(tk))
+        self.assertIn("the schedule says 7", str(s["to_check"]))
+        self.assertNotIn("WH-1", str(s["left_out"]))
+        self.assertNotIn("person", str([x for x in s["to_check"] if "WH-1" in str(x)]))
+
+    def test_one_place_that_is_not_proven_and_a_reading_from_before_are_asked_as_now(self):
+        recs = printed_world()
+        next(r for r in recs if r.get("label") == "WH-1")["payload"].pop("tag_printed")
+        self.assertEqual(len(self.out(recs)[0]["units"]), 2)
+        self.assertEqual(len(self.out(world())[0]["units"]), 2)
+
+    def _with(self, **change):
+        recs = printed_world()
+        for r in recs:
+            if r.get("record_type") == "glyph" and r["page_number"] == 2:
+                r.update(change)
+        return self.out(recs)
+
+    def test_the_same_floor_on_two_sheets_and_a_sheet_that_is_a_piece_of_a_floor_are_not_proven(self):
+        self.assertFalse(any(it["proven"] for it in self._with(sheet_title="ENLARGED ROOF HVAC PLAN")[0]["items"]))
+        self.assertFalse(any(it["proven"] for it in self._with(sheet_title="FIRST AND SECOND FLOOR HVAC PLANS")[0]["items"]))
+        p = {"levels": ["Floor 1"], "sure": True, "sheet_title": "FIRST FLOOR HVAC PLAN"}
+        rows = [{"payload": {"tag_printed": True}}]
+        self.assertTrue(nq._proven(rows, [p, {**p, "levels": ["Floor 2"]}], None))
+        self.assertFalse(nq._proven(rows, [p, {**p}], None))
+        self.assertFalse(nq._proven(rows, [{**p, "sure": False}], None))
+        self.assertFalse(nq._proven(rows, [p], {"1": "held"}))
+
+    def test_a_typical_plan_counts_on_each_floor_its_title_names(self):
+        it = {"source": nq.EQUIPMENT, "track": "filed", "set_label": "S", "trade": "Equipment", "item": FAM, "mark": "WH-1", "noun": "WH-1", "found": 6,
+              "says": 7, "base": "b", "against": "the schedule says 7", "scope": "building", "proven": True,
+              "pages": [{"boxes": [[0, 0, 9, 9], [50, 50, 60, 60]], "levels": ["Floor 5", "Floor 6", "Floor 7"], "typical": ["5", "6", "7"], "sheet_number": "M-5"}]}
+        old = X.Line("Equipment", FAM, "WH-1", "Building", "", None, "ea", "S", "", "", "", "", "they disagree")
+        base = X.build([], [], {})
+        tk = nq.apply(base._replace(lines=[], refused=[old]), {"units": [], "items": [it]}, {})
+        self.assertEqual([(ln.level, ln.qty) for ln in tk.lines], [("Floor 5", 2.0), ("Floor 6", 2.0), ("Floor 7", 2.0)])
+        self.assertTrue(all(ln.check.startswith(nq.PRINTED + "; ") for ln in tk.lines))
+
+    def test_a_drawing_that_is_not_the_newest_gives_no_number(self):
+        items = nq.equipment_items(printed_world(), {})
+        nq.drop_gone(items, [])
+        m = nq.questions(items, PID)
+        self.assertEqual((m["units"], bool(m["items"][0].get("why_not"))), ([], True))
+        self.assertEqual([ln for ln in nq.apply(X.build(world(), [], {}), m, {}).lines if ln.tag == "WH-1" and "printed" in ln.check], [])
+
+
 class WhatIsAsked(unittest.TestCase):
     def test_a_mark_whose_number_is_not_the_schedules_is_asked_plan_by_plan_and_an_agreeing_one_is_not(self):
         m = model(world("7"))
@@ -197,6 +349,14 @@ class WhatIsAsked(unittest.TestCase):
     def test_a_mark_on_more_plans_than_that_is_asked_on_its_fullest_ones(self):
         m = nq.questions(self._items({"A-1": [1, 2, 3, 4, 5, 6, 7, 8]}), PID)
         self.assertEqual(sorted(len(u["boxes"]) for u in m["units"]), [3, 4, 5, 6, 7, 8])
+
+    def test_marks_whose_own_tags_are_in_doubt_come_first_then_the_schedules_then_the_unconfirmed(self):
+        page = lambda i: {"file_id": "f", "file_hash": "h", "page_number": i, "sheet_number": str(i), "boxes": [[0, 0, 1, 1]], "levels": [str(i)]}  # noqa: E731
+        one = lambda mark, src, against, found, at: {"source": src, "track": "filed", "mark": mark, "item": mark, "noun": mark, "found": found,  # noqa: E731
+                                                     "says": None, "against": against, "pages": [page(i) for i in at]}
+        got = nq.questions([one("BIG", nq.PLUMBING, "", 90, [1]), one("EQ", nq.EQUIPMENT, "the schedule says 9", 80, [2]),
+                            one("KS", nq.PLUMBING, "18 kitchens", 5, range(3, 7)), one("AD", nq.PLUMBING, "", 2, [9])], PID)
+        self.assertEqual([u["mark"] for u in got["units"]], ["KS"] * 4 + ["EQ", "BIG"])
 
     def test_a_page_that_is_not_a_current_drawing_is_not_asked_about(self):
         items = nq.equipment_items(world("7"), {})
@@ -468,6 +628,56 @@ class ThroughTheApp(unittest.TestCase):
         self.assertEqual(h.send("stranger", "GET", f"column-questions/{qid}/crop", project=OTHER).status_code, 404)
         r = h.send("stranger", "POST", f"column-questions/{qid}/answer", project=OTHER, json={"answer": "yes", "geometry_hash": "x"})
         self.assertEqual((r.status_code, h.stored), (409, []))
+
+    def test_the_list_opens_without_them_while_they_are_put_together_and_the_next_one_has_them(self):
+        import time
+        h, begun, real = Harness(), [], server._count_model_of
+
+        def slow(*a):
+            begun.append(1)
+            time.sleep(0.4)
+            return real(*a)
+
+        async def key(pid, with_answers=True):
+            return "k"
+
+        async def go():
+            async def glyphs(pid, subject="", **_k):
+                return copy.deepcopy(h.recs)
+            u = h.users["admin"]
+            tok = server.create_token(str(u["_id"]), u["email"], u["role"], company_id=u["company_id"])
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t",
+                                         headers={"Authorization": f"Bearer {tok}"}) as c:
+                url = f"/api/projects/{PROJ}/column-questions"
+                with patch.object(server, "db", h.db), patch.object(server, "_glyph_evidence", glyphs), patch.object(server, "_count_model_of", slow), \
+                        patch.object(server, "_takeoff_summary_fingerprint", key), patch.object(server, "COUNT_LIST_WAIT_S", 0.05):
+                    a, b = (await c.get(url)).json(), (await c.get(url)).json()
+                    await server._warm_count_questions(PID)
+                    return a, b, (await c.get(url)).json()
+        server._COUNT_MODELS.clear()
+        self.addCleanup(server._COUNT_MODELS.clear)
+        a, b, c = asyncio.run(go())
+        self.assertEqual([(x["questions"], x.get("coming")) for x in (a, b)], [([], True)] * 2)
+        self.assertEqual((len(c["questions"]), "coming" in c, len(begun)), (2, False, 1), "built once, for everybody who asked")
+
+    def test_the_end_of_a_reading_builds_them(self):
+        seen = []
+
+        async def one(pid, *a, **k):
+            seen.append(pid)
+            return {}
+        with patch.object(server, "_takeoff_summary_for", one), patch.object(server, "_count_model_now", one):
+            asyncio.run(server._warm_takeoff_summary(PID))
+        self.assertEqual(seen, [PID, PID])
+
+    def test_the_picture_says_how_wide_its_smallest_ring_is_and_a_finger_beside_a_small_ring_hits_it(self):
+        u = {"id": "cnt_x", "boxes": [[100, 100, 104, 104], [118, 100, 122, 104]], "base_hash": "b"}
+        self.assertEqual(nq.ring_share(u, {}, 1800.0), 0.01)
+        self.assertEqual(nq.tapped(u, {}, [(102, 113)]), ([[102.0, 113.0]], []))
+        self.assertEqual(nq.tapped(u, {}, [(102, 113)], reach=nq.REACH * 2400), ([], [0]))
+        r = Harness()
+        q = r.questions()[0]
+        self.assertGreater(r.send("admin", "GET", f"column-questions/{q['id']}/crop").json()["ring"], 0)
 
     def test_places_tapped_come_back_as_rings_and_an_old_screen_is_refused(self):
         h = Harness()

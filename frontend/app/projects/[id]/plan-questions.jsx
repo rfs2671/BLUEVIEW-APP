@@ -38,7 +38,7 @@ import {
   TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
   pictureKey, SKIP, SETTLE_MS, skippedOpen, skippedWords, skippedLine, pictureFailedWords, NO_PICTURE, NO_PICTURE_HELP, notTakenWords,
-  notTakenBrief, mergeLists, wasRead, isWaiting, notAllWords, LOOKING, openWords, openFailWords, prepareFailWords, goneWords, goneDone, placesFailWords,
+  notTakenBrief, mergeLists, wasRead, isWaiting, notAllWords, LOOKING, COMING_MS, COMING_ASKS, openWords, openFailWords, prepareFailWords, goneWords, goneDone, placesFailWords,
   changesNotSaved, changeWords, LAST_NOT_SAVED, openCount, lowWindow, imageKey,
 } from '../../../src/utils/planQuestions';
 import {
@@ -504,6 +504,16 @@ export default function PlanQuestionsScreen() {
     return () => clearInterval(t);
   }, [data, load, aside]);
 
+  // The count questions of drawings nobody opened since they were read are still being put together: the others are here, and
+  // these are asked for until they come.
+  const [asks, setAsks] = useState(0);
+  const coming = !!(data && data.coming) && asks < COMING_ASKS;
+  useEffect(() => {
+    if (!coming) return undefined;
+    const t = setTimeout(() => { setAsks((n) => n + 1); load({ quiet: true, turn: -1 }); }, COMING_MS);
+    return () => clearTimeout(t);
+  }, [coming, asks, load]);
+
   const prepare = useCallback(async () => {
     setNoteFor('');
     setFinished(false); setAside(false);       // new questions are coming: the finished screen must not hide them
@@ -686,7 +696,7 @@ export default function PlanQuestionsScreen() {
   // Only from what is kept for this list: after a reading that is empty (see `ends`), so an old picture cannot come back.
   const pictureHere = (x) => {
     const got = x && !isFloorQuestion(x) && !isGroupQuestion(x) ? (crops.current.get(imageKey(x)) || {}).got : null;
-    return got ? { key: imageKey(x), uri: got.image, state: 'ok', width: got.width, height: got.height } : null;
+    return got ? { key: imageKey(x), uri: got.image, state: 'ok', width: got.width, height: got.height, ring: got.ring } : null;
   };
 
   const showPicture = useCallback((q) => {
@@ -698,7 +708,7 @@ export default function PlanQuestionsScreen() {
     if (here) { setImage((was) => (was.key === key && was.uri === here.uri && was.state === 'ok' && !was.old ? was : here)); return; }
     setImage((was) => (was.old && was.key === key ? was : { key, uri: '', state: 'loading', width: 0, height: 0 }));
     fetchCrop(q)
-      .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height }); })
+      .then((r) => { if (n === seq.current) setImage({ key, uri: r.image, state: 'ok', width: r.width, height: r.height, ring: r.ring }); })
       .catch(() => { if (n === seq.current) setImage({ key, uri: '', state: 'failed', width: 0, height: 0 }); });
   }, [fetchCrop]);
 
@@ -732,7 +742,7 @@ export default function PlanQuestionsScreen() {
     if (!data || checking) return undefined;
     if (data.state !== 'ready') { dropLast(lastAt); return undefined; }
     if (!q || q.answer || image.state !== 'ok' || !image.uri || image.key !== imageKey(q)) return undefined;
-    const t = setTimeout(() => keepLast(lastAt, { q, picture: { image: image.uri, width: image.width, height: image.height } }), 1000);
+    const t = setTimeout(() => keepLast(lastAt, { q, picture: { image: image.uri, width: image.width, height: image.height, ring: image.ring } }), 1000);
     return () => clearTimeout(t);
   }, [data, q, image, checking, lastAt]);
 
@@ -1325,7 +1335,7 @@ export default function PlanQuestionsScreen() {
     // to an open one, else the first left "Not sure" (each of them once more), else the last, to change it
     const toQuestions = () => { visit.seen.clear(); visit.unsure.clear(); goTo(open >= 0 ? open : unsureAt >= 0 ? unsureAt : questions.length - 1); };
     const cards = [];                                             // { title, body, extra, buttons: [title, onPress, quiet] }
-    const looking = finished && (sendingNow || !!data.more || (reads.known !== changes.current.length && notLooked !== changes.current.length));
+    const looking = (coming && open < 0) || finished && (sendingNow || !!data.more || (reads.known !== changes.current.length && notLooked !== changes.current.length));
     if (looking) cards.push(sendingNow ? { title: 'Saving your answer...', busy: true } : { ...LOOKING, busy: true });
     // a change that did not arrive: the question still holds its earlier answer
     const kept = changesNotSaved(questions, visit.want);
@@ -1345,7 +1355,7 @@ export default function PlanQuestionsScreen() {
     }
     const gone = [...visit.gone].filter((n) => !questions.some((x) => nameOf(x) === n)).length;
     if (gone) cards.push(goneDone(gone, questions.some((x) => x.answer)));
-    if (!looking && (data.lost || data.unchecked || (finished && notLooked === changes.current.length))) {
+    if (!looking && (data.lost || data.unchecked || (data.coming && !coming) || (finished && notLooked === changes.current.length))) {
       cards.push({ ...notAllWords(data.lost, failSaid), buttons: [['Try again', lookAgain]] });
     }
     if (!cards.length && !waiting) {
@@ -1913,7 +1923,7 @@ export default function PlanQuestionsScreen() {
           </View>)}
       </View>);
     const pic = following ? (
-      <TapPicture zoom={follow.floor ? 6 : 0} uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
+      <TapPicture zoom={follow.floor ? 6 : 0} ring={image.ring} uri={image.uri} width={image.width} height={image.height} taps={follow.taps}
         maxHeight={low ? picHeight : Math.round(Math.max(win.height * 0.28, vp - 190 - 2 * PAD))} fitWidth={fitW}
         label={follow.floor ? (q.tap_title ? `The plan. ${q.tap_title}.` : 'The floor. Tap each tag with no circle.') : 'The drawing. Tap on a wall the blue lines miss.'}
         onTap={(t, near) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t, near) } : f))} />) : captioned;
@@ -1985,7 +1995,7 @@ export default function PlanQuestionsScreen() {
   if (following) {
     const tapPic = (
       <GlassCard style={styles.cardGap} contentStyle={styles.picCard} hoverEffect={false}>
-        <TapPicture zoom={follow.floor ? (phone ? 6 : 3) : 0} uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
+        <TapPicture zoom={follow.floor ? (phone ? 6 : 3) : 0} ring={image.ring} uri={image.uri} width={image.width} height={image.height} taps={follow.taps} maxHeight={picHeight}
           label={follow.floor ? (q.tap_title ? `The plan. ${q.tap_title}.` : 'The floor. Tap each tag with no circle.') : 'The drawing. Tap on a wall the blue lines miss.'}
           onTap={(t, near) => setFollow((f) => (f ? { ...f, taps: toggleTap(f.taps, t, near) } : f))} />
       </GlassCard>);

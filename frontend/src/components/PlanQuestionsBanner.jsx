@@ -12,7 +12,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useIsDesktop } from '../hooks/useIsDesktop';
 import { spacing } from '../styles/theme';
 import { wordColumn } from '../styles/wordWidth';
-import { bannerFor } from '../utils/planQuestions';
+import { bannerFor, COMING_MS, COMING_ASKS } from '../utils/planQuestions';
 import { classifyFailure } from '../utils/planTools';
 
 // The one line on Takeoff & Model that says "a few questions would finish your counts" and opens them.
@@ -32,6 +32,7 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
   useEffect(() => {
     if (!allowed || !projectId) return undefined;
     let live = true;
+    let later = 0, asks = 0;
     const read = async () => {
       if (again) { setAsking('again'); await answersIn(); }
       if (!live) return;
@@ -48,15 +49,17 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
       await Promise.all(Object.entries({ columns, layers, walls }).map(([name, p]) => p.then((r) => { more[name] = r; }, () => { missed = true; })));
       if (!live) return;
       const now = bannerFor(s, d, more);
-      setData({ spot: s, deck: d, more, done: true });
+      const coming = !!(more.columns && more.columns.coming) && (asks += 1) <= COMING_ASKS;      // some are still being put together
+      setData({ spot: s, deck: d, more, done: !coming });
+      if (coming) later = setTimeout(() => read().catch(() => {}), COMING_MS);
       setAsking(missed && again ? 'failed' : '');
-      if (now && !missed) keepLast(key, now); else if (!missed) dropLast(key);
+      if (now && !missed) keepLast(key, now); else if (!missed && !coming) dropLast(key);
     };
     read().catch((e) => {                                     // not read: only what was read now is shown
       if (['forbidden', 'unavailable'].includes(classifyFailure(e).state)) dropLast(key);
       if (live) { setLast(null); if (again) setAsking('failed'); }
     });
-    return () => { live = false; };
+    return () => { live = false; clearTimeout(later); };
   }, [projectId, allowed, who, key, again]);
   const now = bannerFor(data.spot, data.deck, data.more);
   const old = !now && !data.done && last && last.words ? last : null;

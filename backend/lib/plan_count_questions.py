@@ -18,7 +18,12 @@ old answer is not used and the plan is asked about again (`stale`).
 THE DISAGREEMENT NEVER GOES AWAY. A person's number stands beside what the schedule, the riser diagram or the architect's
 plans say, and that they differ is listed under "Counted, but check" for the engineer.
 
-AT MOST MAX_ASKED PLANS A SET. The marks with the most pieces first, and a mark is asked about only if all its plans fit (so
+NOT ASKED WHEN THE PLANS PROVE IT. Where the file prints the tag at every counted place, the picture reads the same, and
+nothing else on those sheets could be taken for one (lib.plan_text_marks.prove), and each floor has one plan with a proven
+title, the plans' number is given floor by floor, and only the schedule's other number is listed for the engineer.
+
+AT MOST MAX_ASKED PLANS A SET. First the marks whose own tags the app has a reason to doubt (as many kitchens as sinks are not
+tagged), then those the schedule gives another number for, then those nothing confirms; in each the most pieces first, and a mark is asked about only if all its plans fit (so
 that the building's number can come out of it), unless it alone needs more than MAX_ASKED: then its fullest plans. Which are
 asked does not depend on the answers. What is not asked says so on the takeoff.
 
@@ -44,6 +49,8 @@ MAX_ASKED = 6
 MAX_TAPS = 24
 #: a ring round a counted place (drawing points); smaller where two stand closer than that
 RING_PT, RING_MIN_PT = 30.0, 9.0
+#: a finger's reach round a ring's middle, as a share of the picture's width: 18 px on a phone at the largest size of the tap picture
+REACH = 0.005
 
 EQUIPMENT, PLUMBING = "equipment", "plumbing"
 
@@ -74,6 +81,22 @@ def _title_floors(title: Any) -> List[str]:
         return [level_name(str(lv)) for lv in title_levels(str(title or "")) or ()]
     except Exception:
         return []
+
+
+#: a sheet title that says the sheet is a piece of a floor, or a floor drawn once more at another size
+_PIECE = re.compile(r"\b(?:PART(?:IAL)?|ENLARGED|AREA|ZONE|WING|BLOW ?UP|KEY ?PLAN|DETAILS?|SECTIONS?|RISERS?|DIAGRAMS?)\b", re.I)
+
+
+def _proven(rows: Sequence[Dict[str, Any]], pages: Sequence[Dict[str, Any]], held: Any) -> bool:
+    """The plans' own number stands without a person: every counted place is printed as text (plan_text_marks.prove), each
+    sheet is a whole floor (or the floors its title names) and no floor is on two sheets. `held`: something else keeps these
+    numbers back."""
+    if not rows or held or not all((r.get("payload") or {}).get("tag_printed") is True for r in rows):
+        return False
+    if any(p.get("mixed") or p.get("lost") or not p.get("sure") or _PIECE.search(str(p.get("sheet_title") or "")) for p in pages):
+        return False
+    lv = [x for p in pages for x in p["levels"]]
+    return not any(_same_level(a, b) for i, a in enumerate(lv) for b in lv[:i])
 
 
 def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict]) -> List[Dict[str, Any]]:
@@ -112,12 +135,15 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                     if not p["levels"]:
                         k = S._row_floor(r)
                         many = S.typical_levels(r)
+                        p["sure"], p["typical"] = bool(many or k), list(many or ())
                         p["levels"] = [X._floor_word(lv) for lv in many] or (
                             [str(book.titles.get(k) or k)] if k else _title_floors(r.get("sheet_title"))[:1] or [str(r.get("sheet_title") or r.get("sheet_number"))])
                 out.append({"source": EQUIPMENT, "track": str(track or "filed"), "set_label": label, "trade": X._trade(fam),
                             "item": name, "mark": str(tag), "noun": str(tag), "found": n, "says": q,
                             "base": f"we found {n} on the plans but the schedule says {q}, so no number is given",
-                            "against": f"the schedule says {q}", "pages": list(pages.values()), "scope": "building"})
+                            "against": f"the schedule says {q}", "pages": list(pages.values()), "scope": "building",
+                            "proven": _proven(rows, list(pages.values()),
+                                              book.invariant or sum(str(r.get("label")) == str(tag) for r in fam.rows) != len(rows))})
     return out
 
 
@@ -167,6 +193,16 @@ def drop_gone(items: Sequence[Dict[str, Any]], live: Iterable[Tuple[Any, Any, An
                 p["gone"] = True
 
 
+def is_proven(it: Dict[str, Any]) -> bool:
+    return bool(it.get("proven")) and bool(it["pages"]) and not any(p.get("gone") for p in it["pages"])
+
+
+def _doubt(it: Dict[str, Any]) -> int:
+    """0: something in the set says the plans' own tags are not all there; 1: the schedule gives another number; 2: nothing
+    confirms the tags"""
+    return 0 if it["source"] == PLUMBING and it["against"] else 1 if it["source"] == EQUIPMENT else 2
+
+
 def questions(items: Sequence[Dict[str, Any]], project_id: Any = "") -> Dict[str, Any]:
     """{"units": [the plans asked about], "items": the marks, each page with its `unit` id or `why_not`}. A page two sets share
     (one file, one page, the same places) is one unit, for both."""
@@ -178,9 +214,11 @@ def questions(items: Sequence[Dict[str, Any]], project_id: Any = "") -> Dict[str
     for track in sorted(per):
         left = MAX_ASKED
         weigh = lambda p: len(p["boxes"]) * max(1, len(p["levels"]))  # noqa: E731
-        for it in sorted(per[track], key=lambda i: (-i["found"], i["mark"], i["item"])):
+        for it in sorted(per[track], key=lambda i: (_doubt(i), -i["found"], i["mark"], i["item"])):
             pages = sorted(it["pages"], key=lambda p: (str(p.get("sheet_number")), p.get("page_number") or 0))
             it["pages"] = pages
+            if is_proven(it):
+                continue
             if it.get("mixed") or any(p.get("mixed") for p in pages):
                 it["why_not"] = "Not asked: one sheet shows several plans, or one floor is drawn more than once. Count it by hand"
                 continue
@@ -282,13 +320,19 @@ def rings(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> List[Dict[st
     return out
 
 
-def tapped(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], points: Sequence[Sequence[float]]) -> Tuple[List[List[float]], List[int]]:
-    """(added, removed) after a person tapped these places (drawing points): on a ring takes it off, or puts one that was taken
+def ring_share(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], width_pt: float) -> float:
+    """the smallest ring's width as a share of the picture's: the tap picture opens so large that a finger hits it"""
+    return round(min((2 * r["r"] for r in rings(u, answers)), default=2 * RING_PT) / max(1.0, width_pt), 5)
+
+
+def tapped(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], points: Sequence[Sequence[float]],
+           reach: float = 0.0) -> Tuple[List[List[float]], List[int]]:
+    """(added, removed) after a person tapped these places (drawing points): on a ring (or within `reach` of its middle) takes it off, or puts one that was taken
     off back; anywhere else puts one on."""
     added, removed = edits(u, answers)
     for x, y in points:
         now = rings(u, {u["id"]: {"base_hash": u["base_hash"], "added": added, "removed": removed}})
-        hit = min((r for r in now if math.dist((r["x"], r["y"]), (x, y)) <= r["r"] * 1.1), key=lambda r: math.dist((r["x"], r["y"]), (x, y)), default=None)
+        hit = min((r for r in now if math.dist((r["x"], r["y"]), (x, y)) <= max(r["r"] * 1.1, reach)), key=lambda r: math.dist((r["x"], r["y"]), (x, y)), default=None)
         if hit is None:
             added = added + [[round(float(x), 1), round(float(y), 1)]]
         elif hit["by"] == "person":
@@ -301,8 +345,8 @@ def tapped(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], points: Sequen
 
 
 def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], answer: str, *,
-                points: Sequence[Sequence[float]] = (), user_id: str, name: str, role: str, now: Any) -> Dict[str, Any]:
-    added, removed = tapped(u, answers, points) if answer == NO and points else edits(u, answers)
+                points: Sequence[Sequence[float]] = (), reach: float = 0.0, user_id: str, name: str, role: str, now: Any) -> Dict[str, Any]:
+    added, removed = tapped(u, answers, points, reach) if answer == NO and points else edits(u, answers)
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer, "mark": u["mark"],
             "showed": bool(answer == NO and points), "geometry_hash": geometry_hash(u, answers), "base_hash": u["base_hash"],
             "added": added, "removed": removed,
@@ -406,7 +450,9 @@ def render(page: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, 
 
 # ── what the takeoff says ──────────────────────────────────────────────────
 
-_OWN = re.compile(r"\bNot asked: the app |[Qq]uestions? about it (?:is|are) open|\b[Aa] person (?:counted|said)\b")
+#: how a number got here that the plans prove by themselves
+PRINTED = "counted: the tag is printed at each place"
+_OWN = re.compile(r"^\S+: the plans show \d+, but the schedule says |\bNot asked: the app |[Qq]uestions? about it (?:is|are) open|\b[Aa] person (?:counted|said)\b")
 
 
 def is_own(reason: Any) -> bool:
@@ -421,7 +467,7 @@ def _same_level(a: str, b: str) -> bool:
 
 def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Any:
     """The takeoff with every number a person confirmed put in, and with the true state of the others said."""
-    from lib.plan_takeoff_export import BUILDING, FLOOR, Line
+    from lib.plan_takeoff_export import BUILDING, FLOOR, Line, typical_check
     units = {u["id"]: u for u in model["units"]}
     lines, refused = list(takeoff.lines), list(takeoff.refused)
     for it in model["items"]:
@@ -429,6 +475,15 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         old = [ln for ln in refused if mine(ln) and (ln.scope == BUILDING or it["scope"] == "floor")]
         if not old:
             continue                                      # another part of the takeoff said something else about it
+        if is_proven(it):
+            new = [Line(it["trade"], it["item"], it["mark"], FLOOR, lv, float(len(p["boxes"])), "ea", it["set_label"], str(p.get("sheet_number") or ""),
+                        f"{p.get('sheet_number')}: {p.get('file_name') or ''} p{p.get('page_number')}",
+                        "; ".join([PRINTED] + ([typical_check(p["typical"])] if p.get("typical") else [])), "")
+                   for p in it["pages"] for lv in p["levels"]]
+            lines = [ln for ln in lines if not mine(ln)] + new
+            refused = [ln for ln in refused if not any(ln is o for o in old)] + [old[0]._replace(scope=BUILDING, level="", counted=True, reason=(
+                f"{it['mark']}: the plans show {it['found']}, but {it['against']}. Ask the engineer which one is right"))]
+            continue
         done, opened, said_no = [], 0, 0
         for p in it["pages"]:
             u = units.get(p.get("unit"))

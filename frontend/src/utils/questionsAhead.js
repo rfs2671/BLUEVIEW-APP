@@ -35,7 +35,8 @@ const part = (name, ask) => {
   const mine = held;
   if (!mine[name]) {
     mine[name] = ask();
-    mine[name].catch(() => { if (held === mine) held = null; });      // a failed one is asked again
+    // a failed one is asked again, and so is one the server is still putting together
+    mine[name].then((d) => { if (d && d.coming) delete mine[name]; }, () => { if (held === mine) held = null; });
   }
   return mine[name];
 };
