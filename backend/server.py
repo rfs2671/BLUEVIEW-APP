@@ -96908,6 +96908,10 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
                                       risers=risers or None)
     takeoff = await _takeoff_with_counts(pid, takeoff, records, plumbing, sources, set_pages)
+    from lib import plan_light_said as _pls
+    ceilings = _pls.ceiling_plans(set_pages)
+    if ceilings:
+        takeoff = _pls.add(takeoff, ceilings, await _plan_file_sources(pid, {p.get("file_id") for p in ceilings}), lights)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)

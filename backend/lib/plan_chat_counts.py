@@ -81,7 +81,7 @@ def at_least(rows: Sequence[Dict[str, Any]], subject: str) -> List[Dict[str, Any
 
 
 def lines(records: Sequence[Dict[str, Any]]) -> List[str]:
-    return [s for r in records or [] if is_one(r) for s in r["payload"]["says"]]
+    return list(dict.fromkeys(s for r in records or [] if is_one(r) for s in r["payload"]["says"]))         # (asked twice in one talk: said once)
 
 
 def render(records: Sequence[Dict[str, Any]]) -> str:
@@ -94,7 +94,7 @@ def render(records: Sequence[Dict[str, Any]]) -> str:
 
 def fallback(records: Sequence[Dict[str, Any]]) -> str:
     """The answer when what the model wrote does not pass: the building's sentence of each mark."""
-    return "\n".join(r["payload"]["says"][0] for r in records or [] if is_one(r))
+    return "\n".join(dict.fromkeys(r["payload"]["says"][0] for r in records or [] if is_one(r)))
 
 
 def without(text: str, records: Sequence[Dict[str, Any]]) -> str:
