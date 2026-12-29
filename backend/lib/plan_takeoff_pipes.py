@@ -232,6 +232,17 @@ def _diagram_risers(diagrams: Sequence[dict]) -> Tuple[Dict[tuple, List[dict]], 
     return out, lost
 
 
+def _stands(diagrams: Sequence[dict]) -> Dict[str, List[Tuple[str, List[str], List[str]]]]:
+    """{number: [(sheet, the floors of the diagram, the services it draws)]} where a number stands on a diagram and no pipe there could be tied to it."""
+    out: Dict[str, List[Tuple[str, List[str], List[str]]]] = defaultdict(list)
+    for r in diagrams or ():
+        for d in r.get("diagrams") or ():
+            for q in d.get("risers") or ():
+                if not q.get("service"):
+                    out[str(q.get("tag"))].append((str(r.get("sheet")), list(d.get("floors") or ()), list(d.get("services") or ())))
+    return dict(out)
+
+
 def _diagram_size(d: dict, f: str, g: str, under: Dict[str, Optional[str]]) -> Tuple[Dict[float, str], Optional[str]]:
     """({inches: where it is printed}, why there is none) of one diagram's pipe between two floors: printed there, or printed the same above and below
     with the pipe running through."""
@@ -321,6 +332,8 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
     untagged = Counter(str(m.sheet) for f, ms in S.marks.items() if f != BELOW_SLAB for m in ms if m.kind == "pipe" and not m.rows)
     untagged += Counter(str(x["row"].get("plumbing_sheet")) for f, xs in S.loose.items() if f != BELOW_SLAB for x in xs if x["row"].get("record_type") != "stack")
     return {"risers": risers, "unread": [u for u in unread if u["floor"] != BELOW_SLAB], "untagged": untagged, "lost": dict(lost), "under": under,
+            "together": [dict(t, sheet=str(r.get("sheet"))) for r in held["risers"] for d in r.get("diagrams") or () for t in d.get("together") or ()],
+            "stands": _stands(held["risers"]),
             "diagrams": [{"sheet": str(r.get("sheet")), "why": r.get("why"), "services": sorted({s for d in r.get("diagrams") or () for s in d.get("services") or ()}),
                           "tags": sum(len(d.get("risers") or ()) for d in r.get("diagrams") or ())} for r in held["risers"]],
             "of": _of_set(plumbing)}
@@ -427,10 +440,49 @@ def _ends_fit(a: Riser, b: Riser, n: Dict[str, int]) -> bool:
     return x is None or y is None or abs(x - y) <= NEAR_END
 
 
-def goes_on(risers: Sequence[Riser], order: Sequence[str]) -> List[Dict[str, Any]]:
+def explained(got: Dict[str, Any], service: str) -> set:
+    """{(number, "low" | "high")}: the ends of this service's risers that the drawings already lead on, so that they are the end of no other number:
+      - the riser runs together with others there, into a number that holds its own (S-14 and S-16 into S 14,16; V-25 into V-24-25);
+      - its own number stands on another riser sheet of this service, on the floors beyond that end."""
+    from lib.plan_sleeve_places import _names as names
+    n = {f: i for i, f in enumerate(got["under"])}
+    mine = [r for r in got["risers"] if r.service == service and r.reach]
+    out = set()
+    for r in mine:
+        (letter, nums), low, high = names(r.tag), n[r.reach[0]], n[r.reach[-1]]
+        sheets = {*r.plan_sheets, *r.diagram_sheets}
+        for q in mine:
+            other, held = names(q.tag)
+            if len(nums) != 1 or other != letter or len(held) < 2 or not nums < held or not sheets & {*q.plan_sheets, *q.diagram_sheets}:
+                continue
+            a, b = n[q.reach[0]], n[q.reach[-1]]
+            if a < low <= b + 1:
+                out.add((r.tag, "low"))
+            if b > high >= a - 1:
+                out.add((r.tag, "high"))
+        for t in got.get("together") or ():
+            at = [n[f] for f in t["storey"] if f in n]
+            if len(nums) != 1 or t["service"] != service or t["letters"] != letter or not nums <= {int(x) for x in t["numbers"]} or t["sheet"] not in sheets or not at:
+                continue
+            to_low, to_high = (min(abs(x - end) for x in at) for end in (low, high))
+            if min(to_low, to_high) <= 1 and to_low != to_high:
+                out.add((r.tag, "low" if to_low < to_high else "high"))
+        for sheet, floors, services in got.get("stands", {}).get(r.tag, ()):
+            at = [n[f] for f in floors if f in n]
+            if service not in services or sheet in r.diagram_sheets or not at:             # (P-2 of the sanitary diagram is no storm pipe)
+                continue
+            if min(at) < low <= max(at) + 1:
+                out.add((r.tag, "low"))
+            if max(at) > high >= min(at) - 1:
+                out.add((r.tag, "high"))
+    return out
+
+
+def goes_on(risers: Sequence[Riser], order: Sequence[str], led: Iterable[Tuple[str, str]] = ()) -> List[Dict[str, Any]]:
     """[{"low", "highs", "proven", "sheets"}]: the numbers of one service that are, or may be, another number's pipe going on lower down.
     PROVEN: the diagram's own line leads from the one to the other. MAY BE: the lowest floor of the one is the highest floor of the other, or the next one
-    over it, neither goes past the other there, and their ends stand at one height of the diagram. Each number goes on as one other at most; of
+    over it, neither goes past the other there, and their ends stand at one height of the diagram; never an end the drawings lead on themselves
+    (`led`: `explained`). Each number goes on as one other at most; of
     several that fit, the nearest on the same diagram is said, and where no diagram draws them together, all of them."""
     by = {r.tag: r for r in risers}
     n = {f: i for i, f in enumerate(order)}
@@ -451,7 +503,7 @@ def goes_on(risers: Sequence[Riser], order: Sequence[str]) -> List[Dict[str, Any
         for b in risers:
             if a is b or a.tag in used or b.tag in done or not a.reach or not b.reach:
                 continue
-            if not a.crossed or not b.crossed:
+            if not a.crossed or not b.crossed or (a.tag, "low") in led or (b.tag, "high") in led:
                 continue
             (al, ah), (bl, bh) = ((min(n[g] for g in r.crossed), max(n[g] for g in r.crossed)) for r in (a, b))
             # they meet at one floor or the next, and the one goes on up where the other goes on down
@@ -548,7 +600,7 @@ def figures(got: Dict[str, Any], h: Dict[str, Any]) -> Dict[str, Any]:
                             + ([f"size not settled for {sizes['']}"] if sizes.get("") else []))
         if both:
             counts.append({"service": sv, "n": len(both), "least": bool(whys), "why": "; ".join(whys), "sizes": by_size, "plans_only": False,
-                           "joins": goes_on(both, order)})
+                           "joins": goes_on(both, order, explained(got, sv))})
             may = [j for j in counts[-1]["joins"] if not j["proven"]]
             if may:
                 on = sheets_said(x for j in may for x in j["sheets"])
@@ -656,7 +708,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
             others[r.tag].add(r.service)
     order, same = list(got["under"]), {}
     for sv in {r.service for r in got["risers"]}:
-        for j in goes_on([r for r in got["risers"] if r.service == sv and r.state == "both"], order):
+        for j in goes_on([r for r in got["risers"] if r.service == sv and r.state == "both"], order, explained(got, sv)):
             same[(j["low"], sv)] = f"; {'it is' if j['proven'] else 'it may be'} {' or '.join(j['highs'])} going on after a side step"
     for r in got["risers"]:
         level = ", ".join(_floor(f) for f in (r.at or r.plan or ()))
