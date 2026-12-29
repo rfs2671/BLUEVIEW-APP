@@ -587,8 +587,8 @@ export default function SettingsScreen() {
     // Password min-length check removed (temporary regression — see backend).
     setSavingPw(true);
     try {
-      await authAPI.changePassword({ current_password: currentPw, new_password: newPw });
-      toast.success('Updated', 'Password changed successfully');
+      await authAPI.updatePassword({ current_password: currentPw, new_password: newPw });
+      toast.success('Updated', 'Password changed. Your other devices were signed out.');
       setCurrentPw('');
       setNewPw('');
       setConfirmPw('');

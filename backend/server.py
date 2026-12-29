@@ -7565,7 +7565,7 @@ def _jwt_claim(value):
     return None if value is None else str(value)
 
 
-def create_token(user_id: str, email: str, role: str, site_mode: bool = False, project_id: str = None, company_id: str = None) -> str:
+def create_token(user_id: str, email: str, role: str, site_mode: bool = False, project_id: str = None, company_id: str = None, session_key: str = None) -> str:
     payload = {
         "sub": _jwt_claim(user_id),
         "email": _jwt_claim(email),
@@ -7573,10 +7573,38 @@ def create_token(user_id: str, email: str, role: str, site_mode: bool = False, p
         "site_mode": bool(site_mode),
         "project_id": _jwt_claim(project_id),
         "company_id": _jwt_claim(company_id),
+        "sk": _jwt_claim(session_key),
         "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS),
         "iat": datetime.now(timezone.utc)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+# A NEW PASSWORD ENDS THE SESSIONS OPENED WITH THE OLD ONE. Every change of a
+# password also writes a new `session_key` on the account, and a token carries
+# the key it was made under. An account whose password has not changed since
+# this was added has no key, and neither do its tokens: those still match.
+
+def _new_password_fields(password: str) -> dict:
+    """What an EXISTING account's `$set` takes when its password changes."""
+    return {"password": hash_password(password), "session_key": secrets.token_hex(8)}
+
+
+def _session_ended(payload: dict, account: dict) -> bool:
+    return str(payload.get("sk") or "") != str(account.get("session_key") or "")
+
+
+def _offer_fresh_token(response, payload) -> None:
+    """Only once the account has passed every check: a refused session must
+    not be handed a new one."""
+    if response is None:
+        return
+    try:
+        fresh = _reissue_token_if_stale(payload)
+        if fresh:
+            response.headers[REISSUED_TOKEN_HEADER] = fresh
+    except Exception as e:  # pragma: no cover - never fail the request
+        logger.warning(f"token re-issue header not set: {e!r}")
 
 
 def _reissue_token_if_stale(payload) -> Optional[str]:
@@ -7623,6 +7651,7 @@ def _reissue_token_if_stale(payload) -> Optional[str]:
             site_mode=bool(payload.get("site_mode", False)),
             project_id=payload.get("project_id"),
             company_id=payload.get("company_id"),
+            session_key=payload.get("sk"),
         )
     except Exception as e:  # pragma: no cover - defensive; see the docstring
         logger.warning(f"token re-issue skipped: {e!r}")
@@ -7707,25 +7736,15 @@ async def get_current_user(
             logger.error("❌ AUTH FAIL: No user_id in token")
             raise HTTPException(status_code=401, detail="Invalid token")
 
-        # THE ONE CHANCE THIS DEVICE GETS. The token is authentic and not yet
-        # expired -- that is everything needed to extend it, and the branches
-        # below can still refuse the request for other reasons (deleted user,
-        # deactivated device) without this having granted anything: a header
-        # on a 401 response is never read, because the client only adopts a
-        # token off the success path.
-        if response is not None:
-            try:
-                fresh = _reissue_token_if_stale(payload)
-                if fresh:
-                    response.headers[REISSUED_TOKEN_HEADER] = fresh
-            except Exception as e:  # pragma: no cover - never fail the request
-                logger.warning(f"token re-issue header not set: {e!r}")
-
         if site_mode:
             device = await db.site_devices.find_one({"_id": to_query_id(user_id)})
             if not device:
                 logger.error(f"❌ AUTH FAIL: Site device not found - {user_id}")
                 raise HTTPException(status_code=401, detail="Device not found")
+            if not _site_device_is_live(device) or _session_ended(payload, device):
+                logger.warning(f"AUTH: site device switched off, removed or given a new password - {user_id}")
+                raise HTTPException(status_code=401, detail="Session ended")
+            _offer_fresh_token(response, payload)
 
             device_data = serialize_id(device)
             device_data["site_mode"] = True
@@ -7748,6 +7767,10 @@ async def get_current_user(
         if not user:
             logger.error(f"❌ AUTH FAIL: User not found - {user_id}")
             raise HTTPException(status_code=401, detail="User not found")
+        if _session_ended(payload, user):
+            logger.warning(f"AUTH: password changed since this session began - {user_id}")
+            raise HTTPException(status_code=401, detail="Session ended")
+        _offer_fresh_token(response, payload)
 
         # CAPTURED BEFORE serialize_id, WHICH MUTATES ITS ARGUMENT. That
         # helper does obj["id"] = str(obj["_id"]); del obj["_id"] on the dict it
@@ -10495,7 +10518,8 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
             str(user["_id"]),
             user["email"],
             user.get("role", "worker"),
-            company_id=user.get("company_id")
+            company_id=user.get("company_id"),
+            session_key=user.get("session_key")
         )
         return TokenResponse(token=token)
     if len(matched) > 1:
@@ -10527,7 +10551,8 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
             "site_device",
             site_mode=True,
             project_id=device.get("project_id"),
-            company_id=company_id
+            company_id=company_id,
+            session_key=device.get("session_key")
         )
         return TokenResponse(token=token)
     
@@ -10559,7 +10584,8 @@ async def choose_login_company(body: LoginChoiceRequest, request: Request = None
         str(user["_id"]),
         user["email"],
         user.get("role", "worker"),
-        company_id=user.get("company_id")
+        company_id=user.get("company_id"),
+        session_key=user.get("session_key")
     )
     return TokenResponse(token=token)
 
@@ -11402,11 +11428,13 @@ async def update_profile(body: UpdateProfileRequest, current_user=Depends(get_cu
 
 
 @api_router.put("/auth/password")
-async def update_password(body: UpdatePasswordRequest, current_user=Depends(get_current_user)):
+async def update_password(body: UpdatePasswordRequest, current_user=Depends(get_current_user),
+                          response: Response = None):
     """
     Change the authenticated user's own password.
     Restricted to company admins (and the platform operator).
     Verifies current password before accepting the new one.
+    Every other session of this account ends; this one is given a new token.
     """
     # Rank guard. This read ("admin", "owner") and the second member was not a
     # rank: every self-serve signup carried it. A company admin power, so it is
@@ -11432,14 +11460,18 @@ async def update_password(body: UpdatePasswordRequest, current_user=Depends(get_
     # at signup is a floor anybody steps off on their second visit.
     assert_password_complexity(body.new_password, field="New password")
 
-    new_hash = hash_password(body.new_password)
+    new_fields = _new_password_fields(body.new_password)
     await db.users.update_one(
         {"_id": to_query_id(current_user["id"])},
         {"$set": {
-            "password": new_hash,
+            **new_fields,
             "updated_at": datetime.now(timezone.utc),
         }}
     )
+    if response is not None:
+        response.headers[REISSUED_TOKEN_HEADER] = create_token(
+            str(user_doc["_id"]), user_doc.get("email"), user_doc.get("role", "worker"),
+            company_id=user_doc.get("company_id"), session_key=new_fields["session_key"])
 
     logger.info(
         f"User {current_user['id']} (role={current_user.get('role')}) "
@@ -12897,7 +12929,7 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
                            "dob_superintendent_number", "dob_registration_expiry", "pm_access"}
     update_data = {k: v for k, v in user_data.items() if v is not None and k in ALLOWED_USER_FIELDS and k != "password"}
     if "password" in user_data and user_data["password"]:
-        update_data["password"] = hash_password(user_data["password"])
+        update_data.update(_new_password_fields(user_data["password"]))
     # The email is checked further down, against THIS ACCOUNT'S COMPANY only
     # (one account per email per company, Roy 2026-11-06), case-insensitively:
     # see "THE EMAIL: ONE ACCOUNT PER EMAIL IN THIS ACCOUNT'S COMPANY". A global
@@ -13114,7 +13146,7 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
             logger.warning(f"whatsapp_contacts sync failed for user {user_id}: {e}")
 
     # Audit — especially important for role changes
-    audit_details = {k: v for k, v in update_data.items() if k != "password" and k != "updated_at"}
+    audit_details = {k: v for k, v in update_data.items() if k not in ("password", "session_key", "updated_at")}
     if audit_details:
         await audit_log("user_update", actor_id(admin), "user", user_id, audit_details)
     await audit_pm_access_change(actor_id(admin), user_id, _pm_access_before, _pm_access_after)
@@ -16577,7 +16609,7 @@ async def update_admin_account(admin_id: str, admin_data: dict, current_user = D
     if "company_id" in admin_data:
         update_fields["company_id"] = admin_data["company_id"]
     if "password" in admin_data and admin_data["password"]:
-        update_fields["password"] = hash_password(admin_data["password"])
+        update_fields.update(_new_password_fields(admin_data["password"]))
 
     if not update_fields:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -16742,7 +16774,7 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
         if (body.name or "").strip():
             fields["name"] = body.name.strip()
         if body.password:
-            fields["password"] = hash_password(assert_password_complexity(body.password))
+            fields.update(_new_password_fields(assert_password_complexity(body.password)))
         uid = str(await _restore_removed_account(row, fields, op))
         await audit_log("owner_admin_add", op, "user", uid, {
             "company_id": company_id, "email": fields["email"],
@@ -25455,7 +25487,7 @@ async def update_site_device(device_id: str, update_data: dict, admin = Depends(
     if "is_active" in update_data:
         update_fields["is_active"] = update_data["is_active"]
     if "password" in update_data and update_data["password"]:
-        update_fields["password"] = hash_password(update_data["password"])
+        update_fields.update(_new_password_fields(update_data["password"]))
     
     if not update_fields:
         raise HTTPException(status_code=400, detail="No valid fields to update")
@@ -28244,10 +28276,12 @@ async def get_dropbox_auth_url(current_user = Depends(get_current_user)):
 @api_router.get("/dropbox/callback")
 async def dropbox_callback(code: str = None, state: str = None, error: str = None):
     """Handle Dropbox OAuth callback"""
+    import html as _esc
     from fastapi.responses import HTMLResponse
     
     if error:
-        return HTMLResponse(f"<html><body><h2>Dropbox connection failed</h2><p>{error}</p><script>window.close();</script></body></html>")
+        # Whoever wrote the link wrote this text: shown, never run.
+        return HTMLResponse(f"<html><body><h2>Dropbox connection failed</h2><p>{_esc.escape(error[:300])}</p><script>window.close();</script></body></html>")
     
     if not code or not state:
         raise HTTPException(status_code=400, detail="Missing code or state")
@@ -28287,7 +28321,7 @@ async def dropbox_callback(code: str = None, state: str = None, error: str = Non
         return HTMLResponse(
             f"""<html><body style="font-family:sans-serif;padding:40px;background:#0a0e1a;color:#f1f5f9;text-align:center">
             <h2 style="color:#ef4444;margin-bottom:16px">Dropbox Connection Failed</h2>
-            <p style="color:#94a3b8;margin-bottom:12px">{msg}</p>
+            <p style="color:#94a3b8;margin-bottom:12px">{_esc.escape(str(msg)[:300])}</p>
             <p style="color:#64748b;font-size:13px">If this says 'too_many_users': go to dropbox.com/developers/apps
             and either submit the app for Production or add this user email as a Tester.</p>
             <script>setTimeout(()=>window.close(),8000);</script>
@@ -31048,9 +31082,8 @@ def _check_file_download_signature(file_id: str, kind: str, subject: str,
 
 
 def _site_device_is_live(device: dict) -> bool:
-    """A removed or switched-off tablet gets no download link. get_current_user
-    does not ask this of a device JWT; this path does, because a link is the
-    one thing here that outlives the request that minted it."""
+    """A removed or switched-off tablet is signed out (get_current_user) and
+    gets no download link."""
     return not device.get("is_deleted") and device.get("is_active", True) is not False
 
 
@@ -31598,7 +31631,15 @@ async def dropbox_webhook_challenge(challenge: str = ""):
 
 @api_router.post("/dropbox/webhook")
 async def dropbox_webhook_notify(request: Request):
-    """Dropbox webhook notification -- trigger background sync for affected projects."""
+    """Dropbox webhook notification -- trigger background sync for affected projects.
+
+    Dropbox signs the raw body with the app secret. Anything else is refused:
+    an unsigned notice could start syncs for any account id."""
+    signed = hmac.new(DROPBOX_APP_SECRET.encode(), await request.body(), hashlib.sha256).hexdigest()
+    sent = request.headers.get("x-dropbox-signature") or ""
+    if not DROPBOX_APP_SECRET or not hmac.compare_digest(signed.encode(), sent.encode()):
+        logger.warning("Dropbox webhook: refused, signature %s", "wrong" if sent else "missing")
+        raise HTTPException(status_code=403, detail="Invalid signature")
     try:
         body = await request.json()
     except Exception:

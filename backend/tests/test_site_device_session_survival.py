@@ -165,7 +165,7 @@ class ItIsWiredWhereEveryAuthenticatedRequestPassesThrough(unittest.TestCase):
 
     def test_get_current_user_offers_the_reissue(self):
         body = inspect.getsource(server.get_current_user)
-        self.assertIn("_reissue_token_if_stale(", body)
+        self.assertIn("_offer_fresh_token(response, payload)", body)
 
     def test_get_current_user_can_write_a_response_header(self):
         """FastAPI injects the outgoing Response into a dependency that asks
