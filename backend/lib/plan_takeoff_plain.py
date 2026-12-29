@@ -325,7 +325,7 @@ _DOOR_LINE = re.compile(
     r"|(?:A door symbol at this place may|\d+ door symbols on this sheet may each) hold another door\. .*"
     r"|(?:\S+: at least \d+\. )?\d+ (?:doors? drawn with no tag may be of this type|tags? of this schedule stands? at no door"
     r"|doors? with this tag (?:is|are) drawn on a layer named) .*"
-    r"|doors with no tag were not counted here: th(?:is drawing's lines|is sheet has|e sheet prints) .*"
+    r"|doors with no tag were not counted here: (?:this drawing's lines|this sheet has|the sheet prints|the (?:door )?tags on this sheet|most of this sheet) .*"
     r"|An opening with no tag, no door leaf and no swing drawn .*)")
 
 
@@ -416,7 +416,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     from lib import plan_openings as popen
     noun = m and popen.schedule_kind(m.group(1))
     if noun:
-        return f"In the {noun} schedule, but no {noun} tag for it could be read on any floor plan, so nothing is counted for it."
+        why = f" T{m.group(1)}." if (m := re.search(r"t(he tags on [^:,;]* are part of a picture)", raw)) else ""
+        return f"In the {noun} schedule, but no {noun} tag for it could be read on any floor plan, so nothing is counted for it.{why}"
     m = re.search(r"prints it \d+ more time\(s\) than a tag symbol was read for \((\d+) tag symbol\(s\) read, (\d+) printed", raw)
     if m:
         who = re.match(r"(\S+) on (\S+)", raw)

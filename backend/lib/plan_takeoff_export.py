@@ -1090,15 +1090,19 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
 
 
 def _level_words(levels) -> str:
-    """"floors 2 to 4", "floor 1 and cellar", ... : every floor named, in order."""
+    """"floors 2 to 4", "the cellar, floor 1 and the roof", ... : every floor named, in the order of the building from the
+    ground up. The levels come out of sets, so the order they arrive in says nothing and differs from run to run."""
+    from lib import plan_floor_order as _fo
+    rank = lambda x: 950.0 if "penthouse" in x.lower() else _fo.rank(x)      # noqa: E731  (under the roof)
     nums = sorted({int(x) for x in levels if str(x).isdigit()})
-    named = list(dict.fromkeys(str(x) for x in levels if not str(x).isdigit()))
-    parts = []
+    named = sorted({str(x) for x in levels if not str(x).isdigit()}, key=lambda x: (rank(x), x))
+    say = lambda x: x if len(x) > 20 else f"the {x.lower()}"                 # noqa: E731
+    parts = [say(x) for x in named if rank(x) < 1]
     if nums:
         run = len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1))
         parts.append(f"floors {nums[0]} to {nums[-1]}" if run else
                      ("floor " if len(nums) == 1 else "floors ") + ", ".join(str(n) for n in nums))
-    parts += [x if len(x) > 20 else f"the {x.lower()}" for x in named]
+    parts += [say(x) for x in named if rank(x) >= 1]
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
@@ -1109,6 +1113,7 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     from lib import plan_spot_questions as _Q
     from lib import plan_schedule_exact as _pse
     from lib import plan_door_ledger as _pdl
+    from lib import plan_picture_tags as _ppic
     for t, book in ob.tracks.items():
         label = ob.labels.get(t) or S._FILED_LABEL
         mine = [h for h in records if h.get("record_type") == "set_health"
@@ -1173,7 +1178,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 shown = S._type_name(tag)
                 pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
                                for h in records)
-                words = _not_found_words(shown, noun, _level_words(missing), pictured)
+                words = _not_found_words(shown, noun, _level_words(missing) + _ppic.floors_note(
+                    missing, {lv: sh for lvs, sh in floors.values() for lv in lvs}, mine, _level_words), pictured)
                 if seen:
                     words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
                 counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name

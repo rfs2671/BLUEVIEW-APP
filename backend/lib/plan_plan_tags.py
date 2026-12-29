@@ -1988,8 +1988,13 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         open_ += [o for o in late if not any(o is p for p in open_)]
         named_ = _unread_tag_items(out, [o for o in open_ if o.get("text_marks") or o.get("tag_frame")], records)
         unlisted = [o for o in unlisted if not any(o is p for p in named_)]
+    # A SHEET WHOSE TAGS ARE PART OF A PICTURE says that first: its lines, or its scales, are not why (lib.plan_picture_tags)
+    pictured = None
+    if not clear:
+        from lib import plan_picture_tags
+        pictured = plan_picture_tags.reason(page, named, door_marks, counted_tags, unread or "its lines did not let us tell a door from other lines")
     if found is not None and not clear:
-        out.append(not_understood(found))
+        out.append(dict(not_understood(found), **({"detail": f"doors with no tag were not counted here: {pictured}"} if pictured else {})))
     elif found is not None:
         drawn = untagged_items(unlisted)
         if any(found[i].get("elevator") for i in there):      # the layer path lists those: no count of them here
@@ -1997,7 +2002,7 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         out += drawn
     elif unread:
         out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
-                    "mark": None, "detail": f"doors with no tag were not counted here: {unread}"})
+                    "mark": None, "detail": f"doors with no tag were not counted here: {pictured or unread}"})
     if found is not None:
         if not clear:                       # the doors known by a swing alone are named on every sheet
             out += untagged_items([o for o in unlisted if o.get("unread")
