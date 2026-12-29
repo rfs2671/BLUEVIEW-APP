@@ -70201,7 +70201,8 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
         seqs = {plan(p, "A") for p in current[t]} - {None}
         mech = _filed_mech_for(current[t], current.get("filed", []), lambda p: plan(p, "M") in seqs)
         out.append((t, current[t] + mech))
-    return out
+    from lib.plan_floors_by_the_set import numbered
+    return numbered(out)                 # "GROUND FLOOR", "LEVEL 2": the floor's number, where the set's own titles say it
 
 
 async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> Tuple[List[dict], Dict[str, dict], set]:
