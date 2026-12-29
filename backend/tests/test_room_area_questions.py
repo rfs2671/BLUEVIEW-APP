@@ -180,6 +180,85 @@ class TheSameRoomOnMoreFloors(unittest.TestCase):
         self.assertNotEqual(new, rows)
 
 
+class OneFileInTwoSets(unittest.TestCase):
+    """The same file and page may stand in two sets of drawings (the current one and the approved one): the places are the same to the
+    point, and an answer is still for the set it was given for."""
+
+    def setUp(self):
+        self.sheet = PLAN + table() + unread(sf="22SF")
+        self.rows = read(self.sheet, fh="same") + read(self.sheet, fh="same", track="post_co")
+        self.units = rq.asked(self.rows, {})["units"]
+
+    def of(self, rows, track):
+        return [r for r in rows if r["payload"]["track"] == track]
+
+    def one(self, kind, track):
+        return next(u for u in self.units if (u["kind"], u["track"]) == (kind, track))
+
+    def test_each_set_has_its_own_questions(self):
+        self.assertEqual(len({u["id"] for u in self.units}), 4)
+        self.assertEqual(len({u["geometry_hash"] for u in self.units}), 4)
+        left = rq.asked(self.rows, {})["not_asked"]
+        self.assertEqual((len(left), len({x["id"] for x in left})), (2, 2))
+
+    def test_every_kind_of_answer_changes_only_its_own_set(self):
+        for kind, value, choice in ((rq.AREA_Q, "yes", "plan"), (rq.AREA_Q, "yes", "table"), (rq.AREA_Q, "no", None),
+                                    (rq.NAME_Q, "yes", "LOBBY"), (rq.NAME_Q, "no", None)):
+            for track, other in (("filed", "post_co"), ("post_co", "filed")):
+                u = self.one(kind, track)
+                a = {u["id"]: answer(u, value, choice)}
+                new = rq.apply(self.rows, a)
+                self.assertNotEqual(self.of(new, track), self.of(self.rows, track), (kind, value, choice, track))
+                self.assertEqual(self.of(new, other), self.of(self.rows, other), (kind, value, choice, track))
+                # ... exactly as if the other set were not there, and in the reasons and the architect's list too
+                self.assertEqual(self.of(new, track), rq.apply(self.of(self.rows, track), a))
+                told = {f["sentence"] for f in rq.findings(self.rows, a) if f["track"] == other}
+                self.assertEqual(told, {f["sentence"] for f in rq.findings(self.of(self.rows, other), {})})
+
+    def test_two_sets_answered_two_ways_keep_each_its_own_figure(self):
+        a, b = self.one(rq.AREA_Q, "filed"), self.one(rq.AREA_Q, "post_co")
+        for x, y in (((a, "plan"), (b, "table")), ((b, "table"), (a, "plan"))):
+            new = rq.apply(self.rows, {u["id"]: answer(u, "yes", c) for u, c in (x, y)})
+            self.assertIn(("BEDROOM", 95.0), counted(self.of(new, "filed")))
+            self.assertIn(("BEDROOM", 86.0), counted(self.of(new, "post_co")))
+            self.assertNotIn(("BEDROOM", 95.0), counted(self.of(new, "post_co")))
+
+    def test_what_is_left_unasked_in_the_other_set_is_still_said(self):
+        u = self.one(rq.AREA_Q, "filed")
+        left = rq.asked(self.rows, {u["id"]: answer(u, "yes", "plan")})["not_asked"]
+        self.assertEqual([x["track"] for x in left], ["post_co"])
+
+    def test_a_label_asked_in_one_set_is_still_listed_in_the_other_when_it_has_no_question_there(self):
+        rows = copy.deepcopy(self.rows)
+        for r in self.of(rows, "post_co"):
+            r["payload"].pop("near_apt", None)          # that set was read before the app kept the apartment
+        said = [(f["track"], "95 SF" in f["sentence"]) for f in rq.findings(rows, {})]
+        self.assertIn(("post_co", True), said)
+
+    def test_an_answer_does_not_follow_the_file_into_another_set(self):
+        u = self.one(rq.AREA_Q, "filed")
+        moved = self.of(self.rows, "post_co")
+        self.assertEqual(rq.apply(moved, {u["id"]: answer(u, "yes", "plan")}), moved)
+
+    def test_two_pages_of_one_set_with_one_sheet_number_are_two_questions(self):
+        other = [(w[0].replace("86", "88"),) + w[1:] for w in PLAN + table()]
+        us = rq.asked(read(PLAN + table(), fh="a") + read(other, fh="b"), {})["units"]
+        self.assertEqual((len(us), len({u["id"] for u in us})), (2, 2))
+
+    def test_through_the_app_the_other_set_stays_open(self):
+        h = Harness(self.rows)
+        q = next(q for q in h.send("admin", "GET", "layer-questions").json()["questions"] if (q["kind"], q["track"]) == (rq.AREA_Q, "filed"))
+        self.assertEqual(h.answer("admin", q, "yes", choice="plan").status_code, 200)
+        self.assertEqual([v for _n, v in h.areas()].count(95.0), 1)
+        qs = h.send("admin", "GET", "layer-questions").json()["questions"]
+        self.assertEqual({q["track"]: q["answer"] for q in qs if q["kind"] == rq.AREA_Q}, {"filed": "yes", "post_co": None})
+        # the drawing of the first set is replaced: its answer is not used, and nothing of it moves to the other set
+        for d in h.db[A.COLLECTION].docs:
+            if d["payload"]["track"] == "filed":
+                d["file_hash"] = "new"
+        self.assertEqual([v for _n, v in h.areas()].count(95.0), 0)
+
+
 class TheNameNobodyRead(unittest.TestCase):
     def test_the_choices_are_the_sets_own_rooms_and_the_pick_names_it(self):
         rows = read(PLAN + table() + unread())
@@ -344,6 +423,45 @@ class ThroughTheApp(unittest.TestCase):
         h.answer("admin", h.ask()[rq.AREA_Q], "yes", choice="plan")
         with patch.object(server, "_one_answer_per_place", side_effect=RuntimeError("down")):
             self.assertEqual(h.areas(), before)
+
+    def test_rows_that_cannot_be_read_hide_no_other_question_and_it_is_said(self):
+        import test_layer_questions_routes as L
+        h, walls = Harness(), L.Harness()
+        real = server._area_rows_as_read
+
+        async def down(_pid):
+            raise RuntimeError("down")
+        with patch.object(server, "_takeoff_pass_rows", walls._rows):
+            q = h.ask()[rq.AREA_Q]
+            with patch.object(server, "_area_rows_as_read", down):
+                r = h.send("admin", "GET", "layer-questions")
+                self.assertEqual(r.status_code, 200, r.text[:200])
+                self.assertEqual([x["kind"] for x in r.json()["questions"]], ["layer_confirm"])
+                self.assertIn("could not", r.json()["part_unread"])
+                self.assertEqual(h.answer("admin", q, "yes", choice="plan").status_code, 503)       # never "no longer open"
+                self.assertEqual(h.send("admin", "GET", f"layer-questions/{q['id']}/crop").status_code, 503)
+            self.assertNotIn("part_unread", h.send("admin", "GET", "layer-questions").json())
+        self.assertEqual((h.stored(), server._area_rows_as_read), ([], real))
+
+    def test_the_rooms_are_worked_out_off_the_event_loop(self):
+        h, seen = Harness(), []
+        for name in ("asked", "apply", "findings"):
+            was = getattr(rq, name)
+
+            def spy(*a, _was=was, _name=name, **k):
+                try:
+                    asyncio.get_running_loop()
+                    seen.append((_name, "loop"))
+                except RuntimeError:
+                    seen.append((_name, "thread"))
+                return _was(*a, **k)
+            p = patch.object(rq, name, spy)
+            p.start()
+            self.addCleanup(p.stop)
+        h.ask()
+        h.areas()
+        h.send("admin", "GET", "drawing-disagreements")
+        self.assertEqual(set(seen), {("asked", "thread"), ("apply", "thread"), ("findings", "thread")})
 
     def test_the_difference_is_listed_for_the_architect_after_the_answer(self):
         h = Harness()

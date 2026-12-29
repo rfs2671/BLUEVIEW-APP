@@ -87,9 +87,34 @@ def test_a_name_in_two_lines_is_one_name():
     assert figs(rows, 15.0) == [("not_room", "BICYCLE PARKING")]
 
 
-def test_one_rooms_name_in_a_closed_place_with_one_figure_is_that_figures():
-    rows = read(*bays("STORAGE", n=1, fig="64 SF"))
-    assert figs(rows, 64.0) == [("plan", "STORAGE")] and asked(rows) == []
+@pytest.mark.parametrize("name", ["STORAGE", "BEDROOM", "LAUNDRY", "BICYCLE ROOM", "RECREATION AREA"])
+def test_a_rooms_name_is_never_given_to_a_figure_only_offered_first(name):
+    """The figure may be a closet's that prints no name: a guess never beats a tag, however closed the place."""
+    rows = read(*bays(name, n=1, fig="64 SF"))
+    assert figs(rows, 64.0) == [("unread", "(no room name read)")] and [c[0] for c in asked(rows)] == [name]
+
+
+def nook(name, gap):
+    """A place 200 x 160 with `name` in it, and in its corner a closet that prints only its area; `gap`: the closet's open doorway."""
+    ws = text(name, 280, 330, 9) + text("12 SF", 365, 222, 9)
+    return ws, [box(200, 200, 400, 360), path((330, 200), (330, 250))] + (
+        [path((330, 250), (365 - gap / 2, 250)), path((365 + gap / 2, 250), (400, 250))] if gap else [path((330, 250), (400, 250))])
+
+
+@pytest.mark.parametrize("gap", [0, 14, 25, 40])
+@pytest.mark.parametrize("name", ["BEDROOM", "BICYCLE PARKING", "REAR YARD"])
+def test_a_closet_that_opens_into_a_named_place_is_not_that_place(name, gap):
+    rows = read(*nook(name, gap))
+    assert figs(rows, 12.0) == [("unread", "(no room name read)")] and len(asked(rows)) == 1
+    if gap:                                             # (closed off, the closet has nothing to do with the name)
+        assert asked(rows)[0][0] == name
+
+
+def test_a_closet_of_the_same_figure_beside_the_row_is_not_one_of_the_spaces():
+    ws, lines = bays(n=3)
+    shut = [box(616, 380, 680, 440)]                    # beside the last space, in line with its figure, of another size
+    rows = read(ws + text("15 SF", 648, 413.5, 9), lines + shut)
+    assert sorted(figs(rows, 15.0)) == [("not_room", "BICYCLE PARKING")] * 3 + [("unread", "(no room name read)")]
 
 
 def test_another_figure_in_the_row_is_not_taken_for_one_of_the_spaces():

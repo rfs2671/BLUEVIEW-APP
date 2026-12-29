@@ -533,6 +533,12 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   ok(names.join() === Object.keys(every).join() && kinds(full) === 'spot,deck_height,column_confirm,layer_confirm,wall_confirm' && !full.lost && !full.unchecked, 'all of them came, in the order they are asked');
   ok(names.every((n) => { const x = M.mergeLists(null, { ...every, [n]: null }); return x.lost && x.questions.length === names.length - 1 && x.state === 'ready'; }), 'one did not come at opening: the others are asked, and it is said');
   ok(names.every((n) => { const x = M.mergeLists(full, { ...every, [n]: null }); return !x.lost && x.unchecked && kinds(x) === kinds(full); }), 'one did not come later: its questions stay, and the end does not say All done');
+  // the room questions come in the same reading as the layers: when that part alone could not be read, it is said and nothing disappears
+  const rm = { kind: 'room_area', id: 'r1' }, half = { ...every, layers: { questions: [LQ('l1')], part_unread: 'X' } };
+  const h0 = M.mergeLists(null, half), h1 = M.mergeLists(M.mergeLists(null, { ...every, layers: { questions: [LQ('l1'), rm] } }), half);
+  ok(h0.lost && kinds(h0) === kinds(full) && M.mergeLists(h0, half).lost && !M.mergeLists(h0, every).lost, 'the room questions could not be read at opening: the others are asked, and it is said');
+  ok(!h1.lost && h1.unchecked && h1.questions.some((q) => q.id === 'r1') && !M.wasRead(rm, half) && M.wasRead(LQ('l1'), half) && M.wasRead(rm, every), 'or later: they stay, and nothing is taken as read');
+  ok(/part_unread/.test(read('app/projects/[id]/plan-questions.jsx')), 'and the end screen gives the reason of the server');
   const prep = M.mergeLists(null, { ...every, spot: { state: 'preparing', questions: [], progress: { pages_total: 5 } } });
   const still = M.mergeLists(prep, { ...every, spot: null });
   ok(still.state === 'preparing' && still.progress.pages_total === 5, 'a wait goes on through one lost reading');
