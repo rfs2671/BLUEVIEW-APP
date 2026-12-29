@@ -132,6 +132,12 @@ class TheBeam(unittest.TestCase):
         self.assertEqual(beams, [])
         self.assertIn("drawn 24 in wide and the beam schedule says 30 in", refused[0]["why"])
 
+    def test_a_mark_the_schedule_gives_two_widths_is_no_beam(self):
+        beams, refused = read(COLS + band(), self.MARK + table(ROWS + [("5BM-2", '24"', '24"')]))
+        self.assertEqual(beams, [])
+        self.assertEqual([r["mark"] for r in refused], ["5BM-2"])
+        self.assertNotIn("None", refused[0]["why"])
+
     def test_a_band_without_a_mark_is_no_beam(self):
         self.assertEqual(read(COLS + band(), table(ROWS)), ([], []))
 
@@ -293,6 +299,16 @@ class TheSlab(unittest.TestCase):
         flags, site, got = check(self.BOTH(), [run_])
         self.assertEqual((flags, site), ([], []))
         self.assertIn("sideways pipes of P-103 are drawn across beams", " ".join(t for c in got["coverage"] for t in c["not_checked"]))
+
+    def test_an_upright_pipe_without_a_tag_in_a_beam_is_a_place_to_look_at(self):
+        import math
+        q = [(490 + 3 * math.cos(math.pi * k / 8), 267 + 3 * math.sin(math.pi * k / 8)) for k in range(17)]
+        row = {"record_type": "pipe_segments", "track": "t", "plumbing_page_id": "p3", "plumbing_sheet": "P-103", "a_sheet": a_of("3"), "level": "FLOOR_3",
+               "segments": [[*a, *b, None] for a, b in zip(q, q[1:])], "segments_p": [], "systems": {}, "registration": dict(REG)}
+        self.assertEqual([p[0] for p in C._pieces(row)], ["upright"])
+        flags, site, _g = check(self.BOTH(), [row])
+        self.assertEqual((flags, len(site)), ([], 1))
+        self.assertIn("UP or DN was not read", site[0]["entries"][0]["site_why"])
 
     def test_a_place_with_a_reason_claims_no_number_for_it(self):
         from lib.plan_clash_concrete import site_sentence

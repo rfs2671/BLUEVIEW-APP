@@ -1074,15 +1074,20 @@ def _sides_of(poly) -> Optional[Tuple[float, float]]:
     return (min(w, h), max(w, h)) if abs(SC.area(poly) - w * h) <= 0.05 * w * h else None
 
 
+#: two boxes whose areas differ by less than this share are as large as one another: what is left is rounding
+SAME_AREA = 1e-6
+
+
 def _turned_box(pts) -> Tuple[float, float]:
-    """The two sides of the smallest box round the points, square to one of their edges."""
+    """The two sides of the smallest box round the points, square to one of their edges. Two boxes can be exactly as large as one another (every triangle
+    without a blunt corner has such: 9x9 and 6x12). Rounding does not choose then: the box is the one whose short side is the thickness."""
     best = None
     for (x1, y1), (x2, y2) in zip(pts, list(pts[1:]) + [pts[0]]):
         if math.hypot(x2 - x1, y2 - y1) < 1.0:
             continue
         r = SC._rot(pts, math.degrees(math.atan2(y2 - y1, x2 - x1)) % 90.0)
         w, h = max(p[0] for p in r) - min(p[0] for p in r), max(p[1] for p in r) - min(p[1] for p in r)
-        if best is None or w * h < best[0]:
+        if best is None or w * h < best[0] * (1 - SAME_AREA) or w * h <= best[0] * (1 + SAME_AREA) and min(w, h) < best[1]:
             best = (w * h, min(w, h), max(w, h))
     return (best[1], best[2]) if best else (0.0, 0.0)
 
