@@ -195,7 +195,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         if k not in sweeps:
             try:
                 # with the tags the picture reader missed and the file prints as text (lib.plan_text_marks)
-                sweeps[k] = plan_text_marks.on_sheet(sweep(mech_pg, segs), mech_pg, segs)
+                sweeps[k] = plan_text_marks.on_sheet(sweep(mech_pg, segs), mech_pg, segs,
+                                                     [t for f in run_fams.values() for t in f["tags"]])
             except Exception as e:                  # one sheet never sinks the pass; a picture too large for the memory is that sheet's
                 not_read[k] = sheet_failed(failures, mech_p, "symbols", e, fatal=(PlanFileUnavailable,))
                 summary["refused_sheets"].append([mech_p.get("sheet_number"), not_read[k], derive.ROLE_MECHANICAL])

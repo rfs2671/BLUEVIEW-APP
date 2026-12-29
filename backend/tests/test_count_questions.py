@@ -164,7 +164,7 @@ class TheTextProvesACount(unittest.TestCase):
     """lib.plan_text_marks.census / prove: a made-up sheet with three WH-1, and one thing at a time that would make its text prove too much"""
     BASE = ((100, 200, "WH-1", 9), (400, 200, "WH-1", 9), (300, 500, "WH-1", 9), (600, 400, "UH-2", 9))
 
-    def sheet(self, extra=(), unread=(), reads_as=(), more=(), base=BASE, hidden=(), strokes=()):
+    def sheet(self, extra=(), unread=(), reads_as=(), more=(), base=BASE, hidden=(), strokes=(), known=()):
         """(rows, Reads) of a sheet: `unread` numbers of BASE the picture reader missed, `reads_as` {number: the tag it read}"""
         doc = fitz.open()
         p = doc.new_page(width=1000, height=700)
@@ -185,7 +185,7 @@ class TheTextProvesACount(unittest.TestCase):
             seen = [(dict(reads_as).get(n, w[0]), (w[1] + w[3]) / 2, (w[2] + w[4]) / 2, tuple(w[1:5])) for n, w in enumerate(words) if n not in unread]
             seen += [(t, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b) for t, b in more]
             with patch("lib.plan_cells.title_block_edge", lambda *_a: 900.0):
-                got = TM.on_sheet(seen, page, [])
+                got = TM.on_sheet(seen, page, [], known)
         finally:
             page.close()
         at = located_labels(got, ["WH-1", "UH-2"], None, True)
@@ -210,6 +210,20 @@ class TheTextProvesACount(unittest.TestCase):
         self.assertFalse(self.proven(more=[("PROVIDE WH-1 HERE", (700.0, 100.0, 790.0, 109.0))]), "a drawn note names it")
         self.assertFalse(self.proven(reads_as={1: "UH-2"}))
         self.assertFalse(self.proven(reads_as={1: "UH-2", 3: "WH-1"}), "two wrong reads that leave the same total")
+
+    def test_a_misread_of_the_printed_tag_is_no_other_tag_and_is_counted(self):
+        for read in ("H-1", "#H-1", "WHH-1", "WH-1K", "BEDROOM H-1", "BEDROOM WH-1", "BEDROOM #2WH-1", "W=D 6FD 10X10 UP"):
+            rows, got = self.sheet(reads_as={1: read})
+            self.assertEqual(sum(r["label"] == "WH-1" for r in rows), 3, read)
+            self.assertTrue(self.proven(reads_as={1: read}), read)
+        self.assertFalse(self.proven(reads_as={1: "H-1"}, known=("H-1", "WH-1")), "the schedule has an H-1")
+        self.assertFalse(self.proven([(700, 600, "H-1", 9)], reads_as={1: "H-1"}), "the sheet prints an H-1")
+        at = self.sheet()[1][1][3]
+        self.assertTrue(self.proven(more=[("HP3", (at[0] - 2, at[1], at[0] + 9, at[3]))]), "a scrap of it, read beside the whole tag")
+        self.assertFalse(self.proven(more=[("UH-2", (at[0] - 2, at[1], at[0] + 9, at[3]))]), "a tag there is, read beside it")
+        self.assertFalse(self.proven(reads_as={1: "WH-7"}), "another number")
+        self.assertFalse(self.proven(reads_as={1: "ERV-1"}), "other letters")
+        self.assertEqual(sum(r["label"] == "WH-1" for r in self.sheet(reads_as={1: "H-1"}, known=("H-1",))[0]), 2, "left as it was read")
 
     def test_a_tag_in_a_note_a_list_or_the_title_block_or_in_pieces_proves_nothing(self):
         self.assertFalse(self.proven([(500, 600, "PROVIDE WH-1 HERE", 9)]))

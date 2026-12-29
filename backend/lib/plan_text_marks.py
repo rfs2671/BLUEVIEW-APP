@@ -9,8 +9,9 @@ ONLY A TAG THAT STANDS ALONE. The picture reader gives a line of print as one re
 no tag), and the file gives it word by word. So a word counts only when no other word stands beside it on its own line, and
 only when the page shows ink there: text that is hidden on the sheet is no tag a person could see.
 
-A place where the picture reader read ANOTHER tag of the schedule is left as it was read: two readings disagree there, and
-nothing here decides it.
+A place where the picture reader read ANOTHER tag is left as it was read: two readings disagree there, and nothing here
+decides it. A misread of the same tag is no other tag ("TAC-7" on a printed PTAC-7: the same number, one letter off, and
+neither the schedules nor the sheet's text have a TAC-7): there the text is taken.
 
 WHERE THE TEXT PROVES A COUNT (census() for one sheet, prove() for a whole reading). A mark's located labels are proven when,
 on every sheet that was read, each of them stands on that tag printed as text, each tag printed is one of them, and nothing
@@ -79,20 +80,43 @@ def printed(page: Any, right_edge: float) -> List[Tuple[str, Box]]:
     return out
 
 
-def with_text(reads: Sequence[Tuple[str, float, float, Box]], page: Any, right_edge: float) -> List[Tuple[str, float, float, Box]]:
-    """The picture's reads, and after them each tag the file prints where the picture has no read of a tag."""
+def with_text(reads: Sequence[Tuple[str, float, float, Box]], page: Any, right_edge: float,
+              known: Iterable[str] = ()) -> List[Tuple[str, float, float, Box]]:
+    """The picture's reads, and after them each tag the file prints where the picture has no read of a tag. `known`: the tags
+    of the schedules."""
     out = list(reads)
-    marks = _tag_reads(reads)
-    for tag, b in printed(page, right_edge):
-        if any(_over(b, o) for _t, o in marks):
+    marks = [(str(r[0]).upper(), r[3]) for r in reads]
+    good = printed(page, right_edge)
+    real = _real(known, page)
+    for tag, b in good:
+        if any(_over(b, o) and _holds(t, plain_tag(tag), real) for t, o in marks):
             continue                            # read there already, as this tag or as another
         if _seen(page, b):
             out.append((tag, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b))
     return out
 
 
-def _tag_reads(reads: Sequence[Any]) -> List[Tuple[str, Box]]:
-    return [(str(r[0]).upper().replace(" ", ""), r[3]) for r in reads if re.search(r"[A-Z]{1,6}-?\d", str(r[0]).upper())]
+def _real(known: Iterable[str], page: Any) -> set:
+    """every tag there is: the schedules', and all the sheet's text holds"""
+    return {plain_tag(t) for t in known} | {plain_tag(t) for w in getattr(page, "directed_word_boxes", None) or [] for t in _TOKEN.findall(str(w[0]).upper())}
+
+
+def _misread(read: str, tag: str, real: set) -> bool:
+    """what the picture read on the printed `tag` is that tag misread: no tag there is, the same number, one letter off"""
+    from lib.plan_symbols import _edit
+    got = _tags_in(read)
+    cut = lambda t: re.match(r"([A-Z]+)(\d+)(.*)", t).groups()  # noqa: E731
+    (a, n, z) = cut(tag)
+    return bool(got) and not got & real and all(g[1] == n and _edit(g[0], a) + (g[2] != z) <= 1 for g in map(cut, got))
+
+
+def _holds(read: str, tag: str, real: set) -> bool:
+    """the picture's read `read` settles the place where `tag` is printed: it is that tag and no more than its rating, or it
+    holds another tag. One that runs the tag together with a room's name ("BEDROOM PTAC-7") is no label to the count."""
+    got = _tags_in(read)
+    if not got or _misread(read, tag, real):
+        return False
+    return got != {tag} or not re.search(r"[A-Z]{2}", plain_tag(read).replace(tag, "", 1))
 
 
 def _over(b: Box, o: Box) -> bool:
@@ -198,7 +222,7 @@ def _looks_like(page: Any, b: Box, known: Sequence[Box]) -> bool:
     return False
 
 
-def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]:
+def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[str] = ()) -> Dict[str, Any]:
     """What one sheet's text says about its tags, `reads` being the picture's own. {"blind": why no tag of the sheet is
     proven, "", "printed": {tag: [box]}, "bad": {tag: why}}, tags as plain_tag() writes them.
 
@@ -212,7 +236,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]
     bad: Dict[str, str] = {}
     fail = lambda t, why: bad.setdefault(plain_tag(t), why)  # noqa: E731
     marks = [(t, r[3]) for r in reads for t in [str(r[0]).upper()] if _tags_in(t)]
-    good = printed(page, right_edge)
+    good, real = printed(page, right_edge), _real(known, page)
     at = {b for _t, b in good}
     on: Dict[str, List[Box]] = {}
     every: List[Tuple[str, Box]] = []
@@ -228,7 +252,9 @@ def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]
     for t, b in good:
         k, h = plain_tag(t), _height(b)
         across = b[2] - b[0] >= b[3] - b[1]
-        said = [_tags_in(r) for r, o in marks if _over(b, o)]
+        said = [_tags_in(r) for r, o in marks if _over(b, o) and not _misread(r, k, real)]
+        if any(k in s for s in said):           # read there as itself: a scrap of it at the edge of a second look is no tag
+            said = [s for s in said if k in s or s & real]
         if any(s and k not in s for s in said):
             fail(k, "the picture reads another tag there")
             for s in said:
@@ -259,7 +285,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float) -> Dict[str, Any]
             fail(k, "it could not be seen for certain")
     for r, o in marks:
         for t in _tags_in(r):
-            if not any(k == t and _over(b, o) for k, b in every):
+            if not any((k == t or _misread(t, k, real)) and _over(b, o) for k, b in every):
                 fail(t, "it is drawn and not printed as text")
     blind = ""
     if on:
@@ -303,7 +329,7 @@ def prove(rows: Iterable[Dict[str, Any]], sheets: Dict[Any, Any]) -> None:
                     r["payload"]["tag_printed"] = True
 
 
-def on_sheet(reads: Any, page: Any, segs: Any) -> Any:
+def on_sheet(reads: Any, page: Any, segs: Any, known: Iterable[str] = ()) -> Any:
     """with_text() for a sheet of the pass, up to its title block as the picture reader is (plan_takeoff.sweep), and its
     census(). The picture reader's own labels stand whatever happens here: a sheet it could read is never lost to this."""
     if not getattr(page, "directed_word_boxes", None):
@@ -311,12 +337,12 @@ def on_sheet(reads: Any, page: Any, segs: Any) -> Any:
     try:
         from lib.plan_cells import title_block_edge
         edge = title_block_edge(segs, page.width, page.height)
-        out = Reads(with_text(list(reads or []), page, edge))
+        out = Reads(with_text(list(reads or []), page, edge, known))
     except Exception:
         logger.warning("the tags a sheet prints as text were not looked at", exc_info=True)
         return reads
     try:
-        out.census = census(list(reads or []), page, edge)
+        out.census = census(list(reads or []), page, edge, known)
     except Exception:
         logger.warning("whether a sheet's text proves its tags was not looked at", exc_info=True)
     return out
