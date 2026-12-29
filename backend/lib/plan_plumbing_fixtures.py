@@ -446,7 +446,7 @@ def _drawings_of(tags: List[Dict[str, Any]], titles: Sequence[Dict[str, Any]]) -
         tt = title_below(t["box"], titles)
         i = index[id(tt)] if tt is not None else -1
         d = got.setdefault(i, {"title": tt["title"] if tt else None, "levels": list(tt["levels"]) if tt else [],
-                               "marks": Counter(), "tags": []})
+                               "marks": Counter(), "tags": [], "at": (tt["cx"], tt["y"]) if tt else None})
         d["marks"][t["mark"]] += 1
         d["tags"].append(t)
     return got
@@ -738,10 +738,20 @@ def _by_level(drawings: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[str, An
     return out
 
 
+def _same_drawing(ds: Sequence[Dict[str, Any]], m: str, told: bool = False) -> bool:
+    """Several drawings of one floor print this mark at the same places. That they are one floor drawn again, and not two wings laid
+    out alike, takes more: a number from elsewhere that is the one drawing's (the riser diagrams, the rooms), or (`told`) titles
+    that say so (lib.plan_floor_once.same_ones)."""
+    from lib.plan_floor_once import same_ones, same_places
+    ps = [{"boxes": [t["box"] for t in d.get("tags") or [] if t["mark"] == m], "sheet_title": d.get("title"), "at": d.get("at")} for d in ds]
+    return all((same_ones if told else same_places)(ps[0], p) for p in ps[1:])
+
+
 def _level_counts(drawings: Sequence[Dict[str, Any]], marks: Iterable[str]) -> Dict[str, Dict[str, Any]]:
     """{level: {mark: {"n", "copies", "conflict", "drawings"}}}: the drawings that cover a level. A
     mark every covering drawing prints the same number of times is counted once (a floor drawn twice
-    under one title is not summed); a mark they print different numbers of is a conflict."""
+    under one title is not summed); a mark they print different numbers of is a conflict, and so is one they print as
+    often at other places ("apart"): two halves of a floor may have as many each (lib.plan_floor_once)."""
     out: Dict[str, Dict[str, Any]] = {}
     for lv, ds in _by_level(drawings).items():
         per: Dict[str, Any] = {}
@@ -749,7 +759,8 @@ def _level_counts(drawings: Sequence[Dict[str, Any]], marks: Iterable[str]) -> D
             ns = [d["marks"].get(m, 0) for d in ds]
             if not any(ns):
                 continue
-            per[m] = {"n": ns[0] if len(set(ns)) == 1 else None, "copies": len(ds), "conflict": len(set(ns)) > 1,
+            apart = len(ds) > 1 and len(set(ns)) == 1 and not _same_drawing(ds, m)
+            per[m] = {"n": ns[0] if len(set(ns)) == 1 and not apart else None, "copies": len(ds), "conflict": len(set(ns)) > 1 or apart, "apart": apart,
                       "ns": ns, "drawings": ds}
         out[lv] = per
     return out
@@ -1022,6 +1033,28 @@ def _other_rows(base, marks, risers, untold, every, read, missing) -> List[Dict[
     return out
 
 
+def _ask(lc, levels: Sequence[str], m: str) -> List[Dict[str, Any]]:
+    """Where the tags of a count nothing confirms are, plan by plan, so that a person can be shown them
+    (lib.plan_count_questions): [{the page, "levels", "boxes"}], or [] where one picture is not one floor's count: a floor
+    drawn more than once, or a sheet with several drawings (a person asked about "this plan" would look at all of them)."""
+    got: Dict[int, Dict[str, Any]] = {}
+    where = lambda d: (d["page"].get("file_id"), d["page"].get("page_number"))  # noqa: E731
+    on: Dict[tuple, set] = defaultdict(set)
+    for per in lc.values():
+        for c in per.values():
+            for d in c["drawings"]:
+                on[where(d)].add(id(d))
+    for lv in levels:
+        ds = lc[lv][m]["drawings"]
+        if len(ds) != 1 or len(on[where(ds[0])]) != 1:
+            return []
+        d = ds[0]
+        e = got.setdefault(id(d), {**_cite(d["page"]), "file_hash": d["page"].get("file_hash"), "sheet_title": d["page"].get("sheet_title"),
+                                   "levels": [], "boxes": [[round(v, 1) for v in t["box"]] for t in d["tags"] if t["mark"] == m]})
+        e["levels"].append(lv)
+    return list(got.values())
+
+
 def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> List[Dict[str, Any]]:
     """The rows of one fixture mark: one per level it is printed on, or one refusal for the mark."""
     room = (FIXTURES.get(m) or {}).get("rooms", "")
@@ -1039,18 +1072,21 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
         rs = {}
     conflict_why = None
     if any(lc[lv][m]["conflict"] for lv in levels):
-        bad = [lv for lv in levels if lc[lv][m]["conflict"]]
+        bad = [lv for lv in levels if lc[lv][m]["conflict"] and not lc[lv][m].get("apart")] or [lv for lv in levels if lc[lv][m]["conflict"]]
         conflict_why = (f"{_mark_said(m)}: the plans draw floor{'s' if len(bad) > 1 else ''} "
                         f"{', '.join(bad)} more than once under one title, with different numbers of {m} tags "
                         f"({'; '.join(f'{lv}: ' + ' vs '.join(map(str, lc[lv][m]['ns'])) for lv in bad)}), so which "
-                        "drawing is the floor is not said and no count is given")
+                        "drawing is the floor is not said and no count is given") if not lc[bad[0]][m].get("apart") else (
+            f"{_mark_said(m)}: the plans draw {floors_words(bad)} more than once and do not show the {m} tags at the same places, "
+            "so whether they are the same ones is not said and no count is given")
     elif rs and (len(set(rs.values())) > 1 or set(rs.values()) != {plan_total}):
         conflict_why = (f"{_mark_said(m)}: the plans show {_n(plan_total, m + ' tag')} in all, but {_riser_words(rs)}: "
                         "they disagree, so no count is given")
     places_all = _places_of([d for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)])
     if conflict_why:
         return [dict(base, scope="building", status="refused", mark=m, item=item, level=None, refused=conflict_why,
-                     places=places_all, check="", evidence={"plan_total": plan_total, "risers": rs})]
+                     places=places_all, check="", evidence={"plan_total": plan_total, "risers": rs, **(
+                         {"ask": _ask(lc, levels, m), "against": _riser_words(rs)} if rs and all(lc[lv][m]["n"] is not None for lv in levels) else {})})]
     rows: List[Dict[str, Any]] = []
     unconfirmed: List[Tuple[str, int, Optional[str]]] = []
     lab = (labels.get(room) or {}) if room else {}
@@ -1113,7 +1149,8 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
                                           + ". No count is given")))
                 return rows
             rows.append(dict(base, scope="building", status="refused", mark=m, item=item, level=None, places=places_all,
-                             check="", evidence={"plan_total": plan_total, "labels": {k: v["n"] for k, v in lab.items()}},
+                             check="", evidence={"plan_total": plan_total, "labels": {k: v["n"] for k, v in lab.items()},
+                                                 "ask": _ask(lc, levels, m), "against": _labels_differ(unconfirmed, room)},
                              refused=(f"{_mark_said(m)}: the plans ({sheets_txt}) show {_n(plan_total, m + ' tag')} in all"
                                       f"{typical_txt}, but nothing confirms it - {'; '.join(bits)}"
                                       + ("" if rs else f"; no riser diagram prints {m}" if not untold.get(m) else
@@ -1126,6 +1163,7 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
                        else "no riser diagram or room label of the set backs the count")
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv,
                                  level_name=level_name(lv), count=None, places=places_all, check="",
+                                 evidence={"ask": _ask(lc, [lv], m), "against": _labels_differ([(lv, n, lab_n)], room)},
                                  refused=f"{_mark_said(m)} on {floors_words([lv])}: "
                                          f"{n} tags, but {why}, so no count is given"))
     for x in missing if any(r["status"] == "counted" for r in rows) else ():
@@ -1134,6 +1172,16 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
                          level_name=level_name(x["level"]) if x["level"] else None, count=None, places=[_cite(x["page"])] if x["page"] else places_all,
                          check="", refused=f"{_mark_said(m)}{on}: {x['why']}, so nothing is counted there and the building has no total"))
     return rows
+
+
+def _labels_differ(unconfirmed: Sequence[Tuple[str, int, Optional[int]]], room: str) -> str:
+    """"the architect's plans print 18 KITCHEN labels on floor 2 and 14 on floor 3", "" where they print none"""
+    groups: Dict[int, List[str]] = defaultdict(list)
+    for lv, _n_, lab_n in unconfirmed:
+        if lab_n is not None:
+            groups[lab_n].append(lv)
+    said = [f"{k}{f' {room} labels' if i == 0 else ''} on {floors_words(lvs)}" for i, (k, lvs) in enumerate(groups.items())]
+    return f"the architect's plans print {', '.join(said)}" if said else ""
 
 
 def _mark_said(m: str) -> str:
@@ -1168,7 +1216,8 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
         ds = by_lv[lv]
         d = ds[0]
         cfrd, od = d["marks"].get("CFRD", 0) + d["marks"].get("RD", 0), d["marks"].get("OD", 0)
-        same = all([x["marks"].get(m, 0) for x in ds] == [ds[0]["marks"].get(m, 0)] * len(ds) for m in marks)
+        same = all([x["marks"].get(m, 0) for x in ds] == [ds[0]["marks"].get(m, 0)] * len(ds) and _same_drawing(ds, m, told=True)
+                   for m in marks if any(x["marks"].get(m) for x in ds))
         sym = drain_symbols(pages[id(d["page"])], d)
         shown[lv] = {"sym": sym, "cfrd": cfrd, "od": od, "same": same,
                      "ok": same and sym["orphan_tags"] == 0 and sym["symbols"] == max(cfrd, od)}
@@ -1197,7 +1246,9 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
                 sym = sh["sym"]
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv, level_name=level_name(lv),
                                  count=None, places=_places_of(ds), check="",
-                                 refused=_drain_mismatch_reason(where_the, sh["cfrd"], sh["od"], sym)))
+                                 refused=_drain_mismatch_reason(where_the, sh["cfrd"], sh["od"], sym) if sh["same"] or len(ds) < 2 else
+                                 f"Roof drains: the plans draw {where} more than once, and whether they show the same drains or two parts of it "
+                                 "is not said, so no count is given"))
                 continue
             typical = len(d["levels"]) > 1
             parts = ["counted from the printed drain tags (a roof drain and its overflow drain are tagged beside one "
@@ -1224,9 +1275,16 @@ def _heater_rows(base, sched, sched_page, all_d, read, missing=()) -> List[Dict[
             ([_cite(sched_page)] if sched_page else [])
         total = sum((lc[lv][m]["n"] or 0) for lv in levels)
         if any(lc[lv][m]["conflict"] for lv in levels):
+            apart = all(lc[lv][m].get("apart") for lv in levels if lc[lv][m]["conflict"])
             rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
-                             refused=f"{tag}: the plans draw a floor more than once with different numbers of {tag} tags, so no "
-                                     "count is given"))
+                             refused=f"{tag}: the plans draw a floor more than once "
+                                     + (f"and do not show the {tag} tags at the same places" if apart else f"with different numbers of {tag} tags")
+                                     + ", so no count is given"))
+            continue
+        if any(lc[lv][m]["copies"] > 1 and not _same_drawing(lc[lv][m]["drawings"], m, told=True) for lv in levels):
+            rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
+                             refused=f"{tag}: the plans draw a floor more than once, and whether they show the same ones or two parts of it is not said, "
+                                     f"so no count is given{f'. The {table} says {qty}' if qty is not None else ''}"))
             continue
         said = (sched.get("twice") or {}).get(tag)
         if said:

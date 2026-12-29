@@ -172,8 +172,9 @@ def test_a_name_that_is_no_room_is_never_a_room_area():
 
 
 def test_a_label_whose_name_line_runs_into_a_dimension_is_refused_by_name_not_cut_short():
-    """Same rule as _name_above (#1088): never a shortened name."""
-    boxes = _label("STAIRS", "53SF", 300, 300) + _words("17'-4\"", 262, 300)
+    """Same rule as _name_above (#1088): never a shortened name. (A dimension printed OVER a whole room name is told apart:
+    test_a_dimension_across_a_room_name_is_no_part_of_it.)"""
+    boxes = _label("STAIRS", "53SF", 300, 300) + _words("17'-4\"", 252, 300)
     got = _rows(boxes)
     assert [(r["name"], r["printed"], r["status"]) for r in got] == [("(label not read whole)", 53.0, "refused")]
     assert "not read whole" in got[0]["why"]

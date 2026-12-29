@@ -180,10 +180,11 @@ export function makeWalker(world, { calm = false } = {}) {
   const steppedOn = (wx, wz) => {
     const l = Math.hypot(wx, wz);
     if (l < 0.3) return false;
+    const reach = at.hit === 3 ? 3 : BODY_FT + 0.75;          // pressed against a stair already: the one that starts here may lie a tread or two behind the edge of another
     for (const m of floor().mouths) {
       const bx = m.x - me.x; const bz = m.z - me.z;
       const ahead = bx * m.ix + bz * m.iz; const side = Math.abs(bx * m.iz - bz * m.ix);
-      if (ahead < -0.2 || ahead > BODY_FT + 0.75 || side > m.half) continue;
+      if (ahead < -0.2 || ahead > reach || side > m.half) continue;
       if ((wx * m.ix + wz * m.iz) / l < 0.5) continue;
       board(m.stair, m.end === 0, 0);
       return true;

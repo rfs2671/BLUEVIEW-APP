@@ -65,6 +65,7 @@ import numpy as np
 
 from lib import plan_parts as PARTS
 from lib import plan_scale
+from lib import plan_stair_direction
 
 log = logging.getLogger(__name__)
 
@@ -1448,7 +1449,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                     max(q[2] for q in rects), max(q[3] for q in rects)),
                                       outline=rects, treads=treads, n_lines=len(treads),
                                       spacing_in=[f.get("spacing_in") for f in p.get("flights") or []],
-                                      direction=p.get("direction"), labels=p.get("labels") or []))
+                                      direction=p.get("direction"), labels=plan_stair_direction.placed(p.get("labels"), dx, dy)))
                 else:
                     at = p.get("at") or [0.0, 0.0]
                     x, y = at[0] - dx, at[1] - dy
@@ -1561,6 +1562,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 tread_lines=n_ln, read_text=(
                     f"outline" + (f" and {n_ln} tread lines" if n_ln else "") + f" read on {src['sheet']}"
                     + (f"; same stair on {other['sheet']}" if other["sheet"] != src["sheet"] else "")))
+            up = plan_stair_direction.goes_up(lo_c, hi_c)
+            extra["way_up_from"] = up["why"]
+            if up["up"]:        # where on the stair, which way it climbs there (feet, as the file has them), and 0 the first flight, 1 the last
+                extra["way_up"] = [[round((q["x"] - x_min) / ppf, 2), round((q["y"] - y_max) / ppf, 2), q["dx"], q["dy"], q["end"]] for q in up["up"]]
             elements.append({
                 "row": lo_c["row"], "kind": "stair",
                 "shapes": [("prism", [(q[0], q[1]), (q[2], q[1]), (q[2], q[3]), (q[0], q[3])]) for q in src["outline"]],

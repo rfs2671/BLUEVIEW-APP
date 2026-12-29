@@ -51,6 +51,7 @@ from typing import (Any, Collection, Dict, Iterable, List, NamedTuple,
 
 from lib import plan_areas as _areas
 from lib import plan_dimensions as _dims
+from lib import plan_floor_once
 from lib import plan_floor_to_floor as _f2f
 from lib import plan_schedule_marks as _psm
 from lib import plan_sources as _PS
@@ -2048,6 +2049,8 @@ class GlyphFamily(NamedTuple):
     #: a plan-only family (lib.plan_only): what the set says about it, from
     #: its census - None for a schedule's family
     plan_only: Optional[Dict[str, Any]] = None
+    #: located rows of sheets that show a floor's own ones once more (lib.plan_floor_once): in no count
+    again: Sequence[Dict[str, Any]] = ()
 
 
 class GlyphBook(NamedTuple):
@@ -2149,8 +2152,9 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         po = c.get("plan_only") if isinstance(c.get("plan_only"), dict) else None
         if po is not None and why is None:
             why = _plan_only_why(mine, po)
+        located, again = _each_floor_once(located)
         families[name] = GlyphFamily(name, tags, located, why,
-                                     dict(c.get("qty") or {}), po)
+                                     dict(c.get("qty") or {}), po, again)
 
     levels: Dict[str, set] = {}
     titles: Dict[str, str] = {}
@@ -2520,6 +2524,26 @@ def _building_refused(book: GlyphBook) -> bool:
             or bool(book.invariant) or (bool(book.questions) and book.reading is None))
 
 
+def _each_floor_once(located: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(the located rows to count, those of a sheet that shows the same ones of a mark on the same floor again)"""
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    for r in located:
+        if r.get("glyph_status") == _tally.RESOLVED and _question_of(r) is None:
+            by.setdefault(str(r.get("label")), []).append(r)
+    again = [r for rs in by.values() for r in plan_floor_once.split(rs)[1]]
+    gone = {id(r) for r in again}
+    return [r for r in located if id(r) not in gone] if gone else located, again
+
+
+def _not_once(fam: GlyphFamily, tags: Sequence[str]) -> Tuple[str, set]:
+    """(why the building's sum of one of these tags is no count: a floor stands on two sheets of it; the sheets), or ("", none)"""
+    for t in tags:
+        why, on = plan_floor_once.not_once(_resolved(fam, [t]))
+        if why:
+            return why, on
+    return "", set()
+
+
 def _resolved(fam: GlyphFamily, tags: Sequence[str]) -> List[Dict[str, Any]]:
     return [r for r in fam.rows
             if r.get("glyph_status") == _tally.RESOLVED and r.get("label") in tags]
@@ -2554,12 +2578,14 @@ def _floor_count(book: GlyphBook, fam: GlyphFamily, tags: Sequence[str],
     if book.opening and any(_unread(r) and _row_floor(r) == k for r in fam.rows) and not _open(
             [r for r in fam.rows if _row_floor(r) == k], tags, "open"):
         return None                     # a tag or symbol there named nothing, and nothing says the count is "at least"
-    n = sum(1 for r in _resolved(fam, tags) if _row_floor(r) == k)
-    return n or None                    # zero rows never binds
+    here = [r for r in _resolved(fam, tags) if _row_floor(r) == k]
+    if here and any({plan_floor_once._row_page(r) for r in here} & _not_once(fam, [t])[1] for t in tags):
+        return None                     # this floor stands on another sheet too, and the two do not show the same ones
+    return len(here) or None            # zero rows never binds
 
 
 def _qty_check(fam: GlyphFamily, tags: Sequence[str], n: int) -> Tuple[str, Optional[int]]:
-    """("agrees" | "disagrees" | "unreadable" | "no_column", the QTY sum).
+    """("agrees" | "disagrees" | "twice" | "unreadable" | "no_column", the QTY sum).
 
     THE SCHEDULE'S QTY IS THE STRONGEST CROSS-CHECK THERE IS (operator,
     2026-10-07): on 588 Boyland the located building totals of PTAC-1/2/3,
@@ -2569,6 +2595,7 @@ def _qty_check(fam: GlyphFamily, tags: Sequence[str], n: int) -> Tuple[str, Opti
     readings, 6 and 9) is not a disagreement; the total stands, unchecked."""
     if not fam.qty or not all(t in fam.qty for t in tags):
         return "no_column", None
+    # A SUM THAT HOLDS A FLOOR TWICE IS NO COUNT, and that it is the schedule's number confirms nothing ("twice")
     vals = []
     for t in tags:
         v = fam.qty[t]
@@ -2576,6 +2603,8 @@ def _qty_check(fam: GlyphFamily, tags: Sequence[str], n: int) -> Tuple[str, Opti
             return "unreadable", None
         vals.append(int(v))
     total = sum(vals)
+    if n and _not_once(fam, tags)[0]:
+        return "twice", total
     if n < total and any((r.get("payload") or {}).get("held_any") for r in _resolved(fam, tags)):
         return "short", total           # the doors proven are fewer, and the count is said as "at least"
     return ("agrees" if total == n else "disagrees"), total
@@ -2632,7 +2661,7 @@ def _qty_in_clause(clause: str, book: GlyphBook) -> Tuple[set, set]:
             if n_t == 0:
                 if building and own_noun:
                     add.add(q)
-            elif not fam.why and not _building_refused(book) and int(q) != n_t:
+            elif not fam.why and not _building_refused(book) and (int(q) != n_t or _not_once(fam, [t])[0]):
                 drop.add(q)
     return add, drop
 
@@ -2650,7 +2679,7 @@ def _building_count(book: GlyphBook, fam: GlyphFamily,
     n = _resolved_n(fam, tags)
     if not n:
         return None
-    if _qty_check(fam, tags, n)[0] == "disagrees":
+    if _qty_check(fam, tags, n)[0] == "disagrees" or _not_once(fam, tags)[0]:
         return None
     return n
 
@@ -3418,7 +3447,10 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
         for t in fam.tags:
             n_t = _resolved_n(fam, [t])
             st, q = _qty_check(fam, [t], n_t)
-            if st == "disagrees" and n_t == 0:
+            if n_t and _not_once(fam, [t])[0]:
+                disagree = True
+                parts.append(f"{t}: {_not_once(fam, [t])[0]}; state no total of them")
+            elif st == "disagrees" and n_t == 0:
                 # ruling (a): none located - the schedule's figure stands
                 parts.append(f"{t}: the schedule prints QTY {q}; its symbols were "
                              f"not located")
@@ -3779,7 +3811,8 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
 def _reading_count(b: GlyphBook, fam: GlyphFamily, tags: Sequence[str]) -> Optional[int]:
     """One reading's building count - 0 included - or None when it cannot
     be counted (a page it counts was not read)."""
-    if fam.why or _building_refused(b) or any(_unread(r) for r in fam.rows):
+    if fam.why or _building_refused(b) or any(_unread(r) for r in fam.rows) \
+            or _not_once(fam, tags)[0]:
         return None
     return _resolved_n(fam, tags)
 

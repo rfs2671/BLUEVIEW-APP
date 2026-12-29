@@ -8,6 +8,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
+from lib import plan_sleeve_spread as SP
 
 DRAFT = H.DRAFT
 
@@ -22,10 +23,13 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
     red, head, thin = PatternFill("solid", fgColor="CC0D14"), PatternFill("solid", fgColor="E4E8EC"), Side(style="thin", color="D0D4D8")
     wb.properties.title, wb.properties.subject, wb.properties.creator = "Sleeve schedule", DRAFT, "LeveLog"
 
+    moved = any(SP.done(d) for d in docs)
+    mark = f" SUGGESTED SPREAD of riser pipes: places marked as moved are {SP.MARK}." if moved else ""
+
     def sheet(name: str, columns: List[Tuple[str, int]], rows: List[Sequence[Any]], why_red=lambda row: ()):
         ws = wb.create_sheet(name)
         n = len(columns)
-        for r, (t, font) in enumerate(((f"{DRAFT}. Do not build from this list.", Font(bold=True, color="FFFFFF", size=14)),
+        for r, (t, font) in enumerate(((f"{DRAFT}. Do not build from this list.{mark}", Font(bold=True, color="FFFFFF", size=14)),
                                        (f"{meta.get('project') or 'Project'}    {name}    {meta.get('date') or ''}", Font(bold=True, size=12))), 1):
             ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=n)
             c = ws.cell(r, 1, _safe(t))
@@ -64,9 +68,13 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
                          H.dim_words(x, s["tolerance_in"], datum) or "no dimension", H.dim_words(y, s["tolerance_in"], datum) or "no dimension",
                          s["pipe_size"].get("inches"), s["hole"].get("d_in"), _in(x, s), _in(y, s), round(s["tolerance_in"], 2), H.KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]),
                          ", ".join(map(str, s["trouble"])), "; ".join(s.get("confirm") or ()), H.size_from(s) or ""])
+            if moved:                                        # what was moved, and the place the plan draws: the record
+                p = (s.get("plan_dims") or {}) if s.get("moved") else dims
+                rows[-1] += [f"{s['moved']['text']}, {SP.MARK}" if s.get("moved") else "as on the plan", s["moved"]["in"] if s.get("moved") else None,
+                             *(H.dim_words(p.get(k), s["tolerance_in"], datum) or "no dimension" for k in "xy")]
     sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26),
-                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70), ("Pipe size from", 60)],
-          rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v])
+                      ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70), ("Pipe size from", 60)] + ([("Moved from the plan", 34), ("Moved, inches", 10), ("On the plan: across, to the centre", 26), ("On the plan: up, to the centre", 26)] if moved else []),
+          rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v] + ([18] if moved and r[18] is not None else []))
     if any(d.get("duct_info") for d in docs):
         sheet("Ducts and risers", [("Floor", 14), ("No.", 7), ("What", 22), ("Riser", 12), ("Its size", 14), ("Hole", 16), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Across, inches", 13), ("Up, inches", 13),
                                    ("Read to within, inches", 13), ("Known from", 13), ("How its place is known", 60), ("Engineer must decide, line", 16), ("To confirm", 90)],

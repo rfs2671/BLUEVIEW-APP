@@ -138,6 +138,40 @@ export function ruleLine(rule) {
   return `Hole size: the pipe size plus ${inchWords(rule.add_in)}, up to the next standard hole.${by}${Number(rule.add_in) === Number(rule.suggested_add_in) ? " It is the app's suggestion, not the engineer's." : ''}`;
 }
 
+// ── the pipes of a riser that stand too near one another ─────────────────────
+export const SPREAD_MARK = 'SUGGESTED, NOT ON THE PLANS';
+/** What a question about the whole set is about, for the line that says which answers are waited for. */
+const HELPS = {
+  hole_rule: 'how much larger than the pipe the hole is',
+  riser_corner: 'the size in the corner between a riser and its branch',
+  row_order: 'whether the pipes stand in the order of the note',
+  row_pattern: 'whether the pipes of the other risers stand the same way',
+};
+/** "Answer this first: ..." : the open questions that can give the missing sizes, each with the floor that asks it; '' when there is none. */
+export function helpsLine(helps) {
+  const w = (helps || []).filter((h) => HELPS[h.id]).map((h) => `${HELPS[h.id]}${h.floor ? ` (asked on the ${h.floor})` : ''}`);
+  if (!w.length) return '';
+  return `${w.length === 1 ? 'The answer to this question' : 'The answers to these questions'} can give the missing sizes, and then the app can try: ${w.join('; ')}.`;
+}
+/** The box with the button: null when there is nothing to spread, or no hole has a size yet. { title, text, button, on } */
+export function spreadBox(data) {
+  const s = data && data.spread;
+  if (!s || !s.risers || (data.rule && data.rule.needed && !s.on)) return null;
+  const gap = inchWords(s.gap_in);
+  const at = `${n(s.risers, 'riser')} on ${n(s.floors, 'floor')}`;
+  if (!s.on && !s.sleeves) {
+    return { on: false, title: 'Pipes drawn too close together', button: '',
+      text: `At ${at} the plans draw the pipes closer than their holes fit. The app cannot show them moved apart yet: at each of them a pipe has no size, or there is no room. ${helpsLine(s.helps)}`.trim() };
+  }
+  if (!s.on) {
+    return { on: false, title: 'Pipes drawn too close together', button: 'Show a suggested spread',
+      text: `At ${at} the plans draw the pipes closer than their holes fit. The app can show them moved apart along their row, with ${gap} between the holes${s.left ? `, at ${s.risers - s.left} of them` : ''}. That is a suggestion for the engineer, not what the plans say. You can turn it off again.` };
+  }
+  const left = s.left ? ` ${s.left === 1 ? '1 riser is' : `${s.left} risers are`} left as the plans draw them, because they do not fit: the list for the engineer says why.` : '';
+  return { on: true, title: SPREAD_MARK, button: 'Go back to the places on the plans',
+    text: `${s.sleeves ? `${s.sleeves === 1 ? '1 sleeve is' : `${s.sleeves} sleeves are`} moved apart along their row, with ${gap} between the holes. The grey broken rings are where the plans draw them.` : 'No riser could be moved apart.'}${left} An engineer still decides.` };
+}
+
 // ── the questions ────────────────────────────────────────────────────────────
 /** Picked numbers -> what is sent: the ids, or 'all' / 'none'. */
 export function endsAnswer(choices, picked) {

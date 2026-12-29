@@ -113,6 +113,8 @@ class Takeoff(NamedTuple):
     deck: Any = None
     #: lib.plan_design_sheets.sheets: the set's interior design sheets, () when it has none (None: nobody looked)
     design: Any = None
+    #: lib.plan_takeoff_pipes.of_tracks: the plumber's risers of each set, plans beside riser diagrams; () when no reading holds them
+    pipes: Sequence[Dict[str, Any]] = ()
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -492,7 +494,7 @@ def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tag
     unread = [r for r in fam.rows if S._unread(r) and S._row_floor(r) == k] if book.opening else []
     if unread:
         return _no_tag_why(unread, tag, tagged) or "a tag or symbol on this floor could not be read"
-    return "nothing located"
+    return (S._not_once(fam, [tag])[0] if tag and tagged else "") or "nothing located"
 
 
 def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
@@ -515,7 +517,10 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
     if not n:
         q = fam.qty.get(tags[0]) if len(tags) == 1 else None
         return ("nothing located" + (f"; the schedule prints QTY {q}" if q else ""))
+    twice = S._not_once(fam, tags)[0]
     st, q = S._qty_check(fam, tags, n)
+    if twice:
+        return twice + (f". The schedule says {q}" if q is not None else "")
     if st == "disagrees":
         return (f"{n} located against the schedule's QTY {q}: they disagree, "
                 "so neither is stated")
@@ -1663,7 +1668,8 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = (),
           column_answers: Optional[Dict[str, Dict[str, Any]]] = None,
           project_id: Any = "", layer_answers: Optional[Dict[str, Dict[str, Any]]] = None,
-          wall_result: Optional[Dict[str, Any]] = None, design: Any = None) -> Takeoff:
+          wall_result: Optional[Dict[str, Any]] = None, design: Any = None,
+          risers: Optional[Dict[str, Any]] = None) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -1673,7 +1679,9 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
     `stack_rows`, `structure_rows`: the stored rows of the wall, plumbing
     stack and structure passes, put to lib.plan_takeoff_trades' written
     standard (no sentence the chat gate reads exists for them); the door and
-    window symbols in `records` place the openings on the walls.
+    window symbols in `records` place the openings on the walls. `risers`:
+    {"by_track": {track: lib.plan_takeoff_pipes.read}, "heights"}: a set that has
+    them says its pipes by riser, and no longer tag by tag.
     """
     records = list(records or [])
     sources = dict(sources or {})
@@ -1721,22 +1729,30 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
         _light_fixture_lines(ctx, light_rows)
     if plumbing_rows:
         _plumbing_lines(ctx, plumbing_rows)
-    trades = None
+    trades, pipes = None, []
+    if risers and stack_rows:
+        from lib import plan_takeoff_pipes as _pipes
+        pipes = _pipes.of_tracks(risers.get("by_track"), risers["heights"], stack_rows, sources)
     if wall_rows or stack_rows or structure_rows:
         from lib import plan_takeoff_trades as _tt
         from lib import plan_project_settings as _pps
         openings = [r for r in records if r.get("record_type") == "glyph"
                     and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"]
-        trades = _tt.build(wall_rows=wall_rows, opening_rows=openings, stack_rows=stack_rows,
+        by_riser = {p["track"] for p in pipes}
+        trades = _tt.build(wall_rows=wall_rows, opening_rows=openings,
+                           stack_rows=[r for r in stack_rows if str(r.get("track") or "filed") not in by_riser] if pipes else stack_rows,
                            structure_rows=structure_rows, sources=sources,
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
                            schedules=schedules, deck_height=deck_height, column_answers=column_answers,
                            project_id=project_id, layer_answers=layer_answers, wall_result=wall_result)
+        for p in pipes:
+            for held, more in zip((trades.lines, trades.refused, trades.totals), _pipes.lines(p["got"], p["heights"], p["label"])):
+                held.extend(more)
     from lib import plan_schedule_exact as _pse
     ctx.out[:] = _pse.by_type(ctx.out, records, {t: ob.labels.get(t) or S._FILED_LABEL for t in [*ob.tracks, *ob.labels]}, DOORS_WINDOWS)
     from lib import plan_project_settings as _pps2
     return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()), wall_result,
-                   deck_height, design)
+                   deck_height, design, tuple(pipes))
 
 
 # ── the workbook ───────────────────────────────────────────────────────────

@@ -137,6 +137,8 @@ export const isWaiting = (state) => state === 'needs_prepare' || state === 'prep
 
 /** One list from those the server keeps. `got`: one entry for each of QUESTION_LISTS, null for one that did not come, whatever the reason. One
  * that failed never hides the others: what came of it before is kept (`unchecked`), and one that never came is said (`lost`).
+ * The room questions come in the reading of the layers and can fail alone (`part_unread`), the count questions in that of the columns
+ * (`unchecked`; `coming`: not built yet): the same holds for them.
  * `was`: the list on the screen, or null. */
 export function mergeLists(was, got) {
   const old = (name) => ((was && was.questions) || []).filter((q) => partOf(q) === name);
@@ -151,19 +153,40 @@ export function mergeLists(was, got) {
   const spot = part('spot', { state: w.spot_state, questions: old('spot'), summary: w.summary, progress: w.progress, problem: w.problem, not_counted: w.not_counted, answered: w.answered,
     answered_sizes: w.answered_sizes, sizes_left_out: w.sizes_left_out }) || { state: 'none', questions: [], summary: {} };
   const deck = part('deck', { questions: old('deck'), no_slab: w.deck_no_slab });
-  const [columns, layers, walls] = ['columns', 'layers', 'walls'].map((name) => part(name, { questions: old(name) }));
+  const read = (name) => part(name, { questions: old(name) });
+  // questions that come in another list and can fail alone: those of before stay, and it is said
+  const inside = (name, whole, own, is) => {
+    if (!got[name] || !partMissing(name, got)) { if (got[name]) came[own] = true; return whole; }
+    const kept = old(name).filter(is).filter((q) => !(whole.questions || []).some((x) => x.id === q.id));
+    if (!got[name].coming || got[name].unchecked) { if (came[own] || kept.length) unchecked = true; else lost = true; }
+    return { ...whole, questions: [...(whole.questions || []), ...kept] };
+  };
+  const columns = inside('columns', read('columns'), 'counts', isCountQuestion);
+  const layers = inside('layers', read('layers'), 'rooms', isRoomQuestion);
+  const walls = read('walls');
   return { ...mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), columns), layers), walls), spot_state: spot.state, came, lost, unchecked };
 }
 
+/** The list came without the questions that can fail alone: the rooms' in the layers, the counts' in the columns. */
+const partMissing = (name, got) => !!got[name] && !!(name === 'layers' ? got[name].part_unread : name === 'columns' && (got[name].unchecked || got[name].coming));
+
+/** The server's own reason for a part that did not come, '' when all of it did. */
+export const missingWhy = (got) => (got.layers && got.layers.part_unread) || (got.columns && got.columns.unchecked) || '';
+
 /** Whether the server said something about question `q` in what it sent (see mergeLists). */
-export const wasRead = (q, got) => !!got[partOf(q)];
+export const wasRead = (q, got) => !!got[partOf(q)] && !((isRoomQuestion(q) || isCountQuestion(q)) && partMissing(partOf(q), got));
+
+const asSentence = (t) => `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? '' : '.'}`;
 
 /** The end screen when a part of the questions did not come: never "All done" or "Nothing to ask" over questions nobody saw.
  * `lost`: there is a part the person never saw; else the app could not look if there is more. `why`: the server's own reason. */
 export const notAllWords = (lost, why) => ({
   title: lost ? 'Some questions did not open.' : 'The app could not look for more questions.',
-  body: `${why || 'Try again in a moment.'} Your saved answers are safe.`,
+  body: `${asSentence(why || 'Try again in a moment.')} Your saved answers are safe.`,
 });
+
+/** A list that said `coming` is asked for again this often, and this many times at most: then the app says it could not look. */
+export const COMING_MS = 5000, COMING_ASKS = 24;
 
 /** While the list is read again after the last answer: a No can bring a new question, and tags come about ten at a time. */
 export const LOOKING = { title: 'Looking for more questions', body: 'This can take a moment. You can leave this page.' };
@@ -208,17 +231,18 @@ export function bannerFor(spot, deck, more) {
   const openIn = (list) => ((list && list.questions) || []).filter((q) => !q.answer).length;
   const lists = more || {};
   const tags = spot && spot.state === 'ready' ? Number(spot.summary && spot.summary.open) || 0 : 0;
-  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns), openIn(lists.layers) + openIn(lists.walls)];
+  const counts = openIn({ questions: ((lists.columns && lists.columns.questions) || []).filter(isCountQuestion) });
+  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns) - counts, openIn(lists.layers) + openIn(lists.walls)];
   const n = noSlabRows(mergeDeck(null, deck)).length;
   const floors = n ? { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
     small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' } : null;
-  const open = tags + heights + columns + sides;
+  const open = tags + heights + columns + counts + sides;
   const tagWords = bannerWords(spot);
   const ask = (words) => ({ words, small, button: 'Answer the questions', primary: true, also: floors });
   if (tagWords && tags === open) return ask(tagWords);             // tags only, or their pictures are still to be made
   if (open) {
-    const about = heights === open ? ' about wall heights' : columns + sides === open
-      ? ` about ${[sides && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}` : ' to answer';
+    const about = heights === open ? ' about wall heights' : columns + counts + sides === open
+      ? ` about ${nameList([sides && 'walls', columns && 'columns', counts && 'counts'].filter(Boolean))}` : ' to answer';
     return ask(`${open} quick question${open === 1 ? '' : 's'}${about}`);
   }
   const done = answeredRows(mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), lists.columns), lists.layers), lists.walls));
@@ -361,12 +385,16 @@ export function mergeWalls(spot, walls) {
 }
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
-export const isColumnQuestion = (q) => !!q && q.kind === 'column_confirm';
+// ... and "Does every one have a ring?" (backend lib/plan_count_questions.py), which comes in the same list and by the same routes
+export const isCountQuestion = (q) => !!q && q.kind === 'count_ringed';
+export const isColumnQuestion = (q) => !!q && (q.kind === 'column_confirm' || isCountQuestion(q));
 
 /** The list with the column questions after it. They are yes / no questions like the others and count among them
  * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
 export function mergeColumns(spot, cols) {
   const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
+  // the server is still putting some of these together: they are asked for again, and no end is said meanwhile
+  if (cols && cols.coming) return mergeColumns({ ...(spot || { state: 'none', questions: [], summary: {} }), coming: true }, { questions: c });
   if (!c.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const state = mergedState(base.state);
@@ -380,6 +408,15 @@ export const COLUMN_ANSWER_NOTES = {
   not_sure: 'Not sure: the column count of this floor stays unconfirmed. It is asked again later.',
 };
 
+/** The same, for a question about rings. */
+export const COUNT_ANSWER_NOTES = {
+  yes: 'Yes: the rings are the number for this plan.',
+  no: 'No: no number is given for this plan. Count it by hand, or answer No again and tap what is wrong.',
+  not_sure: 'Not sure: no number is given for this plan. It is asked again later.',
+};
+/** After the places were sent: the same plan is asked about once more. */
+export const RINGS_CHANGED = 'Saved. Look at the rings once more.';
+
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
 // differently, a stud with no width, walls drawn off their legend's thickness
@@ -387,13 +424,17 @@ export const COLUMN_ANSWER_NOTES = {
 // thickness (q.choices, pre-filled when there is one: q.prefill), or "None of these, or not all one type" (no), or "Not sure"
 // and a tag whose leader ends where walls meet: the wall it names is PICKED from the walls it reaches (kind 'tag_wall')
 // and a wall between two walls tagged differently past doors or windows: its type is PICKED (kind 'wall_between_types')
+// and a printed room area nobody could name, or that the plan and the apartment table give two figures for: the room, or the
+// figure, is PICKED (kinds 'room_name' and 'room_area', backend lib/plan_room_questions.py)
+export const ROOM_KINDS = ['room_name', 'room_area'];
 export const LAYER_KINDS = ['layer_confirm', 'legend_conflict', 'stud_width', 'legend_mismatch', 'wall_thickness', 'tag_wall',
-  'wall_between_types'];
+  'wall_between_types', ...ROOM_KINDS];
+export const isRoomQuestion = (q) => !!q && ROOM_KINDS.includes(q.kind);
 export const isLayerQuestion = (q) => !!q && LAYER_KINDS.includes(q.kind);
 export const isThicknessQuestion = (q) => !!q && q.kind === 'wall_thickness';
 /** A question answered by picking one of its choices (a type for a thickness, a wall for a tag). */
 export const isPickQuestion = (q) => !!q && (q.kind === 'wall_thickness' || q.kind === 'tag_wall'
-  || q.kind === 'wall_between_types');
+  || q.kind === 'wall_between_types' || isRoomQuestion(q));
 /** The choices of a thickness question in the order shown: the pre-filled one first. */
 export function thicknessChoices(q) {
   const cs = (q && Array.isArray(q.choices)) ? q.choices : [];
@@ -442,7 +483,13 @@ export const WALL_ANSWER_NOTES = {
 };
 
 /** Zoom steps for the big picture: times the width of the screen. */
-export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
+export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8, 12];
+/** A ring a person is to tap is at least this wide on the screen when the tap picture opens. */
+export const RING_PX = 36;
+/** How much bigger the tap picture opens: `least`, or the first level at which its smallest ring (`share` of the picture's
+ * width) is RING_PX in a box `w` wide. */
+export const tapZoom = (least, w, share) => (!least || !share || !w ? least
+  : ZOOM_LEVELS.find((z) => z >= least && w * z * share >= RING_PX) || ZOOM_LEVELS[ZOOM_LEVELS.length - 1]);
 // A short, wide window (a phone on its side, a zoomed laptop page): the picture goes beside the question. Under 480 wide it is a phone
 // held upright whose keyboard took the rest.
 export const lowWindow = (w, h) => w >= 480 && w > h && h < 600;

@@ -20,7 +20,8 @@ import re
 from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-from lib import plan_words as _W
+from lib import plan_count_questions as _pcq
+from lib import plan_takeoff_pipes as _pipes, plan_words as _W
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
 SET_ORDER = ("latest", "filed")
@@ -384,6 +385,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if raw.startswith(("Column ", "Columns ", "Columns, ", "Concrete ", "The structure was not checked")):
         return raw          # lib.plan_takeoff_trades.column_lines writes each whole, naming the column and both sheets
+    if _pcq.is_own(raw):
+        return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -550,7 +553,8 @@ def only_set(takeoff, which: Optional[str]):
     if tr is not None:
         tr = type(tr)([l for l in tr.lines if keep(l.track)], [l for l in tr.refused if keep(l.track)],
                       [t for t in tr.totals if keep(t.track)], [o for o in tr.openings if keep(o.track)])
-    return takeoff._replace(lines=[l for l in takeoff.lines if keep(l.set_label)],
+    more = {"pipes": tuple(p for p in takeoff.pipes if keep(p["label"]))} if getattr(takeoff, "pipes", ()) else {}
+    return takeoff._replace(**more, lines=[l for l in takeoff.lines if keep(l.set_label)],
                             refused=[l for l in takeoff.refused if keep(l.set_label)], trades=tr,
                             # a ledger line of no one set is true of every set
                             not_read=tuple(u for u in takeoff.not_read
@@ -803,8 +807,9 @@ def area_group(name: str, unit: str = "") -> str:
     """The kind of room, from its printed name; a room of a named apartment is an apartment room."""
     if unit:
         return "Apartment rooms"
+    name = re.sub(r"^(closet) of .*", r"\1", str(name or ""), flags=re.I)      # (lib.plan_closets: a closet stays one, whosever it is)
     for g, rx in _AREA_RULES:
-        if rx.search(str(name or "")):
+        if rx.search(name):
             return g
     return "Other rooms"
 
@@ -850,7 +855,10 @@ def _sheet_floors(takeoff) -> Dict[str, List[str]]:
     tr = takeoff.trades
     if tr is not None:
         for l in list(tr.lines) + list(tr.refused):
-            see(l.sheet, l.level)
+            if l.basis not in _pipes.BASES:                     # (a riser's line names every sheet it stands on: its plans say their floors)
+                see(l.sheet, l.level)
+    for sh, f in _pipes.sheet_floors(getattr(takeoff, "pipes", ())):
+        out[sh].add(f)
     return {k: sorted(v, key=_floor_order) for k, v in out.items()}
 
 
@@ -1487,6 +1495,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         rl = refused_for.get((sk, trade, item, tag), []) + (refused_for.get((sk, trade, item, ALL_TAGS), []) if tag != ALL_TAGS else [])
         # (a sheet whose every print of the mark stands in no tag of it has none of them: that is said, and holds no total)
         rl = [r for r in rl if not _ELSEWHERE.search(str(r.reason or ""))]
+        # (what a person counted is in the number; that the schedule says another is listed beside it, and holds nothing back)
+        rl = [r for r in rl if not (getattr(r, "counted", False) and _pcq.is_own(r.reason))]
         floors: Dict[str, float] = OrderedDict()
         building = None
         other = 0.0
@@ -1668,7 +1678,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             rows.append(Item(sk, TRADE_NAME["Concrete"], f"{item} (length)", _r(sum(fl.values())), "LF", True, "",
                              tuple((f, _r(v)) for f, v in fl.items())))
         for t in tr.totals:
-            if t.trade == "Walls":
+            if t.trade == "Walls" or t.basis in _pipes.BASES:       # (the risers have rows of their own, below)
                 continue
             sk = which_set(t.track)
             if t.trade == "Structure" and (t.item == ALL_COLUMNS or t.item.startswith(COLUMN_ITEM)):
@@ -1708,6 +1718,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             rows.append(Item(sk, TRADE_NAME.get(t.trade, t.trade), what + (AT_LEAST_NAME if short and columns else ""), _r(t.qty),
                              _unit(t.unit), not short, "", minimum=short,
                              minimum_why=("" if not short else f"At least this much - {t.missing}" if columns else _risers_missing(tr, t)), **by))
+    riser_rows, riser_left, riser_look = _pipes.items(getattr(takeoff, "pipes", ()), which_set)
+    rows += riser_rows
     rows, unread = _with_unread(rows, getattr(takeoff, "not_read", ()) or ())
     rows = _with_title_only(rows, getattr(takeoff, "title_only", ()) or ())
     order = {v: i for i, v in enumerate(TRADE_NAME.values())}
@@ -1732,7 +1744,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         # (on a sheet the wall result covers, a wall with no type is its own "type not shown" row and a wall nobody has
         # settled is named with its floor: neither is a line "left out" here)
         refused += [(which_set(l.track), l.trade, l.reason, l.level, "", str(l.sheet or "")) for l in tr.refused
-                    if l.status not in (CHECK, SETTLED) and l.note != MAY_BE_MORE
+                    if l.status not in (CHECK, SETTLED) and l.note != MAY_BE_MORE and l.basis not in _pipes.BASES
                     and getattr(l, "held_lf", None) is None       # held feet have lines of their own, with the feet
                     and not (l.trade == "Walls" and (which_set(l.track), str(l.sheet)) in covered
                              and (l.item == "Wall, no type" or l.item.startswith("Wall type "))
@@ -1813,6 +1825,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 f"Walls with no type, {_ft(sum(h.values()))} ({fl}): not counted, {why}" if item == "Wall, no type" else
                 f"{_ft(sum(h.values()))} of wall lines not measured ({fl}), wall total not complete: {why}")
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], what, 1, "gap", ("group of walls", "groups of walls")))
+    notc += riser_left
+    for n in [x for x in riser_look if x.kind == "check"]:
+        look[(n.set_key, n.trade, n.what)] = 1
     # a floor nothing gives the slab of says so by name, with its reason
     from lib.plan_deck_height import NO_SLAB_MARK
     said = dict.fromkeys((which_set(l.track), str(l.reason)) for l in (tr.refused if tr is not None else [])
@@ -1835,7 +1850,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
                  tuple(NotChecked(sk, t, w, n, "check") for (sk, t, w), n in look.items()),
                  tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]),
-                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff), getattr(takeoff, "design", None))
+                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more) + tuple(x for x in riser_look if x.kind == "more"), typical_floors_of(takeoff), getattr(takeoff, "design", None))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
