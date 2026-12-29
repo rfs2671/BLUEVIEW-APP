@@ -4,6 +4,7 @@ drawings show, at a height the set prints or a person entered; two sizes for one
 Every drawing here is made up."""
 import asyncio
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -116,7 +117,7 @@ class OneRiser(unittest.TestCase):
         rows = every_floor("V-1", '2" V UP&DN') + every_floor("V-2", '2" V UP&DN', 300.0) + [pipe(5, "V-1-2", '3" V UP&DN', 500.0)]
         _g, items, left, _l = said(rows, [diagram("P-503.00", ["vent"], [drawn("V-1", "vent", "5432"), drawn("V-2", "vent", "5432"), drawn("V-1-2", "vent", "5")])], tens())
         self.assertEqual(items["Vent risers (each numbered riser once)"].qty, 2)
-        self.assertIn("V-1-2 vent, where several risers run together", left)
+        self.assertIn("V-1-2: several risers run together into this pipe", left)
 
     def test_a_tag_of_two_numbers_is_a_riser_where_nothing_else_carries_them(self):
         rows = every_floor("V-1-2", '2" V UP&DN')
@@ -127,9 +128,10 @@ class OneRiser(unittest.TestCase):
 class Feet(unittest.TestCase):
     def test_a_storey_only_one_drawing_shows_is_in_no_feet_and_is_said(self):
         rows = every_floor("P-1", '2" CW UP&DN')
-        _g, items, left, _l = said(rows, [diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "54")])], tens())
+        _g, items, left, look = said(rows, [diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "54")])], tens())
         self.assertEqual(sum(i.qty for i in items.values() if i.unit == "LF"), 10.0)
-        self.assertIn("P-1 through the 2nd floor and the 3rd floor, read on the plans only", left)
+        self.assertIn("P-1 through the 2nd floor and the 3rd floor, read on the plans only", look)       # (the riser is counted: it is not "left out")
+        self.assertNotIn("P-1", left)
 
     def test_no_height_no_feet_and_the_reason(self):
         rows = every_floor("P-1", '2" CW UP&DN')
@@ -205,6 +207,23 @@ class TheWholeTakeoff(unittest.TestCase):
         self.assertFalse([n for n in left if "could not be confirmed" in n.what])
         self.assertLess(len(left), 4)
         self.assertTrue(X.write(self.build(rows, self.risers(rows, dg)), project_name="P"))
+
+    def test_a_riser_line_names_many_sheets_and_each_plan_keeps_its_own_floor(self):
+        """Which floors a sheet is of is read from lines that stand on one sheet (lib.plan_takeoff_plain._sheet_floors): the picture of a floor is found by it."""
+        rows = self.rows()
+        t = self.build(rows, self.risers(rows, [diagram("P-501.00", ["cold water"], [drawn("P-1", "cold water", "5432")])]))
+        self.assertEqual(W._sheet_floors(t), {f"P-10{n}.00": [str(n)] for n in NTH})
+
+    def test_no_word_the_plan_screens_do_not_use(self):
+        rows = self.rows() + every_floor("P-3", '2" CW UP&DN', 500.0, (1, 2)) + [pipe(3, None, "V UP&DN", 700.0), *every_floor("V-1", '2" V UP&DN', 900.0)]
+        dg = [diagram("P-501.00", ["cold water", "vent"], [drawn("P-1", "cold water", "5432", [("2", "3", 3.0)]), drawn("P-3", "cold water", "2"), drawn("P-8", "cold water", "54")])]
+        t = self.build(rows, self.risers(rows, dg))
+        p = W.plain(t)
+        words = [r.what + " " + r.checked_text for r in p.rows] + [n.what for n in list(p.not_checked) + p.please_check() + p.may_be_more()] + [
+            " ".join(map(str, (l.item, l.detail, l.level, l.method, l.evidence, l.note, l.reason))) for l in t.trades.lines + t.trades.refused]
+        self.assertGreater(len(words), 12)
+        banned = re.compile(r"\b(track|registration|residual|sigma|refused|verified|modelled|inconsisten\w*|glyphs?|tolerance|post-CO|filed set)\b|\bpass(ed|es)?\b|\bfail(ed|s|ure)?\b|accurate", re.I)
+        self.assertEqual([w for w in words if banned.search(w)], [])
 
     def test_the_other_set_is_cut_away_with_its_risers(self):
         rows = self.rows()

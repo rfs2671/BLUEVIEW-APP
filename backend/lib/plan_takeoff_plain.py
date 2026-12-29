@@ -851,7 +851,10 @@ def _sheet_floors(takeoff) -> Dict[str, List[str]]:
     tr = takeoff.trades
     if tr is not None:
         for l in list(tr.lines) + list(tr.refused):
-            see(l.sheet, l.level)
+            if l.basis not in _pipes.BASES:                     # (a riser's line names every sheet it stands on: its plans say their floors)
+                see(l.sheet, l.level)
+    for sh, f in _pipes.sheet_floors(getattr(takeoff, "pipes", ())):
+        out[sh].add(f)
     return {k: sorted(v, key=_floor_order) for k, v in out.items()}
 
 
@@ -1817,7 +1820,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 f"{_ft(sum(h.values()))} of wall lines not measured ({fl}), wall total not complete: {why}")
         notc.append(NotChecked(sk, TRADE_NAME["Walls"], what, 1, "gap", ("group of walls", "groups of walls")))
     notc += riser_left
-    for n in riser_look:
+    for n in [x for x in riser_look if x.kind == "check"]:
         look[(n.set_key, n.trade, n.what)] = 1
     # a floor nothing gives the slab of says so by name, with its reason
     from lib.plan_deck_height import NO_SLAB_MARK
@@ -1841,7 +1844,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
                  tuple(NotChecked(sk, t, w, n, "check") for (sk, t, w), n in look.items()),
                  tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]),
-                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff), getattr(takeoff, "design", None))
+                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more) + tuple(x for x in riser_look if x.kind == "more"), typical_floors_of(takeoff), getattr(takeoff, "design", None))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
