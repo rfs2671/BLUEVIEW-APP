@@ -1136,7 +1136,7 @@ def _stands_apart(c: tuple, name: Sequence[tuple], h: float) -> bool:
     if not any(rooms) or not all(r or _NAME_PART.match(w) for r, w in zip(rooms, parts)):
         return False
     return (all(abs(c[4] - n[4]) > 0.12 * h or abs((c[4] - c[2]) - (n[4] - n[2])) > 0.05 * h for n in name)
-            or any(min(c[3], n[3]) - max(c[1], n[1]) > 0.05 * h for n in name)
+            or any(min(c[3], n[3]) - max(c[1], n[1]) > 0.25 * h for n in name)
             or min(max(c[1] - n[3], n[1] - c[3]) for n in name) > 1.2 * h)
 
 

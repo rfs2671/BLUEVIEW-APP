@@ -84,6 +84,14 @@ def test_a_line_that_cannot_be_told_apart_is_still_not_read(line_, why):
     assert [k for k, _n, _v in got] == ["unread"], (why, got)
 
 
+def test_a_dimension_that_only_touches_the_name_is_not_told_apart():
+    """One line, one size, and the first letter a hair over the name's last one: it may be the name's own ("ROOM 5'-8\"")."""
+    top, low = label("REFUSE ROOM", "53SF", 400, 400, 9.5)
+    for gap in (-1.0, 0.0, 2.5, 5.0):
+        dim = line("5'-8\"", top[-1][3] + gap, 400, 9.5)
+        assert [k for k, _n, _v in read(top + low + dim)] == ["unread"], gap
+
+
 def test_a_word_the_lists_do_not_hold_is_never_dropped_from_the_name():
     top, low = label("TENANT STORAGE", "53SF", 400, 400, 9.5)
     dim = line("8'-0\"", top[-1][3] - 3, 400, 9.5, -3)
