@@ -88,13 +88,15 @@ async function writeList(key, list) {
  * TRY THIS AGAIN LATER, OR NEVER? The one place that decision is made.
  *
  * True for unreachable and for 5xx (including a thrown error carrying no
- * response at all, which is what axios gives on a dead radio). False for every
- * 4xx: that is the server judging this photograph, and the answer will not
+ * response at all, which is what axios gives on a dead radio), and for a 401:
+ * that is about the session, and the photograph goes after the next sign-in.
+ * False for every other 4xx: that is the server judging this photograph, and the answer will not
  * change on the next attempt.
  */
 export function shouldQueueError(e) {
   if (!e) return false;
   const status = e?.response?.status || 0;
+  if (status === 401) return true;
   if (status >= 400 && status < 500) return false;
   if (status >= 500) return true;
   return isOfflineError(e) || !status;

@@ -587,16 +587,16 @@ export default function SettingsScreen() {
     // Password min-length check removed (temporary regression — see backend).
     setSavingPw(true);
     try {
-      await authAPI.changePassword({ current_password: currentPw, new_password: newPw });
-      toast.success('Updated', 'Password changed successfully');
+      await authAPI.updatePassword({ current_password: currentPw, new_password: newPw });
+      toast.success('Updated', 'Password changed. Your other devices were signed out.');
       setCurrentPw('');
       setNewPw('');
       setConfirmPw('');
     } catch (e) {
-      // The current password is verified server-side — offline we did not even
-      // get to check it, so this is not a wrong-password result.
+      // No answer is not a no: the server may have changed it and the reply
+      // was lost, and then the old password no longer signs anybody in.
       if (isOfflineError(e)) {
-        toast.error('Offline', 'Changing your password needs a connection. Your password is unchanged.');
+        toast.error('No answer', 'We could not confirm the change. If you are signed out, try your new password first, then your old one.');
       } else {
         toast.error('Error', e?.response?.data?.detail || 'Could not change password');
       }

@@ -55,6 +55,11 @@ export const DRAFT_OWNER_KEY = 'logbook_pending_owner';
 // their own stamp. Claimed by the first owner seen, removed with the queues.
 export const QUEUE_OWNER_KEY = 'bv_queue_owner';
 
+// Whose session was the last to stop here, in whatever way, until the next
+// sign-in. What it was still doing then is queued under this name, so clearing
+// the queues leaves it: a form can queue its log a moment AFTER the clear.
+export const LAST_OWNER_KEY = 'logbook_last_owner';
+
 const DRAFT_PREFIX = 'logbook_draft:';
 // api.js's getToken reads this key. Read here directly rather than imported:
 // api.js imports THIS module (clearAuth), and the cycle is not worth one string.
@@ -88,6 +93,16 @@ export async function currentOwner() {
   }
 }
 
+async function lastOwner() {
+  try { return (await AsyncStorage.getItem(LAST_OWNER_KEY)) || null; } catch (_e) { return null; }
+}
+
+/** The session is about to end. Called while the token is still there; without one it changes nothing. */
+export async function rememberOwner() {
+  const me = await currentOwner();
+  if (me) await AsyncStorage.setItem(LAST_OWNER_KEY, me);
+}
+
 export const SEND = 'send';
 export const DROP = 'drop';
 export const HOLD = 'hold';
@@ -97,6 +112,8 @@ export const HOLD = 'hold';
  *
  *   stamped item       sent only under its owner; any other account drops it;
  *                      no identity at all holds it (nobody to send it as).
+ *                      An account that had no company yet when it queued the
+ *                      item is the same account once it has one.
  *   unstamped (legacy) judged by the queue's recorded owner the same way.
  *                      With no record either, it is sent — the old behaviour —
  *                      and the caller claims the record for whoever sent it, so
@@ -106,7 +123,7 @@ export function replayVerdict(itemOwner, me, queueOwner) {
   const owner = itemOwner || queueOwner || null;
   if (!owner) return SEND;
   if (!me) return HOLD;
-  return owner === me ? SEND : DROP;
+  return owner === me || (owner.endsWith('|') && me.startsWith(owner)) ? SEND : DROP;
 }
 
 async function readJson(key, fallback) {
@@ -139,7 +156,7 @@ async function claimQueueOwner(me) {
  * account's — they were queued in this same session.
  */
 export async function ownerForEnqueue() {
-  const me = await currentOwner();
+  const me = (await currentOwner()) || (await lastOwner());
   await claimQueueOwner(me);
   return me;
 }
@@ -220,6 +237,48 @@ export async function openReplay(token) {
       } catch (_e) { /* best effort; the next drain judges it again */ }
     },
   };
+}
+
+/**
+ * SOMEBODY SIGNS IN. What another account left unsent goes NOW, before a screen
+ * can open it: a draft's key is the project, the log and the day, so the next
+ * person's editor would show it, and his own save would file it as his. The
+ * drains drop the same items, but only when they next run. The person's own
+ * work is not touched. NEVER THROWS: a sign-in must complete.
+ */
+export async function dropOthersWrites(token) {
+  try {
+    const me = ownerOfToken(token);
+    if (!me) return;
+    const last = await lastOwner();
+    const queueOwner = (await AsyncStorage.getItem(QUEUE_OWNER_KEY)) || last;
+    const others = (owner) => replayVerdict(owner || null, me, queueOwner) === DROP;
+
+    const pending = await readList(DRAFT_PENDING_KEY);
+    const owners = await readJson(DRAFT_OWNER_KEY, {});
+    const gone = pending.filter((k) => others(owners[k]));
+    const lists = await Promise.all([OFFLINE_QUEUE_KEY, FILED_PHOTO_QUEUE_KEY].map(async (key) => {
+      const all = await readList(key);
+      return { key, all, mine: all.filter((it) => !others(it && it.ownerId)) };
+    }));
+    if (gone.length || lists.some((l) => l.mine.length !== l.all.length)) {
+      _epoch += 1;                       // a drain still running must not write them back
+      if (gone.length) {
+        await AsyncStorage.setItem(DRAFT_PENDING_KEY, JSON.stringify(pending.filter((k) => !gone.includes(k))));
+        for (const k of gone) {
+          if (typeof k === 'string' && k.startsWith(DRAFT_PREFIX)) await AsyncStorage.removeItem(k);
+        }
+      }
+      for (const l of lists) {
+        if (l.mine.length !== l.all.length) await AsyncStorage.setItem(l.key, JSON.stringify(l.mine));
+      }
+    }
+    if (queueOwner && queueOwner !== me) {
+      for (const k of ACCOUNT_KEYS) await AsyncStorage.removeItem(k);
+      await AsyncStorage.setItem(QUEUE_OWNER_KEY, me);
+    }
+    await AsyncStorage.removeItem(LAST_OWNER_KEY);
+  } catch (_e) { /* the drains judge every item again */ }
 }
 
 /** How many writes are still waiting on this device. */

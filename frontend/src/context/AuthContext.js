@@ -222,6 +222,9 @@ export const AuthProvider = ({ children }) => {
           if (!(await mine())) return;
           // 401 = token genuinely invalid → wipe and go to login
           if (apiError?.response?.status === 401) {
+            // ... unless it was about a token that has been replaced since, by a
+            // changed password here or in another tab: ask again with the new one.
+            if ((await getToken()) !== token) { validateSession(); return; }
             throw new Error('Token rejected by server');
           }
 
@@ -243,7 +246,10 @@ export const AuthProvider = ({ children }) => {
       // whole point — that throw is what deleted the credentials.
       if (!(await mine())) return;
       console.error('Auth cleanup triggered:', error.message);
-      await clearAuth();
+      // NOBODY IS SIGNED IN: nothing to end, and what is queued here belongs to
+      // someone whose session ran out and who was told it is still on this
+      // phone. Closing and opening the app must not be what deletes it.
+      if (token) await clearAuth();
       setUser(null);
       setIsAuthenticated(false);
       setSiteMode(false);
@@ -301,6 +307,10 @@ export const AuthProvider = ({ children }) => {
       setSiteMode(false);
       setSiteProject(null);
     }
+
+    // What this person had not sent when their last session ended goes now, not
+    // at the next restart. Not waited for: the sign-in is done.
+    drainAccountQueues().catch(() => {});
 
     return normalizedUser;
   };

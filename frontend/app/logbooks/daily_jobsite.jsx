@@ -84,7 +84,7 @@ import { finalizeErrorCode, clearFinalizeError, recordFinalizeError } from '../.
 import { chooseEditableLog } from '../../src/utils/logbookEditable';
 // The app-wide OFFLINE discriminator — the same one settleFetch is built on.
 // "Offline" here has to mean what it means everywhere else: no response at all.
-import { isOfflineError, settleFetch, failureDetail } from '../../src/utils/offlineState';
+import { isOfflineError, isRefusal, settleFetch, failureDetail } from '../../src/utils/offlineState';
 import { adoptAmendment } from '../../src/utils/amendmentAdopt';
 import * as ImagePicker from 'expo-image-picker';
 import { useEsraConsent } from '../../src/hooks/useEsraConsent';
@@ -1784,7 +1784,7 @@ export default function DailyJobsiteLog() {
       //        that it syncs is true.
       const offline = isOfflineError(pushErr);
       const status = pushErr?.response?.status;
-      const refused = typeof status === 'number' && status >= 400 && status < 500;
+      const refused = isRefusal(pushErr); // an ended session (401) is no judgement: it waits
       // KEYED ON THE 4xx, NOT ON THE SUBMIT STATUS. A refusal of a DRAFT
       // save used to match neither this branch nor the 5xx branch below, so it
       // fell through to markPending: the drain would re-send a write the server

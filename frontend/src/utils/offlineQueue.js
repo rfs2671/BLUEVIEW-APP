@@ -179,7 +179,9 @@ async function processQueueItem(item, token) {
 
   if (!response.ok) {
     const status = response.status;
-    throw new Error(`API call failed with status ${status}`);
+    const failure = new Error(`API call failed with status ${status}`);
+    failure.status = status;
+    throw failure;
   }
 
   return await response.json();
@@ -299,7 +301,8 @@ export async function processQueue() {
       }
       if (owner.hold) break;
 
-      if (item.retries >= MAX_RETRIES) {
+      // Three refusals of the SESSION are not three refusals of the write.
+      if (item.retries >= MAX_RETRIES && !/status 401$/.test(item.lastError || '')) {
         console.log(`⚠️ Max retries reached for item ${item.id}`);
         settled.set(item.id, { ...item, error: 'max_retries' });
         failedCount += 1;
@@ -313,6 +316,9 @@ export async function processQueue() {
         settled.set(item.id, null);
       } catch (error) {
         console.error(`Failed to process item ${item.id}:`, error.message);
+        // The session is over: every item would be answered the same, and none
+        // of them was judged. They wait, uncounted, for the next sign-in.
+        if (error.status === 401) { failedCount += 1; break; }
         settled.set(item.id, {
           ...item,
           retries: item.retries + 1,
