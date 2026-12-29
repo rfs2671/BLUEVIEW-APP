@@ -199,11 +199,21 @@ class DobsWordsSurviveTheOpenDataRefresh(unittest.TestCase):
         self.assertEqual((row["complaint_status"], row["disposition_code"]), ("CLOSED", "L1"))
         self.assertEqual(row["disposition_label"], "L1 - PARTIAL STOP WORK ORDER")
 
-    def test_off_shadow_stale_or_not_listed_lets_open_data_refresh_as_before(self):
-        for mode, minutes, seen in (("off", 10, 5), ("shadow", 10, 5), ("live", 180, 5), ("live", 10, 180)):
+    def test_off_shadow_or_long_unread_lets_open_data_refresh_as_before(self):
+        three_days = 3 * 24 * 60
+        for mode, minutes, seen in (("off", 10, 5), ("shadow", 10, 5), ("live", three_days, three_days)):
             with self.subTest(mode=mode, project_read_minutes=minutes, row_listed_minutes=seen):
                 row, _ = self._sync(mode, minutes, seen_minutes=seen)
                 self.assertEqual(row["complaint_status"], "ACTIVE")
+
+    def test_a_missed_bis_read_does_not_hand_the_row_to_yesterdays_file(self):
+        """AMENDED 2026-12-28: these two cases let the day-old city file win as
+        soon as one BIS read failed, which put a lifted stop-work order back in
+        force and emailed it as new."""
+        for minutes, seen in ((180, 5), (10, 180)):
+            with self.subTest(project_read_minutes=minutes, row_listed_minutes=seen):
+                row, _ = self._sync("live", minutes, seen_minutes=seen)
+                self.assertEqual((row["complaint_status"], row["disposition_code"]), ("CLOSED", "L1"))
 
     def test_a_stop_work_disposition_bis_did_not_list_still_alerts_from_open_data(self):
         # Watch live and fresh, but this complaint has no BIS record (an older

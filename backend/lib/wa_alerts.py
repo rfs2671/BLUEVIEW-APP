@@ -661,6 +661,10 @@ def template_line(kind: str, rec: Dict[str, Any], *, today: date,
                 f"Esta citación del DOT fue marcada como {dot_summons.RESULT_ES.get(res, res)}.")
     if kind == "order":
         which = _t((rec.get("order_issued") or {}).get("kind"))
+        if which == "swo_full":
+            return "DOB changed the partial stop-work order to a FULL one. All work must stop."
+        if which == "vacate_full":
+            return "DOB changed the partial vacate order to a FULL one."
         return "DOB issued a vacate order." if which == "vacate" else "DOB issued a stop-work order."
     return "DOB record updated."
 
