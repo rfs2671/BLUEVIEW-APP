@@ -7594,6 +7594,26 @@ def _session_ended(payload: dict, account: dict) -> bool:
     return str(payload.get("sk") or "") != str(account.get("session_key") or "")
 
 
+# What a list of accounts or tablets leaves behind in the database.
+_NO_SECRETS = {"password": 0, "session_key": 0}
+
+SESSION_ENDED = "Session ended"
+
+
+def _session_ended_error(request) -> HTTPException:
+    """401, which the app reads by its text: sign in again, unsent work kept.
+
+    An app from before 2026-12-29 does not know the text. It asks /auth/me
+    whether the session is really over, and a 401 THERE makes it delete the
+    logs and photos still waiting on the phone. So that one question gets a 503
+    unless the app says (`?ended=1`) that it knows: an old app then shows
+    nothing new, deletes nothing, and signs out once it has updated itself."""
+    if (request is not None and request.url.path.rstrip("/").endswith("/auth/me")
+            and request.query_params.get("ended") != "1"):
+        return HTTPException(status_code=503, detail=SESSION_ENDED)
+    return HTTPException(status_code=401, detail=SESSION_ENDED)
+
+
 def _offer_fresh_token(response, payload) -> None:
     """Only once the account has passed every check: a refused session must
     not be handed a new one."""
@@ -7743,7 +7763,7 @@ async def get_current_user(
                 raise HTTPException(status_code=401, detail="Device not found")
             if not _site_device_is_live(device) or _session_ended(payload, device):
                 logger.warning(f"AUTH: site device switched off, removed or given a new password - {user_id}")
-                raise HTTPException(status_code=401, detail="Session ended")
+                raise _session_ended_error(request)
             _offer_fresh_token(response, payload)
 
             device_data = serialize_id(device)
@@ -7769,7 +7789,7 @@ async def get_current_user(
             raise HTTPException(status_code=401, detail="User not found")
         if _session_ended(payload, user):
             logger.warning(f"AUTH: password changed since this session began - {user_id}")
-            raise HTTPException(status_code=401, detail="Session ended")
+            raise _session_ended_error(request)
         _offer_fresh_token(response, payload)
 
         # CAPTURED BEFORE serialize_id, WHICH MUTATES ITS ARGUMENT. That
@@ -10400,6 +10420,9 @@ async def _restore_removed_account(row: dict, fields: dict, by) -> Any:
     keep = {"_id", "id", "created_at", "registration_source"}
     set_ = {k: v for k, v in fields.items() if k not in keep}
     set_.update(owner_portal.restore_set(now, str(by or "")))
+    # A new password came with the request: a phone still signed in from before
+    # the removal must not come back with the account.
+    set_["session_key"] = secrets.token_hex(8)
     unset = {f: "" for f in owner_portal.RESTORE_UNSET["user"]}
     for f in (*SUPERINTENDENT_LICENCE_FIELDS, "pm_access", CHASE_ESCALATION_FIELD):
         if f not in set_ and row.get(f) is not None:
@@ -10529,7 +10552,8 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
             accounts=await _login_company_choices(matched, credentials.email))
 
     # Try site device login (username matches email field in login)
-    device = await db.site_devices.find_one({"username": credentials.email, "is_active": True})
+    device = await db.site_devices.find_one({
+        "username": credentials.email, "is_active": True, "is_deleted": {"$ne": True}})
     if device and verify_password(credentials.password, device.get("password", "")):
         _login_worked(_account, _ip)
         # Update last login
@@ -10710,6 +10734,7 @@ async def register(user_data: UserCreate, request: Request = None, _rate=Depends
 # shipped to the client with nothing to stop it.
 _PRINCIPAL_PRIVATE_FIELDS = frozenset({
     "password",
+    "session_key",
     "password_hash",
     "reset_token",
     "password_reset_token",
@@ -12835,7 +12860,7 @@ async def _with_licence_resolved(doc: dict) -> dict:
 
 @api_router.get("/admin/users/{user_id}", response_model=UserResponse)
 async def get_admin_user_by_id(user_id: str, current_user = Depends(get_user_admin), _approved=Depends(require_approved)):
-    user = await db.users.find_one({"_id": to_query_id(user_id), "is_deleted": {"$ne": True}}, {"password": 0})
+    user = await db.users.find_one({"_id": to_query_id(user_id), "is_deleted": {"$ne": True}}, dict(_NO_SECRETS))
     # THE SAME SCOPE AS ITS PUT AND DELETE (security audit P3, extended
     # 2026-10-25): the operator, or an admin of the user's own company. This
     # read was the one by-id route on the account table left unscoped - any
@@ -13153,7 +13178,7 @@ async def update_admin_user(user_id: str, user_data: dict, admin = Depends(get_u
     await audit_chase_escalation_change(actor_id(admin), user_id, _chase_before, _chase_after,
                                         "role_change")
 
-    user = await db.users.find_one({"_id": to_query_id(user_id)}, {"password": 0})
+    user = await db.users.find_one({"_id": to_query_id(user_id)}, dict(_NO_SECRETS))
     return UserResponse(**await _with_licence_resolved(serialize_id(user)))
 
 @api_router.delete("/admin/users/{user_id}")
@@ -16578,7 +16603,7 @@ async def create_admin_with_company(admin_data: CreateAdminRequest, current_user
 async def get_admin_accounts(current_user = Depends(get_current_user)):
     """Get all admin accounts (owner only)"""
     
-    admins = await db.users.find({"role": "admin", "is_deleted": {"$ne": True}}, {"password": 0}).to_list(200)
+    admins = await db.users.find({"role": "admin", "is_deleted": {"$ne": True}}, dict(_NO_SECRETS)).to_list(200)
     return serialize_list(admins)
 
 @api_router.delete("/owner/admins/{admin_id}", dependencies=[Depends(require_operator_404)])
@@ -16690,7 +16715,7 @@ async def _owner_live_company(company_id: str) -> dict:
 async def _owner_company_users(company_id: str) -> list:
     return await db.users.find(
         {"company_id": company_id, "is_deleted": {"$ne": True}},
-        {"password": 0},
+        dict(_NO_SECRETS),
     ).to_list(2000)
 
 
@@ -16761,7 +16786,7 @@ async def owner_add_company_admin(company_id: str, body: OwnerAddAdmin,
     # any spelling and any state. Other companies' accounts are not looked at.
     matches = await db.users.find(
         {**_company_scope(company_id), "email": _email_ci(email)},
-        {"password": 0},
+        dict(_NO_SECRETS),
     ).to_list(10)
     live = [u for u in matches if u.get("is_deleted") is not True]
     if not live and matches:
@@ -16960,7 +16985,7 @@ async def owner_deleted_items(operator=Depends(require_operator_404)):
         "$or": [{"is_deleted": True}, {"marked_for_deletion": True}],
     }).to_list(5000)
     users = await db.users.find({"is_deleted": True},
-                                {"password": 0}).to_list(10000)
+                                dict(_NO_SECRETS)).to_list(10000)
 
     by_ids = {str(owner_portal.deleted_by_of(d))
               for d in (*deleted_companies, *projects, *users)
@@ -16990,7 +17015,7 @@ async def _owner_deleted_doc(kind: str, item_id: str):
         raise HTTPException(status_code=404, detail="Not Found")
     coll = db[_OWNER_KIND_COLLECTION[kind]]
     doc = await coll.find_one({"_id": to_query_id(item_id)},
-                              {"password": 0} if kind == "user" else None)
+                              dict(_NO_SECRETS) if kind == "user" else None)
     if not doc:
         raise HTTPException(status_code=404, detail=f"{kind.capitalize()} not found")
     deleted = (owner_portal.project_deleted_state(doc) if kind == "project"
@@ -25359,7 +25384,7 @@ async def get_site_devices(admin = Depends(get_admin_user)):
 
     devices = await db.site_devices.find(
         {"is_deleted": {"$ne": True}, "company_id": company_id},
-        {"password": 0},
+        dict(_NO_SECRETS),
     ).to_list(200)
     result = []
     for device in devices:
@@ -25445,7 +25470,7 @@ async def _row_of_company_or_404(coll, row_id: str, admin: dict, not_found: str)
     """The row, if it belongs to the caller's company (its own `company_id`,
     or -- for a row from before that stamp -- its project's); else 404."""
     row = await coll.find_one({"_id": to_query_id(row_id), "is_deleted": {"$ne": True}},
-                              {"password": 0})
+                              dict(_NO_SECRETS))
     if not row:
         raise HTTPException(status_code=404, detail=not_found)
     if is_platform_operator(admin):
@@ -25523,7 +25548,7 @@ async def get_project_site_devices(project_id: str, admin = Depends(get_project_
     """Get all site devices for a specific project"""
     devices = await db.site_devices.find(
         {"project_id": project_id, "is_deleted": {"$ne": True}},
-        {"password": 0}
+        dict(_NO_SECRETS)
     ).to_list(100)
     return serialize_list(devices)
 
@@ -49885,7 +49910,7 @@ async def _find_users_by_phone(phone: str, *, company_id: Any = None) -> list:
             return []
         query["company_id"] = _company_id_filter(company_id)
     try:
-        return await db.users.find(query, {"password": 0}).to_list(20)
+        return await db.users.find(query, dict(_NO_SECRETS)).to_list(20)
     except Exception as e:
         logger.warning(f"user-by-phone lookup failed: {type(e).__name__}")
         return []
@@ -50731,7 +50756,7 @@ async def _company_main_admin(company_id: Any) -> Optional[dict]:
             {"_id": to_query_id(cid), "is_deleted": {"$ne": True}})
         users = await db.users.find(
             {"company_id": _company_id_filter(cid), "is_deleted": {"$ne": True}},
-            {"password": 0}).to_list(500)
+            dict(_NO_SECRETS)).to_list(500)
     except Exception as e:
         logger.warning(f"main admin read failed: {type(e).__name__}")
         return None
@@ -55888,7 +55913,7 @@ async def _redeem_connect_code(code: str, chat: str) -> Optional[dict]:
     try:
         u = await db.users.find_one(
             {"_id": to_query_id(str(row.get("user_id"))),
-             "is_deleted": {"$ne": True}}, {"password": 0})
+             "is_deleted": {"$ne": True}}, dict(_NO_SECRETS))
     except Exception:
         u = None
     return u if wa_dm.is_dm_eligible(u) else None
@@ -71266,7 +71291,7 @@ async def _set_question_people(pid: str) -> Tuple[Optional[dict], List[dict]]:
     cid = str(proj["company_id"])
     users = await db.users.find({"company_id": _company_id_filter(cid), "role": "pm",
                                  "is_deleted": {"$ne": True}},
-                                {"password": 0}).to_list(200)
+                                dict(_NO_SECRETS)).to_list(200)
     return proj, [u for u in users if psq.pm_on_record(u, pid, cid)]
 
 
@@ -79895,7 +79920,7 @@ async def _get_checklist_candidates(
     try:
         uq: Dict[str, Any] = {"is_deleted": {"$ne": True},
                               "company_id": company_id}
-        users = await db.users.find(uq, {"password": 0}).to_list(200)
+        users = await db.users.find(uq, dict(_NO_SECRETS)).to_list(200)
         for u in users:
             role = (u.get("role") or "").lower()
             # WHO CAN BE HANDED A CHECKLIST ITEM. Not a permission gate -- a

@@ -67,7 +67,7 @@ def sign_in(email="ann@example.com", pw=OLD):
 
 
 def me(token):
-    return call("GET", "/api/auth/me", token)
+    return call("GET", "/api/auth/me?ended=1", token)
 
 
 def aged(token, days=10):
@@ -140,13 +140,86 @@ def test_a_tablet_given_a_new_password_is_signed_out(db):
     assert me(sign_in("gate-1", NEW)).status_code == 200
 
 
-def test_every_password_change_goes_through_the_one_helper():
-    """`x["password"] = hash_password(` on a dict that updates an account would
-    change the password and leave the old sessions open. The two that remain
-    build NEW accounts, and one a new device."""
-    src = (BACKEND / "server.py").read_text(encoding="utf-8")
-    writers = re.findall(r'(\w+)\["password"\] = hash_password\(', src)
-    assert sorted(writers) == ["device_dict", "user_dict", "user_dict"]
+def test_the_app_is_told_in_words_it_knows(db):
+    """The text frontend/src/utils/sessionSurvival.js compares with. An app that
+    does not know it deletes unsent work on a 401 from /auth/me, so it gets a
+    503 there and a 401 everywhere else."""
+    token = sign_in()
+    db.users.docs[0].update(server._new_password_fields(NEW))
+    assert me(token).json()["detail"] == "Session ended"
+    js = (BACKEND.parent / "frontend/src/utils/sessionSurvival.js").read_text(encoding="utf-8")
+    assert "detail === 'Session ended'" in js
+    assert call("GET", "/api/auth/me", token).status_code == 503
+    r = call("GET", "/api/projects", token)
+    assert (r.status_code, r.json()["detail"]) == (401, "Session ended")
+
+
+@pytest.mark.parametrize("path, extra", [("/api/admin/users", {"role": "cp"}), ("/api/owner/admins", {"company_name": "Co"})])
+def test_adding_a_removed_person_again_does_not_revive_the_old_phone(db, path, extra):
+    email = "carl@example.com"
+    row = db.users.docs[1]
+    if "owner" in path:
+        row["role"] = "admin"
+        row["company_id"] = str(db.companies.docs[0]["_id"])
+        db.users.docs[0]["is_platform_operator"] = True
+    phone = sign_in(email)
+    boss = sign_in()
+    row.update({"is_deleted": True, "deleted_at": datetime.now(timezone.utc)})
+    r = call("POST", path, boss, json={"email": email, "name": "Carl", "password": "An0ther-Str0ng!pw",
+                                       "company_id": "co", **extra})
+    assert r.status_code == 200, r.text
+    assert not row.get("is_deleted") and row["_id"] == CP, "the old account was not the one restored"
+    assert me(phone).status_code == 401
+
+
+def test_a_tablet_added_again_under_the_same_name_can_sign_in(db):
+    db.site_devices.docs[0]["is_deleted"] = True
+    again = {**db.site_devices.docs[0], "_id": ObjectId(), "is_deleted": False}
+    db.site_devices.docs.append(again)
+    r = me(sign_in("gate-1"))
+    assert r.status_code == 200 and r.json()["id"] == str(again["_id"])
+
+
+def test_a_removed_tablet_cannot_sign_in(db):
+    db.site_devices.docs[0]["is_deleted"] = True
+    r = call("POST", "/api/auth/login", json={"email": "gate-1", "password": OLD})
+    assert r.status_code == 401
+
+
+def test_the_session_key_is_never_sent_to_anyone(db):
+    for row in (*db.users.docs, *db.site_devices.docs):
+        row["session_key"] = "KEEP-ME-HERE"
+    ann, gate = sign_in(), sign_in("gate-1")
+    for path, token in (("/api/auth/me?ended=1", ann), ("/api/auth/me?ended=1", gate), ("/api/admin/users", ann),
+                        (f"/api/admin/users/{CP}", ann), ("/api/admin/site-devices", ann),
+                        (f"/api/admin/site-devices/{TABLET}", ann), (f"/api/projects/{PROJ}/site-devices", ann)):
+        r = call("GET", path, token)
+        assert r.status_code == 200, (path, r.text)
+        assert "KEEP-ME-HERE" not in r.text and "session_key" not in r.text, path
+
+
+def test_every_hashed_password_is_a_new_account_or_goes_through_the_helper():
+    """A new password on an EXISTING account must also end its sessions. Outside
+    the helper, hash_password( may appear only where an account is made. A new
+    place fails here until somebody has decided which of the two it is."""
+    import ast
+    tree = ast.parse((BACKEND / "server.py").read_text(encoding="utf-8"))
+    found = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            n = sum(isinstance(c, ast.Call) and getattr(c.func, "id", "") == "hash_password" for c in ast.walk(fn))
+            if n:
+                found[fn.name] = n
+    assert found == HASHED_WHERE_ACCOUNTS_ARE_MADE
+
+
+HASHED_WHERE_ACCOUNTS_ARE_MADE = {
+    "_new_password_fields": 1,                   # the helper
+    "_no_account_hash": 1,                       # nobody's: sign-in compares with it
+    "register": 1, "create_admin_user": 1, "create_admin_with_company": 1, "owner_add_company_admin": 1,
+    "create_site_device": 1, "create_project_site_device": 1,
+    "startup_event": 4,                          # the first accounts of an empty database
+}
 
 
 # ── Dropbox ──────────────────────────────────────────────────────────────

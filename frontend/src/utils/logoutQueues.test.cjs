@@ -92,6 +92,12 @@ function makeDevice() {
     }
     wire.push({ via: 'axios', method: c.method, url, who: whoIs(auth) });
     if (!net.online) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+    if (net.password && url === '/api/auth/password') {
+      net.ended = true;                              // the old sessions are over from here on
+      await net.password.answers;
+      return { data: {}, headers: { 'x-refreshed-token': net.password.token }, status: 200, config: c };
+    }
+    if (net.ended && auth !== `Bearer ${net.password && net.password.token}`) throw httpError(401, { detail: 'Session ended' });
     if (url === '/api/auth/me' && net.wait) {
       const { p, outcome } = net.wait;
       await p;
@@ -152,6 +158,7 @@ function makeDevice() {
     if (net.gate) await net.gate;
     if (!net.online) throw new Error('Network request failed');
     if (net.hang) return never();
+    if (net.ended) return { ok: false, status: 401, json: async () => ({ detail: 'Session ended' }) };
     return { ok: true, status: 200, json: async () => ({}) };
   };
 
@@ -317,6 +324,89 @@ function makeDevice() {
     await d.login('b@x.com', 'user_B');
     await d.runStartupDrains();
     ok(d.writes().filter((w) => w.who === 'B').length === 0, 'B\'s drains sent nothing of A\'s');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  section('3a. A session ended by a new password keeps the unsent work for the same person');
+  {
+    const total = (q) => q.offline + q.drafts + q.photos;
+    const d = makeDevice();
+    await d.login('a@x.com', 'user_A');
+    d.net.online = false;
+    await d.queueOneOfEach();
+    d.net.online = true;
+    d.net.ended = true;
+    for (let i = 0; i < 4; i += 1) {                 // four reconnects before anybody looks at the phone
+      // each drain on its own, so that one signing out does not spare the next
+      for (const drain of [() => d.offlineQueue.processQueue(), () => d.photoQueue.drainFiledPhotoQueue(),
+        () => d.draftSync.syncPendingDrafts()]) {
+        d.store.set('blueview_token', TOKEN_A);
+        await drain();
+      }
+    }
+    ok(JSON.parse(d.store.get('blueview_offline_queue'))[0].retries === 0, 'a refused session is not counted against the write');
+    ok(total(d.queued()) === 3, `four refused drains lose nothing (${JSON.stringify(d.queued())})`);
+    await d.api.authAPI.getMe().catch(() => null);
+    ok(!d.store.has('blueview_token'), 'the ended session is signed out');
+    ok(total(d.queued()) === 3, `and its unsent work is still here (${JSON.stringify(d.queued())})`);
+
+    d.net.ended = false;
+    await d.login('a@x.com', 'user_A');
+    const before = d.wire.length;
+    await d.runStartupDrains();
+    const sent = d.wire.slice(before).filter((w) => w.who === 'A' && w.url !== '/api/auth/me');
+    ok(sent.some((w) => w.url === '/api/workers') && sent.some((w) => w.url === '/api/logbooks')
+      && sent.some((w) => /activity-photo$/.test(w.url)), 'the same person signs in again and all three are sent');
+    ok(total(d.queued()) === 0, 'and nothing is left over');
+  }
+  {
+    const d = makeDevice();
+    await d.login('a@x.com', 'user_A');
+    d.net.online = false;
+    await d.queueOneOfEach();
+    d.net.online = true;
+    d.net.ended = true;
+    await d.api.authAPI.getMe().catch(() => null);
+    d.net.ended = false;
+    await d.login('b@x.com', 'user_B');
+    await d.runStartupDrains();
+    ok(d.writes().filter((w) => w.who === 'B').length === 0, 'and if somebody else signs in instead, none of it is sent');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  section('3c. Changing my own password keeps me signed in, whatever else is running');
+  {
+    const mine = (n) => [{ alg: 'HS256' }, { sub: 'user_A', n, exp: Math.floor(Date.now() / 1000) + 86400 }]
+      .map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).concat('sig').join('.');
+    const [next, oldRenewed] = [mine('next'), mine('old renewed')];
+    const pause = () => new Promise((r) => setTimeout(r, 5));
+
+    const d = makeDevice();
+    await d.login('a@x.com', 'user_A');
+    let go; d.net.password = { token: next, answers: new Promise((r) => { go = r; }) };
+    const change = d.api.authAPI.updatePassword({});
+    await pause();
+    const other = d.api.authAPI.getMe().catch(() => null);  // refused: the old session is already over
+    await pause();
+    go(); await change; await other; await pause();
+    ok(d.store.get('blueview_token') === next, 'a request refused in the middle does not sign this device out');
+
+    const e = makeDevice();
+    await e.login('a@x.com', 'user_A');
+    let late; e.net.wait = { p: new Promise((r) => { late = r; }), outcome: oldRenewed };
+    const slow = e.api.authAPI.getMe().catch(() => null);
+    await pause();
+    e.net.password = { token: next, answers: Promise.resolve() };
+    await e.api.authAPI.updatePassword({});
+    late(); await slow; await pause();
+    ok(e.store.get('blueview_token') === next, 'a late renewal of the old session does not replace the new one');
+
+    const f = makeDevice();
+    await f.login('a@x.com', 'user_A');
+    f.net.password = { token: next, answers: Promise.reject(Object.assign(new Error('x'), { response: { status: 400, data: { detail: 'Current password is incorrect' } } })) };
+    f.net.password.answers.catch(() => {});
+    const err = await f.api.authAPI.updatePassword({}).catch((x) => x);
+    ok(err.response.status === 400 && f.store.get('blueview_token') === TOKEN_A, 'a wrong current password changes nothing here');
   }
 
   // ══════════════════════════════════════════════════════════════════════════

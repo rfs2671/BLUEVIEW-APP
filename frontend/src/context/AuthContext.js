@@ -243,7 +243,10 @@ export const AuthProvider = ({ children }) => {
       // whole point — that throw is what deleted the credentials.
       if (!(await mine())) return;
       console.error('Auth cleanup triggered:', error.message);
-      await clearAuth();
+      // NOBODY IS SIGNED IN: nothing to end, and what is queued here belongs to
+      // someone whose session ran out and who was told it is still on this
+      // phone. Closing and opening the app must not be what deletes it.
+      if (token) await clearAuth();
       setUser(null);
       setIsAuthenticated(false);
       setSiteMode(false);

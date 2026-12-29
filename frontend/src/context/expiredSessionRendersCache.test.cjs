@@ -304,6 +304,14 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
     ok(bare.value.isAuthenticated === false, 'and it is not authenticated');
   }
 
+  console.log('\n── the app opened again after a session ended ──');
+  {
+    const again = await mountAuthProvider({ token: null, storedUser: null, meAnswers: () => offline() });
+    ok(again.calls.clearAuth === 0,
+      'the unsent work of whoever was signed in is NOT deleted by opening the app at the login screen');
+    ok(again.value.isAuthenticated === false, 'and nobody is signed in');
+  }
+
   // ── A PERSON is not a tablet ─────────────────────────────────────────────
   console.log('\n── a superintendent whose session ran out ──');
   {

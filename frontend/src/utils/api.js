@@ -8,7 +8,7 @@ import { dropCachedProject } from './projectCache';
 import Constants from 'expo-constants';
 import { uploadIdFor, uploadDone, uploadTimeoutMs, uploadTimeoutError } from './uploadIdentity';
 import {
-  refreshedTokenFrom, unauthorizedVerdict, samePerson, KEEP, EXPIRED, VERIFY, REJECTED,
+  refreshedTokenFrom, unauthorizedVerdict, samePerson, sessionWasEnded, KEEP, EXPIRED, VERIFY, REJECTED,
 } from './sessionSurvival';
 
 // The NATIVE build's version, which is what eligibility for an OTA is keyed on.
@@ -282,6 +282,8 @@ export const parseRateLimitError = (err) => {
 // before this one) leaves the device exactly as it was, and refreshedTokenFrom
 // refuses anything that is not a live JWT rather than writing it over a token
 // that is currently working.
+// AND ONLY FOR THE TOKEN IT WAS ASKED WITH. A slow answer to the token from before a password change would otherwise
+// put a renewal of that ended session over the new one. (updatePassword stores its own new token.)
 // AND ONLY FOR THE PERSON WHO ASKED. An answer can arrive after a sign-out, or after somebody else has signed in on the
 // same phone: a renewed token of the first person is then not stored, and a refusal of theirs (handleUnauthorized) is
 // not a refusal of the session that is here now.
@@ -297,7 +299,7 @@ apiClient.interceptors.response.use(
       const fresh = refreshedTokenFrom(response);
       // Not awaited: this is a housekeeping write, and making every response
       // in the app wait on AsyncStorage to satisfy it would be a poor trade.
-      if (fresh) getToken().then((now) => { if (samePerson(fresh, now)) setToken(fresh, { renewed: true }); });
+      if (fresh) getToken().then((now) => { if (samePerson(fresh, now) && askedWith(response.config) === now) setToken(fresh, { renewed: true }); });
     } catch (_e) { /* never let the success path throw */ }
     return response;
   },
@@ -311,6 +313,7 @@ apiClient.interceptors.response.use(
 // carried on looking perfectly fine, and the device only revealed it at the
 // next cold boot — as a login screen, with no explanation and, on a site
 // device, no password. This is the missing wire that makes the comment true.
+const PASSWORD_PATH = '/api/auth/password';
 let _onAuthRejected = null;
 export const registerAuthRejectedHandler = (fn) => {
   _onAuthRejected = typeof fn === 'function' ? fn : null;
@@ -319,10 +322,12 @@ export const registerAuthRejectedHandler = (fn) => {
 // De-dupes the corroborating call: a screen that fires six requests at once
 // gets one verification, not six.
 let _verifyInFlight = null;
+// Tells the server this app keeps unsent work when a session is ended (server.py, _session_ended_error).
+const KNOWS_ENDED = { ended: 1 };
 const verifySession = () => {
   if (!_verifyInFlight) {
     _verifyInFlight = apiClient
-      .get('/api/auth/me')
+      .get('/api/auth/me', { params: KNOWS_ENDED })
       // Alive, or an answer we cannot read (offline, 500, timeout). Both mean
       // "no evidence against the session", and no evidence never clears it.
       .then(() => true)
@@ -369,12 +374,18 @@ export const expireSession = async () => {
  * /api/auth/me is a real revocation — a soft-deleted user, a deactivated
  * device, a rotated secret — and it is cleared and announced immediately.
  */
+let _passwordChange = null;           // while this device changes its own password
+
 export const handleUnauthorized = async (error) => {
   try {
     const url = error?.config?.url || '';
+    // Refused because this very device is changing the password: its new token
+    // is on the way, and the check below then finds this refusal is not about it.
+    if (_passwordChange && !url.endsWith(PASSWORD_PATH)) await _passwordChange;
     const token = await getToken();
     const sent = askedWith(error?.config);
     if (sent && sent !== token) return;
+    if (token && sessionWasEnded(error)) { await expireSession(); return; }
     const verdict = unauthorizedVerdict({ url, token });
 
     if (verdict === KEEP) return;
@@ -386,7 +397,9 @@ export const handleUnauthorized = async (error) => {
       // identity request, so a 401 on it comes back here as REJECTED and
       // stops above rather than asking again.
       const alive = await verifySession();
-      if (!alive) await endSession();
+      // The answer is about `token`. If that is no longer the one stored, the
+      // session was already closed, or replaced, while we asked.
+      if (!alive && (await getToken()) === token) await endSession();
     }
   } catch (_e) {
     // A failure to DECIDE must never itself destroy credentials. Doing
@@ -496,7 +509,7 @@ export const authAPI = {
   },
 
   getMe: async () => {
-    const response = await apiClient.get('/api/auth/me');
+    const response = await apiClient.get('/api/auth/me', { params: KNOWS_ENDED });
     return response.data;
   },
 
@@ -510,8 +523,18 @@ export const authAPI = {
   },
 
   updatePassword: async (data) => {
-    const response = await apiClient.put('/api/auth/password', data);
-    return response.data;
+    let done;
+    _passwordChange = new Promise((resolve) => { done = resolve; });
+    try {
+      const response = await apiClient.put(PASSWORD_PATH, data);
+      // Every session of this account has ended, this one included: go on with the new token.
+      const fresh = refreshedTokenFrom(response);
+      if (fresh && samePerson(fresh, await getToken())) await setToken(fresh, { renewed: true });
+      return response.data;
+    } finally {
+      _passwordChange = null;
+      done();
+    }
   },
 
   // Apple 5.1.1(v). A REQUEST, not a deletion — see the server note. A CP
