@@ -24,6 +24,7 @@ import { sayPageIsUp } from '../../../src/utils/buildingInApp';
 import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
 import { learnFloors } from '../../../src/components/modelViewerWords';
 import { backOr } from '../../../src/utils/goBack';
+import { useBackStep } from '../../../src/hooks/useBackStep';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
 import BetaLine from '../../../src/components/BetaLine';
 import ScanNotice from '../../../src/components/ScanNotice';
@@ -1359,6 +1360,9 @@ export default function ProjectPlanToolsScreen() {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { setPicked(null); return true; });
     return () => sub.remove();
   }, [section]));
+  // In a browser, Back does the same: it closes the page that is open (on a laptop the building, which gives its place back to the quantities),
+  // and only the next Back leaves the job's page. The walk through the building has a step of its own before that (ModelViewer.web.jsx).
+  useBackStep(Platform.OS === 'web' && !alone && (isDesktop ? picked === '3d' : Boolean(section)), () => setPicked(isDesktop ? undefined : null));
   const [seen3d, setSeen3d] = useState(false);
   useEffect(() => { if (openCard === '3d') setSeen3d(true); }, [openCard]);
   // A tap on the 3D card brings the building to the top of the screen: under a long list it would open out of sight.

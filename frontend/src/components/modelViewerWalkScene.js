@@ -4,11 +4,12 @@
  *
  * WHAT IT COSTS. Only the floor the person is on and two on either side of it are there (one looks up a stair further than one floor), one mesh for each kind of thing. One small paint program does the
  * light: it is worked out once for every quarter foot of a floor (how near the walls are, how much day comes in) and kept as a picture, so
- * no lamp and no shadow is worked out while walking. Nothing is made while a person walks, and nothing is drawn while they stand still.
+ * no lamp and no shadow is worked out while walking. Floors are worked out in pieces of a few thousandths of a second (utils/slices.js), before the
+ * walk begins and in the breaks between two pictures, and nothing is drawn while a person stands still.
  */
-import { soften } from './modelViewerWalkGrid';
-import { EYE_FT, SLAB_FT, daylight, floorAt, freeNear } from './modelViewerWalkWorld';
-import { floorShapes } from './modelViewerWalkShapes';
+import { drain, inSlices } from '../utils/slices';
+import { EYE_FT, SLAB_FT, floorAt, freeNear, startSteps, worldSteps } from './modelViewerWalkWorld';
+import { lightSteps, readySteps, shapeSteps } from './modelViewerWalkShapes';
 import { makeWalker } from './modelViewerWalker';
 
 const FOV = 70; const FOV_TALL = 90;       // up and down on a tall narrow phone, or its sides would be a slit
@@ -55,6 +56,22 @@ void main(){ float h = normalize(vP).y; vec3 c = h > 0.0 ? mix(uLow, uHigh, pow(
 /** Numbers of a colour as the screen has them (the paint program writes them out as they are). */
 const rgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 
+/** Cuts a shape with holes into triangles: rows of three corner numbers. */
+const cutter = (THREE) => (outer, holes) => {
+  const pts = (r) => { const o = []; for (let k = 0; k < r.length; k += 2) o.push(new THREE.Vector2(r[k], r[k + 1])); return o; };
+  return THREE.ShapeUtils.triangulateShape(pts(outer), holes.map(pts));
+};
+/** Which floor the walk begins on: the one on show, or the first one a person can stand on. */
+const orderFrom = (world, level) => [...new Set([level, ...world.storeys.map((_, i) => i)])].filter((i) => i != null && i >= 0);
+
+/** All that is worked out before the first picture of a walk, in pieces: the world, or null when nobody can stand anywhere in it. */
+export function* walkSteps(THREE, { parts, levels, names, from }) {
+  const world = yield* worldSteps(parts, levels, names);
+  if (!world.grid) return null;
+  for (const i of orderFrom(world, from.level)) if (yield* startSteps(world, i)) { yield* readySteps(world, i, cutter(THREE)); return world; }
+  return null;
+}
+
 /**
  * makeWalk({ THREE, renderer, stage, world, dark, calm, from, on, stats }) -> the walk, or null when nobody can stand anywhere.
  *   stage  the element the picture lies in      from   { pos, look, fov, level } where the camera is now and which floor to start on
@@ -63,8 +80,7 @@ const rgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) 
  */
 export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = false, from, on, stats = null }) {
   const me = makeWalker(world, { calm });
-  const order = [...new Set([from.level, ...world.storeys.map((_, i) => i)])].filter((i) => i != null && i >= 0);
-  const begun = order.find((i) => me.start(i));
+  const begun = orderFrom(world, from.level).find((i) => me.start(i));
   if (begun == null) return null;
 
   const g = world.grid; const NF = world.storeys.length;
@@ -87,26 +103,20 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
   const paintMark = () => { const v = tone.mark.value; markMat.color.setRGB(v.x, v.y, v.z); };
   paintMark();
 
-  const cut = (outer, holes) => {
-    const pts = (r) => { const o = []; for (let k = 0; k < r.length; k += 2) o.push(new THREE.Vector2(r[k], r[k + 1])); return o; };
-    return THREE.ShapeUtils.triangulateShape(pts(outer), holes.map(pts));
-  };
+  const cut = cutter(THREE);
 
   // ── a floor, made once and thrown away when it is far off ───────────────────────────────────────────────────────
   const made = world.storeys.map(() => null); const lights = world.storeys.map(() => null);
   const lightOf = (i) => {
     if (lights[i]) return lights[i];
-    const f = floorAt(world, i); const near = soften(g, f.solid, 1.1); const day = daylight(world, i);
-    const px = new Uint8Array(g.w * g.h * 4);
-    for (let k = 0; k < near.length; k++) { px[k * 4] = Math.min(255, near[k] * 255); px[k * 4 + 1] = day[k] * 255; px[k * 4 + 3] = 255; }
-    const t = new THREE.DataTexture(px, g.w, g.h, THREE.RGBAFormat);
+    const t = new THREE.DataTexture(drain(lightSteps(world, i)), g.w, g.h, THREE.RGBAFormat);
     t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
-    lights[i] = t;
+    lights[i] = t; world.jobs.delete(`light ${i}`);
     return t;
   };
   const makeFloor = (i) => {
     if (made[i]) return made[i];
-    const shapes = floorShapes(world, i, cut); const st = world.storeys[i];
+    const shapes = drain(shapeSteps(world, i, cut)); world.jobs.delete(`shapes ${i}`); const st = world.storeys[i];
     const own = { group: new THREE.Group(), geos: [], mats: [], walls: null };
     const add = (o, colour, light, opt = {}) => {
       if (!o || !o.pos.length) return;
@@ -137,18 +147,25 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
   };
   let nextT = 0;
   const wants = () => [me.i, me.i + 1, me.i - 1, me.i + 2, me.i - 2].filter((i) => i >= 0 && i < NF);
-  /** What is near is there; what is far is let go. The floor a person stands on is made now, its neighbours in the breaks between two pictures. */
+  /** What is near is there; what is far is let go. The floor a person stands on is made now, its neighbours a piece at a time between two pictures. */
   const tend = () => {
     makeFloor(me.i);
     for (let i = 0; i < NF; i++) if (Math.abs(i - me.i) > 3) { drop(i); if (lights[i]) { lights[i].dispose(); lights[i] = null; } }
     if (!nextT && wants().some((i) => !made[i])) nextT = setTimeout(more, 30);
   };
+  let rest = () => {};
   const more = () => {
     nextT = 0;
-    if (over || fly) { if (!over) nextT = setTimeout(more, 60); return; }
+    if (over) return;
+    if (fly) { nextT = setTimeout(more, 60); return; }
     const i = wants().find((q) => !made[q]);
-    if (i != null) { makeFloor(i); wake(); }
-    if (wants().some((q) => !made[q])) nextT = setTimeout(more, 60);
+    if (i == null) return;
+    nextT = -1;                    // at it
+    rest = inSlices(readySteps(world, i, cut, (q) => lights[q] != null), () => {
+      nextT = 0;
+      if (Math.abs(i - me.i) <= 3) { makeFloor(i); wake(); }
+      if (wants().some((q) => !made[q])) nextT = setTimeout(more, 60);
+    }, { ms: 5, later: (f) => setTimeout(f, 12) });
   };
 
   // ── the picture ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -262,7 +279,7 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
     dispose: () => {
       over = true;
       if (id) cancelAnimationFrame(id);
-      clearTimeout(nextT); if (ro) ro.disconnect();
+      clearTimeout(nextT); rest(); if (ro) ro.disconnect();
       document.removeEventListener('visibilitychange', seenAgain);
       for (let i = 0; i < NF; i++) { drop(i); if (lights[i]) lights[i].dispose(); }
       skyGeo.dispose(); skyMat.dispose(); markGeo.dispose(); markMat.dispose();

@@ -4,7 +4,12 @@
  * The walk through the building has to know, for every spot of a floor: how far the nearest wall is, whether the spot is in the
  * building or outside it, and which spots can be walked to from each other. All floors share one grid (quarter-foot squares; a
  * very big building gets bigger ones), so one floor's slab is another floor's ceiling, square for square.
+ *
+ * What takes long comes twice: `xSteps` a generator that can be put down between two rows (utils/slices.js), `x` the same in one go.
  */
+import { drain } from '../utils/slices';
+
+const ROWS = 90;                       // so many rows or columns of squares are done before the work may be put down
 
 /** One grid over the whole building: x0, z0 its corner in feet, w by h squares of c feet. */
 export function gridOver(box, pad = 6, most = 300000) {
@@ -53,7 +58,8 @@ export function markTriangles(g, tris, mask, reach = g.c * 0.55, value = 1) {
 }
 
 /** For every square, how far (in feet) the nearest square with mask === value is. Exact, square centre to square centre. */
-export function distanceTo(g, mask, value = 1) {
+export const distanceTo = (g, mask, value = 1) => drain(distanceSteps(g, mask, value));
+export function* distanceSteps(g, mask, value = 1) {
   const { w, h, c } = g; const FAR = 1e12;
   const n = Math.max(w, h);
   const d = new Float64Array(w * h); const f = new Float64Array(n); const v = new Int32Array(n); const z = new Float64Array(n + 1);
@@ -69,8 +75,9 @@ export function distanceTo(g, mask, value = 1) {
     k = 0;
     for (let q = 0; q < len; q++) { while (z[k + 1] < q) k++; d[at + q * step] = (q - v[k]) * (q - v[k]) + f[v[k]]; }
   };
-  for (let x = 0; x < w; x++) line(h, x, w);
-  for (let r = 0; r < h; r++) line(w, r * w, 1);
+  const some = (from, to, one) => { for (let q = from; q < to; q++) one(q); };
+  for (let x = 0; x < w; x += ROWS) { some(x, Math.min(w, x + ROWS), (q) => line(h, q, w)); yield; }
+  for (let r = 0; r < h; r += ROWS) { some(r, Math.min(h, r + ROWS), (q) => line(w, q * w, 1)); yield; }
   const out = new Float32Array(w * h);
   for (let i = 0; i < out.length; i++) out[i] = d[i] >= FAR ? 1e6 : Math.sqrt(d[i]) * c;
   return out;
@@ -103,23 +110,27 @@ export function patches(g, open) {
  * was not read, so a gap in an outer wall does not let the outside in; a real courtyard stays outside.
  * Returns a field in feet: above 0 inside (its zero line runs along the outer face of the walls), below 0 outside.
  */
-export function insideField(g, wallFar, roll = 4.5) {
+export const insideField = (g, wallFar, roll = 4.5) => drain(insideSteps(g, wallFar, roll));
+export function* insideSteps(g, wallFar, roll = 4.5) {
   const { w, h } = g;
   const open = new Uint8Array(w * h);
   for (let i = 0; i < open.length; i++) open[i] = wallFar[i] >= roll ? 1 : 0;
   for (let x = 0; x < w; x++) { open[x] = 1; open[(h - 1) * w + x] = 1; }
   for (let r = 0; r < h; r++) { open[r * w] = 1; open[r * w + w - 1] = 1; }
+  yield;
   const p = patches(g, open);
+  yield;
   const rim = new Uint8Array(w * h);
   for (let i = 0; i < rim.length; i++) rim[i] = open[i] && p.of[i] === p.of[0] ? 1 : 0;
-  const far = distanceTo(g, rim);
+  const far = yield* distanceSteps(g, rim);
   const field = new Float32Array(w * h);
   for (let i = 0; i < field.length; i++) field[i] = far[i] - roll + g.c * 0.3;
   return field;
 }
 
 /** The lowest floor stands on the ground: a spot with walls on three of its four sides is on it too (a garage that is open at one end). */
-export function groundField(g, solid, field) {
+export const groundField = (g, solid, field) => drain(onGroundSteps(g, solid, field));
+export function* onGroundSteps(g, solid, field) {
   const { w, h } = g;
   const n = new Uint8Array(w * h);
   for (let r = 0; r < h; r++) {
@@ -136,7 +147,8 @@ export function groundField(g, solid, field) {
   }
   const on = new Uint8Array(w * h);
   for (let i = 0; i < on.length; i++) on[i] = n[i] >= 3 || field[i] > 0 ? 1 : 0;
-  const a = distanceTo(g, on, 0); const b = distanceTo(g, on, 1);
+  yield;
+  const a = yield* distanceSteps(g, on, 0); const b = yield* distanceSteps(g, on, 1);
   const out = new Float32Array(w * h);
   for (let i = 0; i < out.length; i++) out[i] = Math.max(field[i], a[i] - b[i]);
   return out;
@@ -206,7 +218,8 @@ export function ringArea(r) {
 }
 
 /** A soft picture of `mask`: every square the average of the squares within `reach` feet, twice over. 0..1. */
-export function soften(g, mask, reach) {
+export const soften = (g, mask, reach) => drain(softenSteps(g, mask, reach));
+export function* softenSteps(g, mask, reach) {
   const { w, h } = g; const k = Math.max(1, Math.round(reach / g.c));
   let a = Float32Array.from(mask); let b = new Float32Array(w * h);
   for (let pass = 0; pass < 2; pass++) {
@@ -215,17 +228,20 @@ export function soften(g, mask, reach) {
       for (let x = -k; x <= k; x++) s += a[r * w + Math.min(w - 1, Math.max(0, x))];
       for (let x = 0; x < w; x++) { b[r * w + x] = s / (2 * k + 1); s += a[r * w + Math.min(w - 1, x + k + 1)] - a[r * w + Math.max(0, x - k)]; }
     }
+    yield;
     for (let x = 0; x < w; x++) {
       let s = 0;
       for (let r = -k; r <= k; r++) s += b[Math.min(h - 1, Math.max(0, r)) * w + x];
       for (let r = 0; r < h; r++) { a[r * w + x] = s / (2 * k + 1); s += b[Math.min(h - 1, r + k + 1) * w + x] - b[Math.max(0, r - k) * w + x]; }
     }
+    yield;
   }
   return a;
 }
 
 /** How far a person would have to go, in feet, from the nearest square of `from` to every square, through squares where open is 1. */
-export function goingFar(g, open, from, most = 80) {
+export const goingFar = (g, open, from, most = 80) => drain(goingSteps(g, open, from, most));
+export function* goingSteps(g, open, from, most = 80) {
   const { w, h, c } = g;
   const d = new Float32Array(w * h).fill(1e6);
   let now = []; let step = 0;
@@ -245,6 +261,7 @@ export function goingFar(g, open, from, most = 80) {
       }
     }
     now = next;
+    if (step % 24 === 0) yield;
   }
   return d;
 }

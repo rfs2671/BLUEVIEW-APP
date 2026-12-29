@@ -6,8 +6,9 @@
  *   the flights   one for every outline, or one for every row of tread lines when an outline holds several side by side
  *   the line      the flights joined end to end, with a landing between them, in the only order that joins them closely
  *   the steps     one riser at every tread line that was read; all risers equally high, so that they meet both slabs
- * WHICH WAY IT GOES UP IS NOT IN THE FILE. One way is chosen (`ends` below tells which end of it can be walked up to), the same way on
- * every floor, and the walk never says that it was read. A stair that is only a printed name has no outline: no steps are made for it.
+ * WHICH WAY IT GOES UP is taken from the UP and DN the two plans print, where they prove it (`way_up` in the file; backend/lib/plan_stair_direction.py;
+ * saidOf below). Where they say nothing one way is chosen (`ends` below tells which end of it can be walked up to), the same way on every
+ * floor, and the walk says that it was not read. A stair that is only a printed name has no outline: no steps are made for it.
  */
 
 export const RISE_FT = 0.6;          // about how high a riser is where no tread lines were read
@@ -65,15 +66,40 @@ const endOf = (f, e) => { const at = e ? f.b : f.a; const m = (f.lo + f.hi) / 2;
 const edgeOf = (f, e) => { const at = e ? f.b : f.a; return f.along === 'z' ? { x0: f.lo, x1: f.hi, z0: at, z1: at } : { x0: at, x1: at, z0: f.lo, z1: f.hi }; };
 const gap = (p, q) => Math.hypot(Math.max(0, p.x0 - q.x1, q.x0 - p.x1), Math.max(0, p.z0 - q.z1, q.z0 - p.z1));
 
-/** The flights in the order, and each the way round, that joins them most closely: [{ f, up }] (`up` true = from end a to end b), or null. */
-export function joinFlights(flights) {
-  if (flights.length === 1) return [{ f: flights[0], up: true }];
+/**
+ * What the plans print of the way up, on these flights: { first, last } each { f, up } or undefined; null when they print nothing here, or two things.
+ * `said` [[x, z, dx, dz, end]]: a spot on a flight, the way it climbs, and which flight it is: 0 the one that starts at the lower floor, 1 the one that
+ * ends at the upper floor. A stair that turns back can turn at either end: the way alone does not tell where it starts.
+ */
+export function saidOf(flights, said) {
+  const out = {};
+  for (const [x, z, dx, dz, end] of said || []) {
+    let f = null; let off = 0.5;
+    for (const q of flights) {
+      const [s, m] = q.along === 'z' ? [z, x] : [x, z];
+      const d = Math.max(q.a - s, s - q.b, q.lo - m, m - q.hi, 0);
+      if (d < off) { f = q; off = d; }
+    }
+    const k = f ? (f.along === 'z' ? dz : dx) : 0;
+    if (Math.abs(k) < 0.5) return null;
+    const which = end ? 'last' : 'first'; const up = k > 0;
+    if (out[which] && (out[which].f !== f || out[which].up !== up)) return null;
+    out[which] = { f, up };
+  }
+  return out.first || out.last ? out : null;
+}
+
+/** The flights in the order, and each the way round, that joins them most closely: [{ f, up }] (`up` true = from end a to end b), or null. `ask` as saidOf. */
+export function joinFlights(flights, ask = null) {
+  const fits = (which, f, up) => !ask || !ask[which] || (ask[which].f === f && ask[which].up === up);
+  if (flights.length === 1) { const up = [true, false].find((q) => fits('first', flights[0], q) && fits('last', flights[0], q)); return up == null ? null : [{ f: flights[0], up }]; }
   if (flights.length > 5) return null;
   let best = null; let bestCost = Infinity;
   const go = (left, line, cost) => {
     if (cost >= bestCost) return;
     if (!left.length) { best = line; bestCost = cost; return; }
     for (const f of left) for (const up of [true, false]) {
+      if ((!line.length && !fits('first', f, up)) || (left.length === 1 && !fits('last', f, up))) continue;
       let more = 0;
       if (line.length) {
         const p = line[line.length - 1];
@@ -102,18 +128,21 @@ function landing(p, q) {
 
 /**
  * One storey of a stair, made ready to walk. `rects` the outlines, `lines` the tread lines (boxes), y0 and y1 the two slabs, `flip` to go up the
- * other way. Returns null when the flights do not join, else
+ * other way; `said` what the plans print of the way up (saidOf), and then `flip` counts for nothing. Returns null when the flights do not join (or
+ * not so), else
  *   steps     [{ along, up, lo, hi, s0, s1, top, soffit0, soffit1 }]  a step: from s0 to s1 along, its top, and its slanting underside
  *   lands     [{ x0, z0, x1, z1, y }]     holes  every box of ground the stair takes
  *   way       { x, z, y, s: Float32Array }: the line a person walks, from the lower slab to the upper one, s feet along it
  *   ends      [lower, upper]: { x, z, ix, iz (which way the stair lies from there), half (half its width) }
  */
-export function makeRun(rects, lines, y0, y1, flip = false) {
+export function makeRun(rects, lines, y0, y1, flip = false, said = null) {
   const flights = rects.flatMap((r) => flightsOf(r, lines));
   if (!flights.length || !(y1 > y0)) return null;
-  let line = joinFlights(flights);
+  const ask = said ? saidOf(flights, said) : null;
+  if (said && !ask) return null;
+  let line = joinFlights(flights, ask);
   if (!line) return null;
-  if (flip) line = line.map((q) => ({ f: q.f, up: !q.up })).reverse();
+  if (flip && !ask) line = line.map((q) => ({ f: q.f, up: !q.up })).reverse();
   const run = flights.reduce((n, f) => n + (f.b - f.a), 0);
   const read = flights.reduce((n, f) => n + f.lines.length, 0);
   const lined = flights.every((f) => f.lines.length >= 2) && (y1 - y0) / read < 1.2;

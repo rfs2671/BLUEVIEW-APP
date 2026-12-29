@@ -1300,7 +1300,13 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
      * walk needs is handed over with it: the parts with their triangles, the floors, the printed names, and where the camera is.
      */
     lend: (into) => {
-      if (away || disposed || !into) return null;
+      if (away || disposed) return null;
+      const wares = {
+        levels: floors.map((level, i) => ({ level, base: baseY[i] })),
+        parts: parts.map((pt) => ({ style: pt.style, legendKind: pt.legendKind, lvl: pt.lvl, box: pt.box, extras: pt.extras, pos: pt.raw ? pt.raw.pos : pt.mesh ? pt.mesh.position : NONE, idx: pt.raw ? pt.raw.idx : pt.mesh ? pt.mesh.index : NONE, from: pt.raw ? 0 : pt.from, to: pt.raw ? pt.raw.idx.length / 3 : pt.to })),
+        names: printed.map((t) => ({ level: floors[t.slot], x: t.x, z: t.z, text: t.text })),
+      };
+      if (!into) return { ...wares, from: { level: view.floor == null ? 0 : slotOf.get(view.floor) || 0 } };
       away = true;
       if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
       const at = view.floor == null ? 0 : slotOf.get(view.floor) || 0;
@@ -1309,9 +1315,6 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       into.appendChild(dom);
       return {
         renderer, from: { pos, look: to2, fov: camera.fov, level: at },
-        levels: floors.map((level, i) => ({ level, base: baseY[i] })),
-        parts: parts.map((pt) => ({ style: pt.style, legendKind: pt.legendKind, lvl: pt.lvl, box: pt.box, extras: pt.extras, pos: pt.raw ? pt.raw.pos : pt.mesh ? pt.mesh.position : NONE, idx: pt.raw ? pt.raw.idx : pt.mesh ? pt.mesh.index : NONE, from: pt.raw ? 0 : pt.from, to: pt.raw ? pt.raw.idx.length / 3 : pt.to })),
-        names: printed.map((t) => ({ level: floors[t.slot], x: t.x, z: t.z, text: t.text })),
         back: () => {
           if (!away) return;
           away = false;
