@@ -104,7 +104,8 @@ def lay_out(item: dict, structure: Sequence[dict], pipes: Sequence[dict]) -> dic
     if not crop.get("drawn_on"):
         on = X.engineers_sheet(crop, structure)
         crop = dict(crop, drawn_on=on) if on else crop
-    if crop.get("marks") or crop.get("runs"):
+    # where the plans do not agree on the concrete itself the question is the concrete, whatever pipe is drawn at it (lib.plan_clash_disputed)
+    if (crop.get("marks") or crop.get("runs")) and not item.get("holds"):
         on = pipes_sheet(crop, pipes, item.get("sheets") or ())
         if on and crop.get("drawn_on"):
             crop = dict(crop, pipes_on=on)

@@ -95,6 +95,12 @@ def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
     return res
 
 
+def looked(known: Optional[Dict[str, Any]]):
+    """The looks a comparison took at the plumbing plans, for the same comparison made again with no drawing open."""
+    from lib.plan_clash_hung import OwnSheet
+    return OwnSheet(known=known)
+
+
 def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
     from lib import plan_sleeves as SL
     used = {str((r.get("a_sheet") or {}).get("page_id") or r.get("arch_page_id")) for k in ("structure", "plumbing", "sleeve_sheets", "skips") for r in job.get(k) or []}
@@ -133,7 +139,12 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     except Exception as e:
         logger.exception("plan hatch legend failed: %r", e)
         trouble.append(("hatch legend", repr(e)))
+    # a pipe only just deeper in the concrete than the line-up error is looked at on the plumbing plan itself (lib.plan_clash_hung)
+    from lib.plan_clash_hung import OwnSheet
+    looks = OwnSheet(job["pages"], open_page)
+    job = dict(job, facts=dict(job.get("facts") or {}, own_sheet=looks))
     res = gated(job, job["skips"])
+    res["own_sheet"] = looks.known                       # for the same comparison made again (server, clash_again)
     if job.get("hatch_legend"):                          # for the same comparison made again (server, clash_again)
         res["hatch_legend"] = job["hatch_legend"]
     if differ is not None:

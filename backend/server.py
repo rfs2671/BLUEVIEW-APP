@@ -71029,6 +71029,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 clash_res = clash_run["result"]
                 clash_job["told_openings"] = clash_res.pop("told_openings", None)      # what a second comparison (clash_again) is told as well
                 clash_job["hatch_legend"] = clash_res.pop("hatch_legend", None)
+                clash_job["facts"] = dict(clash_job["facts"] or {}, own_sheet=_clash_run.looked(clash_res.pop("own_sheet", None)))
                 opened.update(clash_run.get("opened") or ())        # what its own process opened (_pages_used)
                 unfetched.update(clash_run.get("unfetched") or ())
                 for what, err in clash_run["trouble"]:
