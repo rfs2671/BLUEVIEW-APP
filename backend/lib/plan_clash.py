@@ -128,6 +128,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_empty
+from lib import plan_floor_order as FO
 from lib import plan_registration as reg
 from lib import plan_words as _W
 from lib.plan_align import position_basis, position_words
@@ -718,7 +719,7 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN, ruled:
 
         def where(h):
             fl = sorted({l for g in h for l in g["floors"]}, key=_climb)
-            return "on " + (floors_words([l[6:] if l[6:].isdigit() else l.lower() for l in fl]) if fl and all(g["floors"] for g in h) else ", ".join(g["sheet"] for g in h))
+            return "on " + (floors_words(fl) if fl and all(g["floors"] for g in h) else ", ".join(g["sheet"] for g in h))
         low = sorted([(best, 0.0)] + held, key=lambda t: got.index(t[0][0]))
         ref = low[0][0]
         parts = [f"drawn at one place {where(ref)}"]
@@ -2364,7 +2365,6 @@ def _common_not_checked(cov: Sequence[dict]) -> List[str]:
 
 def floors_words(floors: Sequence[str]) -> str:
     """['2','3','4','5','6','7'] -> 'floors 2 to 7'; ['2','4'] -> 'floors 2 and 4'; ['roof'] -> 'the roof'."""
-    from lib import plan_floor_order as FO
     return FO.words(floors)
 
 
@@ -3028,7 +3028,7 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
         w4 = wb.create_sheet("Details - What was checked")
         w4.append(["Floor", "Where", "Checked", "Not checked"])
         for c in payload["coverage"]:
-            w4.append([_level_words(c["level"]) + (" (typical: counted for floors " + ", ".join(c["typical_floors"]) + ")"
+            w4.append([_level_words(c["level"]) + (" (typical: counted for " + FO.listed(c["typical_floors"]) + ")"
                                      if c.get("typical_floors") else ""), c["where"],
                        "; ".join(c.get("checked") or []), "; ".join(c.get("not_checked") or [])])
         sheets.append(w4)

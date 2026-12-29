@@ -133,6 +133,8 @@ _NUMBERED = re.compile(
     + r"))\s+(?:fl|flr|floor)\b"
 )
 
+_A_LEVEL_BEFORE = re.compile(r"\b(?:level|lvl)\.?\s*-?\s*$")
+
 _ANY_ORDINAL = re.compile(r"\b(?:\d{1,2}(?:st|nd|rd|th)|" + "|".join(_ORDINAL_WORDS) + r")\b")
 
 #: The highest storey this will believe from a drawing without a human. Beyond
@@ -222,6 +224,8 @@ def tokens_in(text, *, field_is_a_level: bool = False) -> Tuple[List[str], List[
         numbers = [
             int(m.group(1)) if m.group(1) else _ORDINAL_WORDS[m.group(2)]
             for m in _NUMBERED.finditer(part)
+            # a sheet titled "LEVEL 2 FLOOR PLAN" is of level 2, and which floor that is the title does not say
+            if field_is_a_level or not _A_LEVEL_BEFORE.search(part[:m.start()])
         ]
         if field_is_a_level and not numbers:
             m = _BARE_ORDINAL.match(part)

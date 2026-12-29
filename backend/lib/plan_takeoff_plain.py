@@ -21,6 +21,7 @@ from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_count_questions as _pcq
+from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
 
@@ -1138,7 +1139,7 @@ def short_on_sheet(l) -> str:
     note = str(getattr(l, "note", "") or "")
     many = () if getattr(l, "typical", ()) else floors_in_title(l.level)
     if many:
-        return f"sheet {l.sheet} is for floors {', '.join(many)} and its walls are counted once: read the drawings again"
+        return f"sheet {l.sheet} is for {FO.listed(many)} and its walls are counted once: read the drawings again"
     return f"sheet {l.sheet}: {note.split(';')[1].strip() if ';' in note else 'part of it waits for an answer'}" if note.startswith("at least:") else ""
 
 
@@ -1661,7 +1662,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        "a framer must add those headers")
             if d["open"] > 0.05:
                 what = f"{item} (length, {_ft(d['open'])} of openings left out)"
-            once = [f"sheet {s} is for floors {', '.join(m)} and its walls are counted once: read the drawings again"
+            once = [f"sheet {s} is for {FO.listed(m)} and its walls are counted once: read the drawings again"
                     for s, m in (d.get("once") or {}).items()]
             least = list(dict.fromkeys([x for x in d["least"] if x] + once))
             some = bool(d["least"] or once)

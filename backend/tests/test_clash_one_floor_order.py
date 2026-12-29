@@ -73,7 +73,7 @@ def test_no_sentence_carries_the_internal_mark_of_such_a_set():
     said = res["not_checked"][0]
     assert "('LEVEL 2 PLUMBING PLAN')" in said["why"] and said["line"] == "LEVEL 2 PLUMBING PLAN: not compared"
     assert TF.COUNTS_IN_LEVELS not in said["why"] + said["line"]
-    assert K.floors_of(res["pages"][0]["sheet_title"]) == ("FLOOR_2",) and res["at"] == [(1.5, 2.0)]
+    assert K.floors_of(res["pages"][0]["sheet_title"]) == ("LEVEL_2",) and res["at"] == [(1.5, 2.0)]
 
 
 def test_floors_are_said_one_way_and_never_as_a_program_key():

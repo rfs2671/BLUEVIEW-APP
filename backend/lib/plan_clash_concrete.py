@@ -2418,7 +2418,8 @@ def describe_concrete(flag: dict) -> Dict[str, Any]:
         a = f"{n} {what}{'s' if n != 1 else ''} ({_thing_systems(ents)})"
     where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} ({flag.get('track')})"   # the floor is its own field
     if flag.get("typical_floors"):
-        where += ", typical floor: drawn once, counted for floors " + ", ".join(flag["typical_floors"])
+        from lib import plan_floor_order as FO
+        where += ", typical floor: drawn once, counted for " + FO.listed(flag["typical_floors"])
     elif flag.get("typical_plan"):
         where += ", " + flag["typical_plan"]
     if kind == KIND_H:
@@ -4040,7 +4041,7 @@ def _level_plain(level: Any) -> str:
     if s.upper() == "ROOF":
         return "the roof"
     m = re.search(r"(\d+)", s)
-    return f"floor {m.group(1)}" if m else "one floor"
+    return f"{'level' if s.lower().startswith('level') else 'floor'} {m.group(1)}" if m else "one floor"
 
 
 #: what a pair is refused for when its two drawings are of one floor and only their place on each other is not proven
