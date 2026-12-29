@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text } from 'react-native';
-import { Pencil } from 'lucide-react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { MapPin, Pencil } from 'lucide-react-native';
+import EditProjectAddress from './EditProjectAddress';
 import FormSheet from './FormSheet';
 import GlassInput from './GlassInput';
 import GlassButton from './GlassButton';
@@ -12,7 +13,7 @@ import { newProjectName } from '../utils/projectName';
 
 /**
  * A PROJECT TYPED IN UNDER THE WRONG NAME gets its right one here, beside the name on the project's page.
- * Only the name is sent. The building's levels are saved by a window of their own because that save works the job's class
+ * Only the name is sent (the address has a window of its own: EditProjectAddress). The building's levels are saved by a window of their own because that save works the job's class
  * out again, and a new name must never do that. The address stays: the city's records are found by it.
  */
 export default function RenameProject({ project, onRenamed }) {
@@ -45,12 +46,21 @@ export default function RenameProject({ project, onRenamed }) {
   };
 
   return (
-    <>
+    <View style={styles.row}>
       <Pressable onPress={() => { setName(project.name || ''); setOpen(true); }} accessibilityRole="button" accessibilityLabel="Change the project name"
                  style={({ pressed }) => [styles.tap, { borderColor: colors.border.subtle }, pressed && styles.pressed]}>
         <Pencil size={16} strokeWidth={2} color={colors.text.secondary} />
         <Text style={[styles.word, { color: colors.text.secondary }]}>Rename</Text>
       </Pressable>
+      <EditProjectAddress project={project} onChanged={onRenamed}>
+        {(openAddress) => (
+          <Pressable onPress={openAddress} accessibilityRole="button" accessibilityLabel="Change the address"
+                     style={({ pressed }) => [styles.tap, { borderColor: colors.border.subtle }, pressed && styles.pressed]}>
+            <MapPin size={16} strokeWidth={2} color={colors.text.secondary} />
+            <Text style={[styles.word, { color: colors.text.secondary }]}>Address</Text>
+          </Pressable>
+        )}
+      </EditProjectAddress>
       <FormSheet visible={open} title="Change the project name" onClose={() => setOpen(false)} initialFocusRef={field}
                  footer={<GlassButton title="Save the name" onPress={save} loading={saving} disabled={!next} />}>
         <GlassInput ref={field} value={name} onChangeText={setName} placeholder="Project name" accessibilityLabel="Project name" onSubmitEditing={save} maxLength={120} />
@@ -58,11 +68,12 @@ export default function RenameProject({ project, onRenamed }) {
           {`Only the name changes. The address stays ${project.address || project.location || 'as it is'}.`}
         </Text>
       </FormSheet>
-    </>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tap: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12, borderWidth: 1, borderRadius: 12, alignSelf: 'flex-start' },
   word: { fontSize: 15, fontWeight: '600' },
   pressed: { opacity: 0.6 },

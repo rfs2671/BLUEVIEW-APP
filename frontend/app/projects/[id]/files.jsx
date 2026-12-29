@@ -1176,7 +1176,7 @@ export default function ProjectFilesScreen() {
               )}
 
               {setRun.live || justEnded(setRun.run) || (here && (here.files || seesDrawings)) ? (
-                <ReadingProgress run={setRun.run} job={project?.name} sending={uploading} mayRead={mayRead} onUpload={isAdmin ? handleUploadFile : null} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
+                <ReadingProgress run={setRun.run} job={project?.name} sending={uploading} mayRead={mayRead} mayLeaveOut={mayRead} onChanged={setRun.again} onUpload={isAdmin ? handleUploadFile : null} onOpen={() => router.push(`/projects/${projectId}/plan-tools`)} />
               ) : null}
               {mayRead && isAdmin ? (
                 <View style={s.readAfterRow}>

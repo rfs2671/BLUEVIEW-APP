@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pymongo.errors import DuplicateKeyError
 
-from lib import plan_eta
+from lib import plan_eta, plan_file_left_out
 
 log = logging.getLogger(__name__)
 
@@ -534,6 +534,11 @@ def _keyed(files: List[dict]) -> Dict[str, dict]:
 
 
 def never_came(run: Optional[dict]) -> Dict[str, str]:
+    """_lost, without what a person left out (lib/plan_file_left_out)."""
+    return plan_file_left_out.wanted(run, _lost(run))
+
+
+def _lost(run: Optional[dict]) -> Dict[str, str]:
     """{key: name} of the files that were sent in this run or one before it, did not arrive, and are not here since: they
     are missing from the numbers of every reading until they come (arrived, came)."""
     run = run or {}
@@ -543,7 +548,7 @@ def never_came(run: Optional[dict]) -> Dict[str, str]:
 
 async def came(db, project_id: str, name: str) -> None:
     """A drawing of this name is stored, however it came."""
-    await db[RUNS].update_one({"_id": str(project_id), "state": OPEN}, {"$unset": {f"never_came.{_key(name)}": ""}})
+    await db[RUNS].update_one({"_id": str(project_id), "state": OPEN}, {"$unset": {f"never_came.{_key(name)}": "", f"left_out.{_key(name)}": ""}})
 
 
 async def begin(db, project_id: str, company_id: str, *, by: Optional[str], source: str,
@@ -568,19 +573,21 @@ async def _joined(db, pid: str, company_id: str, by, source: str, read_after: bo
                  "source": source, "read_after": bool(read_after), "state": OPEN, "upload": None, "here": {}, "came": {},
                  "view": None, "bar": None, "promise": None, "notes": [], "shown": [], "known": None, "sending_over": False,
                  "seen": {}, "ended_at": None, "notified": False, "reading_asked": None, "questions_asked": None, "asks": 0, "settled": False,
-                 "waits_told": None, "made": None, "never_came": never_came(run)}
+                 "waits_told": None, "made": None, "never_came": _lost(run)}
         try:
             await db[RUNS].update_one({"_id": pid, "state": {"$ne": OPEN}}, {"$set": fresh}, upsert=not run)
         except DuplicateKeyError:           # opened by another request in the same moment
             pass
         run = await db[RUNS].find_one({"_id": pid})
     more: Dict[str, Any] = {}
+    anew: Dict[str, str] = {}
     if read_after and not run.get("read_after"):
         more.update(read_after=True, by=by)
     elif by and not run.get("by"):          # opened by the server's own look, a moment before the person's word
         more["by"] = by
     if files is not None:
         had = _keyed((run.get("upload") or {}).get("files") or [])
+        anew = plan_file_left_out.sent_again(run, had, _keyed(files))
         for key, f in _keyed(files).items():
             old = had.get(key) or {}
             had[key] = {**f, "sent": max(f["sent"], int(old.get("sent") or 0)) if old.get("size") == f["size"] else f["sent"],
@@ -590,7 +597,7 @@ async def _joined(db, pid: str, company_id: str, by, source: str, read_after: bo
                           "sent_s": _sending_s(up) + _spoke_s(up.get("seen_at"), now)}
     same = {} if last else {"asks": run.get("asks")}
     got = await db[RUNS].update_one({"_id": pid, "run_id": run["run_id"], "state": OPEN, **same},
-                                    {**({"$set": more} if more else {}), "$inc": {"asks": 1}})
+                                    {**({"$set": more} if more else {}), **({"$unset": anew} if anew else {}), "$inc": {"asks": 1}})
     return {**run, **more, "asks": int(run.get("asks") or 0) + 1} if got.matched_count or last else None
 
 
@@ -614,7 +621,7 @@ async def arrived(db, project_id: str, name: str, upload_id: str = "") -> None:
     gave no id. One write of its own fields, so the phone's next word about the files it sends cannot take it
     back; an upload answered twice counts once."""
     run = {"_id": str(project_id), "state": OPEN}
-    one = {"$inc": {f"came.{_key(name)}": 1, "asks": 1}, "$unset": {f"never_came.{_key(name)}": ""}}
+    one = {"$inc": {f"came.{_key(name)}": 1, "asks": 1}, "$unset": {f"never_came.{_key(name)}": "", f"left_out.{_key(name)}": ""}}
     if upload_id:
         run[f"here.{_key(upload_id)}"] = {"$ne": True}
         one["$set"] = {f"here.{_key(upload_id)}": True}
@@ -659,7 +666,9 @@ def served(run: Optional[dict], now: datetime) -> Optional[dict]:
                 "sending": bool((run.get("upload") or {}).get("files"))}
     at = _when(view.get("computed_at"))
     asleep = run.get("state") == OPEN and (not at or (now - at).total_seconds() > STALE_S)
-    return dict(view, asleep=asleep, server_time=_iso(now),
+    gone = plan_file_left_out.of(run)
+    return dict(view, asleep=asleep, server_time=_iso(now), missing=[n for n in view.get("missing") or [] if _key(n) not in gone],
+                never_came=list(never_came(run).values()), left_out=plan_file_left_out.shown(run),
                 asleep_words="The server is starting again. Nothing is lost; the work goes on by itself." if asleep else "")
 
 
@@ -1018,7 +1027,7 @@ async def gather(db, project_id: str, run: dict, now: datetime, *, pass_state: O
                                "The server restarted. Nothing is lost: the sheets already read are kept."))
     # what the phone says it is sending and is not here yet
     up = run.get("upload") or {}
-    chosen = _keyed(up.get("files") or [])
+    chosen = _keyed(plan_file_left_out.still_sent(run, up.get("files") or []))
     began, seen, went = _when(up.get("since")), _when(up.get("seen_at")), sum(f["sent"] for f in up.get("files") or [])
     waiting, stopped, n_up = _still_out(chosen, run.get("here") or {}, run.get("came") or {}, kept_as, names, up.get("seen_at"), now,
                                         went / max(_sending_s(up), 5.0) if began and seen else 0.0)

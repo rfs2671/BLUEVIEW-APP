@@ -6,6 +6,7 @@ import { GlassCard } from './GlassCard';
 import { IconTile, PlanButton } from './PlanUI';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
+import FilesLeftOut from './FilesLeftOut';
 import { LONGEST_WORD, wordColumn } from '../styles/wordWidth';
 import { isLive, notArrived, progressView, sendingView } from '../utils/readingProgress';
 import { forgetLost } from '../utils/setSending';
@@ -19,7 +20,7 @@ import { useIsDesktop } from '../hooks/useIsDesktop';
 // While THIS phone sends, the bar is the bytes sent. When files did not arrive and nobody sends them there is no bar at all: what is
 // missing, and one button. On a phone the card is short: the step of now, the bar and the time; the rest is behind "See the steps".
 // `onUpload`: the file picker (Files); null = this person may not upload; not given = the button leads to Files.
-export default function ReadingProgress({ run, job: jobName, onOpen, sending, onUpload, mayRead }) {
+export default function ReadingProgress({ run, job: jobName, onOpen, sending, onUpload, mayRead, mayLeaveOut, onChanged }) {
   const { colors } = useTheme();
   const router = useRouter();
   const { id } = useLocalSearchParams();
@@ -29,6 +30,7 @@ export default function ReadingProgress({ run, job: jobName, onOpen, sending, on
   const seen = isLive(run) && !run.sending;                  // the server has looked: from here on it says what is missing
   useEffect(() => { if (seen) forgetLost(id); }, [seen, id]);
   const phone = !useIsDesktop();
+  const leftOut = <FilesLeftOut projectId={id} run={run} may={!!mayLeaveOut} onChanged={onChanged} />;
   const [open, setOpen] = useState(false);
   // on Takeoff & Model (no `onOpen`) the job's name stands right above the card
   const job = phone && !onOpen ? '' : jobName;
@@ -84,6 +86,7 @@ export default function ReadingProgress({ run, job: jobName, onOpen, sending, on
         {onUpload === null ? <Text style={[styles.leave, ink]}>Ask a company admin to upload again.</Text>
           : <PlanButton big variant="primary" title={lost.again} onPress={onUpload || (() => router.push(`/projects/${id}/files`))} />}
         {lost.someHere && mayRead && onOpen ? <PlanButton variant="plain" title="Read only what is here" onPress={onOpen} /> : null}
+        {leftOut}
       </GlassCard>
     );
   }
@@ -160,6 +163,7 @@ export default function ReadingProgress({ run, job: jobName, onOpen, sending, on
       {onOpen && (openable || !view.live) ? (
         <PlanButton title="Open Takeoff & Model" variant={view.state === 'done' ? 'primary' : 'plain'} onPress={onOpen} />
       ) : null}
+      {leftOut}
     </GlassCard>
   );
 }

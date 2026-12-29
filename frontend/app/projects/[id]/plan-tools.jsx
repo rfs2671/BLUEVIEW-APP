@@ -40,6 +40,7 @@ import useProblemAnswers from '../../../src/hooks/useProblemAnswers';
 import { CHOICES, answeredItems, isAnswered, keepSpot, nextAfter, openItems, openOrder, saidLine, spotOf, tally, toCheckWords, toldTogether } from '../../../src/utils/problemAnswers';
 import { afterWords, hatchFor, normalizeHatch } from '../../../src/utils/hatchQuestions';
 import ReadingProgress from '../../../src/components/ReadingProgress';
+import DrawingsAddressLine from '../../../src/components/DrawingsAddressLine';
 import useSetRun from '../../../src/hooks/useSetRun';
 import { partWhen } from '../../../src/utils/readingProgress';
 import { DrawingsChanged, DrawingFileState } from '../../../src/components/DrawingFiles';
@@ -1686,7 +1687,7 @@ export default function ProjectPlanToolsScreen() {
             ) : null;
   const nextStep = (
     <>
-            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} /> : null}
+            {setRun.live || stoppedRun ? <ReadingProgress run={setRun.run} job={job} mayLeaveOut={mayRun} onChanged={setRun.again} /> : null}
             {showHero ? <Hero hero={hero} onAction={onHeroAction} colors={colors} isDesktop={isDesktop} /> : null}
             {runMessage ? <Text style={[styles.body2, styles.errLine, { color: colors.status.error }]}>{runMessage}</Text> : null}
             {readingPart.loadState === 'ok' && officeText(reading.technical)
@@ -1700,6 +1701,7 @@ export default function ProjectPlanToolsScreen() {
               why={!mayRun ? 'Ask a company admin to update from drawings.' : update.why} />
             <DrawingsChanged sentence={unchecked && isOnline ? 'The app could not check if the drawings changed.' : ''}
               buttonLabel="Check again" onPress={reloadAll} />
+            {isOnline && !setRun.live && projectRes.loadState === 'ok' ? <DrawingsAddressLine project={projectRes.data} onChanged={() => reloadProject()} /> : null}
     </>
   );
   const questionsBox = hero.kind === 'ready' && !(setRun.live && run.step === 'questions') ? <PlanQuestionsBanner projectId={projectId} allowed={allowed} onShown={setAskingQuestions} again={looks} /> : null;

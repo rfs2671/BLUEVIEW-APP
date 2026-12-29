@@ -710,6 +710,21 @@ export const projectsAPI = {
     return response.data;
   },
 
+  // A CORRECTED ADDRESS (backend lib/project_address.py): what the city has for it, nothing saved; then the save, with what was shown
+  lookUpAddress: async (projectId, address) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/address/look-up`, { address }, { timeout: 30000 });
+    return response.data;
+  },
+  saveAddress: async (projectId, address, seen) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/address`, { address, seen }, { timeout: 60000 });
+    return response.data;
+  },
+  // { drawings, project, may_edit }: the drawings clearly print another address; else both null
+  drawingsAddress: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/plan-address`);
+    return response.data;
+  },
+
   updateReportSettings: async (projectId, settingsData) => {
     const response = await apiClient.put(`/api/projects/${projectId}/report-settings`, settingsData);
     return response.data;
@@ -2359,6 +2374,11 @@ export const planToolsAPI = {
   // What this screen is sending: { files: [{ name, size, sent, over }], read_after } (src/utils/setSending.js)
   setRunSending: async (projectId, body) => {
     const response = await apiClient.post(`/api/projects/${projectId}/plan-set-run/sending`, body, { timeout: 15000 });
+    return response.data;
+  },
+  // A file that was sent and never arrived is not needed, or is after all (`undo`). { run }
+  leaveOutFile: async (projectId, name, undo) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/plan-set-run/left-out`, { name, undo: !!undo });
     return response.data;
   },
   // Starts the plan reading (about an hour). { started, reason? }

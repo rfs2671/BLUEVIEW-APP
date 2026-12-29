@@ -139,6 +139,7 @@ from lib import dot_embargo  # noqa: E402
 from lib import dot_permits  # noqa: E402
 from lib import dot_summons  # noqa: E402
 from lib import dob_site_bins  # noqa: E402
+from lib import project_address as job_address  # noqa: E402
 from lib import dob_alert_gate  # noqa: E402
 from lib import source_sync  # noqa: E402
 from lib import bis_complaints, bis_violations, complaint_watch  # noqa: E402
@@ -17933,6 +17934,81 @@ async def get_project(project_id: str, current_user = Depends(get_current_user))
 
     return ProjectResponse(**serialize_id(project))
 
+class ProjectAddressBody(BaseModel):
+    address: str = Field(min_length=5, max_length=200)
+    #: what the look-up showed and the person said yes to: {address, nyc_bin, bbl}
+    seen: Optional[Dict[str, Any]] = None
+
+
+async def _project_for_address(project_id: str, admin: dict) -> dict:
+    if not is_company_admin(admin):
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    project = await db.projects.find_one({"_id": to_query_id(project_id), "is_deleted": {"$ne": True}})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+async def _change_project_address(project_id: str, typed: str, admin: dict, seen: Optional[dict] = None) -> dict:
+    """The address, and the building number and lot looked up for it, in one write; what was kept for another building is put away."""
+    project, typed = await _project_for_address(project_id, admin), " ".join(str(typed).split())
+    found = await fetch_nyc_bin_from_address(typed)
+    now_shown = job_address.shown(project, typed, found)
+    if seen is not None and any((seen.get(k) or None) != (now_shown[k] or None) for k in ("address", "nyc_bin", "bbl")):
+        raise HTTPException(status_code=409, detail="The city's list gives another answer now. Look at it once more.")
+    if now_shown["address"] == project.get("address") and now_shown["same_building"]:
+        return project
+    change = job_address.change(project, now_shown["address"], found, actor_id(admin), datetime.now(timezone.utc))
+    moved = {} if change["same"] else await job_address.move_records(
+        db, project_id, project.get("company_id"), change, SOURCE_SYNC_STATE)
+    await db.projects.update_one({"_id": project["_id"]}, change["update"])
+    await audit_log("project_address_change", actor_id(admin), "project", project_id, {
+        "from": now_shown["now"], "to": {k: now_shown[k] for k in ("address", "nyc_bin", "bbl")}, "records_put_away": moved})
+    updated = await db.projects.find_one({"_id": project["_id"]})
+    if not change["same"] and updated.get("track_dob_status"):
+        asyncio.create_task(run_dob_sync_for_project(updated))
+    return updated
+
+
+@api_router.post("/projects/{project_id}/address/look-up", dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
+async def look_up_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
+    """What a new address would bring: the address as the city writes it, its building number and lot. Nothing is saved."""
+    project, typed = await _project_for_address(project_id, admin), " ".join(body.address.split())
+    return job_address.shown(project, typed, await fetch_nyc_bin_from_address(typed))
+
+
+@api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
+async def save_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
+    """The address a person looked up and said yes to. `seen` is what the screen showed: another answer now is shown first."""
+    if body.seen is None:
+        raise HTTPException(status_code=400, detail="Look the address up first")
+    p = await _change_project_address(project_id, body.address, admin, body.seen)
+    return {"id": project_id, **{k: p.get(k) for k in ("address", "location", "nyc_bin", "bbl")}}
+
+
+#: project id -> (how many pages and when the newest was read, what is printed on them)
+_PRINTED_ADDRESSES: Dict[str, tuple] = {}
+
+
+@api_router.get("/projects/{project_id}/plan-address", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def plan_address(project_id: str, current_user=Depends(get_project_admin_user)):
+    """{drawings, project} when the drawings clearly print another address than the project's, else both null. Changes nothing."""
+    pid = str(project_id)
+    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1}) or {}
+    mine = project.get("address") or project.get("location") or ""
+    marks = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"indexed_at": 1}).to_list(50000)
+    mark = (len(marks), max((str(m.get("indexed_at") or "") for m in marks), default=""), hash(frozenset(str(m["_id"]) for m in marks)))
+    kept = _PRINTED_ADDRESSES.get(pid)
+    if not kept or kept[0] != mark:
+        rows = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"raw_text": 1}).to_list(50000)
+        kept = (mark, await asyncio.to_thread(job_address.printed, [r.get("raw_text") for r in rows]))
+        if len(_PRINTED_ADDRESSES) > 200:
+            _PRINTED_ADDRESSES.clear()
+        _PRINTED_ADDRESSES[pid] = kept
+    said = job_address.drawings_say(mine, *kept[1])
+    return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user)}
+
+
 @api_router.put("/projects/{project_id}", response_model=ProjectResponse, dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
 async def update_project(project_id: str, project_data: ProjectUpdate,
                          admin = Depends(get_project_admin_user)):
@@ -17943,6 +18019,10 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
     if not is_company_admin(admin) and set(update_data) - {"trade_assignments"}:
         raise HTTPException(status_code=403, detail=(
             "Admin access required. A PM on assigned jobs can change the job's subs only."))
+    if (update_data.get("address") or "").strip():
+        # never a new address beside the old one's building number (lib/project_address)
+        await _change_project_address(project_id, update_data.pop("address"), admin)
+        update_data.pop("location", None)
     update_data["updated_at"] = datetime.now(timezone.utc)
 
     # ── COMPLETION AND LEGAL HOLD ───────────────────────────────────────────
@@ -19273,6 +19353,11 @@ async def hard_delete_project(
                 report[coll] = n
         except Exception as e:
             logger.error(f"[hard_delete] {coll} delete failed: {e!r}")
+    try:        # what was put away for a building the project stood on before its address was corrected
+        for coll in job_address.OF_THE_BUILDING:
+            await db[coll].delete_many({"project_id": {"$regex": job_address.former_ids(project_id)}})
+    except Exception as e:
+        logger.error(f"[hard_delete] records of a former address not deleted: {e!r}")
 
     # The project's messages are gone: a sender with none left anywhere in
     # the company loses the number kept for them (evidence follows delete).
@@ -92646,6 +92731,45 @@ async def plan_set_sending(project_id: str, body: PlanSetSending, current_user=D
     return {"run_id": run["run_id"]}
 
 
+class PlanFileLeftOut(BaseModel):
+    name: str = Field(min_length=1, max_length=400)
+    undo: bool = False
+
+
+@api_router.post("/projects/{project_id}/plan-set-run/left-out",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def leave_out_a_plan_file(project_id: str, body: PlanFileLeftOut, current_user=Depends(get_project_admin_user)):
+    """A drawing file that was sent and never arrived is not needed (lib/plan_file_left_out), or is after all (`undo`). A set that waits
+    only for it goes on by itself, as it was asked to; a finished one says its last word again without it."""
+    from lib import plan_file_left_out as _lo
+    if not (is_company_admin(current_user) or pm_has_full_access(current_user)):
+        raise HTTPException(status_code=403, detail="Only a company admin or a project manager with full access can do this")
+    pid = str(project_id)
+    before = await db[plan_set_run.RUNS].find_one({"_id": pid}) or {}
+    lost = [*plan_set_run.never_came(before).values(), *((before.get("view") or {}).get("missing") or [])]
+    if body.undo:
+        if _lo.key(body.name) not in _lo.of(before):
+            raise HTTPException(status_code=404, detail="This file is not left out")
+        await _lo.put_back(db, plan_set_run.RUNS, pid, body.name)
+    elif body.name not in lost or _lo.key(body.name) in _lo.of(before):
+        raise HTTPException(status_code=404, detail="This file is not missing")
+    else:
+        await _lo.leave_out(db, plan_set_run.RUNS, pid, body.name, actor_id(current_user), current_user.get("full_name") or current_user.get("name") or "")
+    run = await db[plan_set_run.RUNS].find_one({"_id": pid}) or {}
+    view = run.get("view") or {}
+    if run.get("state") != plan_set_run.OPEN and view:
+        if view.get("state") == "done":
+            later = await _later_than_the_numbers(pid) if re.match(r"Read,|Every sheet", str(view.get("words") or "")) else None
+            old, new = [await _not_in_the_numbers(pid, missing=tuple(plan_set_run.never_came(r).values()), later=later) for r in (before, run)]
+            view = _lo.said_again(view, old, new)
+        elif view.get("words") == "Some files were not sent" and not plan_set_run.never_came(run):
+            view = {**view, "words": "The floor plans are not read yet", "detail": "Read the drawings that are here in Takeoff & Model."}
+        await db[plan_set_run.RUNS].update_one({"_id": pid, "run_id": run.get("run_id"), "asks": run.get("asks")},
+                                               {"$set": {"view.words": view["words"], "view.detail": view["detail"], "view.gaps": bool(view.get("gaps"))}})
+    await audit_log("plan_file_put_back" if body.undo else "plan_file_left_out", actor_id(current_user), "project", pid, {"name": body.name})
+    return {"run": plan_set_run.served(await db[plan_set_run.RUNS].find_one({"_id": pid}), datetime.now(timezone.utc))}
+
+
 @api_router.get("/projects/{project_id}/plan-set-run",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def plan_set_progress(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -99144,7 +99268,7 @@ async def get_drawing_files_status(project_id: str, current_user=Depends(get_pro
     out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s,
             "not_used": left_out.get(str(f["_id"])), "in_use": in_use.get(str(f["_id"]))}
            for f, s in states]
-    run = await db[plan_set_run.RUNS].find_one({"_id": pid}, {"state": 1, "view.missing": 1, "never_came": 1}) or {}
+    run = await db[plan_set_run.RUNS].find_one({"_id": pid}, {"state": 1, "view.missing": 1, "never_came": 1, "left_out": 1}) or {}
     gaps = await _not_in_the_numbers(pid, missing=tuple(plan_set_run.never_came(run).values()), states=states,
                                      left_out=left_out, later=later)
     return {"files": out,

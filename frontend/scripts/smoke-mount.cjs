@@ -295,6 +295,8 @@ const ROUTES = [
   // while the drawings are read, and after a reading that is not all of the set
   '/projects/p1/plan-questions?pt=making',
   '/projects/p1/files?pt=setgaps',
+  '/projects/p1/files?pt=setlost',          // one file never arrived, another one was left out by a person
+  '/projects/p1/plan-tools?pt=address',     // the drawings print another address: the quiet line, and the window that corrects it
   // The walls with no tag: the pictured walls, the legend's types as buttons, "They are different types".
   '/projects/p1/plan-questions?pt=walltype',
   '/projects/p1/plan-questions?pt=layerpick',
@@ -622,6 +624,7 @@ const takeoffList = (q) => {
       rows: [row('Wall type P1, sheetrock (at least)', 1234.5, 'sq ft', { at_least: true, checked: false, why: 'Not finished. Two walls there are still open' }), row('Wall type P2, sheetrock', null, 'sq ft', { checked: false, why: 'the drawings do not say its height' })], notes: [], left_out: 0 } };
 };
 const CHANGED_MUST_SHOW = {
+  '/projects/p1/files?pt=setlost': ['Ready, but PL.pdf did not arrive', 'Go on without it', 'OLD.pdf did not arrive. Sam said to go on without it.', 'Put it back'],
   '/projects/p1/files?pt=changed': ['Read, 42 pages', 'This one is used, not "Architectural old.pdf".', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
   '/projects/p1/files?pt=reading': ['Reading the drawings for Smoke Site', '42%', 'About 50 minutes to 1 hour 10 left', 'Read the drawings when all files are uploaded', 'Open Takeoff & Model'],
   '/projects/p1/files?pt=setdone': ['The drawings for Smoke Site are ready', 'Open Takeoff & Model'],
@@ -1998,6 +2001,11 @@ function apiHandler(req, res) {
   }
   else if (/\/drawing-files-status(\?|$)/.test(url)) body = current.pt === 'changed' ? DRAWING_FILES : { files: [], failed_count: 0, drawings_changed: null };
   else if (current.pt === 'changed' && /\/dropbox-files(\?|$)/.test(url)) body = DRAWING_LIST;
+  else if (/\/plan-address(\?|$)/.test(url)) body = current.pt === 'address' ? { drawings: '9 East Test Street, Bronx', project: '1 Test St, Brooklyn', may_edit: true } : { drawings: null, project: null, may_edit: true };
+  else if (/\/address\/look-up(\?|$)/.test(url)) body = { typed: '9 East Test Street, Bronx', address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: false, same_building: false,
+    now: { address: PROJECT.address, nyc_bin: PROJECT.nyc_bin, bbl: '3000010002' } };
+  else if (current.pt === 'setlost' && /\/plan-set-run(\?|$)/.test(url)) body = { ...setRun('done'), run: { ...setRun('done').run, gaps: true, words: 'Ready, but PL.pdf did not arrive', detail: 'PL.pdf did not arrive. Send it again.',
+    never_came: ['PL.pdf'], left_out: [{ name: 'OLD.pdf', by: 'Sam' }] } };
   else if (/\/plan-set-run(\?|$)/.test(url)) body = /^(reading|making)$/.test(current.pt || '') ? setRun('working') : current.pt === 'setdone' ? setRun('done')
     : current.pt === 'setgaps' ? { ...setRun('done'), run: { ...setRun('done').run, gaps: true, words: 'Ready, but ST.pdf could not be read', detail: 'ST.pdf could not be read. It is not in these numbers.' } } : { run: null, read_before: current.pt !== 'unread' };
   else if (/\/plan-glyphs\/status(\?|$)/.test(url)) {
@@ -3298,6 +3306,22 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.getByRole('button', { name: /^Drawings that disagree\./ }).first().click({ timeout: 20000 }).catch(() => errors.push('Drawings that disagree: could not be opened'));
           await page.waitForTimeout(800);
           await placeAnswerChecks(page, errors, theme, PHONE, { tag: 'drawings that disagree', start: /^Answer them one by one/, count: 'These are places where the drawings say two different things' });
+        }
+        if (route === '/projects/p1/plan-tools?pt=address') {
+          const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `address-${name}-${PHONE ? 'phone-' : ''}${theme}.png`) }); };
+          if (!await page.getByText('The drawings say 9 East Test Street, Bronx. The project says 1 Test St, Brooklyn.', { exact: true }).first().isVisible({ timeout: 15000 }).catch(() => false)) errors.push('address: the line is not shown');
+          await shot('line');
+          await page.getByRole('button', { name: 'Change the address', exact: true }).first().click({ timeout: 15000 }).catch(() => errors.push('address: the window did not open'));
+          await page.waitForTimeout(500);
+          await shot('type');
+          const put = await page.getByLabel('Address', { exact: true }).first().inputValue().catch(() => '');
+          if (put !== '9 East Test Street, Bronx') errors.push(`address: the field starts with "${put}", not with what the drawings say`);
+          await page.getByText('Look it up', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no "Look it up"'));
+          await page.waitForTimeout(700);
+          for (const said of ['Is this the right place?', '9 EAST TEST STREET, Bronx, NY, USA', '2000001', `Now: ${PROJECT.nyc_bin}`, 'Yes, save it', 'Go back']) {
+            if (!await page.getByText(said, { exact: true }).last().isVisible().catch(() => false)) errors.push(`address: "${said}" is not shown before it is saved`);
+          }
+          await shot('found');
         }
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }
