@@ -1847,9 +1847,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     notc.sort(key=lambda n: (rank[n.set_key], order.get(n.trade, 99), n.kind == "sf"))
     printed.sort(key=lambda q: (rank[q.set_key], q.unit == "", q.unit, q.name, q.figure or 0.0))
     arows, aleft = area_rows(printed, _sheet_floors(takeoff))
+    figures = [n for n in notc if something_else(n)]
+    notc = [n for n in notc if not something_else(n)]
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
                  tuple(NotChecked(sk, t, w, n, "check") for (sk, t, w), n in look.items()),
-                 tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]),
+                 tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]) + tuple(n._replace(kind="settled") for n in figures),
                  tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more) + tuple(x for x in riser_look if x.kind == "more"), typical_floors_of(takeoff), getattr(takeoff, "design", None))
 
 
@@ -1964,6 +1966,18 @@ def not_rooms_words(n: int) -> str:
         return ""
     return (f". {n} more printed figure{' is' if n == 1 else 's are'} not {'a room of its' if n == 1 else 'rooms of their'} own (a number in a "
             f"calculation, a limit or a line of text, a whole apartment or floor, or a room printed again) and {'is' if n == 1 else 'are'} listed, not counted")
+
+
+#: a printed figure whose own words say what else it is (lib.plan_areas.LEFT_WHOLE, LEFT_CALC, LEFT_LIMIT). A figure in a line of
+#: text, one printed again and one a person spoke about are not here: they stay in the list of what is left out.
+_FIGURE_OF_SOMETHING_ELSE = re.compile(r"^(?:sheet \S+: )?[\d.,]+ SF is (?:the \w+ area printed for an apartment or a floor, not for one room$|"
+                                       r"a number in a calculation \(|a limit the drawing sets \()")
+
+
+def something_else(n: "NotChecked") -> bool:
+    """An apartment's or a floor's own total, a number in a calculation, a limit: no room is missing for it, so it is not "left out".
+    It is listed at the end of the PDF with what was looked at and is something else."""
+    return n.kind == "gap" and n.trade == TRADE_NAME["Areas"] and bool(_FIGURE_OF_SOMETHING_ELSE.match(n.what))
 
 
 def _not_counted_name(r: "Item") -> str:

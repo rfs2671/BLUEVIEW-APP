@@ -538,7 +538,7 @@ function PlacePicture({ projectId, item, colors, maxHeight, words }) {
     let live = true;
     setImg({ state: 'loading', uri: '', width: 0, height: 0 });     // a changed picture never shows the old outline while the new one loads
     pictureOf(projectId, item)
-      .then((r) => { if (live) setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height }); })
+      .then((r) => { if (live) setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height, plans: r.plans, big: r.big }); })
       .catch(() => { if (live) setImg({ state: 'failed', uri: '', width: 0, height: 0 }); });
     return () => { live = false; };
   }, [projectId, item.id, item.hasCrop, item.cropKey, tries]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -548,8 +548,10 @@ function PlacePicture({ projectId, item, colors, maxHeight, words }) {
   }
   return (
     <View style={styles.gap2}>
-      <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} noBigButton top={item.hatch}
-                   label={`The plan at this place${item.pictureSheet ? `, from drawing ${item.pictureSheet}` : ''}, with the area marked in colour.`} />
+      <ZoomPicture uri={img.uri} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} noBigButton
+                   bigUri={img.big ? img.big.image : undefined} bigRatio={img.big ? img.big.width / img.big.height : undefined} top={item.hatch}
+                   label={img.plans === 2 ? 'The plan at this place, on both drawings, with the area marked in colour.'
+                     : `The plan at this place${item.pictureSheet ? `, from drawing ${item.pictureSheet}` : ''}, with the area marked in colour.`} />
       {words ? <Text style={[styles.small, { color: colors.text.secondary }]}>{words}</Text> : null}
     </View>
   );

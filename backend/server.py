@@ -77426,9 +77426,21 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                       for s in sched])
     # EVERYTHING (T5, the takeoff export): every family the set has, not
     # only those a subject names - the same rows and census, all of them.
-    want = ({n: f.get("tags") or [] for n, f in fams.items()} if everything else
-            plan_search.glyph_families_for(
-                subject, {n: f.get("tags") or [] for n, f in fams.items()}))
+    # A TABLE READ UNDER TWO NAMES (plan_glyph_pass._join_two_names) is one family, asked for by either name.
+    also = {n: list(f.get("also_named") or ()) for n, f in fams.items() if f.get("also_named")}
+    if everything:
+        want = {n: f.get("tags") or [] for n, f in fams.items()}
+    else:
+        want = {}
+        for n, f in fams.items():
+            for said in [n] + also.get(n, []):
+                for tags in plan_search.glyph_families_for(subject, {said: f.get("tags") or []}).values():
+                    want[n] = tags
+        # and the schedules with a tag that ends in one of these: "HP-1" may be "PTHP-1" cut short (plan_search._cut_short)
+        asked = {str(t) for tags in want.values() for t in tags}
+        for n, f in fams.items():
+            if n not in want and any(str(x) != t and str(x).endswith(t) for x in f.get("tags") or [] for t in asked):
+                want[n] = f.get("tags") or []
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
     from lib import plan_openings as _openings
@@ -77532,7 +77544,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     checks = []
     for track in tracks:
         if want:
-            checks += [(plan_search.glyph_family_filter(pid, page_ids, name, tags, track=track),
+            checks += [(plan_search.glyph_family_filter(pid, page_ids, name, tags, track=track, also_named=also.get(name, ())),
                         ("family", name, tags, track, None)) for name, tags in sorted(want.items())]
             checks.append((plan_search.glyph_refusal_filter(pid, page_ids, track=track),
                            ("refusals", None, [], track, None)))
@@ -77594,12 +77606,19 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                                                scope=scope,
                                                reads=(reads.get(track) if kind == "family"
                                                       and scope is None else None),
-                                               qty_readings=qty_readings))
+                                               qty_readings=qty_readings,
+                                               also_named=also.get(name, ()) if kind == "family" and scope is None else ()))
         # THE TAGS TWO SCHEDULES BOTH LIST belong to neither family
         # (plan_openings.families): the takeoff names them refused, so they
         # are not simply absent from it.
         if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
             census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
+    ends = plan_search.ends_of_others(rows)
+    if ends:
+        texts = await db.document_page_index.find(
+            {"project_id": pid, "_id": {"$in": [to_query_id(p) for p in sorted({str(r.get("page_id")) for r in ends})]}},
+            {"raw_text": 1}).to_list(2000)
+        plan_search.said_in_text(ends, {str(t["_id"]): t.get("raw_text") for t in texts})
     return await _apply_person_counts(pid, page_ids, rows + census + health)
 
 
@@ -78675,8 +78694,9 @@ async def plan_count_families(project_id: str) -> Dict[str, List[str]]:
     for fams in found:
         for name, f in (fams or {}).items():
             tags = (f or {}).get("tags") or []
-            mine = out.setdefault(str(name).strip().upper(), [])
-            mine.extend(str(t).upper() for t in tags if str(t).upper() not in mine)
+            for said in [name] + list((f or {}).get("also_named") or ()):
+                mine = out.setdefault(str(said).strip().upper(), [])
+                mine.extend(str(t).upper() for t in tags if str(t).upper() not in mine)
     return out
 
 
@@ -97961,6 +97981,21 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     crop = ((await _clash_stored(pid))["by_id"].get(item_id) or {}).get("crop")
     if not crop:
         raise HTTPException(status_code=404, detail="no drawing to show for this item")
+    if not crop.get("drawn_on"):                  # a place the two plans are compared at is shown on both of them
+        from lib.plan_structural import COLLECTION as _STRUCT
+        on = _X.engineers_sheet(crop, await db[_STRUCT].find(
+            {"project_id": pid, "a_sheet.page_id": crop.get("page_id")},
+            {"_id": 0, "a_sheet.page_id": 1, "s_sheet.page_id": 1, "s_sheet.sheet_number": 1, "registration": 1,
+             "polygon_a": 1, "polygon_s": 1}).to_list(5000))
+        if on:
+            crop = dict(crop, drawn_on=on)
+            if crop.get("marks"):                 # a pipe against concrete: the plumbing plan is the other one
+                from lib.plan_stacks import COLLECTION as _STACKS
+                pipes = _X.pipes_sheet(crop, await db[_STACKS].find(
+                    {"project_id": pid, "record_type": "stack", "arch_page_id": crop.get("page_id")},
+                    {"_id": 0, "arch_page_id": 1, "plumbing_page_id": 1, "plumbing_sheet": 1, "at_arch": 1, "stack_at": 1, "registration": 1}).to_list(5000))
+                if pipes:
+                    crop["pipes_on"] = pipes
     ck = _X.crop_key(pid, item_id, crop)          # the whole crop, not its box: a rerun can move an outline inside the same box
     if ck in _CLASH_CROPS:
         _CLASH_CROPS.move_to_end(ck)
@@ -97973,18 +98008,33 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     # what is drawn on the engineer's sheet only (a hatching, a fill) is shown there first, the architect's plan of the place under it
     first = _X.drawn_on(crop)
     first_page = page_of(first) if first else None
+    # the pipes of a place against concrete are shown on the plumbing plan, which is drawn over the architect's
+    cut, whose, size = crop, "architect's", 1.0
+    pipes = _X.drawn_on(dict(crop, drawn_on=crop["pipes_on"])) if crop.get("pipes_on") else None
+    if pipes and first_page and page_of(pipes):
+        page, cut, whose, size = page_of(pipes), pipes, "plumbing", _X.size_against(crop["pipes_on"])
     try:
         path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
         first_path = await _spot_pdf(files, first_page["file_id"], first_page.get("file_hash")) if first_page else None
     except Exception:
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     # a wide cut (the whole parking row) is rendered at fewer dots so the picture stays about 1400 px across
-    dpi = max(40, min(110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
+    # (two plans compared are read closely: more dots, so that the print stays sharp when the picture is made bigger)
+    dpi = max(40, min(150 if first_path else 110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
+    plans, big = 1, None
+
+    def _png(img):
+        import io as _io
+        buf = _io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
 
     def _render():
+        nonlocal plans, big
         pg = _open_page(path, int(page["page_number"]))
         try:
-            out = _X.render_crop(pg, crop, dpi)       # the box clamped to the page, the overlay drawn in that same box
+            out = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))       # the box clamped to the page, the overlay drawn in that same box
+            here = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height))) if first_path else None
         finally:
             pg.close()
         if out is None:
@@ -97992,20 +98042,24 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
         if first_path:
             pg = _open_page(first_path, int(first_page["page_number"]))
             try:
-                on = _X.render_crop(pg, first, dpi)
+                # (both at one real size: a sheet drawn at a smaller scale is rendered at more dots)
+                on = _X.render_crop(pg, first, max(40, min(220, dpi * _X.size_against(crop["drawn_on"]))))
+                there = _X.what_it_is_about(dict(first, box=_X.clamp_box(first["box"], pg.width, pg.height)))
             finally:
                 pg.close()
             if on is not None:
-                out = _X.one_picture([(on, f"{first['sheet']}, the structural plan"), (out, f"{crop.get('sheet')}, the architect's plan")])
-        import io as _io
-        buf = _io.BytesIO()
-        out.save(buf, format="PNG")
-        return buf.getvalue(), out.size
+                close = _X.pair_picture([(on, f"{first['sheet']}, structural"), (out, f"{cut.get('sheet')}, {whose.split(chr(39))[0]}")], [there, here])
+                out, plans = _X.one_picture([(on, f"{first['sheet']}, the structural plan"), (out, f"{cut.get('sheet')}, the {whose} plan")]), 2
+                if close is not None:             # a phone shows the two close round the place; the whole of both when it is tapped
+                    big, out = (_png(out), out.size), close
+        return _png(out), out.size
     png, (w, h) = await asyncio.to_thread(_render)
     if png is None:
         raise HTTPException(status_code=404, detail="the place is off the drawing page")
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
-           "sheet": crop.get("sheet")}
+           "sheet": cut.get("sheet"), "plans": plans}
+    if big:
+        out["big"] = {"image": "data:image/png;base64," + base64.b64encode(big[0]).decode("ascii"), "width": big[1][0], "height": big[1][1]}
     _lru_put(_CLASH_CROPS, ck, out, 64)
     return out
 
