@@ -23,6 +23,8 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_enclosed_names import is_no_room
+
 COLLECTION = "plan_room_answers"
 NAME_Q, AREA_Q = "room_name", "room_area"
 YES, NO, NOT_SURE = "yes", "no", "not_sure"
@@ -260,12 +262,12 @@ def _names(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, List[float]]]:
     return out
 
 
-def _offered(names: Dict[str, List[float]], sf: float, why: str) -> List[str]:
-    """The few names that are possible: one printed beside the figure first, then the rooms of the nearest size."""
+def _offered(names: Dict[str, List[float]], sf: float, why: str, near: Sequence[str] = ()) -> List[str]:
+    """The few names that are possible: those printed round the figure first (lib.plan_enclosed_names), then the rooms of the nearest size."""
     beside = [n for n in names if re.search(r'"[^"]*\b' + re.escape(n) + r'\b[^"]*"', why)]
     size = sorted(names, key=lambda n: (min(abs(v - sf) / max(v, sf, 1.0) for v in names[n]), -len(names[n]), n))
     out: Dict[str, str] = {}                            # "LIVINGROOM" and "LIVING ROOM" are one name
-    for n in beside + size:
+    for n in list(near) + beside + size:
         out.setdefault(re.sub(r"\W", "", n), n)
     return list(out.values())[:MAX_NAMES]
 
@@ -304,11 +306,12 @@ def units(rows: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
         g.append(r) if g is not None else groups.append([r])
     for g in groups:
         r, tr = g[0], _track(g[0])
-        offer = _offered(names.get(tr, {}), float(_p(r)["printed_sf"]), str(_p(r).get("why") or ""))
+        offer = _offered(names.get(tr, {}), float(_p(r)["printed_sf"]), str(_p(r).get("why") or ""),
+                         [n for x in g for n in _p(x).get("near_names") or []])
         if not offer:
             left += [(x, NOT_ASKED_NO_NAMES) for x in g]
             continue
-        if float(_p(r)["printed_sf"]) > 3 * max(v for vs in names[tr].values() for v in vs):
+        if names.get(tr) and float(_p(r)["printed_sf"]) > 3 * max(v for vs in names[tr].values() for v in vs):
             left += [(x, NOT_ASKED_BIG) for x in g]
             continue
         join({"kind": NAME_Q, "track": tr, "set_label": _p(r).get("drawing_track_label"), "name": "", "printed": float(_p(r)["printed_sf"]),
@@ -503,6 +506,8 @@ def apply(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]], go
                     fig = f"{u['printed']:g} SF"
                     on[at] = (dict(name=str(ev["choice"]), stated_by=[_PLAN], person_says=f"The room was named by {who}.",
                                    why=f"stated once, on the plan; its room name was picked by a person ({who}). Not checked")
+                              if ev["answer"] == YES and not is_no_room(ev["choice"]) else
+                              dict(name=str(ev["choice"]), left_out="answered", why=f"{fig} stands under \"{ev['choice']}\", which is no room, said {who}")
                               if ev["answer"] == YES else
                               dict(name="(no room name)", left_out="answered", why=f"{fig} is not a room's area, said {who}"))
                     continue

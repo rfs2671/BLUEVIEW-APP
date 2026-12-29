@@ -109,6 +109,7 @@ class PrintedArea:
     unread: str = ""                            # why a name printed above the figure could not be read whole
     left: str = ""                              # "" | LEFT_*: a figure that is no room of its own
     why: str = ""                               # ... and the reason, said to the reader
+    near: Sequence[str] = ()                    # names printed round an unread figure (lib.plan_enclosed_names)
 
     @property
     def at(self) -> Tuple[float, float]:
@@ -477,6 +478,9 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
     rest, cell_boxes = rest_of_the_figures(boxes, [p.box for p in rooms + left_ps + unread], cells)
     left_ps += [p for p in rest if p.left]
     unread += [p for p in rest if not p.left]
+    from lib import plan_enclosed_names as _round
+    unread, spaces, read = _round.settle(page, boxes, unread, rooms)
+    left_ps, rooms = left_ps + spaces, rooms + read
     out += [unread_row(p, why) for p in unread]
     if figures is not None:
         figures += [{"box": b, "value": v, "end": end} for end, its in (
@@ -1545,7 +1549,8 @@ def unread_row(p: PrintedArea, why: str = "") -> Dict[str, Any]:
     whole = "not read whole" in p.unread
     return {"scope": ROOM, "unit": None, "name": NOT_WHOLE if whole else NO_NAME, "printed": p.value, "printed_text": p.text,
             "printed_box": [round(v, 1) for v in p.box], "gross_printed": None, "gross_text": "", "computed": None,
-            "viewport": None, "why": f"{p.unread}; {why}" if why else p.unread, "status": REFUSED, "diff_pct": None}
+            "viewport": None, "why": f"{p.unread}; {why}" if why else p.unread, "status": REFUSED, "diff_pct": None,
+            **({"near_names": list(p.near)} if p.near else {})}
 
 
 # ── the computed figure ────────────────────────────────────────────────────
@@ -1846,7 +1851,7 @@ def area_rows(results: Iterable[Dict[str, Any]], page: Dict[str, Any], *,
         })
         # a stated row (stated_rooms) says which statements it rests on: only
         # those rows carry the keys, so every other row is what it was
-        for k in ("stated_by", "stated_values", "plan_labels", "left_out", "near_apt", "near_apt_box"):
+        for k in ("stated_by", "stated_values", "plan_labels", "left_out", "near_apt", "near_apt_box", "near_names"):
             if k in r:
                 rows[-1]["payload"][k] = r[k]
         if "stated_by" in r:
