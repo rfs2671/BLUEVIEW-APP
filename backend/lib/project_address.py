@@ -63,8 +63,8 @@ def differs(typed: Any, found: Any) -> bool:
 
 
 def _numbers(n: str) -> set:
-    """A house number as it may also be written: 37-12 and 3712, 12A and 12, and 123-125 by either of its ends."""
-    out = {n, n.replace("-", ""), re.match(r"\d+(?:-\d+)?", n).group(0)}
+    """A house number as it may also be written: 37-12 and 3712, and 123-125 by either of its ends. 12A is not 12: that is the neighbour."""
+    out = {n, n.replace("-", "")}
     a, _s, b = n.partition("-")
     if b.isdigit() and a.isdigit() and len(a) == len(b) and 0 < int(b) - int(a) <= 40 and len(a) > 2:
         out |= {a, b}
@@ -147,13 +147,42 @@ KEPT, UNSEEN = "kept", "unseen"
 
 
 def taken(typed: Any, found: dict) -> dict:
-    """The look-up's answer where nobody looks at it first (a new project): an answer for another place, or one of several places the words fit, is no answer."""
-    return dict(found, **AS_TYPED, address_unmatched=UNSEEN) if elsewhere(typed, found) or found.get("also") else found
+    """The look-up's answer where nobody looks at it first (a new project): an answer for another place, or one of several places the words fit, is no answer.
+    Nor is none at all for a town that is no borough: a search of the city's records by street alone would bring some other town's building."""
+    unknown = found.get("reached") is not False and not found.get("normalized_address") and not found.get("nyc_bin") and borough_said(typed) == "?"
+    return dict(found, **AS_TYPED, address_unmatched=UNSEEN) if elsewhere(typed, found) or found.get("also") or unknown else found
+
+
+def only_respelled(project: dict, typed: Any, found: dict) -> bool:
+    """A save of the whole project wrote its own address another way ("St" for "Street", or without the borough), and the city's list does not answer with the
+    building it has. Its number is no guess, and nobody corrected anything: it stays."""
+    lot = project.get("bbl") or project.get("nyc_bbl")
+    here = {"normalized_address": project.get("address") or project.get("location"), "nyc_bin": project.get("nyc_bin"), "bbl": lot}
+    return bool(here["nyc_bin"] and here["normalized_address"] and not elsewhere(typed, here) and found.get("nyc_bin") != here["nyc_bin"]
+                and not (lot and found.get("bbl") == lot))
+
+
+def as_typed_of(typed: Any, first: dict, others: Iterable[dict]) -> Optional[str]:
+    """The city writes one building in several ways ("100 B'WAY" and "100 BROADWAY", CENTER and CENTRE), and any of them may stand first. The way that fits the
+    typed words, of the same lot and building number; the first one when none does."""
+    label = first.get("normalized_address")
+    if not label or not elsewhere(typed, first):
+        return label
+    return next((o["normalized_address"] for o in others if o.get("normalized_address") and first.get("bbl") and o.get("bbl") == first["bbl"]
+                 and (o.get("nyc_bin") or "") == (first.get("nyc_bin") or "") and not elsewhere(typed, o)), label)
+
+
+def _number_as_typed(typed: Any, label: Any) -> bool:
+    a, b = key_of(_split(typed)[0]), key_of(label)
+    return bool(a and b and a[0].replace("-", "") == b[0].replace("-", ""))
 
 
 def also_fit(typed: Any, first: dict, others: Iterable[dict]) -> List[str]:
-    """The other lots of the city's answer that the typed words fit as well: "100 Oak Street" without a borough is a building in two of them."""
-    return list(dict.fromkeys(o["normalized_address"] for o in others if o.get("normalized_address") and o.get("bbl") != first.get("bbl") and not elsewhere(typed, o)))
+    """The other lots of the city's answer that the typed words fit as well: "100 Oak Street" without a borough is a building in two of them. A neighbour with a letter
+    (100A) or a double number (98-100) is no such place where the city answers with the very number that was typed."""
+    exact = _number_as_typed(typed, first.get("normalized_address"))
+    return list(dict.fromkeys(o["normalized_address"] for o in others if o.get("normalized_address") and o.get("bbl") != first.get("bbl") and not elsewhere(typed, o)
+                              and (not exact or _number_as_typed(typed, o["normalized_address"]))))
 
 
 def _bin_of(record: dict) -> str:
@@ -210,13 +239,18 @@ def shown(project: dict, typed: str, found: dict) -> dict:
                     "bbl": project.get("bbl") or project.get("nyc_bbl")}}
 
 
+def _where(address: Any) -> Any:
+    b = borough_said(address)
+    return tuple(_split(address)[1]) if b == "?" else b
+
+
 def same_building(project: dict, address: str, found: dict) -> bool:
-    """Only another way to write it: the same building number, or none known on either side and the same number and street."""
+    """Only another way to write it: the same building number, or none known on either side and the same number, street and borough."""
     was, now = project.get("nyc_bin") or None, number_of(project, found)
     if was or now:
         return was == now
     a, b = key_of(project.get("address")), key_of(address)
-    return bool(a) and a == b and (project.get("bbl") or None) == (found.get("bbl") or None)
+    return bool(a) and a == b and _where(project.get("address")) == _where(address) and (project.get("bbl") or None) == (found.get("bbl") or None)
 
 
 def change(project: dict, address: str, found: dict, by: str, now: datetime) -> dict:

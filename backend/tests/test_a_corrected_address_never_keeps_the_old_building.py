@@ -14,7 +14,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 
 import plan_run_harness as H
 from plan_run_harness import server
-from lib import project_address as A
+from lib import project_address as A, rate_limits
 
 WEST = {"nyc_bin": "1000001", "bbl": "1000010001", "track_dob_status": True, "normalized_address": "900 WEST 299 STREET, New York, NY, USA"}
 EAST = {"nyc_bin": "2000002", "bbl": "2000020002", "track_dob_status": True, "normalized_address": "900 EAST 299 STREET, Bronx, NY, USA"}
@@ -29,6 +29,8 @@ class World:
     def __init__(self):
         self.db, self.found, self.asked, self.synced = H.YieldingDB(), EAST, [], []
         self.client = H.Client()
+        rate_limits.reset_counter()                         # (a test signs in for many worlds)
+        server.auth_rate_limiter.reset()
         H.add_user(self.db, "a@t.test", "co")
         H.add_user(self.db, "s@t.test", "co", role="site_manager")
         self.pid = H.add_project(self.db, "co")
@@ -219,6 +221,86 @@ class TheAddress(unittest.TestCase):
         self.save(w, "100 Oak Street")
         self.assertEqual((w.project()["nyc_bin"], w.project().get("address_unmatched")), ("2000002", None))
 
+    def test_a_town_outside_the_city_gets_no_building_of_the_city(self):
+        none = dict(EAST, nyc_bin=None, bbl=None, normalized_address=None, reached=True)
+        for typed, mark in (("857 Oak Place, Valley Town, NY", "unseen"), ("857 Oak Place, NY 11580", "unseen"), ("857 Oak Place, Brooklyn", None), ("857 Oak Place", None)):
+            self.assertEqual(A.taken(typed, none).get("address_unmatched"), mark, typed)
+            self.assertIsNone(A.taken(typed, {**none, "reached": False}).get("address_unmatched"), typed)       # the list was not reached: it said nothing
+        rec = {"_record_type": "complaint", "_id_field": "complaint_number", "complaint_number": "1", "bin": "3000777", "status": "ACTIVE"}
+        self.assertIsNone(self.healed({"nyc_bin": None, "bbl": None, "nyc_bbl": None, "address": "857 Oak Place, Valley Town, NY", "address_unmatched": "unseen"}, [rec] * 3))
+
+    def test_a_neighbour_with_a_letter_is_no_second_place(self):
+        """The city's list holds 100A and 98-100 beside 100, on lots of their own: where it answers with the number that was typed, that is the place."""
+        first = {**EAST, "normalized_address": "100 OAK STREET, Bronx, NY, USA"}
+        near = [{"normalized_address": f"{n} OAK STREET, Bronx, NY, USA", "bbl": f"200002001{i}", "nyc_bin": f"200001{i}"} for i, n in enumerate(("100A", "98-100", "100-102"))]
+        for typed in ("100 Oak Street", "100 Oak St, Bronx", "100 OAK STREET, Bronx, NY, USA"):
+            self.assertEqual(A.also_fit(typed, first, near), [], typed)
+        # the number itself on another lot is one; so is the building of the double number when the city has only such
+        self.assertEqual(len(A.also_fit("100 Oak Street", first, near + [{"normalized_address": "100 OAK STREET, Queens, NY, USA", "bbl": "4000020010"}])), 1)
+        self.assertEqual(len(A.also_fit("100 Oak St", {**EAST, "normalized_address": near[1]["normalized_address"]}, near[2:])), 1)
+
+    def test_one_building_the_city_writes_in_several_ways(self):
+        """"100 B'WAY" may stand before "100 BROADWAY": one lot and one building number, so the way that was typed is its name. Another building's never is."""
+        of = lambda label, bbl="1000460003", n="1001024": {"normalized_address": label, "bbl": bbl, "nyc_bin": n}      # noqa: E731
+        ny = ", New York, NY, USA"
+        first, typed = of("100 B'WAY" + ny), "100 Broadway, Manhattan"
+        self.assertTrue(A.elsewhere(typed, first))
+        self.assertEqual(A.as_typed_of(typed, first, [of("100 BROADWAY" + ny)]), "100 BROADWAY" + ny)
+        for other in (of("100 BROADWAY" + ny, bbl="1000460004"), of("100 BROADWAY" + ny, n="1001025"), of("102 BROADWAY" + ny), of("100 EAST BROADWAY" + ny)):
+            self.assertEqual(A.as_typed_of(typed, first, [other]), first["normalized_address"], other)
+        self.assertEqual(A.as_typed_of(typed, of("100 BROADWAY" + ny), [of("100 BWAY EAST" + ny)]), "100 BROADWAY" + ny)
+        self.assertIsNone(A.as_typed_of(typed, of(None), [of("100 BROADWAY" + ny)]))
+
+    def test_the_look_up_reads_the_whole_answer(self):
+        """The same through the look-up itself, with the city's answer as it comes."""
+        def feature(label, bbl, n):
+            return {"properties": {"label": label, "addendum": {"pad": {"bbl": bbl, "bin": n}}}}
+
+        def answer(*features):
+            class Http:
+                def __init__(self, *_a, **_k): pass
+                async def __aenter__(self): return self
+                async def __aexit__(self, *_a): return False
+                async def get(self, *_a, **_k):
+                    return type("R", (), {"status_code": 200, "json": lambda _s: {"features": list(features)}})()
+            with patch.object(server, "ServerHttpClient", Http):
+                return asyncio.run(server.fetch_nyc_bin_from_address("60 Marlow Centre Street, Manhattan"))
+        ny = ", New York, NY, USA"
+        got = answer(feature("60 MARLOW CENTER STREET" + ny, "1001600021", "1085748"), feature("60 MARLOW CENTRE STREET" + ny, "1001600021", "1085748"),
+                     feature("60A MARLOW CENTRE STREET" + ny, "1001600022", "1085749"))
+        self.assertEqual((got["normalized_address"], got["nyc_bin"], got["also"]), ("60 MARLOW CENTRE STREET" + ny, "1085748", []))
+        got = answer(feature("60 MARLOW CENTER STREET" + ny, "1001600021", "1085748"), feature("60 MARLOW CENTRE STREET" + ny, "1001600022", "1085749"))
+        self.assertTrue(A.taken("60 Marlow Centre Street, Manhattan", got)["address_unmatched"])
+
+    def test_another_way_to_write_the_projects_own_address_never_empties_its_number(self):
+        """A save of the whole project sends the address respelled, or without its borough. What the city's list says to that is no reason to put the building away."""
+        oak = {**WEST, "normalized_address": "900 WEST 299 STREET, New York, NY, USA"}
+        nothing = dict(EAST, nyc_bin=None, bbl=None, normalized_address=None)
+        elsewhere = {**EAST, "normalized_address": "900 WEST 299 STREET, Bronx, NY, USA"}
+        for typed in ("900 West 299th St", "900 W 299 St, New York, NY", "900 west 299 street, Manhattan"):
+            for found in ({**oak, "also": [elsewhere["normalized_address"]]}, elsewhere, {**elsewhere, "also": [oak["normalized_address"]]}, nothing):
+                w = World()
+                w.project()["last_dob_sync_at"] = None
+                w.found = found
+                self.assertEqual(w.ask("PUT", "", json={"address": typed}).status_code, 200)
+                p = w.project()
+                self.assertEqual((p["nyc_bin"], p["bbl"], p.get("address_unmatched"), w.kept("dob_logs")), (WEST["nyc_bin"], WEST["bbl"], None, {w.pid: "co"}), (typed, found))
+        w = World()                                         # another side of the street or another borough is another address
+        w.found = nothing
+        for typed in ("900 East 299 St", "900 West 299 St, Brooklyn"):
+            self.assertEqual(w.ask("PUT", "", json={"address": typed}).status_code, 200)
+            self.assertEqual((w.project()["address"], w.project()["nyc_bin"]), (typed, None))
+
+    def test_the_same_number_and_street_in_another_borough_is_another_building(self):
+        nothing = dict(EAST, nyc_bin=None, bbl=None, normalized_address=None)
+        for old, new, away in (("9 Oak Street, Bronx", "9 Oak Street, Queens", True), ("9 Oak Street, Bronx", "9 Oak St, Bronx, NY, USA", False),
+                               ("9 Oak Street, Queens", "9 Oak Street, Flushing, NY", False), ("9 Oak Street, Upton", "9 Oak Street, Downton", True)):
+            w = World()
+            w.project().update(address=old, location=old, name=old, nyc_bin=None, bbl=None, last_dob_sync_at=None)
+            w.found = nothing
+            self.assertEqual(w.ask("PUT", "", json={"address": new}).status_code, 200)
+            self.assertEqual((w.project()["address"], w.pid not in w.kept("dob_logs")), (new, away), (old, new))
+
     def test_the_mark_that_somebody_must_look_ends_when_they_did(self):
         w = World()
         w.found, typed = WEST, "900 East 299th Street, Bronx"
@@ -307,6 +389,80 @@ class TheAddress(unittest.TestCase):
         self.assertEqual(w.project()["nyc_bin"], EAST["nyc_bin"])
         self.assertEqual([d["_id"] for d in w.db["dob_logs"].docs if d["project_id"] == w.pid], [])
 
+    def late(self, change, bbl=None, records=("2000777",), was=None):
+        """A look at the city's records of a project without a building number; `change` happens while it waits. -> (what it returned, the world)"""
+        w = World()
+        w.project().update(address="9 Oak Street, Bronx", location="9 Oak Street, Bronx", nyc_bin=was, bbl=bbl, nyc_bbl=None, address_unmatched=None)
+        old, once = dict(w.project()), []
+
+        async def meanwhile():
+            if not once:
+                once.append(1)
+                await change(w)
+
+        async def by_street(_bin, _address="", answered=None):
+            await meanwhile()
+            answered is None or answered.update(dob_complaints=True)
+            return [{"_record_type": "complaint", "_id_field": "complaint_number", "complaint_number": f"C{i}", "bin": b, "status": "ACTIVE"} for i, b in enumerate(records)]
+
+        async def of_the_lot(_bbl):
+            await meanwhile()
+            return "2000777"
+
+        async def as_is(_pid, _bin, got, *_a, **_k):
+            return got
+
+        async def nothing(_project):
+            return None
+
+        async def go():
+            real = server.run_dob_sync_for_project
+            with patch.object(server, "db", w.db), patch.object(server, "fetch_nyc_bin_from_address", w.look_up), patch.object(server, "_query_dob_apis", by_street), \
+                    patch.object(server, "_with_site_bins", as_is), patch.object(server, "_resolve_bin_from_bbl", of_the_lot), \
+                    patch.object(server, "run_dob_sync_for_project", nothing), patch.object(server, "_bis_owns_complaints", side_effect=Enough):
+                try:
+                    return await real(old)
+                except Enough:
+                    return "went on"
+        return asyncio.run(go()), w
+
+    def test_a_building_number_found_for_the_old_address_is_not_the_new_ones(self):
+        """Both ways a look gives a building number: from the lot, and from the records it found. The address is corrected while it waits for the city."""
+        async def corrected(w):
+            r = await w.client.request("a@t.test", "PUT", f"/api/projects/{w.pid}", json={"address": "900 East 299 St"})
+            self.assertEqual(r.status_code, 200, r.text)
+
+        async def unknown(w):
+            w.found = dict(EAST, nyc_bin=None, bbl=None, normalized_address=None)
+            await corrected(w)
+
+        async def by_hand(w):
+            w.project()["nyc_bin"] = "2000555"
+
+        async def same(w):
+            w.project()["nyc_bin"] = "2000777"
+
+        async def none(_w):
+            return None
+        for bbl in (None, "2000010001"):
+            for was in (None, "2000000", ""):
+                got, w = self.late(corrected, bbl, was=was)
+                self.assertEqual((got, w.project()["nyc_bin"], w.project()["address"]), ([], EAST["nyc_bin"], EAST["normalized_address"]), (bbl, was))
+                got, w = self.late(unknown, bbl, was=was)
+                self.assertEqual((got, w.project()["nyc_bin"]), ([], None), (bbl, was))
+                got, w = self.late(by_hand, bbl, was=was)
+                self.assertEqual((got, w.project()["nyc_bin"]), ([], "2000555"), (bbl, was))        # what a person typed stays
+                for undisturbed in (none, same):
+                    got, w = self.late(undisturbed, bbl, was=was)
+                    self.assertEqual((got, w.project()["nyc_bin"]), ("went on", "2000777"), (bbl, was))
+
+    def test_a_look_that_found_nothing_does_not_mark_the_new_building_as_looked_at(self):
+        async def corrected(w):
+            await w.client.request("a@t.test", "PUT", f"/api/projects/{w.pid}", json={"address": "900 East 299 St"})
+        with patch.object(server, "_mark_sources_synced", side_effect=AssertionError("marked")):
+            got, _w = self.late(corrected, records=())
+        self.assertEqual(got, [])
+
     def test_only_a_change_to_another_building_stops_a_look(self):
         was = {"address": "9 OAK STREET"}
         gone = {"address": "7 ELM STREET", "address_history": [{"address": "9 OAK STREET", "same_building": False}]}
@@ -358,7 +514,7 @@ class WhatTheDrawingsSay(unittest.TestCase):
         for typed, found, other in (
                 ("58 Oak Place, Valley", f("5 OAK PLACE, Brooklyn"), True), ("9 East 299th Street", f("9 WEST 299 STREET"), True), ("9 E 299", f("9 EAST 299 STREET"), False),
                 ("123-125 Oak St", f("123 OAK STREET"), False), ("37-12 73rd St", f("3712 73 STREET"), False), ("37-12 73rd St", f("37 73 STREET"), True),
-                ("12A Oak St", f("12 OAK STREET"), False), ("9 Oak St", f(None), False), ("Oak Street", f("9 OAK STREET"), True),            # no number was typed
+                ("12A Oak St", f("12 OAK STREET"), True), ("12 Oak St", f("12A OAK STREET"), True), ("9 Oak St", f(None), False), ("Oak Street", f("9 OAK STREET"), True),            # no number was typed
                 ("9 299th Street", f("9 EAST 299 STREET"), True),                                                  # EAST or WEST was not typed: two buildings
                 ("58-10 60 Street, Queens", f("58-10 60 PLACE, Queens, NY, USA"), True), ("60 Oakum", f("60 OAKUM PLACE, Queens"), False),
                 ("100 Oak Street, Bronx", f("100 ELM AVENUE, Bronx, NY, USA"), True), ("200 Elm Ave", f("200 SOMEBODY ELSE BOULEVARD"), True),

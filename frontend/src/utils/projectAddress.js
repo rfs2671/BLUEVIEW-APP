@@ -20,7 +20,7 @@ export function sameAddress(a, b) {
 
 /** The city's list answered with another place, or with more than one, when the address came in, and nobody has looked at it yet: the job has no building number. */
 export const toCheck = (project) => Boolean(project && project.address_unmatched === 'unseen');
-export const CHECK_WORDS = 'The city has more than one place like this, or only another one. So this job has no building number yet, and city records may be missing. Look it up and pick the right one.';
+export const CHECK_WORDS = 'The city does not list this place, or lists more than one like it. So this job has no building number yet, and city records may be missing. Look it up and pick the right one.';
 
 /** What stands in the field first: what the drawings say, else the project's name where that is another address than the one it is looked up by. */
 export function startWith(project, said) {

@@ -3304,10 +3304,13 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
 
                 if pad_bbl:
                     result["bbl"] = str(pad_bbl)
-                result["also"] = job_address.also_fit(address, result, [
+                others = [
                     {"normalized_address": (q.get("label") or "").strip() or None,
+                     "nyc_bin": str(q.get("pad_bin") or ((q.get("addendum") or {}).get("pad") or {}).get("bin") or ""),
                      "bbl": str(q.get("pad_bbl") or ((q.get("addendum") or {}).get("pad") or {}).get("bbl") or "") or None}
-                    for q in (f.get("properties") or {} for f in features[1:])])
+                    for q in (f.get("properties") or {} for f in features[1:])]
+                result["normalized_address"] = job_address.as_typed_of(address, {**result, "nyc_bin": str(pad_bin or "")}, others)
+                result["also"] = job_address.also_fit(address, result, others)
 
                 # BBL->BIN recovery: GeoSearch handed back a borough
                 # placeholder (or no) BIN but a real BBL. Resolve the
@@ -17989,6 +17992,8 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
     found = dict(job_address.AS_TYPED, address_unmatched=job_address.KEPT) if as_typed else await _look_up_address(typed)
     if seen is None:
         found = job_address.taken(typed, found)
+        if job_address.only_respelled(project, typed, found):
+            return project
     elif not found.get("normalized_address") and not found.get("nyc_bin"):
         found["address_unmatched"] = job_address.KEPT        # the city does not know it, and a person saved it anyway
     now_shown = job_address.shown(project, typed, found)
@@ -46092,6 +46097,26 @@ async def _left_this_building(project: dict) -> bool:
     return left
 
 
+async def _give_building_number(project: dict, was: Any, number: str) -> bool:
+    """A building number that was looked up from the project's address, saved while the project still has that address and no other number. False: it
+    has not, and what was looked up is another building's."""
+    pid = to_query_id(str(project["_id"]))
+    try:
+        put = await db.projects.update_one(
+            {"_id": pid, "nyc_bin": was, **({"address": project["address"]} if project.get("address") else {})},
+            {"$set": {"nyc_bin": number, "track_dob_status": True, "updated_at": datetime.now(timezone.utc)}})
+        if put.matched_count:
+            return True
+        now = await db.projects.find_one({"_id": pid}, {"address": 1, "nyc_bin": 1}) or {}
+    except Exception as e:
+        logger.warning(f"BIN backfill write failed: {type(e).__name__}")
+        return not await _left_this_building(project)
+    if now.get("nyc_bin") == number and (now.get("address") or "") == (project.get("address") or ""):
+        return True                     # another look at the records was first with the same number
+    logger.info(f"[address] project {project['_id']}: the address or the building number was changed during a look at city records; what it found is not saved")
+    return False
+
+
 async def run_dob_sync_for_project(project: dict) -> list:
     """Core sync logic: fetch, dedupe, extract fields, save, alert. Used by cron + manual.
 
@@ -46134,17 +46159,8 @@ async def run_dob_sync_for_project(project: dict) -> list:
                     f"DOB BBL->BIN pre-heal for project {project_id}: "
                     f"stored={nyc_bin!r} bbl={stored_bbl} -> {bbl_bin}"
                 )
-                try:
-                    await db.projects.update_one(
-                        {"_id": to_query_id(project_id)},
-                        {"$set": {
-                            "nyc_bin": bbl_bin,
-                            "track_dob_status": True,
-                            "updated_at": datetime.now(timezone.utc),
-                        }},
-                    )
-                except Exception as e:
-                    logger.warning(f"BBL->BIN pre-heal write failed: {e}")
+                if not await _give_building_number(project, project.get("nyc_bin"), bbl_bin):
+                    return []
                 nyc_bin = bbl_bin
 
     # Which record types answered in full (lib/source_sync). Both passes —
@@ -46195,17 +46211,8 @@ async def run_dob_sync_for_project(project: dict) -> list:
             )
             # Backfill on the project document so future syncs skip
             # the address fallback entirely and hit BIN-only endpoints.
-            try:
-                await db.projects.update_one(
-                    {"_id": to_query_id(project_id)},
-                    {"$set": {
-                        "nyc_bin": healed_bin,
-                        "track_dob_status": True,
-                        "updated_at": datetime.now(timezone.utc),
-                    }},
-                )
-            except Exception as e:
-                logger.warning(f"BIN backfill write failed: {e}")
+            if not await _give_building_number(project, project.get("nyc_bin"), healed_bin):
+                return []
             # Re-query with the real BIN and merge (dedup by record id).
             nyc_bin = healed_bin
             heal_records = await _query_dob_apis(healed_bin, project_address,
@@ -46229,11 +46236,11 @@ async def run_dob_sync_for_project(project: dict) -> list:
                     f"BIN-query records (total after dedup: {len(raw_records)})"
                 )
 
-    if not raw_records:
-        await _mark_synced()      # every source answered with nothing
+    if await _left_this_building(project):      # before the marks too: nobody has looked at the new building yet
         return []
 
-    if await _left_this_building(project):
+    if not raw_records:
+        await _mark_synced()      # every source answered with nothing
         return []
 
     # DOB NOW Job → Filing de-duplication. A permit-bearing filing appears BOTH
