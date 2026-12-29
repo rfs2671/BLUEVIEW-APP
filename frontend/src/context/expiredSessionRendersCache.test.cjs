@@ -126,9 +126,10 @@ const tick = async (n = 12) => {
  * ./utils/api and ./lib/sentryLazy are fakes and everything else — notably
  * ../utils/sessionSurvival — is the shipped module, compiled and evaluated.
  */
-async function mountAuthProvider({ token, storedUser, meAnswers }) {
+async function mountAuthProvider({ token, storedUser, meAnswers, onDisk = () => {} }) {
   // What is on the device: a sign-out empties it, a sign-in puts somebody else on it.
   const disk = { token, user: storedUser };
+  onDisk(disk);
   const calls = {
     disk, clearAuth: 0, expireSession: 0, getMe: 0, storedWrites: [], rejectedHandler: null,
   };
@@ -302,6 +303,35 @@ async function mountAuthProvider({ token, storedUser, meAnswers }) {
       'with no cached principal there is nothing to preserve and nothing to '
       + 'render — this one really does belong at the login screen');
     ok(bare.value.isAuthenticated === false, 'and it is not authenticated');
+  }
+
+  console.log('\n── the app opened again after a session ended ──');
+  {
+    const again = await mountAuthProvider({ token: null, storedUser: null, meAnswers: () => offline() });
+    ok(again.calls.clearAuth === 0,
+      'the unsent work of whoever was signed in is NOT deleted by opening the app at the login screen');
+    ok(again.value.isAuthenticated === false, 'and nobody is signed in');
+  }
+
+  console.log('\n── the password is changed while the app is asking who is signed in ──');
+  {
+    const exp = (Date.now() + 24 * HOUR) / 1000;
+    const token = (n) => jwtOf({ sub: 'u1', n, role: 'admin', site_mode: false, exp });
+    let asked = 0; let disk = null;
+    const mounting = mountAuthProvider({
+      token: token('old'), storedUser: { id: 'u1', role: 'admin', site_mode: false, name: 'Ann' },
+      onDisk: (d) => { disk = d; },
+      meAnswers: () => {
+        asked += 1;
+        if (asked > 1) return { id: 'u1', role: 'admin', site_mode: false, name: 'Ann' };
+        disk.token = token('new');            // the change went through while this was on its way
+        return rejected();
+      },
+    });
+    const during = await mounting;
+    ok(during.calls.clearAuth === 0 && disk.token === token('new'),
+      'the refusal of the OLD token deletes neither the new one nor the unsent work');
+    ok(asked === 2 && during.value.isAuthenticated === true, 'it asks again with the new one, and the person stays signed in');
   }
 
   // ── A PERSON is not a tablet ─────────────────────────────────────────────

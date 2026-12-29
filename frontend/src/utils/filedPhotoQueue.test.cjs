@@ -148,7 +148,9 @@ const PHOTO = {
     for (const s of [500, 502, 503, 504]) {
       ok(Q.shouldQueueError(err(s)) === true, `a ${s} is queued — storage is down, not the photo`);
     }
-    for (const s of [400, 401, 403, 404, 409, 413, 422]) {
+    ok(Q.shouldQueueError(err(401)) === true,
+      'a 401 is queued: it is about the session, and the photo goes after the next sign-in');
+    for (const s of [400, 403, 404, 409, 413, 422]) {
       ok(Q.shouldQueueError(err(s)) === false,
         `a ${s} is NOT queued: replaying a refusal never succeeds, and a queue `
         + 'that holds one retries it forever');

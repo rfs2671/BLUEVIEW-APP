@@ -601,6 +601,7 @@ export async function appendPhotoToFiledLog({ logbookId, activityId, photoId, ur
       `/api/logbooks/${logbookId}/activity-photo`, form,
       {
         timeout: 60000,
+        params: { ended: 1 },   // this app keeps the photo when the session has ended (api.js, KNOWS_ENDED)
         headers: isWeb ? { 'Content-Type': undefined } : { 'Content-Type': 'multipart/form-data' },
         transformRequest: (d) => d,
       },

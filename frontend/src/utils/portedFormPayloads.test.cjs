@@ -1549,7 +1549,7 @@ for (const [name, src] of PORTED_SCREENS) {
     // returning, so the refusal is sorted in the push catch. What is asserted
     // is the property: the 4xx branch reports and returns without freezing
     // anything, locally or otherwise.
-    ok(/const refused = typeof status === 'number' && status >= 400 && status < 500;/
+    ok(/const refused = isRefusal\(pushErr\);/
       .test(body),
     `${name}: a 4xx is classified as a refusal, separately from offline`);
     const refusedBranch = (() => {

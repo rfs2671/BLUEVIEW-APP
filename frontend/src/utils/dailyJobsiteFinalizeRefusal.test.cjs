@@ -201,10 +201,10 @@ const { crewsWithoutWork } = (() => {
 return { crewsWithoutWork };`)();
 })();
 
-const { isOfflineError } = (() => {
+const { isOfflineError, isRefusal } = (() => {
   const body = offlineSrc.replace(/^export (async function|function|const) /gm, '$1 ');
   // eslint-disable-next-line no-new-func
-  return new Function(`${body}\nreturn { isOfflineError };`)();
+  return new Function(`${body}\nreturn { isOfflineError, isRefusal };`)();
 })();
 
 // logbookDrafts — the REAL store, over an in-memory AsyncStorage, so "the draft
@@ -297,6 +297,7 @@ async function run({ pushError, savedId = 'log123', saveFailed = false, locale =
     },
     finalizeErrorCode,
     isOfflineError,
+    isRefusal,
     setLocked: (v) => { calls.locked.push(v); },
     // persistAndPush now also reports whether the LOCAL save landed, so the
     // submit gate can warn before the next signature. Stubbed rather than
@@ -862,7 +863,7 @@ const CODES = ['FINALIZE_EMPTY_LOG', 'FINALIZE_MISSING_CP_SIGNATURE'];
     }
   }
 
-  ok(/const refused = typeof status === 'number' && status >= 400 && status < 500;/.test(pushSrc),
+  ok(/const refused = isRefusal\(pushErr\);/.test(pushSrc),
     'source: the refusal test is the HTTP status the server answered with');
   // THE ORDERING ASSERTION IS GONE BECAUSE THE THING IT ORDERED IS GONE. It
   // pinned "the refusal returns BEFORE markFinalized", which is what kept the
