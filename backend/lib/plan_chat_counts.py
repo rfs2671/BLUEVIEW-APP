@@ -158,6 +158,28 @@ def _figures(book: Any, fam: Any, tag: str) -> Set[int]:
     return out - {0}
 
 
+def _is_the_figure(book: Any, marks: Set[str], value: int, where: str) -> bool:
+    """whether `value` is the take-off's own number of these marks for the place that is said: the building when none is"""
+    from lib import plan_count_figures as F
+    from lib import plan_search as S
+    fams = [(fam, tags) for fam in book.families.values() for tags in [[t for t in map(str, fam.tags) if t.upper() in marks]] if tags]
+    said = F.place(where)
+    if len(fams) != 1 or said is None:
+        return False
+    fam, tags = fams[0]
+    floors, lost = S._clause_floors(said, book)
+    units, gone = S._clause_units(said, book)
+    if lost or gone or len(units) > 1:
+        return False
+    if units:
+        (u, k), = units.items()
+        return (S._unit_counts(book, fam, tags, k) or {}).get(u) == value
+    if floors:
+        ns = [S._floor_count(book, fam, tags, k) for k in floors]
+        return None not in ns and sum(ns) == value
+    return S._building_count(book, fam, tags) == value
+
+
 def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "count", subject: str = "", question: str = "",
                beside: Sequence[Sequence[Dict[str, Any]]] = (), elsewhere: Sequence[str] = (), about: Sequence[str] = ()) -> bool:
     """A figure of a mark the take-off gives as "at least" is said without it, or one of a mark in doubt outside the take-off's own sentence:
@@ -165,17 +187,23 @@ def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "coun
     figure is). One nobody can be named for counts as the mark's when it is one of the mark's numbers and the mark's count was asked.
     `subject`, `question`: what was looked up and what the person wrote; `beside`, `elsewhere`, `about`: the records of the turn's other plan
     look-ups, what its other tools returned, and what those look-ups were about."""
+    return _checked(text, records, intent, subject, question, beside, elsewhere, about)[0]
+
+
+def _checked(text: str, records: Sequence[Dict[str, Any]], intent: str = "count", subject: str = "", question: str = "",
+             beside: Sequence[Sequence[Dict[str, Any]]] = (), elsewhere: Sequence[str] = (), about: Sequence[str] = ()) -> Tuple[bool, List[Tuple[Any, bool]]]:
+    """(whether the text is overstated, each figure with whether it is proven to be the take-off's lowest number for its place)"""
     from lib import plan_count_figures as F
     from lib import plan_search as S
     if not any(S.is_glyph_evidence(r) for r in records or ()):
-        return False
+        return False, []
     book = S.glyph_books(records).totals
     if book is None:
-        return False
+        return False, []
     marks = {name: doubt(book, fam) for name, fam in book.families.items()}
     held, low = (set().union(*(m[i] for m in marks.values())) for i in (0, 1))
     if not held and not low:
-        return False
+        return False, []
     strict = (intent or "").strip().lower() == "count"
     books = [book] + [b for b in (S.glyph_books(rs).totals for rs in beside if any(S.is_glyph_evidence(r) for r in rs)) if b is not None]
     known: Dict[str, Set[int]] = {}
@@ -210,15 +238,47 @@ def overstated(text: str, records: Sequence[Dict[str, Any]], intent: str = "coun
     others = {S._stem(w) for a in said for w in re.findall(r"[^\W\d_]{3,}", F.fold(a))}
     quotes = [str(r.get("quote") or "") for rs in (records, *beside) for r in rs if not S.is_glyph_evidence(r) and not is_one(r)]
     bare = S._strip_citations(without(text, records), S._citation_texts(records))
-    for f in F.read(bare, [F.Mark(t, t, frozenset(v)) for t, v in known.items()], kind_of, others - mine, [*elsewhere, *quotes]):
-        of = f.owner & ours or (asked if not f.owner else set())
+    figures = [(f, f.owner & ours or (asked if not f.owner else set()))
+               for f in F.read(bare, [F.Mark(t, t, frozenset(v)) for t, v in known.items()], kind_of, others - mine, [*elsewhere, *quotes])]
+    unsure = {t.upper() for t in held}
+    proven = [(f, bool(of and not of & unsure and (f.least or f.soft) and _is_the_figure(book, of, f.value, f.where))) for f, of in figures]
+    counted = any(f.least and of & asked and any(f.value in known[t] for t in of) for f, of in figures)
+    for (f, of), (_f, right) in zip(figures, proven):
         if not of or not f.named and not asked and not f.goes_on:
             continue
-        if not any(f.value in known[t] for t in of) and not (strict and f.named):
+        if f.holds and (counted or not of & asked):                               # ("5 rooms have one" stands for the count only where none is given)
             continue
-        if not f.least or any(t.upper() in of for t in held):
-            return True
-    return False
+        if not any(f.value in known[t] for t in of) and not (strict and f.named) and not (f.soft and of & asked):
+            continue
+        if of & unsure or not f.least and not right:
+            return True, proven
+    return False, proven
+
+
+def settled_out(text: str, records: Sequence[Dict[str, Any]], intent: str) -> str:
+    """For the group's gate, which refuses a figure of a sentence that names no mark: `text` without the figures that are proven here. "At
+    least 5", "5 or more", "minimum 5" where 5 is the take-off's own number for the place that is said; and a weight, a size or a power that
+    a record prints just so, which is no count."""
+    from lib import plan_count_figures as F
+    from lib import plan_search as S
+    spans = []
+    wrong, figures = _checked(text, records, intent)
+    if not wrong:
+        lowest = F.lowest_in_digits(text)
+        said = [(f, right) for f, right in figures if f.digits and (f.least or f.soft)]
+        if [v for v, _a, _b in lowest] == [f.value for f, _r in said]:            # (each figure found is the one that was read)
+            spans += [(a, b) for (_v, a, b), (_f, right) in zip(lowest, said) if right]
+            at = F.place(F.fold(text))                                             # every figure is proven for its floor: the floor's number is no other
+            if figures and all(right for _f, right in figures) and at is not None and not S._clause_floors(at, S.glyph_books(records).totals)[1]:
+                spans += [m.span(1) for m in F.FLOOR_NAME.finditer(text)]
+
+    def key(m: "re.Match[str]") -> Tuple[str, str]:
+        return m.group(1).replace(",", ""), re.sub(r"[\s.]|S$", "", m.group(2).upper())
+    printed = {key(m) for r in records if not is_one(r) for m in F.PROPERTY.finditer(str(r.get("quote") or ""))}
+    spans += [m.span(1) for m in F.PROPERTY.finditer(text) if key(m) in printed]
+    for a, b in spans:
+        text = text[:a] + " " * (b - a) + text[b:]
+    return text
 
 
 def not_as_said(text: str, hits: Sequence[Dict[str, Any]], question: str = "", trace: Sequence[Dict[str, Any]] = ()) -> str:
