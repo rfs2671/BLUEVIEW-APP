@@ -146,9 +146,16 @@ class ATagTheFilePrints(unittest.TestCase):
                                (500, 500, "WH-1", 9, (0, 0, 0)), (524, 495, "8X8", 9, (0, 0, 0)), (524, 506, "DN", 9, (0, 0, 0))])
         self.assertEqual(len(got), 4, got)
 
-    def test_the_reading_uses_it(self):
+    def test_the_reading_uses_it_and_a_failure_here_loses_no_sheet(self):
         src = (BACKEND / "lib" / "plan_glyph_pass.py").read_text(encoding="utf-8")
-        self.assertIn("plan_text_marks.with_text(", src)
+        self.assertIn("plan_text_marks.on_sheet(sweep(", src)
+        page, reads = self._page(), [("WH-1", 111.0, 97.0, (100.0, 92.0, 123.0, 101.0))]
+        try:
+            self.assertEqual(len(TM.on_sheet(reads, page, [])), 2)
+            with patch.object(TM, "with_text", side_effect=RuntimeError("x")):
+                self.assertEqual(TM.on_sheet(reads, page, []), reads)
+        finally:
+            page.close()
 
 
 # ── what is asked ──────────────────────────────────────────────────────────

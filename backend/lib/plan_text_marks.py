@@ -17,6 +17,7 @@ exactly what they were.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, List, Sequence, Tuple
 
@@ -31,6 +32,7 @@ LEVEL = 0.6
 #: the share of a tag's box that is dark where the tag can be seen
 INK = 0.03
 
+logger = logging.getLogger(__name__)
 Box = Tuple[float, float, float, float]
 
 
@@ -84,3 +86,16 @@ def with_text(reads: Sequence[Tuple[str, float, float, Box]], page: Any, right_e
         if _seen(page, b):
             out.append((tag, cx, cy, b))
     return out
+
+
+def on_sheet(reads: Any, page: Any, segs: Any) -> Any:
+    """with_text() for a sheet of the pass, up to its title block as the picture reader is (plan_takeoff.sweep). The picture
+    reader's own labels stand whatever happens here: a sheet it could read is never lost to this second look."""
+    if not getattr(page, "directed_word_boxes", None):
+        return reads
+    try:
+        from lib.plan_cells import title_block_edge
+        return with_text(list(reads or []), page, title_block_edge(segs, page.width, page.height))
+    except Exception:
+        logger.warning("the tags a sheet prints as text were not looked at", exc_info=True)
+        return reads
