@@ -8,7 +8,7 @@
  *
  * A step is the page's own history entry once more, with `step: n` written on it (how many steps are open there). The router keeps its entries by
  * their `id`; the id stays, so to the router nothing happened, and what is a step here never reaches it. No React, and the window is handed in: the
- * same code runs in a test. utils/useBackStep.js is the hook.
+ * same code runs in a test. hooks/useBackStep.js is the hook.
  */
 export function backSteps(win) {
   const open = [];                    // what is open now, the last one opened last
