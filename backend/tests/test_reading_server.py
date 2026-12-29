@@ -25,7 +25,7 @@ import plan_run_harness as H
 from plan_run_harness import server
 from test_plan_runs_queue import _Case, _world
 
-from lib import page_clock, plan_set_run, reading_server as R, run_queue as Q
+from lib import page_clock, plan_extract, plan_set_run, reading_server as R, run_queue as Q
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -664,25 +664,30 @@ class ThePaidService(unittest.TestCase):
 
     def test_the_time_in_line_is_not_the_pages(self):
         """Whole files on the clock that jumps: the other readers have every place for longer than a page may take at all.
-        The page is read, and its own time, from which the time left is told, is that of its call."""
+        Both calls of a page are made, and its own time, from which the time left is told, is that of the calls."""
         line = 2 * server.PLAN_INDEX_PAGE_BUDGET
+
+        async def two_calls(*, image_b64, vlm_call, **kw):
+            await vlm_call(image_b64, "one part", 16)
+            return await day_clock._extract(image_b64=image_b64, vlm_call=vlm_call, **kw)
 
         async def go(d):
             pid = await d.company("co-a")
             for i in range(R.SERVICE_CALLS):
                 await R.hold(d.db, f"service:{i}", "reader:other", line)
             d.start()
-            await d.send("co-a", pid, [("AR.pdf", 3)], read_after=False)
-            while d.job("AR.pdf")["status"] in ("queued", "running"):
-                await asyncio.sleep(10)
+            with patch.object(plan_extract, "extract_page", two_calls):
+                await d.send("co-a", pid, [("AR.pdf", 3)], read_after=False)
+                while d.job("AR.pdf")["status"] in ("queued", "running"):
+                    await asyncio.sleep(10)
             return d, d.job("AR.pdf")["status"], next(iter(d.db[page_clock.COLLECTION].docs))["times"]
         with setting("reader"):
             d, status, times = day_clock.run(go, lambda page, n, now: (200, {}, 30))
-        self.assertEqual((status, len(d.paid)), ("done", 3))
+        self.assertEqual((status, sorted(d.paid.values())), ("done", [2, 2, 2]))
         self.assertGreaterEqual(min(t for t, _p, _c in d.posts), line)
         self.assertEqual(len(times), 3)
         for t in times.values():
-            self.assertAlmostEqual(t["wait_s"], 30, delta=5)
+            self.assertAlmostEqual(t["wait_s"], 60, delta=5)
 
 
 class TheSharedLock(unittest.TestCase):
