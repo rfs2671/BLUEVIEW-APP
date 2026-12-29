@@ -24,21 +24,24 @@ MOST = 8
 _PLACE = re.compile(r" \((?:\d+ )?at the [^()]* of the sheet\)$")
 
 
-def _one(leaves: float, inches: float, subject: str) -> str:
+def _one(leaves: float, inches: float, reason: str) -> str:
     w = f'{round(inches)}"'
     if leaves == 2:
         return f"two leaves of {w}"
     if leaves == -1:                                        # a sliding panel, a folding door's, one of two unlike leaves
         return f"{w} wide each leaf or panel"
-    return f"{w} across" if leaves == 0 and subject == "drawn on the door layer" else f"{w} wide"
+    if leaves == 0:                                         # (kept for a drawing whose leaves are not known: how far it reaches)
+        return f"{w} wide each leaf or panel" if "end to end" in reason else f"{w} across"
+    return f"{w} wide"
 
 
-def drawn(sizes: Sequence[Sequence[Any]], subject: str = "") -> str:
-    """How wide the doors of a line are drawn: '30" wide (2), two leaves of 18" (1)'. "" when nothing was measured."""
+def drawn(sizes: Sequence[Sequence[Any]], reason: str = "") -> str:
+    """How wide the doors of a line are drawn, `reason` being what the line says of them: '30" wide (2), two leaves of 18" (1)'. "" when nothing was measured."""
     by: Dict[Tuple[float, str], int] = defaultdict(int)
     for leaves, inches, many, *_more in sizes or []:
-        if inches and inches > 0:
-            by[(round(inches), _one(leaves, inches, subject))] += int(many)
+        # (of a door that slides into a pocket only a part of the leaf is seen: that is no width)
+        if inches and inches > 0 and not (leaves == -1 and "pocket" in reason):
+            by[(round(inches), _one(leaves, inches, reason))] += int(many)
     if not by:
         return ""
     said = sorted(by.items())
@@ -54,7 +57,7 @@ def told(item: Dict[str, Any]) -> str:
     if item.get("class") not in CLASSES or item.get("counted") or subject in NOT_SAID_OF \
             or re.search(r"drawn about [^;:]*from the drawing", detail):
         return detail
-    words = drawn(item.get("sizes") or [], subject)
+    words = drawn(item.get("sizes") or [], detail)
     if not words:
         return detail
     at = _PLACE.search(detail) or re.search(r" \(\d+ at the [^()]*\)$", detail)

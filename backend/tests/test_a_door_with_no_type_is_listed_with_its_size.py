@@ -46,6 +46,15 @@ def test_the_stored_reading_says_the_drawn_width_without_the_drawings_read_again
         assert pdw.told(other) == other["detail"]
 
 
+def test_what_is_not_a_leafs_width_is_not_said_as_one():
+    from lib import plan_drawn_widths as pdw
+    # a drawing whose leaves are not known is so far ACROSS; of a pocket door only the part that stands out is drawn
+    assert pdw.drawn([[0, 63.0, 1]], "two sliding panels are drawn here") == '63" across'
+    assert pdw.drawn([[0, 36.0, 1]], "two panels are drawn end to end") == '36" wide each leaf or panel'
+    said = pdw.drawn([[-1, 10.4, 2], [1, 36.0, 1]], "a door that slides into a pocket in the wall is drawn here")
+    assert said == '36" wide' and pdw.drawn([[-1, 10.4, 2]], "slides into a pocket") == ""
+
+
 @pytest.mark.parametrize("text", FULL)
 def test_a_full_size_with_no_schedule_is_listed_width_by_height(tmp_path, text):
     s = Sheet("")
