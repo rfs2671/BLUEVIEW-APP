@@ -95849,7 +95849,7 @@ def _answered_since(cur: Optional[dict], what: str, me: str = "") -> dict:
     ans = (cur or {}).get("answer")
     if cur and me and str(cur.get("answered_by") or "") == me:
         who = "You have"
-    msg = (f"{who} answered this {what} since your screen loaded" + (f" ({_ANSWER_WORDS.get(str(ans), ans)})" if ans else "") +
+    msg = (f"{who} {'answered' if ans else 'took back the answer to'} this {what} since your screen loaded" + (f" ({_ANSWER_WORDS.get(str(ans), ans)})" if ans else "") +
            ". Look at the question again, then answer.") if cur else \
         f"this {what}'s answers changed since your screen loaded: look at the question again, then answer."
     return {"message": msg, "answered_by_name": (cur or {}).get("answered_by_name"), "answer": ans}
@@ -96469,7 +96469,7 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
 # ══════════════════════════════════════════════════════════════════════════
 
 class HatchAnswer(BaseModel):
-    answer: Literal["below", "here", "not", "not_sure"]
+    answer: Literal["below", "here", "not", "not_sure", "undo"]     # undo: the answer is taken back
     evidence_hash: str          # what the screen showed: a stale one is refused (409)
     rev: Optional[int] = None
 
@@ -96553,7 +96553,7 @@ async def answer_hatch_question(project_id: str, question_id: str, body: HatchAn
     if q is None:
         raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
-    same = {"answer": body.answer, "geometry_hash": q["geometry_hash"]}
+    same = {"answer": None if body.answer == hm.UNDO else body.answer, "geometry_hash": q["geometry_hash"]}
     cur_rev = hm.rev_of(q, answers)
     if body.rev is None or int(body.rev) != cur_rev or body.evidence_hash != hm.evidence_hash(q, answers):
         if _same_save_again(answers.get(q["id"]), body.rev, who, **same):

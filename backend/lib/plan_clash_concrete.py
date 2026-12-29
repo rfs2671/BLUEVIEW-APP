@@ -813,16 +813,20 @@ def _floor_order(floors) -> List[str]:
 
 def _ink_over(items: List[dict]) -> List[dict]:
     """At most INK_MOST places one by one on one structural sheet, the ones with the most pipes; the rest are one line for the sheet, with
-    the true count and one picture. Nothing is left out without being counted."""
+    the true count and one picture. Nothing is left out without being counted. The rest in one hatching is a line of its own, which keeps the
+    hatching's name: where one question asks what that hatching is (lib.plan_hatch_meaning), those places are asked there and not a second time."""
     by: Dict[Tuple, List[dict]] = defaultdict(list)
     for it in items:
         if it.get("ink_shape"):
             by[(it.get("track"), it.get("structural_sheet"))].append(it)
-    gone, more = set(), []
+    gone, more, over = set(), [], []
     for (track, sheet), its in by.items():
-        if len(its) <= INK_MOST:
-            continue
-        rest = sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[INK_MOST:]
+        if len(its) > INK_MOST:
+            left: Dict[Any, List[dict]] = defaultdict(list)
+            for it in sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[INK_MOST:]:
+                left[it["fill_style"] if "hatching" in str(it.get("fill_style") or "") else None].append(it)
+            over += [(track, sheet, its, style, rest, sum(map(len, left.values())) - len(rest)) for style, rest in left.items()]
+    for track, sheet, its, style, rest, beside in over:
         gone |= {id(it) for it in rest}
         page = max(sorted({it["crop"]["page_id"] for it in rest}), key=lambda v: sum(it["crop"]["page_id"] == v for it in rest))
         shown = [it for it in rest if it["crop"]["page_id"] == page]
@@ -839,11 +843,11 @@ def _ink_over(items: List[dict]) -> List[dict]:
         floors = _floor_order({f for it in rest for f in it["floors"]})
         n, k = len(rest), len(shown)
         why = (f"Pipes or sleeves go through {len(its)} shapes on {sheet} that look solid. {INK_MOST} are listed on their own, {n} more {'is' if n == 1 else 'are'} "
-               f"counted here. {'It is' if n == 1 else f'All {n} are' if k == n else f'{k} of them are'} marked on the picture. "
+               f"counted here{f' and {beside} on another line' if beside else ''}. {'It is' if n == 1 else f'All {n} are' if k == n else f'{k} of them are'} marked on the picture. "
                f"The app does not know their drawing style: look at them on the structural plan, {sheet}.")
         more.append(dict(first, reason=why, floors=floors, floors_text=C.floors_words(floors), level=level_name(floors[0]),
                          place=f"plan {first['crop']['sheet']}", crosses=sorted({c for it in rest for c in it["crosses"]}), crop=crop,
-                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet), fill_style=None))
+                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet, *([style] if style else [])), fill_style=style))
     return [it for it in items if id(it) not in gone] + more
 
 

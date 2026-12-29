@@ -83,6 +83,29 @@ class TheHatchQuestion(unittest.TestCase):
         self.assertAnswered(h.answer("pm_full", h.ask()[0], "not"))
         self.assertEqual([d["answer"] for d in h.db[h.col].docs], ["not"])
 
+    def test_an_answer_that_is_taken_back_leaves_the_question_unanswered(self):
+        h = Harness()
+        first, = h.ask()
+        q = self.assertAnswered(h.answer("admin", first))
+        back = self.assertAnswered(h.answer("admin", q, "undo"))
+        self.assertEqual((back["answer"], back["provenance"], back["rev"]), (None, None, 2))
+        self.assertNotIn("applies", back)
+        again, = h.ask("pm_full")
+        self.assertEqual((again["answer"], again["provenance"]), (None, None))
+        doc, = h.db[h.col].docs
+        self.assertEqual((doc["answer"], doc["answered_by_name"]), (None, "Admin"))      # who took it back is kept
+        self.assertAnswered(h.answer("admin", q, "undo"))                               # the same press sent twice
+        r = h.answer("pm_full", q, "not")                                               # a screen from before it was taken back
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("took back the answer", r.json()["detail"]["message"])
+        self.assertEqual(self.assertAnswered(h.answer("pm_full", again, "not"))["answer"], "not")
+        from lib import plan_clash_answers as A
+        from lib import plan_hatch_meaning as H
+        gone = {q["id"]: dict(doc, answer=None)}
+        self.assertEqual(A.hatch_said([q], gone), {})
+        got = settle([], [area(bar(500, 380, 200, 12))], answers=gone)
+        self.assertEqual((len(got["open"]), H.questions(got)[0]["id"]), (1, q["id"]))    # the next reading asks it
+
     def test_the_second_of_two_people_reads_the_first_ones_words(self):
         h = Harness()
         q, = h.ask()
