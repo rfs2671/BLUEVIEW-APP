@@ -164,7 +164,10 @@ class OnePipeUnderTwoNumbers(unittest.TestCase):
         self.assertNotIn("going on", items[STORM].checked_text + look)
 
     def test_two_that_stand_on_the_same_floors_are_two_pipes(self):
-        _g, items, _left, look = said(*self.two(top=215.0, floors=(1, 2, 3, 4), passes="432"), tens())
+        rows, dg = self.two(top=215.0, floors=(1, 2, 3, 4), passes="432")
+        for q in dg[0]["diagrams"][0]["risers"]:
+            q["joints"] = []                                     # (no end was read: the floors alone say it)
+        _g, items, _left, look = said(rows, dg, tens())
         self.assertNotIn("going on", items[STORM].checked_text + look)
 
     def test_two_short_ones_side_by_side_are_two_pipes(self):
