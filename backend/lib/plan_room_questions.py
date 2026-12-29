@@ -277,7 +277,7 @@ def _names(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, List[float]]]:
     out: Dict[str, Dict[str, List[float]]] = defaultdict(lambda: defaultdict(list))
     for r in rows:
         if A.stated_kind(r) in ("twice", "plan", "table") and isinstance(_p(r).get("printed_sf"), (int, float)):
-            n = re.sub(r"\s*#?\s*\d+[A-Z]?$", "", str(_p(r).get("name") or "")).strip()
+            n = re.sub(r"\s*#?\s*\d+[A-Z]?$", "", re.sub(r"^(CLOSET) OF .*", r"\1", str(_p(r).get("name") or ""))).strip()
             if len(n) > 2 and (A._is_room_name(n) or A._is_a_space(n)):
                 out[_track(r)][n].append(float(_p(r)["printed_sf"]))
     return out
