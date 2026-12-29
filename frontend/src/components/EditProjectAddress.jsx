@@ -69,7 +69,7 @@ export default function EditProjectAddress({ project, start, onChanged, children
       <FormSheet visible={open} title="Change the address" onClose={() => setOpen(false)} initialFocusRef={field}
                  footer={view ? (
                    <View style={styles.buttons}>
-                     <PlanButton variant="primary" title={view.button} onPress={() => save(false)} busy={busy} />
+                     <PlanButton variant={view.keep ? undefined : 'primary'} title={view.button} onPress={() => save(false)} busy={busy} />
                      {view.keep ? <PlanButton title={view.keep} onPress={() => save(true)} disabled={busy} /> : null}
                      <PlanButton title="Go back" onPress={() => { setFound(null); setWrong(''); }} disabled={busy} />
                    </View>
@@ -86,7 +86,6 @@ export default function EditProjectAddress({ project, start, onChanged, children
               </View>
             ))}
             <Text style={[styles.note, soft]}>{view.note}</Text>
-            {view.keepNote ? <Text style={[styles.note, soft]}>{view.keepNote}</Text> : null}
           </View>
         ) : (
           <>

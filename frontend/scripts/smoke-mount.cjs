@@ -3406,8 +3406,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           // the city answers with another place: that is said, and the words typed can be kept
           const mine = '9 West Test Street, Bronx';
           await page.route('**/address/look-up', async (r) => {
-            const response = await r.fetch();
-            await r.fulfill({ response, json: { ...(await response.json()), typed: mine, differs: true } });
+            if (r.request().method() === 'OPTIONS') { await r.fallback(); return; }
+            // answered here: a request of this check never leaves the machine
+            await r.fulfill({ status: 200, headers: { 'access-control-allow-origin': (await r.request().allHeaders()).origin || '*', 'access-control-allow-credentials': 'true' },
+              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false,
+                now: { address: PROJECT.address, nyc_bin: PROJECT.nyc_bin, bbl: '3000010002' } } });
           });
           await page.getByText('Go back', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no "Go back"'));
           await page.getByLabel('Address', { exact: true }).first().fill(mine).catch(() => errors.push('address: the field cannot be typed in again'));

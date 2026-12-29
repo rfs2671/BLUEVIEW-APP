@@ -47,13 +47,12 @@ export function foundWords(got) {
   return {
     title: got.differs ? 'The city found another address' : 'Is this the right place?',
     rows,
-    warn: got.differs ? `You typed ${got.typed}. The city's list answers ${got.address}. Go back if this is not your job.`
+    warn: got.differs ? `You typed ${got.typed}. The city's list has ${got.address} instead. If you keep yours, the job has no building number, and city records may be missing.`
       : got.nyc_bin ? '' : 'The city has no building number for it yet.',
     note: got.same_building ? 'It is the same building, so nothing else changes.'
       : 'Permits, violations and complaints are looked up again for this building. Those of the old one are kept, but are not shown on this job any more.',
     button: got.differs ? 'Use the address the city found' : 'Yes, save it',
     keep: got.differs ? `Keep ${got.typed}` : '',
-    keepNote: got.differs ? 'If you keep yours, the job has no building number, and city records may be missing.' : '',
   };
 }
 

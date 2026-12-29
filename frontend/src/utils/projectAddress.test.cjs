@@ -16,7 +16,7 @@ const d = A.foundWords({ typed: '9 East Oak', address: '9 WEST OAK STREET', nyc_
 ok(/You typed 9 East Oak/.test(d.warn) && !/^Yes/.test(d.button), 'another place than the typed one is a warning');
 const n = A.foundWords({ typed: '9 Nowhere', address: '9 Nowhere', nyc_bin: null, bbl: null, known: false, now });
 ok(n.rows[1][2] === 'none' && /no building number/.test(n.warn), 'an unknown address says that the number goes');
-ok(d.keep === 'Keep 9 East Oak' && /no building number/.test(d.keepNote) && !w.keep && !n.keep, 'the words typed can be kept when the city answers with another place');
+ok(d.keep === 'Keep 9 East Oak' && /no building number/.test(d.warn) && !w.keep && !n.keep, 'the words typed can be kept when the city answers with another place');
 for (const [a, b, same] of [['9 Oak St', '9 OAK STREET, Bronx, NY, USA', true], ['9 East 299th Street, The Bronx', '9 EAST 299 STREET, Bronx', true], ['3846 Oak', '3846 OAK AVENUE, Bronx', true], ['9 Oak St', '9 OAK AVENUE', false],
   ['9 East 299th Street', '9 WEST 299 STREET', false], ['533 Oak', '3846 ELM AVENUE', false], ['', '9 OAK', false]]) ok(A.sameAddress(a, b) === same && A.sameAddress(b, a) === same, `${a} | ${b}: ${same ? 'one address' : 'two'}`);
 const job = { name: '533 Oak', address: '3846 ELM AVENUE, Bronx' };
