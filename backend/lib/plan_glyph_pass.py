@@ -380,7 +380,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             got = emit.glyph_rows(res, mech=mech_p, arch=arch_p, family=name,
                                   pass_key=key, units=SHEET_SCOPE_UNITS,
                                   widest_door=door,
-                                  mech_count=mech_count(mech_p, reads, name, fam))
+                                  mech_count=mech_count(mech_p, reads, name, fam) + (res.get("twins") or 0))
             rows.extend(got)
             floor["families"][name] = {"rows": len(got), "total": res.get("total"),
                                        "refused": res.get("refused"),
@@ -613,7 +613,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                 res = {"refused": f"takeoff failed: {type(e).__name__}"}
             got = emit.glyph_rows(res, mech=mech_p, arch=arch_p, family=name,
                                   pass_key=key, units=units, widest_door=door,
-                                  mech_count=mech_count(mech_p, reads, name, fam))
+                                  mech_count=mech_count(mech_p, reads, name, fam) + (res.get("twins") or 0))
             rows += got
             floor["families"][name] = {
                 "rows": len(got), "total": res.get("total"),
@@ -622,6 +622,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                 "refused": res.get("refused"),
                 "labels_by_tag": res.get("labels_by_tag")}
     step("printed tags", lambda: plan_text_marks.prove(rows, labels_read), None)
+    from lib import plan_tag_ends                   # "HP-1" or the end of "PTHP-1": the print at the place says which
+    step("tag ends", lambda: plan_tag_ends.at_reading(rows, labels_read, pages, [t for f in run_fams.values() for t in f["tags"]], open_page), None)
     summary["plan_only"] = {}
     n_plan_only = sum(1 for p in pages for name in (plan_only or {})
                       if _is_family_plan(p, name))

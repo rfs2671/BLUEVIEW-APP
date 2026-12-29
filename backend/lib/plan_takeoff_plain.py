@@ -21,6 +21,7 @@ from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_count_questions as _pcq
+from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
@@ -385,6 +386,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if raw.startswith(("Column ", "Columns ", "Columns, ", "Concrete ", "The structure was not checked")):
         return raw          # lib.plan_takeoff_trades.column_lines writes each whole, naming the column and both sheets
+    if _pls.is_own(raw):
+        return raw          # lib.plan_light_said writes it whole: where the lights are, and that they are not counted
     if _pcq.is_own(raw):
         return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
     if trade == "Plumbing":

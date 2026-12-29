@@ -77438,10 +77438,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
             for said in [n] + also.get(n, []):
                 for tags in plan_search.glyph_families_for(subject, {said: f.get("tags") or []}).values():
                     want[n] = tags
-        # and the schedules with a tag that ends in one of these: "HP-1" may be "PTHP-1" cut short (plan_search._cut_short)
+        # and the schedules with a tag that ends in one of these, or that one of these ends in: "HP-1" may be "PTHP-1" cut short
+        # (lib.plan_tag_ends), and is then one of the PTHP-1
         asked = {str(t) for tags in want.values() for t in tags}
         for n, f in fams.items():
-            if n not in want and any(str(x) != t and str(x).endswith(t) for x in f.get("tags") or [] for t in asked):
+            if n not in want and any(str(x) != t and (str(x).endswith(t) or t.endswith(str(x))) for x in f.get("tags") or [] for t in asked):
                 want[n] = f.get("tags") or []
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
@@ -78097,6 +78098,25 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
                                              ceiling_asked, printed, asked_levels, named=bool(named))]
 
 
+#: how long a question waits for the take-off's counts when they are not built yet; then it is answered without them
+CHAT_COUNT_WAIT_S = 12.0
+
+
+async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> List[dict]:
+    """The take-off's own words for the marks asked about, where they say more than the located symbols do (lib.plan_chat_counts)."""
+    from lib import plan_chat_counts as cc
+    try:
+        out = await asyncio.to_thread(cc.at_least, located, subject)
+        if await asyncio.to_thread(cc.in_doubt, located, subject):
+            model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
+            if model:
+                out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)), subject)
+        return out
+    except Exception as e:                       # (then the marks are answered as before: no number)
+        logger.warning(f"take-off counts unavailable for {subject!r}: {e!r}")
+        return []
+
+
 async def search_plans(project_id: str, subject: str, *, intent: str = "",
                        discipline: str = "", floor: str = "",
                        sheet_number: str = "", limit: int = 8,
@@ -78216,7 +78236,8 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
         out += plan_search.value_records(out, chosen[n:], subject, attribute)
     if (intent or "").strip().lower() == "count":
         try:
-            out += await _glyph_evidence(project_id, subject)
+            located = await _glyph_evidence(project_id, subject)
+            out += located + await _takeoff_says(project_id, subject, located)
         except Exception as e:
             # Without the census nothing about a located symbol binds, so a
             # failure here costs those figures and nothing else.
@@ -78319,7 +78340,7 @@ def _render_records_for_model(records: List[dict], subject: str,
     for r in records:
         # Located symbols are shown as their scoped counts, below - one line
         # per row would be 84 lines of OCR'd labels to count by hand.
-        if plan_search.is_glyph_evidence(r):
+        if plan_search.is_glyph_evidence(r) or r.get("record_type") == "takeoff_count":
             continue
         # An area row is shown through its check, below: its quote is a
         # printed figure the check may withhold.
@@ -78377,6 +78398,9 @@ def _render_records_for_model(records: List[dict], subject: str,
     located = plan_search.render_glyph_evidence(records)
     if located:
         lines.append(named(located))
+    from lib import plan_chat_counts
+    if plan_chat_counts.lines(records):
+        lines.append(plan_chat_counts.render(records))
     openings = plan_search.render_opening_evidence(records)
     if openings:
         lines.append(named(openings))
@@ -78750,6 +78774,8 @@ def gate_plan_answer(text: str, records: List[dict], subject: str = "",
     grounded, unsupported = plan_search.answer_is_grounded(
         text, records, intent=intent, aliases=aliases, sources=sources, families=families,
         families_unread=families_unread)
+    from lib import plan_chat_counts
+    grounded = grounded and not plan_chat_counts.overstated(text, records)
     leaked = plan_search.contains_label(text, records)
     if grounded and not leaked:
         return text, "grounded"
@@ -96884,6 +96910,10 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
                                       risers=risers or None)
     takeoff = await _takeoff_with_counts(pid, takeoff, records, plumbing, sources, set_pages)
+    from lib import plan_light_said as _pls
+    ceilings = _pls.ceiling_plans(set_pages)
+    if ceilings:
+        takeoff = _pls.add(takeoff, ceilings, await _plan_file_sources(pid, {p.get("file_id") for p in ceilings}), lights)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
