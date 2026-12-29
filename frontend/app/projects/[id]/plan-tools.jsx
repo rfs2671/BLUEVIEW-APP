@@ -23,6 +23,7 @@ import ModelViewer from '../../../src/components/ModelViewer';
 import { sayPageIsUp } from '../../../src/utils/buildingInApp';
 import { dropStage, warmBuilding } from '../../../src/components/modelViewerWarm';
 import { learnFloors } from '../../../src/components/modelViewerWords';
+import { lookEvery, oneQuestion } from '../../../src/utils/lookEvery';
 import { backOr } from '../../../src/utils/goBack';
 import { useBackStep } from '../../../src/hooks/useBackStep';
 import PlanQuestionsBanner from '../../../src/components/PlanQuestionsBanner';
@@ -106,7 +107,7 @@ function usePart(load, online, keep) {
   // `after` (optional): ask again, once this has settled. Until the new answer is here the screen says it is being checked.
   // `quiet`: a look by itself, while the page is open. One that fails now and then changes nothing on the screen.
   const misses = useRef(0);
-  const run = useCallback(async ({ after = null, quiet = false } = {}) => {
+  const [run] = useState(() => oneQuestion(async ({ after = null, quiet = false } = {}) => {
     const n = (seq.current += 1);
     if (after) {
       setPart(showAgain);
@@ -139,7 +140,7 @@ function usePart(load, online, keep) {
       await last;                       // no connection: what is kept here is shown, with its date
       if (n === seq.current) setPart((p) => (key && (!ok || (p.raw && ok(p.raw))) ? showFailed(p, state) : { loadState: state, data: null }));
     }
-  }, []);
+  }));
   // `load` changes when the account arrives (a signed-in user is not known on the first render).
   useEffect(() => { run(); }, [run, load]);
   // Back online: whatever failed for want of a connection tries again.
@@ -204,8 +205,7 @@ function useFollow(part, goingOn, look) {
   const on = goingOn || (was && ['failed', 'offline'].includes(part.loadState));
   useEffect(() => {
     if (!on) return undefined;
-    const t = setInterval(look, 10000);
-    return () => clearInterval(t);
+    return lookEvery(look, 10000);
   }, [on, look]);
 }
 
@@ -399,7 +399,7 @@ function MenuRow({ icon, title, status, warn, onPress, colors, first, chosen }) 
         <IconTile size={48} tone={warn ? 'warn' : undefined}>{icon}</IconTile>
         <View style={styles.menuWords}>
           <Text style={[styles.menuTitle, { color: colors.text.primary }]}>{title}</Text>
-          {status ? <Text numberOfLines={chosen === undefined ? 2 : 3} style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
+          {status ? <Text style={[styles.menuStatus, { color: colors.text.secondary }]}>{status}</Text> : null}
         </View>
         <ChevronRight size={26} color={colors.text.secondary} />
       </Pressable>

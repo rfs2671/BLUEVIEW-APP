@@ -744,7 +744,7 @@ const ModelViewer = forwardRef(function ModelViewer(
                 {`${answer.say.replace(/([^.!?])$/, '$1…')} `}<Text style={[styles.moreText, { color: ink }]}>{allSaid ? 'Less' : 'More'}</Text>
               </Text>
             </Pressable>
-          ) : <Text style={[styles.tapText, styles.grow, { color: ink }]} numberOfLines={room.lines}>{answer.more ? answer.say.replace(/([^.!?])$/, '$1…') : answer.say}</Text>}
+          ) : <Text style={[styles.tapText, styles.grow, { color: ink }]} numberOfLines={room.lines + 1}>{answer.more ? answer.say.replace(/([^.!?])$/, '$1…') : answer.say}</Text>}
           {answer.more && !room.narrow ? (
             <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
                        accessibilityLabel={allSaid ? 'Show less of this answer' : 'Show all of this answer'} style={styles.moreBtn}>

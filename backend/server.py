@@ -72030,7 +72030,7 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
         _could_not_read("drawing-set answers", e)
         included = set()
     try:
-        late = _health.later_items(pages, await _pages_added_since_the_pass(pid, tracks))
+        late = await asyncio.to_thread(_health.later_items, pages, await _pages_added_since_the_pass(pid, tracks))
     except Exception as e:                                   # noqa: BLE001 - the ledger's own lines still stand
         logger.warning("sheets added since the last reading could not be told (%r)", e)
         _could_not_read("sheets added since the reading", e)
@@ -77372,7 +77372,7 @@ async def _read_after_counts(pid: str) -> bool:
         raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
         tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
         if kept.get("sheets") is not None and (
-                _symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]}):
+                await asyncio.to_thread(_symbol_sheets, tracks) - {tuple(s) for s in kept["sheets"]}):
             return True
         if read_at and _symbols_written_after(raw, tracks, files, read_at):
             return True
@@ -77585,8 +77585,10 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     census: List[dict] = []
     for flt, (kind, name, tags, track, scope) in checks:
         await _let_people_go_first()
-        rows += await db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX)
-        n = await db[PLAN_RECORDS].count_documents(flt)
+        # the rows and their number asked together: one trip to the database a family, not two
+        got, n = await asyncio.gather(db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX),
+                                      db[PLAN_RECORDS].count_documents(flt))
+        rows += got
         # A door/window schedule's QTY (none on A-400.00) is a cross-check
         # only: a located total that disagrees refuses (_building_count), and
         # it lends no figure to a door or window claim (opening_values never
@@ -78059,12 +78061,14 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     by_page: Dict[str, List[dict]] = {}
     for r in sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
         by_page.setdefault(str(r.get("page_id")), []).append(r)
-    pages: Dict[str, dict] = {}
-    for k, prs in by_page.items():
-        ms = plan_floor_to_floor.page_marks(prs)
-        if ms:
-            pages[k] = dict(prs[0], marks=ms, gaps=plan_floor_to_floor.page_gaps(prs))
-    section = plan_floor_to_floor.choose_section(list(pages.values()))
+    def marked() -> Tuple[Dict[str, dict], Optional[dict]]:
+        pages: Dict[str, dict] = {}
+        for k, prs in by_page.items():
+            ms = plan_floor_to_floor.page_marks(prs)
+            if ms:
+                pages[k] = dict(prs[0], marks=ms, gaps=plan_floor_to_floor.page_gaps(prs))
+        return pages, plan_floor_to_floor.choose_section(list(pages.values()))
+    pages, section = await asyncio.to_thread(marked)
     named = None
     if not section:             # no mark that proves itself: a floor's name beside its elevation, proven over the set's sheets
         named = plan_named_levels.levels(await _named_level_rows(scope, **how) or {})
@@ -93165,8 +93169,11 @@ async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict])
         if not groups and not sc.items_of(records):
             return sc.mark_open(records)
         pages = await _spot_pages_now(str(pid), page_ids)
-        out = psq.apply_to_records(records, groups, pages)[0] if groups else records
-        return sc.mark_open(sc.apply(out, checks, pages, groups))
+
+        def applied():
+            out = psq.apply_to_records(records, groups, pages)[0] if groups else records
+            return sc.mark_open(sc.apply(out, checks, pages, groups))
+        return await asyncio.to_thread(applied)
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
         _could_not_read("counted places", e)
@@ -94036,13 +94043,13 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                     if g["_id"] in clash_of])
     blockers = {**blockers}
     for n_ in not_asked:
-        blockers.setdefault((str(n_.get("track") or "filed"), str(n_["tag"])), []).append(str(n_["why"] or "not asked")[:200])
+        blockers.setdefault((str(n_.get("track") or "filed"), str(n_["tag"])), []).append(str(n_["why"] or "not asked"))
     # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
     # or a sheet nobody read, never reaches a whole-building total
     finish = psq.would_finish(live, blockers, raw)
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
-    copies, of_every_set = set(sc.twins(checks)), checks
+    copies, of_every_set = set(await asyncio.to_thread(sc.twins, checks)), checks
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
@@ -95237,7 +95244,8 @@ async def _deck_fingerprint(pid: str) -> str:
     pages = await _whole_read(db.document_page_index, by_project, {"superseded_by": 1, "page_complete": 1}, 50000)
     # the live files too: which pages are current is read from them (_current_record_page_ids)
     files = await _whole_read(db.project_files, by_project, dict.fromkeys(_LIVE_FILE_FIELDS, 1), 5000)
-    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _tc.fields_of(files, _LIVE_FILE_FIELDS), _code_sha())
+    # off the event loop, like every other sum over a whole set's pages: a quarter of a second in which nobody was answered
+    return await asyncio.to_thread(lambda: _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _tc.fields_of(files, _LIVE_FILE_FIELDS), _code_sha()))
 
 
 async def _deck_inputs(pid: str) -> dict:
@@ -95395,7 +95403,7 @@ async def _deck_build(pid: str):
     storeys = [iv.get("to_token") for iv in dh.storey_intervals(levels)] if levels else []
     cur_ids = {str(i) for i in page_ids}
     titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
-    facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
+    facts, unscoped = await asyncio.to_thread(dh.slab_facts_safe, rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
     # the floor the section draws: the architect's figure, shown beside the structural one and never settling anything
     if levels is not None and lv:
         section_rows = await _deck_get(_section_mark_rows({"project_id": pid, "page_id": str(lv[0].get("page_id"))}),
@@ -95417,8 +95425,8 @@ async def _deck_build(pid: str):
             # these records only show words under a floor that has no question: say they were not checked
             unchecked = True
             _could_not_read("slab notes", e)
-    built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
-                               mentions=dh.slab_mentions(said), notes_unchecked=unchecked)
+    built = await asyncio.to_thread(lambda: dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
+                                                               mentions=dh.slab_mentions(said), notes_unchecked=unchecked))
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
@@ -95890,7 +95898,7 @@ async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
     answers, layer_answers = await _wall_answers(pid, **how), await _layer_answers(pid)
     structure = await _wall_structure(pid, **how)
     return {"rows": rows, "answers": answers, "structure": structure, "layer_answers": layer_answers,
-            "built": wc.questions(rows, answers, layer_answers)}
+            "built": await asyncio.to_thread(wc.questions, rows, answers, layer_answers)}
 
 
 async def _wall_structure(pid: str, *, strict: bool = False) -> list:
@@ -95936,7 +95944,7 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     qs = inp["built"]["questions"]
     # an id made from the drawing's words goes out as a name that is safe in a link (lib.question_links)
     out = question_links.linked(wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1))
-    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+    t = await asyncio.to_thread(wc.takeoff, inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     return {"state": "ready" if out else "none", "questions": out,
             # (a set is asked eight wall questions at most: the others, by name and feet)
             "not_asked": question_links.linked(inp["built"]["not_asked"]), "summary": {
@@ -96098,7 +96106,7 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
-    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+    t = await asyncio.to_thread(wc.takeoff, inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
 
@@ -96123,7 +96131,7 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     from lib import plan_wall_confirm as wc
     try:
         inp = await _wall_inputs(str(project_id))
-        t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+        t = await asyncio.to_thread(wc.takeoff, inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     except Exception as e:
         logger.exception("wall confirmation progress failed for %s", project_id)
         _could_not_read("wall confirmations", e)
@@ -96635,7 +96643,7 @@ async def _layer_inputs(pid: str) -> dict:
     # at most lq.MAX_PER_SET questions per set, most feet first; the rest are named with their feet, never asked
     answers = await _layer_answers(pid)
     # (an answered question stays listed and changeable while its answer decides any wall)
-    got = lq.asked(walls, answers)
+    got = await asyncio.to_thread(lq.asked, walls, answers)
     return {"answers": answers, "units": got["units"], "not_asked": got["not_asked"]}
 
 
@@ -96971,12 +96979,12 @@ async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fie
     files, pages = await asyncio.gather(
         db.project_files.find(by_project, dict.fromkeys(file_fields, 1)).to_list(5000),
         db.document_page_index.find(by_project, dict.fromkeys(page_fields, 1)).to_list(50000))
-    return [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)]
+    return await asyncio.to_thread(lambda: [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)])
 
 
 #: what the plan screens and downloads are built with: these pull in the drawing libraries, seconds of loading
 _PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.plan_takeoff_trades", "lib.plan_takeoff_cache",
-                   "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
+                   "lib.plan_takeoff_pick", "lib.plan_disagree", "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
                    "lib.plan_set_health", "lib.plan_stacks", "lib.plan_takeoff_pipes", "lib.plan_sleeve_store", "lib.plan_sleeve_places", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
                    "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions", "lib.plan_count_questions",
                    "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_room_questions", "lib.plan_model3d", "lib.plan_clash")
@@ -97067,14 +97075,14 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     drawings, reading, questions, project, sleeves = asked[:5]
     marks = {**dict(zip(colls, asked[5:5 + len(colls)])), SLEEVES: sleeves}
     spots = [d for got in asked[5 + len(colls):] for d in got]
-    return _tc.digest(
+    return await asyncio.to_thread(lambda: _tc.digest(
         marks,
         drawings,
         reading,
         sorted(_tc.digest(q) for q in questions),
         sorted(_tc.digest(q) for q in spots),
         (project or {}).get("plan_settings"),
-        _code_sha())
+        _code_sha()))
 
 
 async def _plan_sheet_index(pid: str) -> "tuple[list, list, bool]":
@@ -97215,7 +97223,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None, j
                                       generated=eastern_date(now), code_sha=_code_sha(), only=only,
                                       not_counted=sc.left_out(sc.with_twins(checks), sc.items_of(health),
                                                               await _spot_groups_now(str(project_id))))
-    content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
+    content = await asyncio.to_thread(drawing_files.stamp_workbook, content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
@@ -97237,7 +97245,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None, jo
     takeoff, name, now = await _takeoff_for(project_id)
     picked = _takeoff_picked(await asyncio.to_thread(_pick.source, takeoff, only), jobs, floors, only) if jobs or floors else None
     walls = _pl.wall_floors(takeoff, only, picked.floors if picked else ()) if not picked or picked.walls else ()
-    page = _pl.html(picked.plain if picked else _pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
+    page = await asyncio.to_thread(_pl.html, picked.plain if picked else _pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
                     generated=eastern_date(now), only=only, walls=walls, code_sha=_code_sha(), picked=picked)
     page = drawing_files.stamp_page(page, await _drawings_changed_sentence(project_id))
     from weasyprint import HTML  # type: ignore
@@ -98181,7 +98189,7 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
                                       generated=eastern_date(now), code_sha=_code_sha())
-    content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
+    content = await asyncio.to_thread(drawing_files.stamp_workbook, content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,

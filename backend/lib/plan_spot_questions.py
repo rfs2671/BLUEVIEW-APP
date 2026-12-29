@@ -1426,7 +1426,7 @@ def would_finish(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple
             why.append("not every refused sheet can be put to a person: " + ", ".join(loose))
         if why:
             blocked[(track, tag)] = why
-            floors_only.append({"tag": tag, "floors": floors, "why": why[0][:160]})
+            floors_only.append({"tag": tag, "floors": floors, "why": why[0]})
         else:
             building.append(tag)
     return {"building": building, "floors_only": floors_only, "blocked": blocked}

@@ -107,3 +107,17 @@ def test_a_long_reason_is_never_cut_inside_a_part():
     words = "the " + "word " * 30
     got = TT._short(words)
     assert got.endswith("word ...") and len(got) <= 95
+
+
+def test_a_floor_is_never_shown_by_the_programs_own_name_for_it():
+    from openpyxl import Workbook
+    from lib import plan_words as W
+    for raw, want in (("FLOOR_1", "Floor 1"), ("FLOORS_5_TO_7", "Floors 5 to 7"), ("ELEVATOR_BULKHEAD", "Elevator bulkhead"), ("SUB_CELLAR", "Sub-cellar"),
+                      ("the tag on FLOOR_12, and on STAIR_BULKHEAD.", "the tag on floor 12, and on stair bulkhead."), ("Type FLOOR_FINISH", "Type FLOOR_FINISH")):
+        assert W.plain_text(raw) == want
+    wb = Workbook()
+    wb.active.append(["FLOOR_1", "Doors", 3])
+    wb.active.append(["JOB FLOOR_1", "FLOOR_1 plan.pdf", None])
+    W.clean_workbook(wb, "", keep=["JOB FLOOR_1"])
+    got = [[c.value for c in r] for r in wb.active.iter_rows(max_row=2)]
+    assert got[0][:2] == ["Floor 1", "Doors"] and got[1][:2] == ["JOB FLOOR_1", "FLOOR_1 plan.pdf"]      # a person's own names stay
