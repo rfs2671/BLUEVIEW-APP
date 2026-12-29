@@ -138,6 +138,14 @@ def test_a_pipe_whose_drawn_line_leads_to_another_tags_pipe_goes_on_under_that_n
     assert not any(q.get("goes_on") for d in r["diagrams"] for q in d["risers"])
 
 
+def test_a_tag_of_two_numbers_with_a_mark_between_them_is_kept_as_the_pipe_they_run_together_into():
+    d, w = tag(700, 390, "S", "1,2")
+    r = RS.read(risers((300, "S", "1", {}, False), (420, "S", "2", {}, False), more=[d], said=w), "P-501")
+    assert [(t["letters"], t["numbers"], t["service"], t["storey"]) for t in r["diagrams"][0]["together"]] == [("S", ["1", "2"], "sanitary", ["2", "3"])]
+    assert {q["tag"] for q in r["diagrams"][0]["risers"]} == {"S-1", "S-2"}
+    assert "together" not in RS.read(risers((300, "S", "1", {}, False)), "P-501")["diagrams"][0]
+
+
 def test_a_sheet_without_tags_or_without_floor_names_says_so():
     bare = sheet("STORM RISER DIAGRAM", [pipe(300, 180, 600)], [word('4"', 304, 260)])
     assert "no tags" in RS.read(bare, "P-501")["why"]

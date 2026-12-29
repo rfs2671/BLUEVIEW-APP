@@ -543,7 +543,7 @@ def _tags(page, ink, near: _Near, rows) -> List[Dict[str, Any]]:
                 polys = [pl for k in ids if k not in bar for b in [ink[k]["box"]] if b[2] - b[0] <= 1.7 * r and b[3] - b[1] <= 0.95 * r and b[0] >= cx - r and b[2] <= cx + r
                          and (b[3] <= y + 0.1 if up else b[1] >= y - 0.1) and b[1] >= cy - r and b[3] <= cy + r for pl in ink[k]["polys"]]
                 text = T.read_line(T.joined(polys)).replace(" ", "") if polys else ""
-            half.append(re.sub(r"[^A-Z0-9.\-?/]", "", text.upper()))
+            half.append(re.sub(r"[^A-Z0-9.\-?/,&]", "", text.upper()))
         a, b = half
         if re.fullmatch(r"[0-9][0-9A-Z.\-/]{0,6}", a or "") and re.fullmatch(r"[A-Z]{1,4}", b or ""):
             a, b = b, a
@@ -911,11 +911,27 @@ def _storey(d: dict, y: float) -> Optional[Tuple[Optional[str], Optional[str]]]:
     return None, fs[-1]["floor"]
 
 
-def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
-    """The risers of one diagram: [{"tag", "letters", "runs", "why"}], every upright pipe that is the tag's."""
+def _tags_of(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
     # a tag between two diagrams is of the nearer one
     top, foot = (d["above"] + d["top"]) / 2 if d["above"] else 0.0, (d["bottom"] + d["to"]) / 2 if d["to"] < S.page.height else d["to"]
-    tags = [t for t in S.tags if t["tag"] and d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and top <= t["at"][1] <= foot]
+    return [t for t in S.tags if d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and top <= t["at"][1] <= foot]
+
+
+def _together(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
+    """The tags lettered with two or more numbers and a mark between them ("S 14,16"): the pipe those risers run together into, and the storey the tag
+    stands in. The mark itself may be no letter anybody can read; the numbers on both sides of it must be."""
+    out = []
+    for t in _tags_of(S, d):
+        nums = re.split(r"[?,&/]", str(t["number"] or ""))
+        if t["tag"] is None and t["letters"] and re.fullmatch(r"[A-Z]{1,4}", t["letters"]) and len(nums) > 1 and all(re.fullmatch(r"\d{1,3}", x) for x in nums):
+            out.append({"letters": t["letters"], "numbers": nums, "service": TAG_SERVICE.get(t["letters"]) or (d["services"][0] if len(d["services"]) == 1 else None),
+                        "storey": list(_storey(d, t["at"][1]) or ()), "at": [round(v, 1) for v in t["at"]]})
+    return out
+
+
+def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
+    """The risers of one diagram: [{"tag", "letters", "runs", "why"}], every upright pipe that is the tag's."""
+    tags = [t for t in _tags_of(S, d) if t["tag"]]
     by: Dict[str, dict] = {}
     for t in tags:
         g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None, "on": []})
@@ -989,6 +1005,9 @@ def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
         out["diagrams"].append(got)
         if not d["services"]:
             got["why"] = "its title does not say which pipes it draws"
+        together = _together(S, d)
+        if together:
+            got["together"] = together
         for g in _groups(S, d):
             got["risers"] += _risers(S, d, g)
             at = [roof[p] for p in g["at"] if p in roof]
