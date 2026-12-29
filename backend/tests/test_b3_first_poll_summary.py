@@ -198,7 +198,8 @@ class TestFirstPollSummaryFieldsPresentInSource(unittest.TestCase):
         # so the project doc has the timestamp before the
         # system_config flag flips.
         block_idx = src.find("first_poll_summary stamped for project")
-        mark_idx = src.find('_mark_initial_scan_done(project_id, "dob")')
+        # The last call: an earlier one marks a first scan that found nothing.
+        mark_idx = src.rfind('_mark_initial_scan_done(project_id, "dob")')
         self.assertGreater(block_idx, 0, "first_poll log line missing")
         self.assertGreater(mark_idx, 0, "_mark_initial_scan_done call site missing")
         self.assertLess(block_idx, mark_idx, "Helper must run BEFORE the scan-done flag")

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from lib import datefmt, dob_penalty
+from lib import datefmt, dob_penalty, ecb_case
 
 
 # ── Severity constants ────────────────────────────────────────────
@@ -246,7 +246,9 @@ def _render_violation_dob(log: dict) -> Dict[str, Any]:
 
 def _render_violation_ecb(log: dict) -> Dict[str, Any]:
     vnum = _get(log, "violation_number", default="?")
-    hearing = _safe_date_only(log.get("disposition_date"))
+    # hearing_date, the ECB hearing's own field: disposition_date is absent on
+    # an open summons, so every one read "Hearing date: TBD".
+    hearing = ecb_case.when_text(log) or _safe_date_only(log.get("disposition_date"))
     penalty = _get(log, "penalty_amount", default="")
     # Not final before the hearing: "$1,250 (hearing pending)" (lib/dob_penalty).
     extra = f" Penalty: {dob_penalty.with_note(f'${penalty}', log)}." if penalty else ""
@@ -259,8 +261,10 @@ def _render_violation_ecb(log: dict) -> Dict[str, Any]:
         ),
         "severity": SEVERITY_CRITICAL,
         "action_text": (
-            "Engage your attorney or expediter to attend the hearing or "
-            "file a defense before the date."
+            log.get("next_action")
+            if str(log.get("resolution_state") or "") in ecb_case.OPEN_CASE_STATES and log.get("next_action")
+            else "Engage your attorney or expediter to attend the hearing or "
+                 "file a defense before the date."
         ),
     }
 

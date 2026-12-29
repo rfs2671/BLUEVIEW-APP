@@ -24,11 +24,15 @@ THE RULES (operator rulings, 2026-10-22):
 A NEW record with no DOB date at all is refused too: rule 1 asks for a date
 within two days, and a record that cannot show one has not shown it.
 
-THE TRADE, STATED. DOB's open data can publish a record days after DOB dated
-it (an ECB summons is dated when served, and appears when loaded). A genuine
-record that reaches the feed more than 2 days after its own date is stored and
-shown in the app, and not emailed. That is the ruling: a missed email is
-recoverable in the app; an old record sent as "new" is not.
+POSTED LATE (operator ruling, 2026-12-28; it amends rule 1 for violations).
+The city usually publishes a summons 4-5 days after its own date: 76% to 89% of
+them appeared more than 2 days late, week after week, and rule 1 kept every one
+of those silent. A violation or stop-work order DOB dated within LATE_MAX_DAYS
+now emails, labelled "posted late by the city" -- but only when its building AND
+its dataset had already been read in full (`late_ok`), so history found by a
+first pass stays silent. The sync stamps `posted_late` on the row, and the group
+alerts read that stamp. Complaints keep the 2-day rule: the city publishes them
+on time.
 """
 
 from __future__ import annotations
@@ -41,6 +45,12 @@ from lib import wa_alerts, wa_gc
 from lib.datefmt import strftime as _fmt
 
 NEW_RECORD_MAX_AGE_DAYS = 2
+#: How old a violation may be and still email as posted late.
+LATE_MAX_DAYS = 30
+LATE_TYPES = ("violation", "swo")
+#: Levelog's own longest gap in reading a dataset that is still "we were away
+#: for a moment" and not a job coming back from a pause.
+MAX_READ_GAP_DAYS = 7
 
 #: Where each record type keeps the date DOB itself gave it, in the order they
 #: are tried: complaints (date_entered), violations / SWOs / ECB (issue date),
@@ -75,17 +85,45 @@ def too_old(row: Dict[str, Any], today: date) -> bool:
     return d is None or (today - d).days > NEW_RECORD_MAX_AGE_DAYS
 
 
+def is_late_age(row: Dict[str, Any], today: date) -> bool:
+    """A violation or stop-work order DOB dated more than 2 and at most
+    LATE_MAX_DAYS days ago. Whether it is NEWS is the caller's `late_ok`."""
+    if str((row or {}).get("record_type") or "").lower() not in LATE_TYPES:
+        return False
+    d = received_date(row)
+    return d is not None and NEW_RECORD_MAX_AGE_DAYS < (today - d).days <= LATE_MAX_DAYS
+
+
+def late_verdict(row: Dict[str, Any], today: date, last_read: Any) -> Optional[str]:
+    """What an older record not seen before is, given the day its source was
+    last read in full:
+
+      "city"  it was already more than 2 days old then, and was not there: the
+              city posted it late, and the alert may say so;
+      "gap"   Levelog itself had not read the source for a few days: news, and
+              the city is not blamed for it;
+      None    not news (never read, or a job back after a long pause)."""
+    last = wa_gc.parse_dob_date(last_read)
+    if last is None or not is_late_age(row, today):
+        return None
+    if (last - received_date(row)).days > NEW_RECORD_MAX_AGE_DAYS:
+        return "city"
+    return "gap" if (today - last).days <= MAX_READ_GAP_DAYS else None
+
+
 def new_alert_refusal(row: Dict[str, Any], today: date, *,
-                      bin_scanned: bool = True) -> Optional[str]:
+                      bin_scanned: bool = True, late_ok: bool = False) -> Optional[str]:
     """Why a FIRST SIGHTING of `row` must not email, or None when it may.
-    `row` is the stored dob_log (its normalised fields)."""
+    `row` is the stored dob_log (its normalised fields). `late_ok`: its building
+    and its dataset were both read in full before, so an older record is one the
+    city has only now published."""
     if not bin_scanned:
         return REFUSED_FIRST_SCAN_OF_BIN
     if wa_alerts.is_closed(row):
         return REFUSED_CLOSED
     if received_date(row) is None:
         return REFUSED_NO_DATE
-    if too_old(row, today):
+    if too_old(row, today) and not (late_ok and is_late_age(row, today)):
         return REFUSED_TOO_OLD
     return None
 
@@ -145,12 +183,62 @@ def order_in_force(row: Dict[str, Any]) -> Optional[str]:
     return "vacate"
 
 
+_FULL_CODES = ("A3", "H5", "Y1")
+_PARTIAL_CODES = ("L1", "K6", "L3", "Y3", "Y4")
+
+
+def order_scope(row: Dict[str, Any]) -> Optional[str]:
+    """"full" / "partial", or None when the record does not say."""
+    r = row or {}
+    if str(r.get("record_type") or "").lower() == "complaint":
+        code = str(r.get("disposition_code") or "").strip().upper()
+        return "full" if code in _FULL_CODES else "partial" if code in _PARTIAL_CODES else None
+    sub = str(r.get("violation_subtype") or "").upper()
+    return "partial" if sub.endswith("_PARTIAL") else "full" if sub.endswith("_FULL") else None
+
+
+def order_kind(event: Any) -> str:
+    """"swo" / "vacate" for an order event, its upgrade included."""
+    ev = str(event or "")
+    return ev[:-len("_full")] if ev.endswith("_full") else ev
+
+
 def update_issues_order(before: Optional[Dict[str, Any]], after: Dict[str, Any]) -> Optional[str]:
-    """The order an UPDATE issues: in force after the change and not before."""
+    """The order an UPDATE issues: in force after the change and not before
+    ("swo" / "vacate"), or a PARTIAL one that became FULL ("swo_full" /
+    "vacate_full"): the crews still working have to stop."""
     now_ = order_in_force(after)
     if now_ is None:
         return None
-    return None if order_in_force(before or {}) == now_ else now_
+    if order_in_force(before or {}) != now_:
+        return now_
+    if order_scope(before or {}) == "partial" and order_scope(after) == "full":
+        return f"{now_}_full"
+    return None
+
+
+def events_ended_by(event: str) -> tuple:
+    """The events whose 24-hour limit `event` ends: a lift ends the order's, an
+    order ends the lift's."""
+    ev = str(event or "")
+    if ev.endswith("_lifted"):
+        k = ev[:-len("_lifted")]
+        return (k, f"{k}_full")
+    return (f"{order_kind(ev)}_lifted",) if order_kind(ev) in ("swo", "vacate") else ()
+
+
+def still_true(event: str, row: Optional[Dict[str, Any]]) -> bool:
+    """Whether an alert that could not be sent is still worth sending, from the
+    record as it stands now."""
+    if not row or row.get("is_deleted"):
+        return False
+    if event.endswith("_lifted"):
+        return order_in_force(row) is None
+    if order_kind(event) in ("swo", "vacate"):
+        if order_in_force(row) != order_kind(event):
+            return False
+        return not (event.endswith("_full") and order_scope(row) == "partial")
+    return not wa_alerts.is_closed(row)
 
 
 #: DOB's words for an order ENDED IN FULL. A partial rescind ("Stop Work Order
@@ -191,6 +279,12 @@ COPY = {
         "intro_swo": "DOB issued a Stop Work Order on {project}.",
         "subject_vacate": "Vacate order on {project}",
         "intro_vacate": "DOB issued a vacate order on {project}.",
+        "subject_swo_full": "FULL Stop Work Order on {project}",
+        "intro_swo_full": "DOB changed the partial Stop Work Order on {project} to a FULL one. All work must stop.",
+        "subject_vacate_full": "FULL vacate order on {project}",
+        "intro_vacate_full": "DOB changed the partial vacate order on {project} to a FULL one.",
+        "late_subject": " (posted late by the city)",
+        "late_intro": " The city posted it late: DOB dated it {date}.",
         "subject_swo_lifted": "Stop Work Order lifted on {project}",
         "intro_swo_lifted": "DOB lifted the Stop Work Order on {project}.",
         "subject_vacate_lifted": "Vacate order rescinded on {project}",
@@ -206,6 +300,12 @@ COPY = {
         "intro_swo": "El DOB emitió una orden de suspensión de obra en {project}.",
         "subject_vacate": "Orden de desalojo en {project}",
         "intro_vacate": "El DOB emitió una orden de desalojo en {project}.",
+        "subject_swo_full": "Orden de suspensión TOTAL de obra en {project}",
+        "intro_swo_full": "El DOB cambió la orden parcial en {project} a una suspensión TOTAL. Todo el trabajo debe parar.",
+        "subject_vacate_full": "Orden de desalojo TOTAL en {project}",
+        "intro_vacate_full": "El DOB cambió la orden de desalojo parcial en {project} a una TOTAL.",
+        "late_subject": " (publicado tarde por la ciudad)",
+        "late_intro": " La ciudad lo publicó tarde: el DOB lo fechó el {date}.",
         "subject_swo_lifted": "Se levantó la orden de suspensión de obra en {project}",
         "intro_swo_lifted": "El DOB levantó la orden de suspensión de obra en {project}.",
         "subject_vacate_lifted": "Se rescindió la orden de desalojo en {project}",
@@ -219,7 +319,8 @@ COPY = {
 #: The events an email can be for. "new": a first sighting that passed
 #: new_alert_refusal. "swo" / "vacate": an update that issued that order.
 #: "swo_lifted" / "vacate_lifted": an update that lifted it in full.
-EVENTS = ("new", "swo", "vacate", "swo_lifted", "vacate_lifted")
+#: "swo_full" / "vacate_full": a partial order that became a full one.
+EVENTS = ("new", "swo", "vacate", "swo_full", "vacate_full", "swo_lifted", "vacate_lifted")
 
 _ES_MONTHS = ("ene", "feb", "mar", "abr", "may", "jun",
               "jul", "ago", "sep", "oct", "nov", "dic")
@@ -277,6 +378,14 @@ BIN_ADDED_KIND = "bin_added"    # one summary for a newly added BIN
 REFUSED_UPDATE = "update"
 
 
+def posted_late_now(rec: Dict[str, Any], today: date) -> bool:
+    """The sync stamped this row `posted_late` when it stored it, and that was
+    within the last 2 days: a stamp is not a licence to post it later."""
+    seen = wa_gc.parse_dob_date((rec or {}).get("detected_at"))
+    return bool((rec or {}).get("posted_late") and seen
+                and (today - seen).days <= NEW_RECORD_MAX_AGE_DAYS)
+
+
 def gc_refusal(item: Dict[str, Any], today: date) -> Optional[str]:
     """Why a group alert item must not post, or None when it may."""
     kind, rec = item.get("kind"), item.get("rec") or {}
@@ -287,7 +396,7 @@ def gc_refusal(item: Dict[str, Any], today: date) -> Optional[str]:
             return REFUSED_FIRST_SCAN_OF_BIN
         if received_date(rec) is None:
             return REFUSED_NO_DATE
-        if too_old(rec, today):
+        if too_old(rec, today) and not posted_late_now(rec, today):
             return REFUSED_TOO_OLD
     if kind == "dot_violation":
         # DOT Phase 1 A: a new DOT summons posts only if DOT issued it within
@@ -313,7 +422,7 @@ def gc_order_items(latest_rows, today: date) -> list:
         oi = (r or {}).get("order_issued") or {}
         d = wa_gc.parse_dob_date(oi.get("at"))
         rid = str(r.get("raw_dob_id") or "")
-        if not rid or d is None or oi.get("kind") not in ("swo", "vacate"):
+        if not rid or d is None or order_kind(oi.get("kind")) not in ("swo", "vacate"):
             continue
         if (today - d).days > NEW_RECORD_MAX_AGE_DAYS:
             continue
@@ -412,9 +521,14 @@ def bin_summary_message(address: str, bin_: str, open_rows, icon: str = "🟠") 
     return "\n".join(lines)
 
 
-def headline(event: str, rt: str, project: str, lang: str) -> Dict[str, str]:
-    """{subject, intro} for an event in EVENTS."""
+def headline(event: str, rt: str, project: str, lang: str,
+             late_date: Optional[date] = None) -> Dict[str, str]:
+    """{subject, intro} for an event in EVENTS. `late_date`: DOB's own date on a
+    record the city posted late; the subject and the intro both say so."""
     c = COPY[lang]
     ev = event if event in EVENTS else "new"
-    return {"subject": c[f"subject_{ev}"].format(rt=rt, project=project),
-            "intro": c[f"intro_{ev}"].format(rt=rt, project=project)}
+    late = late_date is not None and ev == "new"
+    return {"subject": c[f"subject_{ev}"].format(rt=rt, project=project)
+            + (c["late_subject"] if late else ""),
+            "intro": c[f"intro_{ev}"].format(rt=rt, project=project)
+            + (c["late_intro"].format(date=_date_label(late_date, lang)) if late else "")}

@@ -92,6 +92,11 @@ const getSevConfig = (severity) => {
 // anchoring an instant to noon would MOVE it.
 const parseAnyDate = parseRecordDate;
 const formatDate = formatRecordDate;
+// '08:30' -> '8:30 AM': an ECB hearing's time, as the server stores it.
+const clockTime = (t) => {
+  const [h, m] = String(t).split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};
 
 
 export default function DOBLogsScreen() {
@@ -287,6 +292,7 @@ export default function DOBLogsScreen() {
       return !(log.closed_date || (log.complaint_status || '').toLowerCase().includes('closed'));
     }
     if (log.record_type === 'permit') {
+      if (log.permit_finished) return false;
       const d = parseAnyDate(log.expiration_date);
       const t0 = new Date(); t0.setHours(0, 0, 0, 0);
       return !!d && d.getTime() >= t0.getTime();
@@ -298,6 +304,8 @@ export default function DOBLogsScreen() {
   // with no expiry date get no pill (status unknown; disclosed at the tiles).
   const statusBadge = (log) => {
     if (log.record_type === 'permit') {
+      // Signed off, complete, cancelled, withdrawn (backend lib/permit_dates).
+      if (log.permit_finished) return { label: tc('permitFinished'), color: colors.text.muted };
       if (!log.expiration_date) return null;
       return isRecordOpen(log)
         ? { label: 'Active', color: semantic.verified }
@@ -377,7 +385,7 @@ export default function DOBLogsScreen() {
 
   // Permits needing renewal: expiring within 30 days OR expired within 60 days
   const renewablePermits = allLogs.filter(l => {
-    if (l.record_type !== 'permit') return false;
+    if (l.record_type !== 'permit' || l.permit_finished) return false;
     if (l.expiration_date) {
       const days = daysUntil(l.expiration_date);
       if (days !== null) return days <= 30 && days >= -60;
@@ -533,7 +541,7 @@ export default function DOBLogsScreen() {
   const renderPermitCard = (log) => {
     const isExpanded = expandedLogId === log.id;
     const sevConfig = getSevConfig(log.severity);
-    const days = daysUntil(log.expiration_date);
+    const days = log.permit_finished ? null : daysUntil(log.expiration_date);
     const isExpired = days !== null && days < 0;
     const isExpiring = days !== null && days >= 0 && days <= 30;
     const needsRenewal = isExpired || isExpiring;
@@ -727,6 +735,9 @@ export default function DOBLogsScreen() {
               {log.description && <DetailRow label="Description" value={log.description} colors={colors} />}
               {log.penalty_amount && <DetailRow label="Penalty" value={log.penalty_hearing_pending
                 ? `$${log.penalty_amount} ${tc('penaltyHearingPending')}` : `$${log.penalty_amount}`} colors={colors} />}
+              {!!Number(log.balance_due) && !log.penalty_hearing_pending && <DetailRow label={tc('balanceDue')} value={`$${Number(log.balance_due).toLocaleString('en-US')}`} colors={colors} />}
+              {log.hearing_date && <DetailRow label={tc('hearingDate')} value={
+                log.hearing_time ? `${formatDate(log.hearing_date)}, ${clockTime(log.hearing_time)}` : formatDate(log.hearing_date)} colors={colors} />}
               {log.respondent && <DetailRow label="Respondent" value={log.respondent} colors={colors} />}
               {log.disposition_date && <DetailRow label="Disposition" value={formatDate(log.disposition_date)} colors={colors} />}
               {log.status && <DetailRow label="Status" value={log.status} colors={colors} />}
@@ -741,9 +752,9 @@ export default function DOBLogsScreen() {
                 <View style={{ marginTop: 8 }}>
                   <Text style={{ fontSize: 11, color: colors.text.muted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 }}>RESOLUTION STATUS</Text>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: ['certified','dismissed','paid','resolved'].includes(log.resolution_state) ? semantic.verified : ['hearing_scheduled','cure_pending'].includes(log.resolution_state) ? semantic.attention : semantic.critical }} />
+                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: ['certified','dismissed','paid','resolved'].includes(log.resolution_state) ? semantic.verified : ['hearing_scheduled','cure_pending','correction_accepted'].includes(log.resolution_state) ? semantic.attention : semantic.critical }} />
                     <Text style={{ fontSize: 13, color: colors.text.primary, fontWeight: '600' }}>
-                      {{'open':'Open — Unresolved','cure_pending':'Cure Submitted — Awaiting Certification','hearing_scheduled':'ECB Hearing Scheduled','hearing_past':'Hearing Occurred — Awaiting Result','certified':'Certified — Resolved','dismissed':'Dismissed','paid':'Penalty Paid','resolved':'Resolved'}[log.resolution_state] || log.resolution_state}
+                      {{'open':'Open — Unresolved','cure_pending':'Cure Submitted — Awaiting Certification','hearing_scheduled':'ECB Hearing Scheduled','hearing_past':'Hearing Occurred — Awaiting Result','certified':'Certified — Resolved','dismissed':'Dismissed','paid':'Penalty Paid','resolved':'Resolved','correction_accepted':tc('stateCorrectionAccepted'),'correction_rejected':tc('stateCorrectionRejected'),'balance_due':tc('stateBalanceDue')}[log.resolution_state] || log.resolution_state}
                     </Text>
                   </View>
                 </View>

@@ -31,7 +31,7 @@ import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
-from lib import dob_penalty, dot_embargo, dot_summons, dot_sync, wa_gc
+from lib import dob_penalty, dot_embargo, ecb_case, dot_summons, dot_sync, wa_gc
 
 # ── The kinds and their switches ────────────────────────────────────────────
 
@@ -208,6 +208,10 @@ def latest_per_record(rows: Iterable[Dict[str, Any]], key: str = "raw_dob_id"
 
 
 def is_closed(r: Dict[str, Any]) -> bool:
+    if _t(r.get("resolution_state")).lower() in ecb_case.OPEN_CASE_STATES:
+        # An ECB summons whose correction DOB accepted ("CERTIFICATE ACCEPTED"
+        # reads closed below) while the hearing or the money is still open.
+        return False
     for k in ("resolution_state", "complaint_status", "status", "current_status",
               "hearing_status"):
         if status_is_closed(r.get(k)):
@@ -657,6 +661,10 @@ def template_line(kind: str, rec: Dict[str, Any], *, today: date,
                 f"Esta citación del DOT fue marcada como {dot_summons.RESULT_ES.get(res, res)}.")
     if kind == "order":
         which = _t((rec.get("order_issued") or {}).get("kind"))
+        if which == "swo_full":
+            return "DOB changed the partial stop-work order to a FULL one. All work must stop."
+        if which == "vacate_full":
+            return "DOB changed the partial vacate order to a FULL one."
         return "DOB issued a vacate order." if which == "vacate" else "DOB issued a stop-work order."
     return "DOB record updated."
 
@@ -700,9 +708,15 @@ def source_line(kind: str, rec: Dict[str, Any]) -> str:
     return f"Source: {src}" + (f" · {link}" if link else "")
 
 
+#: Under a NEW violation or stop-work order the city published late (the sync
+#: stamps `posted_late`), whoever wrote the line above it.
+LATE_POST_LINES = ("Posted late by the city.", "Publicado tarde por la ciudad.")
+
+
 def alert_message(kind: str, rec: Dict[str, Any], *, address: str,
                   what: str) -> str:
-    return "\n".join([f"{ICON.get(kind, ORANGE)} {address}", what,
+    late = LATE_POST_LINES if kind in ("violation", "swo") and rec.get("posted_late") else ()
+    return "\n".join([f"{ICON.get(kind, ORANGE)} {address}", what, *late,
                       record_line(kind, rec), source_line(kind, rec)])
 
 

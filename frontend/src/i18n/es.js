@@ -124,6 +124,12 @@ export default {
   // aparece en pantalla, y ese interruptor no está traducido.
   compliance: {
     penaltyHearingPending: '(audiencia pendiente)',
+    hearingDate: 'Audiencia',
+    balanceDue: 'Saldo pendiente',
+    stateCorrectionAccepted: 'Corrección aceptada, caso aún abierto',
+    stateCorrectionRejected: 'Corrección rechazada por el DOB',
+    stateBalanceDue: 'Aún se debe dinero',
+    permitFinished: 'Cerrado',
     title: 'Cumplimiento',
     loadError: 'No se pudieron cargar los datos de cumplimiento',
     deleteConfirmWeb: '¿Eliminar "{name}"?\n\nEsto eliminará permanentemente el proyecto y todos sus datos de cumplimiento. Esta acción no se puede deshacer.',
