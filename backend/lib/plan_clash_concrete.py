@@ -2669,23 +2669,6 @@ def engineers_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
     return next(iter(found.values())) if len(found) == 1 else None
 
 
-def pipes_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
-    """Where the plumbing plan of a picture's pipes lies, as `engineers_sheet`, from the stored pipes (lib.plan_stacks) of that architect's page: the
-    one sheet whose own pipes stand at every ring of the picture. None for a pipe drawn sideways, or when two sheets draw them all."""
-    marks = [m for m in crop.get("marks") or [] if len(m) >= 2]
-    at: Dict[tuple, dict] = {}
-    for r in rows:
-        a, s, on = r.get("at_arch"), r.get("stack_at"), r.get("registration") or {}
-        if str(r.get("arch_page_id")) != str(crop.get("page_id")) or not r.get("plumbing_page_id") or not a or not s or on.get("usable") is not True:
-            continue
-        lay = {k: on[k] for k in LAY if on.get(k) is not None}
-        if "dx" in lay and "dy" in lay and _lands([a], [s], lay):
-            k = (str(r["plumbing_page_id"]), repr(sorted(lay.items())))
-            at.setdefault(k, {"on": {"page_id": k[0], "sheet": _sheet_plain(r.get("plumbing_sheet")), **lay}, "pts": []})["pts"].append(a)
-    good = [v["on"] for v in at.values() if marks and all(any(math.dist(m[:2], p[:2]) <= LANDS_PT for p in v["pts"]) for m in marks)]
-    return good[0] if len(good) == 1 else None
-
-
 def size_against(on: dict) -> float:
     """How many of the architect's points one point of the sheet is."""
     from lib.plan_lineup import scale_of
