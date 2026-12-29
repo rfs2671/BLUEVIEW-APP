@@ -288,6 +288,26 @@ class PrintBesideATag(unittest.TestCase):
         self.assertFalse(self.proven([(400, 212, "1500W", 9), (400, 223, "208V", 9), (400, 234, "TWO", 9)]), "on the third line under it")
         self.assertTrue(self.proven([(400, 300, "TWO", 9)]), "a note that is not beside it")
 
+    def test_one_tag_for_several_apartments_takes_the_proof(self):
+        for word in ("APT 2A 3A 4A", "APT 2A 3A", "APT # 2B #3B"):
+            self.assertFalse(self.proven([(400, 212, word, 8)]), word)
+        self.assertTrue(self.proven([(400, 212, "APT 2A", 8)]))
+
+    def test_a_word_that_says_it_a_little_further_off_takes_the_proof(self):
+        for word in ("TYP. OF 3", "(2)", "EXISTING", "BY OTHERS", "TO BE REMOVED"):
+            for at in ((400, 235), (455, 200), (445, 172)):
+                self.assertFalse(self.proven([(*at, word, 9)]), (word, at))
+        for word in ("BEDROOM", "SEE ARCH", "12X8"):
+            self.assertTrue(self.proven([(445, 235, word, 9)]), word)
+
+    def test_a_note_on_the_sheet_about_its_equipment_takes_the_proof(self):
+        for note in (["ALL HEATERS SHOWN ARE EXISTING TO REMAIN."], ["1. WH UNITS ON THIS PLAN ARE NOT NEW"], ["EACH WH-1 TAG REPRESENTS TWO"],
+                     ["ALL WALL HEATERS ON THIS", "FLOOR ARE EXISTING."], ["WH-1 IS TYPICAL FOR ALL ROOMS"], ["EQUIPMENT IS FURNISHED AND INSTALLED BY OTHERS"],
+                     ["WH-1 TYP. OF 3"], ["THE FAN IS TO BE RELOCATED"]):
+            self.assertFalse(self.proven([(650, 420 + 11 * i, t, 9) for i, t in enumerate(note)]), note)
+        for note in (["PATCH EXISTING WALLS AS NEEDED."], ["1. ALL HEATERS ARE NEW.", "2. VERIFY EXISTING WALLS."], ["TYPICAL FOR ALL BATHROOMS"], ["PROVIDE A SWITCH FOR THE HEATER"]):
+            self.assertTrue(self.proven([(650, 420 + 11 * i, t, 9) for i, t in enumerate(note)]), note)
+
     def test_the_same_word_drawn_as_lines_that_only_the_picture_has(self):
         self.assertFalse(self.proven(more=[("TYP", (400.0, 204.0, 420.0, 213.0))]))
         self.assertTrue(self.proven(more=[("BEDROOM", (400.0, 204.0, 440.0, 213.0))]))
@@ -471,17 +491,76 @@ class EachFloorOnce(unittest.TestCase):
     def test_a_duct_plan_and_a_piping_plan_of_one_floor_are_one_question_and_one_number(self):
         three = SPOTS["100"]
         for other in (three, [(x + 90, y + 30) for x, y in three]):                              # the plan stands elsewhere on its sheet
-            m, tk, _a = self.go((self.DUCT, self.PIPE), (three, other))
+            m, tk, _a = self.go((self.DUCT, self.PIPE), (three, other), qty="4")
             self.assertEqual([u["sheet_number"] for u in m["units"]], ["M-100.00"])
             self.assertIn("The same floor is also on sheet M-105.00: it is counted once, from this sheet.", nq.person_question(m["units"][0], {})["help"])
             self.assertEqual([q for _l, q in self.lines(tk)], [3.0])
-            self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"], [], "3 on the floor, and the schedule says 3")
-        _m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), qty="4")
-        self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"],
-                         ["WH-1: a person counted 3 on the plans, but the schedule says 4. Ask the engineer which one is right"])
-        _m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), say=())
+            self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"],
+                             ["WH-1: a person counted 3 on the plans, but the schedule says 4. Ask the engineer which one is right"])
+        _m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), qty="4", say=())
         (why,) = [ln.reason for ln in tk.refused if ln.tag == "WH-1"]
         self.assertIn("M-105.00 shows the same ones as M-100.00", why)
+
+    def test_the_schedules_number_confirms_only_a_sum_with_each_floor_once(self):
+        three = SPOTS["100"]
+        bld = lambda tk: [(ln.scope, ln.qty) for ln in tk.lines if ln.tag == "WH-1"]  # noqa: E731
+        m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), qty="3")
+        self.assertEqual((m["units"], bld(tk)), ([], [("Floor", 3.0), ("Building", 3.0)]), "one of the two sheets is counted, and the schedule agrees")
+        m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), qty="6", say=())
+        self.assertEqual((len(m["units"]), [q for s, q in bld(tk) if s == "Building"]), (1, []), "3 and 3 are not the schedule's 6")
+        row = next(r for r in plain(tk).rows if "WH-1" in r.what)
+        self.assertEqual((row.qty, row.checked), (None, False))
+        for piece, some, qty in (("ENLARGED FIRST FLOOR HVAC PLAN", three[:1], "4"), (self.PIPE, three[:2], "5"), ("FIRST FLOOR HVAC PLAN - EAST", three, "6")):
+            m, tk, _a = self.go((self.DUCT, piece), (three, some), qty=qty)
+            self.assertEqual((m["units"], bld(tk)), ([], []), piece)
+            (left,) = [x["what"] for x in PL.summary(plain(tk))["left_out"] if "WH-1" in x["what"]]
+            self.assertIn("the app has floor 1 on sheets M-100.00 and M-105.00", left)
+            self.assertIn(f"the schedule says {qty}", left)
+        m, tk, _a = self.go((self.DUCT, "SECOND FLOOR HVAC PIPING PLAN"), (three, three), qty="6")
+        self.assertIn(("Building", 6.0), bld(tk), "two floors are two floors")
+
+    def test_two_wings_laid_out_alike_are_never_taken_for_one(self):
+        """Equal places are no proof that two sheets show the same things: only a duct plan and a piping plan of one floor are"""
+        three = SPOTS["100"]
+        for a, b in (("SECOND FLOOR HVAC PLAN",) * 2, (self.DUCT,) * 2, ("SECOND FLOOR HVAC PLAN", "SECOND FLOOR MECHANICAL PLAN"),
+                     ("SECOND FLOOR HVAC PLAN", "SECOND FLOOR HVAC DUCT PLAN"), ("SECOND FLOOR DUCT AND PIPING PLAN", "SECOND FLOOR PIPING PLAN"),
+                     ("SECOND FLOOR DUCT PLAN - EAST", "SECOND FLOOR PIPING PLAN - WEST")):
+            for other in (three, [(x + 90, y + 30) for x, y in three]):
+                for qty in ("3", "6", "7", ""):
+                    m, tk, _a = self.go((a, b), (three, other), qty=qty)
+                    self.assertEqual((m["units"], [(ln.scope, ln.qty) for ln in tk.lines if ln.tag == "WH-1"]), ([], []), (a, b, qty))
+                    self.assertTrue(any("M-100.00 and M-105.00" in ln.reason and "their numbers are not added" in ln.reason for ln in tk.refused), (a, b, qty))
+                    if qty:
+                        self.assertTrue(any(f"schedule says {qty}" in ln.reason for ln in tk.refused), (a, b, qty))
+
+    def test_a_typical_plan_and_a_floors_own_plan_are_not_added(self):
+        for qty in ("3", "6", "12", "15", ""):
+            m, tk, _a = self.go(("2ND TO 5TH FLOOR HVAC PLAN", "3RD FLOOR HVAC PLAN"), (SPOTS["100"],) * 2, qty=qty)
+            self.assertEqual((m["units"], [ln for ln in tk.lines if ln.tag == "WH-1"]), ([], []), qty)
+
+    def test_no_schedule_number_and_the_answers_in_the_chat_give_no_doubled_number_either(self):
+        three = SPOTS["100"]
+        for qty in ("", "4"):
+            with patch.dict(TITLES, {"100": self.DUCT, "105": "ENLARGED FIRST FLOOR HVAC PLAN"}):
+                recs = world(qty, spots={"100": three, "105": three[:1]})
+            self.assertEqual([ln for ln in X.build(copy.deepcopy(recs), [], {}).lines if ln.tag == "WH-1"], [])
+            self.assertFalse(S.answer_is_grounded("There are 4 WH-1 wall heaters in the building.", recs, intent="count", sources=[])[0], qty)
+
+    def test_doors_of_a_floor_on_two_plans_are_not_added(self):
+        def door(n, page, title, x, **more):
+            return {"glyph_status": "resolved", "label": "A", "page_id": f"p{page}", "file_id": "f", "page_number": page, "sheet_number": f"A-{page}",
+                    "sheet_title": title, "bbox": [x, 100, x + 9, 109], "ordinal": n, "payload": {"kind": S.OPENING, "family": "DOOR SCHEDULE", **more}}
+        def fam(rows, qty):
+            rows, again = S._each_floor_once(rows)
+            f = S.GlyphFamily("DOOR SCHEDULE", ["A"], rows, None, {"A": qty}, None, again)
+            return S._qty_check(f, ["A"], S._resolved_n(f, ["A"]))[0], S._resolved_n(f, ["A"]), S._not_once(f, ["A"])[0]
+        one = [door(i, 101, "FIRST FLOOR PLAN", x) for i, x in enumerate((100, 300, 600))]
+        self.assertEqual(fam(one + [door(9, 201, "FIRST FLOOR PLAN", 800)], "4")[0], "twice")
+        for qty in ("3", "6"):
+            self.assertEqual(fam(one + [door(9 + i, 201, "FIRST FLOOR PLAN", x) for i, x in enumerate((100, 300, 600))], qty)[0], "twice", "two alike wings, or one floor twice")
+        self.assertEqual(fam(one + [door(9, 201, "SECOND FLOOR PLAN", 800)], "4"), ("agrees", 4, ""))
+        two = [dict(r, sheet_title="FIRST AND SECOND FLOOR PLANS", sheet_number=f"A-101 [level {n}]") for n in (1, 2) for r in one]
+        self.assertEqual(fam(two, "6"), ("agrees", 6, ""), "two drawings of one sheet, a floor each")
 
     def refused(self, titles, spots, said_in):
         m, tk, _a = self.go(titles, spots, qty="9")
@@ -514,7 +593,7 @@ class EachFloorOnce(unittest.TestCase):
         tk = nq.apply(X.build([], [], {})._replace(lines=[], refused=[old]), m, said(m, {}, m["units"][0], "yes"))
         self.assertEqual([(ln.level, ln.qty) for ln in tk.lines], [("Floor 1", 1.0)])
         self.assertTrue(any("cannot tell which floor sheet M-2 shows" in ln.reason and not ln.counted for ln in tk.refused), tk.refused)
-        typical = nq.questions([{**it, "pages": [p(1, ["Floor 5", "Floor 6"]), p(2, ["Floor 6", "Floor 7"])]}], PID)
+        typical = nq.questions([{**it, "pages": [p(1, ["Floor 5", "Floor 6"], sheet_title="5TH, 6TH FLOOR DUCT PLAN"), p(2, ["Floor 6", "Floor 7"], sheet_title="6TH, 7TH FLOOR PIPING PLAN")]}], PID)
         self.assertEqual([u["levels"] for u in typical["units"]], [["Floor 5", "Floor 6"], ["Floor 7"]], "the floor both stand for is counted once")
 
     def test_an_answer_given_before_a_second_sheet_of_the_floor_came_is_not_added_to_it(self):
@@ -688,6 +767,29 @@ class Plumbing(unittest.TestCase):
             if r.get("sheet_number") == "M-100.00":
                 r["sheet_title"] = "FIRST FLOOR & SECOND FLOOR HVAC PLANS"
         self.assertEqual(model(recs)["units"], [])
+
+    def test_two_drawings_of_a_floor_with_as_many_tags_at_other_places_are_not_one_drawing(self):
+        PF = P._pf()
+
+        def lc(second, title="PLUMBING 1ST FLOOR PLAN"):
+            d = lambda xs, t, at: {"levels": ["1"], "title": t, "at": at, "marks": {"KS": len(xs)}, "tags": [{"mark": "KS", "box": [x, 9, x + 9, 18]} for x in xs]}  # noqa: E731
+            return PF._level_counts([d((100, 400), "PLUMBING 1ST FLOOR PLAN", (250, 900)), d(second, title, (1250, 900))], ["KS"])["1"]["KS"]
+        self.assertEqual((lc((1100, 1400))["n"], lc((1100, 1400))["conflict"]), (2, False), "the floor drawn twice on one sheet")
+        self.assertEqual((lc((1200, 1700))["n"], lc((1200, 1700))["conflict"]), (None, True))
+
+    def test_a_heater_on_a_floor_drawn_twice_is_not_what_the_schedule_says_of_one(self):
+        PF = P._pf()
+        d = lambda x0, at: {"levels": ["1"], "title": "PLUMBING 1ST FLOOR PLAN", "at": at, "page": {"sheet_number": "P-101.00"}, "sheet": "P-101.00",  # noqa: E731
+                            "marks": {"DWH1": 2}, "tags": [{"mark": "DWH1", "printed": "DWH-1", "box": [x, 9, x + 9, 18]} for x in (x0, x0 + 300)]}
+        sched = {"tags": {"DWH-1": 2}, "rows": {}}
+        mark = PF.norm_mark("DWH-1")
+        def rows(ds):
+            for e in ds:
+                e["marks"] = {mark: 2}
+                e["tags"] = [dict(t, mark=mark) for t in e["tags"]]
+            return [(r["status"], r.get("count")) for r in PF._heater_rows({}, sched, None, ds, [])]
+        self.assertEqual(rows([d(100, (250, 900))]), [("counted", 2)])
+        self.assertEqual(rows([d(100, (250, 900)), d(1100, (1250, 900))]), [("refused", None)], "two wings of 2, or one floor drawn twice")
 
     def test_a_reading_from_before_holds_no_places_and_asks_nothing(self):
         rows = self.rows()

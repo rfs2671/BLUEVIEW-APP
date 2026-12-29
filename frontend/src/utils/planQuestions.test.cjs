@@ -358,7 +358,7 @@ const hereList = M.mergeLists(waitList, { spot: { state: 'none', questions: [], 
 ok(!hereList.coming && hereList.state === 'ready' && hereList.questions.length === 1, 'and once they are here they are asked');
 ok(/const looking = \(coming && open < 0\) \|\|/.test(scrOnce) && /\(data\.coming && !coming\)/.test(scrOnce) && /setTimeout\(\(\) => read\(\)/.test(read('src/components/PlanQuestionsBanner.jsx')), 'never "nothing to ask" before that; both screens ask again by themselves');
 const partList = M.mergeLists(null, { spot: { state: 'none', questions: [], summary: {} }, deck: { questions: [] }, columns: { state: 'ready', questions: [RQ('r1')], unchecked: 'x' }, layers: { questions: [] }, walls: { questions: [] } });
-ok(partList.unchecked === true && partList.questions.length === 1 && !hereList.unchecked && /columns\.unchecked\) \|\| \(more\.layers && more\.layers\.part_unread\)\) missed = true/.test(read('src/components/PlanQuestionsBanner.jsx')), 'a list that says a part of it could not be checked is shown, and the end is not said');
+ok(partList.lost === true && partList.questions.length === 1 && !hereList.unchecked && /columns\.unchecked\) \|\| \(more\.layers && more\.layers\.part_unread\)\) missed = true/.test(read('src/components/PlanQuestionsBanner.jsx')), 'a list that says a part of it could not be checked is shown, and the end is not said');
 // a whole floor is marked on a bigger picture; two places as near as two tags stay two
 ok((scrOnce.match(/<TapPicture zoom=\{follow\.floor \?/g) || []).length === 2 && /onTap\(tapFraction\(px, py, box\.w, box\.h, ratio\), near\)/.test(read('src/components/TapPicture.jsx')), 'the floor picture opens zoomed in');
 ok(M.toggleTap([{ x: 0.5, y: 0.5 }], { x: 0.512, y: 0.5 }, 24 / 2196).length === 2, 'two tags side by side can both be marked when zoomed in');
@@ -540,7 +540,18 @@ ok(M.bannerFor({ state: 'ready', summary: { open: 2, banner: '2 quick questions 
   const h0 = M.mergeLists(null, half), h1 = M.mergeLists(M.mergeLists(null, { ...every, layers: { questions: [LQ('l1'), rm] } }), half);
   ok(h0.lost && kinds(h0) === kinds(full) && M.mergeLists(h0, half).lost && !M.mergeLists(h0, every).lost, 'the room questions could not be read at opening: the others are asked, and it is said');
   ok(!h1.lost && h1.unchecked && h1.questions.some((q) => q.id === 'r1') && !M.wasRead(rm, half) && M.wasRead(LQ('l1'), half) && M.wasRead(rm, every), 'or later: they stay, and nothing is taken as read');
-  ok(/part_unread/.test(read('app/projects/[id]/plan-questions.jsx')), 'and the end screen gives the reason of the server');
+  ok(/missingWhy\(got\)/.test(read('app/projects/[id]/plan-questions.jsx')) && M.missingWhy && M.missingWhy(half) === 'X', 'and the end screen gives the reason of the server');
+  // the count questions come in the same reading as the columns, and can fail alone too, or not be built yet
+  const ct = { kind: 'count_ringed', id: 'n1', group_id: 'n1' }, withCt = { ...every, columns: { questions: [CQ('c1'), ct] } };
+  const noCt = { ...every, columns: { questions: [CQ('c1')], unchecked: 'the counts could not be checked just now' } }, ctComing = { ...every, columns: { questions: [CQ('c1')], coming: true } };
+  const c0 = M.mergeLists(null, noCt), c1 = M.mergeLists(M.mergeLists(null, withCt), noCt), c2 = M.mergeLists(M.mergeLists(null, withCt), ctComing);
+  ok(c0.lost && !c0.unchecked && kinds(c0) === kinds(full) && M.mergeLists(c0, noCt).lost && !M.mergeLists(c0, withCt).lost, 'the counts could not be checked at opening: some questions did not open');
+  ok(!c1.lost && c1.unchecked && c1.questions.filter((q) => q.id === 'n1').length === 1 && c1.questions.length === full.questions.length + 1, 'or later: the count questions stay');
+  ok(!M.wasRead(ct, noCt) && !M.wasRead(ct, ctComing) && M.wasRead(CQ('c1'), noCt) && M.wasRead(ct, withCt), 'nothing is taken as read');
+  ok(c2.coming && !c2.lost && !c2.unchecked && c2.questions.some((q) => q.id === 'n1') && !M.mergeLists(null, ctComing).lost, 'while they are put together again they stay, and it is no fault');
+  ok(!M.mergeLists(c1, every).questions.some((q) => q.id === 'n1') && !M.mergeLists(c1, every).unchecked, 'a full reading without it takes it off');
+  ok(M.missingWhy(noCt) === noCt.columns.unchecked && M.missingWhy(half) === 'X' && M.missingWhy(every) === '' && /missingWhy\(got\)/.test(read('app/projects/[id]/plan-questions.jsx')), 'the end screen gives the reason of the server for both');
+  ok(M.notAllWords(true, noCt.columns.unchecked).body === 'The counts could not be checked just now. Your saved answers are safe.', 'as a sentence');
   const prep = M.mergeLists(null, { ...every, spot: { state: 'preparing', questions: [], progress: { pages_total: 5 } } });
   const still = M.mergeLists(prep, { ...every, spot: null });
   ok(still.state === 'preparing' && still.progress.pages_total === 5, 'a wait goes on through one lost reading');
