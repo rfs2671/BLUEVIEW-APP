@@ -20,6 +20,7 @@ import re
 from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
+from lib import plan_count_questions as _pcq
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
@@ -384,6 +385,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     raw = str(reason or "")
     if raw.startswith(("Column ", "Columns ", "Columns, ", "Concrete ", "The structure was not checked")):
         return raw          # lib.plan_takeoff_trades.column_lines writes each whole, naming the column and both sheets
+    if _pcq.is_own(raw):
+        return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -1491,6 +1494,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         rl = refused_for.get((sk, trade, item, tag), []) + (refused_for.get((sk, trade, item, ALL_TAGS), []) if tag != ALL_TAGS else [])
         # (a sheet whose every print of the mark stands in no tag of it has none of them: that is said, and holds no total)
         rl = [r for r in rl if not _ELSEWHERE.search(str(r.reason or ""))]
+        # (what a person counted is in the number; that the schedule says another is listed beside it, and holds nothing back)
+        rl = [r for r in rl if not (getattr(r, "counted", False) and _pcq.is_own(r.reason))]
         floors: Dict[str, float] = OrderedDict()
         building = None
         other = 0.0

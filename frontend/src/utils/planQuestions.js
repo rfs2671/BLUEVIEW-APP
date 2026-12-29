@@ -165,6 +165,9 @@ export const notAllWords = (lost, why) => ({
   body: `${why || 'Try again in a moment.'} Your saved answers are safe.`,
 });
 
+/** A list that said `coming` is asked for again this often, and this many times at most: then the app says it could not look. */
+export const COMING_MS = 5000, COMING_ASKS = 24;
+
 /** While the list is read again after the last answer: a No can bring a new question, and tags come about ten at a time. */
 export const LOOKING = { title: 'Looking for more questions', body: 'This can take a moment. You can leave this page.' };
 
@@ -208,17 +211,18 @@ export function bannerFor(spot, deck, more) {
   const openIn = (list) => ((list && list.questions) || []).filter((q) => !q.answer).length;
   const lists = more || {};
   const tags = spot && spot.state === 'ready' ? Number(spot.summary && spot.summary.open) || 0 : 0;
-  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns), openIn(lists.layers) + openIn(lists.walls)];
+  const counts = openIn({ questions: ((lists.columns && lists.columns.questions) || []).filter(isCountQuestion) });
+  const [heights, columns, sides] = [openIn(deck), openIn(lists.columns) - counts, openIn(lists.layers) + openIn(lists.walls)];
   const n = noSlabRows(mergeDeck(null, deck)).length;
   const floors = n ? { words: `Wall square feet can\'t be worked out for ${n} floor${n === 1 ? '' : 's'}`,
     small: 'Open this to see why. If you know a slab thickness, you can enter it.', button: 'See why', primary: false, see: 'floors' } : null;
-  const open = tags + heights + columns + sides;
+  const open = tags + heights + columns + counts + sides;
   const tagWords = bannerWords(spot);
   const ask = (words) => ({ words, small, button: 'Answer the questions', primary: true, also: floors });
   if (tagWords && tags === open) return ask(tagWords);             // tags only, or their pictures are still to be made
   if (open) {
-    const about = heights === open ? ' about wall heights' : columns + sides === open
-      ? ` about ${[sides && 'walls', columns && 'columns'].filter(Boolean).join(' and ')}` : ' to answer';
+    const about = heights === open ? ' about wall heights' : columns + counts + sides === open
+      ? ` about ${nameList([sides && 'walls', columns && 'columns', counts && 'counts'].filter(Boolean))}` : ' to answer';
     return ask(`${open} quick question${open === 1 ? '' : 's'}${about}`);
   }
   const done = answeredRows(mergeWalls(mergeLayers(mergeColumns(mergeDeck(spot, deck), lists.columns), lists.layers), lists.walls));
@@ -361,12 +365,16 @@ export function mergeWalls(spot, walls) {
 }
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): an outline the structural reader could not measure ──
-export const isColumnQuestion = (q) => !!q && q.kind === 'column_confirm';
+// ... and "Does every one have a ring?" (backend lib/plan_count_questions.py), which comes in the same list and by the same routes
+export const isCountQuestion = (q) => !!q && q.kind === 'count_ringed';
+export const isColumnQuestion = (q) => !!q && (q.kind === 'column_confirm' || isCountQuestion(q));
 
 /** The list with the column questions after it. They are yes / no questions like the others and count among them
  * ("Question 3 of 9"). A column list that failed or is empty changes nothing. */
 export function mergeColumns(spot, cols) {
   const c = cols && Array.isArray(cols.questions) ? cols.questions : [];
+  // the server is still putting some of these together: they are asked for again, and no end is said meanwhile
+  if (cols && cols.coming) return mergeColumns({ ...(spot || { state: 'none', questions: [], summary: {} }), coming: true }, { questions: c });
   if (!c.length) return spot;
   const base = spot || { state: 'none', questions: [], summary: {} };
   const state = mergedState(base.state);
@@ -379,6 +387,15 @@ export const COLUMN_ANSWER_NOTES = {
   no: 'No: it is left out of the column count.',
   not_sure: 'Not sure: the column count of this floor stays unconfirmed. It is asked again later.',
 };
+
+/** The same, for a question about rings. */
+export const COUNT_ANSWER_NOTES = {
+  yes: 'Yes: the rings are the number for this plan.',
+  no: 'No: no number is given for this plan. Count it by hand, or answer No again and tap what is wrong.',
+  not_sure: 'Not sure: no number is given for this plan. It is asked again later.',
+};
+/** After the places were sent: the same plan is asked about once more. */
+export const RINGS_CHANGED = 'Saved. Look at the rings once more.';
 
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag
@@ -446,7 +463,13 @@ export const WALL_ANSWER_NOTES = {
 };
 
 /** Zoom steps for the big picture: times the width of the screen. */
-export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8];
+export const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8, 12];
+/** A ring a person is to tap is at least this wide on the screen when the tap picture opens. */
+export const RING_PX = 36;
+/** How much bigger the tap picture opens: `least`, or the first level at which its smallest ring (`share` of the picture's
+ * width) is RING_PX in a box `w` wide. */
+export const tapZoom = (least, w, share) => (!least || !share || !w ? least
+  : ZOOM_LEVELS.find((z) => z >= least && w * z * share >= RING_PX) || ZOOM_LEVELS[ZOOM_LEVELS.length - 1]);
 // A short, wide window (a phone on its side, a zoomed laptop page): the picture goes beside the question. Under 480 wide it is a phone
 // held upright whose keyboard took the rest.
 export const lowWindow = (w, h) => w >= 480 && w > h && h < 600;

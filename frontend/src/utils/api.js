@@ -2417,10 +2417,11 @@ export const planToolsAPI = {
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the outlines the picture showed (a stale one is a 409)
   // version: { rev, evidence_hash } as for wallAnswer
-  columnAnswer: async (projectId, id, answer, geometryHash, version) => {
+  // taps: after a No to "Does every one have a ring?" (kind 'count_ringed'), the places tapped, each a fraction of the picture
+  columnAnswer: async (projectId, id, answer, geometryHash, version, taps) => {
     const response = await apiClient.post(
       `/api/projects/${projectId}/column-questions/${encodeURIComponent(id)}/answer`,
-      { answer, geometry_hash: geometryHash, ...answerVersion(version) });
+      { answer, geometry_hash: geometryHash, ...answerVersion(version), ...(taps && taps.length ? { taps } : {}) });
     return response.data;
   },
   // ARE THESE WALLS? (backend lib/plan_layer_questions.py): one question per layer per set that draws paired faces and is

@@ -95899,6 +95899,190 @@ class ColumnAnswer(BaseModel):
     # question's evidence hash; a missing or stale one is 409 naming who answered
     rev: Optional[int] = None
     evidence_hash: Optional[str] = None
+    # "Does every one have a ring?" (lib.plan_count_questions), a No: the places to put a ring on or take one off
+    taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
+
+
+# ── DOES EVERY ONE OF THEM HAVE A RING? (lib.plan_count_questions; 2026-12-28) ────────────────────────────────────────
+# A count two sources disagree on, or nothing confirms: one picture a plan, every counted place ringed. They come in the column
+# questions' list and through its routes (an id that begins with cnt_), so the screen, its order and its undo are the same.
+
+#: project -> (the takeoff's fingerprint without the answers, the marks in doubt and the plans asked about)
+_COUNT_MODELS: "OrderedDict[str, tuple]" = OrderedDict()
+
+
+async def _count_answers(pid: str) -> Dict[str, dict]:
+    """The people's answers, by question id. Unreadable: none, and every such count stays without a number."""
+    from lib import plan_count_questions as nq
+    try:
+        return _one_answer_per_place(await db[nq.COLLECTION].find({"project_id": str(pid)}).to_list(5000),
+                                     lambda q: nq.answer_doc_id(str(pid), q))
+    except Exception as e:
+        logger.exception("count answers could not be read for %s; takeoff built without them", pid)
+        _could_not_read("count answers", e)
+        return {}
+
+
+def _count_model_of(pid: str, records, plumbing, sources, pages) -> dict:
+    from lib import plan_count_questions as nq
+    items = nq.equipment_items(records, sources) + nq.plumbing_items(plumbing, sources)
+    nq.drop_gone(items, [(p.get("file_id"), p.get("page_number"), p.get("file_hash")) for p in pages])
+    return nq.questions(items, pid)
+
+
+async def _takeoff_with_counts(pid: str, takeoff, records, plumbing, sources, pages):
+    """The takeoff with what people confirmed of these counts, and with the state of the ones still in doubt."""
+    from lib import plan_count_questions as nq
+    try:
+        model = await asyncio.to_thread(_count_model_of, pid, records, plumbing, sources, pages)
+    except Exception as e:                       # (then nothing is asked and nothing is confirmed: the counts stay left out)
+        logger.exception("count questions could not be built for %s", pid)
+        _could_not_read("count questions", e)
+        return takeoff
+    return nq.apply(takeoff, model, await _count_answers(pid)) if model["items"] else takeoff
+
+
+#: how long the list of questions waits for these when they are not built yet; then it opens without them ("coming")
+COUNT_LIST_WAIT_S = 0.5
+#: project -> the build under way
+_COUNT_BUILDS: Dict[str, "asyncio.Task"] = {}
+
+
+def _count_model_task(pid: str, key: str) -> "asyncio.Task":
+    """One build a project at a time: whoever asks meanwhile waits for the same one."""
+    task = _COUNT_BUILDS.get(pid)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _COUNT_BUILDS[pid] = asyncio.create_task(_count_model(pid, key))
+
+        def over(t):
+            if _COUNT_BUILDS.get(pid) is t:
+                del _COUNT_BUILDS[pid]
+            if not t.cancelled() and t.exception():
+                logger.warning("count questions for %s were not built: %r", pid, t.exception())
+        task.add_done_callback(over)
+    return task
+
+
+async def _count_model_now(pid: str, wait: Optional[float] = None) -> Optional[dict]:
+    """{"units", "items"}, from memory when nothing they are made of changed. None: not built within `wait` seconds; the build
+    goes on, and the next caller finds it."""
+    try:
+        key = await _takeoff_summary_fingerprint(pid, with_answers=False)
+    except Exception:
+        key = ""
+    held = _COUNT_MODELS.get(pid)
+    if key and held and held[0] == key:
+        return held[1]
+    task = _count_model_task(pid, key)
+    done, _going = await asyncio.wait({task}, timeout=wait)
+    return task.result() if done else None
+
+
+async def _warm_count_questions(project_id: str) -> None:
+    """The first open of the questions after a reading finds these built. Never raises."""
+    try:
+        await _count_model_now(str(project_id))
+    except Exception as e:
+        logger.warning("count questions warm-up for %s failed: %r", project_id, e)
+
+
+async def _count_inputs(pid: str, wait: Optional[float] = None) -> Optional[dict]:
+    """{"answers", "units", "items"} for the list, the picture and the answer, or None (_count_model_now)."""
+    model = await _count_model_now(str(pid), wait)
+    return None if model is None else {"answers": await _count_answers(str(pid)), **model}
+
+
+async def _count_model(pid: str, key: str) -> dict:
+    """The marks in doubt come from the stored reading alone, so they are kept until that changes (`key`)."""
+    from lib import plan_takeoff_cache as _tc
+    with _tc.reads_watched() as unread:
+        records, plumbing, pages = await asyncio.gather(
+            _glyph_evidence(pid, "", everything=True), _plumbing_evidence(pid),
+            db.document_page_index.find({"project_id": pid, "superseded_by": None},
+                                        {"_id": 0, "file_id": 1, "page_number": 1, "file_hash": 1}).to_list(5000))
+        sources = await _plan_file_sources(pid, {r.get("file_id") for r in records} | {
+            pl.get("file_id") for r in plumbing for pl in (r.get("places") or []) if isinstance(pl, dict)})
+        model = await asyncio.to_thread(_count_model_of, pid, records, plumbing, sources, pages)
+    if key and not unread:
+        _lru_put(_COUNT_MODELS, pid, (key, model), 16)
+    return model
+
+
+async def _count_page(pid: str, u: dict):
+    """The plan of one question, opened (503 when it cannot be fetched). The caller closes it."""
+    _items, _page_of, files = await _spot_current_items(pid)
+    try:
+        path = await _spot_pdf(files, u["file_id"], u.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+    return await asyncio.to_thread(_open_page, path, int(u["page_number"]))
+
+
+async def _count_crop(pid: str, question_id: str) -> dict:
+    from lib import plan_count_questions as nq
+    inp = await _count_inputs(pid)
+    u = question_links.find(inp["units"], question_id)
+    if u is None:
+        raise HTTPException(status_code=404, detail="no such question on this project")
+    shown = nq.geometry_hash(u, inp["answers"])
+    ck = (pid, u["id"], shown)
+    if ck in _COLUMN_CROPS:
+        _COLUMN_CROPS.move_to_end(ck)
+        return _COLUMN_CROPS[ck]
+    page = await _count_page(pid, u)
+    try:
+        png, w, h, clip = await asyncio.to_thread(nq.render, page, u, inp["answers"])
+    finally:
+        page.close()
+    out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "geometry_hash": shown,
+           "ring": nq.ring_share(u, inp["answers"], clip[2] - clip[0])}
+    _lru_put(_COLUMN_CROPS, ck, out, 64)
+    return out
+
+
+async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_user: dict) -> dict:
+    from lib import plan_count_questions as nq
+    from lib.plan_spot_questions import floor_box
+    inp = await _count_inputs(pid)
+    u, answers = question_links.find(inp["units"], question_id), inp["answers"]
+    if u is None:
+        raise HTTPException(status_code=409, detail="that question is no longer open: the drawings were read again")
+    uid, cur, cur_rev = u["id"], answers.get(u["id"]), nq.rev_of(u, answers)
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+
+    def saved(doc):
+        now = {**answers, uid: doc}
+        return {"id": question_links.link_id(uid), "answer": body.answer, "provenance": nq.provenance(doc), "rev": doc["rev"],
+                "evidence_hash": nq.evidence_hash(u, now), "again": bool(doc.get("showed")),
+                "question": question_links.linked([nq.person_question(u, now)])[0]}
+    if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev or body.geometry_hash != nq.geometry_hash(u, answers) \
+            or body.evidence_hash != nq.evidence_hash(u, answers):
+        if cur and cur.get("base_hash") == u["base_hash"] and _same_save_again(cur, body.rev, who, answer=body.answer,
+                                                                               geometry_hash=body.geometry_hash, showed=bool(body.taps)):
+            return saved(cur)
+        raise HTTPException(status_code=409, detail=_answered_since(
+            cur if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
+    points: List[Tuple[float, float]] = []
+    reach = 0.0
+    if body.answer == nq.NO and body.taps:
+        page = await _count_page(pid, u)
+        try:
+            b = floor_box(page)
+        finally:
+            page.close()
+        points, reach = [(b[0] + t.x * (b[2] - b[0]), b[1] + t.y * (b[3] - b[1])) for t in body.taps], nq.REACH * (b[2] - b[0])
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    doc = nq.make_answer(pid, await _project_company_id(pid), u, answers, body.answer, points=points, reach=reach, user_id=who, name=name,
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    ok, now_ = await _store_answer(db[nq.COLLECTION], nq.answer_doc_id(pid, uid), cur_rev, doc)
+    if not ok and not _same_save_again(now_, body.rev, who, answer=body.answer, geometry_hash=body.geometry_hash, showed=bool(body.taps)):
+        raise HTTPException(status_code=409, detail=_answered_since(now_, "question", who))
+    if ok:
+        await audit_log("plan_count_confirmed", who, nq.COLLECTION, uid,
+                        {"project_id": pid, "answer": body.answer, "mark": u["mark"], "sheet": u.get("sheet_number"),
+                         "rings": nq.ring_count(u, {uid: now_}), "taps": len(points), "rev": now_["rev"]})
+    return saved(now_)
 
 
 _COLUMN_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -95933,13 +96117,17 @@ async def _column_inputs(pid: str) -> dict:
 @api_router.get("/projects/{project_id}/column-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def list_column_questions(project_id: str, current_user=Depends(get_project_admin_user)):
-    """"Is this a column?" - one question per place the structural reader could not measure, with who answered what.
-    Admin and PM/SM only. Read only."""
+    """"Is this a column?" - one question per place the structural reader could not measure, with who answered what - and
+    after them "Does every one have a ring?" (lib.plan_count_questions). `coming`: the latter are still being put together, ask
+    again in a moment; the list never waits for them. Admin and PM/SM only. Read only."""
     from lib import plan_column_questions as cq
-    inp = await _column_inputs(str(project_id))
-    us = inp["units"]
-    out = question_links.linked(cq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1))
-    return {"state": "ready" if out else "none", "questions": out,
+    from lib import plan_count_questions as nq
+    inp, counts = await asyncio.gather(_column_inputs(str(project_id)), _count_inputs(str(project_id), COUNT_LIST_WAIT_S))
+    us, ns = inp["units"], counts["units"] if counts else []
+    of = len(us) + len(ns)
+    out = question_links.linked([cq.person_question(u, inp["answers"], i, of) for i, u in enumerate(us, 1)]
+                                + [nq.person_question(u, counts["answers"], i, of) for i, u in enumerate(ns, len(us) + 1)])
+    return {"state": "ready" if out else "none", "questions": out, **({} if counts else {"coming": True}),
             "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (cq.YES, cq.NO))}}
 
 
@@ -95949,7 +96137,10 @@ async def column_question_crop(project_id: str, question_id: str, current_user=D
     """The picture of one question: the structural sheet round the outline beside the architect's sheet at the same
     place, the outline boxed in red on both. Base64 in JSON like the other question crops."""
     from lib import plan_column_questions as cq
+    from lib import plan_count_questions as nq
     pid = str(project_id)
+    if nq.is_count_id(question_id):
+        return await _count_crop(pid, question_id)
     inp = await _column_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None:
@@ -95995,7 +96186,10 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
     from lib import plan_column_questions as cq
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
+    from lib import plan_count_questions as nq
     pid = str(project_id)
+    if nq.is_count_id(question_id):
+        return await _answer_count(pid, question_id, body, current_user)
     inp = await _column_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None or u["geometry_hash"] != body.geometry_hash:
@@ -96418,7 +96612,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     from lib import plan_design_sheets as _pds
     set_pages = await db.document_page_index.find(
         {"project_id": pid, "superseded_by": None},
-        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000)
+        {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1, "file_id": 1, "page_number": 1, "file_hash": 1}).to_list(5000)
     title_only = _ptb.single_source_floors(set_pages)
     if risers:
         from lib import plan_project_settings as _pps, plan_takeoff_pipes as _pipes
@@ -96436,6 +96630,7 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       wall_result=await _wall_result(pid, wall_rows),
                                       not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
                                       risers=risers or None)
+    takeoff = await _takeoff_with_counts(pid, takeoff, records, plumbing, sources, set_pages)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -96508,7 +96703,7 @@ async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fie
 _PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.plan_takeoff_trades", "lib.plan_takeoff_cache",
                    "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
                    "lib.plan_set_health", "lib.plan_stacks", "lib.plan_takeoff_pipes", "lib.plan_sleeve_store", "lib.plan_sleeve_places", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
-                   "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions",
+                   "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions", "lib.plan_count_questions",
                    "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_room_questions", "lib.plan_model3d", "lib.plan_clash")
 _PLAN_LIBRARIES_LOADED = False
 
@@ -96673,6 +96868,7 @@ async def _warm_takeoff_summary(project_id: str) -> None:
         await _takeoff_summary_for(project_id)
     except Exception as e:
         logger.warning("takeoff summary warm-up for %s failed: %r", project_id, e)
+    await _warm_count_questions(project_id)
 
 
 @api_router.get("/projects/{project_id}/takeoff-summary",

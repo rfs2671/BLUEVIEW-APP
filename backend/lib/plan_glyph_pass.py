@@ -36,6 +36,7 @@ from lib import plan_emit as emit
 from lib import plan_stairs
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
+from lib import plan_text_marks
 from lib.plan_records import schedule_proven, schedule_rank
 
 log = logging.getLogger(__name__)
@@ -170,6 +171,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     scale_sheets = {} if scale_sheets is None else scale_sheets
 
     set_legend: List[Optional[float]] = []
+    labels_read: Dict[Any, Any] = {}        # the equipment sheets of this track and their labels (plan_text_marks.prove)
 
     def build_space(page, tags, widest, sheet):
         """plan_space.build_space; a plan that prints no wall legend of its own is read with the one the set prints on another sheet."""
@@ -187,15 +189,19 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     def reads_of(mech_p, mech_pg, segs):
         """The sheet's labels, or None: the sheet cannot be read, `not_read` says why, and only this sheet is not counted."""
         k = mech_p.get("page_id") or (mech_p.get("file_id"), mech_p.get("page_number"))
+        labels_read[k] = None
         if k in not_read:
             return None
         if k not in sweeps:
             try:
-                sweeps[k] = sweep(mech_pg, segs)
+                # with the tags the picture reader missed and the file prints as text (lib.plan_text_marks)
+                sweeps[k] = plan_text_marks.on_sheet(sweep(mech_pg, segs), mech_pg, segs,
+                                                     [t for f in run_fams.values() for t in f["tags"]])
             except Exception as e:                  # one sheet never sinks the pass; a picture too large for the memory is that sheet's
                 not_read[k] = sheet_failed(failures, mech_p, "symbols", e, fatal=(PlanFileUnavailable,))
                 summary["refused_sheets"].append([mech_p.get("sheet_number"), not_read[k], derive.ROLE_MECHANICAL])
                 return None
+        labels_read[k] = sweeps[k]
         return sweeps[k]
 
     not_read: Dict[Any, str] = {}
@@ -567,6 +573,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                 "method": res.get("method"), "fallback_reason": res.get("fallback_reason"),
                 "refused": res.get("refused"),
                 "labels_by_tag": res.get("labels_by_tag")}
+    step("printed tags", lambda: plan_text_marks.prove(rows, labels_read), None)
     summary["plan_only"] = {}
     n_plan_only = sum(1 for p in pages for name in (plan_only or {})
                       if _is_family_plan(p, name))
