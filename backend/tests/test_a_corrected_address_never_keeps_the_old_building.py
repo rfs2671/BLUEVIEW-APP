@@ -152,6 +152,52 @@ class TheAddress(unittest.TestCase):
         self.assertEqual((r.status_code, got["same_building"], got["nyc_bin"]), (200, True, "1000001"))
         self.assertEqual((w.project()["nyc_bin"], w.kept("dob_logs")), ("1000001", {w.pid: "co"}))
 
+    def test_the_project_is_called_by_its_address(self):
+        w = World()
+        w.project()["name"] = "Another Job"
+        _got, r = self.save(w)
+        self.assertEqual((r.json()["name"], w.project()["name"]), ("900 East 299 Street, Bronx",) * 2)
+        self.assertEqual(w.project()["address_history"][-1]["name"], "Another Job")
+        w = World()                                         # the address is right and only the name is another one
+        w.project()["name"], w.found = "Another Job", WEST
+        _got, r = self.save(w, "900 West 299 St")
+        self.assertEqual((w.project()["name"], w.project()["nyc_bin"], w.kept("dob_logs")), ("900 West 299 Street, New York", "1000001", {w.pid: "co"}))
+        w = World()                                         # a save of the whole project with a new address: an old name does not stay beside it
+        self.assertEqual(w.ask("PUT", "", json={"address": "900 East 299 St", "name": "Another Job"}).status_code, 200)
+        self.assertEqual(w.project()["name"], "900 East 299 Street, Bronx")
+
+    def test_what_was_typed_can_be_kept_when_the_city_answers_with_another_place(self):
+        w = World()
+        w.found = WEST
+        typed = "900 East 299th Street, Bronx"
+        self.assertTrue(w.ask("POST", "/address/look-up", json={"address": typed}).json()["differs"])
+        r = w.ask("PUT", "/address", json={"address": typed, "seen": {"address": typed, "nyc_bin": None, "bbl": None}, "as_typed": True})
+        p = w.project()
+        self.assertEqual((r.status_code, p["address"], p["name"], p["nyc_bin"], p["bbl"]), (200, typed, typed, None, None))
+        self.assertEqual(w.kept("dob_logs"), {f"former:1:{w.pid}": "former:co"})
+
+    def test_another_building_is_never_taken_without_a_look(self):
+        w = World()                                         # a save of the whole project: nobody looked at the answer
+        w.found = {**WEST, "normalized_address": "9 WEST 299 STREET, New York, NY, USA", "nyc_bin": "3000003"}
+        self.assertEqual(w.ask("PUT", "", json={"address": "900 East 299 St, Bronx"}).status_code, 200)
+        self.assertEqual((w.project()["address"], w.project()["nyc_bin"]), ("900 East 299 St, Bronx", None))
+
+    def test_a_new_project_neither(self):
+        async def none(*_a, **_k):
+            return {"chase_sundays_default": True}
+        for found, want in ((EAST, ("900 EAST 299 STREET, Bronx, NY, USA", "900 East 299 Street, Bronx", "2000002", "2000020002")),
+                            (WEST, ("900 E 299 St, Bronx, NY, USA", "900 E 299 St, Bronx", None, None))):
+            w = World()
+            w.found, typed = found, "900 E 299 St, Bronx, NY, USA"
+
+            async def go():
+                return await w.client.request("a@t.test", "POST", "/api/projects", json={"name": typed, "address": typed, "location": typed})
+            with patch.object(server, "db", w.db), patch.object(server, "fetch_nyc_bin_from_address", w.look_up), patch.object(server, "_whatsapp_company_settings", none):
+                r = asyncio.run(go())
+            self.assertEqual(r.status_code, 200, r.text)
+            p = w.db["projects"].docs[-1]
+            self.assertEqual((p["address"], p["name"], p["nyc_bin"], p["bbl"]), want)
+
     def test_who_may(self):
         w = World()
         for method, path in (("POST", "/address/look-up"), ("PUT", "/address")):
@@ -177,6 +223,17 @@ class WhatTheDrawingsSay(unittest.TestCase):
         self.assertEqual(self.say("902 East 299 St", texts), "900 East 299th Street, Bronx")
         for same in ("900 E 299 St", "900 EAST 299 STREET, Bronx, NY, USA", "", "The corner job"):
             self.assertIsNone(self.say(same, texts), same)
+
+    def test_which_answers_are_another_place(self):
+        for typed, found, other in (("587 Oak Place, Valley", "8 OAK PLACE, Brooklyn", True), ("9 East 299th Street", "9 WEST 299 STREET", True), ("9 E 299", "9 EAST 299 STREET", False),
+                                    ("123-125 Oak St", "123 OAK STREET", False), ("37-12 73rd St", "3712 73 STREET", False), ("37-12 73rd St", "37 73 STREET", True),
+                                    ("12A Oak St", "12 OAK STREET", False), ("200 Lenox Ave", "200 MALCOLM X BOULEVARD", False), ("Oak Street", "9 OAK STREET", False), ("9 Oak St", None, False)):
+            self.assertEqual(A.another_place(typed, found), other, (typed, found))
+
+    def test_what_a_project_is_called(self):
+        for address, name in (("9 EAST 299 STREET, Bronx, NY, USA", "9 East 299 Street, Bronx"), ("9 East 299th Street, The Bronx, NY, USA", "9 East 299th Street, Bronx"), ("9 Oak St", "9 Oak St"),
+                              ("37-12 73RD STREET, Queens, NY, USA", "37-12 73rd Street, Queens"), ("9 Oak St, NY 10001", "9 Oak St"), ("", "")):
+            self.assertEqual(A.name_of(address), name)
 
     def test_nothing_is_said_when_it_is_not_clear(self):
         few = [self.TITLE.format(a="900 EAST 299TH STREET")] * 9 + ["NOTES"] * 9

@@ -78,18 +78,12 @@ export default function HelpTroubleshooting() {
         </HelpParagraph>
       </HelpSection>
 
-      <HelpSection title="Wrong project name">
+      <HelpSection title="Wrong project name or address">
         <HelpParagraph>
-          Open the project, tap Rename beside its name, type the right
-          one and save. A company admin can do this. Only the name changes.
-        </HelpParagraph>
-      </HelpSection>
-
-      <HelpSection title="Wrong project address">
-        <HelpParagraph>
-          The address cannot be changed on a screen yet: the DOB records
-          are found by it. Reach out via the chat widget and we will
-          correct it.
+          A project is called by its address. Open the project, tap Change
+          address, type the right one with the borough, and look at what the
+          city has for it before you save. A company admin can do this. City
+          records are then looked up again for the new address.
         </HelpParagraph>
         <HelpParagraph>
           {tc('helpEditBin')}

@@ -7,10 +7,10 @@ import { useToast } from './Toast';
 import { useTheme } from '../context/ThemeContext';
 import { projectsAPI } from '../utils/api';
 import { cacheProject } from '../utils/projectCache';
-import { foundWords, newAddress } from '../utils/projectAddress';
+import { foundWords, newAddress, startWith } from '../utils/projectAddress';
 
 /**
- * THE ADDRESS OF A PROJECT, CORRECTED. Two steps in one window: type it, look at what the city's list found for it (the building number and
+ * THE ADDRESS OF A PROJECT, CORRECTED. It is also what the project is called, so there is no other name to change. Two steps in one window: type it, look at what the city's list found for it (the building number and
  * lot that go with it), and only then save. The server puts away what it kept for the old building.
  * `children(open)`: the button that opens it; `start`: what stands in the field first (the drawings' address, or the project's).
  */
@@ -42,12 +42,12 @@ export default function EditProjectAddress({ project, start, onChanged, children
       setBusy(false);
     }
   };
-  const save = async () => {
+  const save = async (asTyped) => {
     if (!found || busy) return;
     setBusy(true);
     setWrong('');
     try {
-      const saved = await projectsAPI.saveAddress(id, found.typed, { address: found.address, nyc_bin: found.nyc_bin, bbl: found.bbl });
+      const saved = await projectsAPI.saveAddress(id, found.typed, asTyped ? { address: found.typed, nyc_bin: null, bbl: null } : { address: found.address, nyc_bin: found.nyc_bin, bbl: found.bbl }, asTyped);
       const p = { ...project, ...saved };
       cacheProject(p);
       onChanged(p);
@@ -65,11 +65,12 @@ export default function EditProjectAddress({ project, start, onChanged, children
 
   return (
     <>
-      {children(() => { setTyped(start || now); setFound(null); setWrong(''); setOpen(true); })}
+      {children(() => { setTyped(startWith(project, start)); setFound(null); setWrong(''); setOpen(true); })}
       <FormSheet visible={open} title="Change the address" onClose={() => setOpen(false)} initialFocusRef={field}
                  footer={view ? (
                    <View style={styles.buttons}>
-                     <PlanButton variant="primary" title={view.button} onPress={save} busy={busy} />
+                     <PlanButton variant="primary" title={view.button} onPress={() => save(false)} busy={busy} />
+                     {view.keep ? <PlanButton title={view.keep} onPress={() => save(true)} disabled={busy} /> : null}
                      <PlanButton title="Go back" onPress={() => { setFound(null); setWrong(''); }} disabled={busy} />
                    </View>
                  ) : <PlanButton variant="primary" title="Look it up" onPress={lookUp} busy={busy} disabled={!next} />}>
@@ -85,11 +86,12 @@ export default function EditProjectAddress({ project, start, onChanged, children
               </View>
             ))}
             <Text style={[styles.note, soft]}>{view.note}</Text>
+            {view.keepNote ? <Text style={[styles.note, soft]}>{view.keepNote}</Text> : null}
           </View>
         ) : (
           <>
             <GlassInput ref={field} value={typed} onChangeText={setTyped} placeholder="Number, street, borough" accessibilityLabel="Address" onSubmitEditing={lookUp} maxLength={200} />
-            <Text style={[styles.note, soft]}>Write the borough too, for example Bronx. You see what the city has for it before it is saved.</Text>
+            <Text style={[styles.note, soft]}>The project is called by its address, so its name changes too. Write the borough, for example Bronx. You see what the city has for it before it is saved.</Text>
           </>
         )}
         {wrong ? <Text style={[styles.note, { color: colors.status.error }]} accessibilityLiveRegion="polite">{wrong}</Text> : null}

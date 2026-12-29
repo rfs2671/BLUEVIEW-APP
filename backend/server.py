@@ -11147,7 +11147,7 @@ async def onboarding_create_project(
     track_dob_status = True
     if address:
         try:
-            bin_result = await fetch_nyc_bin_from_address(address)
+            bin_result = job_address.taken(address, await fetch_nyc_bin_from_address(address))
             nyc_bin = bin_result.get("nyc_bin")
             bbl = bin_result.get("bbl")
             if bin_result.get("normalized_address"):
@@ -11159,6 +11159,9 @@ async def onboarding_create_project(
                 f"BIN auto-resolve failed during onboarding for "
                 f"{address!r}: {_e}"
             )
+
+    if address and name == address:
+        name = job_address.name_of(normalized_address)          # a project is called by its address
 
     now = datetime.now(timezone.utc)
     project_doc = {
@@ -17699,7 +17702,8 @@ async def create_project(project_data: ProjectCreate, admin = Depends(get_admin_
 
     address_for_bin = project_dict.get("address") or project_dict.get("location") or ""
     if address_for_bin:
-        bin_result = await fetch_nyc_bin_from_address(address_for_bin)
+        # another building's number is never taken for this one's
+        bin_result = job_address.taken(address_for_bin, await fetch_nyc_bin_from_address(address_for_bin))
         project_dict["nyc_bin"] = bin_result["nyc_bin"]
         if bin_result.get("bbl"):
             project_dict["bbl"] = bin_result["bbl"]
@@ -17727,7 +17731,11 @@ async def create_project(project_data: ProjectCreate, admin = Depends(get_admin_
                 f"Normalized address '{project_dict.get('address')}' → "
                 f"'{normalized}'"
             )
+            if project_dict.get("name") == project_dict.get("address"):
+                project_dict["name"] = normalized
             project_dict["address"] = normalized
+        if project_dict.get("name") == project_dict.get("address"):
+            project_dict["name"] = job_address.name_of(project_dict["address"])      # a project is called by its address
 
         if bin_result["nyc_bin"]:
             logger.info(
@@ -17940,6 +17948,8 @@ class ProjectAddressBody(BaseModel):
     address: str = Field(min_length=5, max_length=200)
     #: what the look-up showed and the person said yes to: {address, nyc_bin, bbl}
     seen: Optional[Dict[str, Any]] = None
+    #: the city's list answered with another place and the person keeps their own words: saved with no building number and no lot
+    as_typed: bool = False
 
 
 async def _project_for_address(project_id: str, admin: dict) -> dict:
@@ -17959,16 +17969,18 @@ async def _look_up_address(typed: str) -> dict:
     return found
 
 
-async def _change_project_address(project_id: str, typed: str, admin: dict, seen: Optional[dict] = None) -> dict:
+async def _change_project_address(project_id: str, typed: str, admin: dict, seen: Optional[dict] = None, as_typed: bool = False) -> dict:
     """The address, and the building number and lot looked up for it, in one write; what was kept for another building is put away."""
     project, typed = await _project_for_address(project_id, admin), " ".join(str(typed).split())
     if seen is None and job_address.as_it_stands(project, typed):
         return project                  # a save of the whole project sends the address along: nothing was corrected
-    found = await _look_up_address(typed)
+    found = dict(job_address.AS_TYPED) if as_typed else await _look_up_address(typed)
+    if seen is None:
+        found = job_address.taken(typed, found)
     now_shown = job_address.shown(project, typed, found)
     if seen is not None and any((seen.get(k) or None) != (now_shown[k] or None) for k in ("address", "nyc_bin", "bbl")):
         raise HTTPException(status_code=409, detail="The city's list gives another answer now. Look at it once more.")
-    if now_shown["address"] == project.get("address") and now_shown["same_building"]:
+    if now_shown["address"] == project.get("address") and now_shown["same_building"] and project.get("name") == job_address.name_of(now_shown["address"]):
         return project
     change = job_address.change(project, now_shown["address"], found, actor_id(admin), datetime.now(timezone.utc))
     moved = {} if change["same"] else await job_address.move_records(
@@ -17994,8 +18006,8 @@ async def save_project_address(project_id: str, body: ProjectAddressBody, admin=
     """The address a person looked up and said yes to. `seen` is what the screen showed: another answer now is shown first."""
     if body.seen is None:
         raise HTTPException(status_code=400, detail="Look the address up first")
-    p = await _change_project_address(project_id, body.address, admin, body.seen)
-    return {"id": project_id, **{k: p.get(k) for k in ("address", "location", "nyc_bin", "bbl")}}
+    p = await _change_project_address(project_id, body.address, admin, body.seen, body.as_typed)
+    return {"id": project_id, **{k: p.get(k) for k in ("name", "address", "location", "nyc_bin", "bbl")}}
 
 
 #: project id -> (how many pages and when the newest was read, what is printed on them)
@@ -18033,8 +18045,12 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
             "Admin access required. A PM on assigned jobs can change the job's subs only."))
     if (update_data.get("address") or "").strip():
         # never a new address beside the old one's building number (lib/project_address)
-        await _change_project_address(project_id, update_data.pop("address"), admin)
+        typed = update_data.pop("address")
+        before = await _project_for_address(project_id, admin)
+        await _change_project_address(project_id, typed, admin)
         update_data.pop("location", None)
+        if not job_address.as_it_stands(before, typed):
+            update_data.pop("name", None)           # the project is called by its address
     update_data["updated_at"] = datetime.now(timezone.utc)
 
     # ── COMPLETION AND LEGAL HOLD ───────────────────────────────────────────

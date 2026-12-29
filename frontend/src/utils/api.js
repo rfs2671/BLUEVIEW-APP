@@ -715,8 +715,9 @@ export const projectsAPI = {
     const response = await apiClient.post(`/api/projects/${projectId}/address/look-up`, { address }, { timeout: 30000 });
     return response.data;
   },
-  saveAddress: async (projectId, address, seen) => {
-    const response = await apiClient.put(`/api/projects/${projectId}/address`, { address, seen }, { timeout: 60000 });
+  // `asTyped`: the city answered with another place, and the person keeps their own words
+  saveAddress: async (projectId, address, seen, asTyped = false) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/address`, { address, seen, as_typed: asTyped }, { timeout: 60000 });
     return response.data;
   },
   // { drawings, project, may_edit }: the drawings clearly print another address; else both null

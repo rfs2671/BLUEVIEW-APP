@@ -16,9 +16,18 @@ const d = A.foundWords({ typed: '9 East Oak', address: '9 WEST OAK STREET', nyc_
 ok(/You typed 9 East Oak/.test(d.warn) && !/^Yes/.test(d.button), 'another place than the typed one is a warning');
 const n = A.foundWords({ typed: '9 Nowhere', address: '9 Nowhere', nyc_bin: null, bbl: null, known: false, now });
 ok(n.rows[1][2] === 'none' && /no building number/.test(n.warn), 'an unknown address says that the number goes');
+ok(d.keep === 'Keep 9 East Oak' && /no building number/.test(d.keepNote) && !w.keep && !n.keep, 'the words typed can be kept when the city answers with another place');
+for (const [a, b, same] of [['9 Oak St', '9 OAK STREET, Bronx, NY, USA', true], ['9 East 299th Street, The Bronx', '9 EAST 299 STREET, Bronx', true], ['3846 Oak', '3846 OAK AVENUE, Bronx', true], ['9 Oak St', '9 OAK AVENUE', false],
+  ['9 East 299th Street', '9 WEST 299 STREET', false], ['533 Oak', '3846 ELM AVENUE', false], ['', '9 OAK', false]]) ok(A.sameAddress(a, b) === same && A.sameAddress(b, a) === same, `${a} | ${b}: ${same ? 'one address' : 'two'}`);
+const job = { name: '533 Oak', address: '3846 ELM AVENUE, Bronx' };
+ok(A.startWith(job, '7 Ash St') === '7 Ash St' && A.startWith(job) === '533 Oak' && A.startWith({ ...job, name: 'The Church Job' }) === job.address && A.startWith({ ...job, name: '3846 Elm Ave' }) === job.address,
+  'the field starts with the drawings\' address, or with the name where that is another address');
+const page = read('app/project/[id].jsx');
+ok((page.match(/\{isAdmin \? <ChangeAddressButton project=\{project\} onChanged=\{setProject\} \/> : null\}/g) || []).length === 2, 'one button on the project page, on a phone and on a laptop');
+ok(!fs.existsSync(path.join(__dirname, '..', 'components', 'RenameProject.jsx')) && !/PROJECT NAME/.test(read('app/onboarding.jsx')), 'a project has no name apart from its address');
 ok(A.drawingsSay({ drawings: '9 East Oak St', project: '9 WEST OAK STREET' }) === 'The drawings say 9 East Oak St. The project says 9 WEST OAK STREET.' && A.drawingsSay({ drawings: null }) === '' && A.drawingsSay(null) === '', 'the quiet line');
 const edit = read('src/components/EditProjectAddress.jsx');
-ok(/saveAddress\(id, found\.typed, \{ address: found\.address, nyc_bin: found\.nyc_bin, bbl: found\.bbl \}\)/.test(edit) && (edit.match(/saveAddress\(/g) || []).length === 1, 'saved only from what was shown');
+ok(/saveAddress\(id, found\.typed, asTyped \? \{ address: found\.typed, nyc_bin: null, bbl: null \} : \{ address: found\.address, nyc_bin: found\.nyc_bin, bbl: found\.bbl \}, asTyped\)/.test(edit) && (edit.match(/saveAddress\(/g) || []).length === 1, 'saved only from what was shown');
 ok(!/saveAddress|\.update\(/.test(read('src/components/DrawingsAddressLine.jsx')), 'the quiet line changes nothing');
 const L = (run) => R.leftOutView(run);
 ok(L({ state: 'waiting', missing: ['a.pdf'] }).waits.join() === 'a.pdf' && L({ state: 'done', missing: ['a.pdf'], never_came: ['a.pdf', 'b.pdf'] }).waits.join() === 'a.pdf,b.pdf', 'each lost file once');

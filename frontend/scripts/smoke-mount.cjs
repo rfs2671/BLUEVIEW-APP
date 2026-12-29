@@ -3403,6 +3403,21 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (!await page.getByText(said, { exact: true }).last().isVisible().catch(() => false)) errors.push(`address: "${said}" is not shown before it is saved`);
           }
           await shot('found');
+          // the city answers with another place: that is said, and the words typed can be kept
+          const mine = '9 West Test Street, Bronx';
+          await page.route('**/address/look-up', async (r) => {
+            const response = await r.fetch();
+            await r.fulfill({ response, json: { ...(await response.json()), typed: mine, differs: true } });
+          });
+          await page.getByText('Go back', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no "Go back"'));
+          await page.getByLabel('Address', { exact: true }).first().fill(mine).catch(() => errors.push('address: the field cannot be typed in again'));
+          await page.getByText('Look it up', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no second "Look it up"'));
+          await page.waitForTimeout(700);
+          for (const said of ['The city found another address', 'Use the address the city found', `Keep ${mine}`, 'Go back']) {
+            if (!await page.getByText(said, { exact: true }).last().isVisible().catch(() => false)) errors.push(`address: "${said}" is not shown when the city answers with another place`);
+          }
+          await shot('another');
+          await page.unroute('**/address/look-up');
         }
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }

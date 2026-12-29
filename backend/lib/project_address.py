@@ -1,5 +1,6 @@
 """A project's address, corrected by a person, and everything the app looked up FROM the old one.
 
+  the name                                        a project has no name of its own: it is called by its address (name_of), so both change at once
   the building number and the lot (nyc_bin, bbl)  replaced together with the address, or emptied: an old one never stays beside a new address
   what was kept for the old building              stays in the database, under a project id of its own ("former:<n>:<id>"), so that nothing that
                                                   asks for this project's records can mix the two; it comes back when the old address does
@@ -59,6 +60,45 @@ def differs(typed: Any, found: Any) -> bool:
     return a[0] != b[0] or na != nb or bool(ta and tb and ta != tb) or bool(da and db_ and da != db_)
 
 
+def _numbers(n: str) -> set:
+    """A house number as it may also be written: 37-12 and 3712, 12A and 12, and 123-125 by either of its ends."""
+    out = {n, n.replace("-", ""), re.match(r"\d+(?:-\d+)?", n).group(0)}
+    a, _s, b = n.partition("-")
+    if b.isdigit() and a.isdigit() and len(a) == len(b) and 0 < int(b) - int(a) <= 40 and len(a) > 2:
+        out |= {a, b}
+    return out
+
+
+def another_place(typed: Any, found: Any) -> bool:
+    """The city's list has no such number, or not on that side of the street, and answered with the nearest thing it has. A street under
+    another name is no other place: many have two (7 AVENUE is ADAM C POWELL BLVD)."""
+    a, b = key_of(typed), key_of(found)
+    if not a or not b:
+        return False
+    da, db_ = _apart(a[1])[0], _apart(b[1])[0]
+    return not _numbers(a[0]) & _numbers(b[0]) or bool(da and db_ and da != db_)
+
+
+#: what the look-up says when the person's own words are kept: no number and no lot, never those of another building
+AS_TYPED = {"nyc_bin": None, "bbl": None, "track_dob_status": False, "normalized_address": None}
+
+
+def taken(typed: Any, found: dict) -> dict:
+    """The look-up's answer where nobody looks at it first (a new project): its answer for another place is no answer."""
+    return dict(found, **AS_TYPED) if another_place(typed, found.get("normalized_address")) else found
+
+
+def name_of(address: Any) -> str:
+    """What the project is called: number, street and borough, "9 EAST 299 STREET, Bronx, NY, USA" -> "9 East 299 Street, Bronx"."""
+    parts = [re.sub(r"\s+", " ", p).strip() for p in str(address or "").split(",")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return ""
+    street = _nice(parts[0]) if parts[0] == parts[0].upper() else parts[0]
+    town = re.sub(r"^the\s+(?=bronx)", "", parts[1], flags=re.I) if len(parts) > 1 else ""
+    return street if not town or re.match(r"(?:NY|USA)\b", town, re.I) else f"{street}, {town}"
+
+
 def _kind(street: str) -> Tuple[str, str]:
     """(the name, ST / AVE / PL ... or "")"""
     name, _s, last = street.rpartition(" ")
@@ -99,9 +139,9 @@ def same_building(project: dict, address: str, found: dict) -> bool:
 def change(project: dict, address: str, found: dict, by: str, now: datetime) -> dict:
     """The one update of the project document. `address_history` keeps what stood before, whole."""
     same = same_building(project, address, found)
-    old = {k: project[k] for k in ("address", "location", *_LOOKED_UP) if project.get(k) is not None}
+    old = {k: project[k] for k in ("name", "address", "location", *_LOOKED_UP) if project.get(k) is not None}
     past = [h for h in project.get("address_history") or [] if isinstance(h, dict)]
-    put = {"address": address, "nyc_bin": number_of(project, found), "bbl": found.get("bbl") or None,
+    put = {"address": address, "name": name_of(address), "nyc_bin": number_of(project, found), "bbl": found.get("bbl") or None,
            "bbl_source": "address_lookup_at_change" if found.get("bbl") else None, "bbl_last_synced": now if found.get("bbl") else None, "updated_at": now}
     if project.get("location"):
         put["location"] = address                   # shown before the address on a phone

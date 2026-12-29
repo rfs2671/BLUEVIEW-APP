@@ -91,7 +91,8 @@ import HeaderBrand from '../../src/components/HeaderBrand';
 import { useT } from '../../src/i18n';
 
 import SectionLabel from '../../src/components/SectionLabel';
-import RenameProject from '../../src/components/RenameProject';
+import ChangeAddressButton from '../../src/components/ChangeAddressButton';
+import { sameAddress } from '../../src/utils/projectAddress';
 import SheenView from '../../src/components/SheenView';
 import { backOr } from '../../src/utils/goBack';
 // Site device API for project-specific devices
@@ -739,7 +740,7 @@ export default function ProjectDetailScreen() {
   const renderDesktopTop = () => {
     const addr = project?.address || project?.location || '';
     const title = project?.name || addr || 'Project';
-    const showAddr = addr && addr !== title;           // address ONCE, no dup
+    const showAddr = addr && !sameAddress(addr, title);           // address ONCE, no dup
     // last_dob_sync_at, not first_poll_completed_at. This screen reads
     // GET /projects/{id}, which filters through ProjectResponse — the old field
     // was never declared there, so it arrived undefined and this badge showed
@@ -756,7 +757,7 @@ export default function ProjectDetailScreen() {
         {/* Compressed single-row header — address once, no risk gauge. */}
         <View style={[deskStyles.header, { backgroundColor: surface.glass, borderColor: border.subtle }]}>
           <Text style={[deskStyles.headerTitle, { color: tokenText.primary }]} numberOfLines={1}>{title}</Text>
-          {isAdmin ? <RenameProject project={project} onRenamed={setProject} /> : null}
+          {isAdmin ? <ChangeAddressButton project={project} onChanged={setProject} /> : null}
           {showAddr ? (<><Dot /><Text style={[deskStyles.headerMeta, { color: tokenText.secondary }]} numberOfLines={1}>{addr}</Text></>) : null}
           {project?.nyc_bin ? (<><Dot /><Text style={[deskStyles.headerMeta, { color: tokenText.secondary }]}>BIN {project.nyc_bin}</Text></>) : null}
           {project?.status ? (<><Dot /><Text style={[deskStyles.headerMeta, { color: tokenText.secondary }]}>{project.status}</Text></>) : null}
@@ -947,13 +948,15 @@ export default function ProjectDetailScreen() {
                 <Text style={s.projectName} numberOfLines={2}>
                   {project?.name || 'Project'}
                 </Text>
-                {isAdmin ? <RenameProject project={project} onRenamed={setProject} /> : null}
+                {isAdmin ? <ChangeAddressButton project={project} onChanged={setProject} /> : null}
+                {project && sameAddress(project.name, project.address || project.location) ? null : (
                 <View style={s.locationRow}>
                   <MapPin size={14} strokeWidth={1.5} color={colors.text.muted} />
                   <Text style={s.locationText} numberOfLines={1} ellipsizeMode="tail">
-                    {project?.location || project?.address || 'No location'}
+                    {project?.address || project?.location || 'No location'}
                   </Text>
                 </View>
+                )}
                 {project?.project_class && project.project_class !== 'regular' && (
                   <View style={[s.projectClassBadge, {
                     backgroundColor: project.project_class === 'major_b' ? 'transparent' : semantic.attentionBg,
