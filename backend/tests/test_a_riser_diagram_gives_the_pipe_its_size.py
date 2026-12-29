@@ -119,6 +119,25 @@ def test_what_is_a_size_and_what_is_not(text, inches, service):
     assert (got and got["inches"], got and got["service"]) == (inches, service)
 
 
+def stepped(gap=0.0):
+    """S-1 comes down, steps aside under the 2nd floor by one level line and goes on as S-2; S-3 stands by itself."""
+    drawn, words = [], []
+    for x, y, n in ((300, 150, "1"), (420, 465, "2"), (600, 150, "3")):
+        d, w = tag(x if n != "2" else x + 20, y if n != "2" else 490, "S", n)
+        drawn, words = drawn + d, words + w
+    drawn += [E.lines((300, 161), (300, 176), width=0.3), E.lines((600, 161), (600, 176), width=0.3), pipe(300, 180, 455), pipe(420, 455, 600), pipe(600, 180, 600),
+              E.lines((300, 455), (420 - gap, 455), width=PIPE)]
+    return sheet("SANITARY RISER DIAGRAM", drawn, words)
+
+
+def test_a_pipe_whose_drawn_line_leads_to_another_tags_pipe_goes_on_under_that_number():
+    r = RS.read(stepped(), "P-501")
+    assert {q["tag"]: q.get("goes_on") for d in r["diagrams"] for q in d["risers"]} == {"S-1": ["S-2"], "S-2": None, "S-3": None}
+    # a line that stops short of the other pipe joins nothing
+    r = RS.read(stepped(gap=12.0), "P-501")
+    assert not any(q.get("goes_on") for d in r["diagrams"] for q in d["risers"])
+
+
 def test_a_sheet_without_tags_or_without_floor_names_says_so():
     bare = sheet("STORM RISER DIAGRAM", [pipe(300, 180, 600)], [word('4"', 304, 260)])
     assert "no tags" in RS.read(bare, "P-501")["why"]

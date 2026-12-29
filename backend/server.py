@@ -95496,9 +95496,10 @@ async def answer_deck_height_question(project_id: str, question_id: str, body: D
             "picked": dh.pick_of(row, at).get("height_text") if at else None, "provenance": dh.provenance(row) if picked else ""}
 
 
-async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
+async def _deck_height_for_takeoff(project_id: str, keep: Optional[dict] = None) -> Optional[dict]:
     """What lib.plan_takeoff_trades needs to turn a person's pick into wall SF, or None when nothing was picked
-    (then the takeoff is exactly what it was). READ ONLY."""
+    (then the takeoff is exactly what it was). READ ONLY. `keep`: gets the questions and answers as they were read, for the
+    storey heights of the pipe risers (lib.plan_takeoff_pipes.heights)."""
     from lib import plan_deck_height as dh
     try:
         inp = await _deck_inputs(str(project_id))
@@ -95509,6 +95510,8 @@ async def _deck_height_for_takeoff(project_id: str) -> Optional[dict]:
         logger.exception("deck height inputs failed for %s; takeoff built without them", project_id)
         _could_not_read("wall heights people picked", e)
         return None
+    if keep is not None:
+        keep.update(built=inp["built"], answers=inp["answers"])
     qs = inp["built"]["questions"]
     # the floors nothing gives the slab of: their takeoff lines say why
     no_slab = {x["level_token"]: (x["floor"], x["why"]) for x in dh.no_slab_floors(inp["built"], inp["answers"], inp["types"], None)
@@ -96358,6 +96361,29 @@ async def _takeoff_settings_inputs(project_id: str) -> dict:
             "schedules": schedules}
 
 
+async def _riser_inputs(project_id: str) -> Dict[str, Any]:
+    """{track: lib.plan_takeoff_pipes.read}: the risers of the plumbing plans beside the riser diagrams, from what the newest sleeve reading
+    kept. Read only; {} when none is kept. A failure leaves the pipes as they were said before, and is logged."""
+    from lib import plan_sleeve_store as _slv, plan_takeoff_pipes as _pipes
+    pid = str(project_id)
+    try:
+        rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": _slv.R_INPUT}, {"track": 1, "run": 1, "created_at": 1}).to_list(50)
+        run = max(rows, key=lambda r: str(r.get("created_at") or "")).get("run") if rows else None
+        docs = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": _slv.R_INPUT, "run": run}, {"track": 1, "data": 1}).to_list(50) if rows else []
+
+        def read_all() -> Dict[str, Any]:
+            out = {}
+            for d in docs:
+                held = _slv.unpack(d["data"])
+                out[str(d.get("track") or "filed")] = _pipes.read(held, held.get("plumbing") or [])
+            return out
+        return await asyncio.to_thread(read_all) if docs else {}
+    except Exception as e:
+        logger.exception("pipe risers could not be read for %s; the pipes are listed tag by tag", pid)
+        _could_not_read("pipe risers", e)
+        return {}
+
+
 async def _takeoff_for(project_id: str, queue: bool = True):
     """Everything both downloads share: the takeoff built from the stored rows
     (read only), the project name and the time. Each refused line is queued once
@@ -96370,12 +96396,13 @@ async def _takeoff_for(project_id: str, queue: bool = True):
     from lib.plan_stacks import COLLECTION as _STACKS
     from lib.plan_structural import COLLECTION as _STRUCT
     # asked together: one after the other, every read waits for the answer to the one before it
+    deck_read: dict = {}
     (records, areas, legend, lights, plumbing, wall_rows, stack_rows, structure_rows, settings_in,
-     deck_in) = await asyncio.gather(
+     deck_in, risers) = await asyncio.gather(
         _glyph_evidence(pid, "", everything=True), _area_evidence(pid), _legend_count_evidence(pid),
         _light_fixture_evidence(pid), _plumbing_evidence(pid), _takeoff_pass_rows(pid, _WALLS),
         _takeoff_pass_rows(pid, _STACKS), _takeoff_pass_rows(pid, _STRUCT), _takeoff_settings_inputs(pid),
-        _deck_height_for_takeoff(pid))
+        _deck_height_for_takeoff(pid, deck_read), _riser_inputs(pid))
     fids = set(_tt.file_ids(wall_rows, stack_rows, structure_rows))
     for r in list(records) + list(areas) + list(legend) + list(lights):
         fids.add(r.get("file_id"))
@@ -96393,6 +96420,10 @@ async def _takeoff_for(project_id: str, queue: bool = True):
         {"project_id": pid, "superseded_by": None},
         {"_id": 0, "sheet_number": 1, "sheet_title": 1, "title_read": 1}).to_list(5000)
     title_only = _ptb.single_source_floors(set_pages)
+    if risers:
+        from lib import plan_project_settings as _pps, plan_takeoff_pipes as _pipes
+        risers = {"by_track": risers, "heights": _pipes.heights(deck_read.get("built"), deck_read.get("answers"),
+                                                                _pps.for_takeoff(settings_in["plan_settings"]))}
     await _let_people_go_first()
     takeoff = await asyncio.to_thread(_tx.build, records, areas, sources, legend,
                                       light_rows=lights, plumbing_rows=plumbing, wall_rows=wall_rows,
@@ -96403,7 +96434,8 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       column_answers=await _column_answers(pid), project_id=pid,
                                       layer_answers=await _layer_answers(pid),
                                       wall_result=await _wall_result(pid, wall_rows),
-                                      not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages))
+                                      not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
+                                      risers=risers or None)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -96475,7 +96507,7 @@ async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fie
 #: what the plan screens and downloads are built with: these pull in the drawing libraries, seconds of loading
 _PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.plan_takeoff_trades", "lib.plan_takeoff_cache",
                    "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
-                   "lib.plan_set_health", "lib.plan_stacks", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
+                   "lib.plan_set_health", "lib.plan_stacks", "lib.plan_takeoff_pipes", "lib.plan_sleeve_store", "lib.plan_sleeve_places", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
                    "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions",
                    "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_room_questions", "lib.plan_model3d", "lib.plan_clash")
 _PLAN_LIBRARIES_LOADED = False
@@ -96511,6 +96543,8 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     plan_walls / plan_stacks / plan_structural          count + newest created_at (whole-project replace)
     plan_areas / plan_legend_symbols / plan_light_fixtures / plan_plumbing_counts / plan_set_health   same
     plan_opening_schedules (the schedules the pass read off sheets)            same
+    plan_sleeve_drawings, the kept reading only (pipe risers, _riser_inputs)   same; a sleeve screen that is opened writes
+                                                        hole numbers beside it, and they are in no takeoff
     document_page_index (live pages, superseded_by)     _TAKEOFF_PAGE_FIELDS of each page (updated in place)
     project_files (live files, tracks, names)           _TAKEOFF_FILE_FIELDS of each file row (updated in place)
     plan_set_questions (answers shape the pages)        hash of every question row of the project
@@ -96538,6 +96572,7 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     pid = str(project_id)
     by_project = {"project_id": pid}
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
+    from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT as SLEEVE_INPUT
     # EVERY STORED ANSWER OF A PERSON IS AN INPUT, whole document: the collections are the registry's (lib.plan_answers)
     from lib.plan_answers import ANSWER_COLLECTIONS
 
@@ -96556,11 +96591,12 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
         reading_mark(),
         db[_psq.COLLECTION].find(by_project).to_list(2000),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
+        _coll_mark(SLEEVES, {**by_project, "record_type": SLEEVE_INPUT}),
         *(_coll_mark(c, by_project) for c in colls),
         *(answers(c) for c in ANSWER_COLLECTIONS))
-    drawings, reading, questions, project = asked[:4]
-    marks = dict(zip(colls, asked[4:4 + len(colls)]))
-    spots = [d for got in asked[4 + len(colls):] for d in got]
+    drawings, reading, questions, project, sleeves = asked[:5]
+    marks = {**dict(zip(colls, asked[5:5 + len(colls)])), SLEEVES: sleeves}
+    spots = [d for got in asked[5 + len(colls):] for d in got]
     return _tc.digest(
         marks,
         drawings,

@@ -918,7 +918,7 @@ def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
     tags = [t for t in S.tags if t["tag"] and d["x0"] - 60 <= t["at"][0] <= d["x1"] + 60 and top <= t["at"][1] <= foot]
     by: Dict[str, dict] = {}
     for t in tags:
-        g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None})
+        g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None, "on": []})
         g["at"].append(t["at"])
         k = _led(S, t, d)
         k = _by_side(S, t, d) if k is None else k
@@ -934,7 +934,14 @@ def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
         edge = list(g["runs"])
         while edge:
             k = edge.pop()
-            more = [u for down in (True, False) for u in [_step_aside(S, k, down)] if u is not None]
+            aside = {down: _step_aside(S, k, down) for down in (True, False)}
+            more = [u for u in aside.values() if u is not None]
+            for down, u in aside.items():                    # the drawn line leads from this pipe to one that has a tag of its own
+                if u is not None and u not in g["runs"] and len(first[u]) == 1:
+                    o = next(iter(first[u]))
+                    (up, low), k_up = ((g, o), k) if down else ((by[o], g["tag"]), u)
+                    if (k_up, low) not in up["on"]:
+                        up["on"].append((k_up, low))
             if not own:
                 for n in S.notes:
                     if k in n["runs"] and n.get("lines", 1) > 1:
@@ -1043,6 +1050,9 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
         marks = [i for n in S.notes for i in (n.get("mark") or ((),))[0]]
         joints = sorted({round(y, 1) for k in mine for y in S.joints(k, marks)} | {round(y, 1) for k in mine for y in (S.up[k].lo, S.up[k].hi)})
         out.append(dict(base, service=s, lines={f["floor"]: round(f["y"], 1) for f in d["floors"]}, joints=joints, sizes=sorted(found[s], key=lambda q: q["y"]), doubt=sorted(doubt[s], key=lambda q: q["y"]), passes=passes, why=None))
+        on = sorted({t for k, t in g["on"] if k in mine})
+        if on:                                               # the tags its pipe goes on under, lower down, after stepping aside
+            out[-1]["goes_on"] = on
     return out or [dict(base, service=None, sizes=[], doubt=[], passes=[], why="no size stands at its pipe")]
 
 
