@@ -18,6 +18,10 @@ export function sameAddress(a, b) {
   return typed(x) && typed(y) ? x.join(' ') === y.join(' ') : bare(x).join(' ') === bare(y).join(' ');
 }
 
+/** The city's list answered with another place, or with more than one, when the address came in, and nobody has looked at it yet: the job has no building number. */
+export const toCheck = (project) => Boolean(project && project.address_unmatched === 'unseen');
+export const CHECK_WORDS = 'The city has more than one place like this, or only another one. So this job has no building number yet, and city records may be missing. Look it up and pick the right one.';
+
 /** What stands in the field first: what the drawings say, else the project's name where that is another address than the one it is looked up by. */
 export function startWith(project, said) {
   const { name = '', address, location } = project || {};
@@ -32,7 +36,7 @@ const lotWords = (bbl) => {
 
 /**
  * What the city's list answered, in words, before anything is saved: { title, address, rows: [[name, was, now]], warn, note, button }.
- * `got`: the answer of the look-up ({ typed, address, nyc_bin, bbl, known, differs, same_building, now }).
+ * `got`: the answer of the look-up ({ typed, address, nyc_bin, bbl, known, differs, same_building, also, now }).
  */
 export function foundWords(got) {
   if (!got) return null;
@@ -44,10 +48,12 @@ export function foundWords(got) {
       warn: 'Check the number and the street. If you save it, the job has no building number, and city records may be missing.',
       note: 'City records of the old address are kept, but are not shown on this job any more.' };
   }
+  const also = got.also || [];
   return {
-    title: got.differs ? 'The city found another address' : 'Is this the right place?',
+    title: also.length ? 'Which place is it?' : got.differs ? 'The city found another address' : 'Is this the right place?',
     rows,
-    warn: got.differs ? `You typed ${got.typed}. The city's list has ${got.address} instead. If you keep yours, the job has no building number, and city records may be missing.`
+    warn: also.length ? `You typed ${got.typed}. The city's list has ${got.address}, and also ${also.join(', and ')}. If it is not the first one, go back and write the borough.`
+      : got.differs ? `You typed ${got.typed}. The city's list has ${got.address} instead. If you keep yours, the job has no building number, and city records may be missing.`
       : got.nyc_bin ? '' : 'The city has no building number for it yet.',
     note: got.same_building ? 'It is the same building, so nothing else changes.'
       : 'Permits, violations and complaints are looked up again for this building. Those of the old one are kept, but are not shown on this job any more.',

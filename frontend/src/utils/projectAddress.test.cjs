@@ -14,6 +14,10 @@ ok(w.rows[1].join() === 'Building number,1000001,2000002' && w.rows[2].join() ==
 ok(/looked up again/.test(w.note) && /kept/.test(w.note) && !w.warn, 'what happens to city records is said');
 const d = A.foundWords({ typed: '9 East Oak', address: '9 WEST OAK STREET', nyc_bin: '1', known: true, differs: true, now });
 ok(/You typed 9 East Oak/.test(d.warn) && !/^Yes/.test(d.button), 'another place than the typed one is a warning');
+const two = A.foundWords({ typed: '9 Oak St', address: '9 OAK STREET, Bronx', also: ['9 OAK STREET, Queens'], nyc_bin: '2', known: true, differs: true, now });
+ok(two.title === 'Which place is it?' && /also 9 OAK STREET, Queens\. If it is not the first one, go back and write the borough/.test(two.warn), 'two places that fit are both named');
+ok(A.toCheck({ address_unmatched: 'unseen' }) && !A.toCheck({ address_unmatched: 'kept' }) && !A.toCheck({}) && !A.toCheck(null), 'only an address nobody has looked at yet is to be checked');
+ok(/newAddress\(typed, check \? '' : now\)/.test(read('src/components/EditProjectAddress.jsx')) && /Check the address/.test(read('src/components/ChangeAddressButton.jsx')), 'the address to check can be looked up as it is');
 const n = A.foundWords({ typed: '9 Nowhere', address: '9 Nowhere', nyc_bin: null, bbl: null, known: false, now });
 ok(n.rows[1][2] === 'none' && /no building number/.test(n.warn), 'an unknown address says that the number goes');
 ok(d.keep === 'Keep 9 East Oak' && /no building number/.test(d.warn) && !w.keep && !n.keep, 'the words typed can be kept when the city answers with another place');

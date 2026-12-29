@@ -20,7 +20,7 @@ from lib import dot_sync
 OF_THE_BUILDING = ("dob_logs", "dot_logs", "permit_renewals", "risk_scores", "daily_panels", "prediction_models")
 #: what was looked up or set for the old building and says nothing of a new one
 _LOOKED_UP = ("nyc_bin", "bbl", "nyc_bbl", "bbl_source", "bbl_last_synced", "additional_bins", "street_aliases", "dot_setup", "dob_job_snapshot",
-              "dob_extracted_scope", "last_dob_sync_at", "first_poll_completed_at", "first_poll_summary", "formatted_address")
+              "dob_extracted_scope", "last_dob_sync_at", "first_poll_completed_at", "first_poll_summary", "formatted_address", "address_unmatched")
 
 _DIR = r"(?:EAST|WEST|NORTH|SOUTH|[EWNS])\.?"
 _TYPE = r"(?:STREET|STR|ST|AVENUE|AVE|AV|PLACE|PL|ROAD|RD|BOULEVARD|BLVD|DRIVE|DR|LANE|LN|COURT|CT|TERRACE|TER|PARKWAY|PKWY|SQUARE|HIGHWAY|HWY)"
@@ -71,23 +71,103 @@ def _numbers(n: str) -> set:
     return out
 
 
-def another_place(typed: Any, found: Any) -> bool:
-    """The city's list has no such number, or not on that side of the street, and answered with the nearest thing it has. A street under
-    another name is no other place: many have two (7 AVENUE is ADAM C POWELL BLVD)."""
-    a, b = key_of(typed), key_of(found)
-    if not a or not b:
+#: the first digit of a building number and of a lot is the borough
+_BORO = {"MANHATTAN": "1", "NEW YORK": "1", "NEW YORK CITY": "1", "BRONX": "2", "THE BRONX": "2", "BROOKLYN": "3", "QUEENS": "4", "STATEN ISLAND": "5",
+         # Queens is written by its post towns
+         **{t: "4" for t in ("ARVERNE", "ASTORIA", "BAYSIDE", "BRIARWOOD", "CAMBRIA HEIGHTS", "COLLEGE POINT", "CORONA", "DOUGLASTON", "EAST ELMHURST", "ELMHURST",
+                             "FAR ROCKAWAY", "FLUSHING", "FOREST HILLS", "FRESH MEADOWS", "GLEN OAKS", "HOLLIS", "HOWARD BEACH", "JACKSON HEIGHTS", "JAMAICA",
+                             "JAMAICA ESTATES", "KEW GARDENS", "KEW GARDENS HILLS", "LAURELTON", "LITTLE NECK", "LONG ISLAND CITY", "MASPETH", "MIDDLE VILLAGE",
+                             "OAKLAND GARDENS", "OZONE PARK", "QUEENS VILLAGE", "REGO PARK", "RICHMOND HILL", "RIDGEWOOD", "ROCKAWAY PARK", "ROSEDALE",
+                             "SAINT ALBANS", "ST ALBANS", "SOUTH OZONE PARK", "SOUTH RICHMOND HILL", "SPRINGFIELD GARDENS", "SUNNYSIDE", "WHITESTONE",
+                             "WOODHAVEN", "WOODSIDE")}}
+_ZIP = (("1", r"10[0-2]"), ("5", r"103"), ("2", r"104"), ("3", r"112"), ("4", r"1100[45]|11[1346]"))
+_STATE = re.compile(r"\b(?:NY|N\.Y\.|NEW YORK STATE|USA|U\.S\.A\.|UNITED STATES)(?![\w])", re.I)
+_SAME_WORD = {"SAINT": "ST", "FORT": "FT", "MOUNT": "MT", "JUNIOR": "JR", **{w: str(i) for i, w in enumerate(
+    ("FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH", "TENTH", "ELEVENTH", "TWELFTH"), 1)}}
+
+
+def _split(address: Any) -> Tuple[str, List[str]]:
+    """(number and street, the towns written after it). "9 Oak St Brooklyn NY" without commas is read the same way."""
+    first, *rest = [" ".join(p.split()) for p in str(address or "").split(",")]
+    if not rest:
+        plain = " ".join(_STATE.sub(" ", re.sub(r"\s\d{5}(?:-\d{4})?$", "", first)).split())
+        town = next((t for t in sorted(_BORO, key=len, reverse=True) if plain.upper().endswith(" " + t) and key_of(plain[:-len(t)].strip())
+                     and _kind(_street(plain[:-len(t)].split(" ", 1)[1]))[1]), None)
+        first, rest = (plain[:-len(town)].strip(), [town]) if town else (plain, [])
+    towns = [" ".join(_STATE.sub(" ", re.sub(r"\b\d{5}(?:-\d{4})?\b", " ", p)).split()).upper().strip(" .") for p in rest]
+    return first, [t for t in towns if t]
+
+
+def borough_said(address: Any) -> str:
+    """The borough the words of an address name, as the first digit of its building numbers: "1" ... "5"; "" when they name no place; "?" when they name
+    one that is no borough (another town, a post code outside the city), or two."""
+    towns = _split(address)[1]
+    codes = {_BORO.get(t, "?") for t in towns[:1]} | {_BORO[t] for t in towns[1:] if t in _BORO and t not in ("NEW YORK", "NEW YORK CITY")}
+    z = re.search(r"\b(\d{5})(?:-\d{4})?\W*(?:USA|UNITED STATES)?\W*$", str(address or ""), re.I)
+    if z and re.search(r"[A-Za-z]", str(address)[:z.start()]):
+        codes.add(next((c for c, rx in _ZIP if re.match(rx, z.group(1))), "?"))
+    codes = codes - {"1"} if len(codes) > 1 and towns[:1] in (["NEW YORK"], ["NEW YORK CITY"]) else codes      # "New York, NY 11201" is Brooklyn
+    return codes.pop() if len(codes) == 1 else "?" if codes else ""
+
+
+def _borough_of(found: dict) -> str:
+    n = str(found.get("bbl") or found.get("nyc_bin") or "")[:1]
+    return n if n in ("1", "2", "3", "4", "5") else borough_said(found.get("normalized_address"))
+
+
+def _plain_name(street: str) -> str:
+    return "".join(_SAME_WORD.get(w, w) for w in street.split() if w not in ("JR", "JUNIOR"))
+
+
+def elsewhere(typed: Any, found: dict) -> bool:
+    """Whether the city's answer is, or may be, another place than the one typed: another number, side of the street, street, kind of street or borough,
+    or one of these that the typed words leave out and the answer fills in where it matters (EAST or WEST; the house number)."""
+    label = found.get("normalized_address")
+    if not label:
         return False
-    da, db_ = _apart(a[1])[0], _apart(b[1])[0]
-    return not _numbers(a[0]) & _numbers(b[0]) or bool(da and db_ and da != db_)
+    a, b = key_of(_split(typed)[0]), key_of(label)
+    if not a or not b:
+        return True
+    (da, sa), (db_, sb) = _apart(a[1]), _apart(b[1])
+    (na, ta), (nb, tb) = _kind(sa), _kind(sb)
+    if not _numbers(a[0]) & _numbers(b[0]) or da != db_ or _plain_name(na) != _plain_name(nb) or bool(ta and tb and ta != tb):
+        return True
+    said, there = borough_said(typed), _borough_of(found)
+    if said == "?":                                     # a town that the city's own answer names too is that town
+        return not any(t in str(label).upper() for t in _split(typed)[1])
+    return bool(said and there in ("1", "2", "3", "4", "5") and said != there)
 
 
 #: what the look-up says when the person's own words are kept: no number and no lot, never those of another building
 AS_TYPED = {"nyc_bin": None, "bbl": None, "track_dob_status": False, "normalized_address": None}
+#: `address_unmatched` of a project: its address stands as typed, without a building number. KEPT: a person saw the city's answer and kept their own words.
+#: UNSEEN: the city's answer was, or could be, another place, and nobody has looked at it yet: the project's page says so. No search of the city's records gives
+#: such a project a building number (server.run_dob_sync_for_project): a person does.
+KEPT, UNSEEN = "kept", "unseen"
 
 
 def taken(typed: Any, found: dict) -> dict:
-    """The look-up's answer where nobody looks at it first (a new project): its answer for another place is no answer."""
-    return dict(found, **AS_TYPED) if another_place(typed, found.get("normalized_address")) else found
+    """The look-up's answer where nobody looks at it first (a new project): an answer for another place, or one of several places the words fit, is no answer."""
+    return dict(found, **AS_TYPED, address_unmatched=UNSEEN) if elsewhere(typed, found) or found.get("also") else found
+
+
+def also_fit(typed: Any, first: dict, others: Iterable[dict]) -> List[str]:
+    """The other lots of the city's answer that the typed words fit as well: "100 Oak Street" without a borough is a building in two of them."""
+    return list(dict.fromkeys(o["normalized_address"] for o in others if o.get("normalized_address") and o.get("bbl") != first.get("bbl") and not elsewhere(typed, o)))
+
+
+def _bin_of(record: dict) -> str:
+    b = re.sub(r"\D", "", str(record.get("bin") or record.get("bin__") or ""))
+    return b if len(b) == 7 and not b.endswith("000000") else ""
+
+
+def of_this_place(project: dict, records: List[dict]) -> List[dict]:
+    """The records that a search by house number and street gave a project without a building number: that search asks for no borough, and two boroughs may have the
+    same number and street. Those of another borough are not this project's. Where the city's list did not know the address, only those of its borough are."""
+    b = borough_said(project.get("address") or project.get("location"))
+    if project.get("address_unmatched"):
+        return [r for r in records if b and _bin_of(r)[:1] == b]
+    return [r for r in records if _bin_of(r)[:1] in ("", b)] if b in ("1", "2", "3", "4", "5") else records
 
 
 def name_of(address: Any) -> str:
@@ -123,7 +203,8 @@ def shown(project: dict, typed: str, found: dict) -> dict:
     """What the look-up found, for a person to look at before anything is saved."""
     address = found.get("normalized_address") or typed
     return {"typed": typed, "address": address, "nyc_bin": number_of(project, found), "bbl": found.get("bbl"),
-            "known": bool(found.get("normalized_address")), "differs": bool(found.get("normalized_address")) and differs(typed, address),
+            "known": bool(found.get("normalized_address")), "differs": elsewhere(typed, found) or bool(found.get("also")),
+            "also": list(found.get("also") or [])[:3],
             "same_building": same_building(project, address, found),
             "now": {"address": project.get("address") or project.get("location") or "", "nyc_bin": project.get("nyc_bin"),
                     "bbl": project.get("bbl") or project.get("nyc_bbl")}}
@@ -145,16 +226,27 @@ def change(project: dict, address: str, found: dict, by: str, now: datetime) -> 
     past = [h for h in project.get("address_history") or [] if isinstance(h, dict)]
     put = {"address": address, "name": name_of(address), "nyc_bin": number_of(project, found), "bbl": found.get("bbl") or None,
            "bbl_source": "address_lookup_at_change" if found.get("bbl") else None, "bbl_last_synced": now if found.get("bbl") else None, "updated_at": now}
+    if found.get("address_unmatched"):
+        put["address_unmatched"] = found["address_unmatched"]
     if project.get("location"):
         put["location"] = address                   # shown before the address on a phone
     return {"same": same, "n": len(past) + 1, "back": None if same else _back(past, address, found),
             "update": {"$set": put, "$push": {"address_history": {**old, "n": len(past) + 1, "same_building": same, "until": now, "by": by}},
-                       "$unset": {k: "" for k in _LOOKED_UP if k not in put and not (same and k != "nyc_bbl")}}}
+                       "$unset": {k: "" for k in _LOOKED_UP if k not in put and not (same and k not in ("nyc_bbl", "address_unmatched"))}}}
 
 
 def _back(past: List[dict], address: str, found: dict) -> List[int]:
     """The numbers under which records of THIS building were put away before."""
     return [int(h["n"]) for h in past if h.get("n") and not h.get("same_building") and same_building(h, address, found)]
+
+
+def left_behind(project: dict, now: Optional[dict]) -> bool:
+    """Whether the address this copy of the project has was changed to another building's since the copy was read. A look at the city's records takes minutes: what
+    it brings for the old building is not saved with the new one's."""
+    was = project.get("address")
+    if not was or not isinstance(now, dict) or now.get("address") == was:
+        return False
+    return any(isinstance(h, dict) and h.get("address") == was and not h.get("same_building") for h in now.get("address_history") or [])
 
 
 def former_id(project_id: str, n: int) -> str:

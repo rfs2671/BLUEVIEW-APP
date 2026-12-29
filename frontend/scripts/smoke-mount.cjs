@@ -1079,6 +1079,28 @@ const HATCH_LIST = { ...ANSWER_LIST, hatch_asked: HATCH_QS.map((q) => ({ id: q.i
 const USUAL_IDS = ANSWER_LIST.items.filter((i) => i.track === TRACK).flatMap((i) => (i.places && i.places.length ? i.places : [i])).filter((p) => p.status === 'within_tolerance').slice(0, 4).map((p) => p.id);
 const USUAL_LIST = { ...ANSWER_LIST, usual: [{ one: 'pipe drawn beside concrete', many: 'pipes drawn beside concrete', line: 'Not asked one by one: people on your jobs always said these are fine.', ids: USUAL_IDS }] };
 
+/** The city answered with another place when the address came in, and nobody looked yet: the project's page asks for a look, and the address can be looked up as it is. */
+async function addressToCheck(page, errors, theme, phone) {
+  const bad = (w) => errors.push(`address to check [${theme}${phone ? ', phone' : ''}]: ${w}`);
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `check-${name}-${phone ? 'phone-' : ''}${theme}.png`) }); };
+  if (!await page.getByText('Change address', { exact: true }).first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false)) bad('an address that is known has no "Change address"');
+  seen.addressToCheck = true;
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const button = page.getByText('Check the address', { exact: true }).first();
+    await button.waitFor({ timeout: 20000 }).catch(() => bad('nothing asks to check it'));
+    await shot('page');
+    await button.click({ timeout: 8000 }).catch(() => bad('the window did not open'));
+    await page.waitForTimeout(500);
+    if (!await page.getByText(/no building number yet, and city records may be missing/).first().isVisible().catch(() => false)) bad('the window does not say why');
+    await shot('why');
+    await page.getByText('Look it up', { exact: true }).last().click({ timeout: 5000 }).catch(() => bad('the address cannot be looked up as it is'));
+    if (!await page.getByText('Is this the right place?', { exact: true }).last().waitFor({ timeout: 8000 }).then(() => true).catch(() => false)) bad('the look-up of the same address showed nothing');
+  } finally {
+    seen.addressToCheck = false;
+  }
+}
+
 async function usualChecks(page, errors, theme, phone) {
   const tag = `usually fine [${theme}${phone ? ', phone' : ''}]`;
   const bad = (w) => errors.push(`${tag}: ${w}`);
@@ -2094,7 +2116,7 @@ function apiHandler(req, res) {
   }
   else if (url.includes('/dob-freshness')) body = DOB_FRESHNESS;
   else if (url.match(/\/api\/projects\/p1\/dob-logs(\?|$)/)) body = DOB_LOGS;
-  else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = PROJECT;
+  else if (url.match(/\/api\/projects\/p1(\?|$)/)) body = seen.addressToCheck ? { ...PROJECT, nyc_bin: null, address_unmatched: 'unseen' } : PROJECT;
   else if (url.match(/\/api\/projects(\?|\/|$)/)) body = [PROJECT];
   else if (url.match(/\/api\/workers\/w1(\?|$)/)) body = WORKER;
   else if (url.match(/\/api\/workers(\?|$)/)) body = [WORKER];
@@ -3382,6 +3404,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
           }
         }
+        if (route === '/project/p1') await addressToCheck(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=disagree') {
           await page.getByRole('button', { name: /^Drawings that disagree\./ }).first().click({ timeout: 20000 }).catch(() => errors.push('Drawings that disagree: could not be opened'));
@@ -3390,7 +3413,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         }
         if (route === '/projects/p1/plan-tools?pt=address') {
           const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `address-${name}-${PHONE ? 'phone-' : ''}${theme}.png`) }); };
-          if (!await page.getByText('The drawings say 9 East Test Street, Bronx. The project says 1 Test St, Brooklyn.', { exact: true }).first().isVisible({ timeout: 15000 }).catch(() => false)) errors.push('address: the line is not shown');
+          if (!await page.getByText('The drawings say 9 East Test Street, Bronx. The project says 1 Test St, Brooklyn.', { exact: true }).first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false)) errors.push('address: the line is not shown');
           await shot('line');
           await page.getByRole('button', { name: 'Change the address', exact: true }).first().click({ timeout: 15000 }).catch(() => errors.push('address: the window did not open'));
           await page.waitForTimeout(500);

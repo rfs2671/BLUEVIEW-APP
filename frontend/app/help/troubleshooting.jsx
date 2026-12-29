@@ -78,7 +78,7 @@ export default function HelpTroubleshooting() {
         </HelpParagraph>
       </HelpSection>
 
-      <HelpSection title="Wrong project name or address">
+      <HelpSection title="Wrong project address or name">
         <HelpParagraph>
           A project is called by its address. Open the project, tap Change
           address, type the right one with the borough, and look at what the

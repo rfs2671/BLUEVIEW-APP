@@ -7,7 +7,7 @@ import { useToast } from './Toast';
 import { useTheme } from '../context/ThemeContext';
 import { projectsAPI } from '../utils/api';
 import { cacheProject } from '../utils/projectCache';
-import { foundWords, newAddress, startWith } from '../utils/projectAddress';
+import { CHECK_WORDS, foundWords, newAddress, startWith, toCheck } from '../utils/projectAddress';
 
 /**
  * THE ADDRESS OF A PROJECT, CORRECTED. It is also what the project is called, so there is no other name to change. Two steps in one window: type it, look at what the city's list found for it (the building number and
@@ -26,7 +26,8 @@ export default function EditProjectAddress({ project, start, onChanged, children
   const id = project && (project.id || project._id);
   if (!id) return null;
   const now = project.address || project.location || '';
-  const next = newAddress(typed, now);
+  const check = toCheck(project);
+  const next = newAddress(typed, check ? '' : now);
   const view = foundWords(found);
   const why = (e, other) => (e && e.response && typeof e.response.data?.detail === 'string' && e.response.data.detail) || other;
 
@@ -89,6 +90,7 @@ export default function EditProjectAddress({ project, start, onChanged, children
           </View>
         ) : (
           <>
+            {check ? <Text style={[styles.warn, { color: colors.text.primary, borderLeftColor: colors.status.warning }]}>{CHECK_WORDS}</Text> : null}
             <GlassInput ref={field} value={typed} onChangeText={setTyped} placeholder="Number, street, borough" accessibilityLabel="Address" onSubmitEditing={lookUp} maxLength={200} />
             <Text style={[styles.note, soft]}>The project is called by its address, so its name changes too. Write the borough, for example Bronx. You see what the city has for it before it is saved.</Text>
           </>

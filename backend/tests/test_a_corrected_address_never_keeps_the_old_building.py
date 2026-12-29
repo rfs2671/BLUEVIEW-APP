@@ -4,6 +4,7 @@ city's list is a stand-in."""
 from __future__ import annotations
 
 import asyncio
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -18,6 +19,10 @@ from lib import project_address as A
 WEST = {"nyc_bin": "1000001", "bbl": "1000010001", "track_dob_status": True, "normalized_address": "900 WEST 299 STREET, New York, NY, USA"}
 EAST = {"nyc_bin": "2000002", "bbl": "2000020002", "track_dob_status": True, "normalized_address": "900 EAST 299 STREET, Bronx, NY, USA"}
 NONE = {"nyc_bin": None, "bbl": None, "track_dob_status": False, "normalized_address": None}
+
+
+class Enough(Exception):
+    """Stops a sync at the point the test looks at."""
 
 
 class World:
@@ -197,6 +202,130 @@ class TheAddress(unittest.TestCase):
             self.assertEqual(r.status_code, 200, r.text)
             p = w.db["projects"].docs[-1]
             self.assertEqual((p["address"], p["name"], p["nyc_bin"], p["bbl"]), want)
+            self.assertEqual(p.get("address_unmatched"), None if want[2] else "unseen")
+
+    def test_words_that_fit_two_places_are_no_answer(self):
+        first = {**EAST, "normalized_address": "100 OAK STREET, Bronx, NY, USA"}
+        other = {"normalized_address": "100 OAK STREET, Staten Island, NY, USA", "bbl": "5000050005"}
+        same_lot = {"normalized_address": "100 OAK STREET, Bronx, NY, USA", "bbl": first["bbl"]}
+        self.assertEqual(A.also_fit("100 Oak Street", first, [same_lot, other, {"normalized_address": "102 OAK STREET, Bronx", "bbl": "2000020009"}]), [other["normalized_address"]])
+        self.assertEqual(A.also_fit("100 Oak Street, Bronx", first, [other]), [])
+        w = World()
+        w.found = {**first, "also": [other["normalized_address"]]}
+        self.assertTrue(w.ask("POST", "/address/look-up", json={"address": "100 Oak Street"}).json()["differs"])
+        self.assertEqual(w.ask("PUT", "", json={"address": "100 Oak Street"}).status_code, 200)
+        self.assertEqual((w.project()["address"], w.project()["nyc_bin"], w.project()["address_unmatched"]), ("100 Oak Street", None, "unseen"))
+        # a person looks, and takes the city's answer: the mark is gone
+        self.save(w, "100 Oak Street")
+        self.assertEqual((w.project()["nyc_bin"], w.project().get("address_unmatched")), ("2000002", None))
+
+    def test_the_mark_that_somebody_must_look_ends_when_they_did(self):
+        w = World()
+        w.found, typed = WEST, "900 East 299th Street, Bronx"
+        self.assertEqual(w.ask("PUT", "", json={"address": typed}).status_code, 200)
+        self.assertEqual((w.project()["address"], w.project()["address_unmatched"]), (typed, "unseen"))
+        self.assertEqual(w.ask("GET", "").json()["address_unmatched"], "unseen")
+        r = w.ask("PUT", "/address", json={"address": typed, "seen": {"address": typed, "nyc_bin": None, "bbl": None}, "as_typed": True})
+        self.assertEqual((r.status_code, w.project()["address_unmatched"], w.project()["nyc_bin"]), (200, "kept", None))
+
+    def sync(self, project, records):
+        """The city's records looked up for a project, as the save and the nightly look do it. -> (its building number after, the records it went on with)"""
+        w, went_on = World(), []
+        w.project().update({"address_unmatched": None, **project})
+
+        async def by_street(_bin, _address="", _answered=None):
+            return [dict(r) for r in records]
+
+        async def with_site(_pid, _bin, rows, *_a, **_k):
+            went_on.append([r["bin"] for r in rows])
+            return []
+        with patch.object(server, "db", w.db), patch.object(server, "_query_dob_apis", by_street), patch.object(server, "_with_site_bins", with_site):
+            asyncio.run(server.run_dob_sync_for_project(dict(w.project())))
+        return went_on[0]
+
+    def healed(self, project, records):
+        w = World()
+        w.project().update({"address_unmatched": None, **project})
+
+        async def by_street(_bin, _address="", _answered=None):
+            return [dict(r) for r in records]
+
+        async def as_is(_pid, _bin, rows, *_a, **_k):
+            return rows
+        with patch.object(server, "db", w.db), patch.object(server, "_query_dob_apis", by_street), patch.object(server, "_with_site_bins", as_is), \
+                patch.object(server, "_bis_owns_complaints", side_effect=Enough):
+            try:
+                asyncio.run(server.run_dob_sync_for_project(dict(w.project())))
+            except Enough:                                  # the building number is settled: what the sync does with the records is not looked at here
+                pass
+        return w.project()["nyc_bin"]
+
+    def test_a_search_by_street_never_brings_another_boroughs_building(self):
+        rec = lambda b: {"_record_type": "complaint", "_id_field": "complaint_number", "complaint_number": b, "bin": b, "status": "ACTIVE"}      # noqa: E731
+        there, here = rec("3000777"), rec("2000777")
+        bare = {"nyc_bin": None, "bbl": None, "nyc_bbl": None}
+        bronx, nowhere = {**bare, "address": "900 East 299th Street, Bronx"}, {**bare, "address": "900 East 299th Street"}
+        self.assertEqual(self.sync(bronx, [there, there, here]), ["2000777"])
+        self.assertEqual(self.healed(bronx, [there, there, here]), "2000777")
+        self.assertIsNone(self.healed(bronx, [there] * 3))
+        for mark in ("kept", "unseen"):                     # the person was told: no building number. It stays so until a person gives one
+            self.assertIsNone(self.healed({**bronx, "address_unmatched": mark}, [there, there, here]))
+            self.assertEqual(self.sync({**bronx, "address_unmatched": mark}, [there, here]), ["2000777"])
+            self.assertEqual(self.sync({**nowhere, "address_unmatched": mark}, [there, here]), [])
+
+    def test_a_refused_save_leaves_the_address_and_everything_of_it(self):
+        for body in ({"legal_hold": True}, {"job_completion_date": "2020-01-01"}, {"no_completion_reason": "none"}):
+            w = World()
+            before = dict(w.project())
+            r = w.ask("PUT", "", json={"address": "900 East 299 St", **body})
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertEqual((w.project(), w.kept("dob_logs"), w.synced), (before, {w.pid: "co"}, []), body)
+
+    def test_a_look_at_the_records_of_the_old_building_saves_nothing_after_the_change(self):
+        """The city's records are being read for the old building when its address is corrected: what comes back is not the new building's."""
+        w = World()
+        old = dict(w.project())
+        rows = [{"_record_type": "complaint", "_id_field": "complaint_number", "complaint_number": f"C{i}", "bin": WEST["nyc_bin"], "status": "ACTIVE",
+                 "date_entered": "01/02/2026"} for i in range(3)]
+
+        async def slow(_bin, _address="", _answered=None):
+            await w.client.request("a@t.test", "PUT", f"/api/projects/{w.pid}", json={"address": "900 East 299 St"})
+            return [dict(r) for r in rows]
+
+        async def as_is(_pid, _bin, got, *_a, **_k):
+            return got
+
+        async def nothing(_project):
+            return None
+
+        async def go():
+            real = server.run_dob_sync_for_project
+            with patch.object(server, "db", w.db), patch.object(server, "fetch_nyc_bin_from_address", w.look_up), patch.object(server, "_query_dob_apis", slow), \
+                    patch.object(server, "_with_site_bins", as_is), patch.object(server, "run_dob_sync_for_project", nothing):
+                return await real(old)
+        self.assertEqual(asyncio.run(go()), [])
+        self.assertEqual(w.project()["nyc_bin"], EAST["nyc_bin"])
+        self.assertEqual([d["_id"] for d in w.db["dob_logs"].docs if d["project_id"] == w.pid], [])
+
+    def test_only_a_change_to_another_building_stops_a_look(self):
+        was = {"address": "9 OAK STREET"}
+        gone = {"address": "7 ELM STREET", "address_history": [{"address": "9 OAK STREET", "same_building": False}]}
+        for before, now, left in ((was, gone, True), (was, was, False), (was, None, False), ({}, gone, False), (was, {"address": "7 ELM STREET"}, False),
+                                  (was, {"address": "9 OAK STREET, Bronx", "address_history": [{"address": "9 OAK STREET", "same_building": True}]}, False)):
+            self.assertEqual(A.left_behind(before, now), left, (before, now))
+
+    def test_everything_that_saves_city_records_asks_first(self):
+        """Each function of the server that adds a row to the city's records checks that the project still is at that address."""
+        import ast
+        tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
+        asks, adds = {}, set()
+        for f in ast.walk(tree):
+            if isinstance(f, ast.AsyncFunctionDef):
+                calls = [ast.unparse(c.func) for c in ast.walk(f) if isinstance(c, ast.Call)]
+                asks[f.name] = "_left_this_building" in calls
+                adds |= {f.name} if any(c in ("db.dob_logs.insert_one", "db.dot_logs.insert_one") for c in calls) else set()
+        self.assertEqual(adds, {"_ingest_311_for_project", "run_dob_sync_for_project", "run_bis_complaint_watch_for_project", "_bis_ecb_pass", "_dot_store"})
+        self.assertEqual([f for f in adds - {"_dot_store"} | {"_dot_sync_tick"} if not asks[f]], [])      # _dot_store is called by the tick, which asks
 
     def test_who_may(self):
         w = World()
@@ -225,10 +354,40 @@ class WhatTheDrawingsSay(unittest.TestCase):
             self.assertIsNone(self.say(same, texts), same)
 
     def test_which_answers_are_another_place(self):
-        for typed, found, other in (("58 Oak Place, Valley", "5 OAK PLACE, Brooklyn", True), ("9 East 299th Street", "9 WEST 299 STREET", True), ("9 E 299", "9 EAST 299 STREET", False),
-                                    ("123-125 Oak St", "123 OAK STREET", False), ("37-12 73rd St", "3712 73 STREET", False), ("37-12 73rd St", "37 73 STREET", True),
-                                    ("12A Oak St", "12 OAK STREET", False), ("200 Lenox Ave", "200 MALCOLM X BOULEVARD", False), ("Oak Street", "9 OAK STREET", False), ("9 Oak St", None, False)):
-            self.assertEqual(A.another_place(typed, found), other, (typed, found))
+        f = lambda label, bbl=None: {"normalized_address": label, "bbl": bbl}      # noqa: E731
+        for typed, found, other in (
+                ("58 Oak Place, Valley", f("5 OAK PLACE, Brooklyn"), True), ("9 East 299th Street", f("9 WEST 299 STREET"), True), ("9 E 299", f("9 EAST 299 STREET"), False),
+                ("123-125 Oak St", f("123 OAK STREET"), False), ("37-12 73rd St", f("3712 73 STREET"), False), ("37-12 73rd St", f("37 73 STREET"), True),
+                ("12A Oak St", f("12 OAK STREET"), False), ("9 Oak St", f(None), False), ("Oak Street", f("9 OAK STREET"), True),            # no number was typed
+                ("9 299th Street", f("9 EAST 299 STREET"), True),                                                  # EAST or WEST was not typed: two buildings
+                ("58-10 60 Street, Queens", f("58-10 60 PLACE, Queens, NY, USA"), True), ("60 Oakum", f("60 OAKUM PLACE, Queens"), False),
+                ("100 Oak Street, Bronx", f("100 ELM AVENUE, Bronx, NY, USA"), True), ("200 Elm Ave", f("200 SOMEBODY ELSE BOULEVARD"), True),
+                ("9 Saint Oakum's Pl", f("9 ST OAKUMS PLACE, Brooklyn"), False), ("9 Fifth Ave", f("9 5 AVENUE, New York, NY, USA"), False),
+                # the borough: by its name, a post town, a post code, or the first digit of the lot
+                ("100 Oak Street, Brooklyn", f("100 OAK STREET, Staten Island, NY, USA", "5000010001"), True), ("100 Oak Street, Brooklyn", f("100 OAK STREET", "3000010001"), False),
+                ("100 Oak Street Brooklyn NY", f("100 OAK STREET, Brooklyn, NY, USA"), False), ("100 Oak Street Brooklyn", f("100 OAK STREET, Bronx, NY, USA"), True),
+                ("100 Oak St, Flushing, NY, USA", f("100 OAK STREET, Queens, NY, USA"), False), ("100 Oak St, Flushing, NY 11300", f("100 OAK STREET, Bronx, NY, USA"), True),
+                ("100 Oak St, New York, NY 11201", f("100 OAK STREET, Brooklyn, NY, USA"), False), ("100 Oak St, New York, NY", f("100 OAK STREET, Brooklyn, NY, USA"), True),
+                ("100 Oak St, NY 10400", f("100 OAK STREET, Bronx, NY, USA"), False), ("100 Oak St", f("100 OAK STREET, Bronx, NY, USA"), False),
+                ("857 Oak Pl, Valley Town, NY, USA", f("857 OAK PLACE, Brooklyn, NY, USA"), True), ("857 Oak Pl, NY 11580", f("857 OAK PLACE, Brooklyn, NY, USA"), True)):
+            self.assertEqual(A.elsewhere(typed, found), other, (typed, found))
+
+    def test_any_address_only_fits_itself(self):
+        """Made-up addresses, each written five ways: every way fits its own entry in the city's list, and none fits an entry with one thing changed."""
+        rnd = random.Random(29)
+        towns = {"1": "Manhattan", "2": "Bronx", "3": "Brooklyn", "4": "Queens", "5": "Staten Island"}
+        kinds = {"STREET": "St", "AVENUE": "Ave", "PLACE": "Pl", "ROAD": "Rd", "COURT": "Ct"}
+        names = ["OAKUM", "MARLOW HILL", "299", "71", "TERN"]
+        for _ in range(1500):
+            n, d, name, kind, b = rnd.randint(1, 4000), rnd.choice(["", "EAST ", "WEST "]), rnd.choice(names), rnd.choice(list(kinds)), rnd.choice(list(towns))
+            entry = lambda n=n, d=d, name=name, kind=kind, b=b: {"normalized_address": f"{n} {d}{name} {kind}, {towns[b]}, NY, USA", "bbl": b + "000010001"}      # noqa: E731
+            th = name + "th" if name.isdigit() and name != "71" else name + "st" if name == "71" else name.title()
+            short = f"{n} {d[:1]}{' ' if d else ''}{th} {kinds[kind]}"
+            for typed in (f"{n} {d}{name} {kind}, {towns[b]}, NY, USA", f"{short}, {towns[b]}", f"{short} {towns[b]} NY", f"{short}., {towns[b].upper()}, NY", f"{n}  {d.title()}{name.title()} {kind.title()}, {towns[b]}"):
+                self.assertFalse(A.elsewhere(typed, entry()), (typed, entry()))
+                for other in (entry(n=n + 1), entry(d="EAST " if d != "EAST " else ""), entry(name=rnd.choice([x for x in names if x != name])),
+                              entry(kind=rnd.choice([x for x in kinds if x != kind])), entry(b=rnd.choice([x for x in towns if x != b]))):
+                    self.assertTrue(A.elsewhere(typed, other), (typed, other))
 
     def test_what_a_project_is_called(self):
         for address, name in (("9 EAST 299 STREET, Bronx, NY, USA", "9 East 299 Street, Bronx"), ("9 East 299th Street, The Bronx, NY, USA", "9 East 299th Street, Bronx"), ("9 Oak St", "9 Oak St"),

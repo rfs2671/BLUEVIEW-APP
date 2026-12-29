@@ -3244,6 +3244,7 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
         "track_dob_status": False,
         "normalized_address": None,
         "reached": False,           # did the city's list answer at all (an empty answer is an answer)
+        "also": [],                 # other lots the typed words fit as well: the first is then no answer without a person
     }
     if not address or len(address.strip()) < 5:
         return result
@@ -3258,7 +3259,7 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
             async with ServerHttpClient(timeout=10.0) as http_client:
                 resp = await http_client.get(
                     endpoint,
-                    params={"text": address.strip(), "size": "1"},
+                    params={"text": address.strip(), "size": "10"},
                 )
                 if resp.status_code != 200:
                     logger.warning(
@@ -3303,6 +3304,10 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
 
                 if pad_bbl:
                     result["bbl"] = str(pad_bbl)
+                result["also"] = job_address.also_fit(address, result, [
+                    {"normalized_address": (q.get("label") or "").strip() or None,
+                     "bbl": str(q.get("pad_bbl") or ((q.get("addendum") or {}).get("pad") or {}).get("bbl") or "") or None}
+                    for q in (f.get("properties") or {} for f in features[1:])])
 
                 # BBL->BIN recovery: GeoSearch handed back a borough
                 # placeholder (or no) BIN but a real BBL. Resolve the
@@ -3770,6 +3775,8 @@ class ProjectResponse(BaseModel):
     dropbox_sync: Optional[Dict] = None
     created_at: Optional[datetime] = None
     nyc_bin: Optional[str] = None
+    # "unseen": the city's list answered with another place and nobody looked yet (lib/project_address)
+    address_unmatched: Optional[str] = None
     # BBL field — 10-digit Borough-Block-Lot. Renamed from nyc_bbl
     # 2026-04-27 (step 9.1) per the §12 BIN-matcher spec. The
     # `nyc_` prefix was redundant (BBL is by definition NYC) and
@@ -11144,12 +11151,14 @@ async def onboarding_create_project(
     nyc_bin = None
     bbl = None
     normalized_address = address
+    unmatched = None
     track_dob_status = True
     if address:
         try:
             bin_result = job_address.taken(address, await fetch_nyc_bin_from_address(address))
             nyc_bin = bin_result.get("nyc_bin")
             bbl = bin_result.get("bbl")
+            unmatched = bin_result.get("address_unmatched")
             if bin_result.get("normalized_address"):
                 normalized_address = bin_result["normalized_address"]
             if bin_result.get("track_dob_status") is False:
@@ -11175,6 +11184,7 @@ async def onboarding_create_project(
         "is_deleted": False,
         "nyc_bin": nyc_bin,
         "bbl": bbl,
+        **({"address_unmatched": unmatched} if unmatched else {}),
         "track_dob_status": track_dob_status,
         "expected_start_date": (body.expected_start_date or None),
         "expected_completion_date": (body.expected_completion_date or None),
@@ -17705,6 +17715,8 @@ async def create_project(project_data: ProjectCreate, admin = Depends(get_admin_
         # another building's number is never taken for this one's
         bin_result = job_address.taken(address_for_bin, await fetch_nyc_bin_from_address(address_for_bin))
         project_dict["nyc_bin"] = bin_result["nyc_bin"]
+        if bin_result.get("address_unmatched"):
+            project_dict["address_unmatched"] = bin_result["address_unmatched"]      # the project's page asks a person to look
         if bin_result.get("bbl"):
             project_dict["bbl"] = bin_result["bbl"]
             project_dict["bbl_source"] = "address_lookup_at_creation"
@@ -17974,13 +17986,16 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
     project, typed = await _project_for_address(project_id, admin), " ".join(str(typed).split())
     if seen is None and job_address.as_it_stands(project, typed):
         return project                  # a save of the whole project sends the address along: nothing was corrected
-    found = dict(job_address.AS_TYPED) if as_typed else await _look_up_address(typed)
+    found = dict(job_address.AS_TYPED, address_unmatched=job_address.KEPT) if as_typed else await _look_up_address(typed)
     if seen is None:
         found = job_address.taken(typed, found)
+    elif not found.get("normalized_address") and not found.get("nyc_bin"):
+        found["address_unmatched"] = job_address.KEPT        # the city does not know it, and a person saved it anyway
     now_shown = job_address.shown(project, typed, found)
     if seen is not None and any((seen.get(k) or None) != (now_shown[k] or None) for k in ("address", "nyc_bin", "bbl")):
         raise HTTPException(status_code=409, detail="The city's list gives another answer now. Look at it once more.")
-    if now_shown["address"] == project.get("address") and now_shown["same_building"] and project.get("name") == job_address.name_of(now_shown["address"]):
+    if now_shown["address"] == project.get("address") and now_shown["same_building"] and project.get("name") == job_address.name_of(now_shown["address"]) \
+            and (project.get("address_unmatched") or None) == (found.get("address_unmatched") or None):
         return project
     change = job_address.change(project, now_shown["address"], found, actor_id(admin), datetime.now(timezone.utc))
     moved = {} if change["same"] else await job_address.move_records(
@@ -18043,13 +18058,13 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
     if not is_company_admin(admin) and set(update_data) - {"trade_assignments"}:
         raise HTTPException(status_code=403, detail=(
             "Admin access required. A PM on assigned jobs can change the job's subs only."))
+    new_address = None
     if (update_data.get("address") or "").strip():
         # never a new address beside the old one's building number (lib/project_address)
-        typed = update_data.pop("address")
+        new_address = update_data.pop("address")
         before = await _project_for_address(project_id, admin)
-        await _change_project_address(project_id, typed, admin)
         update_data.pop("location", None)
-        if not job_address.as_it_stands(before, typed):
+        if not job_address.as_it_stands(before, new_address):
             update_data.pop("name", None)           # the project is called by its address
     update_data["updated_at"] = datetime.now(timezone.utc)
 
@@ -18256,6 +18271,11 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
             {"_id": to_query_id(project_id)}, {"report_email_list": 1}) or {}
         update_data["report_email_list"] = _checked_report_emails(
             update_data["report_email_list"], _stored.get("report_email_list"))
+
+    # After everything that can refuse this save, and before anything it writes:
+    # a refused save leaves the address, its building number and its records.
+    if new_address:
+        await _change_project_address(project_id, new_address, admin)
 
     # Roster rows carry a STABLE, SERVER-MINTED id. The $set below replaces
     # the whole array, so the ids cannot come from the client — they are
@@ -44682,6 +44702,8 @@ async def _ingest_311_for_project(project: dict, client: "httpx.AsyncClient") ->
         )
         doc["is_seed_transition"] = is_seed_transition_311
 
+        if await _left_this_building(project):
+            return {"new": new_count, "actions": action_count, "skipped": True}
         try:
             await db.dob_logs.insert_one(doc)
             new_count += 1
@@ -46056,6 +46078,20 @@ async def _with_site_bins(project_id: str, nyc_bin: str, records: list,
         return records
 
 
+async def _left_this_building(project: dict) -> bool:
+    """The project's address was changed to another building's after `project` was read (lib/project_address.left_behind). Asked by everything that looks city
+    records up, right before it saves what it found. A read that fails is no change of address."""
+    try:
+        now = await db.projects.find_one({"_id": to_query_id(str(project["_id"]))}, {"address": 1, "address_history": 1})
+        left = job_address.left_behind(project, now)
+    except Exception as e:
+        logger.warning(f"[address] could not be read again: {type(e).__name__}")
+        return False
+    if left:
+        logger.info(f"[address] project {project['_id']}: the address was changed during a look at city records; what it found is not saved")
+    return left
+
+
 async def run_dob_sync_for_project(project: dict) -> list:
     """Core sync logic: fetch, dedupe, extract fields, save, alert. Used by cron + manual.
 
@@ -46125,6 +46161,10 @@ async def run_dob_sync_for_project(project: dict) -> list:
                                     source_sync.answered_datasets(answered))
 
     raw_records = await _query_dob_apis(nyc_bin, project_address, answered)
+    should_heal = (not nyc_bin) or _is_placeholder_bin(nyc_bin)
+    if should_heal:
+        # found by house number and street alone: another borough's building may have both
+        raw_records = job_address.of_this_place(project, raw_records)
     site_bins: list = []
     raw_records = await _with_site_bins(project_id, nyc_bin, raw_records, answered, site_bins)
 
@@ -46134,8 +46174,9 @@ async def run_dob_sync_for_project(project: dict) -> list:
     # the most-common real BIN from returned records and re-query with
     # that so BIN-only endpoints (inspections, BIS legacy permits) also
     # surface records.
-    should_heal = (not nyc_bin) or _is_placeholder_bin(nyc_bin)
-    if should_heal and raw_records:
+    # Never for an address the city's list answered with another place
+    # (`address_unmatched`): there a person gives the number, or keeps none.
+    if should_heal and raw_records and not project.get("address_unmatched"):
         bin_votes: Dict[str, int] = {}
         for rec in raw_records:
             # DOB datasets use various field names for BIN: bin, bin__
@@ -46190,6 +46231,9 @@ async def run_dob_sync_for_project(project: dict) -> list:
 
     if not raw_records:
         await _mark_synced()      # every source answered with nothing
+        return []
+
+    if await _left_this_building(project):
         return []
 
     # DOB NOW Job → Filing de-duplication. A permit-bearing filing appears BOTH
@@ -46567,6 +46611,8 @@ async def run_dob_sync_for_project(project: dict) -> list:
                     lifted = dob_alert_gate.update_lifts_order(existing, dob_log)
                     if lifted:
                         dob_log["order_lifted"] = {"kind": lifted, "at": now}
+                if await _left_this_building(project):
+                    return inserted_logs
                 result = await db.dob_logs.insert_one(dob_log)
                 dob_log["id"] = str(result.inserted_id)
                 inserted_logs.append(dob_log)
@@ -47452,6 +47498,8 @@ async def run_bis_complaint_watch_for_project(project: dict, client, *, mode: st
                 first_seen_at=(ex or {}).get("detected_at"))
             if ex is not None and decision["event"] == "new_complaint" and decision["alert"]:
                 decision.update(alert=False, reason="already stored: status change only")
+            if await _left_this_building(project):
+                return summary
             key = f"{_cw_prefix(mode)}:{pid}:{cn}:{decision['event']}"
             if decision["alert"] and (
                     await db.system_config.find_one(
@@ -47604,6 +47652,8 @@ async def _bis_ecb_pass(project: dict, client, pbins: set, *, mode: str, now: da
                         except Exception:
                             pass
                 continue
+            if await _left_this_building(project):
+                return
             key = f"{_cw_prefix(mode)}:{pid}:ecb:{num}:new"
             seen = await db[COMPLAINT_WATCH_LEDGER].find_one({"_id": key})
             if seen:
@@ -48308,7 +48358,8 @@ async def update_dob_config(project_id: str, config: DOBConfigUpdate, admin=Depe
     if config.gc_legal_name is not None:
         update_fields["gc_legal_name"] = config.gc_legal_name.strip() or None
 
-    await db.projects.update_one({"_id": to_query_id(project_id)}, {"$set": update_fields})
+    _by_hand = {"$unset": {"address_unmatched": ""}} if update_fields.get("nyc_bin") else {}
+    await db.projects.update_one({"_id": to_query_id(project_id)}, {"$set": update_fields, **_by_hand})
 
     await audit_log("dob_config_update", actor_id(admin), "project", project_id, {
         k: v for k, v in update_fields.items() if k != "updated_at"
@@ -51843,9 +51894,13 @@ async def _dot_sync_tick(now: Optional[datetime] = None, fetch=None,
         failed_types = set()
         permits_seen: set = set()
         tickets_seen: set = set()
+        left = False
         for q in reqs:
             report["requests"] += 1
             recs = await fetch(q["dataset"], q["params"])
+            left = bool(recs) and await _left_this_building(p)
+            if left:
+                break
             answered[q["kind"]] = answered.get(q["kind"], True) and recs is not None
             if recs is None:
                 report["failed"] += 1
@@ -51921,6 +51976,8 @@ async def _dot_sync_tick(now: Optional[datetime] = None, fetch=None,
                         # known before the next 07:00 alert run.
                         report["stipulations_read"] += await _dot_stipulations_for_new(
                             project_id, log["raw_id"], fetch, now)
+        if left:
+            continue
         if answered.get("dot_permit") and "dot_permit" not in failed_types:
             try:
                 await _dot_complete_chains(project_id, fetch, report)
