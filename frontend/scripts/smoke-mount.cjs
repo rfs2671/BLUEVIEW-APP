@@ -277,6 +277,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?only=3d&set=filed&pt=in_app',      // the same with nobody signed in in the web view: the app hands it over, late
   // THE SLEEVE DRAWING: the picture of a floor first, the hole size picked once, what an engineer must decide, the numbered pipe ends, the files.
   '/projects/p1/plan-tools?pt=sleeves',
+  // The same three answers for the drawings that disagree (and, inside the sleeve drawing, for what an engineer must decide).
+  '/projects/p1/plan-tools?pt=disagree',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
   '/projects/p1/plan-questions',
   '/projects/p1/plan-questions?pt=stuck',   // pictures and answers that fail: there is always a way on
@@ -1384,6 +1386,49 @@ async function pickChecks(page, errors, theme, phone) {
   if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `pick-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true });
 }
 
+// ONE LINE OF A LIST ANSWERED: its picture and the three answers are on the screen together, the next line opens by itself, Undo brings the last one back,
+// and the list is as long as it was. `count`: the words that say how long.
+async function placeAnswerChecks(page, errors, theme, phone, { tag, start, count }) {
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `${tag.replace(/[^a-z]+/gi, '-')}-${name}-${phone ? 'phone-' : ''}${theme}.png`) }); };
+  const text = () => page.evaluate(() => document.body.innerText || '');
+  const has = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 15000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const button = (n) => page.getByRole('button', { name: n }).filter({ visible: true }).first();
+  const tap = (n) => button(n).click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${n}`));
+  const together = async (when) => {
+    await page.waitForTimeout(1700);
+    const g = await page.evaluate(() => {
+      const see = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, foot: b.bottom, h: b.height }; };
+      const all = [...document.querySelectorAll('[role="button"]')].filter((e) => e.offsetParent);
+      const said = ['Real problem', 'Not a problem', 'Ask the engineer'].map((w) => { const e = all.find((x) => (x.getAttribute('aria-label') || '').startsWith(`${w}.`)); return e && see(e); });
+      const first = said[0] ? said[0].top : 0;
+      const pic = [...document.querySelectorAll('img')].filter((i) => (i.getAttribute('src') || '').startsWith('data:image') && i.offsetParent).map(see).filter((b) => b.h > 60 && (innerWidth >= 1000 ? b.foot > 0 && b.top < innerHeight : b.foot <= first + 1)).pop();
+      return { said, pic, vh: innerHeight };
+    });
+    if (g.said.some((b) => !b)) errors.push(`${tag} (${when}): the three answers are not there`);
+    else if (!g.pic || g.pic.top < 0 || g.said[2].foot > g.vh || g.said[0].top < 0) errors.push(`${tag} (${when}): the picture and the three answers are not on the screen together: ${JSON.stringify(g)}`);
+  };
+  const long = await text();
+  if (!long.includes(count)) errors.push(`${tag}: does not say "${count}"`);
+  await tap(start);
+  await together('first');
+  await shot('open');
+  const sent = seen.placeAnswers.sent.length;
+  await tap(/^Not a problem\./);
+  await has('You said: Not a problem');
+  await together('the next one');
+  await shot('next');
+  const got = seen.placeAnswers.sent[sent];
+  if (!got || got.answer !== 'not_a_problem' || !got.items[0].shown) errors.push(`${tag}: the tap sent ${JSON.stringify(got)}`);
+  if (!(await text()).includes(count)) errors.push(`${tag}: the list got shorter by an answer`);
+  await tap(/^Undo: Not a problem/);
+  await page.waitForTimeout(1200);
+  const back = seen.placeAnswers.sent[sent + 1];
+  if (!back || back.undo !== true) errors.push(`${tag}: Undo sent ${JSON.stringify(back)}`);
+  await tap(/^Real problem\./);
+  await has('1 of ');
+  await shot('answered');
+}
+
 async function sleeveChecks(page, errors, theme, phone) {
   const tag = 'the sleeve drawing';
   const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
@@ -1419,6 +1464,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
   await waits(SLEEVES.ready.floors['2'].decide[0].text);
   await shot('ready');
+  await placeAnswerChecks(page, errors, theme, phone, { tag: 'what the engineer decides', start: /^Answer them one by one/, count: `An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})` });
   await tap(/^The list of sleeves/);
   await waits('(size from P-501, 1st to 2nd floor)');
   await shot('list');
@@ -1708,10 +1754,29 @@ function apiHandler(req, res) {
     }
     body = { state: 'open', answer: 'yes' };
   }
+  // What people say of the drawings that disagree and of what an engineer must decide (backend lib/plan_place_answers.py)
+  else if (/\/(drawing-disagreements\/answers|decide-answers)(\?|$)/.test(url) && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const said = JSON.parse(raw || '{}');
+      seen.placeAnswers.sent.push(said);
+      const answers = {};
+      for (const i of said.items) {
+        const was = seen.placeAnswers.kept[i.id];
+        answers[i.id] = seen.placeAnswers.kept[i.id] = { rev: i.rev + 1, answer: said.undo ? null : said.answer, note: said.note || (was && was.note) || '', by: 'Stub Person', role: 'Admin', day: 'Dec 29', mine: true, engineer: 'The engineer still decides this' };
+      }
+      res.writeHead(200, cors); res.end(JSON.stringify({ answers, conflicts: {} }));
+    });
+    return undefined;
+  }
   // DRAWINGS THAT DISAGREE (backend lib/plan_disagree.py): the list, and the picture of one place.
   else if (/\/plan-clash\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
   else if (/\/drawing-disagreements\/[^/]+\/[^/]+\/crop(\?|$)/.test(url)) body = { image: SPOT_PNG, width: 900, height: 625 };
-  else if (/\/drawing-disagreements(\?|$)/.test(url)) body = PLAN_TOOLS.drawing_disagreements;
+  else if (/\/drawing-disagreements(\?|$)/.test(url)) {
+    const d = PLAN_TOOLS.drawing_disagreements;
+    body = current.pt === 'disagree' ? { ...d, findings: d.findings.map((f) => ({ ...f, shown: `mark-${f.key}`, engineer: false })), answers: { ...seen.placeAnswers.kept } } : d;
+  }
   else if (current.pt === 'layerpick' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/layer-questions/.test(url) ? PLAN_TOOLS.layer_pick_questions : { state: 'none', questions: [], summary: {} };
   else if (current.pt === 'walltype' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_type_questions : { state: 'none', questions: [], summary: {} };
   // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
@@ -1866,7 +1931,11 @@ function apiHandler(req, res) {
       (seen.sleeveFiles = seen.sleeveFiles || []).push(rest);
       res.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream' });
       return res.end('stub');
-    } else if (rest) { body = has.floors[decodeURIComponent(rest.slice(1))]; seen.sleeveBuilt = true; }
+    } else if (rest) {
+      const f = has.floors[decodeURIComponent(rest.slice(1))];
+      body = f && { ...f, decide: f.decide.map((t) => ({ ...t, id: `e${f.key}-${t.no}`, shown: `mark-${t.no}` })), answers: { ...seen.placeAnswers.kept } };
+      seen.sleeveBuilt = true;
+    }
     else if (current.pt === 'sleeves' && !seen.sleeveAsked && u.searchParams.get('ask')) body = { status: 'not_asked', can: true, own: [], floors: [], sets: [] };
     else body = current.pt === 'sleeves' ? has.list : { status: 'not_ready', floors: [], sets: [] };
   }
@@ -2036,6 +2105,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       seen.listFails = false;
       seen.sleeveRule = null; seen.sleeveAsked = false; seen.sleeveBuilt = false; seen.lists = []; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
       seen.problemAnswers = { sent: [], kept: {}, taken: false };
+      seen.placeAnswers = { sent: [], kept: {} };
       seen.hatch = { sent: [], kept: {}, taken: false, down: true };
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
@@ -3224,6 +3294,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
+        if (route === '/projects/p1/plan-tools?pt=disagree') {
+          await page.getByRole('button', { name: /^Drawings that disagree\./ }).first().click({ timeout: 20000 }).catch(() => errors.push('Drawings that disagree: could not be opened'));
+          await page.waitForTimeout(800);
+          await placeAnswerChecks(page, errors, theme, PHONE, { tag: 'drawings that disagree', start: /^Answer them one by one/, count: 'These are places where the drawings say two different things' });
+        }
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }
         if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);

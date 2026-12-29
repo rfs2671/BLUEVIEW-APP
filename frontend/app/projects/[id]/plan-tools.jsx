@@ -1353,6 +1353,8 @@ export default function ProjectPlanToolsScreen() {
   const openCard = isDesktop ? picked || opensItself : picked !== undefined ? picked : opensItself;
   const section = isDesktop ? null : openCard;
   const [disagreeing, setDisagreeing] = useState(0);
+  const [disagreeSaid, setDisagreeSaid] = useState(0);
+  const countDisagreeing = useCallback((places, answered = 0) => { setDisagreeing(places); setDisagreeSaid(answered); }, []);
   useEffect(() => {
     if (bodyRef.current && bodyRef.current.scrollTo) bodyRef.current.scrollTo({ y: 0, animated: false });
   }, [openCard, isDesktop]);
@@ -1581,7 +1583,7 @@ export default function ProjectPlanToolsScreen() {
                  icon={<PencilRuler size={26} color={colors.primary} />}>
         {sleeves.status === 'not_asked' ? <SleeveAsk projectId={projectId} data={sleeves} online={isOnline} onAsked={reloadSleeves} /> : <SleeveDrawing key={String(sleeves.set)} projectId={projectId} data={sleeves} set={sleeves.set} online={isOnline}
                        from={choices.length > 1 ? trackLabel(sleeves.set) : ''}
-                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} />}
+                       deliver={(name) => deliverWorkbook(projectId, name)} onChanged={reloadSleeves} who={who} onShow={showInView} />}
       </OpenPanel>
     </View>
   ) : null;
@@ -1745,7 +1747,7 @@ export default function ProjectPlanToolsScreen() {
         <MenuRow chosen={at('sleeves')} colors={colors} title="Sleeve drawing" status={firstSentence(cardS.badge)} warn={cardS.tone === 'warn' || cardS.tone === 'stop'}
                  icon={(c) => <PencilRuler size={24} color={c} />} onPress={toSection('sleeves')} />
         {disagreeing ? (
-          <MenuRow chosen={at('disagree')} colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? `${disagreeing} to look at` : 'Not compared yet'}
+          <MenuRow chosen={at('disagree')} colors={colors} title="Drawings that disagree" status={disagreeing > 0 ? toCheckWords({ open: disagreeing - disagreeSaid, answered: disagreeSaid }) || `${disagreeing} to look at` : 'Not compared yet'}
                    icon={(c) => <FileWarning size={24} color={c} />} onPress={toSection('disagree')} />) : null}
         <MenuRow chosen={at('files')} colors={colors} title="Drawing files" warn={filesWarn}
                  status={missing.gaps ? 'Some drawings are not in the numbers' : needsLooking(filesPart.data) ? 'Some need a look'
@@ -1795,7 +1797,7 @@ export default function ProjectPlanToolsScreen() {
       {phoneFiles}
       {drawn && hero.kind === 'ready' && !alone ? (
         <View style={page === 'disagree' ? null : styles.hidden}>
-          <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} onCount={setDisagreeing} />
+          <DrawingsDisagree projectId={projectId} allowed={allowed} again={looks} onCount={countDisagreeing} who={who} online={isOnline} onShow={showInView} />
         </View>
       ) : null}
     </>

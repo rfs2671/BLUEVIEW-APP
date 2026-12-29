@@ -123,7 +123,7 @@ export function HatchBox({ item, a, onSay }) {
   );
 }
 
-/** Right after a tap, over the place that opened next: what was said, Undo, and the line to say why. */
+/** Right after a tap, over the place that opened next: what was said, Undo, and the line to say why (`onNote`). */
 export function SaidStrip({ last, trouble, onUndo, onNote }) {
   const { colors } = useTheme();
   const wash = useWash();
@@ -139,7 +139,7 @@ export function SaidStrip({ last, trouble, onUndo, onNote }) {
       {last.after ? <Text style={[styles.small, styles.strong, text]}>{last.after}</Text> : null}
       {last.still ? <Text style={[styles.small, styles.strong, text]}>{STILL}</Text> : null}
       {trouble ? <StatusPill tone="warn">{trouble === 'offline' ? OFFLINE_LINE : LATER_LINE}</StatusPill> : null}
-      {last.after ? null : <NoteLine key={last.key} note="" onNote={onNote} about={about} />}
+      {last.after || !onNote ? null : <NoteLine key={last.key} note="" onNote={onNote} about={about} />}
     </View>
   );
 }
