@@ -370,7 +370,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
             "confirm": [{"sleeves": nos, "text": t} for nos, t in H.doubts(doc)], "settled": H.not_placed_groups(doc, True),
             "decide": [{"no": t["no"], "text": t["text"], "sleeves": t["of"], "certain": bool(t.get("certain"))} for t in doc["trouble"]],
             "ducts": DS.payload(doc), "not_placed": H.not_placed_groups(doc), "questions": asked, "answered": said,
-            "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "pipe_from": H.size_from(s), "hole": H.hole_words(s),
+            "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or s.get("tag_list") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "pipe_from": H.size_from(s), "hole": H.hole_words(s),
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
                          "decide": s["trouble"], "confirm": s.get("doubt") or [], **({"moved": s["moved"]["text"]} if s.get("moved") else {})} for s in doc["sleeves"]],
             **O.screen(doc),

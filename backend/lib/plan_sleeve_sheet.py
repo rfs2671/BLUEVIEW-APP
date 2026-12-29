@@ -1400,7 +1400,7 @@ def all_words(doc: dict, where: str = "") -> str:
 
 def riser_words(s: dict) -> str:
     """The riser's name in the schedule: a tag that is on the plan and could not be read is not the same as no tag."""
-    return s.get("tag") or ("not read" if s.get("tag_unread") else "-")
+    return s.get("tag") or s.get("tag_list") or ("not read" if s.get("tag_unread") else "-")
 
 
 def s_unsized(s: dict, column: int) -> bool:

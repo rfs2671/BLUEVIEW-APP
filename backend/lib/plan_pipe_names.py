@@ -183,8 +183,11 @@ def tags(page, rows: Sequence[dict]) -> List[Dict[str, Any]]:
 
 
 def read(page, rows: Sequence[dict]) -> Dict[str, Any]:
-    """{"services", "tags"} of one plumbing plan. `rows`: the stack rows of the sheet."""
-    return {"services": services(page, rows), "tags": tags(page, rows)}
+    """{"services", "tags"} of one plumbing plan. `rows`: the stack rows of the sheet. With "lists" when a tag prints several numbers (lib.plan_pipe_lists)."""
+    from lib import plan_pipe_lists as PL
+    got = tags(page, rows)
+    more = PL.read(page, rows, got)
+    return {"services": services(page, rows), "tags": got + more["tags"], **({"lists": more["lists"]} if more["lists"] else {})}
 
 
 __all__ = ["read", "services", "tags"]

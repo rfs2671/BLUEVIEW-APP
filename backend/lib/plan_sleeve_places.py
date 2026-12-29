@@ -26,6 +26,7 @@ from lib import plan_grid_lines as G
 from lib import plan_grid_sheets as GS
 from lib import plan_note_wraps as NW
 from lib import plan_open_rings as OR
+from lib import plan_pipe_lists as PL
 from lib import plan_pipe_names as PN
 from lib import plan_riser_look as RL
 from lib import plan_riser_sizes as RS
@@ -167,7 +168,7 @@ def of_a_sleeve_sheet(row: dict) -> bool:
 class _Mark:
     """One pipe or drain as one plan draws it."""
     __slots__ = ("floor", "page", "at", "sheet_at", "service", "group", "group_at", "tags", "ways", "rows", "kind", "sheet", "reg", "through_roof", "through", "size_text", "shared", "some",
-                 "aside", "aside_how", "unsure", "row", "named", "ids", "also", "own", "scupper", "left", "read_tag", "shown")
+                 "aside", "aside_how", "unsure", "row", "named", "ids", "also", "own", "scupper", "left", "read_tag", "shown", "list_tag")
 
     def __init__(self, **k):
         for n in self.__slots__:
@@ -1828,6 +1829,10 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
             for m in ms:
                 if m.rows and not m.tags and str(m.rows[0].get("plumbing_page_id")) == pid and m.rows[0].get("tag_at"):
                     m.read_tag = got.get(tuple(m.rows[0]["tag_at"]))
+    lists = PL.of(S.pipe_names)                          # a tag of several numbers is shown as it is printed, and matches no riser of another floor
+    for m in (m for ms in S.marks.values() for m in ms if m.rows and not m.tags and not m.read_tag) if lists else ():
+        x = lists.get((str(m.rows[0].get("plumbing_page_id")), tuple(m.rows[0].get("tag_at") or ())))
+        m.list_tag = PL.said(x) if x else None
     named, S.way_round, (S.alike, S.alike_words) = _shown_by_floors(S)
     S.alike_said = str((answers or {}).get("row_pattern") or "").lower()
     against = {k for k, ok in shown.items() if not ok and S.way_round.get(k) != "back"} | {k for k, w in S.way_round.items() if w == "no"}
@@ -1996,7 +2001,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         sleeves.append({"no": k, "id": x["id"], "shape": "round", "service": m.service or "one of " + ", ".join(m.left or m.group or ["the services in its note"]),
                         "service_basis": (m.shown[1] if m.shown and m.service else "the drain mark on the plan" if x["basis"] == "drain" else _basis(m) if m.service and m.rows and m.rows[0].get("pipe_systems") else
                                           "what the plan draws the pipe as" if m.service and not m.rows else "the note beside its tag" if m.service else "not known: the note names the row's services, not which pipe is which" if m.group else "not known: the drawing does not say"),
-                        "tag": "/".join(m.tags) or m.read_tag or None, "tag_unread": _tag_lost(m) and not m.read_tag, "at_pt": [round(x["at"][0], 2), round(x["at"][1], 2)], "pipe_size": dict(size, basis=size["riser"] if size.get("riser") and not size.get("on_plan") else ("the note whose arrow points at it" if m.rows and m.rows[0].get("end_note") else "the note beside its tag") if size["status"] == "printed" else None),
+                        "tag": "/".join(m.tags) or m.read_tag or None, "tag_unread": _tag_lost(m) and not m.read_tag and not m.list_tag, **({"tag_list": m.list_tag} if m.list_tag else {}), "at_pt": [round(x["at"][0], 2), round(x["at"][1], 2)], "pipe_size": dict(size, basis=size["riser"] if size.get("riser") and not size.get("on_plan") else ("the note whose arrow points at it" if m.rows and m.rows[0].get("end_note") else "the note beside its tag") if size["status"] == "printed" else None),
                         "hole": hole, "passes": {"status": "asked" if x["basis"] == "person" else "proven", "basis": x["basis"], "text": x["text"],
                                                   "from_above": floor, "from_below": below if q is not None else None},
                         "dims": dims, "dims_why": why, "tolerance_in": tol, "source": {"sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "below_sheet": q.sheet if q else None},
