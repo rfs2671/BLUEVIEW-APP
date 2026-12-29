@@ -481,6 +481,8 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
     from lib import plan_enclosed_names as _round
     unread, spaces = _round.settle(page, boxes, unread)
     left_ps = left_ps + spaces
+    from lib import plan_closets as _closets
+    rooms, unread, whose = _closets.settle(page, rooms, unread, {t.name for t in table})
     out += [unread_row(p, why) for p in unread]
     if figures is not None:
         figures += [{"box": b, "value": v, "end": end} for end, its in (
@@ -498,7 +500,11 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
                         "viewport": None, "why": why, "status": REFUSED, "diff_pct": None})
         else:
             paired.append(p)
-    return out + stated_rooms(boxes, why, table=table, labels=paired) + [left_row(p) for p in left_ps]
+    out += stated_rooms(boxes, why, table=table, labels=paired)
+    for r in out if whose else ():
+        if tuple(r["printed_box"]) in whose and r["name"].startswith("CLOSET OF "):
+            r["why"] = f"{r['why']}; {whose[tuple(r['printed_box'])]}"
+    return out + [left_row(p) for p in left_ps]
 
 
 # ── the figures a plan prints as "126SF" and the Light & Air table ─────────

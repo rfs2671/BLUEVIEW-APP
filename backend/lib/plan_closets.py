@@ -1,0 +1,238 @@
+"""WHOSE CLOSET IT IS: a closet belongs to the room its door opens toward, and its area is its own, never that room's.
+
+The door is one the app reads already (lib.plan_door_leaves: a leaf, its hinge, the swing drawn round it). Its leaf stands open on one
+side of the doorway: that side is where it opens. Every doorway read so is shut with a line, so a place is closed off by walls and doors,
+and two places are looked at:
+
+  the closet's own    exactly one door on it, whose every leaf stands outside it
+  the one outside     the names printed in it: exactly one, of a room
+
+A place with only a figure is a closet when all of that holds, it is no larger than one, is drawn to its printed area and prints no word
+of what it is ("HWH", "W/D").
+
+Anything else is no answer, with the reason: no door read, two doors, a door that slides or whose swing is not certain, one that swings
+in (a bath's, a machine room's), a place outside that is not closed, that prints no name, or two.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+from collections import namedtuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from lib import plan_enclosed_names as _round
+
+#: how far round the closet the drawing is looked at (inches), and how fine
+REACH_IN, STEP_IN = 260.0, 0.75
+#: a doorway's line is drawn this much longer at each end (inches): the frame stands between the hinge and the wall
+FRAME_IN = 3.0
+#: from a doorway's line to the closet through the wall it stands in (inches)
+WALL_IN = 14.0
+#: a door whose side is not certain is on the closet when it stands this near to it: a partition between them (inches)
+THIN_WALL_IN = 7.0
+#: an unnamed place larger than this is not taken for a closet (square feet): the smallest full bathroom is larger
+CLOSET_SF = 30.0
+#: ... nor one whose drawn size is not its printed area's
+SIZE_OFF = 0.25
+
+#: an open leaf stands at least this far off its doorway's line, and nothing of it further than this on the other side (inches)
+OPEN_IN, SIDE_IN = 6.0, 3.0
+
+log = logging.getLogger(__name__)
+#: words that say how large a place is, not what it is
+_UNIT = frozenset(("SF", "S.F", "SQ", "FT", "SQFT", "SQ.FT", "NET", "GROSS"))
+Answer = namedtuple("Answer", "room why likely")            # likely: the room to offer first in a question, or ""
+CLOSET_WORDS = frozenset("CL CLO CLOS CLOSET WIC W.I.C".split())
+
+
+def is_closet(name: str) -> bool:
+    ws = [w.strip("(),:#").rstrip(".") for w in str(name).upper().replace("WALK-IN", "").replace("WALK IN", "").split()]
+    ws = [w for w in ws if w and not w.isdigit()]
+    return bool(ws) and all(w in CLOSET_WORDS for w in ws)
+
+
+def _doorway(o: Dict[str, Any], ppi: float) -> Optional[tuple]:
+    """(one end of the doorway, the other, the way it opens, how far the open leaves reach), or None when any of it is not certain:
+    the doorway is the line between a pair's two hinges, or the one gap in the wall a single door's hinge stands at; every leaf stands
+    open on one side of it. A panel that slides stands in the wall's own line, on no side."""
+    if o["sliding"] or o.get("half") or o.get("mate") or o["kind"] not in (None, "uneven", "folding"):
+        return None
+    if o["n"] == 2 and o["hinges"] and o["kind"] != "folding":
+        ways = [tuple(o["hinges"])]
+    else:
+        ways = []
+        for p, q in o["doorways"]:
+            if o["kind"] is None and not (o["leaves"][0].get("hinge") and min(math.dist(o["leaves"][0]["hinge"], e) for e in (p, q)) <= 4.0 * ppi
+                                          and abs(math.dist(p, q) - o["leaves"][0]["len"]) <= 6.0 * ppi):
+                continue
+            if not any(max(min(math.dist(p, a), math.dist(p, b)), min(math.dist(q, a), math.dist(q, b))) <= 4.0 * ppi for a, b in ways):
+                ways.append((p, q))
+    if len(ways) != 1:
+        return None
+    (p, q), n = ways[0], math.dist(*ways[0])
+    if n < 1:
+        return None
+    nx, ny = -(q[1] - p[1]) / n, (q[0] - p[0]) / n
+    off = [(e[0] - p[0]) * nx + (e[1] - p[1]) * ny for lf in o["leaves"] for e in (lf["a"], lf["b"])]
+    if max(off) < -min(off):
+        nx, ny, off = -nx, -ny, [-v for v in off]
+    if max(off) < OPEN_IN * ppi or min(off) < -SIDE_IN * ppi:
+        return None
+    return p, q, (nx, ny), max(off)
+
+
+class Doors:
+    """The doors of one sheet, and its lines with every doorway shut."""
+
+    def __init__(self, page: Any, words: Sequence[tuple]):
+        from lib import plan_door_leaves as dl
+        self.words, self.shut, self.other = words, [], []
+        self.ppi = dl.page_scale(page, words) if getattr(page, "drawings", None) else None
+        self.drawings = page.drawings if self.ppi else []
+        found = dl.openings(page, words, self.ppi) if self.ppi else []
+        for o in found:
+            way = _doorway(o, self.ppi)
+            self.shut.append(way) if way else self.other.append(o["box"])
+        if self.shut:                                   # (a swing drawn for a leaf that was not read is a door all the same)
+            self.other += [o["box"] for o in dl.unread_doors(page, found, self.ppi, words)]
+        self.names = _round._names(words)
+
+
+def _sheet(d: Doors, at: Tuple[float, float]):
+    """(the places round `at` numbered, the corner, the cell)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy import ndimage
+    r, s = REACH_IN * d.ppi, STEP_IN * d.ppi
+    win = (at[0] - r, at[1] - r, at[0] + r, at[1] + r)
+    n = int(2 * r / s)
+    img = Image.new("1", (n, n), 0)
+    draw = ImageDraw.Draw(img)
+
+    def line(a, b):
+        draw.line([((a[0] - win[0]) / s, (a[1] - win[1]) / s), ((b[0] - win[0]) / s, (b[1] - win[1]) / s)], fill=1)
+    near = [w for w in d.words if w[1] < win[2] and w[3] > win[0] and w[2] < win[3] and w[4] > win[1]]
+    hs = sorted(w[4] - w[2] for w in near if w[5] == "ltr")
+    segs = _round._segments(d.drawings, win)
+    for x0, y0, x1, y1 in _round._without_dimensions(segs, near, hs[len(hs) // 2] if hs else 9.0):
+        line((x0, y0), (x1, y1))
+    for h, e, _way, _far in d.shut:
+        n_ = math.dist(h, e)
+        ux, uy = (e[0] - h[0]) / n_ * FRAME_IN * d.ppi, (e[1] - h[1]) / n_ * FRAME_IN * d.ppi
+        line((h[0] - ux, h[1] - uy), (e[0] + ux, e[1] + uy))
+    lab, _k = ndimage.label(~np.array(img, dtype=bool))
+    edge = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])))
+    return lab, (win[0], win[1]), s, edge
+
+
+def _cell(sheet, p) -> int:
+    lab, (x, y), s, _e = sheet
+    i, j = int((p[1] - y) / s), int((p[0] - x) / s)
+    return int(lab[i, j]) if 0 <= i < lab.shape[0] and 0 <= j < lab.shape[1] else 0
+
+
+def _numbered(g: tuple, words: Sequence[tuple]) -> str:
+    """The name with the number printed right after it: "BEDROOM" "2" is BEDROOM 2."""
+    last = g[1][-1]
+    h = last[4] - last[2]
+    n = next((w for w in words if w[5] == last[5] == "ltr" and re.fullmatch(r"\d{1,2}[A-Z]?", w[0]) and abs(w[4] - last[4]) <= 0.2 * h
+              and abs((w[4] - w[2]) - h) <= 0.2 * h and 0 <= w[1] - last[3] <= 0.8 * h), None)
+    unit = n and any(w[0].upper().startswith(("SF", "S.F", "SQ")) and abs(w[4] - n[4]) <= 0.2 * h and 0 <= w[1] - n[3] <= h for w in words)
+    return f"{g[0]} {n[0]}" if n and not unit else g[0]
+
+
+def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None) -> Answer:
+    """The room whose closet the place round `box` (a printed name or figure) is. `sf`: the printed area of one with no name."""
+    import numpy as np
+    from scipy import ndimage
+    if not d.ppi:
+        return Answer("", "the doors on this sheet could not be read", "")
+    sheet = _sheet(d, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2))
+    lab, (x, y), s, edge = sheet
+    on = lab[int((box[1] - y) / s):int((box[3] - y) / s) + 1, int((box[0] - x) / s):int((box[2] - x) / s) + 1]
+    own = set(np.unique(on)) - {0}
+    if not own or own & edge:
+        return Answer("", "the lines round it do not close it off", "")
+    mask = np.isin(lab, list(own))
+    off = ""
+    if sf is not None:
+        if sf > CLOSET_SF or any(_round._inside((mask, (x, y), s), [w]) for w in d.words
+                                 if len(re.findall("[A-Za-z]", w[0])) > 1 and w[0].upper().strip(".,:()0123456789") not in _UNIT):
+            return Answer("", "it prints what it is, or is larger than a closet", "")
+        drawn = ndimage.binary_fill_holes(mask).sum() * STEP_IN ** 2 / 144
+        off = "it is not drawn to its printed area" if abs(drawn - sf) > SIZE_OFF * sf else ""
+
+    big = {int(k) for k, c in enumerate(np.bincount(lab.ravel())) if k and c * STEP_IN ** 2 >= 144}      # (a wall's inside is no place)
+
+    def touches(p, n) -> bool:
+        """The first place met from the doorway's line that way is the closet."""
+        for k in np.arange(1.0, WALL_IN, STEP_IN):
+            c = _cell(sheet, (p[0] + n[0] * k * d.ppi, p[1] + n[1] * k * d.ppi))
+            if c in own or c in big:
+                return c in own
+        return False
+    mine = []
+    for h, e, n, far in d.shut:
+        at = [(h[0] + (e[0] - h[0]) * t, h[1] + (e[1] - h[1]) * t) for t in (0.3, 0.5, 0.7)]
+        sides = {way for way, m in (("out", (-n[0], -n[1])), ("in", n)) if any(touches(p, m) for p in at)}
+        if sides:
+            mine.append((h, e, n, far, sides))
+    pad = THIN_WALL_IN * d.ppi
+    for b in d.other:
+        i0, i1, j0, j1 = (max(0, int(v / s)) for v in (b[1] - pad - y, b[3] + pad - y, b[0] - pad - x, b[2] + pad - x))
+        if mask[i0:i1, j0:j1].any():
+            return Answer("", "a door on it slides, or its swing is not certain", "")
+    if len(mine) != 1:
+        return Answer("", "two doors open on it" if mine else "no door of it was read", "")
+    h, e, n, far, sides = mine[0]
+    if sides != {"out"}:
+        return Answer("", "its door swings into it", "")
+    outside = {_cell(sheet, (h[0] + (e[0] - h[0]) * t + n[0] * (far + k * d.ppi), h[1] + (e[1] - h[1]) * t + n[1] * (far + k * d.ppi)))
+               for k in np.arange(3.0, 9.0, STEP_IN) for t in (0.3, 0.5, 0.7)}                     # just past the open leaves
+    outside -= {0}
+    if not outside or outside & own:
+        return Answer("", "the place outside its door is not clear", "")
+    room = (np.isin(lab, list(outside)), (x, y), s)
+    there = [g for g in d.names if _round._inside(room, g[1])]
+    names = sorted({_numbered(g, d.words) for g in there})
+    rooms = [n for n in names if not is_closet(n) and not _round.is_no_room(n)]
+    likely = rooms[0] if len(rooms) == 1 else ""
+    if outside & edge:
+        return Answer("", "the room outside its door is not closed off", likely)
+    if len(names) != 1 or not likely or not all(g[2] for g in there):
+        return Answer("", "the room outside its door prints no name" if not names else "more than one name is printed outside its door", likely)
+    return Answer("" if off else likely, off, likely)
+
+
+def name_of(room: str) -> str:
+    return f"CLOSET OF {room}"
+
+
+def settle(page: Any, rooms: Sequence[Any], unread: Sequence[Any], listed: Sequence[str]) -> Tuple[List[Any], List[Any], Dict[tuple, str]]:
+    """(the rooms, still unread, {a closet's box: why it is that room's}) of a sheet's figures (lib.plan_areas.PrintedArea): a printed
+    closet, and a figure with no name in a place that is one, are called "CLOSET OF" the room. A name the apartment table lists too
+    stays as it is, because the two are paired by it."""
+    named = [p for p in rooms if is_closet(p.name) and p.name not in listed]
+    bare = [p for p in unread if p.value <= CLOSET_SF and p.unread.endswith("with no room name read beside it")]
+    if not named and not bare:
+        return list(rooms), list(unread), {}
+    try:
+        doors = Doors(page, page.directed_word_boxes)
+        got = {id(p): of_place(doors, p.box, None if p in named else p.value) for p in named + bare} if doors.shut else {}
+    except Exception:                                   # one more reading: without it every figure stays as it was
+        log.warning("whose closet it is could not be read", exc_info=True)
+        got = {}
+    said: Dict[tuple, str] = {}
+    found = []
+    for p in named + bare:
+        a = got.get(id(p))
+        if a and a.room:
+            p.name = name_of(a.room)
+            said[tuple(round(v, 1) for v in p.box)] = ("" if p in named else "no name is printed on it; ") + f"its door opens toward {a.room}"
+            if p in bare:
+                p.unread, p.near = "", ()
+                found.append(p)
+        elif a and a.likely and p in bare:
+            p.near = [name_of(a.likely), *p.near][:3]
+    return list(rooms) + found, [p for p in unread if not any(p is q for q in found)], said

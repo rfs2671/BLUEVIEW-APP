@@ -807,8 +807,9 @@ def area_group(name: str, unit: str = "") -> str:
     """The kind of room, from its printed name; a room of a named apartment is an apartment room."""
     if unit:
         return "Apartment rooms"
+    name = re.sub(r"^(closet) of .*", r"\1", str(name or ""), flags=re.I)      # (lib.plan_closets: a closet stays one, whosever it is)
     for g, rx in _AREA_RULES:
-        if rx.search(str(name or "")):
+        if rx.search(name):
             return g
     return "Other rooms"
 
