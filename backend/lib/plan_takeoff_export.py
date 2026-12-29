@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_areas as _areas
+from lib import plan_count_blocks
 from lib import plan_words as _W
 from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
@@ -486,8 +487,8 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
 def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tagged: int = 0) -> str:
     if _own_why(book, fam):
         return fam.why
-    if k in book.invariant:
-        return book.invariant[k]
+    if k in (against := plan_count_blocks.against(book, fam.name)):
+        return against[k]
     ref = [r for r in S._blocking_refusals(book) if S._row_floor(r) == k]
     if ref:
         return "a sheet on this floor could not be read: " + _refusal_text(ref, book.opening)
@@ -506,8 +507,8 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
         return "sheets that could carry these symbols could not be read: " + _refusal_text(ref, book.opening)
     if not book.refusals_complete:
         return "the refused sheets in hand do not match their census"
-    if book.invariant:
-        return "; ".join(dict.fromkeys(book.invariant.values()))
+    if against := plan_count_blocks.against(book, fam.name):
+        return "; ".join(dict.fromkeys(against.values()))
     if book.questions and book.reading is None:
         return ("a drawing-set question is open (which plans belong to the set): "
                 + ", ".join(sorted(book.questions.values())))
@@ -701,10 +702,10 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
     every line is per that set and says so, as a door or window line is.
     `skip(fam)`: a family this set gives no line for."""
     opening = book.opening
-    refused_k = S._refused_floors(book)
     for name, fam in sorted(book.families.items()):
         if skip is not None and skip(fam):
             continue
+        refused_k = S._refused_floors(book, fam)
         trade = trade_of(fam)
         phrase = _set_phrase(set_label, sets) if (opening or per_set) else ""
         # WHERE A MECHANICAL SYMBOL WAS PLACED is said on its floor line
@@ -784,7 +785,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
             n = S._building_count(book, fam, [tag])
             located = S._resolved_n(fam, [tag])
             if not n and not located and not fam.qty.get(tag) and not fam.why \
-                    and not S._building_refused(book):
+                    and not S._building_refused(book, fam):
                 continue                # a schedule type nothing names: no line at all
             why = None if n else _building_why(book, fam, [tag], located)
             _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,

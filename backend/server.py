@@ -77436,10 +77436,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
             for said in [n] + also.get(n, []):
                 for tags in plan_search.glyph_families_for(subject, {said: f.get("tags") or []}).values():
                     want[n] = tags
-        # and the schedules with a tag that ends in one of these: "HP-1" may be "PTHP-1" cut short (plan_search._cut_short)
+        # and the schedules with a tag that ends in one of these, or that one of these ends in: "HP-1" may be "PTHP-1" cut short
+        # (lib.plan_tag_ends), and is then one of the PTHP-1
         asked = {str(t) for tags in want.values() for t in tags}
         for n, f in fams.items():
-            if n not in want and any(str(x) != t and str(x).endswith(t) for x in f.get("tags") or [] for t in asked):
+            if n not in want and any(str(x) != t and (str(x).endswith(t) or t.endswith(str(x))) for x in f.get("tags") or [] for t in asked):
                 want[n] = f.get("tags") or []
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.

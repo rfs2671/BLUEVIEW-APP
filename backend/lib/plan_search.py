@@ -50,11 +50,13 @@ from typing import (Any, Collection, Dict, Iterable, List, NamedTuple,
                     Optional, Sequence, Tuple)
 
 from lib import plan_areas as _areas
+from lib import plan_count_blocks
 from lib import plan_dimensions as _dims
 from lib import plan_floor_once
 from lib import plan_floor_to_floor as _f2f
 from lib import plan_schedule_marks as _psm
 from lib import plan_sources as _PS
+from lib import plan_tag_ends
 from lib.plan_records import TIER_ORDER, column_role, tier_rank
 from lib.plan_text import SHEET_ID_RE
 from lib.plan_dates import local_day
@@ -2063,6 +2065,8 @@ class GlyphFamily(NamedTuple):
     again: Sequence[Dict[str, Any]] = ()
     #: tag -> (the longer tags it may be the end of, {page: sheet}): _cut_short
     cut: Dict[str, Tuple[List[str], Dict[str, str]]] = {}
+    #: tag -> (why another schedule's same mark leaves it without a number, the sheets): plan_count_blocks.shared_marks
+    shared: Dict[str, Tuple[str, set]] = {}
 
 
 class GlyphBook(NamedTuple):
@@ -2080,6 +2084,9 @@ class GlyphBook(NamedTuple):
     #: mechanical sheet there do not number what the sheet locates
     #: (_invariant, EMIT_VERSION 7).
     invariant: Dict[str, str] = {}
+    #: floor key -> which schedules each of those contradictions concerns
+    #: (plan_count_blocks.Concern); a floor not in it concerns them all.
+    concerns: Dict[str, List[plan_count_blocks.Concern]] = {}
     #: a book of door and window tags (opening_books): a lettered type is
     #: named only as "type X", and a tag or symbol that could not be read on
     #: a floor refuses that family's figures there and building-wide.
@@ -2137,6 +2144,8 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
     refusals_complete = refusals_complete and not _read_since(records)
 
     families: Dict[str, GlyphFamily] = {}
+    settled = plan_tag_ends.settle(rows)            # which tag stands where one is the end of another
+    lists = {n: {str(t) for c in cs for t in c.get("tags") or []} for n, cs in fam_c.items()}
     for name, cs in fam_c.items():
         cs = _plan_only_censuses(cs, row_tracks)
         if name in unread:
@@ -2146,6 +2155,9 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         located = [r for r in mine if not _is_refusal(r)]
         tags = list(c.get("tags") or [])
         why = None
+        equipment = c.get("plan_only") is None and c.get("scope") != OPENING
+        shared = plan_count_blocks.shared_marks(located, name, tags, lists) if equipment else {}
+        located = [r for r in located if r.get("label") not in shared or (r.get("payload") or {}).get("family") == name]
         if len(cs) != 1:
             why = "two censuses for one schedule"
         elif len(mine) != c.get("count"):
@@ -2164,10 +2176,12 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         po = c.get("plan_only") if isinstance(c.get("plan_only"), dict) else None
         if po is not None and why is None:
             why = _plan_only_why(mine, po)
+        if equipment:
+            located = plan_tag_ends.corrected(located, rows, name, tags, settled)
         located, again = _each_floor_once(located)
         families[name] = GlyphFamily(name, tags, located, why,
                                      dict(c.get("qty") or {}), po, again,
-                                     {} if po is not None or c.get("scope") == OPENING else _cut_short(tags, located, rows))
+                                     _cut_short(tags, [r for r in located if id(r) not in settled], rows) if equipment else {}, shared)
 
     levels: Dict[str, set] = {}
     titles: Dict[str, str] = {}
@@ -2385,12 +2399,17 @@ class GlyphBooks(NamedTuple):
     labels: Dict[Optional[str], str]        # how the render names each
 
 
-def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str], str]:
+def _invariant(rows: Sequence[Dict[str, Any]], named: Optional[Iterable[str]] = None,
+               concerns: Optional[Dict[Tuple[Optional[str], str], List[plan_count_blocks.Concern]]] = None
+               ) -> Dict[Tuple[Optional[str], str], str]:
     """{(track, floor key): why} for every floor where a track's located rows
     of a family on a mechanical sheet do not number what that sheet's sweep
     locates (payload.mech_count) - or where the sheet's rows disagree about
     that number. Rows that carry no mech_count (before EMIT_VERSION 7) are
-    not checked."""
+    not checked. A row two questions brought is one row. `concerns`, when
+    given, is filled with which schedules each contradiction concerns
+    (plan_count_blocks); `named`: the schedules in hand whole."""
+    seen_rows: set = set()
     want: Dict[Tuple[str, Any], set] = {}
     have: Dict[Tuple[Optional[str], str, Any], int] = {}
     on: Dict[str, set] = {}
@@ -2398,6 +2417,11 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
     for r in rows:
         p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         page, t = str(r.get("page_id")), _row_track(r)
+        if r.get("ordinal") is not None:
+            one = (page, t, r["ordinal"], p.get("family"), str(r.get("label")), str(p.get("label_at")))
+            if one in seen_rows:
+                continue
+            seen_rows.add(one)
         if p.get("kind") == "opening":
             # ONE SHEET THAT DRAWS TWO FLOORS is read as two plans ("A-101 [level 1]"): each has its own number of doors
             page = (page, str(r.get("sheet_number") or ""))
@@ -2421,6 +2445,10 @@ def _invariant(rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[Optional[str], str]
             why = (f"{fam}: {n} located on the {t or 'single'} track against "
                    f"{' / '.join(map(str, sorted(ns)))} on its mechanical sheet")
             out[(t, k)] = why
+            if concerns is not None:
+                proven = [f for (pg, f), m in want.items() if pg == page and m == {have.get((t, page, f), 0)}]
+                concerns.setdefault((t, k), []).append(plan_count_blocks.concern(
+                    why, fam, n, ns, proven, named is None or fam in named))
             log.warning("glyph two-track invariant: floor %s - %s", k, why)
     return out
 
@@ -2450,10 +2478,11 @@ def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
     # beside two it counts both, matches neither, and refuses - fail closed.
     tracks = sorted({_row_track(r) for r in rows} or {c.get("track") for c in censuses},
                     key=lambda t: (t != _FILED, str(t)))
-    inv = _invariant(rows)
+    who: Dict[Tuple[Optional[str], str], List[plan_count_blocks.Concern]] = {}
+    inv = _invariant(rows, {c.get("family") for c in censuses if c.get("kind") == "family"}, who)
     if len(tracks) <= 1:
         book = glyph_book(records)
-        book = book._replace(invariant={k: w for (_t, k), w in inv.items()})
+        book = book._replace(invariant={k: w for (_t, k), w in inv.items()}, concerns={k: c for (_t, k), c in who.items()})
         t = tracks[0] if tracks else None
         return GlyphBooks(book, {t: book}, {t: _track_label(t, rows)})
     per: Dict[Optional[str], GlyphBook] = {}
@@ -2461,7 +2490,8 @@ def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
         b = glyph_book([r for r in rows if _row_track(r) == t]
                        + [c for c in censuses if c.get("track") in (t, None)]
                        + _read_since(records))
-        per[t] = b._replace(invariant={k: w for (tt, k), w in inv.items() if tt == t})
+        per[t] = b._replace(invariant={k: w for (tt, k), w in inv.items() if tt == t},
+                            concerns={k: c for (tt, k), c in who.items() if tt == t})
     # EACH MECHANICAL SHEET'S ROWS FROM ONE TRACK: the filed where it has any
     on: Dict[str, set] = {}
     for r in rows:
@@ -2491,7 +2521,8 @@ def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
     totals = totals._replace(
         families=fams,
         refusals_complete=all(b.refusals_complete for b in per.values()),
-        invariant={k: w for (_t, k), w in inv.items()})
+        invariant={k: w for (_t, k), w in inv.items()},
+        concerns={k: [c for (_t, kk), cs in who.items() if kk == k for c in cs] for (_t, k) in who})
     return GlyphBooks(totals, per, {t: _track_label(t, rows) for t in tracks})
 
 
@@ -2520,21 +2551,22 @@ def _blocking(r: Dict[str, Any]) -> bool:
     return payload.get("role") not in ("architectural", "plan_only")
 
 
-def _refused_floors(book: GlyphBook) -> set:
+def _refused_floors(book: GlyphBook, fam: Optional[GlyphFamily] = None) -> set:
+    """the floors nothing is counted on, or with `fam` those that schedule is not counted on"""
     return ({k for k in (_row_floor(r) for r in book.refused if _blocking(r)) if k}
-            | set(book.invariant))
+            | set(plan_count_blocks.against(book, fam and fam.name)))
 
 
 def _blocking_refusals(book: GlyphBook) -> List[Dict[str, Any]]:
     return [r for r in book.refused if _blocking(r)]
 
 
-def _building_refused(book: GlyphBook) -> bool:
+def _building_refused(book: GlyphBook, fam: Optional[GlyphFamily] = None) -> bool:
     # THE SET IS NOT DECIDED (ruling 21): a book holding the rows of an open
     # drawing-set question states no building figure of its own - only its
     # readings do, where they agree (_agreed_values).
     return (bool(_blocking_refusals(book)) or not book.refusals_complete
-            or bool(book.invariant) or (bool(book.questions) and book.reading is None))
+            or bool(plan_count_blocks.against(book, fam and fam.name)) or (bool(book.questions) and book.reading is None))
 
 
 def _each_floor_once(located: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -2601,6 +2633,8 @@ def _not_once(fam: GlyphFamily, tags: Sequence[str]) -> Tuple[str, set]:
     """(why the building's sum of one of these tags is no count: a floor stands on two sheets of it, or it may be the end of a longer
     tag; the sheets), or ("", none)"""
     for t in tags:
+        if t in fam.shared:
+            return fam.shared[t]
         if t in fam.cut:
             longer, sheets = fam.cut[t]
             return (f"some of the {t} tags on {' and '.join(sorted(set(sheets.values())))} may be {' or '.join(longer)} with its first letters not read, "
@@ -2640,7 +2674,7 @@ def _resolved_n(fam: GlyphFamily, tags: Sequence[str]) -> int:
 
 def _floor_count(book: GlyphBook, fam: GlyphFamily, tags: Sequence[str],
                  k: str) -> Optional[int]:
-    if fam.why or k in _refused_floors(book):
+    if fam.why or k in _refused_floors(book, fam):
         return None
     if book.opening and any(_unread(r) and _row_floor(r) == k for r in fam.rows) and not _open(
             [r for r in fam.rows if _row_floor(r) == k], tags, "open"):
@@ -2728,7 +2762,7 @@ def _qty_in_clause(clause: str, book: GlyphBook) -> Tuple[set, set]:
             if n_t == 0:
                 if building and own_noun:
                     add.add(q)
-            elif not fam.why and not _building_refused(book) and (int(q) != n_t or _not_once(fam, [t])[0]):
+            elif not fam.why and not _building_refused(book, fam) and (int(q) != n_t or _not_once(fam, [t])[0]):
                 drop.add(q)
     return add, drop
 
@@ -2739,7 +2773,7 @@ def _unread(r: Dict[str, Any]) -> bool:
 
 def _building_count(book: GlyphBook, fam: GlyphFamily,
                     tags: Sequence[str]) -> Optional[int]:
-    if fam.why or _building_refused(book):
+    if fam.why or _building_refused(book, fam):
         return None
     if book.opening and any(_unread(r) for r in fam.rows) and not _open(fam.rows, tags, "open_any"):
         return None
@@ -2826,11 +2860,12 @@ def _apartment_count(book: GlyphBook, fam: GlyphFamily, tags: Sequence[str],
         return None
     total = 0
     for k in floors:
-        if fam.why or k in _refused_floors(book):
+        if fam.why or k in _refused_floors(book, fam):
             return None
         mine = _placed(book, fam, tags, k)
-        if mine is None:
-            return None
+        if mine is None or any(t in fam.shared or t in fam.cut and any(
+                r.get("label") == t and plan_floor_once._row_page(r) in fam.cut[t][1] for r in mine) for t in tags):
+            return None                 # (a tag there may be another one, or another schedule's)
         total += sum(1 for r in mine if r.get("unit") == u)
     return total
 
@@ -3220,7 +3255,7 @@ def _plan_only_count(book: GlyphBook, fam: GlyphFamily, tag: str) -> Optional[in
     the family is complete and no note's printed figure for the tag
     disagrees. A DISAGREEMENT WITHHOLDS BOTH (ruling 2026-10-26): the located
     count is not stated, and the printed figure lends nothing anywhere."""
-    if fam.why or _building_refused(book):
+    if fam.why or _building_refused(book, fam):
         return None
     n = sum(1 for r in fam.rows if r.get("label") == tag
             and r.get("glyph_status") == _tally.RESOLVED)
@@ -3333,7 +3368,7 @@ def _book_values(clause: str, book: GlyphBook, zero: bool = False) -> set:
                     v = _per_unit(book, fam, tags, k)
                     if v is not None:
                         out.add(str(v))
-            elif not _building_refused(book) and not fam.why:
+            elif not _building_refused(book, fam) and not fam.why:
                 per = [_per_unit(book, fam, tags, k)
                        for k in book.units if book.units.get(k)]
                 if per and None not in per and len(set(per)) == 1:
@@ -3453,7 +3488,6 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
     if not book.families:
         return ""
     two = len(books.tracks) > 1
-    refused_k = _refused_floors(book)
     lines = ["Located symbols (each found on the mechanical plan and named by "
              "its schedule's tag). State a figure only at the scope shown, and "
              "never add two schedules together:"]
@@ -3468,6 +3502,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
         if fam.plan_only is not None:
             lines += _render_plan_only(book, fam)
             continue
+        refused_k, against = _refused_floors(book, fam), plan_count_blocks.against(book, name)
         head = f"{name} ({', '.join(fam.tags)})"
         if fam.why:
             # NOTHING LOCATED, QTY PRINTED: THE QTY STANDS (ruling (a),
@@ -3490,7 +3525,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
             if k in refused_k:
                 why = "; ".join(sorted(({str((r.get("payload") or {}).get("refusal") or "")
                                          for r in book.refused if _row_floor(r) == k}
-                                        | ({book.invariant[k]} if k in book.invariant else set()))
+                                        | ({against[k]} if k in against else set()))
                                        - {""}))
                 lines.append(f"- {label}: not counted ({why})")
                 continue
@@ -3505,7 +3540,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
             line += (_tracks_apartment_text(books, name, k) if two
                      else _apartment_text(book, fam, k))
             lines.append(line)
-        if fam.why or _building_refused(book):
+        if fam.why or _building_refused(book, fam):
             lines.append(f"- Whole building: NOT AVAILABLE - "
                          f"{len(_blocking_refusals(book))} sheet(s) that can carry "
                          f"these symbols were not counted")
@@ -3854,7 +3889,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
     if (not fam.why and book.questions and book.reading is None
             and not _building_refused(_reading_book(book, frozenset()))):
         out.append(("building", _undecided_building(book, fam)))
-    elif fam.why or _building_refused(book) or (any(_unread(r) for r in fam.rows) and not _open(fam.rows, fam.tags, "open_any")):
+    elif fam.why or _building_refused(book, fam) or (any(_unread(r) for r in fam.rows) and not _open(fam.rows, fam.tags, "open_any")):
         why = (fam.why or (f"{len(_blocking_refusals(book))} plan(s) carrying these tags were "
                            f"not read" if _blocking_refusals(book) or not book.refusals_complete
                            or book.invariant else
@@ -3878,7 +3913,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
 def _reading_count(b: GlyphBook, fam: GlyphFamily, tags: Sequence[str]) -> Optional[int]:
     """One reading's building count - 0 included - or None when it cannot
     be counted (a page it counts was not read)."""
-    if fam.why or _building_refused(b) or any(_unread(r) for r in fam.rows) \
+    if fam.why or _building_refused(b, fam) or any(_unread(r) for r in fam.rows) \
             or _not_once(fam, tags)[0]:
         return None
     return _resolved_n(fam, tags)
@@ -4059,7 +4094,7 @@ def _render_plan_only(book: GlyphBook, fam: GlyphFamily) -> List[str]:
              if lvl is not None else " - for no floor, level or unit")
     lines = [f"{fam.name} ({tags}) - plan-only, {lab}. Named in the set by: {named}. "
              f"State each tag's figure on its own{where}; never one total of {fam.name.lower()}:"]
-    if _building_refused(book):
+    if _building_refused(book, fam):
         lines.append(f"- NOT AVAILABLE - {len(_blocking_refusals(book))} sheet(s) that can "
                      f"carry located symbols were not counted")
         return lines
