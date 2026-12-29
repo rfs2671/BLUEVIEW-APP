@@ -1378,7 +1378,16 @@ def _sentry_set_user_context(user: dict) -> None:
         pass
 
 
-app = FastAPI(title="Levelog API", version="2.0.0")
+# NO PUBLIC ROUTE MAP. /docs, /redoc and /openapi.json described every route,
+# the operator's included, to anyone who asked. API_DOCS=1 turns them on for a
+# local run; `app.openapi()` still works for tests.
+_API_DOCS = os.environ.get("API_DOCS") == "1"
+app = FastAPI(
+    title="Levelog API", version="2.0.0",
+    openapi_url="/openapi.json" if _API_DOCS else None,
+    docs_url="/docs" if _API_DOCS else None,
+    redoc_url="/redoc" if _API_DOCS else None,
+)
 
 ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "").split(",") if os.environ.get("ALLOWED_ORIGINS") else [
     "https://levelog.com",
@@ -1898,6 +1907,9 @@ class CountingCORSMiddleware(CORSMiddleware):
 # TEXT ANSWERS LEAVE COMPRESSED -- see lib/json_gzip.py. Registered here so it
 # sits just INSIDE CORS (which must stay outermost, see below) and outside
 # everything that writes a body.
+from lib.response_headers import ResponseHeadersMiddleware  # noqa: E402
+app.add_middleware(ResponseHeadersMiddleware, frame_origins=ALLOWED_ORIGINS)
+
 from lib.json_gzip import JsonGzipMiddleware  # noqa: E402
 app.add_middleware(JsonGzipMiddleware)
 
@@ -2029,9 +2041,62 @@ class RateLimiter:
 auth_rate_limiter = RateLimiter(max_requests=10, window_seconds=60)  # 10 req/min per IP
 checkin_rate_limiter = RateLimiter(max_requests=30, window_seconds=60)  # 30 req/min per IP — shift start bursts
 
+
+def visitor_ip(request) -> str:
+    """The address Railway's edge saw. `request.client.host` is the edge
+    itself, the same for everyone, so a limit on it was one limit shared by
+    all users. Read by the function the other limits use: on 2026-12-26 a new
+    forged X-Forwarded-For on every request did not get past the live limit,
+    so the edge writes that header itself.
+
+    A request that came through www.levelog.com (every gate tag does) carries
+    Vercel's address here, not the worker's: never limit a gate route on it."""
+    from lib.rate_limits import _client_ip
+    return _client_ip(request) if request else "unknown"
+
+
+# WRONG PASSWORDS PER ACCOUNT, whatever addresses they come from. Both windows
+# slide: 10 in 15 minutes, and 50 in a day so that waiting out the first one
+# is not a way to keep guessing. Unknown emails are counted the same way, so
+# the answer never says whether an account exists.
+#
+# An address that signed in to THIS account in the last 24 hours is not held to
+# them, or anyone could keep a customer out by guessing badly. It has its own
+# limit instead: somebody on the same wifi gets 30 wrong passwords an hour.
+LOGIN_FAILURES_MAX = 10
+login_failure_limiter = RateLimiter(max_requests=LOGIN_FAILURES_MAX, window_seconds=15 * 60)
+login_failure_day_limiter = RateLimiter(max_requests=50, window_seconds=24 * 3600)
+login_known_failure_limiter = RateLimiter(max_requests=30, window_seconds=3600)
+_LOGIN_KNOWN_MAX = 5000
+_LOGIN_KNOWN_SECONDS = 24 * 3600
+_login_known_addresses: "OrderedDict[tuple, float]" = OrderedDict()
+
+
+def _login_must_wait(account: str, ip: str) -> bool:
+    seen = _login_known_addresses.get((account, ip))
+    if seen is not None and _time.time() - seen < _LOGIN_KNOWN_SECONDS:
+        limits = [(login_known_failure_limiter, f"{account}|{ip}")]
+    else:
+        limits = [(login_failure_limiter, account), (login_failure_day_limiter, account)]
+    return any(lim.recent(key) >= lim.max_requests for lim, key in limits)
+
+
+def _login_failed(account: str, ip: str) -> None:
+    login_failure_limiter.is_allowed(account)
+    login_failure_day_limiter.is_allowed(account)
+    login_known_failure_limiter.is_allowed(f"{account}|{ip}")
+
+
+def _login_worked(account: str, ip: str) -> None:
+    _login_known_addresses[(account, ip)] = _time.time()
+    _login_known_addresses.move_to_end((account, ip))
+    while len(_login_known_addresses) > _LOGIN_KNOWN_MAX:
+        _login_known_addresses.popitem(last=False)
+
+
 async def check_auth_rate_limit(request: Request):
-    """Dependency: rate limit login/register by client IP."""
-    client_ip = request.client.host if request.client else "unknown"
+    """Dependency: rate limit login/register by the visitor's address."""
+    client_ip = visitor_ip(request)
     if not auth_rate_limiter.is_allowed(client_ip):
         raise HTTPException(status_code=429, detail="Too many requests. Try again later.")
 
@@ -7392,6 +7457,16 @@ def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
 
+import functools  # noqa: E402
+import secrets  # noqa: E402
+
+
+@functools.lru_cache(maxsize=1)
+def _no_account_hash() -> str:
+    """A hash of nobody's password."""
+    return hash_password(secrets.token_hex(16))
+
+
 # ── THE PASSWORD RULE, IN ONE PLACE ────────────────────────────────────────
 #
 # Eight characters, at least one letter and at least one digit. That is the
@@ -10400,10 +10475,20 @@ async def _login_company_choices(accounts, email) -> list:
 @api_router.post("/auth/login",
                  response_model=Union[TokenResponse, CompanyChoiceResponse])
 async def login(credentials: UserLogin, request: Request = None, _rate=Depends(check_auth_rate_limit)):
+    _account, _ip = _email_norm(credentials.email)[:254], visitor_ip(request)
+    if _login_must_wait(_account, _ip):
+        raise HTTPException(status_code=429, detail="Too many requests. Try again later.")
     # Regular users first: every live account with this email (one per
     # company), and the ones this password opens. See the block above.
-    matched = [u for u in await _accounts_for_login(credentials.email)
+    accounts = await _accounts_for_login(credentials.email)
+    if not accounts:
+        # The same work as a real check: otherwise a quick answer says that
+        # no account has this email.
+        verify_password(credentials.password, _no_account_hash())
+    matched = [u for u in accounts
                if verify_password(credentials.password, u.get("password", ""))]
+    if matched:
+        _login_worked(_account, _ip)
     if len(matched) == 1:
         user = matched[0]
         token = create_token(
@@ -10422,6 +10507,7 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
     # Try site device login (username matches email field in login)
     device = await db.site_devices.find_one({"username": credentials.email, "is_active": True})
     if device and verify_password(credentials.password, device.get("password", "")):
+        _login_worked(_account, _ip)
         # Update last login
         await db.site_devices.update_one(
             {"_id": device["_id"]},
@@ -10445,6 +10531,7 @@ async def login(credentials: UserLogin, request: Request = None, _rate=Depends(c
         )
         return TokenResponse(token=token)
     
+    _login_failed(_account, _ip)
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
 
@@ -20073,6 +20160,23 @@ def _osha_vision_max_edge() -> int:
     return v if v >= 512 else 1024
 
 
+# The gate page sends at most 1600 px wide, well under a megabyte.
+CARD_IMAGE_MAX_B64 = 12 * 1024 * 1024
+CARD_IMAGE_MAX_PIXELS = 25_000_000
+# Paid reads in 24 hours, per gate tag. Not per address: every gate reaches us
+# through one Vercel address. A request with no live tag shares one count with
+# all the others like it. Past the limit the worker types his card number.
+card_read_limiter = RateLimiter(max_requests=600, window_seconds=24 * 3600)
+
+
+async def _card_read_allowed(tag_id) -> bool:
+    tag = None
+    if isinstance(tag_id, str) and tag_id:
+        tag = await db.nfc_tags.find_one(
+            {"tag_id": tag_id, "status": "active", "is_deleted": {"$ne": True}})
+    return card_read_limiter.is_allowed(tag_id if tag else "")
+
+
 def _downscale_card_for_vision(image_b64: str) -> tuple:
     """(b64, content_type, meta) — the copy to send to the vision model.
 
@@ -20096,6 +20200,11 @@ def _downscale_card_for_vision(image_b64: str) -> tuple:
         meta["bytes_in"] = len(raw)
         img = Image.open(_io.BytesIO(raw))
         meta["size_in"] = list(img.size)
+        if img.size[0] * img.size[1] > CARD_IMAGE_MAX_PIXELS:
+            # Read from the header, before anything is decoded: a small file
+            # can declare a picture that fills the memory.
+            meta["reason"] = "too large"
+            return image_b64, None, meta
         max_edge = _osha_vision_max_edge()
         if max(img.size) <= max_edge:
             meta["reason"] = "already within bound"
@@ -20193,11 +20302,10 @@ async def upload_osha_card(file_data: dict, request: Request):
     Dropped outright rather than tuned, same as the register path: no per-worker
     limit and no raised threshold were substituted.
 
-    THE ABUSE CONCERN IS REAL AND IS NOT ADDRESSED HERE. This calls a paid
-    vision API and is public. A per-IP cap was simply the wrong instrument — it
-    priced a shared gate as a single abuser. If metering is wanted it belongs on
-    the device fingerprint the gate already collects, or as a global circuit
-    breaker on spend, neither of which can single out a busy turnstile.
+    THE ABUSE CONCERN IS ANSWERED BY A CEILING PER GATE TAG PER DAY
+    (`card_read_limiter`), far above a full shift's retakes, and by refusing a
+    picture whose header declares more than CARD_IMAGE_MAX_PIXELS. Past either,
+    the worker types his number: he is never stopped.
 
     Mirrors the httpx+Together shape the plan VQA path used before it was
     deleted. Input is a base64 image + content_type; output is the same
@@ -20220,8 +20328,11 @@ async def upload_osha_card(file_data: dict, request: Request):
     image_b64 = file_data.get("image")
     content_type = file_data.get("content_type", "image/jpeg")
 
-    if not image_b64:
+    if not image_b64 or not isinstance(image_b64, str):
         raise HTTPException(status_code=400, detail="No image provided")
+    if len(image_b64) > CARD_IMAGE_MAX_B64:
+        raise HTTPException(status_code=413, detail=_card_error_detail(
+            CARD_READ_FAILED, "That photo is too large. Enter your card number below."))
 
     # Strip data URL prefix if present
     if "," in image_b64:
@@ -20231,6 +20342,16 @@ async def upload_osha_card(file_data: dict, request: Request):
     # `_downscale_card_for_vision`: the browser's full frame is what the worker
     # record keeps; this is the copy the model reads.
     vision_b64, vision_ct, _scale = _downscale_card_for_vision(image_b64)
+    if _scale.get("reason") == "too large":
+        raise HTTPException(status_code=413, detail=_card_error_detail(
+            CARD_READ_FAILED, "That photo is too large. Enter your card number below."))
+    if not await _card_read_allowed(file_data.get("tag_id")):
+        logger.warning("[osha-ocr] daily read limit reached (tag=%s)",
+                       str(file_data.get("tag_id") or "")[:64])
+        raise HTTPException(status_code=503, detail=_card_error_detail(
+            CARD_READ_UNAVAILABLE,
+            "The card reader is unavailable right now. "
+            "Enter your card number below."))
     if _scale.get("resized"):
         logger.info(
             "[osha-ocr] downscaled %sx%s %s B -> %sx%s %s B (max_edge=%s)",
@@ -20252,9 +20373,7 @@ async def upload_osha_card(file_data: dict, request: Request):
     # only for workers who got PAST the card step), the Railway access log
     # (bounded by retention), or the provider's dashboard.
     #
-    # NO LIMIT IS ATTACHED. Nothing below refuses, alerts or thresholds. A
-    # ceiling reads a number and there is no number yet; this is the write that
-    # makes one, and it is the same write a ceiling would need.
+    # THIS WRITE REFUSES NOTHING. The ceiling is `card_read_limiter` above.
     #
     # BEFORE, because a call that errors after the provider has billed it is
     # still spend — and a provider outage arrives as a burst of exactly those.
@@ -22141,7 +22260,7 @@ async def register_and_checkin(data: dict, request: Request):
     # Parsed date (datetime), NOT the raw OCR string.
     sst_expiration = _sst_cert.get("expiration_date") if _sst_cert else None
     sst_card_number = (
-        (_sst_cert.get("card_number") if _sst_cert else None) or osha_number or None
+        (_sst_cert.get("card_number") if _sst_cert else None) or effective_osha_number or None
     )
     # Frozen snapshot mirrors validate's three-state verdict. `unknown` folds
     # in the old "unparseable"/"no-expiry" cases — a class or expiry we could
@@ -22536,17 +22655,46 @@ def _worker_signature_signed_at(worker) -> Optional[str]:
     return min(stamps) if stamps else None
 
 
+# Phone numbers asked at one gate tag that belong to nobody. Counted per TAG:
+# every gate's traffic arrives through one shared address (see visitor_ip).
+lookup_miss_limiter = RateLimiter(max_requests=100, window_seconds=600)
+TAGLESS_LOOKUP_UNTIL = datetime(2027, 1, 12, tzinfo=timezone.utc)
+
+
 @api_router.post("/checkin/lookup-worker")
 async def lookup_worker(data: dict):
-    """Public endpoint - check if worker exists by phone.
-    Used by returning workers to skip registration."""
+    """Public endpoint - check if worker exists by phone, AT A GATE.
+    Used by returning workers to skip registration.
+
+    The tag is required, as register-and-checkin requires it: without one,
+    anybody could ask from anywhere whether a phone number is a worker's."""
     phone = data.get("phone")
     if not phone:
         raise HTTPException(status_code=400, detail="Phone required")
-    
+    tag_id, gate_project = data.get("tag_id"), data.get("project_id")
+    gate = {"project_id": gate_project, "status": "active", "is_deleted": {"$ne": True}}
+    if tag_id is None and datetime.now(timezone.utc) < TAGLESS_LOOKUP_UNTIL:
+        # A page opened before the tag was sent. It still needs a real
+        # project's id, and shares that project's count of misses.
+        logger.warning("[checkin] lookup without a tag (project=%s)", str(gate_project)[:64])
+        tag_id = f"project:{gate_project}"
+    else:
+        gate["tag_id"] = tag_id
+    if not (isinstance(tag_id, str) and tag_id
+            and isinstance(gate_project, str) and gate_project
+            and await db.nfc_tags.find_one(gate)):
+        raise HTTPException(status_code=404, detail="Invalid check-in point")
+
     worker = await _worker_by_phone(phone, {"osha_card_image": 0})
-    
+
+    # SOMEBODY IS TRYING NUMBERS. A typed number is then answered as unknown,
+    # never refused: the man registers and is matched by phone there. A phone
+    # that has checked in before sends its worker id and is not affected.
+    if (lookup_miss_limiter.recent(tag_id) >= lookup_miss_limiter.max_requests
+            and str((worker or {}).get("_id")) != str(data.get("worker_id") or "")):
+        return {"found": False}
     if not worker:
+        lookup_miss_limiter.is_allowed(tag_id)  # records the miss
         return {"found": False}
 
     # Trade/company are PER PROJECT and are answered ONLY from the pairing
@@ -22582,9 +22730,10 @@ async def lookup_worker(data: dict):
     #     closed here is the safe direction: the cost is a repeated
     #     orientation, not a missing one.
     #
-    # osha_number stays the REAL value, deliberately — it is not a display
-    # field. checkin.html forwards it back into the register-and-checkin
-    # payload for returning workers (checkin.html:1142).
+    # The card number is NOT returned. The page only sent it back, and
+    # register-and-checkin reads the stored one when none is sent. The page is
+    # told the last four, to show the worker which card is on file.
+    _card_no = str(worker.get("osha_number") or "")
     _orientations = worker.get("safety_orientations") or []
     oriented_on_this_project = bool(project_id) and any(
         isinstance(o, dict) and str(o.get("project_id")) == str(project_id)
@@ -22629,7 +22778,7 @@ async def lookup_worker(data: dict):
         # What the returning screen prints; `trade` above is what it matches.
         "trade_label": _trade_label(pair["trade"]) if pair else None,
         "company": pair["company"] if pair else None,
-        "osha_number": worker.get("osha_number"),
+        "card_last4": _card_no[-4:] if len(_card_no) > 4 else None,
         "has_osha_card": bool(worker.get("osha_card_image")),
         "oriented_on_this_project": oriented_on_this_project,
         # A REQUEST, NOT A REFUSAL. True means the returning screen OFFERS a
@@ -24123,11 +24272,13 @@ async def create_checkin(checkin_data: CheckInCreate, current_user = Depends(get
 
 @api_router.post("/checkin")
 async def check_in_worker(checkin_data: CheckInCreate, request: Request = None):
-    """Public endpoint - allows workers to check in via NFC or manual.
-    Rate-limited and duplicate-protected since it doesn't require JWT."""
+    """Public endpoint - a worker checks in at a gate tag. The tag is required:
+    a worker id and a project id alone could write anybody's attendance."""
     client_ip = request.client.host if request and request.client else "unknown"
     if not checkin_rate_limiter.is_allowed(client_ip):
         raise HTTPException(status_code=429, detail="Too many check-in requests. Try again shortly.")
+    if not checkin_data.tag_id:
+        raise HTTPException(status_code=404, detail="Invalid check-in point")
     # Find worker
     worker = None
     if checkin_data.worker_id:
@@ -24140,12 +24291,9 @@ async def check_in_worker(checkin_data: CheckInCreate, request: Request = None):
     
     # Find project from tag or direct project_id
     project = None
-    if checkin_data.tag_id:
-        tag = await db.nfc_tags.find_one({"tag_id": checkin_data.tag_id, "status": "active", "is_deleted": {"$ne": True}})
-        if tag:
-            project = await db.projects.find_one({"_id": to_query_id(tag["project_id"]), "is_deleted": {"$ne": True}})
-    elif checkin_data.project_id:
-        project = await db.projects.find_one({"_id": to_query_id(checkin_data.project_id), "is_deleted": {"$ne": True}})
+    tag = await db.nfc_tags.find_one({"tag_id": checkin_data.tag_id, "status": "active", "is_deleted": {"$ne": True}})
+    if tag:
+        project = await db.projects.find_one({"_id": to_query_id(tag["project_id"]), "is_deleted": {"$ne": True}})
     
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -38201,6 +38349,13 @@ async def _probe_vision_model_at_boot():
 
 
 @api_router.get("/health")
+async def public_health():
+    """Up or not, for whoever asks. The findings are the operator's."""
+    body = await health_check()
+    return {"status": body["status"], "timestamp": body["timestamp"]}
+
+
+@api_router.get("/owner/health", dependencies=[Depends(require_operator_404)])
 async def health_check():
     """Up, and — separately — INDEX-COMPLETE.
 

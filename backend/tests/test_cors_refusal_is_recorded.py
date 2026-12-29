@@ -23,6 +23,7 @@ Run:  python -m pytest backend/tests/test_cors_refusal_is_recorded.py
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import unittest
@@ -165,14 +166,14 @@ class TheHealthPayloadSaysIt(Base):
     refused permission to talk to this server."""
 
     def test_clean_when_nothing_has_been_refused(self):
-        body = self.client.get("/api/health").json()
+        body = asyncio.run(server.health_check())
         self.assertTrue(body["cors"]["clean"])
         self.assertEqual(body["cors"]["refused_from_our_origins"], [])
         self.assertIn("X-Client-Version", body["cors"]["allow_headers"])
 
     def test_not_clean_and_named_once_our_origin_is_refused(self):
         self.preflight("x-not-allowed-anywhere")
-        body = self.client.get("/api/health").json()
+        body = asyncio.run(server.health_check())
         self.assertFalse(body["cors"]["clean"])
         self.assertIn("x-not-allowed-anywhere",
                       body["cors"]["refused_from_our_origins"])
@@ -182,12 +183,12 @@ class TheHealthPayloadSaysIt(Base):
         add a header to a list, so flipping `status` would take the API down
         for a condition a restart cannot fix."""
         self.preflight("x-not-allowed-anywhere")
-        body = self.client.get("/api/health").json()
+        body = asyncio.run(server.health_check())
         self.assertEqual(body["status"], "healthy")
 
     def test_a_scanner_is_visible_but_not_in_the_alerting_list(self):
         self.preflight("x-not-allowed-anywhere", origin=NOT_OURS)
-        body = self.client.get("/api/health").json()
+        body = asyncio.run(server.health_check())
         self.assertTrue(body["cors"]["clean"])
         self.assertIn("x-not-allowed-anywhere", body["cors"]["refused_any_origin"])
 

@@ -214,7 +214,7 @@ def _submit(db, body):
 def _lookup(db, body):
     with patch.object(server, "db", db):
         return TestClient(server.app).post(
-            "/api/checkin/lookup-worker", json=body,
+            "/api/checkin/lookup-worker", json={"tag_id": "t1", **body},
         )
 
 
@@ -501,7 +501,7 @@ def _post_checkin(db, project_id="projA"):
                          lambda *a, **k: _NO_CERT_GATE):
         return TestClient(server.app).post(
             "/api/checkin",
-            json={"worker_id": "w1", "project_id": project_id},
+            json={"worker_id": "w1", "project_id": project_id, "tag_id": "t1"},
         )
 
 
@@ -693,21 +693,19 @@ class LookupWorkerTest(unittest.TestCase):
         self.assertIsNone(body["company"])
 
     def test_a_request_with_no_project_gets_no_trade(self):
-        """checkin.html sends only { phone } today. With no project named
-        there is no pairing to read, so nothing is returned — the page
-        re-prompts instead of pre-filling another job's answer."""
+        """With no project named there is no gate to ask from: refused, and
+        no other job's answer is given away."""
         db = _mk_db(
             worker=dict(_WORKER, trade="Roofer"),
             pairs=[_pair("w1", "projA", "Carpenter", "Acme Co")],
         )
-        body = _lookup(db, {"phone": "5551234567"}).json()
-        self.assertIsNone(body["trade"])
-        self.assertIsNone(body["company"])
+        r = _lookup(db, {"phone": "5551234567"})
+        self.assertEqual(r.status_code, 404)
+        self.assertNotIn("Carpenter", r.text)
 
     def test_the_pii_fields_are_deliberately_unchanged(self):
-        """Only the trade source moved. name / osha_number / orientations
-        still come back exactly as before — the PII question on this
-        endpoint is a separate, pending decision."""
+        """The name still comes back, for the worker to recognise. The card
+        number does not (2026-12-26): only its last four."""
         db = _mk_db(worker=dict(
             _WORKER, osha_number="OSHA-9",
             safety_orientations=[{"project_id": "projA"}],
@@ -716,7 +714,8 @@ class LookupWorkerTest(unittest.TestCase):
             db, {"phone": "5551234567", "project_id": "projA"},
         ).json()
         self.assertEqual(body["name"], "Jane Worker")
-        self.assertEqual(body["osha_number"], "OSHA-9")
+        self.assertNotIn("osha_number", body)
+        self.assertEqual(body["card_last4"], "HA-9")
 
 
 # ── 8. the store helpers themselves ──────────────────────────────────────

@@ -1228,7 +1228,7 @@ function cropImage(dataUrl, box) {
       // trade + company. projectId is resolved above (path segment, the
       // ?project_id query param, or the tag's own /info) before any screen
       // is shown, so it is always populated by the time we get here.
-      lookup = await api('/checkin/lookup-worker', 'POST', { phone: savedPhone, project_id: projectId });
+      lookup = await api('/checkin/lookup-worker', 'POST', { phone: savedPhone, project_id: projectId, tag_id: tagId, worker_id: savedId });
     } catch (e) {
       lookupErr = e;
     }
@@ -1521,7 +1521,7 @@ async function lookupWorker() {
     // asked to pick again on a project he has already answered for. This
     // path is also what the phone-input Enter key runs (keydown handler
     // below calls lookupWorker()), so both entry points are covered here.
-    const res = await api('/checkin/lookup-worker', 'POST', { phone, project_id: projectId });
+    const res = await api('/checkin/lookup-worker', 'POST', { phone, project_id: projectId, tag_id: tagId });
     hideLoading();
     
     if (res.found) {
@@ -1664,11 +1664,11 @@ function startCardRescan() {
   document.getElementById('regName').value = returningWorker.name || '';
   document.getElementById('regPhone').value =
     formatPhoneDisplay(localStorage.getItem(LS_WORKER_PHONE) || '');
-  // NOT the expiry and NOT the class: those are the values in question. Only
-  // the card NUMBER is carried over, because re-typing a ten-character code off
-  // a worn card is how three of the four mis-cased numbers got recorded.
-  if (returningWorker.osha_number) {
-    document.getElementById('regCardNumber').value = returningWorker.osha_number;
+  // NOT the expiry and NOT the class: those are the values in question. The
+  // card number stays on the server, which keeps it when this field is left
+  // empty; the last four show him which card is on file.
+  if (returningWorker.card_last4) {
+    document.getElementById('regCardNumber').placeholder = '•••• ' + returningWorker.card_last4;
   }
 
   // The four dots describe a four-step registration. This is one step, so they
@@ -1688,6 +1688,7 @@ function startCardRescan() {
 // the off-roster reroute, both of which end the short path.
 function endCardRescan() {
   cardRescanOnly = false;
+  document.getElementById('regCardNumber').placeholder = t('cardNumberPlaceholder');
   document.getElementById('regSteps').classList.remove('hidden');
   document.getElementById('btnStep1Next').textContent = t('nextCompany');
 }
@@ -1793,7 +1794,7 @@ async function quickCheckIn() {
       phone: localStorage.getItem(LS_WORKER_PHONE),
       trade: returningWorker.trade,
       company: returningWorker.company,
-      osha_number: (_card && _card.osha_number) || returningWorker.osha_number,
+      osha_number: (_card && _card.osha_number) || undefined,
       osha_card_image: oshaImage || undefined,
       osha_data: (_card && _card.osha_data) || undefined,
       // FEATURE 2.10: the re-scan's own OCR telemetry, on the row it produced.
@@ -1899,6 +1900,8 @@ async function handleOshaPhoto(input) {
         // cached page that does not send it counts under "unknown" rather
         // than not at all. Nothing gates on this value.
         project_id: projectId || undefined,
+        // The gate's own daily count of paid reads.
+        tag_id: tagId || undefined,
       // THE ONLY CALL ON THIS PAGE WITH A DECLARED CEILING, because it is the
       // only one whose server budget is a known number. 75 s > 2 x 22 s.
       // See CARD_UPLOAD_TIMEOUT_MS.

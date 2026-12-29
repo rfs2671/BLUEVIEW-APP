@@ -408,11 +408,12 @@ class LookupWorkerAnswersTheCardQuestionTest(unittest.TestCase):
     def _lookup(self, worker):
         db = _FakeDb()
         db._c["workers"] = _CannedCollection(worker)
+        db._c["nfc_tags"] = _CannedCollection({"tag_id": "t1"})
         db._c[server.WORKER_PROJECT_TRADES_COLLECTION] = _CannedCollection(None)
         with patch.object(server, "db", db):
             return TestClient(server.app).post(
                 "/api/checkin/lookup-worker",
-                json={"phone": _PHONE, "project_id": "projA"},
+                json={"phone": _PHONE, "project_id": "projA", "tag_id": "t1"},
             )
 
     def test_a_flagged_worker_is_told_to_scan(self):

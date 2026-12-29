@@ -29,6 +29,15 @@
   ],
   "headers": [
     {
+      "source": "/((?!api/|checkin/|a/).*)",
+      "headers": [
+        { "key": "Content-Security-Policy", "value": "frame-ancestors 'self'; base-uri 'self'" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()" }
+      ]
+    },
+    {
       "source": "/_expo/static/(.*)",
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
     },
@@ -49,6 +58,10 @@
     {
       "source": "/a/:annotation_id",
       "destination": "https://api.levelog.com/a/:annotation_id"
+    },
+    {
+      "source": "/.well-known/security.txt",
+      "destination": "/security.txt"
     },
     {
       "source": "/support",

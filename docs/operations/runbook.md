@@ -411,7 +411,7 @@ or the index-creation block.
 ### Step 5.3 — Post-deploy smoke
 
 After Railway reports green:
-- Hit `https://api.levelog.com/api/health` — should return `{"status": "ok"}`.
+- Hit `https://api.levelog.com/api/health` — should return `"status": "healthy"`. The findings behind it (indexes, vision model, refused preflights) are at `/api/owner/health`, for the signed-in platform operator.
 - Log in to www.levelog.com with a test account. Confirm dashboard
   loads, activity feed loads, settings page loads.
 - Check `notification_log` for any entries with
