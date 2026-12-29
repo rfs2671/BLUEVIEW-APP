@@ -232,14 +232,14 @@ def _diagram_risers(diagrams: Sequence[dict]) -> Tuple[Dict[tuple, List[dict]], 
     return out, lost
 
 
-def _stands(diagrams: Sequence[dict]) -> Dict[str, List[Tuple[str, List[str]]]]:
-    """{number: [(sheet, the floors of the diagram)]} where a number stands on a diagram and no pipe there could be tied to it."""
-    out: Dict[str, List[Tuple[str, List[str]]]] = defaultdict(list)
+def _stands(diagrams: Sequence[dict]) -> Dict[str, List[Tuple[str, List[str], List[str]]]]:
+    """{number: [(sheet, the floors of the diagram, the services it draws)]} where a number stands on a diagram and no pipe there could be tied to it."""
+    out: Dict[str, List[Tuple[str, List[str], List[str]]]] = defaultdict(list)
     for r in diagrams or ():
         for d in r.get("diagrams") or ():
             for q in d.get("risers") or ():
                 if not q.get("service"):
-                    out[str(q.get("tag"))].append((str(r.get("sheet")), list(d.get("floors") or ())))
+                    out[str(q.get("tag"))].append((str(r.get("sheet")), list(d.get("floors") or ()), list(d.get("services") or ())))
     return dict(out)
 
 
@@ -443,7 +443,7 @@ def _ends_fit(a: Riser, b: Riser, n: Dict[str, int]) -> bool:
 def explained(got: Dict[str, Any], service: str) -> set:
     """{(number, "low" | "high")}: the ends of this service's risers that the drawings already lead on, so that they are the end of no other number:
       - the riser runs together with others there, into a number that holds its own (S-14 and S-16 into S 14,16; V-25 into V-24-25);
-      - its own number stands on another riser sheet, on the floors beyond that end."""
+      - its own number stands on another riser sheet of this service, on the floors beyond that end."""
     from lib.plan_sleeve_places import _names as names
     n = {f: i for i, f in enumerate(got["under"])}
     mine = [r for r in got["risers"] if r.service == service and r.reach]
@@ -467,9 +467,9 @@ def explained(got: Dict[str, Any], service: str) -> set:
             to_low, to_high = (min(abs(x - end) for x in at) for end in (low, high))
             if min(to_low, to_high) <= 1 and to_low != to_high:
                 out.add((r.tag, "low" if to_low < to_high else "high"))
-        for sheet, floors in got.get("stands", {}).get(r.tag, ()):
+        for sheet, floors, services in got.get("stands", {}).get(r.tag, ()):
             at = [n[f] for f in floors if f in n]
-            if sheet in r.diagram_sheets or not at:
+            if service not in services or sheet in r.diagram_sheets or not at:             # (P-2 of the sanitary diagram is no storm pipe)
                 continue
             if min(at) < low <= max(at) + 1:
                 out.add((r.tag, "low"))

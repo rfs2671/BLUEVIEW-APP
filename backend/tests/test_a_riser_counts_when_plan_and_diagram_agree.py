@@ -205,6 +205,8 @@ class OnePipeUnderTwoNumbers(unittest.TestCase):
             dg[1]["diagrams"][0]["floors"] = floors
             _g, items, _left, look = said(rows, dg, tens())
             self.assertNotIn("may be", items[STORM].checked_text + look, tag)
+            dg[1]["diagrams"][0]["services"] = ["sanitary"]           # the same number on a diagram of another service explains nothing
+            self.assertIn("P-B may be P-2", said(rows, dg, tens())[1][STORM].checked_text, tag)
 
     def test_another_service_is_another_pipe(self):
         rows, dg = self.two()
