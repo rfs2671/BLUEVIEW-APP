@@ -50,6 +50,7 @@ from typing import (Any, Collection, Dict, Iterable, List, NamedTuple,
                     Optional, Sequence, Tuple)
 
 from lib import plan_areas as _areas
+from lib import plan_chat_counts
 from lib import plan_count_blocks
 from lib import plan_dimensions as _dims
 from lib import plan_floor_once
@@ -5405,6 +5406,9 @@ def answer_is_grounded(text: str, records: Sequence[Dict[str, Any]],
     #
     # Without level evidence, or without such a clause, nothing changes.
     """
+    if any(plan_chat_counts.is_one(r) for r in records or ()):          # the take-off's own sentences, word for word
+        text = plan_chat_counts.without(text, records)
+        records = [r for r in records if not plan_chat_counts.is_one(r)]
     if not _has_level_evidence(records):
         return _answer_is_grounded(text, records, intent, aliases, sources, families, families_unread)
     kinds = _level_kinds(text, _citation_texts(records))
@@ -5648,6 +5652,8 @@ def render_records(records: Sequence[Dict[str, Any]], subject: str = "",
     # FINDS — that is what #568 kept it for — but it is never the reason a
     # reader is shown something as an answer.
     """
+    if any(plan_chat_counts.is_one(r) for r in records or ()):          # what the take-off says of the mark is the answer
+        return plan_chat_counts.fallback(records)
     terms = search_terms(subject)
     # An area row is shown through its check (render_area_evidence), never
     # as a quote: its quote is a printed figure the check may withhold.
