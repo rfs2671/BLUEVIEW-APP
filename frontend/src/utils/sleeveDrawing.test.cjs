@@ -81,9 +81,19 @@ ok(/title="Sleeve drawing"/.test(screen) && /<SleeveDrawing /.test(screen) && /r
 const api = read('src/utils/api.js');
 for (const m of ['sleeves:', 'sleeveFloor:', 'sleevePicture:', 'sleeveRule:', 'sleeveAnswer:']) ok(api.includes(m), `api has ${m}`);
 
+// ── the pipes of a riser that stand too near one another ──
+const SPR = (o, rule) => ({ rule: rule || {}, spread: { on: false, gap_in: 2, risers: 19, floors: 6, sleeves: 48, left: 8, ...o } });
+const box = (d) => (S.spreadBox ? S.spreadBox(d) : { title: '', text: '', button: '' });
+ok(S.spreadBox && box({}) === null && box(SPR({ risers: 0 })) === null && box(SPR({}, { needed: true })) === null, 'nothing too close, or no hole size picked yet: no box about it');
+ok(box(SPR({})).button === 'Show a suggested spread' && box(SPR({})).on === false && /2 inches between the holes, at 11 of them/.test(box(SPR({})).text) && /not what the plans say/.test(box(SPR({})).text), 'off: the button, the gap, how many it can move, and that it is not what the plans say');
+ok(box(SPR({ on: true })).title === 'SUGGESTED, NOT ON THE PLANS' && /48 sleeves are moved/.test(box(SPR({ on: true })).text) && /8 risers are left as the plans draw them/.test(box(SPR({ on: true })).text) && /engineer still decides/.test(box(SPR({ on: true })).text) && /^Go back/.test(box(SPR({ on: true })).button), 'on: the mark, how many moved, how many did not fit, and the way back');
+ok(box(SPR({ sleeves: 0, left: 19 })).button === '' && /cannot show them moved apart yet/.test(box(SPR({ sleeves: 0, left: 19 })).text), 'when none can be moved there is no button that does nothing');
+ok(/spreadBox\(data\)/.test(read('src/components/SleeveDrawing.jsx')) && /sleeveSpread\(projectId, on, set\)/.test(read('src/components/SleeveDrawing.jsx')) && /suggested, not on the plans/.test(read('src/components/SleeveDrawing.jsx')) && /sleeve-drawings\/spread/.test(read('src/utils/api.js')), 'the screen has the box, saves for the set that is open, and the list says which places are suggested');
+
 // ── two taps within a second ──
 const SRC = read('src/components/SleeveDrawing.jsx');
 ok(!/view="(ends|yes_no)"[^/]*rev=\{rev\}/.test(SRC) && (SRC.match(/view="(ends|yes_no)"[^/]*rev=\{one\.rev\}/g) || []).length === 2, 'the picture of a question is asked for with the questions it belongs to, never right after an answer');
+ok(/q\.picture === 'riser' \? <FloorPicture[^>]*view="riser"[^>]*rev=\{one\.rev\}/.test(SRC), 'a question about a size on a riser diagram has the picture of that place, fetched with the question');
 ok(/const asks = .*stillAsked\(/.test(SRC), 'a question that was answered is not asked again while its answer is saved');
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (f) => { for (let k = 0; k < 600 && !f(); k++) await wait(5); };

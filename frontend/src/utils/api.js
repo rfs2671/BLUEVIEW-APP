@@ -2275,7 +2275,7 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
     return response.data;
   },
-  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no'. { image: 'data:image/png;base64,...', width, height, pages, title }
+  // view: 'plan' | 'sheet' (with page) | 'ends' | 'yes_no' | 'riser' (the size a question asks about, on its riser diagram). { image: 'data:image/png;base64,...', width, height, pages, title }
   sleevePicture: async (projectId, floor, { set, view = 'plan', page = 1, large = false } = {}) => {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/picture`,
       { params: { view, page, large, ...(set ? { set } : {}) }, timeout: 120000 });
@@ -2284,6 +2284,11 @@ export const planToolsAPI = {
   // how many inches larger than the pipe the hole is, for the whole job; null = back to the drawings' own rule
   sleeveRule: async (projectId, addIn) => {
     const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/rule`, { add_in: addIn });
+    return response.data;
+  },
+  // the suggested spread of riser pipes that stand too near one another, shown (true) or not; the plans' own places are what is shown first
+  sleeveSpread: async (projectId, on, set) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/spread`, { on }, { params: set ? { set } : {}, timeout: 60000 });
     return response.data;
   },
   // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)

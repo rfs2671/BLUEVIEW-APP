@@ -22,6 +22,7 @@ from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_place_text as T
+from lib import plan_sleeve_spread as SP
 from lib import plan_sleeve_titles as N
 from lib import plan_sleeve_under as U
 from lib.plan_sleeve_pdf import Page, width, wrap, write
@@ -1023,6 +1024,10 @@ def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
     O.papers(page, notes)
     # every mark, the large ones first: a duct's hole does not hide the pipe or the outlet that stands in it
     marks = [(5.2, lambda n=n: _unread_mark(page, *plan.at(n["at_pt"]))) for n in plan.doc["not_placed"] if n.get("mark") and n.get("at_pt")] + O.marks(page, plan)
+    for s in by_no.values():                               # under the holes: where the plan draws a pipe that a suggested spread moved
+        if s.get("moved"):
+            page.line([plan.at(s["plan_at_pt"]), plan.at(s["at_pt"])], GREY, 0.6)
+            page.circle(*plan.at(s["plan_at_pt"]), _radius_pt(s, plan.ppi), None, GREY, 0.6, (1.6, 1.2))
     marks += [(_radius_pt(s, plan.ppi), lambda s=s: _marker(page, s, *plan.at(s["at_pt"]), plan.ppi)) for s in by_no.values()]
     for _r, draw in sorted(marks, key=lambda m: -m[0]):
         draw()
@@ -1073,6 +1078,8 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
         mark(dict(base, trouble=[1]), "Red: the engineer must decide. The number in the triangle is the line of the list.")
         if any(E.only_side_by_side(s) for s in doc["sleeves"]):
             mark(dict(base, trouble=[1], side_by_side=True), "Its own colour and a triangle: only how far apart the pipes of its riser go is to decide.")
+    if SP.done(doc):
+        mark(None, f"Grey broken ring: where the plan draws the pipe. The hole a grey line runs to is {SP.MARK}", lambda page, x, y: (page.circle(x - 5, y, 4.5, None, GREY, 0.7, (1.6, 1.2)), page.line([(x - 5, y), (x + 8, y)], GREY, 0.7)))
     if any(not s["hole"].get("d_in") and s["pipe_size"].get("inches") for s in doc["sleeves"]):
         mark(dict(base, hole={}), "Broken ring: the hole's size is to confirm. The ring is the size of the pipe, not of the hole.")
     if any(not s["pipe_size"].get("inches") for s in doc["sleeves"]):
@@ -1158,6 +1165,7 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
     g = doc["grids"]
     joists = bool(doc.get("joists"))
     out = ["This drawing was made by a program from the sheets listed here. The engineer and each trade must review it before any use."]
+    out += SP.words(doc)
     if g["status"] == "proven" and _all(doc):
         what = (f"X and Y are the structural engineer's own, measured from the zero point he prints on {g['source_sheet']}" if g.get("datum")
                 else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the {'distance printed between them' if g.get('checks') else 'coordinates they are named by'}")
@@ -1326,11 +1334,21 @@ def _sources(doc: dict, w: float, f: float) -> _Block:
 
 SCHEDULE = (("No.", 27), ("Service", 80), ("Riser", 50), ("Pipe", 50), ("Hole", 50), ("Across the plan", 100), ("Up the plan", 100), ("Known from", 66), ("Decide", 46))
 SCHEDULE_W = float(sum(c[1] for c in SCHEDULE))
+#: the last column of a schedule with a suggested spread
+MOVED = ("From the plan", 78)
+
+
+def _columns(doc: dict) -> Tuple[Tuple[str, int], ...]:
+    return SCHEDULE + ((MOVED,) if SP.done(doc) else ())
+
+
+def _schedule_w(doc: dict) -> float:
+    return float(sum(c[1] for c in _columns(doc)))
 
 
 def _schedule(doc: dict, w: float, f: float) -> _Block:
     datum = doc["grids"].get("datum")
-    cols = [(n, cw * w / SCHEDULE_W) for n, cw in SCHEDULE]
+    cols = [(n, cw * w / _schedule_w(doc)) for n, cw in _columns(doc)]
     lead = f + 1.6
 
     def head(page, x, y, _w):
@@ -1338,11 +1356,15 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
         for name, cw in cols:
             page.text(x + 3, y + f, name, f, INK, bold=True)
             x += cw
+        if SP.done(doc):
+            page.text(x - 3, y + f + 4 + lead, f"The places of the pipes said to be moved are {SP.MARK}", f, RED, bold=True, anchor="end")
     rows = []
     for s in doc["sleeves"]:
         dims = s.get("dims") or {}
         cells = [str(s["no"]), service_short(s["service"]), riser_words(s), pipe_words(s), hole_words(s), dim_words(dims.get("x"), s["tolerance_in"], datum) or "-",
                  dim_words(dims.get("y"), s["tolerance_in"], datum) or "-", KNOWN.get(s["passes"]["basis"], s["passes"]["basis"]) + (" (?)" if s.get("doubt") else ""), ", ".join(str(n) for n in s["trouble"])]
+        if len(cols) > len(SCHEDULE):
+            cells.append(f"moved {s['moved']['text']}" if s.get("moved") else "as drawn")
         lines = [wrap(c, f, cw - 5) or [""] for c, (_n, cw) in zip(cells, cols)]
         h = 3.8 + lead * max(len(ln) for ln in lines)
 
@@ -1351,13 +1373,13 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
             for j, (ln, (_n, cw)) in enumerate(zip(lines, cols)):
                 for k, t in enumerate(ln):
                     warn = j in (3, 4) and s_unsized(s, j)
-                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and is_red(s)) else INK, bold=j == 0)
+                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or j == 9 and s.get("moved") or warn or (j == 0 and is_red(s)) else INK, bold=j == 0)
                 x += cw
             page.line([(x0, y + h), (x0 + w, y + h)], PALE, 0.4)
         rows.append((h, ink))
     if not rows:
         return _Block("SLEEVE SCHEDULE", _para("No sleeve is drawn on this floor. " + (doc.get("reason") or ""), w, f))
-    return _Block(f"SLEEVE SCHEDULE   {count_words(doc)}", rows, (f + 5.5, head))
+    return _Block(f"SLEEVE SCHEDULE   {count_words(doc)}", rows, (f + 5.5 + (lead + 2 if SP.done(doc) else 0), head))
 
 
 def count_words(doc: dict, where: str = "") -> str:
@@ -1435,7 +1457,11 @@ def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = Tr
     w, h = page.w, page.h
     page.rect(EDGE, EDGE, w - EDGE, h - EDGE, None, INK, 2.2)
     page.rect(EDGE, EDGE, w - EDGE, EDGE + BAND, RED)
-    page.text((w) / 2, EDGE + 24, DRAFT, 20, PAPER, bold=True, anchor="middle")
+    if SP.done(doc):
+        page.text(w / 2, EDGE + 16, DRAFT, 15, PAPER, bold=True, anchor="middle")
+        page.text(w / 2, EDGE + 30, f"SUGGESTED SPREAD, {SP.MARK.split(', ')[1]}", 12, PAPER, bold=True, anchor="middle")
+    else:
+        page.text((w) / 2, EDGE + 24, DRAFT, 20, PAPER, bold=True, anchor="middle")
     page.text(EDGE + 14, EDGE + 22, "Do not build from this sheet", 11, PAPER, bold=True)
     x = w - EDGE - STRIP
     page.line([(x, EDGE + BAND), (x, h - EDGE)], INK, 1.6)
@@ -1452,6 +1478,8 @@ def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = Tr
     y += 60
     page.line([(x, y), (w - EDGE, y)], INK, 0.8)
     page.text(x + 10, y + 12, "SLEEVE SHOP DRAWING", 8, GREY, bold=True)
+    if SP.done(doc):
+        page.text(w - EDGE - 10, y + 12, f"RISER PIPES SPREAD: {SP.MARK}", 8, RED, bold=True, anchor="end")
     page.text(x + 10, y + 32, sheet_title, 17, INK, bold=True)
     y += 42
     page.line([(x, y), (w - EDGE, y)], INK, 0.8)
@@ -1536,7 +1564,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         notes = annotate(plan, taken)
         _draw_notes(first, plan, notes)
         plan.names(first, taken)
-        _plan_title(first, plan, left + 26, y0 + bh + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   {all_words(doc, ' through the ' + doc['floor']['slab'])}, seen from above", measured(doc))
+        _plan_title(first, plan, left + 26, y0 + bh + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   {all_words(doc, ' through the ' + doc['floor']['slab'])}, seen from above{'. Riser pipes spread: ' + SP.MARK if SP.done(doc) else ''}", measured(doc))
         below = y0 + bh + AROUND + 52
     else:
         first.text(left + 26, top + 60, f"NO SLEEVE PLAN OF THE {doc['floor']['label'].upper()} CAN BE DRAWN", 20, RED, bold=True)
@@ -1554,7 +1582,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
 
     @lru_cache(None)
     def lists(f):
-        cw = SCHEDULE_W * f / 8.4
+        cw = _schedule_w(doc) * f / 8.4
         d = DS.blocks(doc, cw, f)
         o = O.blocks(doc, cw, f)
         return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _riser_sizes(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]

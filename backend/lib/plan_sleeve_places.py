@@ -27,6 +27,7 @@ from lib import plan_grid_sheets as GS
 from lib import plan_note_wraps as NW
 from lib import plan_open_rings as OR
 from lib import plan_pipe_names as PN
+from lib import plan_riser_look as RL
 from lib import plan_riser_sizes as RS
 from lib import plan_sheet_kind as K
 from lib import plan_sleeve_engineer as E
@@ -1917,6 +1918,22 @@ def _said_of_openings(S: _Set, floor: str) -> List[Dict[str, str]]:
     return out
 
 
+def dims_at(at: Sequence[float], grid: dict, ppi: float) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Optional[str]]:
+    """(the dimensions of a place from the proven grid lines or the engineer's zero point, why there are none)"""
+    if grid["datum"]:
+        dims = G.to_datum(at, grid["datum"]["at_pt"], grid["datum"]["y_up"], ppi)
+        for k, d in dims.items():
+            neg = d["side"] in (("left",) if k == "x" else ("below",) if grid["datum"]["y_up"] else ("above",))
+            d["text"] = f"{d['grid']} {'-' if neg else ''}{feet(d['distance_in'])}"
+        return dims, None
+    if grid["status"] != "proven":
+        return None, grid["why"]
+    dims = G.to_grid(at, grid, ppi)
+    for d in (dims or {}).values():
+        d["text"] = f"{feet(d['distance_in'])} {d['side']}{' of' if d['side'] in ('left', 'right') else ''} {d['grid']}"
+    return dims, None if dims else G.why_none(at, grid)
+
+
 def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_sizes: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
     frame = S.page_of.get(floor)
     a = S.pages.get(frame) or {}
@@ -1964,19 +1981,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         tol = _up_eighth(math.sqrt(sum(v * v for v in parts)))
         tols.append((parts, tol))
         size = _by_riser(S, m, q, floor, _size(m, q, floor), rule)
-        dims, why = None, None
-        if grid["datum"]:
-            dims = G.to_datum(x["at"], grid["datum"]["at_pt"], grid["datum"]["y_up"], ppi)
-            for k_, d in dims.items():
-                neg = d["side"] in (("left",) if k_ == "x" else ("below",) if grid["datum"]["y_up"] else ("above",))
-                d["text"] = f"{d['grid']} {'-' if neg else ''}{feet(d['distance_in'])}"
-        elif grid["status"] == "proven":
-            dims = G.to_grid(x["at"], grid, ppi)
-            why = None if dims else G.why_none(x["at"], grid)
-            for d in (dims or {}).values():
-                d["text"] = f"{feet(d['distance_in'])} {d['side']}{' of' if d['side'] in ('left', 'right') else ''} {d['grid']}"
-        else:
-            why = grid["why"]
+        dims, why = dims_at(x["at"], grid, ppi)
         doubt = _doubts(m, q, x)
         gone = next((t for sheet, areas in void or () for t in [OF.said(x["at"], areas, sheet, ppi)] if t), None)
         apart = f"the plan of the floor below draws this riser {feet(x['far'])} from here: the two plans do not agree on its place" if x["far"] is not None else None
@@ -2037,7 +2042,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
     if lowest:
         notes.append("This is the lowest slab the plans draw: pipes through it go into the ground or the space below, and it is taken as the floor these plans call "
                      f"the {N.said(floor)}.")
-    return E.decided(_counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings,
+    return E.decided(_counted(dict(doc, status=status, reason=". ".join(w[0].upper() + w[1:] for w in why) + "." if why else None, tolerance=tol, grids=grid, sleeves=sleeves, frame_members=members, openings=openings, crossed=void,
                          trouble=[], not_read=[t for t in empty["not_read"] if t not in NOT_READ[2:]] if outlets["outlet_counts"]["looked"] else empty["not_read"], other_sheets=empty["other_sheets"], checked=_checked(S, floor, frame, members, no_lines, held), joists=empty["joists"], opening_notes=empty["opening_notes"],
                          unnamed_sheets=S.unnamed, questions=ask, notes=notes + [L.words(ledger, len(sleeves))] * bool(ledger["marks"]), ledger=ledger, **outlets), no))
 
@@ -2244,7 +2249,7 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
         return dict(size, why=f"{size['why']}. {g['sheet']} prints {g['text']} for the riser") if ok else size
     if ok:
         return {"status": "printed", "inches": g["inches"], "text": g["text"], "quote": g["quote"], "why": None, "sheet": g["sheet"], "on_plan": False, "riser": g["says"]}
-    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), corner=g.get("on") if g.get("corner") else None)
+    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), corner=g.get("on") if g.get("corner") else None, **({"corner_at": g["at"]} if g.get("corner") else {}))
 
 
 def _size_in_a_row(m: _Mark) -> str:
@@ -2284,8 +2289,9 @@ def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor:
     corner = [s for s in sleeves if s["pipe_size"].get("corner")] if S.corner_said not in ("yes", "no") else []
     if corner:
         s = corner[0]
+        look = RL.of(S.riser_sheets, s["pipe_size"]["corner"], *s["pipe_size"]["corner_at"])
         out.append({"id": "riser_corner", "text": f"{s['pipe_size']['corner']} prints {Z.said(s['pipe_size']['maybe'])} in the corner between riser {s['tag']} and its branch, and at other risers the same way. Is that the size of the riser?",
-                    "why": "the size stands as near to the branch as to the riser. Look at the riser diagram: a yes takes such a size for the riser at every riser of the set", "sleeve_nos": [x["no"] for x in corner], "answer": None, "at_pt": None})
+                    "why": ("the size in the red box stands as near to the branch as to the blue riser. " if look else "the size stands as near to the branch as to the riser. Look at the riser diagram: ") + ("A" if look else "a") + " yes takes such a size for the riser at every riser of the set", "sleeve_nos": [x["no"] for x in corner], "answer": None, "at_pt": None, **({"piece": look} if look else {})})
     ppi = S.scales.get(S.page_of.get(floor) or "") or 1.0
     for q in ask:
         tags, sv = set(q.pop("tags", None) or ()), q.pop("service", None)
@@ -2476,7 +2482,12 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                     out["rules"] += Z.rules_in(Z.text_of_words(pg.directed_word_boxes), ref.get("sheet_number"))
                     if re.search(r"\bRISERS?\b", str(ref.get("sheet_title") or "").upper()):
                         try:
-                            out["risers"].append(RS.read(pg, str(ref.get("sheet_number")), ref.get("sheet_title")))
+                            got = RS.read(pg, str(ref.get("sheet_number")), ref.get("sheet_title"))
+                            try:
+                                RL.keep(pg, got)            # what a question about it shows; without it the question stands in words
+                            except Exception:
+                                logger.exception("the picture of a size on a riser diagram could not be kept")
+                            out["risers"].append(got)
                         except Exception:
                             logger.exception("a riser diagram could not be read")
                             out["risers"].append({"sheet": str(ref.get("sheet_number")), "diagrams": [], "why": "it could not be read"})
