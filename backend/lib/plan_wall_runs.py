@@ -343,9 +343,11 @@ def _hung_doors(page, boxes, ppi: float, frames: Sequence[_Frame], have: Sequenc
     out: List[Dict[str, Any]] = []
     # a size or a mark that a door already read stands at is that door's, not another's
     free = lambda p, ds: not any(math.dist(p, PD._centre_page(d)) <= (d["a1"] - d["a0"]) / 2 + 6.0 * ppi for d in ds)      # noqa: E731
+    every = list(marks)
     labels, marks = [lb for lb in labels if free(lb[:2], have)], [m for m in marks if free(m, have)]
     near = _where_a_door_may_be(page, ppi, have, glass, labels, marks)
-    for o in DL.openings(near, boxes, ppi) if near is not None else ():
+    found = DL.openings(near, boxes, ppi) if near is not None else []
+    for o in found:
         a, b = (o["leaves"] + [None])[:2]
         if o["sliding"] or o["kind"] or not a.get("hinge") or not a.get("shut"):
             continue
@@ -360,6 +362,9 @@ def _hung_doors(page, boxes, ppi: float, frames: Sequence[_Frame], have: Sequenc
             continue
         if got:
             out.append(got)
+    if near is page:                                        # (a part of a dense sheet does not say whether its lines are understood)
+        from lib import plan_leaf_doorways
+        out += plan_leaf_doorways.at_their_doorways(found, frames, ppi, list(have) + out, glass, labels, marks, every)
     return out
 
 
@@ -403,8 +408,9 @@ def _swung_doors(page, ppi: float, frames: Sequence[_Frame], have: Sequence[Dict
     return out
 
 
-def _doorway(frames: Sequence[_Frame], ppi: float, h, s, tip, leaf: float, leaves: int, have, out, glass, labels, marks, swing: bool = False, printed: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """The door that closes from `h` (its hinge) to `s`, in the wall that stands there, or None. `tip`: where the open leaf ends."""
+def _doorway(frames: Sequence[_Frame], ppi: float, h, s, tip, leaf: float, leaves: int, have, out, glass, labels, marks, swing: bool = False, printed: Optional[float] = None, fits: bool = False) -> Optional[Dict[str, Any]]:
+    """The door that closes from `h` (its hinge) to `s`, in the wall that stands there, or None. `tip`: where the open leaf ends.
+    `fits`: the doorway was found as wide as the leaf (lib.plan_leaf_doorways); a wall that passes at its end closes it too."""
     n = math.dist(h, s)
     mid = ((h[0] + s[0]) / 2, (h[1] + s[1]) / 2)
     if not DOOR_IN[0] * ppi <= n / leaves <= DOOR_IN[1] * ppi:
@@ -437,7 +443,7 @@ def _doorway(frames: Sequence[_Frame], ppi: float, h, s, tip, leaf: float, leave
             pair = swing and leaves == 2
             if shut < 1 and not pair or shut < 2 and (swing and not pair or not ((own or swing) and _framed(f, axis, lo, c - 3 * ppi, c + 3 * ppi)
                                                                        and _framed(f, axis, hi, c - 3 * ppi, c + 3 * ppi))) \
-                    or not said and not _in_a_gap(f, axis, lo, hi, c):
+                    or not said and not fits and not _in_a_gap(f, axis, lo, hi, c):
                 continue
         jambs: Dict[bool, List[Tuple[int, float, float]]] = {True: [], False: []}      # what ends at the doorway: walls read, other bodies
         for r in f.walls:
