@@ -4,7 +4,9 @@ a new reading of the drawings, never gives it to another hole.
     keep(rows, given, ppi, prefix)   the rows with the number each was given before; a new one takes the next that was never used
     given_by(docs, given)            what to remember of the floors as they stand: only what is not remembered yet
 
-A number follows its floor when the set gives it another key, and one of a floor that is not known any more is retired (lib.plan_floor_names.given_now).
+A number follows its floor when the set gives it another key, and one of a floor that is not known any more is retired (lib.plan_floor_names.given_now):
+no NEW hole gets it. That never takes it from a hole this floor itself gave it to. Only two old floors that the set shows to be ONE take numbers from each
+other: the one both gave to different holes, for the printed sheets of that floor do contradict each other.
 
 `given`: [{"floor", "id", "no", "at"}], everything ever numbered, the holes that are gone too: their numbers are not used again. A hole is the one it was
 by its id, or by standing where it stood (an answer that names the pipe changes what the id is made of, and not the hole).
@@ -13,7 +15,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: two holes cannot stand this near each other (inches): what is read here now is the hole that was read here before
 SAME_PLACE_IN = 2.0
@@ -48,14 +50,19 @@ def settle(answers: Optional[Dict[str, Any]], floors: Sequence[Any]) -> None:
         held.setdefault(str(g["floor"]), []).append(g)
 
 
+def _same_place(a: dict, b: dict, reach: float) -> bool:
+    return bool(a.get("at") and b.get("at")) and math.dist(a["at"], b["at"]) <= reach
+
+
 def _nobodys(mine: Sequence[dict], reach: float) -> set:
-    """The numbers no hole gets any more: of a floor that is not known to be this one, and those that two floors now shown to be one gave to two holes."""
-    out = {_n(g["no"]) for g in mine if g.get("retired")}
+    """The numbers no hole keeps: those that two floors now SHOWN to be one gave to two holes. (A floor that only could be this one shows nothing.)"""
+    out: set = set()
     by: Dict[int, List[dict]] = {}
     for g in mine:
-        by.setdefault(_n(g["no"]), []).append(g)
+        if not g.get("retired"):
+            by.setdefault(_n(g["no"]), []).append(g)
     for n, gs in by.items():
-        if len({g.get("was") for g in gs}) > 1 and any(a.get("was") != b.get("was") and not (a.get("at") and b.get("at") and math.dist(a["at"], b["at"]) <= reach) for i, a in enumerate(gs) for b in gs[:i]):
+        if len({g.get("was") for g in gs}) > 1 and any(a.get("was") != b.get("was") and not _same_place(a, b, reach) for i, a in enumerate(gs) for b in gs[:i]):
             out.add(n)
     return out
 
@@ -66,16 +73,16 @@ def keep(rows: List[dict], answers: Optional[Dict[str, Any]], floor: Any, ppi: O
     after = max([_n(g["no"]) for g in mine], default=0)
     no: Dict[int, int] = {}
     used = _nobodys(mine, SAME_PLACE_IN * (ppi or 1.0))
-    mine = [g for g in mine if _n(g["no"]) not in used]
-    of = {}
-    for g in mine:
-        of.setdefault(g["id"], g)
+    of: Dict[Any, dict] = {}                                # what each hole was called LAST, by whichever key its floor had then
+    for g in reversed([g for g in mine if not g.get("retired") and _n(g["no"]) not in used]):
+        if g["id"] not in of and not any(o.get("was") != g.get("was") and _same_place(o, g, SAME_PLACE_IN * (ppi or 1.0)) for o in of.values()):
+            of[g["id"]] = g
     for i, r in enumerate(rows):
         g = of.get(r["id"])
         if g and _n(g["no"]) not in used:
             no[i] = _n(g["no"])
             used.add(no[i])
-    near = sorted((math.dist(g["at"], r["at_pt"]), i, _n(g["no"])) for i, r in enumerate(rows) if i not in no for g in mine
+    near = sorted((math.dist(g["at"], r["at_pt"]), i, _n(g["no"])) for i, r in enumerate(rows) if i not in no for g in of.values()
                   if g.get("at") and r.get("at_pt") and _n(g["no"]) not in used)
     for d, i, n in near:
         if d <= SAME_PLACE_IN * (ppi or 1.0) and i not in no and n not in used:
@@ -90,10 +97,25 @@ def keep(rows: List[dict], answers: Optional[Dict[str, Any]], floor: Any, ppi: O
 
 
 def given_by(docs: Sequence[dict], given: Optional[Sequence[dict]] = None, names: Optional[Dict[str, Any]] = None) -> List[dict]:
-    """`names`: what the sheets of each floor print (lib.plan_floor_names), kept with a number where that is not the floor's own key."""
-    from lib.plan_floor_names import PRINTED
-    had = {(str(g["floor"]), g["id"]) for g in given or ()}
+    """`names`: what the sheets of each floor print (lib.plan_floor_names), kept with a number where that is not the floor's own key. A number is remembered
+    again only when something else was said of its hole since: another number, or a number under a key no floor of today has. The last word stands."""
+    from lib.plan_floor_names import PRINTED, may_be
     was = {k: {PRINTED: v} for k, v in ((names or {}).get("printed") or {}).items() if v and v != [k]}
-    return [{"floor": str(d["floor"]["key"]), "id": r["id"], "no": r["no"], "at": [float(v) for v in r["at_pt"]] if r.get("at_pt") else None, **was.get(str(d["floor"]["key"]), {})}
-            for d in docs for kind in ("sleeves", "ducts", "outlets") for r in d.get(kind) or ()
-            if r.get("id") and r.get("no") is not None and (str(d["floor"]["key"]), r["id"]) not in had]
+    today = {str(d["floor"]["key"]) for d in docs}
+    last: Dict[tuple, Tuple[int, dict]] = {}
+    gone: Dict[str, List[Tuple[int, dict]]] = {}
+    for i, g in enumerate(given or ()):
+        last[str(g["floor"]), g["id"]] = (i, g)
+        if str(g["floor"]) not in today and g.get("at"):
+            gone.setdefault(str(g["floor"]), []).append((i, g))
+    out = []
+    for d in docs:
+        f, reach = str(d["floor"]["key"]), SAME_PLACE_IN * ((d.get("frame") or {}).get("ppi") or 1.0)
+        others = [x for k, v in gone.items() if may_be(k, f) for x in v]
+        for r in (r for kind in ("sleeves", "ducts", "outlets") for r in d.get(kind) or () if r.get("id") and r.get("no") is not None):
+            new = {"floor": f, "id": r["id"], "no": r["no"], "at": [float(v) for v in r["at_pt"]] if r.get("at_pt") else None, **was.get(f, {})}
+            i, had = last.get((f, r["id"]), (-1, None))
+            if had and had["no"] == new["no"] and had.get(PRINTED) == new.get(PRINTED) and not any(j > i and _same_place(g, new, reach) for j, g in others):
+                continue
+            out.append(new)
+    return out
