@@ -25,6 +25,8 @@ import re
 from collections import Counter, OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
+from lib import plan_pipe_lists as PL
+
 #: the trade these lines stand under (lib.plan_takeoff_trades.STACKS), and the two bases they are told apart by
 TRADE = "Plumbing stacks"
 COUNT_BASIS = "Risers on the plans and the riser diagram"
@@ -136,7 +138,7 @@ def _of_set(rows: Iterable[dict]) -> List[tuple]:
                    for r in rows if r.get("record_type") == "stack"})
 
 
-def _plan_risers(S, read_tags: Dict[tuple, str]) -> Tuple[Dict[tuple, dict], Dict[tuple, set], List[dict]]:
+def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dict]] = None) -> Tuple[Dict[tuple, dict], Dict[tuple, set], List[dict]]:
     """({(tag, service): {floor: ...}}, {(tag, service): {(floor, sheet, way, where its tag stands), ...}}, the pipes nobody could name)."""
     from lib import plan_sleeve_places as P, plan_sleeve_sizes as Z
     plan: Dict[tuple, dict] = defaultdict(dict)
@@ -172,6 +174,8 @@ def _plan_risers(S, read_tags: Dict[tuple, str]) -> Tuple[Dict[tuple, dict], Dic
     def tag_of(r, tags):
         return next(iter(tags), None) or read_tags.get((str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ())))
 
+    listed = lambda r: (lists or {}).get((str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ())))        # noqa: E731 - "14,16": the pipe several risers run together into
+
     for f, ms in S.marks.items():
         for m in ms:
             if m.kind != "riser" or not m.rows:
@@ -181,7 +185,7 @@ def _plan_risers(S, read_tags: Dict[tuple, str]) -> Tuple[Dict[tuple, dict], Dic
             if tag and sv:
                 add(f, r, tag, sv, m.sheet)
             else:
-                unread.append({"floor": f, "sheet": m.sheet, "services": sv, "tag": tag})
+                unread.append({"floor": f, "sheet": m.sheet, "services": sv, "tag": tag, "list": None if tag else listed(r)})
     # a sheet that could not be laid on the architect's plan still says which floor it is, and which risers stand on it
     for f, xs in S.loose.items():
         for x in xs:
@@ -193,7 +197,7 @@ def _plan_risers(S, read_tags: Dict[tuple, str]) -> Tuple[Dict[tuple, dict], Dic
                 add(f, r, tag, sv, r.get("plumbing_sheet"))
             else:
                 own = x.get("service")             # (its tag says a service, but no pipe is tied to the tag)
-                unread.append({"floor": f, "sheet": r.get("plumbing_sheet"), "services": sv or ([own] if own and not tag else []), "tag": tag, "own": own, "no_pipe": r.get("status") != "located"})
+                unread.append({"floor": f, "sheet": r.get("plumbing_sheet"), "services": sv or ([own] if own and not tag else []), "tag": tag, "own": own, "no_pipe": r.get("status") != "located", "list": None if tag else listed(r)})
     return plan, pipes, unread
 
 
@@ -320,7 +324,7 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
     S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, None, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
                held.get("more_marks"))
     read_tags = {(str(p), tuple(t["at"])): t["tag"] for p, v in (held.get("pipe_names") or {}).items() for t in v.get("tags") or ()}
-    plan, pipes, unread = _plan_risers(S, read_tags)
+    plan, pipes, unread = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
     diag, lost = _diagram_risers(held["risers"])
     # which floor stands under which: by every floor the plans or a diagram name
     floors = sorted({*S.storeys, *(f for f in S.floors), *(f for r in held["risers"] for d in r.get("diagrams") or () for f in d.get("floors") or ())} - {BELOW_SLAB}, key=S._order)
@@ -330,6 +334,8 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
         letter, nums = P._names(tag)
         if len(nums) == 1:
             alone[letter] |= nums
+    # the numbers of a list that carry a tag of their own are known; the others are named, and matched to nothing
+    lists = [dict(u, alone=PL.alone(u["list"], u["services"], {*plan, *diag})) for u in unread if u.get("list") and u["floor"] != BELOW_SLAB]
     from lib.plan_sleeve_sizes import DOWN, UP
     risers: List[Riser] = []
     for tag, sv in sorted({*plan, *diag}, key=lambda k: (_by_service(k[1]), _key(k[0]))):
@@ -362,7 +368,7 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
     named = Counter((sheet, tuple(sorted(sv, key=_by_service))) for sheet, sv in bare if sv)
     # a combined number of risers that stand by themselves is no riser more
     adrift = [a for a in _adrift(held["risers"]) if not (a["tag"] and (lambda k: len(k[1]) > 1 and len(k[1] & alone[k[0]]) > 1)(P._names(a["tag"])))]
-    return {"risers": risers, "unread": [u for u in unread if u["floor"] != BELOW_SLAB], "untagged": untagged, "untagged_of": named, "adrift": adrift, "lost": dict(lost), "under": under,
+    return {"risers": risers, "unread": [u for u in unread if u["floor"] != BELOW_SLAB and not u.get("list")], "lists": lists, "untagged": untagged, "untagged_of": named, "adrift": adrift, "lost": dict(lost), "under": under,
             "together": [dict(t, sheet=str(r.get("sheet"))) for r in held["risers"] for d in r.get("diagrams") or () for t in d.get("together") or ()],
             "stands": _stands(held["risers"]),
             "diagrams": [{"sheet": str(r.get("sheet")), "why": r.get("why"), "services": sorted({s for d in r.get("diagrams") or () for s in d.get("services") or ()}),
@@ -648,6 +654,9 @@ def _not_read(got: Dict[str, Any], sv: str, have: set) -> List[str]:
         tags = {a["tag"] for a in adrift if a["tag"] and bool(a.get("tied")) == tied} - have
         if tags:
             out.append(f"{some(tags)} {_is(len(tags))} on a riser diagram with no " + ("floors that could be read" if tied else f"pipe tied to {_is(len(tags), 'it', 'them')}"))
+    alone = {t for u in got.get("lists") or () if sv in u["services"] or not u["services"] for t in u["alone"]} - have
+    if alone:
+        out.append(f"{some(alone)} {_is(len(alone), 'stands', 'stand')} only in a tag of several numbers")
     n = sum(1 for a in adrift if not a["tag"])
     if n:
         out.append(f"{n} {_is(n, 'number', 'numbers')} on a riser diagram could not be read")
@@ -672,6 +681,17 @@ def _left_unread(got: Dict[str, Any], left: list, more: list) -> None:
         if any(by):
             more.append("Upright pipes without a readable riser number, by service: "
                         + "; ".join(f"{' or '.join(sv) or 'service not known, so any of them'} {sum(n for _s, n in xs)} (on {sheets_said(s for s, _n in xs)})" for sv, xs in by.items()))
+    by_list: Dict[str, Tuple[set, set]] = {}
+    for u in got.get("lists") or ():
+        x = by_list.setdefault(PL.said(u["list"]), (set(), set()))
+        x[0].add(str(u["sheet"]))
+        x[1].update(u["alone"])
+    if by_list:
+        n, alone = len(by_list), sorted({t for _s, a in by_list.values() for t in a}, key=_key)
+        left.append((n, f"on the plans with several numbers in one ring ({'; '.join(f'{t} on {sheets_said(s)}' for t, (s, _a) in sorted(by_list.items(), key=lambda q: _key(q[0])))}): the risers of those numbers run "
+                        f"together into {_is(n, 'this pipe', 'these pipes')}. No riser more, and {_is(n, 'its', 'their')} feet are not in the numbers"
+                        + (f". {tags_said(alone)} {_is(len(alone), 'stands', 'stand')} in no tag of {_is(len(alone), 'its', 'their')} own: look for {_is(len(alone), 'it', 'them')} on the plans" if alone else ""),
+                     ("riser tag", "riser tags")))
     have: Dict[str, set] = defaultdict(set)
     for r in got["risers"]:
         have[r.tag].add(r.service)
