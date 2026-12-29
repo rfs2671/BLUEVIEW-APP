@@ -33,6 +33,19 @@ def test_a_smaller_box_is_still_the_one_that_is_said():
     assert _said([(0, 0), (30, 0), (30, 9), (10, 9), (0, 5)]) == (9.0, 30.0)
 
 
+def _kept(polys):
+    """The triangles that are still among the outlines of a page."""
+    class Page:
+        directed_word_boxes, word_boxes, width, height = [], [], 2000.0, 1500.0
+        drawings = [{"filled": True, "colour": (0, 0, 0), "fill": (0, 0, 0), "width": 0.5, "items": [("l", p[k], p[(k + 1) % 3]) for k in range(3)]} for p in polys]
+    return len(INK.raw_shapes(INK.Ink(Page())))
+
+
+def test_a_filled_corner_is_named_and_not_dropped_for_an_arrow_head_by_a_hair():
+    assert [_kept([_pointer(400.3, 500.7, leg)]) for leg in (9.0, 9.88, 9.93)] == [1, 1, 1]          # 13.97 and 14.04 on the paper: either side of the limit
+    assert _kept([[(400, 500), (411, 498), (411, 502)]]) == 0                                       # an arrow's head is one in every box round it
+
+
 def test_every_triangle_is_as_thick_as_it_is():
     assert _said([(100, 100), (109.93, 100), (100, 109.8)]) == (6.975, 13.952)          # two unequal sides: the boxes are equal all the same
     assert _said([(0, 0), (9.93, 0), (0, 9.0)]) == (6.669, 13.402)
