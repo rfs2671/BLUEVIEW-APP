@@ -71855,10 +71855,28 @@ async def _queue_clash_flags(company_id: Any, project_id: str, flags: List[dict]
 async def _area_evidence(project_id: str) -> List[dict]:
     """Every area row of the project's last glyph pass (lib.plan_areas):
     whole project, every track, like the located symbols - a floor filter on
-    the question must not hide the row that withholds a figure."""
+    the question must not hide the row that withholds a figure. As the people's answers leave them (lib.plan_room_questions)."""
+    from lib import plan_room_questions as _rq
+    rows = await _area_rows_as_read(project_id)
+    return _rq.apply(rows, await _room_answers(project_id))
+
+
+async def _area_rows_as_read(project_id: str) -> List[dict]:
     from lib.plan_areas import COLLECTION
     return await db[COLLECTION].find({"project_id": str(project_id)},
                                      {"_id": 0, "created_at": 0}).to_list(2000)
+
+
+async def _room_answers(project_id: str) -> Dict[str, dict]:
+    """What people answered about printed room areas, by question id. When it cannot be read there is none: those areas stay left out."""
+    from lib import plan_room_questions as _rq
+    pid = str(project_id)
+    try:
+        return _one_answer_per_place(await db[_rq.COLLECTION].find({"project_id": pid}).to_list(2000), lambda q: _rq.answer_doc_id(pid, q))
+    except Exception as e:
+        logger.exception("room answers could not be read for %s; built without them", pid)
+        _could_not_read("room answers", e)
+        return {}
 
 
 async def _takeoff_pass_rows(project_id: str, collection: str, *, strict: bool = False) -> List[dict]:
@@ -94094,6 +94112,8 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     except DeckReadFailed as e:                                # only the slab part is "try again"
         slab, slab_unread = [], str(e.detail)
     legend, wall_unread = await _wall_contradictions(str(project_id))
+    rooms, room_unread = await _room_area_findings(str(project_id))
+    legend, wall_unread = legend + rooms, " ".join(x for x in (wall_unread, room_unread) if x)
     found = slab + legend + found
     slab_unread = " ".join(x for x in (slab_unread, wall_unread) if x)   # every part that could not be checked is said
     if slab_unread:                                            # never "nothing differs" over an unchecked part
@@ -94144,6 +94164,19 @@ async def _wall_contradictions(pid: str) -> Tuple[List[dict], str]:
         logger.exception("wall contradictions failed for %s: %s", pid, type(e).__name__)
         return out, WALL_DIFF_UNREAD
     return out, ""
+
+
+ROOM_DIFF_UNREAD = "The app could not check the room areas for differences just now. Try again in a few minutes."
+
+
+async def _room_area_findings(pid: str) -> Tuple[List[dict], str]:
+    """The rooms whose area the plan prints one way and the apartment table another (lib.plan_room_questions), answered or not."""
+    from lib import plan_room_questions as rq
+    try:
+        return rq.findings(await _area_rows_as_read(pid), await _room_answers(pid)), ""
+    except Exception as e:
+        logger.exception("room area differences failed for %s: %s", pid, type(e).__name__)
+        return [], ROOM_DIFF_UNREAD
 
 
 async def _slab_contradictions(pid: str) -> List[dict]:
@@ -94207,6 +94240,8 @@ async def drawing_disagreement_crop(project_id: str, key: str, n: int,
         return await _slab_place_crop(pid, slab["places"][n])
     doc = next((d for d in await _spot_health_docs(pid)
                 if d.get("key") == key and d.get("kind") in _finding_kinds(pd)), None)
+    if doc is None:
+        doc = next((d for d in (await _room_area_findings(pid))[0] if d.get("key") == key), None)
     places = (doc or {}).get("places") or []
     if doc is None and failed is not None:
         raise failed
@@ -96151,12 +96186,60 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
     """"Are these walls?" - one question per layer per set that draws paired faces and is not a wall layer by name.
     Admin and PM/SM only. Read only."""
     from lib import plan_layer_questions as lq
-    inp = await _layer_inputs(str(project_id))
-    us = inp["units"]
-    out = question_links.linked(lq.person_question(u, inp["answers"], i, len(us)) for i, u in enumerate(us, 1))
-    return {"state": "ready" if out else "none", "questions": out, "not_asked": inp["not_asked"],
+    from lib import plan_room_questions as rq
+    inp, rooms = await asyncio.gather(_layer_inputs(str(project_id)), _room_inputs(str(project_id)))
+    us, rs = inp["units"], rooms["units"]
+    n = len(us) + len(rs)
+    out = question_links.linked([lq.person_question(u, inp["answers"], i, n) for i, u in enumerate(us, 1)]
+                                + [rq.person_question(u, rooms["answers"], i, n) for i, u in enumerate(rs, len(us) + 1)])
+    not_asked = list(inp["not_asked"]) + rooms["not_asked"]
+    return {"state": "ready" if out else "none", "questions": out, "not_asked": not_asked,
             "summary": {"questions": len(out), "answered": sum(1 for q in out if q["answer"] in (lq.YES, lq.NO)),
-                        "not_asked": len(inp["not_asked"])}}
+                        "not_asked": len(not_asked)}}
+
+
+# ── WHICH ROOM IS THIS, WHICH AREA IS RIGHT (lib.plan_room_questions): in the same list, by the same three routes ──
+
+async def _room_inputs(pid: str) -> dict:
+    from lib import plan_room_questions as rq
+    rows, answers = await asyncio.gather(_area_rows_as_read(pid), _room_answers(pid))
+    return {"answers": answers, **rq.asked(rows, answers)}
+
+
+async def _answer_room_question(pid: str, question_id: str, body: LayerAnswer, current_user: dict) -> dict:
+    from lib import plan_room_questions as rq
+    inp = await _room_inputs(pid)
+    answers = inp["answers"]
+    u = question_links.find(inp["units"], question_id)
+    if u is None or u["geometry_hash"] != body.geometry_hash:
+        raise HTTPException(status_code=409, detail="that question is no longer open, or the drawing changed since the picture was made")
+    cur_rev, prior = rq.rev_of(u, answers), answers.get(u["id"])
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    same = {"answer": body.answer, "geometry_hash": body.geometry_hash, "choice": body.choice if body.answer == rq.YES else None}
+
+    def saved(cur):
+        now_ = {**answers, u["id"]: cur}
+        return {"id": u["id"], "answer": body.answer, "choice": same["choice"], "rev": cur["rev"],
+                "provenance": rq.provenance(rq.state(u, now_)["event"] or cur), "evidence_hash": rq.evidence_hash(u, now_)}
+    if body.rev is None or int(body.rev) != cur_rev or body.evidence_hash != rq.evidence_hash(u, answers):
+        if _same_save_again(prior, body.rev, who, **same):
+            return saved(prior)
+        raise HTTPException(status_code=409, detail=_answered_since(
+            prior if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
+    name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
+    try:
+        doc = rq.make_answer(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name, choice=body.choice, prior=prior,
+                             role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    ok, cur = await _store_answer(db[rq.COLLECTION], rq.answer_doc_id(pid, u["id"]), cur_rev, doc)
+    if not ok and not _same_save_again(cur, body.rev, who, **same):
+        raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
+    if ok:
+        await audit_log("plan_room_answered", who, rq.COLLECTION, u["id"],
+                        {"project_id": pid, "kind": u["kind"], "answer": body.answer, "choice": same["choice"], "track": u["track"],
+                         "geometry_hash": u["geometry_hash"], "rev": cur["rev"]})
+    return saved(cur)
 
 
 @api_router.get("/projects/{project_id}/layer-questions/{question_id:printed}/crop",
@@ -96164,8 +96247,10 @@ async def list_layer_questions(project_id: str, current_user=Depends(get_project
 async def layer_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
     """The picture of one question: the floor where the layer draws the most, its paired faces in red. Base64 in JSON."""
     from lib import plan_layer_questions as lq
+    from lib import plan_room_questions as rq
     pid = str(project_id)
-    inp = await _layer_inputs(pid)
+    room = rq.mine(question_id)
+    inp = await (_room_inputs(pid) if room else _layer_inputs(pid))
     u = question_links.find(inp["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
@@ -96173,7 +96258,7 @@ async def layer_question_crop(project_id: str, question_id: str, current_user=De
     if ck in _LAYER_CROPS:
         _LAYER_CROPS.move_to_end(ck)
         return _LAYER_CROPS[ck]
-    targets = lq.crop_targets(u)
+    targets = (rq if room else lq).crop_targets(u)
     if not targets or not all(t.get("file_id") and t.get("page_number") for t in targets):
         raise HTTPException(status_code=503, detail="the stored rows do not say which drawing page to show")
     _items, _page_of, files = await _spot_current_items(pid)
@@ -96208,6 +96293,9 @@ async def answer_layer_question(project_id: str, question_id: str, body: LayerAn
     if is_platform_operator(current_user):
         raise HTTPException(status_code=403, detail="the platform operator does not answer a project's drawing questions")
     pid = str(project_id)
+    from lib import plan_room_questions as rq
+    if rq.mine(question_id):
+        return await _answer_room_question(pid, question_id, body, current_user)
     inp = await _layer_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None and question_links.find(inp["not_asked"], question_id) is not None:
@@ -96389,7 +96477,7 @@ _PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.pla
                    "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
                    "lib.plan_set_health", "lib.plan_stacks", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
                    "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions",
-                   "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_model3d", "lib.plan_clash")
+                   "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_room_questions", "lib.plan_model3d", "lib.plan_clash")
 _PLAN_LIBRARIES_LOADED = False
 
 

@@ -109,6 +109,7 @@ class PrintedArea:
     unread: str = ""                            # why a name printed above the figure could not be read whole
     left: str = ""                              # "" | LEFT_*: a figure that is no room of its own
     why: str = ""                               # ... and the reason, said to the reader
+    near: Sequence[str] = ()                    # names printed round an unread figure (lib.plan_enclosed_names)
 
     @property
     def at(self) -> Tuple[float, float]:
@@ -134,6 +135,8 @@ _METRIC = re.compile(r"^(?:SM|S\.M\.?|SQM|SQ\.?\s*M|M2|M\u00b2)(?![A-Za-z])", re
 _LENGTH = re.compile(r"^\s*(?:['\u2019\"\u201d\u2033\u2032]|-\s*\d)")
 #: "50 x" before the figure (never "=": "10' x 12' = 120 SF" is the room's own area)
 _CALC_BEFORE = re.compile(r"\d[\d,.]*['\"\u2019\u201d%)]*\s*[xX\u00d7*]$")
+#: "1064SF X 9.5% =" before the figure: a share of another area
+_SHARE_BEFORE = re.compile(r"(?:\d\s*%|\d\s*S\.?F\.?\s*[xX\u00d7*]\s*[\d.]+)\s*=$", re.I)
 _LIMIT_AFTER = re.compile(r"^(?:MAX|MAXIMUM|MIN|MINIMUM|PER|REQ'?D|REQUIRED|ALLOWED|PERMITTED)(?![A-Za-z])", re.I)
 
 
@@ -192,7 +195,7 @@ def _in_a_calculation(ltr: Sequence[tuple], b: tuple, last: tuple, h: float) -> 
     if _LIMIT_AFTER.match(after):
         return LEFT_LIMIT, after
     before = " ".join(_beside(ltr, b, h, -1))
-    if _CALC_BEFORE.search(before):
+    if _CALC_BEFORE.search(before) or _SHARE_BEFORE.search(before):
         return LEFT_CALC, before
     # the division printed on the line under the figure: a line that STARTS with it
     under = [c for c in ltr if last[4] - 0.2 * h <= c[2] <= last[4] + 0.9 * h and c[3] > b[1] - h and c[1] < last[3]
@@ -362,6 +365,13 @@ def _no_rooms_name(name: str) -> bool:
     return bool(bad)
 
 
+def _is_a_space(name: str) -> bool:
+    """"INDOOR RECREATION AREA": a space of the closed list and AREA. The same words are the same space whether its figure is
+    printed "1061SF" or "1061 SF"."""
+    ws = [w.strip(".,()") for w in name.upper().split()]
+    return bool(ws) and ws[-1] == "AREA" and bool(set(ws) & _SPACE_WORDS) and not set(ws) & _NOT_ROOM_WORDS
+
+
 def table_for_floors(table: Sequence[TableRow], sheet_levels: Sequence[str],
                      set_levels: Sequence[str]) -> Tuple[List[TableRow], List[Dict[str, Any]]]:
     """(the table rows that are this plan's, the lines left out).
@@ -468,6 +478,9 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
     rest, cell_boxes = rest_of_the_figures(boxes, [p.box for p in rooms + left_ps + unread], cells)
     left_ps += [p for p in rest if p.left]
     unread += [p for p in rest if not p.left]
+    from lib import plan_enclosed_names as _round
+    unread, spaces, read = _round.settle(page, boxes, unread, rooms)
+    left_ps, rooms = left_ps + spaces, rooms + read
     out += [unread_row(p, why) for p in unread]
     if figures is not None:
         figures += [{"box": b, "value": v, "end": end} for end, its in (
@@ -599,7 +612,7 @@ def _label_name(ltr: Sequence[tuple], b: tuple, h: float):
     near = [c for c in ltr if abs(c[4] - yb) < 0.5 * h and c not in run and c is not b
             and (0 <= c[1] - run[-1][3] <= h or 0 <= run[0][1] - c[3] <= h
                  or (c[1] < run[-1][3] and c[3] > run[0][1]))]
-    if any(_DIM_WORD.match(c[0]) for c in near):
+    if any(_DIM_WORD.match(c[0]) and not _stands_apart(c, run, h) for c in near):
         return ("", "the label above the figure runs into a printed dimension, so its name is not read whole")
     return " ".join(words)
 
@@ -628,7 +641,7 @@ def printed_room_labels(word_boxes: Sequence[tuple], left: Optional[List[Printed
             _keep(out, left, PrintedArea("room", float(m.group(1).replace(",", "")), f"{m.group(1)} SF",
                                          tuple(b[1:5]), name="", unread=name[1]), ltr, b, b, h)
             continue
-        if not name or set(name.split()) & _NOT_A_ROOM or not _is_room_name(name):
+        if not name or _no_rooms_name(name) or not (_is_room_name(name) or _is_a_space(name)):
             continue
         _keep(out, left, PrintedArea("room", float(m.group(1).replace(",", "")),
                                      f"{name} {m.group(1)} SF", tuple(b[1:5]), name=name), ltr, b, b, h)
@@ -889,6 +902,7 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
     table = light_air_rows(word_boxes) if table is None else list(table)
     if not labels and not table and not unread:
         return []
+    from lib import plan_room_questions as _rooms_asked
     TBL, PLAN = "Light & Air table", "plan label"
     by_lab: Dict[tuple, List[PrintedArea]] = {}
     texts: Dict[tuple, str] = {}
@@ -957,6 +971,7 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
         R = [t for t in tab_left if t.name == name]
         in_table = name in tab_vals
         tfigs = sorted({t.value for t in tab_vals.get(name, [])})
+        tags = _rooms_asked.apartment_tags(word_boxes) if L and in_table else []
         for p in L:
             if not in_table:
                 out.append(_stated_row(
@@ -969,7 +984,8 @@ def stated_rooms(word_boxes: Sequence[tuple], why: str, skip: Sequence[PrintedAr
                 f"REFUSED: the plan labels this {name} {_fmt(p.value)} SF but no row of the Light & Air "
                 f"table for {name} has that figure (the table has {', '.join(_fmt(v) for v in tfigs)}); "
                 "the plan cannot say whose it is. Neither figure is stated",
-                stated_by=(PLAN, TBL), stated_values={"plan_label": p.value, "table": tfigs}))
+                stated_by=(PLAN, TBL), stated_values={"plan_label": p.value, "table": tfigs},
+                **_rooms_asked.beside_apartment(tags, p.box, table)))      # (for the question that shows both places)
         for t in R:
             for u in apts(t):
                 if L:
@@ -1040,6 +1056,10 @@ def _name_above(ltr: Sequence[tuple], b: tuple, h: float):
     row = sorted([c for c in ltr if abs(c[4] - yb) < 0.5 * h and c[0].strip()], key=lambda c: c[1])
     whole = _joined(row, anchor, h)
     if any(_DIM_WORD.match(c[0]) for c in whole):
+        unit = [c for c in ltr if abs(c[4] - b[4]) <= 0.4 * h and 0 <= c[1] - b[3] <= 3 * h and _UNIT_PIECE.match(c[0])]
+        own = _clear_of_dimensions([c for c in whole if not _QUALIFIER.match(c[0])], b, h, max(unit, key=lambda c: c[3], default=None))
+        if own:
+            return " ".join(c[0].upper() for c in own)
         return ("", "the label above the figure runs into a printed dimension, so its name is not read whole")
     own = _own_line([c for c in whole if not _QUALIFIER.match(c[0])], h)
     if own:
@@ -1094,6 +1114,53 @@ def _own_line(line: Sequence[tuple], h: float) -> List[tuple]:
     if any(q[1] - p[3] > h for p, q in zip(own, own[1:])):
         return []
     return own
+
+
+# ── a dimension drawn across a name ────────────────────────────────────────
+#
+# A dimension line runs through the room, so its figure often lands on the room's name: 11'-11" over the first letters of
+# STAIRS, 20'-3" at the end of BICYCLE ROOM. It is no part of the name. It is told apart only when the drawing shows two
+# prints, and only when what is left is a name made of the closed lists' words from end to end: a name that may have
+# lost a word ("MASTER 12'-0\" BEDROOM") is still not read.
+
+#: what may stand in a name beside its room words: a number, "#2", "/"
+_NAME_PART = re.compile(r"^(?:#?\d{0,2}[A-Z]?|[/&\-])$")
+#: "SQ." and "FT." after a figure: the label is as wide as both
+_UNIT_PIECE = re.compile(r"^(?:S\.?F\.?|SQ\.?|FT\.?|SQ\.?FT\.?)$", re.I)
+#: the pieces of a dimension that hold no foot or inch mark: "x", "-", "1/2"
+_DIM_PIECE = re.compile(r"^(?:[xX\u00d7\-]|\d+/\d+[\"\u201d\u2033]?|\d+)$")
+
+
+def _stands_apart(c: tuple, name: Sequence[tuple], h: float) -> bool:
+    """`c`, a dimension beside a room's name, is another print than the name: the name is whole without it (each of its words is
+    of the closed lists, one of them a room's), and `c` is printed over it, off its baseline, in another size, or a gap away."""
+    parts = [w for n in name for w in ([n[0].upper()] if n[0].upper() in _SHORT_ROOM_WORDS
+                                       else re.split(r"[/&\-]", n[0].upper().strip("(),.:"))) if w]
+    rooms = [w in _NAME_ROOM_WORDS or w in _SHORT_ROOM_WORDS for w in parts]
+    if not any(rooms) or not all(r or _NAME_PART.match(w) for r, w in zip(rooms, parts)):
+        return False
+    return (all(abs(c[4] - n[4]) > 0.12 * h or abs((c[4] - c[2]) - (n[4] - n[2])) > 0.05 * h for n in name)
+            or any(min(c[3], n[3]) - max(c[1], n[1]) > 0.25 * h for n in name)
+            or min(max(c[1] - n[3], n[1] - c[3]) for n in name) > 1.2 * h)
+
+
+def _clear_of_dimensions(line: Sequence[tuple], b: tuple, h: float, last: Optional[tuple] = None) -> List[tuple]:
+    """The words of a room's name on a line that a dimension runs into, or [] when the two cannot be told apart: every
+    dimension stands apart from the name (_stands_apart), and the name is joined and centred on its figure."""
+    dims = [c for c in line if _DIM_WORD.match(c[0])]
+    more = True
+    while more:                                     # "24\" x 84\"": the pieces between are the dimension's
+        more = [c for c in line if c not in dims and _DIM_PIECE.match(c[0])
+                and any(abs(c[4] - d[4]) <= 0.05 * h and max(c[1] - d[3], d[1] - c[3]) <= h for d in dims)]
+        dims += more
+    rest = [c for c in line if c not in dims]
+    own = _own_line(rest, h) or rest
+    if not own or any(q[1] - p[3] > h for p, q in zip(own, own[1:])) or max(c[4] for c in own) - min(c[4] for c in own) > BASELINE * h:
+        return []
+    if not all(_stands_apart(d, own, h) for d in dims):
+        return []
+    x0, x1 = b[1], (last or b)[3]
+    return own if abs((own[0][1] + own[-1][3]) - (x0 + x1)) <= max(own[-1][3] - own[0][1], x1 - x0) else []
 
 
 # ── a name under its figure ────────────────────────────────────────────────
@@ -1248,12 +1315,13 @@ def _name_line(ltr: Sequence[tuple], b: tuple, last: tuple, h: float, side: int)
     first = min(near, key=gap)
     row = sorted((c for c in ltr if c[0].strip() and abs(c[4] - first[4]) < 0.5 * h), key=lambda c: c[1])
     whole = _joined(row, [c for c in near if abs(c[4] - first[4]) < 0.5 * h], h)
-    words = _own_line(whole, h) or whole
+    clear = _clear_of_dimensions(whole, b, h, last) if any(_DIM_WORD.match(c[0]) for c in whole) else []
+    words = clear or _own_line(whole, h) or whole
     while len(words) > 1 and _PARTITION_TAG.match(words[0][0].upper()) and not _is_a_rooms(words[:1]):
         words = words[1:]
     if not _is_a_rooms(words):
         return None
-    if any(_DIM_WORD.match(c[0]) for c in whole):
+    if not clear and any(_DIM_WORD.match(c[0]) for c in whole):
         return None, "the label beside the figure runs into a printed dimension, so its name is not read whole"
     if len(words) > 6 or not all(_UNDER_WORD.match(c[0].upper()) for c in words):
         return None
@@ -1481,7 +1549,8 @@ def unread_row(p: PrintedArea, why: str = "") -> Dict[str, Any]:
     whole = "not read whole" in p.unread
     return {"scope": ROOM, "unit": None, "name": NOT_WHOLE if whole else NO_NAME, "printed": p.value, "printed_text": p.text,
             "printed_box": [round(v, 1) for v in p.box], "gross_printed": None, "gross_text": "", "computed": None,
-            "viewport": None, "why": f"{p.unread}; {why}" if why else p.unread, "status": REFUSED, "diff_pct": None}
+            "viewport": None, "why": f"{p.unread}; {why}" if why else p.unread, "status": REFUSED, "diff_pct": None,
+            **({"near_names": list(p.near)} if p.near else {})}
 
 
 # ── the computed figure ────────────────────────────────────────────────────
@@ -1782,7 +1851,7 @@ def area_rows(results: Iterable[Dict[str, Any]], page: Dict[str, Any], *,
         })
         # a stated row (stated_rooms) says which statements it rests on: only
         # those rows carry the keys, so every other row is what it was
-        for k in ("stated_by", "stated_values", "plan_labels", "left_out"):
+        for k in ("stated_by", "stated_values", "plan_labels", "left_out", "near_apt", "near_apt_box", "near_names"):
             if k in r:
                 rows[-1]["payload"][k] = r[k]
         if "stated_by" in r:
@@ -1984,6 +2053,8 @@ def stated_text(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             s = (f"Not stated: the apartment table gives {('APT ' + str(u) + ' ') if u else ''}"
                  f"{_figs(sv.get('table'))} SF, but the plan's labels for this room say "
                  f"{_figs(sv.get('plan_label'))} SF. Neither figure is used.")
+    if p.get("person_says"):                 # what a person answered about it (lib.plan_room_questions)
+        s = f"{s} {p['person_says']}"
     return {"kind": kind, "figure": float(fig.replace(",", "")) if fig else None,
             "sentence": s, "detail": str(p.get("why") or "")}
 
