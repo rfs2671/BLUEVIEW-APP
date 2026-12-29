@@ -97862,6 +97862,33 @@ async def _clash_payload(project_id: str) -> dict:
                                                               "payload.kind": 1, "payload.picture": 1}).to_list(2000))
 
 
+async def _clash_usual(pid: str, lines: List[dict], docs: List[dict], answers: dict) -> List[dict]:
+    """The places not asked for one by one, because people of THIS company always said such places are fine (lib/plan_clash_learn.py). Never another
+    company's answers. When it cannot be told, every place is asked."""
+    from lib import plan_clash_learn as _learn, plan_clash_answers as _said
+    try:
+        if not any(_learn.can_be_usual(i) and not (answers.get(str(i["id"])) or {}).get("answer") for i in lines):
+            return []
+        company = await _project_company_id(pid, strict=True)
+        if not company:
+            return []
+        theirs: Dict[str, List[dict]] = {}
+        for d in await db[_said.COLLECTION].find({"company_id": company, "project_id": {"$ne": pid}}, {"history": 0, "previous": 0}).to_list(20000):
+            theirs.setdefault(str(d["project_id"]), []).append(d)
+        here = await asyncio.to_thread(_learn.tally, [d for d in docs if str(d.get("company_id")) == company], lines)
+        others = []
+        for n, p in enumerate(sorted(theirs, key=lambda p: max(str(d.get("answered_at") or "") for d in theirs[p]), reverse=True)):
+            listed = None
+            if n < _learn.MOST_JOBS and await _project_company_id(p) == company:
+                stored = await _clash_stored(p)
+                listed = stored["lines"] if stored["payload"].get("status") == "ready" else None
+            others.append(await asyncio.to_thread(_learn.tally, theirs[p], listed))
+        return _learn.usual(lines, answers, here, others)
+    except Exception as e:                                   # noqa: BLE001 - the list itself is whole, and everything on it is asked
+        logger.warning("what is usually fine could not be told for %s (%r)", pid, e)
+        return []
+
+
 async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     """The list with what people said of its lines beside it, never in them: `answers` by the line's id, `answers_kept` (their place is not in the list any
     more). A copy: the list itself is shared between requests. When the answers cannot be read the list is shown without them, and says so."""
@@ -97882,7 +97909,8 @@ async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     asked = payload.get("hatch_asked")
     hatch = _said.hatch_said(asked, await _hatch_answers(pid), me, now) if asked else {}
     line = _said.answered_line(payload, {**answers, **hatch})
-    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
+    usual = await _clash_usual(pid, lines, docs, answers)
+    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"usual": usual} if usual else {}), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
 
 
 def _clash_body(payload: dict) -> bytes:

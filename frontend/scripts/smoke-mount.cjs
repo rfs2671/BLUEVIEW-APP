@@ -264,6 +264,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=problems',
   // ANSWERING THE PROBLEMS: "What is it?" under each picture, one tap, the next one opens, Undo, a whole line at once, no connection, somebody else first.
   '/projects/p1/plan-tools?pt=answers',
+  // WHAT PEOPLE ALWAYS SAID IS FINE: one closed line at the end of the list, one picture and one question for all of it, each place one tap away.
+  '/projects/p1/plan-tools?pt=usual',
   // "WHAT IS THIS HATCHING?": two questions that each stand for several areas, first in their section, counted once each. The first load of them fails.
   '/projects/p1/plan-tools?pt=hatching',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
@@ -1068,6 +1070,84 @@ const HATCH_QS = [HATCH_Q('hatch_a1', 'diagonal hatching with dashed edges', ['S
 const HATCH_LIST = { ...ANSWER_LIST, hatch_asked: HATCH_QS.map((q) => ({ id: q.id, track: q.track })), not_checked: [...ANSWER_LIST.not_checked.filter((n) => n.id !== 'unread-2'), ...[
   ['unread-h1', 'Check on site: floor 1, near LOBBY, plan A-1', 'hatch_a1', true], ['unread-h2', 'Check on site: floor 2, near OFFICE, plan A-2', 'hatch_a1', true], ['unread-h3', 'Cross hatching not checked as concrete: floor 2, plan A-2', 'hatch_b2', false]]
   .map(([id, what, q, crosses]) => ({ ...marked(UNREAD(id, what, 'A pipe goes through what looks like a hatched shape on S-101.', crosses, 'Yellow: the area the app could not read.')), hatch_questions: [q] }))] };
+// the same list, some of whose places people always said are fine (backend lib/plan_clash_learn.py)
+const USUAL_IDS = ANSWER_LIST.items.filter((i) => i.track === TRACK).flatMap((i) => (i.places && i.places.length ? i.places : [i])).filter((p) => p.status === 'within_tolerance').slice(0, 4).map((p) => p.id);
+const USUAL_LIST = { ...ANSWER_LIST, usual: [{ one: 'pipe drawn beside concrete', many: 'pipes drawn beside concrete', line: 'Not asked one by one: people on your jobs always said these are fine.', ids: USUAL_IDS }] };
+
+async function usualChecks(page, errors, theme, phone) {
+  const tag = `usually fine [${theme}${phone ? ', phone' : ''}]`;
+  const bad = (w) => errors.push(`${tag}: ${w}`);
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `usual-${name}-${theme}.png`) }); };
+  const text = () => page.evaluate(() => document.body.innerText || '');
+  const has = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 15000 }).then(() => true).catch(() => { bad(`never showed "${w}"`); return false; });
+  const button = (name) => page.getByRole('button', { name }).filter({ visible: true }).first();
+  const tap = (name) => button(name).click({ timeout: 8000 }).catch(() => bad(`could not tap ${name}`));
+  const sent = seen.problemAnswers.sent;
+  const N = USUAL_IDS.length;
+  if (N < 3) { bad('the made-up list has too few places for this'); return; }
+  await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+  await page.waitForTimeout(1200);
+  if (phone) await tap(/^Problems to check(\. |$)/);
+  await page.getByText('City-filed drawings', { exact: true }).first().click({ timeout: 8000 }).catch(() => bad('no way to the other drawings'));
+  await page.waitForTimeout(700);
+  if (!/of \d+ answered/.test(await text())) await tap(/^Problems to check(\. |$)/);
+  const title = (n) => `Usually fine: ${n} pipes drawn beside concrete`;
+  await has(title(N));
+  await has(`${N} of them are at the end of the list, under \u201cUsually fine\u201d.`);
+  await has('Not asked one by one: people on your jobs always said these are fine.');
+  const total = Number(((await text()).match(/of (\d+) answered/) || [])[1]);
+  await page.waitForTimeout(600);
+  const line = () => button(new RegExp(`^Usually fine: \\d+ pipes`));
+  if ((await line().getAttribute('aria-expanded', { timeout: 8000 }).catch(() => '')) !== 'false') bad('it is open before anybody opened it');
+  await line().evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => bad('the line is not there'));
+  await shot('0-closed');
+  await line().click({ timeout: 8000 }).catch(() => bad('it does not open'));
+  await has(`What are these ${N} places?`);
+  await page.waitForTimeout(1800);       // it comes up by itself: it is the last line, and would open under the edge of the screen
+  const all = await page.evaluate(() => {
+    const at = (e) => e && e.getBoundingClientRect();
+    const on = (r) => r && r.width && r.bottom > 0 && r.top < window.innerHeight;
+    const pic = [...document.querySelectorAll('[aria-label*="The plan at this place"]')].map(at).find(on);
+    const ks = ['Real problem', 'Not a problem', 'Ask the engineer'].map((w) => [...document.querySelectorAll('[role="button"]')].filter((b) => (b.getAttribute('aria-label') || '').startsWith(`${w}. Usually fine`)).map(at).find(on));
+    return { pic: pic && [pic.top, pic.bottom], ks: ks.map((k) => k && [k.top, k.bottom]), vh: window.innerHeight };
+  });
+  await shot('1-open');
+  if (!all.pic || all.ks.some((k) => !k)) bad(`the picture or an answer is missing: ${JSON.stringify(all)}`);
+  else if (all.vh >= 780 && (all.pic[0] < 0 || all.ks.some((k) => k[1] > all.vh))) bad(`the picture and the three answers do not fit one screen: ${JSON.stringify(all)}`);
+  // each of them can be opened by itself
+  await tap(new RegExp(`^See the ${N} places`));
+  await page.waitForTimeout(500);
+  await shot('2-places');
+  await tap(new RegExp('^Hide the places'));
+  await page.waitForTimeout(400);
+  await tap(/^Not a problem\. Usually fine/);
+  await has(`You said: Not a problem, for all ${N} places`);
+  await has(`${N} of ${total} answered`);
+  await page.waitForTimeout(900);
+  if (!sent.length || sent[0].items.length !== N || sent[0].items.some((i) => !USUAL_IDS.includes(i.id))) bad(`one tap sent ${JSON.stringify(sent.map((x) => x.items.length))}`);
+  if ((await text()).includes('Usually fine:')) bad('the line stays when all of it is answered');
+  await shot('3-answered');
+  await tap(/^Undo: /);
+  await has(title(N));
+  await has(`0 of ${total} answered`);
+  await page.waitForTimeout(900);
+  // one of them by itself: the rest stay in the line
+  if (!(await text()).includes(`Hide the places`)) { if (!(await text()).includes(`What are these ${N} places?`)) await line().click({ timeout: 8000 }).catch(() => null); await tap(new RegExp(`^See the ${N} places`)); }
+  await page.waitForTimeout(500);
+  const first = ANSWER_LIST.items.flatMap((i) => (i.places && i.places.length ? i.places : [i])).find((p) => p.id === USUAL_IDS[0]);
+  await page.locator('[role="button"][aria-expanded="false"]').filter({ hasText: first.title.slice(0, 24) }).filter({ visible: true }).last().click({ timeout: 8000 }).catch(() => bad('a place in it does not open'));
+  await has('What is it?');
+  await page.waitForTimeout(700);
+  await button(/^Real problem\. (?!Usually)/).click({ timeout: 8000 }).catch(() => bad('a place in it cannot be answered'));
+  await has(`1 of ${total} answered`);
+  await has(title(N - 1));
+  await page.waitForTimeout(900);
+  await shot('4-one');
+  const t = await text();
+  if (PLAN_TOOLS_NEVER.test(t)) bad(`jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+  if (/\bsafe\b/i.test(t)) bad('it says that a place is safe');
+}
+
 const hatchNow = (q) => {
   const k = seen.hatch.kept[q.id];
   return { ...q, number: 1, of: 2, rev: k ? k.rev : 0, answer: k ? k.answer : null, evidence_hash: `${q.id}@${k ? k.rev : 0}`, provenance: k ? 'answered by Stub Person, Admin, December 27, 2026' : null };
@@ -1922,6 +2002,7 @@ function apiHandler(req, res) {
     });
     return undefined;
   }
+  else if (/\/plan-clash(\?|$)/.test(url) && current.pt === 'usual') body = { ...USUAL_LIST, answers: { ...seen.problemAnswers.kept } };
   else if (/\/plan-clash(\?|$)/.test(url) && current.pt === 'answers') body = { ...ANSWER_LIST, answers: { ...seen.problemAnswers.kept } };
   else if (/\/plan-clash(\?|$)/.test(url)) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
@@ -3227,6 +3308,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }
         if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
+        if (route === '/projects/p1/plan-tools?pt=usual') await usualChecks(page, errors, theme, PHONE);
         if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
