@@ -80,7 +80,8 @@ def test_a_label_with_a_one_word_figure_is_a_stated_row_for_the_floor():
 
 def test_a_figure_inside_a_sentence_or_beside_a_tag_is_handled_as_before():
     sentence = _words("TRASH ROOM WALLS 1061SF", 100, 100)
-    assert _rows(sentence) == []
+    got = _rows(sentence)                               # no room: listed, never counted
+    assert [(r["printed"], r["left_out"]) for r in got] == [(1061.0, "note")] and "line of text" in got[0]["why"]
     # a tag ("P2") and a dimension beside the label do not join its name
     tagged = _label("BATHROOM", "46SF", 300, 300) + _words("P2", 264, 311) + _words("S 36", 340, 300)
     got = _rows(tagged)
@@ -166,7 +167,8 @@ def test_a_second_table_under_the_same_column_heads_is_not_the_light_and_air_tab
 
 def test_a_name_that_is_no_room_is_never_a_room_area():
     """Legion: "OCCUPANCY LOAD FACTOR: 300SF x PERSON" is a figure in the label's shape."""
-    assert _rows(_label("OCCUPANCY LOAD", "300SF", 300, 300)) == []
+    got = _rows(_label("OCCUPANCY LOAD", "300SF", 300, 300))
+    assert [(r["printed"], r["name"], r["left_out"]) for r in got] == [(300.0, "OCCUPANCY LOAD", "heading")]
 
 
 def test_a_label_whose_name_line_runs_into_a_dimension_is_refused_by_name_not_cut_short():

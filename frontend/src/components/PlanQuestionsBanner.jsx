@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { lastKey, peekLast, keepLast, dropLast } from '../utils/lastKnown';
 import { boxAhead, listsAhead, openAhead, answersIn } from '../utils/questionsAhead';
 import { useTheme } from '../context/ThemeContext';
+import { useIsDesktop } from '../hooks/useIsDesktop';
 import { spacing } from '../styles/theme';
 import { wordColumn } from '../styles/wordWidth';
 import { bannerFor } from '../utils/planQuestions';
@@ -65,8 +66,28 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
   // Tell the screen whether this box is showing: it is the dark (next-step) button while it is there.
   const shown = !!(box && box.primary);
   useEffect(() => { if (onShown) onShown(shown); }, [shown, onShown]);
+  const phone = !useIsDesktop();
   if (!box) return null;
   const open = (b) => router.push(`/projects/${projectId}/plan-questions${b.see ? `?see=${b.see}` : ''}`);
+  // On a phone: the words and the button, so the results under it are on the same screen.
+  if (phone) {
+    return (
+      <GlassCard style={styles.gap} contentStyle={styles.padPhone} hoverEffect={false}>
+        <Text style={[styles.title, { color: colors.text.primary }]}>{box.words}</Text>
+        {old || asking ? (
+          <Text style={[styles.small, { color: colors.text.secondary }]}>
+            {old || asking === 'again' ? 'Checking for new questions...' : 'We could not check for new questions.'}
+          </Text>) : null}
+        <PlanButton variant={box.primary ? 'primary' : 'tonal'} title={box.button} onPress={() => open(box)} />
+        {box.also ? (
+          <View style={styles.also}>
+            <Text style={[styles.small, styles.alsoWords, { color: colors.text.secondary }]}>{box.also.words}</Text>
+            <PlanButton variant="plain" title={box.also.button} hint={`${box.also.button}. ${box.also.words}`} onPress={() => open(box.also)} />
+          </View>
+        ) : null}
+      </GlassCard>
+    );
+  }
   return (
     <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
       <View style={styles.row}>
@@ -94,6 +115,9 @@ function PlanQuestionsBanner({ projectId, allowed, onShown, again = 0 }) {
 const styles = StyleSheet.create({
   gap: { marginBottom: spacing.md },
   pad: { padding: spacing.md, gap: spacing.md },
+  also: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  alsoWords: { flex: 1, minWidth: 0 },
+  padPhone: { padding: spacing.md, gap: spacing.sm },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.md },
   grow: wordColumn(150),
   title: { fontSize: 20, lineHeight: 26, fontWeight: '800' },

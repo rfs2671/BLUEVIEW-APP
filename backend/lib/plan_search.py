@@ -52,6 +52,7 @@ from typing import (Any, Collection, Dict, Iterable, List, NamedTuple,
 from lib import plan_areas as _areas
 from lib import plan_dimensions as _dims
 from lib import plan_floor_to_floor as _f2f
+from lib import plan_schedule_marks as _psm
 from lib import plan_sources as _PS
 from lib.plan_records import TIER_ORDER, column_role, tier_rank
 from lib.plan_text import SHEET_ID_RE
@@ -1641,6 +1642,8 @@ def _is_own(tok: str, own: _Own, prev: str) -> bool:
     if up in own.tags and (len(up) > 1 or not own.opening or prev.lower() == "type"):
         return True                     # a lettered door type only as "type F"
     if own.opening:
+        if bare.lower() in ("marked", "numbered"):
+            return True                 # "1 door marked 201" (_numbered_opening)
         m = re.fullmatch(r"type-(\w+)|(\w+)-type", bare, re.I)
         if m and (m.group(1) or m.group(2)).upper() in own.tags:
             return True                 # "type-F", "F-type" (_named_opening_tags)
@@ -1715,15 +1718,41 @@ def _named_opening_tags(text: str, tags: Iterable[str]) -> List[str]:
     (A..G) only as "type F", "type-F" or "F-type": as a bare word the
     article "a" / "A" would name door type A in every sentence."""
     out = []
+    text, tags = text or "", list(tags)
+    for t in sorted((t for t in tags if _psm.is_composite(str(t))), key=len, reverse=True):
+        rx = _ALNUM_BEFORE + re.escape(t) + _ALNUM_AFTER
+        if re.search(rx, text):                     # "W5-2/W6" names that window, and neither a W5 nor a W6
+            out.append(t)
+            text = re.sub(rx, lambda m: " " * len(m.group(0)), text)
     for t in tags:
-        if len(t) > 1:
+        if t in out:
+            continue
+        if str(t).isdigit():
+            rx = _numbered_opening(t)
+        elif len(t) > 1:
             rx = _ALNUM_BEFORE + re.escape(t) + _ALNUM_AFTER
         else:
             rx = (r"(?:(?i:\btype)[\s-]+" + re.escape(t) + _ALNUM_AFTER + "|"
                   + _ALNUM_BEFORE + re.escape(t) + r"-(?i:type)\b)")
-        if re.search(rx, text or ""):
+        if re.search(rx, text):
             out.append(t)
-    return out
+    return [t for t in tags if t in out]
+
+
+def _numbered_opening(number: str) -> str:
+    """A door whose mark is a bare number is named only as "door 201", "door marked 201", "door no. 201": the same digits anywhere
+    else are a figure ("201 doors")."""
+    return r"(?i:\b(?:doors?|windows?)\s+(?:marked\s+|numbered\s+|number\s+|no\.?\s+)?)" + re.escape(number) + r"(?![\w'\"/-]|\.\d|,\d)"
+
+
+def _without_opening_marks(text: str, books: "GlyphBooks") -> str:
+    """The clause with the digits of the door and window marks it names left out: they are names, not figures ("1 door marked
+    201", "7 W5-2/W6 windows")."""
+    tags = {str(t) for b in books.tracks.values() for f in b.families.values() for t in f.tags}
+    for t in sorted((t for t in tags if t.isdigit() or _psm.is_composite(t)), key=len, reverse=True):
+        rx = _numbered_opening(t) if t.isdigit() else _ALNUM_BEFORE + re.escape(t) + _ALNUM_AFTER
+        text = re.sub(rx, lambda m: re.sub(r"[\w/-]", " ", m.group(0)) if not t.isdigit() else m.group(0)[:-len(t)] + " " * len(t), text)
+    return text
 
 
 def glyph_families_for(subject: str, families: Dict[str, Sequence[str]]
@@ -4014,7 +4043,7 @@ def _count_answer_is_bound(text: str, records: Sequence[Dict[str, Any]]
         # read (_citation_texts): '[M-200.00]' and 'issued 8/18/2026' say
         # where, and lend nothing to what is counted.
         named, bare = _track_claim(clause)
-        said = _values(_strip_citations(bare, citations))
+        said = _values(_without_opening_marks(_strip_citations(bare, citations), obooks))
         if not said:
             continue
         # A FAMILY WITH NO IDENTIFIER COLUMN IS NOT COUNTED (PR 5, ruling

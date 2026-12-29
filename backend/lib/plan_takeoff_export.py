@@ -88,6 +88,11 @@ class Line(NamedTuple):
     #: a refused line about things that ARE in a number (a door counted by its tag, to be looked at): said under
     #: "Counted, but check", never among what the totals leave out
     counted: bool = False
+    #: a schedule that numbers every door, one line per type (lib.plan_schedule_exact.by_type): the type's sizes, how many of
+    #: each, and the doors' own numbers
+    size: str = ""
+    sizes: str = ""
+    numbers: str = ""
 
 
 class Takeoff(NamedTuple):
@@ -106,6 +111,8 @@ class Takeoff(NamedTuple):
     walls: Any = None
     #: what a person's or the structural plans' slab gives per floor (server._deck_height_for_takeoff) or None
     deck: Any = None
+    #: lib.plan_design_sheets.sheets: the set's interior design sheets, () when it has none (None: nobody looked)
+    design: Any = None
 
     def by_trade(self) -> Dict[str, List[Line]]:
         out: Dict[str, List[Line]] = {t: [] for t in TRADES}
@@ -155,6 +162,8 @@ def _opening_noun(fam: S.GlyphFamily, n: int) -> str:
 
 
 def _thing(fam: S.GlyphFamily, tag: str, n: int, opening: bool) -> str:
+    if opening and str(tag).isdigit():              # (a number before the noun would read as a figure)
+        return f"{_opening_noun(fam, n)} marked {tag}"
     if opening:
         return f"{S._type_name(tag)} {_opening_noun(fam, n)}"
     return tag
@@ -173,12 +182,20 @@ OPEN_CHECK = ("at least this many: places on the drawings that may be this tag a
 UNASKED_CHECK = "at least this many: places on the drawings that may be this tag are not counted, look for them on the drawing"
 
 
+#: nothing waits for an answer: the outline the tags are drawn in was not learned, so nothing looked for a tag the reading missed
+UNLOOKED_CHECK = "at least this many: the app could not check for tags it missed on this sheet"
+UNLOOKED_SET_CHECK = "at least this many: the app could not check for tags it missed on the plans"
+
+
 def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
     """what is drawn with no tag the app can read, when that is all that keeps the count open"""
     px = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
     doubt = next((d for p in px for d in p.get("doubt_any" if whole else "doubt") or []), None)
     if doubt:
         return "at least this many" + doubt
+    if any(p.get("unlooked_any" if whole else "unlooked") for p in px) and not any(
+            p.get("open_any" if whole else "open") and not p.get("unlooked_any" if whole else "unlooked") for p in px):
+        return UNLOOKED_SET_CHECK if whole else UNLOOKED_CHECK
     if any(p.get("waiting_any" if whole else "waiting") for p in px):
         return UNASKED_CHECK if any(p.get("unasked_any" if whole else "unasked") for p in px) else OPEN_CHECK
     n = max((int(p.get("untagged_any" if whole else "untagged") or 0) for p in px), default=0)
@@ -650,6 +667,9 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
     sheets, src = _source(rows, ctx.sources)
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
+    if n and not minimum:
+        from lib import plan_schedule_exact as _pse
+        check = _join_check(check, _pse.said(rows, scope == BUILDING))
     if minimum:
         whole = scope == BUILDING
         mc = (_untagged_check(rows, whole) if _is_open(rows, "open_any" if whole else "open")
@@ -750,9 +770,10 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
             for (_page, sheet), on in sorted(nowhere.items()):
                 typ = _typical_of(on)
                 from lib import plan_door_ledger as _pdl
-                least = (_pdl.held_words(on, "held") or (OPEN_CHECK if _is_open(on, "open") else MINIMUM_CHECK)) if _is_minimum(on) else ""
+                least = (_pdl.held_words(on, "held") or (_untagged_check(on, False) if _is_open(on, "open") else MINIMUM_CHECK)) if _is_minimum(on) else ""
                 for level in [_floor_word(lv) for lv in typ] if typ else [str(on[0].get("sheet_title") or sheet)]:
-                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least)
+                    from lib import plan_schedule_exact as _pse
+                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least or _pse.said(on, False))
                     ctx.out.append(Line(trade, name, S._type_name(tag), FLOOR, level, len(on), "ea", label_of(on), sheet,
                                         "", said, f"{len(on)} on {level}", minimum=_is_minimum(on)))
             n = S._building_count(book, fam, [tag])
@@ -1080,11 +1101,19 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     and never as a question: "D1 is in the door schedule, but no D1 door tag was found on floors 2 to 4." A floor whose count
     is still refused is not "not found" (it has its own line). A person who answered every place "not a tag" is said too."""
     from lib import plan_spot_questions as _Q
+    from lib import plan_schedule_exact as _pse
+    from lib import plan_door_ledger as _pdl
     for t, book in ob.tracks.items():
         label = ob.labels.get(t) or S._FILED_LABEL
         mine = [h for h in records if h.get("record_type") == "set_health"
                 and str(h.get("track") or S._FILED) == str(t or S._FILED)]
         rows_all = book_rows(book)
+        # A TAG THAT WAS SEEN AND TAKEN OUT OF THE NUMBER (its sheet's ledger) is never said to be missing: {mark: [(its sheet, its floors)]}
+        taken: Dict[str, List[Tuple[str, List[str]]]] = {}
+        for led in _pdl.ledgers_of(records):
+            for x in led.get("rows") or [] if str(led.get("track") or S._FILED) == str(t or S._FILED) else ():
+                if x["row"][0] == "mark" and x.get("drop"):
+                    taken.setdefault(str(x["row"][1]), []).append((str(led.get("sheet") or ""), [str(v) for v in led.get("levels") or []]))
         refused_k = S._refused_floors(book)
         floors = {}
         for k in {S._row_floor(r) for r in rows_all if S._row_floor(r)} - refused_k:
@@ -1092,6 +1121,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
             lv = S._title_level(book.titles.get(k)) if book.titles.get(k) else None
             floors[k] = (_typical_of(on_k) or [str(lv if lv is not None else k)],
                          {str(r.get("sheet_number") or "") for r in on_k})
+        # (a set whose sheet numbers give no floor, "A-101": a mark no plan prints is still said, on the floors the titles name)
+        titled = [] if floors else list(dict.fromkeys(str(lv) for r in rows_all for lv in (S.typical_levels(r) or [S._title_level(r.get("sheet_title"))]) if lv is not None))
         for name, fam in sorted(book.families.items()):
             from lib import plan_openings as _popen
             noun = _popen.schedule_kind(name) or ("door" if "DOOR" in name.upper() else "window" if "WINDOW" in name.upper() else "")
@@ -1116,12 +1147,23 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                                             str(h.get("sheet") or ""), "", said, said, ""))
                 missing = [lv for k, (lvs, sheets) in floors.items()
                            if not any(S._row_floor(r) == k for r in rows_t) and not (sheets & still) for lv in lvs]
+                if not rows_t and not zeros and not still:
+                    missing = missing or titled
                 seen = [str(lv) for h in looked for lv in h.get("levels") or []]
-                missing = [lv for lv in dict.fromkeys(missing + seen) if lv not in zero_levels]
+                out_ = taken.get(str(tag), []) if noun == "door" else []
+                held_on = {lv for _sh, lvs in out_ for lv in lvs}
+                missing = [lv for lv in dict.fromkeys(missing + seen) if lv not in zero_levels and lv not in held_on]
+                if out_ and not rows_t and (_each_has_its_number(fam) or not missing):
+                    missing = []
+                    where = ", ".join(dict.fromkeys(sh for sh, _lv in out_))
+                    ctx.refused.append(Line(DOORS_WINDOWS, name, S._type_name(tag), BUILDING, "", None, "ea", label, where, "", "", "",
+                                            f"{S._type_name(tag)} is printed on {where}, and no door could be read at it, so it is not counted. Check it on the plan."))
                 # a whole schedule with nothing located already says so ("no located symbols"): the statement is for a mark
                 # whose schedule's tags WERE read somewhere, or that somebody or the pass looked for by name
                 if not missing or not (fam.rows or seen or zeros or still):
                     continue
+                if rows_t and not seen and (_each_has_its_number(fam) or _pse.said(rows_t, True)):
+                    continue                            # door 102 stands in one place: found there, it is missing nowhere
                 shown = S._type_name(tag)
                 pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
                                for h in records)
@@ -1142,6 +1184,16 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 else:
                     old = ctx.refused[hit]
                     ctx.refused[hit] = old._replace(reason=_join_check(old.reason, words))
+
+
+def _each_has_its_number(fam: S.GlyphFamily) -> bool:
+    """A schedule that lists every door under a number of its own (101, 102, 201), not by type: most of its marks are numbers and
+    no plan prints one twice. A mark read nowhere is still said, whatever the schedule."""
+    numbers = [t for t in fam.tags if str(t).isdigit()]
+    read: Dict[str, int] = {}
+    for r in fam.rows:
+        read[str(r.get("label"))] = read.get(str(r.get("label")), 0) + 1
+    return len(numbers) >= 3 and 2 * len(numbers) > len(fam.tags) and all(n == 1 for t, n in read.items() if t in fam.tags)
 
 
 def _not_found_words(shown: str, noun: str, levels: str, pictured: bool) -> str:
@@ -1503,7 +1555,7 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
              intent="attribute")
         if stated is not None:
             ctx.refused[-1] = ctx.refused[-1]._replace(
-                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread") else None)
+                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread", "not_room") else None)
         if typ and not unit:
             # A ROOM OF A TYPICAL FLOOR belongs to no apartment, so its one printed figure
             # is each named floor's: the line is written once per floor (an apartment of
@@ -1611,7 +1663,7 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
           not_read: Sequence[Dict[str, Any]] = (), title_only: Sequence[tuple] = (),
           column_answers: Optional[Dict[str, Dict[str, Any]]] = None,
           project_id: Any = "", layer_answers: Optional[Dict[str, Dict[str, Any]]] = None,
-          wall_result: Optional[Dict[str, Any]] = None) -> Takeoff:
+          wall_result: Optional[Dict[str, Any]] = None, design: Any = None) -> Takeoff:
     """Every candidate line, put to the gate. `records`: the located-symbol
     evidence (rows, censuses, set health) of every family; `area_rows`: the
     project's area rows; `sources`: {file_id: plan_sources.source_of};
@@ -1680,9 +1732,11 @@ def build(records: Sequence[Dict[str, Any]], area_rows: Sequence[Dict[str, Any]]
                            height=_pps.for_takeoff(plan_settings), level_table_in=level_table_in,
                            schedules=schedules, deck_height=deck_height, column_answers=column_answers,
                            project_id=project_id, layer_answers=layer_answers, wall_result=wall_result)
+    from lib import plan_schedule_exact as _pse
+    ctx.out[:] = _pse.by_type(ctx.out, records, {t: ob.labels.get(t) or S._FILED_LABEL for t in [*ob.tracks, *ob.labels]}, DOORS_WINDOWS)
     from lib import plan_project_settings as _pps2
     return Takeoff(ctx.out, ctx.refused, trades, _pps2.for_takeoff(plan_settings), tuple(not_read or ()), tuple(title_only or ()), wall_result,
-                   deck_height)
+                   deck_height, design)
 
 
 # ── the workbook ───────────────────────────────────────────────────────────
@@ -1723,13 +1777,13 @@ FLOOR_SHEET = "By floor"
 NOT_CHECKED_SHEET = "Not checked"
 
 
-def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str]) -> None:
+def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only: Optional[str], picked=None) -> None:
     """The three plain sheets, in this order: Takeoff, By floor, Not checked."""
     from openpyxl.styles import Alignment, Font, PatternFill
     from lib import plan_takeoff_plain as _pl
-    p = _pl.plain(takeoff, takeoff.height)
+    p = picked.plain if picked else _pl.plain(takeoff, takeoff.height)
     sets = _pl._sets(p, only)
-    floors = p.floors_used()
+    floors = [f for f in p.floors_used() if not picked or not picked.floors or f in picked.floors]
     fill = PatternFill("solid", fgColor="E8EEF5")
 
     def banner(ws, text):
@@ -1754,13 +1808,19 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     ws.append(["Project", project_name or "-"])
     ws.append(["Drawings", " and ".join(_pl.SET_NAME[k] for k in sets) or "-"])
     ws.append(["Date", generated or "-"])
+    if picked:
+        ws.append(["Only", picked.title])
+        ws.append(["Where", picked.where])
     for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     ws.append([_pl.INTRO])
     ws.cell(row=ws.max_row, column=1).font = Font(size=11)
+    for t in picked.notes if picked else (p.finishes,) if p.finishes else ():
+        ws.append([t])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
     red_fill = PatternFill("solid", fgColor="FBECEC")
     amber_fill = PatternFill("solid", fgColor="FDF3DC")
-    tl = [t for t in _pl.tallies(p) if only in (None, t["set"])]
+    tl = [] if picked else [t for t in _pl.tallies(p) if only in (None, t["set"])]
     if tl:
         ws.append([])
         banner(ws, "What was counted, trade by trade")
@@ -1775,9 +1835,11 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, italic=True)
             trs = [r for r in p.rows if r.set_key == k and r.trade == tname]
             if trs:
-                head(ws, ["Item", "How many", "Unit", _W.LABELS["howWeKnow"]])
+                numbered = any(r.numbers for r in trs)
+                head(ws, ["Item", "How many", "Unit", _W.LABELS["howWeKnow"]] + (["How many of each size", "Door numbers"] if numbered else []))
             for r in trs:
-                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), f"{r.how}, see the yellow line below" if (r.caveat and r.checked) else r.checked_text])
+                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), f"{r.how_exact}, see the yellow line below" if (r.caveat and r.checked) else r.checked_text]
+                          + ([r.sizes, r.numbers] if numbered else []))
                 if not r.checked:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
                     ws.cell(row=ws.max_row, column=4).alignment = Alignment(wrap_text=True, vertical="top")
@@ -1829,7 +1891,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
         for q in p.printed:
             if q.set_key == k:
                 ws.append([f"{_pl.printed_who(q)}, {q.name.title()}: {q.sentence}", q.sheets])
-                if q.kind in ("refused", "unread"):
+                if q.kind in ("refused", "unread", "not_room"):
                     ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")
     for col, w in zip("ABCD", (58, 14, 8, 40)):
         ws.column_dimensions[col].width = w
@@ -1863,7 +1925,8 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     for i in range(len(floors) + 1):
         wf.column_dimensions[chr(66 + i)].width = 16
 
-    _write_walls(wb, takeoff, only, banner, head)
+    if not picked or picked.walls:
+        _write_walls(wb, takeoff, only, banner, head, picked.floors if picked else ())
 
     wn = wb.create_sheet(NOT_CHECKED_SHEET)
     nc = [n for n in p.not_checked if n.in_set(only)]
@@ -1898,12 +1961,12 @@ WALLS_SHEET = "Walls by floor"
 _WALL_PIECE_COLUMNS = ("Floor", "Sheet", "What", "Length (feet)", "Why / who", "Wall type", "Where on the sheet (x, y)")
 
 
-def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> None:
+def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head, on: Sequence[str] = ()) -> None:
     """The wall result (lib.plan_wall_confirm.takeoff), as the screen says it: one line per floor, then every piece
     counted, still open and left out, with its length."""
     from openpyxl.styles import Alignment, Font
     from lib import plan_takeoff_plain as _pl
-    floors = _pl.wall_floors(takeoff, only)
+    floors = _pl.wall_floors(takeoff, only, on)
     if not floors:
         return
     ws = wb.create_sheet(WALLS_SHEET)
@@ -1936,10 +1999,11 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head) -> N
 
 
 def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
-          code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = ()) -> bytes:
+          code_sha: str = "", only: Optional[str] = None, not_counted: Sequence[Dict[str, Any]] = (), picked=None) -> bytes:
     """The .xlsx: "Takeoff" first (plain words), then every detailed
     sheet, "Details - <trade>", with the refused sheet last. `only` cuts the
-    file to one drawing set ("filed" or "latest")."""
+    file to one drawing set ("filed" or "latest"). `picked` (lib.plan_takeoff_pick) cuts it to some trades and floors: then the
+    plain sheets only, for whoever orders that trade."""
     from lib import plan_takeoff_plain as _pl
     takeoff = _pl.only_set(takeoff, only)
     from openpyxl import Workbook
@@ -1970,17 +2034,18 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             width = max([len(str(col))] + [len(str(r[i - 1] or "")) for r in rows] or [10])
             ws.column_dimensions[get_column_letter(i)].width = min(max(width + 2, 8), 60)
 
-    _write_plain(wb, takeoff, project_name, generated, only)
+    _write_plain(wb, takeoff, project_name, generated, only, picked)
     trades = takeoff.by_trade()
-    for trade in list(TRADES) + [t for t in trades if t not in TRADES]:
+    for trade in [] if picked else list(TRADES) + [t for t in trades if t not in TRADES]:
         ws = wb.create_sheet()
         ws.title = details(trade)
-        sheet(ws, _COLUMNS, [
-            (ln.item, ln.tag, ln.scope, ln.level,
+        sheet(ws, _COLUMNS + (("How many of each size", "Door numbers") if any(ln.numbers for ln in trades.get(trade, [])) else ()), [
+            (ln.item, f"{ln.tag}, {ln.size}" if ln.size else ln.tag, ln.scope, ln.level,
              int(ln.qty) if ln.qty is not None and float(ln.qty).is_integer() else ln.qty,
-             ln.unit, ln.set_label, ln.sheets, ln.source, ln.check, ln.sentence)
+             ln.unit, ln.set_label, ln.sheets, ln.source, ln.check, ln.sentence,
+             *((ln.sizes, ln.numbers) if any(x.numbers for x in trades.get(trade, [])) else ()))
             for ln in trades.get(trade, [])])
-    tr = takeoff.trades
+    tr = None if picked else takeoff.trades
     extra_refused: List[tuple] = []
     if tr is not None:
         from lib import plan_takeoff_trades as _tt
@@ -2008,16 +2073,17 @@ def write(takeoff: Takeoff, *, project_name: str = "", generated: str = "",
             sheet(wb.create_sheet(details(SETTLED_SHEET)), ("Item", "Level", "Sheets", "Set", "What it is, and where"), done)
     # NOT SILENT: the places left out without asking, the same list the questions screen reads (plan_sheet_check.not_counted)
     left_out = [r for r in not_counted if only is None or ("filed" if r.get("track", "filed") == "filed" else "latest") == only]
-    if left_out:
+    if left_out and (not picked or not picked.jobs or "doors" in picked.jobs):
         ws = wb.create_sheet(NOT_COUNTED_SHEET)
         sheet(ws, _NOT_COUNTED_COLUMNS, [
             (r.get("floor"), r.get("sheet"), r.get("place"), r.get("mark"), r.get("why"),
              "A person said it is a door or window: counted" if r.get("counted") else "Not counted",
              "Filed set" if r.get("track", "filed") == "filed" else "Latest set") for r in left_out])
-    ws = wb.create_sheet(details(REFUSED_SHEET))
-    sheet(ws, _REFUSED_COLUMNS, [
-        (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
-         ln.source, ln.reason) for ln in takeoff.refused if not ln.counted] + extra_refused)
+    if not picked:
+        ws = wb.create_sheet(details(REFUSED_SHEET))
+        sheet(ws, _REFUSED_COLUMNS, [
+            (ln.trade, ln.item, ln.tag, ln.scope, ln.level, ln.set_label, ln.sheets,
+             ln.source, ln.reason) for ln in takeoff.refused if not ln.counted] + extra_refused)
     _W.clean_workbook(wb, code_sha, keep=[project_name])
     buf = io.BytesIO()
     wb.save(buf)

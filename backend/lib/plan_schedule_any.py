@@ -75,7 +75,9 @@ def code_of(cell: Any) -> Optional[Tuple[str, str]]:
     if not m:
         return None
     code = psm.norm_label(m.group("code"))
-    if not (psm.is_label(code) or psm.is_numeric(code)):
+    if psm.is_composite(code):                      # (W5-2/W6 is one unit: its spaces are not part of the mark)
+        code = re.sub(r"\s+", "", code)
+    elif not (psm.is_label(code) or psm.is_numeric(code)):
         return None
     return code, (m.group("note") or "").strip()
 
@@ -332,7 +334,7 @@ def _roles(headers: Sequence[str]) -> Dict[str, Optional[int]]:
             "width": first(of + r"(?:width|w)\.?$"),
             "height": first(of + r"(?:height|hgt|ht|h)\.?$"),
             "type": first(r"^(?:(?:door|window)\s+)?(?:type|description|style|operation)$"),
-            "qty": first(r"^(?:total\s+)?(?:qty|quantity)\.?$"),
+            "qty": first(r"^(?:total\s+)?(?:qty|quantity|count)\.?$"),
             "rating": first(r"^(?:(?:fire|f\.?)\s*)?(?:rating|rated|f\.?r\.?r?)\.?(?:\s*\(.*\))?$|^label$")}
 
 
@@ -716,6 +718,41 @@ def _partial_column_cleared(s: Dict[str, Any]) -> Dict[str, Any]:
 
 #: a hardware schedule lists hinges and locksets under a door heading: not doors
 _HARDWARE = re.compile(r"(?i)\bhardware\b")
+
+
+def total_disagrees(records: Sequence[Dict[str, Any]], marks: int, entries: Sequence[Dict[str, Any]]
+                    ) -> Optional[Tuple[int, int, str]]:
+    """(the total the schedule prints, what was read, in which words) when the two are not equal; None when they are, or when no
+    total is printed. A schedule with a quantity on every row totals its quantities, any other its rows. Tables under one
+    heading that each print a total are added up."""
+    totals = [int(r["printed_total"]) for r in records if r.get("printed_total") is not None]
+    if not totals or not marks:
+        return None
+    qty = [str(e.get("qty") or "") for e in entries]
+    if qty and all(q.isdigit() for q in qty):
+        got, what = sum(int(q) for q in qty), "the quantities of its rows add up to"
+    else:
+        got, what = marks, "the marks read from it number"
+    return None if got in (sum(totals), max(totals)) else (max(totals) if len(totals) == 1 else sum(totals), got, what)
+
+
+def types_disagree(records: Sequence[Dict[str, Any]]) -> List[Tuple[str, int, int]]:
+    """[(type, the count the sheet prints for it, the rows of that type)] where the count by type printed beside a schedule that
+    lists its doors one by one is not what its rows add up to; [] when they agree or no such count is printed."""
+    printed = {str(t).upper(): int(n) for r in records for t, n in r.get("type_counts") or []}
+    if not printed:
+        return []
+    rows: Dict[str, str] = {}
+    for r in records:
+        for e in read_entries(r.get("name") or "", r.get("columns") or [], r.get("rows") or [])["entries"]:
+            rows.setdefault(str(e["mark"]), str(e.get("type") or "").strip().upper())
+    got: Dict[str, int] = {}
+    for t in rows.values():
+        if t:
+            got[t] = got.get(t, 0) + 1
+    if set(printed) & {m.upper() for m in rows} or not set(printed) & set(got):
+        return []                                   # a count of the schedule's own marks, or of other things than its TYPE column says
+    return [(t, printed.get(t, 0), got.get(t, 0)) for t in [*printed, *[g for g in got if g not in printed]] if printed.get(t, 0) != got.get(t, 0)]
 
 
 def is_hardware(name: str) -> bool:

@@ -355,11 +355,11 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     const other = [d.last.lastKey('anna', 'all', 'cover-home'), d.last.lastKey('anna', 'j1', 'cover-files')];
     for (const k of [...mine, ...other]) await d.last.keepLast(k, { x: 1 });
     await d.last.dropPlanPages('anna');
-    ok(mine.length === 16 && !mine.some((k) => d.store.has(k)) && other.every((k) => d.store.has(k)), 'its pages go, of every job, and the others stay');
+    ok(mine.length === 18 && !mine.some((k) => d.store.has(k)) && other.every((k) => d.store.has(k)), 'its pages go, of every job, and the others stay');
     const parts = ['app/projects/[id]/plan-tools.jsx', 'app/projects/[id]/plan-questions.jsx', 'src/components/PlanQuestionsBanner.jsx'].flatMap((f) => {
       const s = code(f);
       return [...s.matchAll(/(?:lastKey\([^)]*, |\{ key: kept\()'([\w-]+)'\)/g)].map((m) => m[1]).concat([...s.matchAll(/useCover\(who, projectId, '([\w-]+)'/g)].map((m) => `cover-${m[1]}`)); });
-    ok(parts.length === 8 && parts.every((p) => d.last.PLAN_PARTS.includes(p)), `every page those screens keep is on the list (${parts.join(', ')})`);
+    ok(parts.length === 9 && parts.every((p) => d.last.PLAN_PARTS.includes(p)), `every page those screens keep is on the list (${parts.join(', ')})`);
     ok(/if \([^;]*user && !canUsePlanTools\(user\)\) dropPlanPages\(/.test(code('app/_layout.jsx')), 'on every start, wherever the app sends them');
   });
 
@@ -426,7 +426,7 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
   await section('a tap draws what it changed, and not the whole page', async () => {
     const t = code('app/projects/[id]/plan-tools.jsx'); const q = code('app/projects/[id]/plan-questions.jsx'); const s = code('src/components/SoftPanel.jsx');
     ok(['BleedImage', 'TileRow', 'TileCol', 'NineSlice', 'PillLayer'].every((n) => new RegExp(`const ${n} = React\\.memo\\(`).test(s)), 'the pictures under every card and button are drawn once');
-    ok(/<Only on=\{\[modelPart, readingPart, openCard, firstTime, colors, isDesktop\]\}/.test(t) && (t.match(/<Only on=/g) || []).length === 4
+    ok(/<Only on=\{\[modelPart, readingPart, openCard, firstTime, colors, isDesktop\]\}/.test(t) && (t.match(/<Only on=/g) || []).length === 2 && !/tileQuantities\}\s*\{tileModel/.test(t)
       && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((n) => new RegExp(`export default React\\.memo\\(${n}\\)`).test(code(`src/components/${n}.jsx`))), 'hiding a list leaves the other cards alone');
     const O = loadEsm('src/components/Only.jsx', { stubs: { react: { __esModule: true, default: { memo: (fn, same) => ({ fn, same }) } } } }).default;
     const x = {};

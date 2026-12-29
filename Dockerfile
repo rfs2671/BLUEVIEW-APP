@@ -83,4 +83,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Now install just the Chromium browser binary (deps already satisfied above)
 RUN playwright install chromium
 COPY backend/ ./backend/
+# a crash inside a C library writes where every thread was, instead of nothing
+ENV PYTHONFAULTHANDLER=1
 CMD ["uvicorn", "backend.server:app", "--host", "0.0.0.0", "--port", "8001"]

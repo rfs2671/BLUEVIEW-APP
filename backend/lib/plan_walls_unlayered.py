@@ -2081,6 +2081,13 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
     all_lines = None
     for k, v in enumerate(sheet.viewports):
         bbox = v.drawing_bbox
+        cover = image_cover(page, bbox)          # first: a scale would not help a drawing whose walls are pixels
+        if cover >= RASTER_SHARE:
+            out["refused_viewports"].append({
+                "title": v.title, "bbox": [round(z, 1) for z in bbox], "wall_line_paper_pt": 0.0, "picture": True,
+                "why": f"this drawing is a raster image ({cover:.0%} of it is picture): its walls are pixels, "
+                       "not lines, so no wall face can be measured from it"})
+            continue
         if not v.verified or not v.pt_per_in:
             out["refused_viewports"].append({
                 "title": v.title, "bbox": [round(z, 1) for z in bbox],
@@ -2088,13 +2095,6 @@ def floor_walls(page, *, scale_sheet=None, space=None, widest_door_in: Optional[
                 "wall_line_paper_pt": 0.0})
             continue
         ppi = v.pt_per_in
-        cover = image_cover(page, bbox)
-        if cover >= RASTER_SHARE:
-            out["refused_viewports"].append({
-                "title": v.title, "bbox": [round(z, 1) for z in bbox], "wall_line_paper_pt": 0.0,
-                "why": f"this drawing is a raster image ({cover:.0%} of it is picture): its walls are pixels, "
-                       "not lines, so no wall face can be measured from it"})
-            continue
         ev = read_evidence(page, bbox)
         lines, skew = dark_lines(page, bbox)
         # TWO READINGS. The ROOMS are closed (and proven) by the first: the black-faced bands whose fill the render shows,

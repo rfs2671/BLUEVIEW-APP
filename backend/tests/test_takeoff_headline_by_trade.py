@@ -57,7 +57,7 @@ def test_a_figure_the_plan_and_the_table_disagree_on_or_a_name_not_read_whole_is
     t = PL.area_totals(p, "filed")
     assert (t["rooms"], t["sf"], t["unread"], t["disagree"]) == (1, 100.0, 1, 1)
     assert "1 of 3 printed areas counted, 100 sq ft" in PL.area_words(t)
-    assert "1 whose room name could not be read whole" in PL.area_words(t)
+    assert "1 whose room name could not be read" in PL.area_words(t)
     assert "1 where the plan and the apartment table print different areas" in PL.area_words(t)
 
 

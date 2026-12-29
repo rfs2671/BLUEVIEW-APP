@@ -35,6 +35,8 @@ EDGE, STRIP, BAND = 26.0, 452.0, 34.0
 AROUND = 104.0
 INK, GREY, PALE, PAPER = (0.10, 0.12, 0.15), (0.42, 0.45, 0.49), (0.80, 0.82, 0.84), (1.0, 1.0, 1.0)
 RED, GRID = (0.80, 0.05, 0.08), (0.20, 0.23, 0.28)
+#: the engineer's own X and Y across the building where no grid line is named: one every DATUM_EVERY_FT feet, paler than a grid line
+GRID_FAINT, DATUM_EVERY_FT = (0.54, 0.59, 0.67), 10
 #: a column or wall that ends under the slab: it holds the slab and does not go on through this floor
 UNDER = (0.45, 0.30, 0.62)
 #: letters are 3/32 of an inch high at least, as an engineer's office asks of a sheet that is printed
@@ -275,7 +277,7 @@ def _triangle(page: Page, x: float, y: float, no: Any, size: float = 10.2):
 
 def _marker(page: Page, s: dict, x: float, y: float, ppi: float, colour=None):
     """A sleeve: a ring as large as the hole is, a cross on its centre. Without a hole size: a broken ring of the pipe's size, or a small square that is to no scale."""
-    c = colour or (RED if s["trouble"] else colour_of(s["service"]))
+    c = colour or (RED if is_red(s) else colour_of(s["service"]))
     if "rel" in s:
         return DS.mark(page, s, x, y, c)
     d, p = s["hole"].get("d_in"), s["pipe_size"].get("inches")
@@ -421,6 +423,16 @@ class _Plan:
             if best and best[0] < T.TEXT:
                 page.text(*best[1], m["tag"], best[2], INK, bold=True, angle=90 if best[3] else 0, anchor="middle")
 
+    @staticmethod
+    def bubble(name: str) -> Tuple[float, List[Tuple[str, float, float]]]:
+        """(radius, [(words, size, how far under the middle)]) of a grid line's bubble: a coordinate is written on two lines, its letter over its figure."""
+        if len(name) <= 4 or " " not in name:
+            size = 13.0 if len(name) < 3 else 9.5
+            return 13.0, [(name, size, 0.36 * size)]
+        a, b = name.split(" ", 1)
+        size = min(7.6, 7.6 * 32.0 / max(width(b, 7.6, True), 1e-6))
+        return 18.0, [(a, 8.6, -2.2), (b, size, 3.4 + 0.72 * size)]
+
     def grid_ends(self) -> List[Tuple[dict, Tuple[float, float], Tuple[float, float], np.ndarray]]:
         """The proven grid lines, each as long as the building with a little over, whatever the framing plan drew: (line, end, end, direction)."""
         g = self.doc["grids"]
@@ -442,17 +454,18 @@ class _Plan:
         bubbles: List[Tuple[float, float]] = []
         for ln, p, q, u in self.grid_ends():
             ends = []
+            r, words = self.bubble(ln["name"])
             for e, way in ((p, -1), (q, 1)):             # two lines close together: the second bubble stands farther out, on its own line
-                c = next(c for k in range(4) for c in [(e[0] + way * u[0] * 13 * (1 + 2.1 * k), e[1] + way * u[1] * 13 * (1 + 2.1 * k))] if k == 3 or all(math.dist(c, o) >= 27 for o in bubbles))
+                c = next(c for k in range(4) for c in [(e[0] + way * u[0] * r * (1 + 2.1 * k), e[1] + way * u[1] * r * (1 + 2.1 * k))] if k == 3 or all(math.dist(c, o) >= 2 * r + 1 for o in bubbles))
                 bubbles.append(c)
-                ends.append((c, (c[0] - way * u[0] * 13, c[1] - way * u[1] * 13)))
+                ends.append((c, (c[0] - way * u[0] * r, c[1] - way * u[1] * r)))
             page.line([e for _c, e in ends], GRID, 1.15, (16, 4, 3, 4))
             taken.add("grid", segs=[(*ends[0][1], *ends[1][1])])
             for c, _e in ends:
-                page.circle(*c, 13, PAPER, GRID, 1.4)
-                size = 13.0 if len(ln["name"]) < 3 else 9.5
-                page.text(c[0], c[1] + 0.36 * size, ln["name"], size, INK, bold=True, anchor="middle")
-                taken.add("grid", boxes=[(c[0] - 14, c[1] - 14, c[0] + 14, c[1] + 14)])
+                page.circle(*c, r, PAPER, GRID, 1.4)
+                for t, size, down in words:
+                    page.text(c[0], c[1] + down, t, size, INK, bold=True, anchor="middle")
+                taken.add("grid", boxes=[(c[0] - r - 1, c[1] - r - 1, c[0] + r + 1, c[1] + r + 1)])
             fams[ln["family"]].append(dict(ln, u=u, p=p))
         printed = {frozenset((str(c["from"]), str(c["to"]))): c["printed_text"] for c in g.get("checks") or () if c.get("ok")}
         for lines in fams.values():
@@ -482,12 +495,24 @@ class _Plan:
         page.text(*m, text, size, INK, bold=True, angle=ang, anchor="middle")
         taken.add(who, [box], [(*p, *q)])
 
+    def datum_lines(self, z: dict) -> List[Tuple[Tuple[Tuple[float, float], Tuple[float, float]], str]]:
+        """[((from, to), its name)]: the engineer's X and Y drawn across the building as grid lines, one every DATUM_EVERY_FT, the zero lines first."""
+        x0, y0, x1, y1 = self.on
+        ox, oy = self.at(z["at_pt"])
+        up = -1 if z.get("y_up") else 1
+        step = DATUM_EVERY_FT * 12 * self.ppi
+        far = (oy - y0 if up < 0 else y1 - oy) + 6
+        out = [(((ox + k * step, min(y0, oy) - 6), (ox + k * step, max(y1, oy) + 26)), f"X {DATUM_EVERY_FT * k}'-0\"") for k in range(int(max(x1 + 6 - ox, 0) // step) + 1)]
+        return out + [(((min(x0, ox) - 26, oy + up * k * step), (max(x1, ox) + 6, oy + up * k * step)), f"Y {DATUM_EVERY_FT * k}'-0\"") for k in range(int(max(far, 0) // step) + 1)]
+
     def _datum(self, page: Page, taken: T.Taken, z: dict):
         """The engineer's own X and Y: the zero point, and a rule along two sides every five feet."""
         x0, y0, x1, y1 = self.on
         ox, oy = self.at(z["at_pt"])
         up = -1 if z.get("y_up") else 1
         ty, tx = max(y1, oy) + 26, min(x0, ox) - 26
+        for (a, b), _name in self.datum_lines(z):          # right across the building, faint, under everything the sheet says
+            page.line([a, b], GRID_FAINT, 0.7, (14, 4, 3, 4))
         page.line([(ox, ty), (x1 + 6, ty)], GRID, 1.0)
         page.line([(tx, oy), (tx, (y0 - 6) if up < 0 else (y1 + 6))], GRID, 1.0)
         five = 60 * self.ppi
@@ -975,7 +1000,7 @@ def plan_alone(doc: dict, under: Optional[Dict[str, bytes]] = None) -> Optional[
 
 def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
     by_no = {s["no"]: s for s in _all(plan.doc)}
-    red = {n for n, s in by_no.items() if s["trouble"]}
+    red = {n for n, s in by_no.items() if is_red(s)}
     ink = (0.16, 0.20, 0.27)
     for d in notes["dims"]:
         c = ink
@@ -1046,6 +1071,8 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
     O.legend(doc, mark)
     if doc["trouble"]:
         mark(dict(base, trouble=[1]), "Red: the engineer must decide. The number in the triangle is the line of the list.")
+        if any(E.only_side_by_side(s) for s in doc["sleeves"]):
+            mark(dict(base, trouble=[1], side_by_side=True), "Its own colour and a triangle: only how far apart the pipes of its riser go is to decide.")
     if any(not s["hole"].get("d_in") and s["pipe_size"].get("inches") for s in doc["sleeves"]):
         mark(dict(base, hole={}), "Broken ring: the hole's size is to confirm. The ring is the size of the pipe, not of the hole.")
     if any(not s["pipe_size"].get("inches") for s in doc["sleeves"]):
@@ -1092,17 +1119,32 @@ def day_words(stamp: Any) -> str:
     return f"{d:%B} {d.day}, {d.year}" if d else str(stamp)[:10]
 
 
+def is_red(s: dict) -> bool:
+    return bool(s["trouble"]) and not E.only_side_by_side(s)
+
+
+QUOTE = '"'
+
+
+def _with_bare(before: str, rule: dict) -> str:
+    """No sheet that is read says how thick the insulation of a pipe is."""
+    return before if rule.get("over") == "insulation" else f"{before}{' ' if before.rstrip(QUOTE).endswith('.') else '. '}{INSULATION}"
+
+
+INSULATION = "The hole is for the bare pipe: where the pipe's insulation goes through the slab too, the hole must be larger."
+
+
 def rule_words(rule: dict) -> str:
     if rule.get("source") == "project_note":
         where = " ".join(x for x in (rule.get("sheet"), f"note {rule['note']}" if rule.get("note") else None) if x)
-        return f"{_cap(rule['text'])}. From the project's own notes, {where}: \"{rule.get('quote')}\""
+        return _with_bare(f"{_cap(rule['text'])}. From the project's own notes, {where}: \"{rule.get('quote')}\"", rule)
     if rule.get("source") == "user_choice":
         by = f", picked by {rule['chosen_by']}" if rule.get("chosen_by") else ""
         on = f" on {day_words(rule['chosen_at'])}" if rule.get("chosen_at") else ""
         own = " It is the app's suggestion, not the engineer's." if rule.get("suggested_by_app") else ""
         note = rule.get("project_note")
         also = f" The project's own notes say otherwise ({note.get('sheet')}): \"{note.get('quote')}\"" if note else ""
-        return f"{_cap(rule['text'])}{by}{on}.{own}{also}"
+        return _with_bare(f"{_cap(rule['text'])}{by}{on}.{own}{also}", rule)
     return "TO CONFIRM. " + _cap(rule.get("why") or "no rule has been picked") + ". Nobody has picked a rule yet, so no hole size is given on this sheet."
 
 
@@ -1118,9 +1160,11 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
     out = ["This drawing was made by a program from the sheets listed here. The engineer and each trade must review it before any use."]
     if g["status"] == "proven" and _all(doc):
         what = (f"X and Y are the structural engineer's own, measured from the zero point he prints on {g['source_sheet']}" if g.get("datum")
-                else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the distance printed between them")
+                else f"Dimensions run from the grid lines of {g['source_sheet']}, each proven against the {'distance printed between them' if g.get('checks') else 'coordinates they are named by'}")
         out.append(f"{what}, to the centre of the {'hole' if doc.get('ducts') else 'sleeve'}. They are read from the drawings"
                    + (f" to within {said(tol['total_in'])} either way, and written to the nearest {said(step_of(tol['total_in']))}" if tol else "") + (". Measure on the floor before any hole is cut." if joists else ". Measure on the deck before the pour."))
+        if g.get("from"):
+            out.append(g["from"]["text"] + ".")
         if g.get("datum") and g["datum"].get("off"):
             from lib.plan_sleeve_places import off_columns
             out.append(f"{g['source_sheet']}: {g['datum']['columns']} of the {g['datum']['of']} columns stand where the sheet prints them" + off_columns(g["datum"]) + ".")
@@ -1218,6 +1262,29 @@ def unsized(doc: dict) -> List[Tuple[Optional[List[int]], str]]:
     return out
 
 
+def from_riser(doc: dict) -> List[Tuple[List[int], str]]:
+    """Where the pipe size of a sleeve is from, when it is not printed on the plan: the riser diagram and the storey, the sleeves of one place together."""
+    by: Dict[str, List[int]] = defaultdict(list)
+    for s in doc["sleeves"]:
+        t = size_from(s)
+        if t:
+            by[t].append(s["no"])
+    return sorted(((v, t) for t, v in by.items()), key=lambda x: x[0])
+
+
+def size_from(s: dict) -> Optional[str]:
+    """"size from P-501, 3rd to 4th floor", of a sleeve whose size a riser diagram gives; None when the plan prints it."""
+    z = s["pipe_size"]
+    return z.get("riser") if z.get("inches") and z.get("riser") and not z.get("on_plan") else None
+
+
+def _riser_sizes(doc: dict, w: float, f: float) -> Optional[_Block]:
+    rows = []
+    for nos, t in from_riser(doc):
+        rows += _para(f"{E.names(nos)}: {t}.", w, f, gap=3.5)
+    return _Block("PIPE SIZES FROM THE RISER DIAGRAMS", rows) if rows else None
+
+
 def unholed(doc: dict) -> List[Tuple[List[int], str]]:
     """Why the hole of a sleeve whose pipe has a size has none itself, the sleeves of one reason together."""
     by: Dict[str, List[int]] = defaultdict(list)
@@ -1248,6 +1315,8 @@ def _sources(doc: dict, w: float, f: float) -> _Block:
         what = "plumbing plan" if s["role"] == "plumbing" else "framing plan"
         t = f"{s['sheet_number']}, {what}: " + ("lined up with the architect's plan" + (f", usual error {lu['rms_in']:.2f} in" if lu.get("rms_in") is not None else "") if ok else "NOT USED, " + re.sub(rf"^{re.escape(str(s['sheet_number']))}\s*:\s*", "", str(lu.get("why_not") or "it could not be lined up")))
         rows += _para(t, w, f, colour=INK if ok else RED)
+    if doc["grids"].get("from"):
+        rows += _para(doc["grids"]["from"]["text"], w, f, colour=INK)
     for t, ok in DS.sources(doc):
         rows += _para(t, w, f, colour=INK if ok else RED)
     a = doc["frame"].get("a_sheet")
@@ -1282,7 +1351,7 @@ def _schedule(doc: dict, w: float, f: float) -> _Block:
             for j, (ln, (_n, cw)) in enumerate(zip(lines, cols)):
                 for k, t in enumerate(ln):
                     warn = j in (3, 4) and s_unsized(s, j)
-                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and s["trouble"]) else INK, bold=j == 0)
+                    page.text(x + 3, y + f + 0.8 + lead * k, t, f, RED if j == 8 or warn or (j == 0 and is_red(s)) else INK, bold=j == 0)
                 x += cw
             page.line([(x0, y + h), (x0 + w, y + h)], PALE, 0.4)
         rows.append((h, ink))
@@ -1488,7 +1557,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         cw = SCHEDULE_W * f / 8.4
         d = DS.blocks(doc, cw, f)
         o = O.blocks(doc, cw, f)
-        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
+        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], d["schedule"], _to_confirm(doc, cw, f), _riser_sizes(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
 
     def spots(page, cw, y):
         n = max(int((right - left - 26) // (cw + 26)), 1)
@@ -1694,28 +1763,30 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
     import io
     import pypdfium2 as pdfium
     from PIL import Image
-    f = pdfium.PdfDocument(data)
-    try:
-        p = f[page]
-        w, h = p.get_size()
-        if box is None:
-            im = p.render(scale=wide / w).to_pil().convert("RGB")
-        else:
-            x0, y0, x1, y1 = box
-            k = wide / (x1 - x0)
-            part = p.render(scale=k, crop=(x0, h - y1, w - x1, y0)).to_pil().convert("RGB")
-            half = min((x1 - x0) / 2, w / 2 - EDGE - 2)
-            band = p.render(scale=k, crop=(w / 2 - half, h - EDGE - BAND + 2, w / 2 - half, EDGE + 2)).to_pil().convert("RGB")
-            im = Image.new("RGB", (part.width, part.height + band.height), tuple(int(255 * c) for c in RED))
-            im.paste(band, ((part.width - band.width) // 2, 0))
-            im.paste(part, (0, band.height))
-        im = im.quantize(colours, method=2, dither=0)
-        out = io.BytesIO()
-        im.save(out, "PNG", compress_level=6)
-        return out.getvalue(), im.width, im.height
-    finally:
-        f.close()
+    from lib.pdfium_lock import PDFIUM_LOCK
+    with PDFIUM_LOCK:
+        f = pdfium.PdfDocument(data)
+        try:
+            p = f[page]
+            w, h = p.get_size()
+            if box is None:
+                im = p.render(scale=wide / w).to_pil().convert("RGB")
+            else:
+                x0, y0, x1, y1 = box
+                k = wide / (x1 - x0)
+                part = p.render(scale=k, crop=(x0, h - y1, w - x1, y0)).to_pil().convert("RGB")
+                half = min((x1 - x0) / 2, w / 2 - EDGE - 2)
+                band = p.render(scale=k, crop=(w / 2 - half, h - EDGE - BAND + 2, w / 2 - half, EDGE + 2)).to_pil().convert("RGB")
+                im = Image.new("RGB", (part.width, part.height + band.height), tuple(int(255 * c) for c in RED))
+                im.paste(band, ((part.width - band.width) // 2, 0))
+                im.paste(part, (0, band.height))
+        finally:
+            f.close()
+    im = im.quantize(colours, method=2, dither=0)
+    out = io.BytesIO()
+    im.save(out, "PNG", compress_level=6)
+    return out.getvalue(), im.width, im.height
 
 
-__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
+__all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "dim_words", "hole_words", "pipe_words", "size_from", "from_riser", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
            "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

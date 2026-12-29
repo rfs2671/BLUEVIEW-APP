@@ -415,6 +415,7 @@ def printed_widths(flight: dict, boxes: Sequence[tuple], ppi: float) -> List[flo
     reach = PRINTED_WIDTH_REACH_FT * 12.0 * ppi
     along = ("ttb", "btt") if flight["axis"] == "v" else ("ltr", "rtl")
     out: List[float] = []
+    boxes = plan_scale.join_dimensions(boxes)
     for i, _txt, inches in plan_scale.dimension_words(boxes):
         t, x0, y0, x1, y1, d = boxes[i][:6]
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0

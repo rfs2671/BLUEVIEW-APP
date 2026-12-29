@@ -34,11 +34,12 @@ const ROOT = path.join(__dirname, '..');
  * allowlist entry, which is worse than the noise it removes.
  *
  *   HelpParagraph, HelpKbd   src/components/HelpPageShell.jsx, both render <Text>
+ *   StatusPill               src/components/PlanUI.jsx, its children stand in one <Text>
  *   title                    app/+html.jsx, a DOM head tag, not React Native
  */
 const TEXT_LIKE = new Set([
   'Text', 'RNText', 'Animated.Text', 'AppText', 'ThemedText',
-  'HelpParagraph', 'HelpKbd',
+  'HelpParagraph', 'HelpKbd', 'StatusPill',
   'title',
   // react-native-svg
   'TSpan', 'TextPath',

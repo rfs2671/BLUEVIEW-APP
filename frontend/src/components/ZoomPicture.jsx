@@ -15,6 +15,8 @@ import { zoomWidth, nextZoom, firstZoom, ZOOM_LEVELS } from '../utils/planQuesti
 // box is the picture (no grey bands) and the share of the screen's width it takes is what the eye sees. Without it the
 // box is the full width with the picture letterboxed to `maxHeight`, as before.
 //
+// `top`: a picture made of several, one under the other, shows the first of them over the full width; the big view has them all.
+//
 // A picture that did not come says so (`failWords`) with a "Try again" button (`onRetry`), and it never tells a person to press
 // anything this part does not draw itself. state 'none': there never was one. `onBroken`: it came, but could not be drawn.
 const DOUBLE_TAP_MS = 320;
@@ -26,7 +28,7 @@ const byMouse = () => Platform.OS === 'web' && typeof window !== 'undefined' && 
 // `ref.open()` opens the big view, so a button can sit OUTSIDE the picture (a phone: beside the question, never over the drawing).
 const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state, label, startZoom = 1, bigName = 'Make the picture bigger', maxHeight, fitWidth, title, noBigButton,
   failWords = 'The picture did not load.', onRetry, onBroken,
-  bigUri, onOpen, waiting, startMiddle }, ref) {
+  bigUri, onOpen, waiting, startMiddle, top }, ref) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -50,7 +52,8 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
   // the first look is really bigger than a picture held to a part of a phone's screen; on a laptop the whole of it already is
   const show = () => { if (whole) setZoom(firstZoom(viewW, fit ? fit.width : 0)); setOpen(true); };
   useImperativeHandle(ref, () => ({ open: show }));
-  const boxStyle = fit || [{ aspectRatio: ratio }, maxHeight ? { maxHeight } : null];
+  const first = top && maxHeight && ratio < 1.2;
+  const boxStyle = first ? { height: maxHeight, justifyContent: ready ? 'flex-start' : 'center' } : fit || [{ aspectRatio: ratio }, maxHeight ? { maxHeight } : null];
   // `startMiddle`: the big view opens on the middle of the drawing from top to bottom too (`centre` does it sideways for every picture).
   const down = useRef(null);
   const placed = useRef(false);
@@ -86,7 +89,7 @@ const ZoomPicture = forwardRef(function ZoomPicture({ uri, width, height, state,
         style={[styles.pic, { backgroundColor: colors.border.subtle }, boxStyle]}
       >
         {ready
-          ? <Image source={{ uri }} style={styles.img} resizeMode="contain" onError={onBroken} />
+          ? <Image source={{ uri }} style={first ? { width: '100%', aspectRatio: ratio } : styles.img} resizeMode="contain" onError={onBroken} />
           : <View style={styles.wait}><ActivityIndicator color={colors.primary} />
             <Text style={[styles.msg, { color: colors.text.secondary }]}>{waiting || 'Getting the picture...'}</Text></View>}
       </Pressable>

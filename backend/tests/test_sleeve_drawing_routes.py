@@ -212,3 +212,52 @@ def test_an_answer_that_does_not_say_its_set_holds_for_none():
     assert [S.of_set(old, t)["answers"] for t in ("filed", "post_co")] == [[], []] and old["answers"]
     new = S.with_answer_of_set(old, "filed", {"id": "row_order", "text": "?"}, "row_order", "no", "a person", "2026-12-25")
     assert [a["value"] for a in S.of_set(new, "filed")["answers"]] == ["no"] and len(new["answers"]) == 2
+
+
+def own_sheet(floor):
+    return {"_id": ObjectId(), "project_id": str(PROJ), "record_type": "clash_sleeve_sheet", "sheet": {"file_name": "Our sleeves.pdf"}, "floor": floor}
+
+
+def test_the_drawing_is_made_only_when_a_person_asks_for_it():
+    db = db_with(held())
+    with patch.object(server, "_sleeve_floors", side_effect=AssertionError("a drawing was made and nobody asked")):
+        first, = ask(db, "admin", ("GET", "?ask=1", None))
+    assert first.json() == {"status": "not_asked", "can": True, "own": [], "floors": [], "sets": []}
+    put, after, again = ask(db, "admin", ("PUT", "/ask", None), ("GET", "?ask=1", None), ("PUT", "/ask", None))
+    assert put.status_code == again.status_code == 200 and after.json()["status"] == "ready" and after.json()["floors"]
+    d, = db[S.ANSWERS].docs
+    assert d["asked_by"] == "admin person" and d["rule"]["add_in"] == 2 and len(d.get("history") or []) <= 1
+
+
+def test_a_job_with_its_own_sleeve_sheets_is_told_and_may_still_ask():
+    db = db_with(held())
+    db["plan_clash"].docs.extend(own_sheet(f) for f in ("3", "2", "2", "ROOF"))
+    db[S.ANSWERS].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "rule": {"add_in": 3}})      # from before there was a button
+    first, _put, after = ask(db, "admin", ("GET", "?ask=1", None), ("PUT", "/ask", None), ("GET", "?ask=1", None))
+    own = [{"name": "Our sleeves.pdf", "floors": ["2", "3", "ROOF"]}]
+    assert first.json()["status"] == "not_asked" and first.json()["own"] == own
+    assert after.json()["status"] == "ready" and after.json()["own"] == own
+    assert db[S.ANSWERS].docs[0]["rule"]["add_in"] == 3                                                 # the size somebody picked stands
+
+
+def test_a_rule_picked_before_there_was_a_button_was_asking():
+    db = db_with(held())
+    db[S.ANSWERS].docs.append({"_id": ObjectId(), "project_id": str(PROJ), "rule": {"add_in": 1}})
+    assert ask(db, "admin", ("GET", "?ask=1", None))[0].json()["status"] == "ready"
+
+
+def test_an_app_from_before_the_button_sees_what_it_saw():
+    assert ask(db_with(held()), "admin", ("GET", "", None))[0].json()["status"] == "ready"
+
+
+def test_asking_before_a_reading_is_refused_and_keeps_nothing():
+    db = db_with()
+    got, lst = ask(db, "admin", ("PUT", "/ask", None), ("GET", "?ask=1", None))
+    assert got.status_code == 409 and not db[S.ANSWERS].docs and lst.json()["status"] == "not_ready"
+
+
+@pytest.mark.parametrize("who", ["super", "cp", "other_company", "pm_elsewhere", None])
+def test_who_may_not_see_the_drawing_may_not_ask_for_it(who):
+    db = db_with(held())
+    got = ask(db, who, ("PUT", "/ask", None), ("GET", "?ask=1", None))
+    assert not {r.status_code for r in got} - {401, 403, 404} and not db[S.ANSWERS].docs

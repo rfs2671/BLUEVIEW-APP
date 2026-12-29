@@ -36,8 +36,10 @@ const KINDS = {
   '3d': ['3D model', 'glb'],
 };
 
-export function downloadName(project, name, at = new Date()) {
-  const [what, ext] = KINDS[name] || ['Plans', String(name).split('.').pop()];
+export function downloadName(project, name, at = new Date(), only = '') {
+  const bare = String(name).split('?')[0];
+  const [kind, ext] = KINDS[bare] || ['Plans', bare.split('.').pop()];
+  const what = only ? `${kind}, ${only}` : kind;          // a list cut to one trade or floor says so in its name
   const clean = String(project || '').replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ')
     .replace(/^[ .]+|[ .]+$/g, '').slice(0, 60).replace(/[ .]+$/, '') || 'Project';
   return `${clean} - ${what} - ${at.toISOString().slice(0, 10)}.${ext}`;

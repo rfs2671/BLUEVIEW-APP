@@ -6,7 +6,7 @@ const { loadEsm } = require('../utils/esmHarness.cjs');
 const has = (f) => fs.existsSync(path.join(__dirname, f));
 const W = loadEsm('src/components/modelViewerWords.js');
 const G = loadEsm('src/components/modelViewerGuide.js');
-const T = loadEsm('src/components/modelViewerTour.js');
+const T = loadEsm('src/components/modelViewerStairWords.js');
 const L = loadEsm('src/components/modelViewerLabels.js');
 const P = loadEsm('src/components/modelViewerPlans.js');
 const M = loadEsm('src/utils/planTools.js');
@@ -68,8 +68,8 @@ group('what is not shown', () => {
   ok(W.notShownLine([{ what: '10 shear wall on A-6', why: 'x' }, { what: '4 bearing wall on A-6', why: 'x' }]) === 'Some parts are not shown yet (some shear walls, some load-bearing walls).', 'the strong walls too');
 });
 
-group('every floor of the stack is named, none under the tour button', () => {
-  // the tour button stands over the right half of the picture's top; names beside the stack on that side start under it (76)
+group('every floor of the stack is named, none under the walk button', () => {
+  // the walk button stands over the right half of the picture's top; names beside the stack on that side start under it (76)
   const side = (n, h, o) => L.namesSide(n, h, o);
   ok(side(7, 400) === 'right' && side(2, 228) === 'right', 'where the names fit under the button they stand on the right');
   ok([208, 212, 228, 248].every((h) => side(7, h) === 'left') && side(8, 248) === 'left', 'where they do not, they stand on the other side, which has the whole height');
@@ -94,7 +94,7 @@ group('a phone on its side', () => {
   let bad = 0;
   for (let w = 480; w < 1000; w += 1) { const c = S.sideWidth(w); if (c < 200 || c > 322 || w - c - 92 < 180) bad += 1; }
   ok(bad === 0, `both columns have room at every width (${bad} bad)`);
-  // The browser tells of a new size, never of a new place: a window that narrows moves the tour button and leaves its size alone.
+  // The browser tells of a new size, never of a new place: a window that narrows moves the walk button and leaves its size alone.
   const go = { offsetLeft: 200, offsetTop: 10, offsetWidth: 90, offsetHeight: 48 };
   const at = S.standingAt([go])[0]; go.offsetLeft = 90;
   ok(at.l === 196 && at.r === 294 && at.t === 6 && at.b === 62 && S.standingAt([go])[0].l === 86, 'what stands on the picture is taken where it stands now');
@@ -245,15 +245,14 @@ group('wired', () => {
   const read = (p) => fs.readFileSync(path.join(__dirname, '..', '..', p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '');
   const page = read('app/projects/[id]/plan-tools.jsx'); const web = read('src/components/ModelViewer.web.jsx'); const scene = read('src/components/modelViewerScene.js');
   ok(/doorMarks=\{track\.doorMarks\}/.test(page) && /learnFloors\(levels && levels\.shown\)/.test(web), 'the viewer is told how many doors are marked and what the floors are called');
-  ok((page.match(/\{panel3d\}/g) || []).length === 1 && !/isDesktop \? <>\{panel3d\}/.test(page) && !/!isDesktop \? panel3d/.test(page) && (page.match(/isDesktop && styles\.last/g) || []).length === (page.match(/<OpenPanel /g) || []).length && (page.match(/styles\.last/g) || []).length === (page.match(/<OpenPanel /g) || []).length, 'the opened building has one place on the page, and only on a wide window does it go under all the cards');
+  ok((page.match(/\{panel3d\}/g) || []).length === 0 && (page.match(/\? panel3d : null\}/g) || []).length === 1 && (page.match(/<OpenPanel /g) || []).length === 3 && !/styles\.last/.test(page), 'the opened building has one place on the page, and one page is open at a time at every width');
   ok(/backOr\(router, /.test(page), 'Back works on a page that was opened from a link');
   // a column of words in a row never shrinks under its longest word: every flexible text style on these screens says so
   for (const f of ['app/projects/[id]/plan-tools.jsx', 'src/components/ModelViewer.web.jsx', 'src/components/PlanUI.jsx', 'src/components/PlanQuestionsBanner.jsx', 'src/components/DrawingsDisagree.jsx', 'src/components/ReadingProgress.jsx']) {
     const bare = read(f).split('\n').filter((l) => /^\s+\w+: \{.*(flex: 1\b|flexShrink: 1\b)/.test(l) && (/fontSize/.test(l) || /^\s+grow:/.test(l)) && !/LONGEST_WORD|wordColumn/.test(l));
     ok(!bare.length, `${f}: no flexible column of words without its longest word's room (${bare.map((l) => l.trim().slice(0, 40)).join('; ') || 'none'})`);
   }
-  ok(/!tourRef\.current\) ctlRef\.current\.clearTap\(\)/.test(web), 'what was lit on one floor is put out on the next');
-  ok(/resumeRef\.current = tourLeft\(\)/.test(web) && /startTour\(from\)/.test(web), 'a tour whose picture was lost goes on when the picture is back');
+  ok(/if \(ctlRef\.current\) ctlRef\.current\.clearTap\(\)/.test(web), 'what was lit on one floor is put out on the next');
   ok(/!farAway\.has\(pt\)/.test(scene), 'the picture is framed without the stray part');
 });
 

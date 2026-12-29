@@ -70,7 +70,8 @@ function Finding({ projectId, f }) {
 }
 
 // `again` goes up when the drawings were read again, or something was answered: the list is asked for once more.
-function DrawingsDisagree({ projectId, allowed, again = 0 }) {
+// `onCount`: how many there are, for a page that shows this behind a line of its menu (-1: they could not be compared).
+function DrawingsDisagree({ projectId, allowed, again = 0, onCount }) {
   const { colors } = useTheme();
   const [data, setData] = useState(null);
   const [unread, setUnread] = useState('');       // the server could not compare just now: said, never shown as nothing
@@ -88,13 +89,15 @@ function DrawingsDisagree({ projectId, allowed, again = 0 }) {
   const list = unread ? [] : orderedFindings(data);
   const alone = unread || (list.length ? '' : part);
   const intro = alone || sectionIntro(data);
+  const count = !intro ? 0 : list.length || -1;
+  useEffect(() => { if (onCount) onCount(count); }, [onCount, count]);
   if (!intro) return null;
   return (
     <View>
-      <SectionHeading label={alone ? 'Drawings that disagree' : sectionTitle(data)} />
+      {onCount ? null : <SectionHeading label={alone ? 'Drawings that disagree' : sectionTitle(data)} />}
       <GlassCard style={styles.gap} contentStyle={styles.pad} hoverEffect={false}>
         <View style={styles.head}>
-          <IconTile size={52}>{(c) => <FileWarning size={26} color={c} />}</IconTile>
+          {onCount ? null : <IconTile size={52}>{(c) => <FileWarning size={26} color={c} />}</IconTile>}
           <Text style={[styles.intro, { color: colors.text.primary }]}>{intro}</Text>
         </View>
         {list.map((f) => (

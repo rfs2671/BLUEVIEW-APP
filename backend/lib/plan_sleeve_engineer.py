@@ -232,8 +232,41 @@ def _together(hs: List[_Hole], ppi: float) -> List[dict]:
         blind = [hs[i].no for i in g if not hs[i].known and hs[i].poly is None]
         if blind:
             text += f". The size of {', '.join(map(str, blind))} is not known: {'they were' if len(blind) > 1 else 'it was'} taken as the smallest hole that is formed, {Z.said(LEAST_HOLE_IN)}"
-        out.append(_line(of, "sleeve", text, not blind, gap, 0.0))
-    return out
+        t = _line(of, "sleeve", text, not blind, gap, 0.0)
+        tags = {hs[i].row.get("tag") for i in g}
+        if pipes and len(tags) == 1 and None not in tags:
+            t["riser"], t["blind"] = tags.pop(), blind
+        out.append(t)
+    return _side_by_side(out)
+
+
+def _side_by_side(found: List[dict]) -> List[dict]:
+    """A plumbing plan draws the pipes of a riser as symbols in a row, whatever their holes need. Where that is so at several risers it is one thing to decide,
+    said once with every riser and sleeve named; a riser's pipes in the way of anything else keep their own line."""
+    rows = [t for t in found if t.get("riser")]
+    if len({t["riser"] for t in rows}) < 2:
+        return found
+    rows.sort(key=lambda t: [order(n) for n in t["of"]])
+    of = [n for t in rows for n in t["of"]]
+    by: Dict[str, List[Any]] = {}
+    for t in rows:
+        by.setdefault(t["riser"], []).extend(t["of"])
+    blind = sorted((n for t in rows for n in t["blind"]), key=order)
+    text = (f"At {len(by)} risers the plan draws the pipes closer together than their holes fit ("
+            + "; ".join(f"{k}: {_no_word(names(v))}" for k, v in by.items()) + "). Spread the pipes of each along its wall, or make one opening for them")
+    if blind:
+        text += f". The size of {', '.join(map(str, blind))} is not known: {'they were' if len(blind) > 1 else 'it was'} taken as the smallest hole that is formed"
+    one = _line(of, "row", text, True, min(-(t["overlap_in"] or 0.0) if t["overlap_in"] is not None else t["gap_in"] for t in rows), 0.0)
+    return [t for t in found if not t.get("riser")] + [one]
+
+
+def _no_word(t: str) -> str:
+    return re.sub(r"^Sleeves? ", "", t)
+
+
+def only_side_by_side(row: dict) -> bool:
+    """The one thing to decide about this hole is how the pipes of its riser are spread: it keeps the colour of its service."""
+    return bool(row.get("trouble")) and bool(row.get("side_by_side"))
 
 
 def decided(doc: dict) -> dict:
@@ -241,6 +274,7 @@ def decided(doc: dict) -> dict:
     hs = holes(doc)
     for h in hs:
         h.row["trouble"] = []
+        h.row.pop("side_by_side", None)
     ppi = (doc.get("frame") or {}).get("ppi")
     if not hs or not ppi:
         return _said(doc, [])
@@ -251,6 +285,9 @@ def decided(doc: dict) -> dict:
         t["no"] = k
         for n in t["of"]:
             by[n]["trouble"].append(k)
+    for h in hs:
+        if h.row["trouble"] and all(found[k - 1]["kind"] == "row" for k in h.row["trouble"]):
+            h.row["side_by_side"] = True
     return _said(doc, found)
 
 
@@ -260,4 +297,4 @@ def _said(doc: dict, found: List[dict]) -> dict:
     return dict(doc, trouble=found, **more)
 
 
-__all__ = ["decided", "names", "runs", "order", "holes", "between", "BETWEEN_IN"]
+__all__ = ["decided", "only_side_by_side", "names", "runs", "order", "holes", "between", "BETWEEN_IN"]

@@ -77,10 +77,10 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
     refs = {str(p.get("page_id")): p for p in job["pages"]}
     out: List[Dict[str, Any]] = []
     for t in job["tracks"]:
-        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=job["pages"], open_page=open_page, progress=progress)
+        mine = set(t.get("page_ids") or refs)            # another set's grid sheet or mechanical plan is not this set's
+        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=job["pages"], open_page=open_page, progress=progress, mine=mine)
         got["shifts"] = [[a, b, v] for (a, b), v in got["shifts"].items()]
         held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
-        mine = set(t.get("page_ids") or refs)            # another set's mechanical plan is not this set's
         held["trades"] = DU.read_sheets(held, [p for p in job["pages"] if str(p.get("page_id")) in mine], open_page, progress)
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
@@ -178,6 +178,40 @@ def with_rule(doc: Optional[dict], add_in: Optional[float], by: str, at: str) ->
     return d
 
 
+def own_sheets(rows: Sequence[dict]) -> List[Dict[str, Any]]:
+    """The job's own sleeve sheets, as the clash check read them (record_type clash_sleeve_sheet): [{"name": the file, "floors": [..]}]."""
+    out: Dict[str, List[str]] = {}
+    for r in rows:
+        name, f = str((r.get("sheet") or {}).get("file_name") or "").strip(), str(r.get("floor") or "")
+        if name and f and f not in out.setdefault(name, []):
+            out[name].append(f)
+    return [{"name": k, "floors": sorted(v, key=lambda f: (not f.isdigit(), int(f) if f.isdigit() else 0, f))} for k, v in sorted(out.items())]
+
+
+def asked(doc: Optional[dict], own: Sequence[dict] = ()) -> bool:
+    """Whether a person asked for the drawing. A rule or an answer from before there was a button is asking too, unless the job has sheets of its own."""
+    d = doc or {}
+    return bool(d.get("asked_at") or (not own and (d.get("rule") or d.get("answers"))))
+
+
+def no_rule_said(docs: Sequence[dict]) -> bool:
+    """No note of the drawings speaks of the size of the holes, and nobody picked one: only then may the app's own go in with the asking."""
+    rule = docs[0]["hole_rule"] if docs else {}
+    return bool(docs) and rule.get("source") == "none" and not rule.get("notes")
+
+
+def with_ask(doc: Optional[dict], by: str, at: str, suggest: bool = False) -> Dict[str, Any]:
+    """The answers document of a person who asked for the drawing. `suggest`: no note gives a rule, and the button this person pressed said the size the
+    holes get: pipe size + SUGGESTED. A rule somebody picked is never replaced."""
+    from lib.plan_sleeve_sizes import SUGGESTED
+    d = dict(doc or {})
+    if not d.get("asked_at"):
+        d.update(asked_at=at, asked_by=by, changed_at=at)
+    if suggest and not d.get("rule"):
+        d = with_rule(d, SUGGESTED["add_in"], by, at)
+    return d
+
+
 #: a person looked and cannot tell: nothing is drawn or left out for it, the place stays "to confirm", and it is not put again unless asked for
 NOT_SURE = "not_sure"
 
@@ -226,10 +260,24 @@ def of_set(person: Optional[dict], track: str) -> Dict[str, Any]:
     return d
 
 
-def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None) -> Dict[str, Any]:
-    """`with_answer` for one set of drawings; what was said of the others stays as it is."""
+class TakenError(ValueError):
+    """Somebody else answered this first."""
+
+
+def first_words(held: Optional[dict]) -> str:
+    """What the second of two people reads."""
+    who = str((held or {}).get("by") or "Somebody else")
+    return f"{who} answered this just before you. Look at it, then change it if you need to." if held else "Somebody else just changed this. Look again and answer once more."
+
+
+def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None, more: Optional[dict] = None) -> Dict[str, Any]:
+    """`with_answer` for one set of drawings; what was said of the others stays as it is. `more`: kept with the answer (who by his account, and the mark of what
+    the screen showed), so that a second tap is known as one."""
     others = [a for a in (doc or {}).get("answers") or () if a.get("set") != track]
     d = with_answer(of_set(doc, track), question, qid, value, by, at, floor)
+    if more:
+        mine = {qid, *(s["id"] for s in (question or {}).get("same") or ())}
+        d["answers"] = [dict(a, **more) if a["id"] in mine and a.get("at") == at else a for a in d["answers"]]
     d["answers"] = others + [dict(a, set=track) for a in d["answers"]]
     d["history"][-1]["set"] = track
     return d
@@ -249,7 +297,8 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"), **base)
+                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
+                          riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
     docs = DU.add(docs, held, said)
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
     every = {i: [p for q in marks if q["id"] == i for p in q["places"]] for i in {q["id"] for q in marks}}
@@ -313,7 +362,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
               "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe")} for i, x in enumerate(q.get("choices") or (), 1)]}
              for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
     said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
-            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "duct_rule") or str(a.get("floor")) == str(key)]
+            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
             "reason": doc.get("reason") if not (doc["sleeves"] or doc.get("ducts") or doc.get("outlets")) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
             "tolerance": (doc.get("tolerance") or {}).get("text"),
@@ -321,7 +370,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
             "confirm": [{"sleeves": nos, "text": t} for nos, t in H.doubts(doc)], "settled": H.not_placed_groups(doc, True),
             "decide": [{"no": t["no"], "text": t["text"], "sleeves": t["of"], "certain": bool(t.get("certain"))} for t in doc["trouble"]],
             "ducts": DS.payload(doc), "not_placed": H.not_placed_groups(doc), "questions": asked, "answered": said,
-            "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "hole": H.hole_words(s),
+            "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "pipe_from": H.size_from(s), "hole": H.hole_words(s),
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
                          "decide": s["trouble"], "confirm": s.get("doubt") or []} for s in doc["sleeves"]],
             **O.screen(doc),
@@ -379,20 +428,22 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
     """Several floors' files as one."""
     import io
     import pypdfium2 as pdfium
-    out = pdfium.PdfDocument.new()
-    try:
-        for b in pdfs:
-            f = pdfium.PdfDocument(b)
-            try:
-                out.import_pages(f)
-            finally:
-                f.close()
-        buf = io.BytesIO()
-        out.save(buf)
-        return buf.getvalue()
-    finally:
-        out.close()
+    from lib.pdfium_lock import PDFIUM_LOCK
+    with PDFIUM_LOCK:
+        out = pdfium.PdfDocument.new()
+        try:
+            for b in pdfs:
+                f = pdfium.PdfDocument(b)
+                try:
+                    out.import_pages(f)
+                finally:
+                    f.close()
+            buf = io.BytesIO()
+            out.save(buf)
+            return buf.getvalue()
+        finally:
+            out.close()
 
 
-__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "list_payload", "floor_payload",
+__all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "TakenError", "first_words", "list_payload", "floor_payload",
            "drawn", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

@@ -41,6 +41,12 @@ from lib.plan_records import schedule_proven, schedule_rank
 log = logging.getLogger(__name__)
 
 
+def derive_legend_sheet(page: Dict[str, Any]) -> bool:
+    """An architect's sheet whose title says it explains the symbols."""
+    from lib import plan_sheet_kind
+    return bool(re.search(r"(?i)\b(?:legends?|symbols?)\b", str(page.get("sheet_title") or ""))) and plan_sheet_kind.is_discipline(page, "A")
+
+
 def families(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """name -> {"tags", "corroborations", "tier", "sheet"}, best tier first.
 
@@ -266,6 +272,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
         door = popen.widest_door(ofams, door)
         summary["door"] = door
     open_run = any(f["tags"] or f.get("numeric") for f in ofams.values())
+    if page_scheds and progress is not None:         # found only now: the openings of these plans are steps of the reading too
+        tell(progress, "plan", steps=sheet_steps(pages, schedules, plan_only, opening_schedules, paired=paired))
 
     def sheet_scope(mech_p, arch_p, why):
         """COUNT WHAT CANNOT BE PLACED (operator ruling 2026-10-07). The
@@ -468,7 +476,14 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             proof_pages.append(open_page(p))
         except Exception as e:
             sheet_failed(failures, p, "tags", e)
-    proof_health = popen.prove_marks(ofams, proof_pages)
+    legends = []
+    for p in pages if open_run else []:             # the sheets that say what each tag is drawn as
+        if derive_legend_sheet(p) and not any(p is f["arch_p"] for f in floors_in):
+            try:
+                legends.append(open_page(p))
+            except Exception as e:
+                sheet_failed(failures, p, "tags", e)
+    proof_health = popen.prove_marks(ofams, proof_pages, legends)
     opening = popen.run_openings(
         floors_in, open_page, ofams, track=track, widest_door=door,
         refused=unpaired_arch, answers=set_answers, progress=progress)
@@ -481,6 +496,12 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                                                       opening_schedules, ofams, track=track, pages=pages))
     from lib import plan_sheet_check
     opening["health"] = plan_sheet_check.with_widths(opening["health"])
+    from lib import plan_schedule_exact             # what the schedules say of their own counts, beside the sheets' checks
+    try:
+        plan_schedule_exact.put(opening["health"], plan_schedule_exact.facts(
+            ofams, opening_schedules, opening.get("read") or [], [p for p, _why in unpaired_arch], pages), plan_sheet_check.HEALTH)
+    except Exception as e:                          # without them a count stays "at least"
+        log.exception("the schedules' own counts were not compared with the plans: %r", e)
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):

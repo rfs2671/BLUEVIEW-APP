@@ -121,6 +121,20 @@ def _area(poly, ppi: float, style: str, n: int) -> dict:
             "poly": [[round(float(x), 2), round(float(y), 2)] for x, y in poly], "pieces": n, "style": style}
 
 
+def tone_and_step(S: np.ndarray) -> Dict[str, Any]:
+    """How dark the hatch lines are, and how far apart: {"tone": "grey" | "black", "step_pt"}. Two hatchings that differ in either
+    are two styles (lib.plan_hatch_meaning), whatever their edges."""
+    th = S[:, 4]
+    families = [np.sum(np.minimum(np.abs(th - a), 180 - np.abs(th - a)) <= 4.0) for a in th]
+    first = float(th[int(np.argmax(families))])
+    own = S[np.minimum(np.abs(th - first), 180 - np.abs(th - first)) <= 4.0]
+    r = math.radians(first)
+    at = np.sort(-(own[:, 0] + own[:, 2]) / 2 * math.sin(r) + (own[:, 1] + own[:, 3]) / 2 * math.cos(r))
+    gaps = np.diff(at)
+    gaps = gaps[gaps > 0.3]                          # (a line drawn in two strokes, or twice)
+    return {"tone": "grey" if float(np.median(S[:, 5])) >= 0.5 else "black", "step_pt": round(float(np.median(gaps)), 1) if len(gaps) else None}
+
+
 def fill_areas(page, ppi: Optional[float], members: Sequence[dict], listed: Sequence[dict], segs: np.ndarray,
                min_rect, edge: float) -> List[dict]:
     """[area] with "style". `members` are the elements read, `listed` the unread concrete areas already named."""
@@ -181,7 +195,7 @@ def fill_areas(page, ppi: Optional[float], members: Sequence[dict], listed: Sequ
                         near |= _inside(pts, [[ax, ay], [bx, by]], 1.5)
                     on += bool(near.mean() >= 0.7)
                 style = "diagonal hatching with solid edges" if on >= 3 else "diagonal hatching with dashed edges"
-            out.append(_area(poly, ppi, style, len(g)))
+            out.append(dict(_area(poly, ppi, style, len(g)), **tone_and_step(S[g])))
     from lib import plan_structural_concrete as SC
     _circles, is_symbol = symbols(page)
     for d in page.drawings:

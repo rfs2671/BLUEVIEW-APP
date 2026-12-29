@@ -304,6 +304,17 @@ def _box(r: Dict[str, Any]) -> Optional[Sequence[float]]:
     return b if b and len(b) == 4 else None
 
 
+_LENGTH_ONLY = re.compile(r"\s*(\d{1,3})\s*['\u2019\u2032]\s*-?\s*(\d{1,2})(?:\s+(\d{1,2})/(\d{1,2}))?\s*[\"\u201d\u2033]\s*")
+
+
+def dimension_inches(text: Any) -> Optional[Fraction]:
+    """The inches of a text that is one feet-and-inches dimension and nothing else (12' - 6", 7'-4 1/2"); None otherwise."""
+    m = _LENGTH_ONLY.fullmatch(str(text or ""))
+    if not m or int(m.group(2)) > 11 or (m.group(4) and not 0 < int(m.group(3)) < int(m.group(4))):
+        return None
+    return int(m.group(1)) * 12 + int(m.group(2)) + (Fraction(int(m.group(3)), int(m.group(4))) if m.group(4) else 0)
+
+
 def dimension_rows(rows: Sequence[Dict[str, Any]]) -> List[Tuple[Fraction, Dict[str, Any]]]:
     """(inches, row) for every row that prints one feet-and-inches dimension and nothing else, with its place."""
     out = []
@@ -540,13 +551,14 @@ _CITE = ("project_id", "company_id", "file_id", "file_hash", "file_name", "page_
 def level_record(section: Dict[str, Any], derived: Dict[str, Any],
                  conflicting: Sequence[str], agreeing: Sequence[str],
                  ceiling_asked: bool, ceiling_heights_printed: Optional[int],
-                 asked_levels: Sequence[str] = ()) -> Dict[str, Any]:
+                 asked_levels: Sequence[str] = (), named: bool = False) -> Dict[str, Any]:
     """The row search_plans returns: cited to the section, quoting its marks
     as printed, carrying the floor-to-floor intervals - or why there are
     none. `ceiling_heights_printed`: how many current record parts name a
     ceiling height with a dimension (None: not counted). `asked_levels`: the
     set's level tokens the question named, as #891 mapped them
-    (search_plans `interp["levels"]`)."""
+    (search_plans `interp["levels"]`). `named`: the marks are a name and an elevation only (lib.plan_named_levels), and a `why`
+    says what is short of their proof."""
     why = derived.get("why") or (("level marks disagree: " + "; ".join(conflicting[:3]))
                                  if conflicting else None)
     rec = {k: section.get(k) for k in _CITE if section.get(k) is not None}
@@ -567,6 +579,7 @@ def level_record(section: Dict[str, Any], derived: Dict[str, Any],
             "asked_levels": [t for t in asked_levels or [] if t],
             "why": why,
             "same_marks_on": list(agreeing),
+            **({"named_only": True} if named else {}),
             "ceiling_asked": bool(ceiling_asked),
             "ceiling_heights_printed": ceiling_heights_printed,
         },
@@ -729,4 +742,4 @@ __all__ = ["RECORD_TYPE", "LEVEL_MARK", "LEVEL_MARK_QUERY", "marks", "table_mark
            "CEILING_PATTERN", "CEILING_WORD", "HEIGHT_WORD", "names_ceiling_and_height",
            "names_a_ceiling_height", "level_record", "stated_floor_to_floor", "storeys_named",
            "floor_to_floor_in", "figure_texts", "answer_line", "render_level_evidence",
-           "feet_inches"]
+           "feet_inches", "dimension_inches"]

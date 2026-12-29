@@ -142,7 +142,10 @@ ok(M.defaultSet(['filed', 'post_co']) === 'post_co' && M.defaultSet(['filed']) =
   ok(order.map((g) => g.label).join() === '4th floor,Mezzanine', 'in the order the building has them, when the building is there');
   const page = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
   ok(/`\/project\/\$\{projectId\}`/.test(page) && !/`\/projects\/\$\{projectId\}`/.test(page) && /backOr\(router, /.test(page), 'Back goes to the job, on a screen that is there');
-  ok(/title="See the 3D building"/.test(page) && page.indexOf('title="See the 3D building"') < page.indexOf('<PlanQuestionsBanner'), 'the building can be opened from the top of the page');
+  ok(/<MenuRow chosen=\{at\('3d'\)\} colors=\{colors\} title="3D building"/.test(page), 'the building is a line of the menu, on a phone and on a laptop');
+  ok(/useFocusEffect\(useCallback\(\(\) => \{\s*if \(!section[^}]*hardwareBackPress/.test(page), 'Android\'s Back is taken only while this screen is in front');
+  ok(/const opensItself = isDesktop \? 'quantities' : null;/.test(page) && /\{page \? null : phoneMenu\}/.test(page), 'on a phone nothing opens by itself, and an opened result takes the menu\'s place');
+  ok(/const isDesktop = wideWeb && pageW >= SIDE_BY_SIDE;/.test(page) && (page.match(/\{menuRows\}/g) || []).length === 2, 'a laptop has the same menu beside the page it opened, one page at a time');
   ok(/title="See this floor in 3D"/.test(page) && /\{floorCount\(g\)\}/.test(page), 'a problem opens its floor in 3D, and each floor says how many it has');
 }
 const itm = M.normalizeClash({ status: 'ready', items: [
@@ -409,6 +412,7 @@ const CENSUS = [
   'no level marks are printed in the project\'s drawings (no section prints two named levels with elevations)',
   'the last pass on 2026-12-16 could not compare plumbing with structure: RuntimeError: the structure step produced no rows: nothing to compare plumbing with',
   'the printed level marks do not agree: S-301 and S-302 differ',
+  'the elevations printed at the floors on A-300 could not be proven, so they are not used: 1ST FLOOR 49.25\' to 2ND FLOOR 60.25\' is printed once, and no dimension between them says the same height',
   'fewer than two level marks are printed',
   'the confirmed floor-to-floor height is 120 in, but the printed level marks (printed sections) give FLOOR_2 132 in: which is right is not decided here',
   'no level-to-level registration is stored for this track: the model step of the glyph pass has not run (it registers each level\'s plan to the base plan)',
@@ -478,6 +482,13 @@ ok(M.plainReason('zork the quux: frobnicated 3 rows of glyph track') === M.FALLB
   && !/zork|frobnic|glyph|rows/.test(M.plainReason('zork the quux: frobnicated 3 rows of glyph track')), 'an unknown reason gets the safe plain sentence, never its own words');
 const OTHER = 'S-9.00: the structure of roof is not used, because the walls of that drawing lie in the architect\'s walls, but most of the building drawn behind them is not the one on the architect\'s plan, so it may show another version of this floor';
 ok(M.plainReason(OTHER).includes('The structure of the roof is not compared or drawn: S-9 does not match') && !/could not be matched/.test(M.plainReason(OTHER)), 'a drawing of another version is not said to be out of place');
+// The floor plans are pictures: said once, with the one thing that helps, and never as "Not ready yet" (backend lib/plan_empty).
+for (const [raw, which] of [
+  ["Nothing could be built. On the architect's floor plans (A-1 (p9), A-2 and 3 more) the walls are a picture, not drawn lines, so the app cannot measure them. Ask the architect for it.", 'plans (A-1 (p9), A-2 and 3 more)'],
+  ["Filed set: Nothing could be built. On the architect's floor plan (A-1) the walls are a picture, not drawn lines, so the app cannot measure them.", 'plan (A-1)']]) {
+  const p = M.permanentReason(raw);
+  ok(p && p.why === `On the architect's floor ${which} the walls are a picture, not drawn lines, so the app cannot measure them.` && /^Ask the architect for the PDF exported straight/.test(p.next), `walls that are a picture: ${which}`);
+}
 const NO3D = M.permanentReason(`Filed set: no level marks with elevations could be read in the project's drawings; ${OTHER}`);
 ok(/elevation of two floors/.test(NO3D.why) && /structure of the roof is not compared or drawn/.test(NO3D.why), 'a building that cannot be drawn still names the structure that was left out');
 ok(M.plainReason('') === '' && M.plainReason(null) === '', 'no reason, no sentence');
@@ -549,7 +560,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   const page = read('app/projects/[id]/plan-tools.jsx');
   const parts = [...page.matchAll(/const \[\w+, (reload\w+)\] = usePart\(/g)].map((m) => m[1]);
   const all = (page.match(/const reloadAll = \(\) => \{([^}]*)\}/) || ['', ''])[1];
-  ok(parts.length === 7 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
+  ok(parts.length === 8 && parts.every((r) => all.includes(`${r}();`)), `Try again loads every part of the page (${parts.join(', ')})`);
   ok(/action === 'retry'\) \{ reloadAll\(\); return; \}/.test(page), 'and it is what the button does');
   ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
     && /\[(projectId, allowed(, who, key)?|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
@@ -561,7 +572,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   ok(/drawingFiles\(projectId\)[\s\S]{0,200}?\.catch\(\(\) => \{ if \(live\) setDrawings\(\(d\) => \(\{ \.\.\.d, unanswered: true \}\)\); \}\)/.test(filesPage)
     && /if \(!anyReading\(drawings\) && !\(drawings && drawings\.unanswered\)\) return undefined;/.test(filesPage),
     'nor on the Files screen, the very first look included: it is asked again');
-  ok(/changed \|\| unchecked \? 'warn'/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
+  ok(!/<StatusPill tone="ok"|CheckCircle2 size=\{2\d\}/.test(page) && /\{readyLine \|\| 'Takeoff & Model'\}/.test(page) && /buttonLabel="Check again" onPress=\{reloadAll\}/.test(page), 'files that did not answer: no green check, and a button');
   ok(/disabled=\{update\.disabled\}/.test(page) && /const update = updateButton\(hero\)/.test(page), 'Update from drawings follows the top box');
   ok(/runMessage && \(running \|\| waiting/.test(page), 'the line about a start goes when a reading runs or waits');
 }
@@ -838,7 +849,7 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   const k1 = mk([[1, 1], [5, 1], [5, 5]]); const k1b = mk([[1, 1], [5, 1], [5, 5]]); const k2 = mk([[1, 1], [6, 1], [5, 5]]);
   ok(k1.hasCrop && k2.hasCrop && k1.id === k2.id && typeof k1.cropKey === 'string' && k1.cropKey !== '' && k1.cropKey === k1b.cropKey && k1.cropKey !== k2.cropKey,
     'concrete: the crop fingerprint changes when the geometry changes under the same id, and not otherwise');
-  ok(/\[projectId, item\.id, item\.hasCrop, item\.cropKey\]/.test(read('app/projects/[id]/plan-tools.jsx')) && /clashCrop\(projectId, item\.id, item\.cropKey\)/.test(read('app/projects/[id]/plan-tools.jsx')),
+  ok(/\[projectId, item\.id, item\.hasCrop, item\.cropKey, tries\]/.test(read('app/projects/[id]/plan-tools.jsx')) && /clashCrop\(projectId, item\.id, item\.cropKey\)/.test(read('app/projects/[id]/plan-tools.jsx')),
     'concrete: the picture effect depends on, and requests with, the crop fingerprint');
   ok(M.normalizeClash({ status: 'ready', summary: {}, items: [{ id: 'n', a: 'x', b: 'y', status: 'flag', title: 't' }] }).items[0].cropKey === '',
     'concrete: an item without a crop has no fingerprint');
@@ -940,7 +951,7 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(M.openPlaces(both, 'filed') === 4 && M.openPlaces(both, 'post_co') === 1 && M.openPlaces(null, 'filed') === 0, 'places to check, per set, as the card counts them');
   const list = fs.readFileSync(path.join(ROOT, 'app', 'projects', '[id]', 'plan-tools.jsx'), 'utf8');
   const shown = list.slice(list.indexOf('function ProblemsPanel'), list.indexOf('function FloorLines'));
-  ok(/mine\.length === 0 \?[\s\S]*?\{nothingFoundLine\(clash, set, trackLabel\(set\)\)\}/.test(shown) && /const spots = openPlaces\(clash, set\)/.test(shown), 'the empty list asks for the places first');
+  ok(/const empty = listed\.length === 0/.test(shown) && /\{empty \?[\s\S]*?\{nothingFoundLine\(clash, set, trackLabel\(set\)\)\}/.test(shown) && /const spots = openPlaces\(clash, set\)/.test(shown), 'the empty list asks for the places first');
   for (const comparisons of [[{ track: 'filed', done: ['x'] }, { track: 'post_co', done: ['x'] }], [{ track: 'filed', done: [] }], undefined]) {
     const at = { ...both, comparisons: M.normalizeClash({ status: 'ready', items: [], comparisons }).comparisons };
     const said = M.nothingFoundLine(at, 'filed', 'Filed drawings');
@@ -948,7 +959,7 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
     ok(/4 places to check on site/.test(M.problemsCard({ load: 'ok', clash: at, set: 'filed', now: NOW }).badge), 'and so does the card, whatever was compared');
   }
   ok(M.nothingFoundLine({ ...both, comparisons: [{ track: 'post_co', done: ['x'] }] }, 'post_co', 'Owner drawings') === 'Nothing found for certain in the owner drawings. One place to check on site is listed below.', 'one place');
-  ok(/startOpen=\{spots > 0\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
+  ok(/isOpen=\{!isShut\('unread', spots > 0 \|\| byHatch\.asked > 0\)\}/.test(shown) && /useState\(!!startOpen\)/.test(list), 'the places start open');
   const basis = M.normalizeClash({ status: 'ready', items: [{ id: 'a', pair_basis: { floors: ['3'], s: "S-202 '3RD FLOOR'", p: ["P-303 'THIRD'"], s_basis: 'x', p_basis: 'y' } }] }).items[0].basis;
   ok(basis === "Structure: S-202 '3RD FLOOR'. Pipes: P-303 'THIRD'", `"Based on" is words, not an object: ${basis}`);
   // ... nor over a whole drawing that was not compared, though every floor line is whole
@@ -969,7 +980,7 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   const two = M.normalizeClash({ status: 'ready', items: [], not_checked: [kinds, { ...late, track: 'post_co' }] });
   ok(M.styleNotesFor(two, 'filed').length === 1 && M.styleNotesFor(two, 'post_co')[0].styleNote === 'not looked' && M.styleNotesFor(null, 'filed').length === 0, 'each set has its own');
   ok(M.clashReasonRows(M.styleNotesFor(two, 'filed'))[0].why.includes('any other style are not listed'), 'under what is not checked the sentence is whole');
-  ok(/mine\.length === 0 \? styleNotesFor\(clash, set\)\.map/.test(shown) && shown.indexOf('styleNotesFor(clash, set).map') > shown.indexOf('{nothingFoundLine(clash'), 'the page says it right under the empty line');
+  ok(/empty \? styleNotesFor\(clash, set\)\.map/.test(shown) && shown.indexOf('styleNotesFor(clash, set).map') > shown.indexOf('{nothingFoundLine(clash'), 'the page says it right under the empty line');
   ok(M.basisWords('structure against architect') === 'structure against architect' && M.basisWords(null) === '', 'a line stays a line');
 }
 
@@ -1007,6 +1018,12 @@ ok(/waiting/.test(scrU) && /queue\.state === 'queued'/.test(scrU), 'queued: the 
   ok(/1 of 2/.test(g.label || g.title || JSON.stringify(g)), 'a heading that shows one of two places says so');
 }
 
+// an area the app could not read is a line like any other: where, one sentence, the rest behind "More detail"
+{
+  const u = M.unreadWords({ what: 'Check on site: floor 1, near STORAGE, plan A-1', why: 'A pipe goes through a hatched shape on S-1. Look at S-1. Crosses it: gas pipe (P-1.00).' });
+  ok(u.title === 'Floor 1, near STORAGE, plan A-1' && u.place === 'A pipe goes through a hatched shape on S-1.' && u.detail[0].value === 'Look at S-1. Crosses it: gas pipe (P-1.00).', 'an unread area is short');
+  ok(M.unreadWords({ what: 'Hatching', why: 'Not checked.' }).detail.length === 0, 'and says nothing twice');
+}
 // a picture says which drawing it is cut from, a sketch that it is none
 {
   const [one, bare, none] = M.normalizeClash({ status: 'ready', items: [

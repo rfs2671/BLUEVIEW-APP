@@ -2545,7 +2545,8 @@ def _unread_view(n: dict) -> Dict[str, Any]:
     return {"what": name + (f": {where}" if where else ""),
             "why": str(n.get("reason") or "") + (f" Crosses it on the drawing: {crosses}." if crosses else ""),
             "track": n.get("track"), "level": n.get("level"), "id": n.get("id"), "crop": n.get("crop"),
-            "crosses": bool(n.get("crosses")), **({"picture_key": _picture_key(n)} if _picture_key(n) else {}), **({"places": n["places"]} if n.get("places") else {})}
+            "crosses": bool(n.get("crosses")), **({"picture_key": _picture_key(n)} if _picture_key(n) else {}), **({"places": n["places"]} if n.get("places") else {}),
+            **({"hatch_questions": n["hatch_questions"]} if n.get("hatch_questions") else {})}
 
 
 def _coverage_lines(rows: Sequence[dict], gaps: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
@@ -2689,6 +2690,10 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     if sm.get("unread_sheets"):
         from lib import plan_clash_concrete as _X
         payload["summary"]["unread_lines"] = [{"track": r.get("track"), "text": _X.unread_line(r)} for r in sm["unread_sheets"]]
+    # the questions themselves have a page of their own; the list says which there are, so that it is counted right. A list stored before its lines said
+    # which question stands for them is counted line by line, as it was: the questions on top of them would count the same places twice
+    if sm.get("hatch_questions") and any(n.get("hatch_questions") for n in payload.get("not_checked") or []):
+        payload["hatch_asked"] = [{"id": q["id"], "track": q.get("track")} for q in sm["hatch_questions"]]
     if sheets_:
         payload["sheets_compared"] = sheets_
     if kinds_:
@@ -2831,11 +2836,30 @@ def _empty_list(ws, payload: Dict[str, Any]) -> None:
         _long_line(ws, f"{other} other {'place' if other == 1 else 'places'}: see the Details - Not checked tab.")
 
 
-def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str) -> None:
+def _answer_cells(ws, col: int, a: Optional[dict], theirs: List[tuple]) -> None:
+    """What a person said of the row just written. His note and his name are his own words: `theirs` holds them until the rest of the file has been
+    put in plain words."""
+    from lib import plan_clash_answers as _A
+    words, note, by, day = _A.columns(a)
+    ws.cell(row=ws.max_row, column=col, value=words)
+    ws.cell(row=ws.max_row, column=col + 3, value=day)
+    theirs += [(ws, ws.max_row, c, v) for c, v in ((col + 1, note), (col + 2, by)) if v]
+
+
+def _own_words(theirs: Sequence[tuple]) -> None:
+    for ws, row, col, v in theirs:
+        cell = ws.cell(row=row, column=col, value=str(v))
+        cell.data_type = "s"                                   # "=1+1" is what he wrote, not a sum
+
+
+def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str, theirs: List[tuple]) -> None:
     from openpyxl.styles import Font, PatternFill
     from lib.plan_takeoff_plain import SET_NAME, SET_ORDER, which_set
     ws.title = "Problems to check"
+    from lib import plan_clash_answers as _A
     items = plain_items(payload)
+    said = payload.get("answers") or {}
+    ids = [str(i.get("id")) for i in _places(payload.get("items") or [])]
     sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
     ws.append(["Problems to check"])
     ws["A1"].font = Font(bold=True, size=16)
@@ -2850,6 +2874,8 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     sm_ = payload.get("summary") or {}
     for t, line in (sm_.get("headline_by_track") or ({None: sm_["headline"]} if sm_.get("headline") else {})).items():
         ws.append(["In short", line + (f" ({SET_NAME[which_set(t)]})" if t else "")])
+    if sm_.get("answered_line"):
+        ws.append(["Answers", f"{sm_['answered_line']}. An answer takes no line off this list."])
     for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     for u in (payload.get("summary") or {}).get("unread_lines") or []:
@@ -2887,13 +2913,14 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
     for k in sets:
         ws.append([SET_NAME[k]])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
-        for col in range(1, 5):
+        for col in range(1, 9):
             ws.cell(row=ws.max_row, column=col).fill = PatternFill("solid", fgColor="E8EEF5")
-        ws.append(["Floor", "What meets what", "Where", "What to do"])
-        for col in range(1, 5):
+        ws.append(["Floor", "What meets what", "Where", "What to do", *_A.COLUMNS])
+        for col in range(1, 9):
             ws.cell(row=ws.max_row, column=col).font = Font(bold=True)
-        for _k, fl, what, where, act in [i for i in items if i[0] == k]:
+        for (_k, fl, what, where, act), id_ in [(i, d) for i, d in zip(items, ids) if i[0] == k]:
             ws.append([fl, what, where, act])
+            _answer_cells(ws, 5, said.get(id_), theirs)
             if act == ACTION_ENGINEER:
                 ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")
         ws.append([])
@@ -2902,8 +2929,20 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str)
         ws.append(["Check on site: areas the app could not read"])
         ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
         for n in places:
-            ws.append([SET_NAME[which_set(n.get("track"))], n["what"].split(": ", 1)[-1], n["why"]])
-    for col, w in zip("ABCD", (26, 46, 46, 32)):
+            ws.append([SET_NAME[which_set(n.get("track"))], n["what"].split(": ", 1)[-1], n["why"], ACTION_SITE])
+            if n.get("id"):
+                _answer_cells(ws, 5, _A.said_of_hatching(n, payload) or said.get(str(n["id"])), theirs)
+    if payload.get("answers_unread"):
+        ws.append(["The answers could not be read just now. Download this file again later."])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="8A1C1C")
+    if payload.get("answers_kept"):
+        ws.append([])
+        ws.append(["Answered before, at places that are not in the list any more"])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+        for a in payload["answers_kept"]:
+            ws.append([a.get("floors_text"), a.get("title"), a.get("where"), None])
+            _answer_cells(ws, 5, dict(a, engineer=""), theirs)
+    for col, w in zip("ABCDEFGH", (26, 46, 46, 32, 34, 40, 30, 16)):
         ws.column_dimensions[col].width = w
 
 
@@ -2924,7 +2963,9 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     from openpyxl import Workbook
     from openpyxl.styles import Font
     wb = Workbook()
-    _plain_sheet(wb.active, payload, project_name, generated)
+    from lib import plan_clash_answers as _A
+    said, theirs = payload.get("answers") or {}, []
+    _plain_sheet(wb.active, payload, project_name, generated, theirs)
     ws = wb.create_sheet("Details - Items")
     from lib.plan_takeoff_plain import SET_NAME, which_set
 
@@ -2937,17 +2978,19 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
                f"List made on {local_day(ca) or str(ca)[:10]}. "
                + close_line((payload.get("summary") or {}).get("sensitivity"))])
     ws.append([])
-    head = ["Status", "Drawings", "Level", "Where", "A", "B", "Overlap (in)", "Drawings line up within (in)", "Note"]
+    head = ["Status", "Drawings", "Level", "Where", "A", "B", "Overlap (in)", "Drawings line up within (in)", "Note", *_A.COLUMNS]
     ws.append(head)
     for c in ws[ws.max_row]:
         c.font = Font(bold=True)
     for it in _places(payload.get("items") or []):
         ws.append([ACTION_SITE if it["status"] == STATUS_WITHIN else ("Plans differ" if it["status"] == STATUS_DIFF else FLAG_LABEL), drawings(it["track"]), _level_words(it["level"]) or _level_words(it.get("floors_text")),
                    it["where"], it["a"], it["b"], it.get("overlap_in"), it.get("residual_in"), it["note"]])
+        _answer_cells(ws, 10, said.get(str(it.get("id"))), theirs)
     w2 = wb.create_sheet("Details - Inconsistencies")
-    w2.append(["Drawings", "Level", "Where", "Note"])
+    w2.append(["Drawings", "Level", "Where", "Note", *_A.COLUMNS])
     for it in payload.get("inconsistencies") or []:
         w2.append([drawings(it["track"]), _level_words(it["level"]), it["where"], it["note"]])
+        _answer_cells(w2, 5, said.get(str(it.get("id"))), theirs)
     from lib import plan_clash_pages as _P
     w3 = wb.create_sheet("Details - Not checked")
     w3.append(["What", "Why", "Drawings", "Level"])
@@ -2977,7 +3020,10 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     for w in sheets:
         for col, width in zip("ABCDEFGHI", (28, 30, 40, 40, 36, 36, 14, 14, 110)):
             w.column_dimensions[col].width = width
+    for col, width in zip("JKLM", (34, 40, 30, 16)):
+        ws.column_dimensions[col].width = width
     _W.clean_workbook(wb, code_sha, keep=[project_name])
+    _own_words(theirs)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

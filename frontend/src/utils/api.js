@@ -1048,7 +1048,7 @@ export const dropboxAPI = {
     return { ...data, url: data.path ? `${API_BASE_URL}${data.path}` : data.url };
   },
 
-  // `onSent(bytes)`: how much of it has gone out, while it goes.
+  // `onSent(bytes, again)`: how much of it has gone out, while it goes; again: the line dropped and it is sent anew.
   uploadFile: async (projectId, formData, file, onSent) => {
     // Web:   axios auto-sets `multipart/form-data; boundary=...` when the body
     //        is a browser FormData, BUT only if the header is absent. Our default
@@ -1064,16 +1064,28 @@ export const dropboxAPI = {
       : { 'Content-Type': 'multipart/form-data' };
     // The same file tried again is the same upload (src/utils/uploadIdentity).
     formData.append('upload_id', uploadIdFor(projectId, file));
+    const sender = require('./uploadSender');         // the phone's own modules: only where a file is sent
+    const post = async (more) => await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
+      timeout: uploadTimeoutMs(file && file.size),
+      headers,
+      transformRequest: (data) => data,
+      ...more,
+    });
+    const done = sender.stayWhileSending();
     let response;
     try {
-      response = await apiClient.post(`/api/projects/${projectId}/upload-file`, formData, {
-        timeout: uploadTimeoutMs(file && file.size),
-        headers,
-        transformRequest: (data) => data,
-        ...(onSent ? { onUploadProgress: (e) => onSent(Number(e && e.loaded) || 0) } : {}),
-      });
+      if (isWeb) {
+        response = await post(onSent ? { onUploadProgress: (e) => onSent(Number(e && e.loaded) || 0) } : {});
+      } else {
+        const requestId = newRequestId();             // sent again it is the same request
+        const adapter = sender.whenLeaving ? { adapter: sender.sentBySystem(apiClient.defaults.adapter) } : {};
+        response = await sender.sendUntilThere((more) => post({ requestId, ...adapter, ...more }),
+          { uri: file.uri, size: file.size, wait: uploadTimeoutMs(file.size), onSent });
+      }
     } catch (e) {
       throw uploadTimeoutError(e);
+    } finally {
+      done();
     }
     uploadDone(projectId, file);
     return response.data;
@@ -2224,6 +2236,12 @@ export const planToolsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/takeoff-summary`, { timeout: PLAN_BUILD_MS });
     return response.data;
   },
+  // ONE TRADE, SOME FLOORS: { choices: { jobs, floors }, list: { title, where, rows, notes, left_out } | null }. `jobs`, `floors`: keys, "a,b".
+  takeoffList: async (projectId, jobs, floors) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/takeoff-list`,
+      { params: { ...(jobs ? { jobs } : {}), ...(floors ? { floors } : {}) }, timeout: PLAN_BUILD_MS });
+    return response.data;
+  },
   // 'takeoff.xlsx' | 'takeoff.pdf' | 'plan-clash.xlsx' -> { blob }. The screen names the file (planWords.downloadName).
   workbook: async (projectId, name) => {
     const response = await apiClient.get(`/api/projects/${projectId}/${name}`, {
@@ -2238,15 +2256,20 @@ export const planToolsAPI = {
     return response.data;
   },
   // THE SLEEVE DRAWING (backend lib/plan_sleeve_store.py), always a draft for the engineer. `set`: which drawings, or null for the server's first.
-  // { status: ready | not_ready | failed, floors: [...], rule: {...}, sets: [...], set }
+  // { status: ready | not_ready | not_asked | failed, floors: [...], rule: {...}, sets: [...], set, own: [{ name, floors }] }
   sleeves: async (projectId, set) => {
     const url = `/api/projects/${projectId}/sleeve-drawings`;
     try {
-      return (await apiClient.get(url, { params: set ? { set } : {}, timeout: 60000 })).data;
+      return (await apiClient.get(url, { params: { ask: 1, ...(set ? { set } : {}) }, timeout: 60000 })).data;
     } catch (e) {                  // a new reading no longer has that set: the server's own first one
       if (!set || !e.response || e.response.status !== 404) throw e;
-      return (await apiClient.get(url, { timeout: 60000 })).data;
+      return (await apiClient.get(url, { params: { ask: 1 }, timeout: 60000 })).data;
     }
+  },
+  // somebody asks for the drawing: until then none is made
+  askSleeves: async (projectId) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/ask`, {}, { timeout: 120000 });
+    return response.data;
   },
   sleeveFloor: async (projectId, floor, set) => {
     const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}`, { params: set ? { set } : {}, timeout: 60000 });
@@ -2432,6 +2455,29 @@ export const planToolsAPI = {
     const response = await apiClient.get(
       `/api/projects/${projectId}/plan-clash/${encodeURIComponent(itemId)}/crop`,
       { timeout: 60000, params: version ? { v: version } : undefined });
+    return response.data;
+  },
+  // What this person says of one place of the problems list, or of several with one tap (src/utils/problemAnswers.js): { items: [{ id, shown, rev }],
+  // answer, note, undo }. 409 = somebody else was first, or the drawings changed: detail.conflicts names each place.
+  clashAnswer: async (projectId, press) => {
+    const { items, answer, note, undo } = press;
+    const response = await apiClient.post(`/api/projects/${projectId}/plan-clash/answers`,
+      { items: items.map(({ id, shown, rev }) => ({ id, shown, rev })), answer: answer || null, undo: !!undo, ...(note != null ? { note } : {}) }, { timeout: 30000 });
+    return response.data;
+  },
+  // What a hatching on the structural drawings means: one question for all the places that have it (src/utils/hatchQuestions.js).
+  hatchQuestions: async (projectId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/hatch-questions`, { timeout: 60000 });
+    return response.data;
+  },
+  // its picture: up to three of the places, ringed in red, and the legend's sample when one is printed
+  hatchCrop: async (projectId, questionId) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/hatch-questions/${encodeURIComponent(questionId)}/crop`, { timeout: 60000 });
+    return response.data;
+  },
+  // said: { answer: 'below' | 'here' | 'not' | 'not_sure', rev, evidence_hash }. 409 = somebody else was first, or the question changed.
+  hatchAnswer: async (projectId, questionId, said) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/hatch-questions/${encodeURIComponent(questionId)}/answer`, said, { timeout: 30000 });
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'. Kept with who gave it, their role and the date.

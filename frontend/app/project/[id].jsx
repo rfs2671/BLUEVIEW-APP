@@ -91,6 +91,7 @@ import HeaderBrand from '../../src/components/HeaderBrand';
 import { useT } from '../../src/i18n';
 
 import SectionLabel from '../../src/components/SectionLabel';
+import RenameProject from '../../src/components/RenameProject';
 import SheenView from '../../src/components/SheenView';
 import { backOr } from '../../src/utils/goBack';
 // Site device API for project-specific devices
@@ -755,6 +756,7 @@ export default function ProjectDetailScreen() {
         {/* Compressed single-row header — address once, no risk gauge. */}
         <View style={[deskStyles.header, { backgroundColor: surface.glass, borderColor: border.subtle }]}>
           <Text style={[deskStyles.headerTitle, { color: tokenText.primary }]} numberOfLines={1}>{title}</Text>
+          {isAdmin ? <RenameProject project={project} onRenamed={setProject} /> : null}
           {showAddr ? (<><Dot /><Text style={[deskStyles.headerMeta, { color: tokenText.secondary }]} numberOfLines={1}>{addr}</Text></>) : null}
           {project?.nyc_bin ? (<><Dot /><Text style={[deskStyles.headerMeta, { color: tokenText.secondary }]}>BIN {project.nyc_bin}</Text></>) : null}
           {project?.status ? (<><Dot /><Text style={[deskStyles.headerMeta, { color: tokenText.secondary }]}>{project.status}</Text></>) : null}
@@ -945,6 +947,7 @@ export default function ProjectDetailScreen() {
                 <Text style={s.projectName} numberOfLines={2}>
                   {project?.name || 'Project'}
                 </Text>
+                {isAdmin ? <RenameProject project={project} onRenamed={setProject} /> : null}
                 <View style={s.locationRow}>
                   <MapPin size={14} strokeWidth={1.5} color={colors.text.muted} />
                   <Text style={s.locationText} numberOfLines={1} ellipsizeMode="tail">

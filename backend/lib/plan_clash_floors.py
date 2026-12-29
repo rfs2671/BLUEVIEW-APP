@@ -324,7 +324,7 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
             else:
                 why_s.append(NO_PLAN)
             for r in pair_refusals:
-                if r.get("track") == track and any(floor in K.floor_keys(p.get("sheet_title")) for p in pages
+                if r.get("sheet") and r.get("track") == track and any(floor in K.floor_keys(p.get("sheet_title")) for p in pages
                                                   if str(p.get("sheet_number")) == str(r.get("sheet"))):
                     why_s = [f"{str(r.get('sheet')).replace('.00', '')} is not paired with the architect's plan"]
         why_p: List[str] = []                       # what is missing on the pipe side

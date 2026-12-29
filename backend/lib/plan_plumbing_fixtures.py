@@ -43,8 +43,13 @@ THE SECOND SOURCES
     21, 20, 20 tags). KS: KITCHEN labels, where no riser says it.
   * the RISER DIAGRAMS of the same set, when they print the tags (Legion's
     P-501 and P-502 print WC 24, LAV 24, BT 23, KS 14 - the plans' totals):
-    the building total. Two riser sheets that disagree with each other, or one
-    that disagrees with the plans, state neither.
+    the building total. EACH DIAGRAM IS ITS OWN COUNT, by its printed title: one
+    sheet that draws the water risers over the sanitary ones prints every
+    fixture twice, and its tags are never added up as one number. Two diagrams
+    that disagree with each other, or one that disagrees with the plans, state
+    neither. A sheet of several diagrams whose titles cannot be read is not used.
+  * NO RISER IS COMPARED WHILE A FLOOR'S SHEET IS MISSING: the riser is the
+    whole building and the plans read are not. The missing floor is named.
   * water heaters: the schedule's quantity.
   * roof drains: the drawn drain symbol between the tags (one symbol, one
     C.F.R.D and one O.D).
@@ -98,6 +103,18 @@ FIXTURES: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
 #: Printed on the plans beside fixtures and never a fixture count.
 NOT_FIXTURES = {"W/D": "washer-dryer hook-up", "WD": "washer-dryer hook-up"}
 
+#: other plumbing tags of a plan, by their letters (dots and slashes dropped): counted only when a riser diagram prints
+#: the same number, else listed by name with both numbers. `riser`: the letters a riser diagram uses for the same thing
+OTHERS: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
+    ("SK", {"item": "Sink"}),
+    ("FD", {"item": "Floor drain"}),
+    ("AD", {"item": "Area drain"}),
+    ("HB", {"item": "Hose bibb"}),
+    ("WD", {"item": "Washer-dryer hook-up"}),
+    ("VTR", {"item": "Vent through the roof"}),
+    ("SCUPPER", {"item": "Scupper"}),
+])
+
 #: roof drain tags by their letters (dots and slashes dropped). RD-1 is NOT here: it is another lane's.
 DRAINS: "OrderedDict[str, str]" = OrderedDict([
     ("CFRD", "Roof drain, controlled-flow (C.F.R.D)"),
@@ -105,6 +122,7 @@ DRAINS: "OrderedDict[str, str]" = OrderedDict([
     ("OD", "Roof overflow drain (O.D)"),
 ])
 HEATER_ITEM = "Water heater or tank"
+PUMP_ITEM = "Pump"
 
 #: The words a basis line says, per mark: what is counted and what the letters rest on.
 BASIS = {
@@ -176,6 +194,41 @@ def floors_words(levels: Iterable[str]) -> str:
 # Which pages, and the drawings on them
 # ══════════════════════════════════════════════════════════════════════════
 
+def _title_sources(p: Dict[str, Any]) -> List[List[str]]:
+    """What each place of the sheet and its drawing list says its title is; a list of captions is one place."""
+    src = (p.get("title_read") or {}).get("sources") if isinstance(p.get("title_read"), dict) else None
+    out = []
+    for v in (src or {}).values():
+        ts = [str(t) for t in (v if isinstance(v, (list, tuple)) else [v]) if t and str(t) != "None"]
+        if ts:
+            out.append(ts)
+    return out
+
+
+def with_title_sources(by_track, tracks):
+    """The pass's page rows, each with what its index row says its title was read from (`title_read`): without it a sheet whose
+    titles are worded two ways has no title here at all, and its floor is missing from the building."""
+    said = {str(q.get("_id") or q.get("page_id")): q.get("title_read") for _t, qs in tracks for q in qs}
+    return [(t, [dict(p, title_read=p.get("title_read") or said.get(str(p.get("page_id")))) for p in ps]) for t, ps in by_track]
+
+
+def agreed_title(p: Dict[str, Any]) -> str:
+    """The title of a sheet whose title did not settle because its places WORD it differently ("4TH FLOOR AND ROOF PLAN",
+    "4TH & ROOF PLANS"), when every one of them is a floor plan's and at least two name the same floors; "" otherwise. A
+    place whose floors cannot be told says nothing, unless it prints a number that is none of them. Which floor a tag is
+    on is still each drawing's own printed title."""
+    srcs = _title_sources(p)
+    if not srcs or any(_TITLE_NOT.search(t) or not re.search(r"\bPLANS?\b", t, re.I) for ts in srcs for t in ts):
+        return ""
+    floors = [frozenset(lv for t in ts for lv in title_levels(t)) for ts in srcs]
+    told = [f for f in floors if f]
+    if len(told) < 2 or len(set(told)) != 1:
+        return ""
+    if any(set(re.findall(r"\d+", " ".join(ts))) - told[0] for ts, f in zip(srcs, floors) if not f):
+        return ""
+    return next((ts[0] for ts, f in zip(srcs, floors) if f and len(ts) == 1), "")
+
+
 def sheet_kind(p: Dict[str, Any]) -> Optional[str]:
     """"plan" | "riser" | "schedule" | None for one page row of the glyph pass.
     A plumbing sheet is one numbered P-xxx or titled PLUMBING; a plan has PLAN
@@ -183,6 +236,9 @@ def sheet_kind(p: Dict[str, Any]) -> Optional[str]:
     from lib import plan_sheet_kind as K
     from lib.plan_sheet_roles import title_levels
     title = str(p.get("sheet_title") or "")
+    if title in ("", "None") and K.is_discipline(p, "P"):
+        title = agreed_title(p)
+        p = dict(p, sheet_title=title)
     plumbing = K.is_discipline(p, "P") or bool(re.search(r"PLUMBING", title, re.I))
     if not plumbing or not title or title == "None":
         return None
@@ -435,15 +491,35 @@ def heater_schedule(words) -> Dict[str, Any]:
         cands = [w for w in cands if abs(round(w[1] / 12) - col) <= 1]
         tags: Dict[str, Optional[int]] = {}
         rows: Dict[str, str] = {}
+        said: Dict[str, List[Optional[int]]] = defaultdict(list)
+        table: Dict[str, str] = {}
+        # another schedule printed under this one ("PUMP SCHEDULE") is its own table: its rows are said to be its
+        under = sorted(((w[2], _title_words(ws, w)) for w in ws if w[0].upper() == "SCHEDULE" and qh[4] < w[2] < floor_y
+                        and abs(cx(w) - tcx) < 700))
         for w in sorted(cands, key=lambda w: w[2]):
             hh = max(w[4] - w[2], 6.0)
             cell = [v for v in ws if abs(cy(v) - cy(w)) <= 0.8 * hh and abs(cx(v) - qx) <= 18 and re.fullmatch(r"\d+", v[0])]
             tags[w[0]] = int(cell[0][0]) if len(cell) == 1 else None
+            said[w[0]].append(tags[w[0]])
+            table[w[0]] = next((t for y, t in reversed(under) if y < w[2]), "water heater schedule")
             line = [v[0] for v in sorted(ws, key=lambda v: v[1]) if abs(cy(v) - cy(w)) <= 0.8 * hh and v[1] > w[3]
                     and v[1] < qx - 30]
             rows[w[0]] = " ".join(line)
-        return {"tags": tags, "rows": rows, "title": f"WATER HEATER SCHEDULE"}
+        return {"tags": tags, "rows": rows, "title": f"WATER HEATER SCHEDULE", "table": table,
+                "twice": {t: q for t, q in said.items() if len(q) > 1}}
     return {"tags": {}, "rows": {}}
+
+
+def _title_words(ws, w) -> str:
+    """"pump schedule" - the words of a table's title that ends with the word SCHEDULE at `w`."""
+    line, x = [w[0]], w[1]
+    for v in sorted((v for v in ws if v is not w and abs((v[2] + v[4]) - (w[2] + w[4])) <= 6 and v[3] <= w[1] + 1),
+                    key=lambda v: -v[3]):
+        if x - v[3] > 20 or len(line) > 4:
+            break
+        line.append(v[0])
+        x = v[1]
+    return " ".join(reversed(line)).lower()
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -458,6 +534,15 @@ def _is_fixture(w: str) -> bool:
     return w.strip().upper() in FIXTURES
 
 
+def _is_other(w: str) -> bool:
+    return norm_mark(w) in OTHERS and w.strip().upper() == w.strip()
+
+
+def _family(tags: Iterable[str]) -> set:
+    """The letters a schedule's marks begin with (EWH of EWH-1): a plan's EWH-3 the schedule has no row for is still said."""
+    return {re.match(r"[A-Z]+", norm_mark(t)).group(0) for t in tags if re.match(r"[A-Z]{3,}", norm_mark(t))}
+
+
 def read_plan(page, heater_tags: Iterable[str] = ()) -> Dict[str, Any]:
     """One plumbing plan sheet: its drawings (title, floors, tag counts) and the tags that are under
     none. {"drawings": [{title, levels, marks, tags}], "orphans": Counter, "ignored": Counter,
@@ -466,7 +551,9 @@ def read_plan(page, heater_tags: Iterable[str] = ()) -> Dict[str, Any]:
     edge = _title_edge(page)
     rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
     heaters = {norm_mark(t) for t in heater_tags}
-    want = lambda t: _is_fixture(t) or _is_drain(t) or norm_mark(t) in heaters  # noqa: E731
+    kin = _family(heater_tags)
+    want = lambda t: (_is_fixture(t) or _is_drain(t) or _is_other(t) or norm_mark(t) in heaters  # noqa: E731
+                      or (bool(_HEATER_TAG.match(t)) and re.match(r"[A-Z]+", t).group(0) in kin))
     tags = _tag_words(words, rules, edge, want, legend=True)
     titles = drawing_titles(words, edge)
     got = _drawings_of(tags, titles)
@@ -499,14 +586,98 @@ def room_labels(page, word: str) -> Dict[str, int]:
     return dict(out)
 
 
-def riser_marks(page, marks: Iterable[str]) -> Dict[str, int]:
-    """{mark: how many times it is printed} on a riser diagram, outside tables."""
+#: a riser diagram's own title: "SANITARY RISER DIAGRAM", "DOMESTIC WATER RISER DIAGRAM PT. 1", "STORM RISER DIAGRAM (2 OF 6)"
+_DIAGRAM = re.compile(r"^(?P<what>[A-Z][A-Z &,/\-]*?\s)?RISERS?(?:\s+DIAGRAMS?)?(?P<part>\s*(?:\(?(?:PT\.?|PART|SHEET)?\s*\d+(?:\s+OF\s+\d+)?\)?))?$")
+#: the diagram a sheet's tags are under when its titles do not say
+NO_DIAGRAM = ""
+
+
+#: two floor labels stand in one column of a riser diagram when their left edges are this close (pt)
+COLUMN_PT = 10.0
+#: a tag this many text heights above its diagram's top floor label is still in it
+ABOVE_TOP = 6.0
+
+
+def _level_height(levels: Sequence[str]) -> Optional[float]:
+    """Where a level stands in a building, to tell a column of floor labels going down from one that starts again."""
+    if len(levels) != 1:
+        return None
+    lv = str(levels[0])
+    return float(lv) if lv.isdigit() else {"subcellar": -2.0, "cellar": -1.0, "basement": -0.5, "mezzanine": None, "penthouse": 900.0,
+                                           "roof": 1000.0, "bulkhead": 1001.0}.get(lv)
+
+
+def _floor_columns(ws) -> List[Dict[str, float]]:
+    """The columns of floor labels on a riser sheet ("ROOF", "4TH FLOOR", ... "CELLAR" down one left edge), one per diagram:
+    a column that goes back UP is the next diagram's. [{x, top, bottom, h}], those of two labels or more."""
+    labels = []
+    for r in _rows(ws):
+        txt = " ".join(w[0] for w in r).upper()
+        if len(r) > 4 or re.search(r"\bPLANS?\b|RISER", txt):
+            continue
+        z = _level_height(title_levels(txt))
+        if z is not None:
+            labels.append((r[0][1], min(w[2] for w in r), z, max(w[4] - w[2] for w in r)))
+    labels.sort()
+    out: List[Dict[str, float]] = []
+    left = list(labels)
+    while left:
+        x = left[0][0]
+        col = sorted((q for q in left if q[0] - x <= COLUMN_PT), key=lambda q: q[1])
+        left = [q for q in left if q[0] - x > COLUMN_PT]
+        run = [col[0]]
+        for q in col[1:] + [None]:
+            if q is not None and q[2] < run[-1][2]:
+                run.append(q)
+                continue
+            if len(run) > 1:
+                out.append({"x": min(k[0] for k in run), "top": run[0][1], "bottom": run[-1][1], "h": run[0][3]})
+            run = [q]
+    return out
+
+
+def riser_diagrams(page, marks: Iterable[str]) -> Dict[str, Any]:
+    """{"diagrams": {title: {"marks": {mark: n}, "part": bool}}, "titled": n, "told": bool} of one riser sheet: how many times each
+    tag is printed in each titled diagram, outside tables.
+
+    WHICH DIAGRAM A TAG IS IN is told by the floor labels each diagram prints down its left side: the nearest column of them
+    to the tag's left that spans its height, and the title under that column. A sheet of one title needs no telling. On a
+    sheet of several, a tag no column holds, or columns that do not pair off with the titles, leave it untold: "told" is
+    False and the sheet is not to be used - each fixture is on more than one of its diagrams."""
     words = list(page.directed_word_boxes)
     edge = _title_edge(page)
-    rules: list = []        # the legend rule needs no drawing (_legend_row); the page's drawings are not parsed here
-    want = set(marks)
-    tags = _tag_words(words, rules, edge, lambda t: t.strip().upper() in want, legend=True)
-    return dict(Counter(t["mark"] for t in tags))
+    want = {norm_mark(m) for m in marks}
+    tags = _tag_words(words, [], edge, lambda t: norm_mark(t) in want and t.strip().upper() == t.strip(), legend=True)
+    ws = [w for w in words if w[5] == "ltr" and (edge is None or (w[1] + w[3]) / 2 <= edge)]
+    hs = sorted(w[4] - w[2] for w in ws)
+    titles = []
+    for r in _rows(ws):
+        txt = " ".join(w[0] for w in r).upper()
+        m = _DIAGRAM.match(txt) if len(r) <= 9 else None
+        if m and max(w[4] - w[2] for w in r) >= TITLE_H_FACTOR * hs[len(hs) // 2]:
+            titles.append({"what": re.sub(r"\s+", " ", f"{m.group('what') or ''}riser diagram").strip().lower(),
+                           "part": bool(m.group("part")), "cx": (r[0][1] + r[-1][3]) / 2, "y": min(w[2] for w in r)})
+    out: Dict[str, Any] = {}
+    told = True
+    whose: List[Tuple[Dict[str, float], Dict[str, Any]]] = []
+    if len(titles) > 1:
+        for c in _floor_columns(ws):
+            under = [t for t in titles if t["y"] > c["bottom"] - c["h"] and t["cx"] > c["x"]
+                     and not any(o is not c and c["x"] + COLUMN_PT < o["x"] <= t["cx"] and o["top"] < t["y"] and o["bottom"] > c["top"]
+                                 for o in _floor_columns(ws))]
+            if under:
+                whose.append((c, min(under, key=lambda t: t["y"])))
+        told = len({id(t) for _c, t in whose}) == len(whose)
+    for t in tags:
+        tt = titles[0] if len(titles) == 1 else None
+        if len(titles) > 1:
+            y = (t["box"][1] + t["box"][3]) / 2
+            on = [(c, ti) for c, ti in whose if c["x"] < t["box"][0] and c["top"] - ABOVE_TOP * c["h"] <= y <= ti["y"]]
+            tt = max(on, key=lambda q: q[0]["x"])[1] if on else None
+            told = told and tt is not None
+        d = out.setdefault(tt["what"] if tt else NO_DIAGRAM, {"marks": Counter(), "part": bool(tt and tt["part"])})
+        d["marks"][t["mark"]] += 1
+    return {"diagrams": out, "titled": len(titles), "told": told}
 
 
 def drain_symbols(page, drawing: Dict[str, Any]) -> Dict[str, Any]:
@@ -595,6 +766,7 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
     pages = without_set_count(pages)
     kinds = [(p, sheet_kind(p)) for p in pages]
     plans = [p for p, k in kinds if k == "plan"]
+    untitled = [p for p, k in kinds if k is None and _no_title(p)]
     if not plans:
         return []
     base = {"record_type": RECORD_TYPE, "row_version": ROW_VERSION, "count_basis": COUNT_BASIS, "track": track,
@@ -632,12 +804,18 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
     for p, r in read:
         for d in r["drawings"]:
             all_d.append(dict(d, page=p, sheet=p.get("sheet_number")))
+    every = all_d
+    # a drawing that prints only the other tags (the drains of a sanitary plan beside a water plan of the same floor) is no
+    # second drawing of the floor's fixtures
+    all_d = [d for d in every if any(m not in OTHERS for m in d["marks"])]
     fixture_marks = [m for m in FIXTURES if any(d["marks"].get(m) for d in all_d)]
     drain_marks = [m for m in DRAINS if any(d["marks"].get(m) for d in all_d)]
     heater_marks = [norm_mark(t) for t in sched["tags"] if any(d["marks"].get(norm_mark(t)) for d in all_d)]
     orphans = Counter()
     for p, r in read:
         orphans.update({m: n for m, n in r["orphans"].items()})
+    other_marks = [m for m in OTHERS if any(d["marks"].get(m) for d in every)]
+    missing = _missing_floors(pages, read, failed, untitled, open_page)
     # ── no fixture tag in the text at all ────────────────────────────────
     if not fixture_marks and not drain_marks and not heater_marks:
         spec = Counter()
@@ -652,20 +830,23 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
             rows.append(dict(base, scope="set", status="refused", mark="(all)", item="Plumbing fixtures", level=None,
                              places=[_cite(p) for p, _r in read][:12], check="",
                              refused=NO_TAGS.format(sheets=_sheet_range(plans))))
+        if other_marks:
+            rows += _other_rows(base, other_marks, *_riser_sources(kinds, open_page, other_marks), every, read, missing)
         return rows
     # ── the second sources of this set ───────────────────────────────────
     labels = _label_sources(pages, open_page, fixture_marks)
-    risers = _riser_sources(kinds, open_page, fixture_marks)
+    risers, untold = _riser_sources(kinds, open_page, fixture_marks + other_marks)
     # ── fixtures ─────────────────────────────────────────────────────────
     lc = _level_counts(all_d, fixture_marks)
     for m in fixture_marks:
-        rows += _mark_rows(base, m, lc, labels, risers, all_d, read)
+        rows += _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing)
+    rows += _other_rows(base, other_marks, risers, untold, every, read, missing)
     # ── roof drains ──────────────────────────────────────────────────────
     if drain_marks:
         rows += _drain_rows(base, drain_marks, all_d, read)
     # ── water heaters ────────────────────────────────────────────────────
     if sched["tags"]:
-        rows += _heater_rows(base, sched, sched_page, all_d, read)
+        rows += _heater_rows(base, sched, sched_page, all_d, read, missing)
     # ── the sheets nothing is counted from, beside others that are ────────
     silent = [(p, r) for p, r in read if not any(d["marks"].get(m) for d in r["drawings"] for m in (*FIXTURES, *DRAINS, *heater_marks))]
     specs = sorted({m for _p, r in silent for m, n in r["spec"].items() if n >= SPEC_MIN})
@@ -678,7 +859,7 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
             rows.append(dict(base, scope="sheet", status=NOTHING, mark=None, item=None, level=None, places=[_cite(p)], check="",
                              refused=NO_TITLE if any(m in FIXTURES or m in DRAINS for m in r["orphans"]) else NO_TAG))
     for m, n in sorted(orphans.items()):
-        if m in FIXTURES or m in DRAINS:
+        if m in FIXTURES or m in DRAINS or m in OTHERS:
             rows.append(dict(base, scope="tag", status="refused", mark=m, item=_item(m), level=None,
                              refused=(f"{m}: {_n(n, 'tag')} {'is' if n == 1 else 'are'} printed under no drawing title that says which one floor it is, so "
                                       f"{'its' if n == 1 else 'their'} floor is not known and "
@@ -687,7 +868,59 @@ def run_track(track: str, pages: Sequence[Dict[str, Any]], open_page: Callable, 
 
 
 def _item(m: str) -> str:
-    return (FIXTURES.get(m) or {}).get("item") or DRAINS.get(m) or HEATER_ITEM
+    return (FIXTURES.get(m) or OTHERS.get(m) or {}).get("item") or DRAINS.get(m) or HEATER_ITEM
+
+
+def _no_title(p: Dict[str, Any]) -> bool:
+    """A sheet of the plumbing set whose title was not read, or is in dispute."""
+    from lib import plan_sheet_kind as K
+    return str(p.get("sheet_title") or "None") == "None" and K.is_discipline(p, "P")
+
+
+def _missing_floors(pages, read, failed, untitled, open_page) -> List[Dict[str, Any]]:
+    """[{"level" (None when no place says one), "why", "page"}]: the floors of the building no plumbing plan was read for.
+
+    Asked of three things: a plan that could not be opened; a plumbing sheet of no settled title that names a floor in one of
+    its titles or prints fixture tags; and the numbered floors the architect's plans are titled for that no plumbing plan is.
+    A building count of the plans read is short by these, so nothing is totalled or compared with a riser until they are read."""
+    have = {str(lv) for p, r in read for lv in title_levels(str(p.get("sheet_title") or "")) or ()}
+    have |= {str(lv) for _p, r in read for t in r["titles"] for lv in t["levels"]}
+    out: List[Dict[str, Any]] = []
+
+    def add(levels, why, page):
+        new = [lv for lv in dict.fromkeys(map(str, levels)) if lv not in have and all(lv != m["level"] for m in out)]
+        for lv in sorted(new, key=_lv_order):
+            out.append({"level": lv, "why": why, "page": page})
+        return bool(new)
+    for p, why in failed:
+        if not add(title_levels(str(p.get("sheet_title") or "")), f"{p.get('sheet_number')} could not be read", p):
+            out.append({"level": None, "why": f"{p.get('sheet_number')} could not be read", "page": p})
+    for p in untitled:
+        sheet = p.get("sheet_number")
+        named = [ts for ts in _title_sources(p) if not any(_TITLE_NOT.search(t) for t in ts)]
+        lvs = {lv for ts in named for t in ts for lv in title_levels(t)}
+        if lvs:
+            add(sorted(lvs, key=_lv_order), f"the title of {sheet} is not settled", p)
+            continue
+        try:
+            words = list(open_page(p).directed_word_boxes)
+            n = len(_tag_words(words, [], None, _is_fixture, legend=True))
+        except Exception:
+            n = 1
+        if n:
+            out.append({"level": None, "why": f"{sheet} prints fixture tags but has no title that says its floor", "page": p})
+    arch = {str(lv) for p in pages if is_arch_plan(p) for lv in title_levels(str(p.get("sheet_title") or "")) if str(lv).isdigit()}
+    if any(lv.isdigit() for lv in have):
+        add(sorted(arch, key=_lv_order), "no plumbing plan of the set is titled for it", None)
+    return out
+
+
+def _missing_words(missing: Sequence[Dict[str, Any]]) -> str:
+    """"floor 5 (the title of P-105.00 is not settled)" for every floor not read."""
+    by: "OrderedDict[str, List[str]]" = OrderedDict()
+    for m in missing:
+        by.setdefault(m["why"], []).append(m["level"])
+    return "; ".join((f"{floors_words([lv for lv in lvs if lv])} ({why})" if any(lvs) else why) for why, lvs in by.items())
 
 
 def _sheet_range(plans: Sequence[Dict[str, Any]]) -> str:
@@ -735,19 +968,37 @@ def _label_sources(pages, open_page, marks) -> Dict[str, Dict[str, Dict[str, Any
     return out
 
 
-def _riser_sources(kinds, open_page, marks) -> Dict[str, Dict[str, int]]:
-    """{riser sheet: {mark: n}} for every riser diagram of the set that prints a fixture tag."""
+def _riser_sources(kinds, open_page, marks) -> Tuple[Dict[str, Dict[str, int]], Dict[str, List[str]]]:
+    """{riser diagram: {mark: n}}: each titled diagram of the set's riser sheets that prints a tag, on its own. The parts of one
+    diagram ("PT. 1", "2 OF 6") are one diagram. A sheet that draws one diagram and prints no title over the title block is
+    that diagram; a sheet of several that cannot be told apart is not used (each fixture is on more than one).
+    Second: {mark: the riser sheets that print it and are not used}, so that a refusal never says no riser prints it."""
+    untold: Dict[str, List[str]] = defaultdict(list)
+    parts: Dict[str, Dict[str, Any]] = {}
     out: Dict[str, Dict[str, int]] = {}
     for p, k in kinds:
         if k != "riser":
             continue
         try:
-            got = riser_marks(open_page(p), marks)
+            got = riser_diagrams(open_page(p), marks)
         except Exception:
             continue
-        if got:
-            out[str(p.get("sheet_number"))] = got
-    return out
+        sheet = str(p.get("sheet_number"))
+        several = got["titled"] == 0 and bool(re.search(r"DIAGRAMS|RISERS|&|\bAND\b|,", str(p.get("sheet_title") or ""), re.I))
+        if not got["told"] or several:
+            for m in {m for d in got["diagrams"].values() for m in d["marks"]}:
+                untold[m].append(sheet)
+            continue
+        for what, d in got["diagrams"].items():
+            if d["part"]:
+                e = parts.setdefault(what, {"marks": Counter(), "sheets": []})
+                e["marks"].update(d["marks"])
+                e["sheets"].append(sheet)
+            else:
+                out[f"{what} on {sheet}" if what else sheet] = dict(d["marks"])
+    for what, e in parts.items():
+        out[f"{what} on {', '.join(dict.fromkeys(e['sheets']))}"] = dict(e["marks"])
+    return out, untold
 
 
 def _places_of(ds: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -761,26 +1012,40 @@ def _places_of(ds: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]:
+def _other_rows(base, marks, risers, untold, every, read, missing) -> List[Dict[str, Any]]:
+    """The rows of the tags that are no fixture of a bathroom or kitchen (OTHERS), by the same rules, each mark asked only of
+    the drawings that print it: a floor's water plan says nothing of the drains on its sanitary plan."""
+    out: List[Dict[str, Any]] = []
+    for m in marks:
+        ds = [d for d in every if d["marks"].get(m)]
+        out += _mark_rows(base, m, _level_counts(ds, [m]), {}, risers, untold, ds, read, missing)
+    return out
+
+
+def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> List[Dict[str, Any]]:
     """The rows of one fixture mark: one per level it is printed on, or one refusal for the mark."""
-    room = FIXTURES[m]["rooms"]
+    room = (FIXTURES.get(m) or {}).get("rooms", "")
     basis = BASIS.get(m, _DEFAULT_BASIS)
     item = _item(m)
     levels = sorted((lv for lv, per in lc.items() if m in per), key=_lv_order)
     plan_total = sum((lc[lv][m]["n"] or 0) for lv in levels)
     sheets_txt = ", ".join(sorted({d["sheet"] for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)}))
+    typical_txt = (" (a typical plan counted once for each floor it names)"
+                   if any(len(d["levels"]) > 1 for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)) else "")
     # riser sheets: building total
     rs = {s: v[m] for s, v in risers.items() if m in v}
+    whole = rs                          # what the risers print, said even when it is not compared
+    if missing:
+        rs = {}
     conflict_why = None
     if any(lc[lv][m]["conflict"] for lv in levels):
         bad = [lv for lv in levels if lc[lv][m]["conflict"]]
-        conflict_why = (f"{m} ({item.lower()}): the plans draw floor{'s' if len(bad) > 1 else ''} "
+        conflict_why = (f"{_mark_said(m)}: the plans draw floor{'s' if len(bad) > 1 else ''} "
                         f"{', '.join(bad)} more than once under one title, with different numbers of {m} tags "
                         f"({'; '.join(f'{lv}: ' + ' vs '.join(map(str, lc[lv][m]['ns'])) for lv in bad)}), so which "
                         "drawing is the floor is not said and no count is given")
     elif rs and (len(set(rs.values())) > 1 or set(rs.values()) != {plan_total}):
-        conflict_why = (f"{m} ({item.lower()}): the plans show {plan_total} {m} tags in all, but the riser diagram"
-                        f"{'s' if len(rs) > 1 else ''} print {', '.join(f'{n} on {s}' for s, n in sorted(rs.items()))}: "
+        conflict_why = (f"{_mark_said(m)}: the plans show {_n(plan_total, m + ' tag')} in all, but {_riser_words(rs)}: "
                         "they disagree, so no count is given")
     places_all = _places_of([d for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)])
     if conflict_why:
@@ -807,8 +1072,8 @@ def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]
             parts.append(f"one typical plan drawn for floors {', '.join(tl)}, counted for each")
         if rs:
             confirmed = True
-            parts.append(f"checked in total: the riser diagram ({', '.join(sorted(rs))}) prints {next(iter(rs.values()))} "
-                         f"{m} in all, the same as the {plan_total} on the plans")
+            parts.append(f"checked in total: {'each of the riser diagrams' if len(rs) > 1 else 'the riser diagram'} ({', '.join(sorted(rs))}) "
+                         f"prints {next(iter(rs.values()))} {m} in all, the same as the {plan_total} on the plans")
         if room and lab_n is not None and lab_n == n:
             confirmed = True
             if not rs:          # with a riser total behind the count, a label agreeing on a floor or two is not worth saying
@@ -837,13 +1102,22 @@ def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]
             bits = []
             for (n, lab_n), lvs in sorted(groups.items(), key=lambda kv: _lv_order(kv[1][0])):
                 vs = (f"{n} {m} tags vs {lab_n} {room} labels" if lab_n is not None
-                      else f"{n} {m} tags, no {room} label counted" if room else f"{n} {m} tags")
+                      else f"{n} {m} tags, no {room} label counted" if room else _n(n, f"{m} tag"))
                 bits.append(f"{floors_words(lvs)}: {vs}")
+            if missing:
+                rows.append(dict(base, scope="building", status="refused", mark=m, item=item, level=None, places=places_all, check="",
+                                 evidence={"plan_total": plan_total, "risers": whole, "missing": [x["level"] for x in missing]},
+                                 refused=(f"{_mark_said(m)}: not every floor was read - {_missing_words(missing)}. The plans that were read "
+                                          f"({sheets_txt}) show {_n(plan_total, m + ' tag')} on {floors_words(levels)}"
+                                          + (f" and {_riser_words(whole)}, which is the whole building, so the two are not compared" if whole else "")
+                                          + ". No count is given")))
+                return rows
             rows.append(dict(base, scope="building", status="refused", mark=m, item=item, level=None, places=places_all,
                              check="", evidence={"plan_total": plan_total, "labels": {k: v["n"] for k, v in lab.items()}},
-                             refused=(f"{m} ({item.lower()}): the plans ({sheets_txt}) show {plan_total} {m} tags in all "
-                                      f"(a typical plan counted once for each floor it names), but nothing confirms it - {'; '.join(bits)}"
-                                      + ("" if rs else f"; no riser diagram prints {m}")
+                             refused=(f"{_mark_said(m)}: the plans ({sheets_txt}) show {_n(plan_total, m + ' tag')} in all"
+                                      f"{typical_txt}, but nothing confirms it - {'; '.join(bits)}"
+                                      + ("" if rs else f"; no riser diagram prints {m}" if not untold.get(m) else
+                                         f"; {', '.join(untold[m])} prints {m} on several riser diagrams that cannot be told apart, so it is not used")
                                       + f". A tag count misses a fixture drawn with no tag, so no count is given")))
         else:
             for lv, n, lab_n in unconfirmed:
@@ -852,9 +1126,26 @@ def _mark_rows(base, m, lc, labels, risers, all_d, read) -> List[Dict[str, Any]]
                        else "no riser diagram or room label of the set backs the count")
                 rows.append(dict(base, scope="floor", status="refused", mark=m, item=item, level=lv,
                                  level_name=level_name(lv), count=None, places=places_all, check="",
-                                 refused=f"{m} ({item.lower()}) on {floors_words([lv])}: "
+                                 refused=f"{_mark_said(m)} on {floors_words([lv])}: "
                                          f"{n} tags, but {why}, so no count is given"))
+    for x in missing if any(r["status"] == "counted" for r in rows) else ():
+        on = f" on {floors_words([x['level']])}" if x["level"] else ""
+        rows.append(dict(base, scope="floor" if x["level"] else "building", status="refused", mark=m, item=item, level=x["level"],
+                         level_name=level_name(x["level"]) if x["level"] else None, count=None, places=[_cite(x["page"])] if x["page"] else places_all,
+                         check="", refused=f"{_mark_said(m)}{on}: {x['why']}, so nothing is counted there and the building has no total"))
     return rows
+
+
+def _mark_said(m: str) -> str:
+    """"WC (water closet (toilet))", "FD (floor drain)", "scupper": a mark and what it is."""
+    what = _item(m).lower()
+    return what if norm_mark(what) == m else f"{m} ({what})"
+
+
+def _riser_words(rs: Dict[str, int]) -> str:
+    """"the domestic water riser diagram on P-501 prints 24 and the sanitary riser diagram on P-501 prints 25"."""
+    said = [f"the {s if 'riser' in s else 'riser diagram on ' + s} prints {n}" for s, n in sorted(rs.items())]
+    return said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
 
 
 def _drain_mismatch_reason(where_the: str, cfrd: int, od: int, sym: Dict[str, Any]) -> str:
@@ -921,11 +1212,12 @@ def _drain_rows(base, marks, all_d, read) -> List[Dict[str, Any]]:
     return rows
 
 
-def _heater_rows(base, sched, sched_page, all_d, read) -> List[Dict[str, Any]]:
+def _heater_rows(base, sched, sched_page, all_d, read, missing=()) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for tag, qty in sched["tags"].items():
         m = norm_mark(tag)
-        item = HEATER_ITEM
+        table = (sched.get("table") or {}).get(tag) or "water heater schedule"
+        item = PUMP_ITEM if "pump" in table else HEATER_ITEM
         lc = _level_counts(all_d, [m])
         levels = sorted((lv for lv, per in lc.items() if m in per), key=_lv_order)
         places = _places_of([d for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)]) + \
@@ -936,15 +1228,27 @@ def _heater_rows(base, sched, sched_page, all_d, read) -> List[Dict[str, Any]]:
                              refused=f"{tag}: the plans draw a floor more than once with different numbers of {tag} tags, so no "
                                      "count is given"))
             continue
+        said = (sched.get("twice") or {}).get(tag)
+        if said:
+            rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
+                             refused=f"{tag}: the {table} has {len(said)} lines marked {tag} "
+                                     f"({' and '.join('no readable quantity' if q is None else str(q) for q in said)}), and the plans show {total}: "
+                                     "which of them the tag means is not said, so no count is given"))
+            continue
+        if qty is None and not levels:
+            rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
+                             refused=f"{tag}: it is in the {table}, but its quantity there could not be read and no {tag} tag is printed "
+                                     "on a floor plan, so no count is given"))
+            continue
         if qty is None:
             rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
-                             refused=f"{tag}: {total} counted on the plans, but the water heater schedule prints no readable "
+                             refused=f"{tag}: {total} counted on the plans, but the {table} prints no readable "
                                      "quantity for it to check against, so no count is given"))
             continue
-        if total != qty:
+        if total != qty and levels:
             rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
-                             refused=f"{tag}: {total} counted on the plans, but the water heater schedule says {qty}, so no "
-                                     "count is given"))
+                             refused=f"{tag}: {total} counted on the plans, but the {table} says {qty}, so no count is given"
+                                     + (f". Not every floor was read: {_missing_words(missing)}" if missing and total < qty else "")))
             continue
         desc = (sched.get("rows") or {}).get(tag, "")
         for lv in levels:
@@ -952,7 +1256,7 @@ def _heater_rows(base, sched, sched_page, all_d, read) -> List[Dict[str, Any]]:
             ds = [d for d in e["drawings"] if d["marks"].get(m)]
             typical = any(len(d["levels"]) > 1 for d in ds)
             parts = [f"counted from the printed {tag} tags" + (f" ({desc.lower()})" if desc else ""),
-                     f"checked: the water heater schedule says {qty}, the same as the {total} on the plans"]
+                     f"checked: the {table} says {qty}, the same as the {total} on the plans"]
             if typical:
                 tl = next(d["levels"] for d in ds if len(d["levels"]) > 1)
                 parts.append(f"one typical plan drawn for floors {', '.join(tl)}, counted for each")
@@ -963,8 +1267,24 @@ def _heater_rows(base, sched, sched_page, all_d, read) -> List[Dict[str, Any]]:
                              check="; ".join(parts + [PLACEMENT]), places=_places_of(ds), refused=None))
         if not levels:
             rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
-                             refused=f"{tag}: the water heater schedule says {qty}, but no {tag} tag is printed on a floor plan, "
+                             refused=f"{tag}: the {table} says {qty}, but no {tag} tag is printed on a floor plan, "
                                      "so no count is given"))
+    # a heater the plans tag and the schedule has no row for
+    kin, known = _family(sched["tags"]), {norm_mark(t) for t in sched["tags"]}
+    printed: Dict[str, str] = {}
+    for d in all_d:
+        for t in d["tags"]:
+            if t["mark"] not in known and t["mark"] not in FIXTURES and t["mark"] not in OTHERS and t["mark"] not in DRAINS \
+                    and re.match(r"[A-Z]+", t["mark"]) and re.match(r"[A-Z]+", t["mark"]).group(0) in kin:
+                printed.setdefault(t["mark"], t["printed"])
+    for m, tag in sorted(printed.items()):
+        lc = _level_counts(all_d, [m])
+        levels = sorted((lv for lv, per in lc.items() if m in per), key=_lv_order)
+        ns = "; ".join(f"{floors_words([lv])}: {' vs '.join(map(str, sorted(set(lc[lv][m]['ns']))))}" for lv in levels)
+        rows.append(dict(base, scope="building", status="refused", mark=tag, item=HEATER_ITEM, level=None, check="",
+                         places=_places_of([d for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)]),
+                         refused=f"{tag}: the plans print this tag ({ns}), but the water heater schedule has no row for it to check "
+                                 "against, so no count is given"))
     return rows
 
 
@@ -1001,4 +1321,4 @@ def unavailable(exc: BaseException, now: Any, project_id: Any = None) -> Dict[st
 
 __all__ = ["COLLECTION", "RECORD_TYPE", "COUNT_BASIS", "TRADE", "FIXTURES", "DRAINS", "NOT_FIXTURES", "PLACEMENT",
            "norm_mark", "level_name", "sheet_kind", "is_arch_plan", "drawing_titles", "heater_schedule",
-           "read_plan", "room_labels", "riser_marks", "drain_symbols", "run_track", "run_plumbing", "unavailable"]
+           "read_plan", "room_labels", "riser_diagrams", "agreed_title", "with_title_sources", "OTHERS", "drain_symbols", "run_track", "run_plumbing", "unavailable"]

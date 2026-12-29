@@ -36,9 +36,9 @@ function walk(el, where) {
   return walk(el.type(el.props), id);
 }
 const calls = { floor: 0, pictures: [], answers: [] };
-let refuse = null, asked = 'mark-1';
+let refuse = null, asked = 'mark-1', done = false;
 const api = {
-  sleeveFloor: async () => { calls.floor += 1; const doc = JSON.parse(JSON.stringify(FIX.ready.floors['2'])); doc.questions.forEach((q) => { q.shown = asked; }); return doc; },
+  sleeveFloor: async () => { calls.floor += 1; const doc = JSON.parse(JSON.stringify(FIX.ready.floors['2'])); doc.questions.forEach((q) => { q.shown = asked; }); if (done) doc.questions = doc.questions.filter((q) => q.kind !== 'ends'); return doc; },
   sleevePicture: async (_p, _f, { view }) => { calls.pictures.push(view); return { image: 'data:x', width: 10, height: 10, pages: 1, title: 't' }; },
   sleeveAnswer: async (...a) => { calls.answers.push(a); if (refuse) throw refuse; return {}; },
   sleeveRule: async () => ({}),
@@ -107,6 +107,16 @@ const button = (title) => nodes.find((n) => n.type === 'PlanButton' && n.props.t
   await settle();
   ok(calls.floor === 1 && reloads === 1, 'refused because the drawing is newer: the floor is fetched again');
   ok(nodes.some((n) => n.type === 'Text' && n.props.children === 'Look again.'), 'and the reason stays on the screen');
+  // the last question of a kind is answered, twice in a row: one answer is sent, and its picture is never asked for again
+  refuse = null; asked = 'mark-4';
+  props = { ...props, data: { ...list, made_at: '2026-12-25T21:00:00Z' } };
+  await settle();
+  fresh(); done = true;
+  const all = button('All of them');
+  await Promise.all([all.props.onPress(), all.props.onPress()]);
+  await settle();
+  ok(calls.answers.length === 1 && calls.floor === 1, 'two quick taps are one answer');
+  ok(!calls.pictures.includes('ends') && !button('All of them'), 'no picture is asked for where no question is left');
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

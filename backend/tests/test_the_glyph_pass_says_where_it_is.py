@@ -172,6 +172,20 @@ class ProgressAdvancesPerSheetOnBothTracks(unittest.TestCase):
         self.assertEqual(stages[stages.index("voids"):stages.index("voids") + 3],
                          ["voids", "set_questions", "openings"])
 
+    def test_openings_of_a_schedule_found_while_reading_are_planned_then(self):
+        """A schedule that is a picture is no stored record: it is read in the pass, after the steps were counted."""
+        _present()
+        for found in (DOORS, []):
+            seen = []
+            with ExitStack() as st:
+                _fast(st)
+                st.enter_context(patch("lib.plan_openings.page_schedules", lambda *a, **k: (list(found), [])))
+                G.run_pass(FILED, lambda p: _Page(), SCHED, [], track="filed", plan_only=PLAN_ONLY, opening_schedules=[],
+                           progress=lambda kind, info: seen.append((kind, dict(info))))
+            taken = [(i["stage"], i["sheet"]) for k, i in seen if k == "sheet"]
+            self.assertEqual([tuple(x) for x in [i for k, i in seen if k == "plan"][-1]["steps"]], taken)
+            self.assertEqual(any(s == "openings" for s, _ in taken), bool(found))
+
     def test_the_tracker_counts_them_and_logs_a_line_a_sheet(self):
         P = _present()
         tr = P.PassProgress(PID)

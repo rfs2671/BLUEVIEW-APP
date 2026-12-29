@@ -1,4 +1,5 @@
 import { Platform, useWindowDimensions } from 'react-native';
+import { insideApp } from '../utils/buildingInApp';
 
 /**
  * Desktop breakpoint for the RN-Web presentation layer.
@@ -20,7 +21,8 @@ export function useIsDesktop() {
   // Called unconditionally — rules of hooks. On native the width is read but
   // the Platform check short-circuits the result to false.
   const { width } = useWindowDimensions();
-  return Platform.OS === 'web' && width >= DESKTOP_BREAKPOINT;
+  // a page drawn inside the phone app (utils/buildingInApp) is the app's, on a wide tablet too
+  return Platform.OS === 'web' && width >= DESKTOP_BREAKPOINT && !insideApp();
 }
 
 /**

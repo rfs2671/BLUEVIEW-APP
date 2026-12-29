@@ -5,7 +5,7 @@ import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { flushSync } from 'react-dom';
 import Text from './PlanText';
 import {
-  Play, Pause, SkipForward, Square, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X, Tag, Scissors, FileText, ChevronDown, ChevronUp,
+  Footprints, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X, Tag, Scissors, FileText, ChevronDown, ChevronUp,
 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
@@ -16,12 +16,12 @@ import { PlanButton, useWash } from './PlanUI';
 import { LONGEST_WORD } from '../styles/wordWidth';
 import {
   floorName, learnFloors, legendNote, legendRows, notShownLine, notShownRows,
-  missingLevelsList, missingLevelsLine, missingLevelRows, nameSentence, notDrawnLines, whatIsHere, tapSentence,
+  missingLevelsLine, missingLevelRows, nameSentence, notDrawnLines, whatIsHere, tapSentence,
 } from './modelViewerWords';
 import { aboveLabel, initialView, splitLabel, viewReducer } from './modelViewerMotion';
 import { lighterNote } from './modelViewerLook';
-import { buildTour, lengthWords, nextFloorStart, stairsSay, stepAt, tickMs, timeline } from './modelViewerTour';
-import { allMarks, arriveLine, cutLine, flatLine, gapsLine, guideLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
+import { stairsSay } from './modelViewerStairWords';
+import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { SIGHT_MS, besideOf, inSight, moveFor, sideWidth, sizeChanged, standingAt } from './modelViewerSight';
@@ -29,6 +29,8 @@ import { readModelFile, readWithLoader } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
 import { SCROLL_UP_DOWN, makeScene } from './modelViewerScene';
 import { makeStage } from './modelViewerStage';
+import ModelViewerWalk from './ModelViewerWalk';
+import { WALK_WORDS } from './modelViewerWalkWords';
 import { loadThree, loadThreeAgain, takeEarly, takeStage } from './modelViewerWarm';
 import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
 
@@ -56,12 +58,12 @@ import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag 
  *   onPick        (info | null) a tap on a part: { kind, sheet, level, status, ... }
  *   onFail        (error) the file could not be fetched or read
  *   onRetry       asked for with "Try again" when the building is not there yet: the screen looks for its new address
- *   active        false while the building is closed but kept: a tour does not go on out of sight
+ *   active        false while the building is closed but kept: a walk in it is over then
  *   refused       the server's "what is not drawn" rows [{ what, why }]; said as one calm line
  *   levels        the server's { shown: [{ level, label }], missing: [{ level, label, why }] } - the floors' own names, and the levels the drawings print a height for that are not in this
- *                 model; said beside the building and at the end of the tour
+ *                 model; said beside the building
  *   notDrawn      the server's [{ kind, what, why }] for the kinds of part the model holds none of ("Walls are not drawn: these
- *                 drawings have no wall layers"); said on the picture, beside the building and at the end of the tour
+ *                 drawings have no wall layers"); said on the picture and beside the building
  *   doorMarks     the server's [{ level, marked, drawn }]: how many doors the drawings mark on a floor, and how many are drawn here
  *   typical       plain sentences for floors that share one typical plan ("Floors 5, 6, 7 share one plan...")
  *   scaleNote     one sentence on what the sizes rest on, under "More detail"
@@ -72,9 +74,8 @@ import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag 
  *
  * Ref: resetView() ("Start over"), zoom(factor)
  *
- * THE TOUR ("Take the tour"). A guided walk from the lowest floor to the top: each floor alone with one sentence from its real
- * counts, a stair step only where the model carries a proven stair between the two floors, and every floor at the end. The steps
- * and their timing are pure (modelViewerTour.js); this file only plays them with the same setView the buttons use.
+ * THE WALK ("Walk through"). The person stands inside the building and goes where they like, up and down its stairs. It lies over the whole
+ * page on this very drawing surface (ModelViewerWalk.web.jsx), and when it is left the picture is as it was before.
  */
 
 const reducedMotion = () => {
@@ -134,7 +135,7 @@ function FloorChips({ options, value, onChange, label, slim }) {
         return (
           <Pressable key={o.key} onPress={() => onChange(o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }} aria-checked={on}
                      accessibilityLabel={o.label}
-                     style={({ pressed }) => [styles.chip, { minWidth: slim ? 70 : 96, backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }, pressed ? styles.pressed : null]}>
+                     style={({ pressed }) => [styles.chip, { minWidth: slim ? 70 : 96, maxWidth: slim ? undefined : 190, backgroundColor: on ? colors.primary : wash, borderColor: on ? colors.primary : colors.border.medium }, pressed ? styles.pressed : null]}>
             <Text style={[styles.chipText, { color: on ? colors.onPrimary : colors.text.primary }]}>{slim ? o.short : o.label}</Text>
           </Pressable>
         );
@@ -206,7 +207,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   themeRef.current = { look, dark: isDark };
   const { width: winW, height: winH } = useWindowDimensions();
   const wide = winW >= 1000;
-  const beside = besideOf(winW, winH);      // a phone on its side: the buttons go beside the picture, or they would lie under it
+  const [boxW, setBoxW] = useState(0);        // the room this page has for the building: beside a menu it is far less than the window
+  // A phone on its side: the buttons go beside the picture, or they would lie under it. A wide window: only where the picture stays big.
+  const beside = wide ? (boxW || winW - 460) >= 1000 : besideOf(winW, winH);
   const besideRef = useRef(beside);
   besideRef.current = beside;
   const [phase, setPhase] = useState('loading');     // loading | ready | error
@@ -228,14 +231,13 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [allSaid, setAllSaid] = useState(false);     // "More" was tapped: the whole answer is under the picture
   const [more, setMore] = useState(false);
   const [ways, setWays] = useState(false);           // "More ways to look", folded away
-  const [tour, setTour] = useState(null);            // null | { state: playing | paused | done, line, floorNo, floorCount, part }
-  const tourRef = useRef(null);
+  const [walking, setWalking] = useState(false);     // the person is inside the building
+  const libRef = useRef(null);                       // the 3D library, once it is here
   const openFloorRef = useRef(null);                 // the floor the building opens on (the lowest), for "Start over"
-  const beforeTourRef = useRef(null);                // what was on show when the tour began, for "Stop tour"
   const rootRef = useRef(null);
   const edgeRef = useRef(null);
   const [pinned, setPinned] = useState(false);
-  const closedAt = useRef(-1e9);                     // when an answer was closed: the tour button lies right under its X
+  const closedAt = useRef(-1e9);                     // when an answer was closed: the walk button lies right under its X
   const [pictureAspect, setPictureAspect] = useState(null);   // the floors' own shape, width over height: a phone's picture is made for it
   const [stageW, setStageW] = useState(0);
   const [structFull, setStructFull] = useState(false);  // beams, framing and the like: quiet until asked for in their colours
@@ -265,7 +267,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     setViewState(next);
     if (next.floor !== prev.floor || action.type === 'reset') {
       setTapped(null);
-      if (ctlRef.current && !tourRef.current) ctlRef.current.clearTap();      // what was lit on the last floor does not stay lit on this one
+      if (ctlRef.current) ctlRef.current.clearTap();      // what was lit on the last floor does not stay lit on this one
     }
     // A colour is asked for while an answer is open: the new answer takes the old one's place.
     if (action.type === 'kind' && action.kind != null) { setTapped(null); if (ctlRef.current) ctlRef.current.clearTap(); }
@@ -281,131 +283,39 @@ const ModelViewer = forwardRef(function ModelViewer(
     if ((level == null ? null : level) !== viewRef.current.floor) act({ type: 'floor', level }, { silent: true });
   }, [level, act]);
 
-  const missingList = missingLevelsList(levels && levels.missing);
   const notDrawnList = notDrawnLines(notDrawn);
   const allKinds = useMemo(() => [...(info.counts.get('') || new Map()).keys()], [info.counts]);
-  const notDrawnText = notAll(allKinds, notDrawn);      // what the tour's last words must own up to
+  const notWhole = notAll(allKinds, notDrawn);
 
-  // ── the tour ───────────────────────────────────────────────────────────
-  const killTimer = () => {
-    const T = tourRef.current;
-    if (T && T.timer) { clearInterval(T.timer); T.timer = 0; }
-  };
   const startOver = useCallback(() => {
-    if (ctlRef.current) { ctlRef.current.clearTap(); ctlRef.current.setTour(false); }
-    if (tourRef.current) { killTimer(); tourRef.current = null; setTour(null); }
+    if (ctlRef.current) { ctlRef.current.clearTap(); }
     act({ type: 'reset', floor: openFloorRef.current }, { resetAzimuth: true, force: true });
   }, [act]);
-  // Playing one step: the same view changes the buttons make, with the tour's own move length.
-  const enterStep = (step) => {
-    const T = tourRef.current;
-    if (!T) return;
-    const i = T.tl.steps.indexOf(step);
-    if (viewRef.current.kind) act({ type: 'kind', kind: null });
-    const dur = step.move > 0 ? step.move : undefined;
-    // A stair's real outline glows and its tread lines show: only colours change. The camera stays where the floor is framed.
-    if (ctlRef.current) ctlRef.current.glowStair(step.type === 'glide' || step.type === 'rise' ? step.stair : null);
-    if (step.type === 'floor' || step.type === 'glide') act({ type: 'floor', level: step.level }, { dur });
-    else if (step.type === 'lift' || step.type === 'rise') act({ type: 'floor', level: step.to }, { dur });
-    else if (step.type === 'whole') act({ type: 'split' }, { dur });
-    const floorNo = T.tl.steps.slice(0, i + 1).filter((q) => q.type === 'floor').length;
-    setTour((t) => ({ ...(t || {}), line: guideLine(step, i, T.about), floorNo, floorCount: T.floorCount, part: (i + 1) / T.tl.steps.length }));
-  };
-  const tourTick = () => {
-    const T = tourRef.current;
-    if (!T || T.state !== 'playing') return;
-    const now = performance.now();
-    T.elapsed += tickMs(now, T.last) / T.slow;
-    T.last = now;
-    const r = stepAt(T.tl, T.elapsed);
-    while (T.fired < r.index) { T.fired += 1; enterStep(T.tl.steps[T.fired]); }
-    if (r.done) {
-      killTimer();
-      T.state = 'done';
-      setTour((t) => ({ ...(t || {}), state: 'done' }));
-    }
-  };
-  /** `from` { elapsed, state, before }: a tour that was cut off by the picture being made again goes on from the floor it was on. */
-  const startTour = (from) => {
-    if (!info.floors || info.floors.length < 2) return;
-    const on = from && from.state ? from : null;
-    if (!on && performance.now() - closedAt.current < 400) return;      // the second half of a double tap on the X of an answer
-    killTimer();
-    const steps = buildTour(info.floors, info.counts, info.stairs, reducedMotion(), missingList, notDrawnText);
-    const T = { tl: timeline(steps), elapsed: 0, fired: 0, last: performance.now(), state: 'playing', timer: 0,
-      slow: window.__mvSlow || 1, floorCount: info.floors.length, about: { kinds: new Map([...info.counts].map(([l, m]) => [l, [...m.keys()]])), arrive: info.arrive, notDrawn, all: allKinds, marks, plan: (l) => { const p = planOf(plansRef.current, l); return Boolean(p && herePlanRef.current.includes(p.url)); } } };
-    if (on) {
-      const at = stepAt(T.tl, Math.min(on.elapsed, T.tl.total - 1));
-      T.fired = at.index; T.elapsed = T.tl.steps[at.index].at; T.state = on.state;
-      beforeTourRef.current = on.before;
-    } else if (!tourRef.current) beforeTourRef.current = { floor: viewRef.current.floor, split: viewRef.current.split, above: viewRef.current.above };
-    tourRef.current = T;
+  // ── the walk ───────────────────────────────────────────────────────────
+  const startWalk = () => {
+    if (!ctlRef.current || performance.now() - closedAt.current < 400) return;      // the second half of a double tap on the X of an answer
     setTapped(null);
-    if (ctlRef.current) { ctlRef.current.clearTap(); ctlRef.current.setTour(true); }
-    act({ type: 'join' });
-    act({ type: 'side' });
-    setTour({ state: T.state, line: null, floorNo: 0, floorCount: T.floorCount, part: 0 });
-    enterStep(T.tl.steps[T.fired]);
-    T.timer = setInterval(tourTick, 100);
+    ctlRef.current.clearTap();
+    setWalking(true);
   };
-  const tourLeft = () => {
-    const T = tourRef.current;
-    return T && T.state !== 'done' ? { elapsed: T.elapsed, state: T.state, before: beforeTourRef.current } : null;
-  };
-  const resumeRef = useRef(sameLook(url) ? lastLook.tour : null);
-  const toggleTour = () => {
-    const T = tourRef.current;
-    if (!T || T.state === 'done') return;
-    if (T.state === 'playing') T.state = 'paused';
-    else { T.state = 'playing'; T.last = performance.now(); }
-    setTour((t) => ({ ...(t || {}), state: T.state }));
-  };
-  const toggleTourRef = useRef(toggleTour);
-  toggleTourRef.current = toggleTour;
-  const nextTourFloor = () => {
-    const T = tourRef.current;
-    if (!T || T.state === 'done') return;
-    const nx = nextFloorStart(T.tl, stepAt(T.tl, T.elapsed).index);
-    if (!nx) return;
-    T.elapsed = nx.at;
-    T.fired = nx.index;
-    T.last = performance.now();
-    enterStep(nx.step);
-  };
-  const endTour = (restore) => {
-    killTimer();
-    if (ctlRef.current) { ctlRef.current.glowStair(null); ctlRef.current.setTour(false); }
-    tourRef.current = null;
-    setTour(null);
-    if (restore) {
-      // Stop tour puts the picture back as it was before the tour began.
-      const was = beforeTourRef.current || { floor: openFloorRef.current, split: false };
-      if (viewRef.current.kind) act({ type: 'kind', kind: null });
-      if (was.floor == null && was.split) act({ type: 'split' });
-      else act({ type: 'floor', level: was.floor == null ? openFloorRef.current : was.floor });
-      if (was.above) act({ type: 'above' });
-    }
-  };
-  // Closed in the middle of a tour: the tour is over. Nothing plays out of sight, and the building opens again as it was before it.
-  useEffect(() => { if (!active && tourRef.current) endTour(true); }, [active]);
-  // A phone that is locked or put away holds the tour where it is: nobody saw the floors that would have gone by. It waits, paused, at the
-  // same floor. The picture, when the phone took it back in the meantime, is made again.
+  const lend = useCallback((into) => (ctlRef.current ? ctlRef.current.lend(into) : null), []);
+  const endWalk = useCallback((why) => {
+    setWalking(false);
+    if (why === 'none') setTapped('There is no place to stand on in this building yet: no walls were read.');
+    else if (hostRef.current) { try { hostRef.current.focus({ preventScroll: true }); } catch (_e) { /* nothing had the keys */ } setKeyed(false); }
+  }, []);
+  // Closed while somebody walks in it: the walk is over. A phone that took the picture back in the meantime gets it made again when it is looked at.
+  useEffect(() => { if (!active) setWalking(false); }, [active]);
   useEffect(() => {
-    const hold = () => { if (tourRef.current && tourRef.current.state === 'playing') toggleTourRef.current(); };
-    const seen = () => {
-      if (document.hidden) hold();
-      else if (activeRef.current) comeBack();
-    };
+    const seen = () => { if (!document.hidden && activeRef.current) comeBack(); };
     document.addEventListener('visibilitychange', seen);
-    document.addEventListener('freeze', hold);         // some phones put the page to sleep without hiding it first
-    return () => { document.removeEventListener('visibilitychange', seen); document.removeEventListener('freeze', hold); };
+    return () => document.removeEventListener('visibilitychange', seen);
   }, []);
   const comeBack = () => {
     if (lostRef.current) { lostRef.current = false; setAttempt((a) => a + 1); } else if (ctlRef.current) ctlRef.current.wakeUp();
   };
   useEffect(() => { if (active) comeBack(); }, [active]);
-  // Any button of the ordinary viewer ends the tour first, then does what it says.
-  const userAct = (action, opts) => { if (tourRef.current) endTour(false); act(action, opts); };
+  const userAct = act;
   const userActRef = useRef(userAct);
   userActRef.current = userAct;
 
@@ -414,10 +324,9 @@ const ModelViewer = forwardRef(function ModelViewer(
     zoom: (f) => ctlRef.current && ctlRef.current.zoom(f),
   }), [startOver]);
 
-  // THE PICTURE AND THE FLOOR BUTTONS STAY IN SIGHT when the phone is turned, the window is made another size, the page is laid out anew or the
-  // tour begins (the page under it then gets short). What was in sight before is scrolled back into sight, again while the page settles, until
+  // THE PICTURE AND THE FLOOR BUTTONS STAY IN SIGHT when the phone is turned, the window is made another size, or the page is laid
+  // out anew. What was in sight before is scrolled back into sight, again while the page settles, until
   // somebody scrolls it themselves. A browser that holds the page's place by itself is not counted on: a phone may not have it.
-  const touring = !!tour;
   const floorsRef = useRef(null);
   const sight = useRef({ on: sameLook(url) ? lastLook.seen !== false : false, w: winW, h: winH, fit: { w: 0, h: 0 }, busy: 0 });
   const listOf = () => {
@@ -466,12 +375,12 @@ const ModelViewer = forwardRef(function ModelViewer(
     if (!active) return;
     const s = sight.current;
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement && document.activeElement.tagName) || '');
-    const key = `${touring}|${phase}|${beside}`;
+    const key = `${phase}|${beside}`;
     const why = s.key !== key || sizeChanged(s.fit, { w: winW, h: winH }, typing);
     s.key = key;
-    if (why && (touring || s.on)) { s.on = true; bringBack(); return; }
+    if (why && s.on) { s.on = true; bringBack(); return; }
     if (!s.busy) { s.w = winW; s.h = winH; }
-  }, [touring, winW, winH, active, phase, beside]);
+  }, [winW, winH, active, phase, beside]);
 
   // While the picture is held at the top the page runs on under it: its round corners would let scraps of words through, so they are square then.
   useEffect(() => {
@@ -492,7 +401,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     setStalled(false);
     setPct(0);
     setTapped(null);
-    setTour(null);
+    setWalking(false);
     setNoPlan([]);
     setBadPlan([]);
     setHerePlan([]);
@@ -506,7 +415,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       clearTimeout(slowT); clearInterval(stallT);
       if (ctl) { ctl.dispose(); ctl = null; ctlRef.current = null; }
       if (stage) { stage.drop(); stage = null; }
-      if (tourRef.current) { killTimer(); tourRef.current = null; setTour(null); }
+      setWalking(false);
       setErrorText(text);
       setCanRetry(retry);
       setPhase('error');
@@ -608,7 +517,7 @@ const ModelViewer = forwardRef(function ModelViewer(
             // The phone took the graphics back. Out of sight: made again when it is looked at. In sight: made again at once, once; then the person is asked.
             lost: (e) => {
               if (disposed) return;
-              resumeRef.current = tourLeft() || resumeRef.current;      // a tour goes on when the picture is back
+              setWalking(false);
               if (!activeRef.current || document.hidden) { lostRef.current = true; return; }
               if (performance.now() - remadeAt.current < 20000) { fail('The 3D picture stopped. Tap Try again.', e); return; }
               remadeAt.current = performance.now();
@@ -624,6 +533,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       }
       clearTimeout(slowT);
       ctlRef.current = ctl;
+      libRef.current = lib;
       openFloorRef.current = ctl.opens;
       viewRef.current = ctl.first;
       setViewState(ctl.first);
@@ -639,23 +549,14 @@ const ModelViewer = forwardRef(function ModelViewer(
     return () => {
       disposed = true;
       clearTimeout(slowT); clearInterval(stallT);
-      if (ctl) lastLook = { url, tour: tourLeft(), seen: sight.current.on, view: tourRef.current && beforeTourRef.current ? { ...initialView(), ...beforeTourRef.current } : { ...viewRef.current, kind: null }, at: Date.now() };
-      if (tourRef.current && tourRef.current.timer) clearInterval(tourRef.current.timer);
-      tourRef.current = null;
+      if (ctl) lastLook = { url, seen: sight.current.on, view: { ...viewRef.current, kind: null }, at: Date.now() };
       if (ctl) ctl.dispose();
       if (stage) { stage.drop(); stage = null; }
       ctlRef.current = null;
     };
   }, [url, attempt]);
-  // The picture was made again in the middle of a tour: it goes on from the floor it was on.
   useEffect(() => {
-    if (phase !== 'ready' || !resumeRef.current || info.floors.length < 2) return;
-    const from = resumeRef.current;
-    resumeRef.current = null;
-    startTour(from);
-  }, [phase, info]);
-  useEffect(() => {
-    if (phase === 'ready') looking = { url, job: jobOf(url), view: tourRef.current && beforeTourRef.current ? beforeTourRef.current : { floor: view.floor, split: view.split, above: view.above } };
+    if (phase === 'ready') looking = { url, job: jobOf(url), view: { floor: view.floor, split: view.split, above: view.above } };
   }, [url, phase, view]);
   useEffect(() => () => { if (looking && looking.url === url) looking = null; }, [url]);
 
@@ -722,10 +623,6 @@ const ModelViewer = forwardRef(function ModelViewer(
   const hasNames = (allCounts.get('area label') || 0) + (allCounts.get('apartment label') || 0) > 0;
   const notShownList = notShownRows(refused);
   const hasFloors = info.floors.length > 1;
-  const tourLength = useMemo(
-    () => (hasFloors ? lengthWords(timeline(buildTour(info.floors, info.counts, info.stairs, false, missingList, notDrawnText)).total) : ''),
-    [hasFloors, info, missingList, notDrawnText],
-  );
   const planShown = !!underNow && !noPlan.includes(underNow.url) && !badPlan.includes(underNow.url);
   const said = tapped || note;
   const tag = lvl == null ? '' : printed || !planShown ? planTag(plans, lvl, noPlan, badPlan, herePlan) : '';
@@ -752,14 +649,14 @@ const ModelViewer = forwardRef(function ModelViewer(
     const does = {
       ArrowLeft: () => c.turn(1, 0.5), ArrowRight: () => c.turn(-1, 0.5), ArrowUp: () => c.tilt(-1), ArrowDown: () => c.tilt(1),
       '+': () => c.zoom(0.8), '=': () => c.zoom(0.8), '-': () => c.zoom(1.25), PageUp: () => step(1), PageDown: () => step(-1), Home: startOver,
-      Escape: () => { if (tourRef.current) endTour(true); else closeTap(); },
+      Escape: closeTap,
     }[e.key];
     if (!does) return;
     e.preventDefault();
     does();
   };
 
-  // ONE HEIGHT FOR EVERY FLOOR, FOR "ALL" AND FOR THE TOUR: the buttons under the picture never move away from the finger. The floors'
+  // ONE HEIGHT FOR EVERY FLOOR, AND FOR "ALL": the buttons under the picture never move away from the finger. The floors'
   // own shape, and a strip above and below it for the floor's name and the buttons, between two and a half fifths of the screen.
   const stageSize = {
     height: wide ? height : beside ? Math.max(210, Math.min(winH - 92, 460))
@@ -774,11 +671,11 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   const card = { backgroundColor: look.tag, borderColor: look.tagLine };
   const chipBox = [styles.onPicture, styles.tagBox, card];
-  const canTour = ready && hasFloors && !touring && info.floors.length > 1;
-  if (canTour) shownKeys.push('go');
+  const canWalk = ready && !info.noWalls;
+  if (canWalk) shownKeys.push('go');
   const saysNoWalls = ready && info.noWalls && !saidLow;      // the answer lies where it stands
   if (saysNoWalls) shownKeys.push('walls');
-  if (ready && !touring && said) shownKeys.push('tap');
+  if (ready && said) shownKeys.push('tap');
   const shownKey = shownKeys.join();
   useEffect(() => {
     for (const k of [...over.current.keys()]) if (!shownKey.split(',').includes(k)) over.current.delete(k);
@@ -820,13 +717,12 @@ const ModelViewer = forwardRef(function ModelViewer(
           <Text style={[styles.tagText, { color: ink }]}>{noWallsTag(allKinds)}</Text>
         </View>
       ) : null}
-      {canTour ? (
+      {canWalk ? (
         <View style={[styles.onPicture, styles.goPlace]} onLayout={standing('go')}>
-          <PlanButton variant="primary" title={stageW && stageW < 312 ? 'Tour' : 'Take the tour'} hint={`Take the tour. A guided look at each floor, ${tourLength}.`}
-                      onPress={startTour} style={styles.goBtn} icon={(c) => <Play size={18} color={c} />} />
+          <PlanButton variant="primary" title={WALK_WORDS.start} hint={WALK_WORDS.startLong} onPress={startWalk} style={styles.goBtn} icon={(c) => <Footprints size={20} color={c} />} />
         </View>
       ) : null}
-      {ready && !touring && said ? (
+      {ready && said ? (
         <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
           {room.narrow && answer.more ? (
             <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
@@ -848,42 +744,8 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   );
 
-  // THE GUIDE: what is said, and the three buttons, in one card right under the picture (beside it on a wide screen). Never over the
-  // building, and never apart from it: on a phone the card stays on the screen with the picture.
-  const tourView = ready && touring && tour.line ? (
-    <View ref={floorsRef} style={[styles.tourCard, card]}>
-      <View accessibilityLiveRegion="polite" style={styles.tourWords}>
-        <View style={styles.tourHead}>
-          <Text style={[styles.tourTitle, styles.grow, { color: ink }]}>{tour.line.title}</Text>
-          <Text style={[styles.tagText, { color: ink }]}>
-            {tour.state === 'done' ? 'The tour is over' : tour.state === 'paused' ? 'Paused' : `Floor ${Math.max(tour.floorNo, 1)} of ${tour.floorCount}`}
-          </Text>
-        </View>
-        <Text style={[styles.tourSay, { color: ink }]}>{tour.line.say}</Text>
-        {tour.line.more ? <Text style={[styles.small, { color: ink }]}>{tour.line.more}</Text> : null}
-      </View>
-      <View style={[styles.tourTrack, { backgroundColor: withAlpha(look.tagLine, 0.35) }]}>
-        <View style={[styles.tourFill, { width: `${Math.round(tour.part * 100)}%`, backgroundColor: look.hi }]} />
-      </View>
-      {tour.state === 'done' ? (
-        <View style={styles.btnRow}>
-          <PlanButton grow variant="primary" title="Take the tour again" onPress={startTour} icon={(c) => <RotateCcw size={20} color={c} />} />
-          <PlanButton grow title="Close the tour" onPress={() => endTour(true)} icon={(c) => <X size={20} color={c} />} />
-        </View>
-      ) : (
-        <View style={styles.toolRow}>
-          <ToolButton variant={tour.state === 'paused' ? 'primary' : 'tonal'} title={tour.state === 'paused' ? 'Play' : 'Pause'}
-                      selected={tour.state === 'paused'} onPress={toggleTour}
-                      icon={(c) => (tour.state === 'paused' ? <Play size={20} color={c} /> : <Pause size={20} color={c} />)} />
-          <ToolButton title="Next floor" onPress={nextTourFloor} icon={(c) => <SkipForward size={20} color={c} />} />
-          <ToolButton title="Stop tour" onPress={() => endTour(true)} icon={(c) => <Square size={18} color={c} />} />
-        </View>
-      )}
-    </View>
-  ) : null;
-
   // All of a long answer, under the picture (beside it on a wide screen): never over the building.
-  const restView = ready && !touring && said && answer.more && allSaid ? (
+  const restView = ready && said && answer.more && allSaid ? (
     <View style={[styles.restCard, card]} accessibilityLiveRegion="polite">
       <Text style={[styles.tapText, styles.grow, { color: ink }]}>{said}</Text>
       <Pressable onPress={() => setAllSaid(false)} accessibilityRole="button" accessibilityLabel="Show less of this answer" style={styles.closeBtn}><X size={22} color={ink} /></Pressable>
@@ -916,7 +778,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     <Text style={[styles.small, { color: colors.text.primary }]} accessibilityLiveRegion="polite">{lighterLine}</Text>
   ) : null;
 
-  const floorPicker = ready && hasFloors && !touring ? (
+  const floorPicker = ready && hasFloors ? (
     <View ref={floorsRef}><FloorChips
       label="Which floor do you want to see?"
       slim={!wide}
@@ -926,7 +788,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     /></View>
   ) : null;
 
-  const tools = ready && !touring ? (
+  const tools = ready ? (
     <View style={styles.gapS}>
       <View style={[styles.toolRow, beside ? styles.toolWrap : null]}>
         <ToolButton slim={!beside} half={beside} title="Turn left" onPress={doTurn(1)} icon={(c) => <RotateCcw size={20} color={c} />} />
@@ -943,14 +805,14 @@ const ModelViewer = forwardRef(function ModelViewer(
       </View>
     </View>
   ) : null;
-  const handView = ready && !touring ? (
+  const handView = ready ? (
     <Text style={[styles.small, { color: colors.text.secondary }]}>
       {touchScreen() ? 'Slide sideways to turn. Use two fingers to zoom and to move. Tap any part, then Zoom in goes to it.'
         : 'Drag to turn. Hold Ctrl and roll the wheel to zoom. Hold Shift and drag to move. Click any part, then Zoom in goes to it.'}
     </Text>
   ) : null;
 
-  const waysView = ready && !touring ? (
+  const waysView = ready ? (
     <View style={styles.gapS}>
       <PlanButton variant="plain" title="More ways to look" onPress={() => setWays((w) => !w)} selected={ways} style={styles.foldBtn}
                   icon={(c) => (ways ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
@@ -979,7 +841,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   ) : null;
 
-  const legendView = ready && !touring && legend.length ? (
+  const legendView = ready && legend.length ? (
     <View accessibilityLabel="What the colours mean" style={styles.gapS}>
       <View>
         <Text style={[styles.label, { color: colors.text.primary }]}>What the colours mean</Text>
@@ -1007,11 +869,11 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   const typicalRows = Array.isArray(typical) ? typical : [];
-  const missingView = ready && !(touring && !beside) && (missingLine || notDrawnList.length || gaps || arriving || skipped || typicalRows.length) ? (
+  const missingView = ready && (missingLine || notDrawnList.length || gaps || arriving || skipped || typicalRows.length) ? (
     <View style={[styles.wordsCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
       <View style={[styles.bar, { backgroundColor: colors.primary }]} />
       <View style={styles.grow}>
-        {missingLine || notDrawnList.length || gaps || arriving || skipped ? <Text style={[styles.label, { color: colors.text.primary }]}>{missingLine || notDrawnText ? 'This is not the whole building' : 'What may be missing'}</Text> : null}
+        {missingLine || notDrawnList.length || gaps || arriving || skipped ? <Text style={[styles.label, { color: colors.text.primary }]}>{missingLine || notWhole ? 'This is not the whole building' : 'What may be missing'}</Text> : null}
         {notDrawnList.map((t) => (
           <Text key={t} style={[styles.small, { color: colors.text.primary }]}>{t}</Text>
         ))}
@@ -1027,7 +889,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     </View>
   ) : null;
 
-  const notShownView = ready && !touring && (notShown || missingRows.length) ? (
+  const notShownView = ready && (notShown || missingRows.length) ? (
     <View>
       {notShown ? <Text style={[styles.small, { color: colors.text.secondary }]}>{notShown}</Text> : null}
       <PlanButton variant="plain" title={more ? 'Hide detail' : 'More detail'} onPress={() => setMore((m) => !m)}
@@ -1050,10 +912,10 @@ const ModelViewer = forwardRef(function ModelViewer(
   // The floor buttons come first under the picture: what changes from floor to floor (the colours, what may be missing) is below them, so
   // they stay under the thumb. ONE TREE for every shape of screen: turning the phone must move the picture, never make it anew.
   return (
-    <View ref={rootRef} style={beside ? styles.rootWide : styles.root}>
+    <View ref={rootRef} onLayout={(e) => setBoxW(Math.round(e.nativeEvent.layout.width))} style={beside ? styles.rootWide : styles.root}>
       <View ref={edgeRef} style={styles.edge} pointerEvents="none" />
       <View style={beside ? [styles.stageCol, wide ? null : styles.tallCol] : styles.gapM}>
-        <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : tourView}{beside ? null : restView}</View>
+        <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : restView}</View>
         {beside ? null : floorPicker}
         {beside ? null : tools}
         {beside && !wide ? null : keyView}
@@ -1061,12 +923,11 @@ const ModelViewer = forwardRef(function ModelViewer(
         {beside && !wide ? null : lighterView}
         {beside ? null : waysView}
         {beside ? null : legendView}
-        {wide ? missingView : null}
-        {wide ? underView : null}
+        {wide && beside ? missingView : null}
+        {wide && beside ? underView : null}
       </View>
       {beside ? (
         <View style={[styles.sideCol, wide ? null : [styles.sideColSlim, { width: sideWidth(winW) }]]}>
-          {tourView}
           {restView}
           {floorPicker}
           {tools}
@@ -1081,8 +942,9 @@ const ModelViewer = forwardRef(function ModelViewer(
         </View>
       ) : null}
       {beside ? null : missingView}
-      {beside || touring ? null : underView}
+      {beside ? null : underView}
       {beside ? null : notShownView}
+      {walking && ready ? <ModelViewerWalk lend={lend} lib={libRef.current} calm={reducedMotion()} onLeave={endWalk} /> : null}
     </View>
   );
 });
@@ -1123,16 +985,9 @@ const styles = StyleSheet.create({
   moreText: { fontSize: 16, lineHeight: 21, fontWeight: '800', textDecorationLine: 'underline' },
   narrowSaid: { minHeight: 48, justifyContent: 'center' },
   tapBottom: { bottom: ANSWER.edge },
-  tapTop: { top: ANSWER.top },              // under the floor's name and the tour button: an answer covers neither
+  tapTop: { top: ANSWER.top },              // under the floor's name and the walk button: an answer covers neither
   tapText: { fontSize: 16, lineHeight: 21, fontWeight: '600' },
   closeBtn: { width: 46, minHeight: 48, alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start' },
-  tourCard: { borderWidth: 1, borderRadius: 14, padding: 12, gap: spacing.sm },
-  tourWords: { gap: 4, minHeight: 100 },
-  tourHead: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
-  tourTitle: { fontSize: 20, lineHeight: 26, fontWeight: '800' },
-  tourSay: { fontSize: 17, lineHeight: 23, fontWeight: '500' },
-  tourTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
-  tourFill: { height: 6, borderRadius: 3, transitionProperty: 'width', transitionDuration: '300ms' },
   keyBox: { gap: 2 },
   keyRow: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 2, minHeight: 24, alignItems: 'center' },
   keyItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },

@@ -37,6 +37,7 @@ def printed_dimensions(page, sheet) -> List[Dict[str, Any]]:
     boxes = getattr(page, "directed_word_boxes", None)
     if not boxes:
         return []                                  # no words on the page: no printed dimension
+    boxes = ps.join_dimensions(boxes)              # 5' - 6" printed in pieces is one dimension
     S, lay = ps._segments(page)
     if not len(S):
         return []

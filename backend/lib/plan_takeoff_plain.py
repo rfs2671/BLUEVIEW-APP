@@ -130,6 +130,9 @@ class Item(NamedTuple):
 
     checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
     part_checked_by: Tuple[str, ...] = ()   # ... only some of it
+    exact: str = ""         # why the number is exact, in plain words: a schedule on another sheet says the same number
+    sizes: str = ""         # one line for every numbered door of a type: how many of each size
+    numbers: str = ""       # ... and the doors' own numbers
 
     @property
     def how(self) -> str:
@@ -137,11 +140,16 @@ class Item(NamedTuple):
         return _W.read_words(self.checked_by, self.part_checked_by)
 
     @property
+    def how_exact(self) -> str:
+        """... with why the number is exact, where a schedule on another sheet says the same."""
+        return f"{self.how}: {self.exact}" if self.exact else self.how
+
+    @property
     def checked_text(self) -> str:
         if self.minimum:
             return _W.not_finished(self.minimum_why or AT_LEAST_WHY)
         if self.checked:
-            return f"{self.how} - {self.caveat}" if self.caveat else self.how
+            return f"{self.how_exact} - {self.caveat}" if self.caveat else self.how_exact
         return _W.not_finished(self.why)
 
 
@@ -198,7 +206,7 @@ class PrintedRoom(NamedTuple):
     set_key: str
     unit: str               # the apartment its table heading names, "" at floor level
     name: str
-    kind: str               # twice | plan | table | refused
+    kind: str               # twice | plan | table | refused | unread | not_room (a figure that is no room of its own)
     sentence: str           # what a contractor reads, with the printed figure
     sheets: str
     detail: str             # the engineer's reason; never leads a line
@@ -224,12 +232,19 @@ class Plain(NamedTuple):
     height: Optional[dict]
     printed: Tuple[PrintedRoom, ...] = ()
     areas: Tuple[AreaRow, ...] = ()
-    area_left: Tuple[Tuple[str, str, int], ...] = ()    # (set, "unread" | "refused", rooms): printed but NOT usable
+    area_left: Tuple[Tuple[str, str, int], ...] = ()    # (set, "unread" | "refused" | "not_room", figures): printed, NOT counted
     type_gaps: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()   # (set, trade, marks): types with no row of their own
     to_check: Tuple[NotChecked, ...] = ()   # what IS in the numbers and a person should look at
     passed_over: Tuple[NotChecked, ...] = ()   # looked at and shown to be something else: in no number and no question
     more: Tuple[NotChecked, ...] = ()       # what IS in the numbers as "at least", and may be larger
     typical: Tuple[Tuple[str, str], ...] = ()      # (floor, sheet): floors one typical plan is counted for, e.g. ("5", "A-105")
+    design: Any = None                      # the set's interior design sheets (lib.plan_design_sheets), None: nobody looked
+
+    @property
+    def finishes(self) -> str:
+        """What is said of the mirrors, wall tile and other finishes no floor plan shows."""
+        from lib import plan_design_sheets as D
+        return D.said(self.design)
 
     def floor_heading(self, f: str) -> str:
         """The column heading of floor f: "Floor 5 - typical (A-105)" when the figures on it are one plan counted per named floor."""
@@ -472,11 +487,13 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return "no column of marks could be read in this schedule, so its items are not counted by it"
     rules = (
         (r"^not stated: the (plan|apartment table)", "the plan's labels and the apartment table print different areas for the same room"),
-        (r"^not stated: a figure", "the room name printed with the figure could not be read whole"),
+        (r"^not stated: a figure", "the room name printed with the figure could not be read"),
+        (r"^not counted as a room: ", re.sub(r"^not counted as a room: ", "", raw, flags=re.I).rstrip(".")),
         (r"^printed (on|in) the", "the area is printed on the drawing and was not measured (listed under the printed room areas)"),
         (r"tag names no wall|leader reaches no wall", "a wall-type tag on the drawing names no wall that was measured"),
         (r"^the note names no wall", "a parapet note on the drawing names no wall that was measured"),
         (r"no wall-type tag", "the wall type is not marked on the drawing"),
+        (r"is a raster image", "the walls on this plan are a picture, not drawn lines, so they cannot be measured"),
         (r"scale was assumed|scale not verified|no verified scale|scale not recorded", "the drawing scale is not confirmed"),
         (r"registration|offset .* holds|best peak|margin", "the drawing sheets could not be lined up with each other"),
         (r"no width and height printed|no width and height", "door or window size is not printed in a schedule"),
@@ -540,13 +557,18 @@ def only_set(takeoff, which: Optional[str]):
                                            if (u.get("note") and not u.get("track")) or keep(u.get("track") or "filed")))
 
 
-def wall_floors(takeoff, only: Optional[str] = None) -> List[Tuple[str, dict]]:
-    """[(label, floor)] of the wall result (lib.plan_wall_confirm.takeoff) for the set(s) asked for."""
-    floors = list((getattr(takeoff, "walls", None) or {}).get("floors") or [])
+def wall_floors(takeoff, only: Optional[str] = None, on: Sequence[str] = ()) -> List[Tuple[str, dict]]:
+    """[(label, floor)] of the wall result (lib.plan_wall_confirm.takeoff) for the set(s) and the floors (`on`: every one) asked for."""
+    floors = [f for f in (getattr(takeoff, "walls", None) or {}).get("floors") or [] if not on or {floor_label_key(x) for x in f.get("floors") or ()} & set(on)]
     keys = [("filed" if f["track"] == "filed" else "latest") for f in floors]
     two = len(set(keys)) > 1
     return [((f"{SET_NAME[k]}: " if two else "") + f["name"][:1].upper() + f["name"][1:], f)
             for k, f in zip(keys, floors) if only in (None, k)]
+
+
+def floor_label_key(f: Any) -> str:
+    """A wall floor's own key ("3", "roof") as the takeoff's rows write it ("3", "Roof")."""
+    return str(f) if str(f).isdigit() else str(f).replace("_", " ").capitalize()
 
 
 def wall_words(f: dict) -> str:
@@ -682,6 +704,25 @@ def _mark_of(l) -> str:
     return re.split(r"\s+BASIS OF DESIGN", str(getattr(l, "item", "") or ""), flags=re.I)[0].strip()
 
 
+_SAME = re.compile(r"the (?:door|window) schedule (?:lists (?:this one|the same \d+) (?:doors?|windows?) (?:for the floor|of this type|of the type), (?:each )?read once on "
+                   r"(?:its|its floor's) plan|gives the same quantity: \d+(?: in the whole building)?)")
+_DRAWN_MORE = re.compile(r"\d+ more (?:is|are) drawn with no tag the app can read and (?:is|are) not in this number")
+
+
+_LOST = re.compile(r"\d+ more of this type (?:is|are) in the (?:door|window) schedule and (?:was|were) not (?:found on the plans|counted): [^;]+")
+
+
+def _exact_why(lns) -> str:
+    """Why a row's number is exact, when a schedule says the same: from the whole building's line, else its one floor's. And what
+    is known to be drawn beside it with no tag."""
+    if not lns or any(getattr(ln, "minimum", False) for ln in lns):
+        return ""
+    own = [ln for ln in lns if getattr(ln, "scope", "") == "Building"] or (lns if len(lns) == 1 else [])
+    said = [m.group(0) for ln in own for m in [_SAME.search(str(getattr(ln, "check", "") or ""))] if m]
+    also = [m.group(0) for ln in own for m in [_DRAWN_MORE.search(str(getattr(ln, "check", "") or ""))] if m]
+    return "; ".join(said[:1] + (also[:1] if said else []))
+
+
 _ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 
 
@@ -691,6 +732,13 @@ def _at_least_why(lns) -> str:
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY
+    lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
+    if lost:
+        return f"At least this many - {lost}"
+    several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")
+    blind = next((m.group(1) for c in (checks[::-1] if several else checks) for m in [re.search(r"at least this many: (the app could not check for tags it missed on [^;(]+)", c)] if m), "")
+    if blind:
+        return f"At least this many - {blind}"
     # the whole building's line says every sheet; a floor's says its own
     drawn = [m.group(0) for c in checks[::-1] for m in [re.search(r"\d+ (?:is|are) drawn in this set with no tag the app can read(?: \(sheets? [^)]*\))?", c)] if m]
     if drawn:
@@ -832,7 +880,7 @@ def area_rows(printed: Sequence["PrintedRoom"], sheet_floors: Dict[str, List[str
     acc: Dict[tuple, list] = {}
     left: Dict[Tuple[str, str], int] = defaultdict(int)
     for q in printed:
-        if q.kind in ("unread", "refused"):
+        if q.kind in ("unread", "refused", "not_room"):
             left[(q.set_key, q.kind)] += 1
             continue
         if q.kind not in AREA_PRINTED_KINDS or q.figure is None:
@@ -858,6 +906,7 @@ def area_totals(p: "Plain", k: str) -> Dict[str, Any]:
     un = sum(n for s, kind, n in p.area_left if s == k and kind == "unread")
     rf = sum(n for s, kind, n in p.area_left if s == k and kind == "refused")
     return {"rooms": sum(r.rooms for r in rs), "sf": round(sum(r.sf for r in rs), 2), "unread": un, "disagree": rf,
+            "not_room": sum(n for s, kind, n in p.area_left if s == k and kind == "not_room"),
             "typical_rooms": sum(r.typical_rooms for r in rs)}
 
 
@@ -1451,6 +1500,14 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             else:
                 other += q
         name = item_name(item, tag)
+        numbered = next((ln for ln in lns if ln.scope == "Building" and getattr(ln, "numbers", "")), None) or next(
+            (ln for ln in lns if getattr(ln, "numbers", "")), None)
+        if numbered is not None and numbered.size:
+            name = f"{name}, {numbered.size}"
+        more = {"sizes": numbered.sizes, "numbers": numbered.numbers} if numbered is not None else {}
+        why_exact = _exact_why(lns)
+        if why_exact:
+            more["exact"] = why_exact
         tname = TRADE_NAME.get(trade, trade)
         mn = any(getattr(ln, "minimum", False) for ln in lns)
         cav = PLACEMENT_CAVEAT if any("placement not proven" in str(getattr(ln, "check", "") or "") for ln in lns) else ""
@@ -1502,11 +1559,11 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
                              tuple((f, _r(v)) for f, v in floors.items() if f not in none), minimum=mn, caveat=cav, not_counted=none,
-                             minimum_why=_at_least_why(lns) if mn else "", **by))
+                             minimum_why=_at_least_why(lns) if mn else "", **by, **more))
         else:
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r((building or 0.0) + other),
                              _unit(unit), not mn, "", (), minimum=mn, caveat=cav,
-                             minimum_why=_at_least_why(lns) if mn else "", **by))
+                             minimum_why=_at_least_why(lns) if mn else "", **by, **more))
     tr = takeoff.trades
     result_rows, covered, area_types = _wall_rows(takeoff)
     rows += result_rows
@@ -1699,6 +1756,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             continue            # square-foot refusals are not walls left out of the length totals
         tn = TRADE_NAME.get(trade, trade)
         why = short_reason(trade, reason, level)
+        no_room = trade == "Areas" and str(reason).lower().startswith("not counted as a room: ")
+        if no_room and sheet:
+            why = f"sheet {sheet}: {why}"
         riser = "leader line runs into too many" in str(reason) or (
             re.search(r"not located|no pipe circle", str(reason).lower()) and trade == "Plumbing stacks")
         if riser and sheet:
@@ -1718,6 +1778,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 marks[key].append(where)
         if reason is not None and ("no wall layer" in str(reason).lower()):
             nouns[key] = ("sheet", "sheets")
+        elif no_room:
+            nouns[key] = ("printed figure", "printed figures")
         elif riser:
             nouns[key] = ("riser tag", "riser tags")
     # MARKS NOT FOUND ON THE SAME FLOORS are one sentence, every mark in it
@@ -1773,7 +1835,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     return Plain(rows, unread + list(notc), height, tuple(printed), tuple(arows), tuple(aleft), _type_gaps_of(takeoff, rows),
                  tuple(NotChecked(sk, t, w, n, "check") for (sk, t, w), n in look.items()),
                  tuple(NotChecked(sk, t, w, 1, "settled") for sk, t, w in apart[SETTLED]),
-                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff))
+                 tuple(NotChecked(sk, t, w, 1, "more") for sk, t, w in more), typical_floors_of(takeoff), getattr(takeoff, "design", None))
 
 
 # ── the page ───────────────────────────────────────────────────────────────
@@ -1808,7 +1870,7 @@ ul { margin: 1mm 0 0 5mm; padding: 0; } li { margin: 0 0 0.4mm 0; }
 
 PRINTED_TITLE = "Room areas printed on the drawings (not measured)"
 PRINTED_INTRO = ("These areas are printed on the drawings. Nobody measured them. Each one is counted in the Room "
-                 "areas table above, as printed, and is NOT in any other total. Where a plan label and the apartment table "
+                 "areas table above, as printed, unless its line says it is not, and is NOT in any other total. Where a plan label and the apartment table "
                  "print the same figure it says so.")
 AREA_TITLE = "Room areas, as printed on the drawings (not measured)"
 AREA_INTRO = ("Each figure is an area the drawing itself prints for a room. Nobody measured it. A room counts once. "
@@ -1839,8 +1901,10 @@ def area_table(p: "Plain", k: str) -> Tuple[List[str], List[List[Any]], List[Any
         notes.append(f"Typical: {floors_phrase(tf)} share one plan that is drawn once and titled for all of them. Its rooms are "
                      "counted once for each floor it names, so each of those floors shows them.")
     t = area_totals(p, k)
+    if t.get("not_room"):
+        notes.append(not_rooms_words(t["not_room"])[2:] + ".")
     if t["unread"] or t["disagree"]:
-        notes.append("Left out of the figures above: " + area_words(t).split(". Left out: ", 1)[-1]
+        notes.append("Left out of the figures above: " + area_words(dict(t, not_room=0)).split(". Left out: ", 1)[-1]
                      + ". They are listed below, with both numbers where the plan and the table disagree.")
     return cols, rows, tot, notes
 
@@ -1873,10 +1937,18 @@ def area_words(t: Dict[str, Any]) -> str:
     out = f"{t['rooms']:,} of {total:,} printed areas counted, {round(t['sf']):,} sq ft in all, as printed on the drawings (not measured)"
     gone = []
     if t["unread"]:
-        gone.append(f"{t['unread']} whose room name could not be read whole")
+        gone.append(f"{t['unread']} whose room name could not be read")
     if t["disagree"]:
         gone.append(f"{t['disagree']} where the plan and the apartment table print different areas")
-    return out + (f". Left out: {' and '.join(gone)}" if gone else "")
+    return out + (f". Left out: {' and '.join(gone)}" if gone else "") + not_rooms_words(t.get("not_room", 0))
+
+
+def not_rooms_words(n: int) -> str:
+    """The figures left out because they are no room of their own (lib.plan_areas.LEFT_*): never in "of N printed areas"."""
+    if not n:
+        return ""
+    return (f". {n} more printed figure{' is' if n == 1 else 's are'} not {'a room of its' if n == 1 else 'rooms of their'} own (a number in a "
+            f"calculation, a limit or a line of text, a whole apartment or floor, or a room printed again) and {'is' if n == 1 else 'are'} listed, not counted")
 
 
 def _not_counted_name(r: "Item") -> str:
@@ -2022,7 +2094,7 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"],
                           "at_least": t.get("at_least", 0)}
                          for t in tallies(p, heights)],
-            "room_areas": areas}
+            "room_areas": areas, "finishes": p.finishes}
 
 
 def floor_label(f: str) -> str:
@@ -2155,6 +2227,12 @@ def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
     return [cell(f) for f in floors] + [whole]
 
 
+def numbers_said(r: "Item") -> str:
+    """Under a type's line: how many of each size, and the numbers the schedule gives its doors."""
+    word = ("Window" if "window" in r.what.lower() else "Door") + ("s" if "," in r.numbers else "")
+    return (f"{r.sizes[:1].upper()}{r.sizes[1:]}. " if r.sizes else "") + f"{word} {r.numbers}."
+
+
 def caveat_said(caveat: str) -> str:
     """A caveat as sentences: one stop at the end of each, whatever the parts it was put together from ended in."""
     return re.sub(r"\.; (?=\S)", ". ", caveat).rstrip(". ") + "."
@@ -2171,7 +2249,8 @@ def floor_notes(p: Plain, k: str) -> List[str]:
 
 
 def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optional[str] = None,
-         walls: Sequence[Tuple[str, dict]] = (), code_sha: str = "") -> str:
+         walls: Sequence[Tuple[str, dict]] = (), code_sha: str = "", picked=None) -> str:
+    """`picked` (lib.plan_takeoff_pick): `p` is already cut to some trades and floors, and the page says which."""
     e = _html.escape
     sets = _sets(p, only)
     floors = p.floors_used()
@@ -2181,8 +2260,9 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
            (f"<p class='beta'>{e(_W.BETA_LINE)}</p>" if _W.BETA_LINE else ""),
            f"<p class='meta'><b>Project:</b> {e(project_name or '-')} &nbsp;&nbsp; <b>Date:</b> {e(generated or '-')}<br>"
            f"<b>Drawings:</b> {e(' and '.join(SET_NAME[k] for k in sets) or '-')}</p>"
-           f"<p class='intro'>{e(INTRO)}</p>"]
-    tl = [t for t in tallies(p) if only in (None, t["set"])]
+           + (f"<p class='meta'><b>Only:</b> {e(picked.title)} &nbsp;&nbsp; <b>Where:</b> {e(picked.where)}</p>" if picked else "")
+           + f"<p class='intro'>{e(INTRO)}</p>" + "".join(f"<p class='intro'><b>{e(t)}</b></p>" for t in (picked.notes if picked else (p.finishes,) if p.finishes else ()))]
+    tl = [] if picked else [t for t in tallies(p) if only in (None, t["set"])]
     if tl:
         out.append("<h2>What was counted, trade by trade</h2><ul>" + "".join(f"<li>{e(t['text'])}</li>" for t in tl) + "</ul>")
     for si, k in enumerate(sets):
@@ -2193,10 +2273,10 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             def chk(r):
                 if not r.checked:
                     return f"<span class='no'>{e(r.checked_text)}</span>"
-                return f"<span class='warn'>{e(r.how)}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.how)}</span>"
+                return f"<span class='warn'>{e(r.how_exact)}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.checked_text)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
-            elif len(trs) > 5 and not any(r.caveat or r.why.startswith(NOT_COUNTED) for r in trs):   # long lists go two side by side to keep the page short
+            elif len(trs) > 5 and not any(r.caveat or r.numbers or r.why.startswith(NOT_COUNTED) for r in trs):   # long lists go two side by side to keep the page short
                 half = (len(trs) + 1) // 2
                 how = e(_W.LABELS["howWeKnow"])
                 out.append(f"<h3>{e(trade_heading(tname))}</h3><table><colgroup><col style='width:24%'><col style='width:10%'><col style='width:16%'>"
@@ -2215,6 +2295,8 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                            f"<col style='width:46%'></colgroup><tr><th width='37%'>Item</th><th width='10%' class='n'>How many</th><th width='7%'>Unit</th><th width='46%'>{e(_W.LABELS['howWeKnow'])}</th></tr>")
                 for r in trs:
                     out.append(f"<tr><td class='i'>{e(r.what)}</td><td class='n'>{_fmt(r.qty)}</td><td>{e(shown_unit(r.unit))}</td><td>{chk(r)}</td></tr>")
+                    if r.numbers:
+                        out.append(f"<tr><td colspan='4' class='small'>{e(numbers_said(r))}</td></tr>")
                     if r.caveat:
                         out.append(f"<tr><td colspan='4'><div class='hdrnote'><b>{CAVEAT_TITLE}:</b> {e(r.what)} - {e(caveat_said(r.caveat))}</div></td></tr>")
             if trs:
@@ -2250,7 +2332,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                        + "<table><tr><th>Apartment</th><th>Room</th><th>What the drawing prints</th><th>Sheet</th></tr>")
             for q in p.printed:
                 if q.set_key == k:
-                    cls = "no" if q.kind in ("refused", "unread") else ""
+                    cls = "no" if q.kind in ("refused", "unread", "not_room") else ""
                     out.append(f"<tr><td>{e(printed_who(q))}</td><td>{e(q.name.title())}</td>"
                                f"<td class='{cls}'>{e(q.sentence)}</td><td>{e(q.sheets)}</td></tr>")
             out.append("</table>")

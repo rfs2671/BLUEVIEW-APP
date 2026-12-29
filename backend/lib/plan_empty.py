@@ -122,3 +122,36 @@ def nothing_compared(summary: Optional[Dict[str, Any]], pages: Sequence[dict] = 
     if not got.get("pipes"):
         parts.append(f"Plumbing: {why[_pl.TRADE_NAME['Plumbing stacks']] if not pages or not _sheets(pages, _P) else 'no pipe was traced on the plumbing sheets'}")
     return f"Nothing was compared, so this is not a clean result. {'. '.join(parts)}."
+
+
+#: the one next step when the plans are pictures
+ASK_FOR_LINES = ("Ask the architect for the PDF exported straight from the drawing program, with the walls as lines, then add it here and "
+                 "read the drawings again.")
+
+
+def pictures(wall_rows: Sequence[dict]) -> Optional[str]:
+    """"On the architect's floor plans (A-1, A-2) the walls are a picture, not drawn lines" when that is why no wall was read; None
+    when a wall was read on any plan, or no plan is a picture."""
+    said = [r.get("payload") or {} for r in wall_rows]
+    if any(p.get("kind") == "wall" for p in said):
+        return None
+    named = {(r.get("page_number") or 0, str(r.get("sheet_number") or r.get("sheet_title") or "").strip())
+             for r, p in zip(wall_rows, said) if p.get("picture")}
+    names = list(dict.fromkeys(n for _page, n in sorted(named) if n))
+    if not named:
+        return None
+    many = len(named) > 1
+    which = f" ({', '.join(names[:4])}{f' and {len(names) - 4} more' if len(names) > 4 else ''})" if names else ""
+    return f"On the architect's floor plan{'s' if many else ''}{which} the walls are a picture, not drawn lines"
+
+
+def picture_model(wall_rows: Sequence[dict]) -> Optional[str]:
+    """Why no 3D building can be made of floor plans that are pictures, and what to ask for; None when that is not why."""
+    said = pictures(wall_rows)
+    return said and f"Nothing could be built. {said}, so the app cannot measure them. {ASK_FOR_LINES}"
+
+
+def picture_clash(payload: dict, wall_rows: Sequence[dict]) -> dict:
+    """The clash answer: "nothing was compared" also says that the plans the others are laid over are pictures, when they are."""
+    said = pictures(wall_rows) if payload.get("status") != "ready" and str(payload.get("reason") or "").startswith("Nothing was compared") else None
+    return dict(payload, reason=f"{payload['reason']} {said}, so the other drawings have no wall lines to be laid over. {ASK_FOR_LINES}") if said else payload

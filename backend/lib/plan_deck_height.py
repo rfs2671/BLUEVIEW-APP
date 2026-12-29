@@ -1650,9 +1650,17 @@ def derive_levels(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if ms:
             pages[k] = dict(prs[0], marks=ms, gaps=f2f.page_gaps(prs))
     sec = f2f.choose_section(list(pages.values()))
-    if not sec:
-        return None
-    d = f2f.derive(sec["marks"], sec.get("gaps") or ())
+    if sec:
+        d = f2f.derive(sec["marks"], sec.get("gaps") or ())
+    else:                       # a name and an elevation only (lib.plan_named_levels)
+        from lib import plan_named_levels as nl
+        every: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            every.setdefault(str(r.get("page_id")), []).append(r)
+        got = nl.levels({k: v for k, v in every.items() if any(re.search(nl.QUERY, str(r.get("quote") or ""), re.I) for r in v)})
+        if not got:
+            return None
+        sec, d = got["section"], got["derived"]
     if d.get("why"):
         return None
     return {"sheet": sec.get("sheet_number"), "title": sec.get("sheet_title"),

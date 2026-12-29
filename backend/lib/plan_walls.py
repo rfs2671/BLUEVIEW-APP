@@ -6709,10 +6709,15 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
             continue
         out.append(row(UNATTACHED_TAG, UNATTACHED, tag=u["text"], at=[u["x"], u["y"]], why=u["why"],
                        **({"candidates": u["candidates"], "box": u.get("box")} if u.get("candidates") else {})))
+    # the plan itself (the sheet's largest drawing, never a detail beside it) is a picture: said on its row (lib.plan_empty.pictures)
+    def size(v):
+        return (v["bbox"][2] - v["bbox"][0]) * (v["bbox"][3] - v["bbox"][1])
+    largest = max([size(v) for v in (*(result.get("viewports") or ()), *refused) if v.get("bbox")], default=0.0)
     for k, v in enumerate(refused):
         out.append(row(REFUSED_VIEWPORT, REFUSED, viewport=v["title"], rect=v["bbox"], why=v["why"],
                        wall_line_paper_pt=v["wall_line_paper_pt"],
-                       tags_in_it=sorted(in_refused.get(k, [])), **({"lf": v["lf"]} if v.get("lf") else {})))
+                       tags_in_it=sorted(in_refused.get(k, [])), **({"lf": v["lf"]} if v.get("lf") else {}),
+                       **({"picture": True} if v.get("picture") and size(v) >= largest else {})))
     for u in result.get("unlisted_layers") or []:
         # a layer outside the closed vocabulary that draws paired faces: asked once per set (lib.plan_layer_questions);
         # this floor's walls are not confirmed until it is answered. LAST, so no other row's ordinal moves

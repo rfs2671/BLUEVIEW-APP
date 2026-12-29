@@ -262,11 +262,19 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=baily',
   // A long list of concrete places: the places of one sort are one line that opens, the rest is under "More places".
   '/projects/p1/plan-tools?pt=problems',
+  // ANSWERING THE PROBLEMS: "What is it?" under each picture, one tap, the next one opens, Undo, a whole line at once, no connection, somebody else first.
+  '/projects/p1/plan-tools?pt=answers',
+  // "WHAT IS THIS HATCHING?": two questions that each stand for several areas, first in their section, counted once each. The first load of them fails.
+  '/projects/p1/plan-tools?pt=hatching',
   // Nothing to ask at all, but floors with no slab question: the way in from this page, and the screen it opens.
   '/projects/p1/plan-tools?pt=noslab',
   // The same with wall questions still open: "See why" opens the floor list itself, and a refused save there never says All done.
   '/projects/p1/plan-tools?pt=noslab_walls',
   '/projects/p1/plan-tools?pt=noslab_retry',
+  // THE PHONE: a short menu that fits one screen, each line a page of its own with Back; and the building alone, as the phone app shows it.
+  '/projects/p1/plan-tools?pt=phone',
+  '/projects/p1/plan-tools?only=3d&set=filed&pt=phone',
+  '/projects/p1/plan-tools?only=3d&set=filed&pt=in_app',      // the same with nobody signed in in the web view: the app hands it over, late
   // THE SLEEVE DRAWING: the picture of a floor first, the hole size picked once, what an engineer must decide, the numbered pipe ends, the files.
   '/projects/p1/plan-tools?pt=sleeves',
   // THE QUICK QUESTIONS: one picture, one question, three big buttons (the list is in fixtures/plan_tools.json).
@@ -550,13 +558,15 @@ const V3_LIGHT = (level) => v3Count(level, (x) => x.kind === 'wall' && x.status 
 // An INVENTED floor plan (grey neighbours, one apartment in blue), portrait like a real apartment crop: a phone has to show it big.
 const WALL_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'pq_wall_plan.png')).toString('base64');
 const SPOT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYGD4z8DAwMgAAAMABAEBkB4FAAAAAElFTkSuQmCC';
-const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'Smoke Site', 'Takeoff & Model', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
-  'See the building floor by floor.', 'Problems to check', 'Places where the drawings do not fit together, to check before the work is built.',
-  'Which drawings?', 'Latest drawings', 'City-filed drawings', 'Updated Dec 5', '1 to check', 'Duct D-1 meets Beam B-5',
+const PLAN_TOOLS_MUST_SHOW = ['10 quick questions to answer', 'No interior design drawings were found in this project', 'Smoke Site', 'Quantities', 'Download the Excel list of what the drawings show.', 'Beta. Check these numbers against the drawings before you order or build.', '3D building',
+  'Problems to check', 
+  'Latest drawings', 'City-filed drawings', '1 to check', 'Duct D-1 meets Beam B-5',
   'An engineer should look at this one', 'More detail', 'What we could not check (1)',
   'Read the drawings again', 'Drawings read on Dec 3', 'Part of this could be counted. The lines below say how much, trade by trade.', 'Doors and windows: 11 of 15 types counted', 'Room areas: 391 of 419 printed areas counted, 52,340 sq ft', 'What was left out (40)'];
 // "Drawings that disagree": the section's words, and the picture a tap on "See it on the drawing" brings up.
-const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Drawings that disagree (7)', 'Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
+// ... and what is on the screen before anything is tapped: the menu, and the Quantities page beside it
+const PLAN_TOOLS_FIRST = ['Smoke Site', 'Drawings read on Dec 3', '7 to look at', '3D building', 'Problems to check', 'Sleeve drawing', 'Drawings that disagree', 'Drawing files', 'Download Excel', '10 quick questions to answer', 'What was left out (40)'];
+const PLAN_TOOLS_DISAGREE_MUST_SHOW = ['Doors F1, F2 and F3: the door schedule shows both', 'the FIRE RATING line says None', 'S18 (18 x 84): 56 doors on floors 1 to 7', 'but on no floor plan',
   'A-101: door G2 is labelled 36 in x 88 in, but the door schedule (A-402) and A-103 to A-105 say 36 in x 100 in. Check with the architect.',
   'APT 5K, 6K, 7K BEDROOM #2', 'See it on the drawing', 'the table itself shows less light or air than it requires in 10 rooms',
   'We compared 554 door and window sizes'];
@@ -602,6 +612,13 @@ const DRAWING_FILES = {
   drawings_changed: { sentence: CHANGED_SENTENCE, on: '2026-12-22T15:00:00+00:00' },
 };
 const DRAWING_LIST = DRAWING_FILES.files.map((f, i) => ({ listed_twice: i === 0, gone_from_dropbox: i === 3, id: f.file_id, name: f.name, path: `/Job/${f.name}`, type: 'file', size: 1048576, modified: '2026-12-20T12:00:00Z', r2_url: 'x', cache_version: 1, source: 'direct_upload' }));
+const takeoffList = (q) => {
+  const [jobs, floors] = ['jobs', 'floors'].map((k) => (q.get(k) || '').split(',').filter(Boolean));
+  const row = (what, qty, unit, more) => ({ set: '', trade: 'Walls', what, qty, unit, at_least: false, checked: true, why: '', sum: false, ...more });
+  return { choices: { jobs: [{ key: 'framing', label: 'Framing' }, { key: 'sheetrock', label: 'Sheetrock' }, { key: 'doors', label: 'Doors and windows' }], floors: ['1', '2', '3'].map((f) => ({ key: f, label: `Floor ${f}` })) },
+    list: !jobs.length && !floors.length ? null : { title: jobs.map((j) => ({ framing: 'Framing', sheetrock: 'Sheetrock', doors: 'Doors and windows' }[j])).join(', ') || 'Every trade', where: floors.map((f) => `Floor ${f}`).join(', ') || 'The whole building',
+      rows: [row('Wall type P1, sheetrock (at least)', 1234.5, 'sq ft', { at_least: true, checked: false, why: 'Not finished. Two walls there are still open' }), row('Wall type P2, sheetrock', null, 'sq ft', { checked: false, why: 'the drawings do not say its height' })], notes: [], left_out: 0 } };
+};
 const CHANGED_MUST_SHOW = {
   '/projects/p1/files?pt=changed': ['Read, 42 pages', 'This one is used, not "Architectural old.pdf".', 'Could not be read: it is locked with a password', 'Ask whoever sent it for a copy without a password', '"Building B.pdf" is not used', 'This file is listed twice. Delete one.', 'This file is no longer in Dropbox.', 'Read 6 of 8 pages. 2 pages could not be opened.'],
   '/projects/p1/files?pt=reading': ['Reading the drawings for Smoke Site', '42%', 'About 50 minutes to 1 hour 10 left', 'Read the drawings when all files are uploaded', 'Open Takeoff & Model'],
@@ -777,6 +794,56 @@ async function slabAskChecks(page, errors, tag, whyText) {
 //
 // Roy: on his phone the screen is "broken and unpleasant to use". Each property below is one thing a thumb notices; each
 // was measured FAILING before the fix (see the PR) and passes after. A run at 1280 wide skips them.
+// Roy on his phone, 2026-12-27: "horrible", "extremely tedious and unclear with way too much scrolling". The page was every result under
+// the other, open. Now: the whole menu is on the first screen, a line opens a page of its own, and Back is always there.
+async function phoneMenuChecks(page, errors, theme) {
+  const tag = `the phone's menu [${theme}]`;
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `phone-${name}-${theme}.png`) }); };
+  const row = (t) => page.getByRole('button', { name: new RegExp(`^${t}(\\. |$)`) }).first();
+  const has = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const rows = [['Quantities', 'Download Excel', 'quantities'], ['Problems to check', 'Download this list (Excel)', 'problems'], ['Drawings that disagree', 'See it on the drawing', 'disagree'],
+    ['Drawing files', 'Add or change files', 'files'], ['3D building', '', '3d']];
+  await has('Drawings that disagree');
+  await page.waitForTimeout(500);
+  await shot('menu');
+  const vh = page.viewportSize().height;
+  for (const t of ['Quantities', '3D building', 'Problems to check', 'Sleeve drawing']) {
+    const b = await row(t).boundingBox().catch(() => null);
+    if (!b || b.y < 0 || b.y + b.height > vh) errors.push(`${tag}: "${t}" is not on the first screen: ${JSON.stringify(b)}`);
+  }
+  const tall = await page.evaluate(() => Math.max(...[...document.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY)).map((e) => e.scrollHeight), 0));
+  if (tall > vh * 1.35) errors.push(`${tag}: the menu is ${tall} points long on a ${vh} point screen`);
+  if (await page.evaluate(() => !!document.querySelector('[data-testid="model-canvas"]'))) errors.push(`${tag}: the 3D building loaded before anybody opened it`);
+  for (const [t, w, name] of rows) {
+    await row(t).click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not open ${t}`));
+    if (w) await has(w);
+    else await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 20000 }).catch(() => errors.push(`${tag}: no 3D picture after ${t} was tapped`));
+    await page.waitForTimeout(w ? 400 : 2500);
+    await shot(name);
+    const at = await page.evaluate((x) => ({ head: [...document.querySelectorAll('[role="heading"],h1,h2')].some((e) => e.textContent === x && e.getBoundingClientRect().top < 80), menu: /Sleeve drawing/.test(document.body.innerText || '') }), t);
+    if (!at.head) errors.push(`${tag}: the page of "${t}" does not say its name at the top`);
+    if (at.menu) errors.push(`${tag}: the menu is still under the page of "${t}"`);
+    await page.getByRole('button', { name: 'Back', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: no Back on ${t}`));
+    await has('Sleeve drawing');
+  }
+}
+
+// What the phone app's web view shows: the building, and none of the page around it.
+async function buildingAloneChecks(page, errors, theme) {
+  await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 25000 }).catch(() => errors.push('the building alone: no 3D picture'));
+  if (/pt=in_app/.test(page.url())) {
+    const g = await page.evaluate(() => ({ asked: window.__asked, up: window.__up, kept: Object.keys(localStorage).join() }));
+    if (!g.asked) errors.push('the building in the app: the page never asked who is signed in');
+    if (!g.up) errors.push('the building in the app: the page never told the app that it is up');
+    if (g.kept) errors.push(`the building in the app: something was written down in the web view: ${g.kept}`);
+  }
+  await page.waitForTimeout(2500);
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `building-alone-${theme}.png`) });
+  const t = await page.evaluate(() => document.body.innerText || '');
+  for (const w of ['Quantities', 'Drawing files', 'Problems to check']) if (t.includes(w)) errors.push(`the building alone: the page around it is there too ("${w}")`);
+  if (await page.getByRole('button', { name: 'Back', exact: true }).count()) errors.push('the building alone: a second Back button inside the app');
+}
+
 async function phoneChecks(page, route, errors) {
   const a = await page.evaluate(() => {
     const out = { overflow: document.documentElement.scrollWidth - window.innerWidth, small: [], tiny: [], clipped: [] };
@@ -791,6 +858,7 @@ async function phoneChecks(page, route, errors) {
         if (r.right > window.innerWidth + 1 || r.left < -1) out.clipped.push(el.textContent.trim().slice(0, 30));
       }
       if (el.getAttribute('role') === 'button' || el.tagName === 'BUTTON') {
+        if (el.getAttribute('aria-label') === 'Settings') continue;      // the app's own corner button, on every screen: 44 points and 8 more around it (CornerSettings)
         if (r.width < 48 || r.height < 48) out.tiny.push(`${Math.round(r.width)}x${Math.round(r.height)} "${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30)}"`);
       }
     }
@@ -808,22 +876,6 @@ async function phoneChecks(page, route, errors) {
     const b = await page.getByRole('button', { name: /^Read the drawings/ }).first().boundingBox();
     const vh = page.viewportSize().height;
     if (!b || b.y < 0 || b.y + b.height > vh) errors.push(`phone: "Read the drawings" is not fully on the first screen: ${JSON.stringify(b)}`);
-  }
-  if (route === '/projects/p1/plan-tools') {
-    // The opened 3D building sits right under its card (not pages away), can be closed there, and does not trap the page scroll.
-    const g = await page.evaluate(() => {
-      const els = [...document.querySelectorAll('*')];
-      const leaf = (t) => els.find((e) => e.children.length === 0 && (e.textContent || '').trim() === t && e.getBoundingClientRect().height > 0);
-      const tile = leaf('Close the 3D building'); const head = leaf('The building');
-      const cv = document.querySelector('[data-testid="model-canvas"]');
-      const close = els.find((e) => e.getAttribute('role') === 'button' && (e.getAttribute('aria-label') || '') === 'Close' && e.getBoundingClientRect().height > 0);
-      return { tileBottom: tile ? tile.getBoundingClientRect().bottom : null, headTop: head ? head.getBoundingClientRect().top : null,
-               touch: cv ? getComputedStyle(cv).touchAction : null, close: !!close };
-    });
-    if (g.tileBottom == null || g.headTop == null) errors.push('phone: could not find the 3D card and its opened panel');
-    else if (g.headTop - g.tileBottom > 200) errors.push(`phone: the opened 3D building is ${Math.round(g.headTop - g.tileBottom)}px below its card (want under 200)`);
-    if (!g.close) errors.push('phone: the opened 3D building has no Close button');
-    if (g.touch !== 'pan-y') errors.push(`phone: the 3D picture traps the page scroll on a touch screen (touch-action: ${g.touch})`);
   }
 }
 
@@ -955,15 +1007,26 @@ async function modelLookChecks(page, errors, phone, theme) {
   await page.locator('[aria-label="Close this answer"]').first().click({ timeout: 3000 }).catch(() => null);
   await page.waitForTimeout(150);
   if (await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].some((e) => /^Wall, 1st floor/.test(e.innerText)))) errors.push(`${tag}: the answer to a tap could not be closed`);
-  // THE TOUR names what is in the file, floor by floor, without figures.
-  await page.waitForTimeout(400);                 // (right after an answer is closed the tour button lets the second half of a double tap pass)
-  await page.getByText('Take the tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForFunction(() => (document.body.innerText || '').includes('We start here.'), null, { timeout: 8000 }).catch(() => null);
-  const cap = await page.evaluate(() => [...document.querySelectorAll('[aria-live]')].map((e) => e.innerText).join(' | '));
-  const want = 'You can see walls, doors, windows, columns';
-  if (!cap.includes(want)) errors.push(`${tag}: the tour's first sentence should say "${want}" (the kinds in the file); it said "${cap.slice(0, 160)}"`);
-  await page.getByText('Stop tour', { exact: true }).first().click().catch(() => null);
-  await page.waitForTimeout(300);
+  // THE WALK: one tap goes inside, over the whole window; one can move; "Leave" gives the building back as it was.
+  await page.waitForTimeout(400);                 // (right after an answer is closed the walk button lets the second half of a double tap pass)
+  const outside = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"] canvas'); return c && [c.clientWidth, c.clientHeight].join(); });
+  await page.getByText('Walk through', { exact: true }).first().click().catch(() => null);
+  await page.waitForFunction(() => window.__mvWalk && window.__mvWalk.me.mode && !window.__mvWalk.me.busy(), null, { timeout: 15000 }).catch(() => null);
+  await page.waitForTimeout(400);
+  const within = await page.evaluate(() => {
+    const w = document.querySelector('[data-testid="walk"]'); const r = w && w.getBoundingClientRect(); const me = window.__mvWalk && window.__mvWalk.me;
+    return { full: !!r && r.width >= window.innerWidth && r.height >= window.innerHeight, words: w ? w.innerText.replace(/\s+/g, ' ') : '', at: me && [me.i, me.x, me.z] };
+  });
+  if (!within.full || !within.at || !/Leave/.test(within.words) || !/1st floor/.test(within.words)) errors.push(`${tag}: "Walk through" should go inside on the 1st floor, over the whole window, with "Leave" in sight (${JSON.stringify(within).slice(0, 200)})`);
+  await page.keyboard.down('w');
+  await page.waitForFunction((q) => { const me = window.__mvWalk && window.__mvWalk.me; return me && q && Math.hypot(me.x - q[1], me.z - q[2]) > 0.6; }, within.at, { timeout: 10000 }).catch(() => null);
+  await page.keyboard.up('w');
+  const moved = await page.evaluate(() => { const me = window.__mvWalk && window.__mvWalk.me; return me && [me.i, me.x, me.z]; });
+  if (within.at && (!moved || Math.hypot(moved[1] - within.at[1], moved[2] - within.at[2]) < 0.5)) errors.push(`${tag}: in the walk the W key did not move the person`);
+  await page.getByText('Leave', { exact: true }).first().click().catch(() => null);
+  await page.waitForTimeout(500);
+  const back = await page.evaluate(() => { const c = document.querySelector('[data-testid="model-canvas"] canvas'); return document.querySelector('[data-testid="walk"]') ? 'still inside' : c && [c.clientWidth, c.clientHeight].join(); });
+  if (back !== outside) errors.push(`${tag}: "Leave" should give the building back as it was (${outside} before, ${back} after)`);
   // A printed box that serves two floors reads "2M,3M": each floor shows only its own.
   for (const [chip, want2] of [['2nd floor', '2M'], ['3rd floor', '3M']]) {
     await page.click(`[role="radio"][aria-label="${chip}"]`).catch(() => null);
@@ -988,14 +1051,352 @@ async function modelLookChecks(page, errors, phone, theme) {
 }
 
 // THE SLEEVE DRAWING: picture first, the hole size once, what the engineer decides, the numbered ends, the files, and never a word that says "build it".
+// THE PROBLEMS, ANSWERED: the invented long list, each place with the server's mark of what it showed.
+const marked = (i) => ({ ...i, shown: `mark-${i.id}`, engineer: i.status !== 'within_tolerance', ...(i.places ? { places: i.places.map(marked) } : {}) });
+const UNREAD = (id, what, why, crosses, key) => ({ id, what, why, crosses, track: PLAN_TOOLS.clash_long.items[0].track, level: null, picture_key: key,
+  crop: { page_id: 'pg1', sheet: 'A-1', box: [40, 155, 160, 245], tint_of: 'unread', tint: [[[60, 170], [140, 170], [140, 200], [60, 200]]], marks: crosses ? [[100, 200, 3]] : [], hits: [], member: [], runs: [] } });
+const ANSWER_LIST = { ...PLAN_TOOLS.clash_long, items: PLAN_TOOLS.clash_long.items.map(marked), not_checked: [...(PLAN_TOOLS.clash_long.not_checked || []),
+  UNREAD('unread-1', 'Check on site: floor 1, near STORAGE ROOM, plan A-1', 'A pipe goes through what looks like a hatched shape on S-1. The app does not know this drawing style: look at it on the structural plan, S-1. Crosses it on the drawing: gas pipe (P-1).', true,
+    'Yellow: the area the app could not read. Pink rings: the pipes or holes drawn at it.'),
+  UNREAD('unread-2', 'Diagonal hatching with dashed edges not checked as concrete: floor 1, plan A-1', 'Diagonal hatching with dashed edges (3 areas) was not checked as concrete.', false, 'Yellow: the area the app could not read.')].map((n) => (n.id ? marked(n) : n)) };
+
+const TRACK = PLAN_TOOLS.clash_long.items[0].track;
+const HATCH_Q = (id, title, sheets, count, more = {}) => ({ id, kind: 'hatch_style', track: TRACK, style: 'x', title, question: 'What does this hatching mean on the structural drawings?', sheets, count, places: [], hint: null, legend: null, crossed: 1,
+  geometry_hash: `g-${id}`, answers: [['below', 'Concrete wall below'], ['here', 'Concrete wall on this floor'], ['not', 'Not concrete'], ['not_sure', 'Not sure']].map(([value, label]) => ({ value, label })), ...more });
+const HATCH_QS = [HATCH_Q('hatch_a1', 'diagonal hatching with dashed edges', ['S-101', 'S-102'], 24, { hint: 'The same kind of hatching elsewhere in this set lies on walls that S-103 draws.', places: [{}, {}, {}], legend: { sheet: 'S-001', words: 'NEW WORK', box: [0, 0, 9, 9], page_id: 'pg1' } }),
+  HATCH_Q('hatch_b2', 'light cross hatching with solid edges', ['S-102'], 1)];
+const HATCH_LIST = { ...ANSWER_LIST, hatch_asked: HATCH_QS.map((q) => ({ id: q.id, track: q.track })), not_checked: [...ANSWER_LIST.not_checked.filter((n) => n.id !== 'unread-2'), ...[
+  ['unread-h1', 'Check on site: floor 1, near LOBBY, plan A-1', 'hatch_a1', true], ['unread-h2', 'Check on site: floor 2, near OFFICE, plan A-2', 'hatch_a1', true], ['unread-h3', 'Cross hatching not checked as concrete: floor 2, plan A-2', 'hatch_b2', false]]
+  .map(([id, what, q, crosses]) => ({ ...marked(UNREAD(id, what, 'A pipe goes through what looks like a hatched shape on S-101.', crosses, 'Yellow: the area the app could not read.')), hatch_questions: [q] }))] };
+const hatchNow = (q) => {
+  const k = seen.hatch.kept[q.id];
+  return { ...q, number: 1, of: 2, rev: k ? k.rev : 0, answer: k ? k.answer : null, evidence_hash: `${q.id}@${k ? k.rev : 0}`, provenance: k ? 'answered by Stub Person, Admin, December 27, 2026' : null };
+};
+
+async function hatchChecks(page, errors, theme, phone) {
+  const tag = `what is this hatching [${theme}${phone ? ', phone' : ''}]`;
+  const bad = (w) => errors.push(`${tag}: ${w}`);
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `answers-h${name}-${theme}.png`) }); };
+  const text = () => page.evaluate(() => (document.body.innerText || '').replace(/[\u2060]/g, '').replace(/\u2011/g, '-').replace(/\u00a0/g, ' '));
+  const has = async (w) => { for (let k = 0; k < 150; k++) { if ((await text()).includes(w)) return true; await page.waitForTimeout(100); } bad(`never showed "${w}"`); return false; };
+  const button = (name) => page.getByRole('button', { name }).filter({ visible: true }).first();
+  const tap = (name) => button(name).click({ timeout: 8000 }).catch(() => bad(`could not tap ${name}`));
+  const rest = () => page.waitForTimeout(900);
+  const { sent } = seen.hatch;
+  const came = async (n) => { for (let k = 0; k < 100 && sent.length < n; k++) await page.waitForTimeout(100); if (sent.length !== n) bad(`${sent.length} answers were sent, not ${n}`); };
+  const mine = (n) => !n.track || n.track === TRACK;
+  const total = HATCH_LIST.items.filter(mine).reduce((n, i) => n + (i.places ? i.places.length : 1), 0) + 1 + HATCH_QS.length;      // one area on its own, and each question once
+  await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+  await page.waitForTimeout(1200);
+  if (phone) await tap(/^Problems to check(\. |$)/);
+  await page.getByText('City-filed drawings', { exact: true }).first().click({ timeout: 8000 }).catch(() => bad('no way to the other drawings'));
+  await page.waitForTimeout(700);
+  if (!/of \d+ answered/.test(await text())) await tap(/^Problems to check(\. |$)/);
+  await has(`0 of ${total} answered`);
+  // they did not load: said, no line of the list is gone, and one tap asks again
+  await has('The questions about hatching did not load. The list itself is complete.');
+  for (const w of ['near STORAGE ROOM', 'near LOBBY', 'near OFFICE', 'Cross hatching not checked']) if (!(await text()).includes(w)) bad(`with the questions missing, "${w}" is not on the list`);
+  await button(/^Load the questions about hatching again$/).scrollIntoViewIfNeeded().catch(() => null);
+  await shot('0-not-loaded');
+  await tap(/^Load the questions about hatching again$/);
+  await has('24 places on S-101 and S-102.');
+  const t0 = await text();
+  if (t0.includes('did not load')) bad('it still says that they did not load');
+  if (t0.split('What is this hatching?').length !== 3) bad(`${t0.split('What is this hatching?').length - 1} questions are shown, not 2`);
+  if (t0.includes('near LOBBY') || t0.includes('near OFFICE')) bad('an area that a question stands for is asked about a second time');
+  if (t0.indexOf('What is this hatching?') > t0.indexOf('near STORAGE ROOM')) bad('the questions do not come first in their section');
+  await tap(/Diagonal hatching with dashed edges\. 24 places/);
+  await has('One tap answers all 24 places.');
+  await page.waitForFunction(() => !!document.querySelector('[aria-label*="The plan at this place"] img'), null, { timeout: 15000 }).catch(() => bad('no picture over the question'));
+  await rest();
+  await page.evaluate(() => { const e = [...document.querySelectorAll('[aria-label*="The plan at this place"]')].pop(); if (e) window.scrollBy(0, 0), e.scrollIntoView({ block: 'start' }); });
+  await page.waitForTimeout(300);
+  await shot('1-question');
+  const seenAll = await page.evaluate(() => ['Concrete wall below', 'Concrete wall on this floor', 'Not concrete', 'Not sure'].map((w) => {
+    const b = [...document.querySelectorAll('[role="button"]')].find((e) => (e.getAttribute('aria-label') || '').startsWith(`${w}. `) && e.getBoundingClientRect().width);
+    const r = b && b.getBoundingClientRect();
+    return r && [Math.round(r.width), Math.round(r.height), b.scrollWidth > b.clientWidth + 1];
+  }));
+  if (seenAll.some((r) => !r || r[0] < 240 || r[1] < 48 || r[2])) bad(`an answer is missing, narrow, low or cut: ${JSON.stringify(seenAll)}`);
+  const small = await page.evaluate(() => [...document.querySelectorAll('[role="button"][aria-label*="hatching"] *, [aria-live] *')].filter((e) => !e.children.length && e.textContent.trim() && e.getBoundingClientRect().width && parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => e.textContent.slice(0, 40)));
+  if (small.length) bad(`words under 16 points: ${small.join(' | ')}`);
+  await tap(/^See the places on this list \(2\)$/);
+  await has('near LOBBY');
+  if (!(await text()).includes('The question above is about this place too.')) bad('a covered area does not say which question it belongs to');
+  await tap(/near LOBBY/);
+  await rest();
+  if (await page.getByRole('button', { name: /^Real problem\. .*LOBBY/ }).filter({ visible: true }).count()) bad('a covered area has answers of its own');
+  await shot('2-covered');
+  // one tap: it shows at once, says from when it counts, and is one of the count
+  await tap(/^Concrete wall below\. /);
+  await has('You said: Concrete wall below');
+  await has('This counts from the next reading of the drawings.');
+  await has(`1 of ${total} answered`);
+  await came(1);
+  if (sent[0] && (sent[0].id !== 'hatch_a1' || sent[0].answer !== 'below' || sent[0].rev !== 0 || sent[0].evidence_hash !== 'hatch_a1@0')) bad(`it sent ${JSON.stringify(sent[0])}`);
+  await rest();
+  await shot('3-answered');
+  await tap(/^Undo: /);
+  await has(`0 of ${total} answered`);
+  await came(2);
+  await rest();
+  // "Not sure" is an answer that leaves it open
+  await tap(/^Not sure\. /);
+  await has('The question stays open.');
+  await has(`0 of ${total} answered`);
+  await came(3);
+  await rest();
+  // no connection: kept, and sent later
+  await page.context().setOffline(true);
+  if (!(await button(/^Not concrete\. .*(cross|24 places)/i).count())) await tap(/Light cross hatching/);
+  await rest();
+  await tap(/^Not concrete\. /);
+  await has('You are offline. Your answer is kept here');
+  await has('The engineer still decides this.');
+  await rest();
+  await shot('4-offline');
+  if (sent.length !== 3) bad('something was sent without a connection');
+  await page.context().setOffline(false);
+  await came(4);
+  await has(`1 of ${total} answered`);
+  await rest();
+  // somebody else was first
+  seen.hatch.taken = true;
+  if (!(await button(/^Concrete wall on this floor\. /).count())) await tap(/Diagonal hatching with dashed edges\. 24 places/);
+  await rest();
+  await tap(/^Concrete wall on this floor\. /);
+  await has('Ann Stub answered this question since your screen loaded');
+  await has(`2 of ${total} answered`);
+  await rest();
+  await shot('5-somebody-else');
+  await tap('Look at it');
+  await has('Answered: Concrete wall below');
+  await rest();
+  await tap(/^Change the answer\. .*Diagonal/);
+  await tap(/^Concrete wall on this floor\. .*Diagonal/);
+  await came(6);
+  await has('You said: Concrete wall on this floor');
+  await rest();
+  await shot('6-answered');
+  const t9 = await text();
+  if (!t9.includes('Answered (2)')) bad('the two are not under "Answered (2)"');
+  if (!t9.includes('near STORAGE ROOM')) bad('the area no question stands for lost its place');
+  if (PLAN_TOOLS_NEVER.test(t9)) bad(`jargon: ${(t9.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+  if (/\bsafe\b/i.test(t9)) bad('it says that a place is safe');
+}
+
+async function problemAnswerChecks(page, errors, theme, phone) {
+  const tag = `answering the problems [${theme}${phone ? ', phone' : ''}]`;
+  const bad = (w) => errors.push(`${tag}: ${w}`);
+  const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `answers-${name}-${theme}.png`) }); };
+  const text = () => page.evaluate(() => document.body.innerText || '');
+  const has = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 15000 }).then(() => true).catch(() => { bad(`never showed "${w}"`); return false; });
+  const button = (name) => page.getByRole('button', { name }).first();
+  const tap = (name) => button(name).click({ timeout: 8000 }).catch(() => bad(`could not tap ${name}`));
+  const track = ANSWER_LIST.items[0].track;
+  const total = ANSWER_LIST.items.filter((i) => i.track === track).reduce((n, i) => n + (i.places ? i.places.length : 1), 0)
+    + ANSWER_LIST.not_checked.filter((n) => n.id && n.crop && n.crosses && (!n.track || n.track === track)).reduce((n, p) => n + (p.places || 1), 0);
+  const sent = seen.problemAnswers.sent;
+  const came = async (f) => { for (let k = 0; k < 100 && !f(); k++) await page.waitForTimeout(100); return f(); };      // the screen says it at once, the server hears it in turn
+  if (phone) {
+    // come in as a person does, from the list of jobs: then the round settings button stands in the corner of these pages too
+    await page.goto(new URL('/projects', page.url()).href, { waitUntil: 'domcontentloaded' });
+    await page.getByText(PROJECT.name, { exact: true }).first().click({ timeout: 25000 }).catch(() => bad('no way in from the list of jobs'));
+    await page.getByText('Takeoff & Model', { exact: true }).first().click({ timeout: 25000 }).catch(() => bad('no way in from the page of the job'));
+    for (const [row, title] of [['Quantities', 'Quantities'], ['Drawings that disagree', 'Drawings that disagree'], ['Sleeve drawing', 'Sleeve drawing'], ['Drawing files', 'Drawing files'], ['3D building', '3D building'], ['Problems to check', 'Problems to check']]) {
+      await page.getByRole('button', { name: new RegExp(`^${row}(\\. |$)`) }).first().click({ timeout: 20000 }).catch(() => bad(`could not open ${row}`));
+      await page.waitForTimeout(700);
+      const top = await page.evaluate((t) => {
+        const seenBox = (e) => { const r = e.getBoundingClientRect(); return r.width && r.height && r.top < 120 ? r : null; };
+        const range = (e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect(); };
+        const head = [...document.querySelectorAll('[role="heading"],h1,h2')].filter((e) => e.textContent === t && seenBox(e))[0];
+        const gear = [...document.querySelectorAll('[aria-label="Settings"]')].map(seenBox).find(Boolean);
+        const back = [...document.querySelectorAll('[aria-label="Back"]')].map(seenBox).find(Boolean);
+        const h = head && range(head);
+        return { gear: !!gear, back: back && [back.left, back.right], head: h && [h.left, h.right], gearAt: gear && [gear.left, gear.right], cut: !!head && head.scrollHeight > head.clientHeight + 2 };
+      }, title);
+      if (!top.gear) bad(`${title}: the settings button is not there, so nothing was checked`);
+      else if (!top.head || !top.back || top.head[1] > top.gearAt[0] - 4 || top.head[0] < top.back[1] - 1 || top.cut) bad(`${title}: the title, Back and the settings button do not fit side by side: ${JSON.stringify(top)}`);
+      if (title === '3D building' || title === 'Drawings that disagree') await shot(`8-head-${title.slice(0, 2)}`);
+      await tap('Back');
+      await page.waitForTimeout(400);
+    }
+  }
+  await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
+  await page.waitForTimeout(1200);
+  if (phone) await tap(/^Problems to check(\. |$)/);
+  await page.getByText('City-filed drawings', { exact: true }).first().click({ timeout: 8000 }).catch(() => bad('no way to the other drawings'));
+  await page.waitForTimeout(700);
+  if (!/of \d+ answered/.test(await text())) await tap(/^Problems to check(\. |$)/);
+  await has(`0 of ${total} answered`);
+  await page.waitForTimeout(400);
+  await shot('0-start');
+  if (phone) await tap('Answer them one by one');
+  await has('What is it?');
+  await page.waitForFunction(() => !!document.querySelector('[aria-label*="The plan at this place"] img'), null, { timeout: 15000 }).catch(() => bad('no picture over the question'));
+  await page.waitForTimeout(700);
+  if (!phone) await page.getByText('What is it?', { exact: true }).first().evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => null);      // a laptop opens the first one where it stands in the page
+  // the picture and all three answers are on the screen together: nobody scrolls between looking and answering
+  const seenAll = await page.evaluate(() => {
+    const at = (e) => e && e.getBoundingClientRect();
+    const pic = at(document.querySelector('[aria-label*="The plan at this place"]'));
+    const ks = ['Real problem', 'Not a problem', 'Ask the engineer'].map((w) => at([...document.querySelectorAll('[role="button"]')].find((b) => (b.getAttribute('aria-label') || '').startsWith(`${w}. `))));
+    return { pic: pic && [pic.top, pic.bottom], ks: ks.map((k) => k && [k.top, k.bottom, k.width]), vh: window.innerHeight };
+  });
+  await shot('1-question');
+  if (!seenAll.pic || seenAll.ks.some((k) => !k)) bad(`the picture or an answer is missing: ${JSON.stringify(seenAll)}`);
+  else if (seenAll.vh >= 780 && (seenAll.pic[0] < 0 || seenAll.ks.some((k) => k[1] > seenAll.vh))) bad(`the picture and its three answers do not fit one screen: ${JSON.stringify(seenAll)}`);
+  if (seenAll.ks.some((k) => k && (k[1] - k[0] < 48 || k[2] < 48))) bad(`an answer is too small for a thumb: ${JSON.stringify(seenAll.ks)}`);
+  // a quick double tap answers one place, not the next one too
+  await button(/^Not a problem\. /).dblclick({ timeout: 8000 }).catch(() => bad('could not tap Not a problem'));
+  await has('You said: Not a problem');
+  await has(`1 of ${total} answered`);
+  await page.waitForTimeout(900);
+  const t1 = await text();
+  if (sent.length !== 1 || sent[0].items.length !== 1 || sent[0].answer !== 'not_a_problem') bad(`a double tap sent ${JSON.stringify(sent.map((x) => [x.items.length, x.answer]))}`);
+  if (!t1.includes('The engineer still decides this.')) bad('"Not a problem" does not say that the engineer still decides');
+  if (!t1.includes(`${total - 1} to check, 1 answered`)) bad('the headline does not say both numbers');
+  if (!/What (is it|are these \d+ places)\?/.test(t1)) bad('the next open one did not open by itself');
+  await shot('2-answered');
+  const undoSeen = async () => {
+    const u = await button(/^Undo: /).boundingBox().catch(() => null);
+    if (!u || u.y < 68 || u.y > seenAll.vh) bad(`Undo is not on the screen after an answer: ${JSON.stringify(u)}`);
+  };
+  await undoSeen();
+  // the note: one line, may stay empty
+  await page.getByLabel(/^Why\? You can leave this empty/).first().fill('Old pipe').catch(() => bad('no line for a note'));
+  await tap(/^Save what you wrote$/);
+  if (!(await came(() => sent.some((x) => x.note === 'Old pipe' && x.answer === 'not_a_problem')))) bad('the note was not sent');
+  await tap(/^Undo: /);
+  await has(`0 of ${total} answered`);
+  if (!(await came(() => sent.some((x) => x.undo)))) bad('Undo was not sent');
+  await page.waitForTimeout(900);
+  // a line that holds several places: all of them with one tap
+  const line = ANSWER_LIST.items.find((i) => i.places && i.track === track && !i.more);
+  if (phone) await tap(/^Check on site \(\d+\)$/);
+  await page.waitForTimeout(500);
+  const isOpen = (await text()).includes(`What are these ${line.places.length} places?`);
+  if (!isOpen) await page.getByText(line.title, { exact: true }).first().click({ timeout: 8000 }).catch(() => bad(`could not open the line of ${line.places.length} places`));
+  await has(`What are these ${line.places.length} places?`);
+  await page.waitForTimeout(300);
+  await shot('3-many');
+  await tap(/^Ask the engineer\. /);
+  await has(`You said: Ask the engineer, for all ${line.places.length} places`);
+  await has(`${line.places.length} of ${total} answered`);
+  await page.waitForTimeout(900);
+  await came(() => sent[sent.length - 1].items.length === line.places.length);
+  if (sent[sent.length - 1].items.length !== line.places.length) bad(`one tap for a line of ${line.places.length} places sent ${sent[sent.length - 1].items.length}`);
+  await undoSeen();
+  await shot('4-many-answered');
+  // Back, and in again: the same place is open
+  const openNow = () => page.evaluate(() => [...document.querySelectorAll('[role="button"]')].map((b) => b.getAttribute('aria-label') || '').find((l) => l.startsWith('Real problem. ')) || '');
+  const was = await openNow();
+  if (phone) await tap('Back');
+  else await laptopPage(page, 'Quantities', errors);
+  await page.waitForTimeout(600);
+  await tap(/^Problems to check(\. |$)/);
+  await has(`${line.places.length} of ${total} answered`);
+  await page.waitForTimeout(700);
+  if (!was || (await openNow()) !== was) bad(`Back and in again opened "${await openNow()}" and not "${was}"`);
+  // no connection: said so, and the tap is kept and sent later
+  await page.context().setOffline(true);
+  const before = sent.length;
+  await tap(/^Real problem\. /);
+  await has('You are offline. Your answer is kept here');
+  await page.waitForTimeout(900);
+  await shot('5-offline');
+  if (sent.length !== before) bad('something was sent without a connection');
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => !(document.body.innerText || '').includes('You are offline'), null, { timeout: 20000 }).catch(() => bad('back online: it still says offline'));
+  await came(() => sent.length > before);
+  if (sent.length !== before + 1) bad(`back online ${sent.length - before} answers were sent, not 1`);
+  await page.waitForTimeout(900);
+  // somebody else was first
+  seen.problemAnswers.taken = true;
+  await tap(/^Real problem\. /);
+  await has('Ann Stub answered this just before you: Real problem.');
+  if ((await text()).includes('You said: ')) bad('an answer that came second is said as if it stood');
+  if ((await text()).split('Ann Stub answered').length !== 2) bad('one tap that came second is told more than once');
+  await page.waitForTimeout(900);
+  await shot('6-somebody-else');
+  await tap('Look at it');
+  await has('Ann Stub said: Real problem');
+  await page.waitForTimeout(700);
+  await shot('7-answered-list');
+  await tap(/^Change the answer\. /);
+  await page.waitForTimeout(300);
+  if (await page.getByRole('button', { name: /^Real problem\. / }).count() < 2) bad('an answered place cannot be changed');
+  const t9 = await text();
+  if (!/Answered \(\d+\)/.test(t9)) bad('no "Answered" section');
+  if (PLAN_TOOLS_NEVER.test(t9)) bad(`jargon: ${(t9.match(PLAN_TOOLS_NEVER) || [])[0]}`);
+  if (/\bsafe\b/i.test(t9)) bad('it says that a place is safe');
+  // an area the app could not read is a place like any other: its picture, the same question, and one tap
+  const soft = (t) => new RegExp(t.replace(/[ -]/g, '[\\s\\u00a0\\u2011\\u2060-]+'));       // a drawing's number never breaks over two lines: its hyphen is another one
+  for (const [title, extra] of [['Floor 1, near STORAGE ROOM, plan A-1', 1], ['Diagonal hatching with dashed edges not checked as concrete: floor 1, plan A-1', 0]]) {
+    const had = sent.length;
+    const counted = Number((await text()).match(/(\d+) of \d+ answered/)[1]);
+    const row = page.getByRole('button', { name: soft(title.slice(0, 26)) }).first();
+    if (await row.getAttribute('aria-expanded', { timeout: 8000 }).catch(() => '') !== 'true') await row.click({ timeout: 8000 }).catch(() => bad(`could not open "${title}"`));
+    await page.waitForTimeout(900);
+    await shot(`9-unread-${extra}`);
+    const box = page.locator('[aria-label^="Not a problem. "]').filter({ visible: true });
+    let done = false;
+    for (let k = 0; k < await box.count(); k++) if (((await box.nth(k).getAttribute('aria-label')) || '').match(soft(title.slice(0, 26)))) { await box.nth(k).click(); done = true; break; }
+    if (!done) bad(`"${title}" has no answer buttons`);
+    await has('You said: Not a problem');
+    await has(`${counted + extra} of ${total} answered`);
+    await page.waitForTimeout(900);
+    await came(() => sent.length > had);
+    if (sent.length !== had + 1 || !/^unread-/.test(sent[sent.length - 1].items[0].id)) bad(`the answer to "${title}" was not sent`);
+  }
+  await has('1 answered)');
+}
+
+// On a laptop the menu stands on the left and one page beside it: a line of the menu opened, and everything its page says.
+async function laptopPage(page, title, errors) {
+  await page.getByRole('button', { name: new RegExp(`^${title}(\\.|$)`) }).first().click({ timeout: 8000 }).catch(() => errors.push(`the menu has no "${title}"`));
+  await page.waitForTimeout(900);
+  return page.evaluate(() => document.body.innerText || '');
+}
+// Every page but the 3D building, which loads its viewer only when it is asked for.
+async function laptopPages(page, errors, titles = ['Problems to check', 'Drawings that disagree', 'Drawing files', 'Quantities']) {
+  let all = await page.evaluate(() => document.body.innerText || '');
+  for (const t of titles) all += `\n${await laptopPage(page, t, errors)}`;
+  return all;
+}
+
+// A takeoff of one trade and one floor (backend lib/plan_takeoff_pick.py), on the Quantities page.
+async function pickChecks(page, errors, theme, phone) {
+  const tag = 'one trade or floor';
+  if (phone) await page.getByRole('button', { name: /^Quantities\./ }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: no Quantities in the menu`));
+  const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 15000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
+  const tap = (name) => page.getByRole('button', { name, exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
+  await waits('Only one trade or floor');
+  await tap('Sheetrock');
+  await tap('Floor 2');
+  for (const w of ['Sheetrock: Floor 2', 'Wall type P1, sheetrock', 'At least 1,234.5', 'Not counted']) await waits(w);
+  if (!/jobs=sheetrock&floors=2|jobs=sheetrock.*floors=2/.test(seen.lists[seen.lists.length - 1])) errors.push(`${tag}: asked the server for ${seen.lists[seen.lists.length - 1]}`);
+  seen.pickNames = [];
+  page.on('download', (d) => seen.pickNames.push(d.suggestedFilename()));
+  await tap('Excel of this');
+  await page.waitForTimeout(1500);
+  if (!seen.pickNames.some((n) => /^Smoke Site - Takeoff, Sheetrock, Floor 2 - .*\.xlsx$/.test(n))) errors.push(`${tag}: the file's name does not say what it holds: ${seen.pickNames}`);
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `pick-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true });
+}
+
 async function sleeveChecks(page, errors, theme, phone) {
   const tag = 'the sleeve drawing';
   const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
   const text = () => page.evaluate(() => document.body.innerText || '');
   const waits = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).catch(() => errors.push(`${tag}: never showed "${w}"`));
   const tap = (name) => page.getByRole('button', { name }).first().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not tap ${name}`));
-  await waits('Draft of 2 floors. Pick the hole size.');
+  // Nothing is drawn until somebody asks for it, and the menu says so.
+  await waits('Made when you ask for it');
   await tap(/^Sleeve drawing\./);
+  await waits('No sleeve drawing has been made yet');
+  if (seen.sleeveBuilt) errors.push(`${tag}: the app fetched a floor's drawing before anybody asked for one`);
+  await shot('not-asked');
+  await tap(/^Make the sleeve drawing$/);
   await waits('How big should the holes be?');
   await waits(SLEEVES.no_rule.floors['2'].checked.text);                      // the floor with most of its pipes placed opens first
   await page.waitForFunction(() => !!document.querySelector('[aria-label*="sleeve drawing. Tap to make it bigger"] img'), null, { timeout: 20000 }).catch(() => null);
@@ -1009,8 +1410,8 @@ async function sleeveChecks(page, errors, theme, phone) {
   await shot('ask');
   await tap(/The hole is 2 inches bigger than the pipe/);
   await waits('Hole size: the pipe size plus 2 inches');
-  if (JSON.stringify(seen.sleevePuts) !== '[["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
-  await waits('Draft of 2 floors for the engineer');
+  if (JSON.stringify(seen.sleevePuts) !== '[["/ask",{}],["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
+  if (!phone) await waits('Draft of 2 floors');
   if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
   await tap(/^1st floor\./);
   await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);
@@ -1018,6 +1419,10 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
   await waits(SLEEVES.ready.floors['2'].decide[0].text);
   await shot('ready');
+  await tap(/^The list of sleeves/);
+  await waits('(size from P-501, 1st to 2nd floor)');
+  await shot('list');
+  await tap(/^The list of sleeves/);
   await tap(/^Make it bigger$/);
   await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
   // The big view slides sideways under a finger, and opens on the middle of the drawing, not on its corner.
@@ -1449,6 +1854,7 @@ function apiHandler(req, res) {
         const said = JSON.parse(raw || '{}');
         (seen.sleevePuts = seen.sleevePuts || []).push([rest, said]);
         if (rest === '/rule') seen.sleeveRule = said.add_in;
+        if (rest === '/ask') seen.sleeveAsked = true;
         res.writeHead(200, cors); res.end(JSON.stringify({ ok: true, changed_at: 'x' }));
       });
       return undefined;
@@ -1460,11 +1866,63 @@ function apiHandler(req, res) {
       (seen.sleeveFiles = seen.sleeveFiles || []).push(rest);
       res.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream' });
       return res.end('stub');
-    } else if (rest) body = has.floors[decodeURIComponent(rest.slice(1))];
+    } else if (rest) { body = has.floors[decodeURIComponent(rest.slice(1))]; seen.sleeveBuilt = true; }
+    else if (current.pt === 'sleeves' && !seen.sleeveAsked && u.searchParams.get('ask')) body = { status: 'not_asked', can: true, own: [], floors: [], sets: [] };
     else body = current.pt === 'sleeves' ? has.list : { status: 'not_ready', floors: [], sets: [] };
   }
+  else if (/\/takeoff-list(\?|$)/.test(url)) { (seen.lists = seen.lists || []).push(decodeURIComponent(url)); body = takeoffList(new URL(url, 'http://x').searchParams); }
   else if (/\/takeoff-summary(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.takeoff_summary_baily : PLAN_TOOLS.takeoff_summary;
   else if (/\/plan-model3d(\?|$)/.test(url)) body = current.pt === 'baily' ? PLAN_TOOLS.model_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.model_unread : PLAN_TOOLS.model;
+  // "What is this hatching?" (backend lib/plan_hatch_meaning.py)
+  else if (/\/hatch-questions(\?|$)/.test(url)) {
+    if (current.pt === 'hatching' && seen.hatch.down) { seen.hatch.down = false; res.writeHead(503, cors); res.end('{"detail":"down"}'); return undefined; }
+    body = current.pt === 'hatching' ? { state: 'ready', questions: HATCH_QS.map(hatchNow), summary: { questions: 2, answered: 0 } } : { state: 'none', questions: [], summary: { questions: 0, answered: 0 } };
+  }
+  else if (/\/hatch-questions\/[^/]+\/crop(\?|$)/.test(url)) body = /hatch_a1/.test(url) ? { image: WALL_PNG, width: 800, height: 960 } : { image: SPOT_PNG, width: 900, height: 625 };
+  else if (/\/hatch-questions\/[^/]+\/answer(\?|$)/.test(url) && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const said = JSON.parse(raw || '{}');
+      const id = url.match(/hatch-questions\/([^/]+)\/answer/)[1];
+      const { kept, sent } = seen.hatch;
+      sent.push({ id, ...said });
+      if (seen.hatch.taken) { seen.hatch.taken = false; kept[id] = { rev: (kept[id] ? kept[id].rev : 0) + 1, answer: 'below' }; }
+      const rev = kept[id] ? kept[id].rev : 0;
+      const stale = said.rev !== rev || said.evidence_hash !== `${id}@${rev}`;
+      if (!stale) kept[id] = { rev: rev + 1, answer: said.answer };
+      res.writeHead(stale ? 409 : 200, cors);
+      res.end(JSON.stringify(stale ? { detail: { message: 'Ann Stub answered this question since your screen loaded (concrete wall below). Look at the question again, then answer.', answer: 'below' } } : hatchNow(HATCH_QS.find((q) => q.id === id))));
+    });
+    return undefined;
+  }
+  else if (/\/plan-clash(\?|$)/.test(url) && current.pt === 'hatching') body = { ...HATCH_LIST, answers: { ...seen.problemAnswers.kept } };
+  // What people say of the problems list (backend lib/plan_clash_answers.py)
+  else if (/\/plan-clash\/answers(\?|$)/.test(url) && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const said = JSON.parse(raw || '{}');
+      seen.problemAnswers.sent.push(said);
+      const answers = {}; const conflicts = {};
+      for (const i of said.items) {
+        const was = seen.problemAnswers.kept[i.id];
+        if (seen.problemAnswers.taken) {
+          conflicts[i.id] = 'Ann Stub answered this just before you: Real problem. You can still change it.';
+          seen.problemAnswers.kept[i.id] = { rev: 1, answer: 'real_problem', words: 'Real problem', note: '', by: 'Ann Stub', role: 'Project Manager', day: 'Dec 27', mine: false, engineer: 'The engineer still decides this' };
+        } else {
+          seen.problemAnswers.kept[i.id] = { rev: i.rev + 1, answer: said.undo ? null : said.answer, note: said.note || (was && was.answer === said.answer ? was.note : ''), by: 'Stub Person', role: 'Admin', day: 'Dec 27', mine: true, engineer: 'The engineer still decides this' };
+        }
+        answers[i.id] = seen.problemAnswers.kept[i.id];
+      }
+      const none = Object.keys(conflicts).length === said.items.length;
+      seen.problemAnswers.taken = false;
+      res.writeHead(none ? 409 : 200, cors);
+      res.end(JSON.stringify(none ? { detail: { message: Object.values(conflicts)[0], conflicts, answers } } : { answers, conflicts }));
+    });
+    return undefined;
+  }
+  else if (/\/plan-clash(\?|$)/.test(url) && current.pt === 'answers') body = { ...ANSWER_LIST, answers: { ...seen.problemAnswers.kept } };
   else if (/\/plan-clash(\?|$)/.test(url)) {
     body = current.pt === 'baily' ? PLAN_TOOLS.clash_baily : ['unread', 'reading', 'failed'].includes(current.pt) ? PLAN_TOOLS.clash_unread
       : current.pt === 'stale' ? PLAN_TOOLS.clash_not_ready : current.pt === 'problems' ? PLAN_TOOLS.clash_long : PLAN_TOOLS.clash;
@@ -1576,7 +2034,9 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       current.me = me;
       seen.floorRefused = false;
       seen.listFails = false;
-      seen.sleeveRule = null; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
+      seen.sleeveRule = null; seen.sleeveAsked = false; seen.sleeveBuilt = false; seen.lists = []; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
+      seen.problemAnswers = { sent: [], kept: {}, taken: false };
+      seen.hatch = { sent: [], kept: {}, taken: false, down: true };
       seen.stored = false;
       seen.stuck = /pt=stuck/.test(route) ? { noPicture: /./, refuse: true, lost: false, hang: false, sent: 0 } : null;
       seen.visit = /pt=(visit|ends)/.test(route) ? { saved: {}, sent: [], slow: 0, lose: 0, n: 3, more: /pt=ends/.test(route), slowList: 0, drop: false, noPlaces: false } : null;
@@ -1588,6 +2048,22 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       if (route.startsWith('/projects/p1/plan-questions')) {
         await page.addInitScript(() => Object.keys(localStorage).filter((k) => k.startsWith('bv_last:')).forEach((k) => localStorage.removeItem(k)));
       }
+      // The phone app's web view: its storage is empty, and the script with the sign-in comes 700 ms after the page asked for it.
+      if (/pt=in_app/.test(route)) {
+        const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'buildingInApp.js'), 'utf8').replace(/export (const|function)/g, '$1')
+          .replace(/https:\/\/app\.levelog\.com/g, `http://localhost:${PORT}`);
+        const script = new Function('process', `${src}; return startScript({ token: ${JSON.stringify(JWT)}, user: ${JSON.stringify(me)}, dark: ${theme === 'dark'} });`)({ env: {} });
+        await page.addInitScript((give) => {
+          if (window.top !== window) return;
+          localStorage.clear();
+          window.__asked = 0; window.__up = false;
+          window.ReactNativeWebView = { postMessage: (m) => {
+            const { type } = JSON.parse(m);
+            if (type === 'building-page') window.__up = true;
+            if (type === 'building-needs-sign-in' && !window.__asked++) setTimeout(() => window.eval(give), 700);
+          } };
+        }, script);
+      }
       const errors = [];
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
@@ -1596,6 +2072,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
+        if (/pt=(answers|hatching)/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
 
@@ -1603,7 +2080,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         // The no-slab-question checks are a phone's: LOAD at phone width. Resizing a loaded desktop page across 1024 swaps
         // the app's shell, which mounts the screen again and reads everything again, so a check made right after the
         // resize saw the old page go and the new one not there yet.
-        if (/plan-tools\?pt=noslab/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
+        if (/plan-tools\?(pt=noslab|pt=phone|only=3d)/.test(route)) await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`http://localhost:${PORT}${route}`, { waitUntil: 'networkidle', timeout: 45000 });
         await page.waitForTimeout(1800);
         const boundary = await page.evaluate(() => {
@@ -2528,19 +3005,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await says('kept', 'Sizes that were chosen');
           seen.size = null;
         }
-        if (route === '/projects/p1/plan-tools?pt=stale') {
+        if (!PHONE && route === '/projects/p1/plan-tools?pt=stale') {
           await page.waitForTimeout(1200);
-          const t = await page.evaluate(() => document.body.innerText || '');
+          const t = await laptopPages(page, errors, ['Problems to check', 'Drawing files']);
           if (!t.includes('Not ready yet: The problem check could not be run on the last reading, although the drawings were read.')) errors.push('stale clash: the plain reason was not shown on the Problems card');
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`stale clash: jargon on the screen: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (t.includes('Old A')) errors.push('stale clash: an old item was shown although the status is not_ready');
           // (that they can NOT be worked out for a floor is said, with the way to see why)
           if (/floor height|square feet/i.test(t.replace(/Wall square feet can't be worked out for \d+ floors?/, ''))) errors.push('the screen must not offer a floor height or square feet');
         }
-        if (route === '/projects/p1/plan-tools?pt=baily') {
+        if (!PHONE && route === '/projects/p1/plan-tools?pt=baily') {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_BAILY[1], { timeout: 20000 }).catch(() => null);
           await page.waitForTimeout(800);
-          const t = await page.evaluate(() => document.body.innerText || '');
+          const t = await laptopPages(page, errors, ['3D building', 'Problems to check', 'Drawing files', 'Quantities']);
           const lacking = PLAN_TOOLS_BAILY.filter((w) => !t.includes(w));
           if (lacking.length) errors.push(`Takeoff & Model (baily) did not show: ${lacking.join(' | ')}`);
           if (PLAN_TOOLS_BAILY_NEVER.test(t)) errors.push(`Takeoff & Model (baily) says something untrue: ${(t.match(PLAN_TOOLS_BAILY_NEVER) || [])[0]}`);
@@ -2552,7 +3029,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-baily-${theme}.png`), fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-tools?pt=problems') {
+        if (!PHONE && route === '/projects/p1/plan-tools?pt=problems') {
           const long = PLAN_TOOLS.clash_long;
           // the list is of the city-filed set; on the other set the card must not say that nothing was found
           await page.getByText('Problems to check', { exact: true }).first().waitFor({ timeout: 20000 }).catch(() => null);
@@ -2560,7 +3037,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (/None found/.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the long problem list: a set that was never compared says "None found"');
           await page.getByText('City-filed drawings', { exact: true }).first().click().catch(() => null);
           await page.waitForTimeout(700);
-          await page.getByText('See the list', { exact: true }).first().click().catch(() => null);
+          await laptopPage(page, 'Problems to check', errors);
           const text = () => page.evaluate(() => document.body.innerText || '');
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), long.summary.headline, { timeout: 20000 }).catch(() => null);
           const t = await text();
@@ -2571,6 +3048,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (lacking.length) errors.push(`the long problem list did not show: ${lacking.join(' | ')}`);
           const many = long.items.find((i) => i.places && !i.more);
           if (t.includes(many.places[1].title)) errors.push('the long problem list: the places of a line were open before anybody tapped it');
+          // one line is open at a time: this one is tapped first when it is not the one that opened by itself
+          if (!t.includes(`See the ${many.places.length} places`)) await page.getByText(many.title, { exact: true }).first().click();
           await page.getByText(`See the ${many.places.length} places`, { exact: true }).first().click();
           await page.waitForTimeout(700);
           const t2 = await text();
@@ -2628,40 +3107,53 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         const ptState = (route.match(/plan-tools\?pt=(unread|reading|failed)$/) || [])[1];
         if (ptState) {
           await page.waitForFunction((w) => (document.body.innerText || '').includes(w), PLAN_TOOLS_STATES[ptState][1], { timeout: 20000 }).catch(() => null);
+          if (PHONE && ptState === 'reading') await page.getByRole('button', { name: 'See the steps', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push('reading on a phone: no "See the steps"'));
           const t = await page.evaluate(() => document.body.innerText || '');
-          const lacking = PLAN_TOOLS_STATES[ptState].filter((w) => !t.includes(w));
+          const lacking = PLAN_TOOLS_STATES[ptState].filter((w) => !t.includes(PHONE ? w.replace(' for Smoke Site', '') : w));
           if (lacking.length) errors.push(`Takeoff & Model (${ptState}) did not show: ${lacking.join(', ')}`);
           if (PLAN_TOOLS_NEVER.test(t)) errors.push(`Takeoff & Model (${ptState}) shows jargon: ${(t.match(PLAN_TOOLS_NEVER) || [])[0]}`);
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-${ptState}-${theme}.png`), fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-tools') {
+        if (!PHONE && route === '/projects/p1/plan-tools') {
           // The questions line comes from its own request and can arrive after the drawings' date: wait for every
           // line that is asserted, not for one of them.
-          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), [...PLAN_TOOLS_MUST_SHOW, ...PLAN_TOOLS_DISAGREE_MUST_SHOW], { timeout: 20000 }).catch(() => null);
-          const seenText = await page.evaluate((want) => {
-            const body = document.body.innerText || '';
-            return { missing: want.filter((s) => !body.includes(s)), canvas: !!document.querySelector('[data-testid="model-canvas"]') };
-          }, PLAN_TOOLS_MUST_SHOW);
+          await page.waitForFunction((want) => want.every((s) => (document.body.innerText || '').includes(s)), PLAN_TOOLS_FIRST, { timeout: 20000 }).catch(() => null);
+          const first = await page.evaluate(() => document.body.innerText || '');
+          const lackFirst = PLAN_TOOLS_FIRST.filter((s) => !first.includes(s));
+          if (lackFirst.length) errors.push(`Takeoff & Model: the first page did not show: ${lackFirst.join(', ')}`);
+          // THE MENU AND ONE PAGE, SIDE BY SIDE: nothing of the other pages is under it, and nothing runs off the window.
+          const lay = await page.evaluate(() => {
+            const box = (re) => { const e = [...document.querySelectorAll('[role="button"]')].find((b) => re.test(b.getAttribute('aria-label') || '')); return e && e.getBoundingClientRect(); };
+            const [m, x] = [box(/^Problems to check\./), box(/^Download Excel/)];
+            return { m: m && [m.left, m.right, m.bottom], x: x && [x.left, x.top], over: document.documentElement.scrollWidth - window.innerWidth, deep: document.documentElement.scrollHeight - window.innerHeight };
+          });
+          if (!lay.m || !lay.x || lay.m[1] > lay.x[0] || lay.over > 0 || lay.deep > 0) errors.push(`Takeoff & Model on a laptop: the menu is not beside its page (${JSON.stringify(lay)})`);
+          if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-first-${theme}.png`) });
+          const everyPage = await laptopPages(page, errors);
+          const seenText = { missing: PLAN_TOOLS_MUST_SHOW.filter((s) => !everyPage.includes(s)), canvas: await page.evaluate(() => !!document.querySelector('[data-testid="model-canvas"]')) };
           if (seenText.missing.length) errors.push(`Takeoff & Model did not show: ${seenText.missing.join(', ')}`);
           // Nothing 3D loads until the person asks: no canvas on the first screen.
           if (seenText.canvas) errors.push('Takeoff & Model: the 3D viewer loaded before anybody opened it');
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('Takeoff & Model (ready) shows jargon on the first screen');
-          const dis = await page.evaluate((want) => { const b = document.body.innerText || ''; return want.filter((x) => !b.includes(x)); }, PLAN_TOOLS_DISAGREE_MUST_SHOW);
+          const dis = PLAN_TOOLS_DISAGREE_MUST_SHOW.filter((x) => !everyPage.includes(x));
           if (dis.length) errors.push(`Takeoff & Model did not show (drawings that disagree): ${dis.join(' | ')}`);
+          await page.getByText(/^Walls, floor by floor/).first().click().catch(() => null);
+          await page.waitForTimeout(300);
           const walls = await page.evaluate(() => ['Walls, floor by floor', 'Confirmed by Ann Rivera', 'no wall length yet'].filter((x) => !(document.body.innerText || '').includes(x)));
           if (walls.length) errors.push(`Takeoff & Model did not show the walls floor by floor: ${walls.join(' | ')}`);
           if (process.env.SMOKE_SHOT_DIR) {
-            await page.getByText('Walls, floor by floor', { exact: true }).evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
+            await page.getByText(/^Walls, floor by floor/).first().evaluate((el) => el.scrollIntoView({ block: 'start' })).catch(() => null);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-walls-${theme}.png`) });
-            await page.getByText('Drawings that disagree (7)', { exact: true }).scrollIntoViewIfNeeded();
+            await laptopPage(page, 'Drawings that disagree', errors);
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-closed-${theme}.png`) });
             await page.getByText(/^Doors F1, F2 and F3: the door schedule shows/).first().scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-schedule-${theme}.png`) });
             await page.getByText(/^Doors D30 and F4 are in the door schedule/).first().scrollIntoViewIfNeeded();
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-unplanned-${theme}.png`) });
           }
+          await laptopPage(page, 'Drawings that disagree', errors);
           await page.getByText('See it on the drawing', { exact: true }).first().click();
           await page.waitForFunction(() => (document.body.innerText || '').includes('On A-402 it says'), null, { timeout: 10000 }).catch(() => null);
           const pics = await page.evaluate(() => (document.body.innerText || '').includes('On A-101 it says') && (document.body.innerText || '').includes('On A-402 it says') && document.querySelectorAll('img').length);
@@ -2670,11 +3162,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `plan-tools-disagree-${theme}.png`) });
           }
-          await page.getByText('More detail', { exact: true }).first().click();
+          await laptopPage(page, 'Problems to check', errors);
+          await page.getByText('More detail', { exact: true }).filter({ visible: true }).first().click();
           await page.waitForTimeout(300);
           const det = await page.evaluate(() => document.body.innerText || '');
           if (!det.includes('How far they overlap')) errors.push('Takeoff & Model: Details did not open the numbers');
-          await page.getByText('3D building', { exact: true }).click();
+          await laptopPage(page, '3D building', errors);
           // The viewer loads three on demand and draws a canvas: wait for it.
           await page.waitForSelector('[data-testid="model-canvas"]', { timeout: 20000 }).catch(() => null);
           const after = await page.evaluate(() => {
@@ -2691,7 +3184,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           }
         }
         // A PARTIAL LIST'S WARNING COMES BEFORE ITS DOWNLOADS, at every width: nobody orders from a partial list unread.
-        if (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily') {
+        if (!PHONE && (route === '/projects/p1/plan-tools' || route === '/projects/p1/plan-tools?pt=baily')) {
+          await laptopPage(page, 'Quantities', errors);
           const w = await page.evaluate(() => {
             const els = [...document.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().height > 0);
             const warn = els.filter((e) => /^(Part of this could be counted|Nothing could be counted from these drawings yet)/.test((e.innerText || '').trim()) && e.children.length <= 2)
@@ -2703,11 +3197,19 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           else if (w.warnBottom > w.dlTop) errors.push(`Quantities: the warning (bottom ${Math.round(w.warnBottom)}) sits below Download Excel (top ${Math.round(w.dlTop)}); it must come first`);
         }
         if (CHANGED_MUST_SHOW[route]) {
+          if (PHONE && route === '/projects/p1/plan-questions?pt=making') await page.getByRole('button', { name: 'See the steps', exact: true }).first().click({ timeout: 8000 }).catch(() => errors.push('making on a phone: no "See the steps"'));
           await page.waitForFunction((all) => all.every((w) => (document.body.innerText || '').includes(w)), CHANGED_MUST_SHOW[route], { timeout: 20000 }).catch(() => null);
-          const t = await page.evaluate(() => document.body.innerText || '');
+          let t = await page.evaluate(() => document.body.innerText || '');
+          if (/plan-tools/.test(route)) {
+            // the menu says that something is missing; what it is stands on the page behind that line
+            if (!t.includes('Some drawings are not in the numbers')) errors.push('changed drawings: the menu does not say that drawings are missing from the numbers');
+            await page.getByRole('button', { name: /^Drawing files\./ }).first().click({ timeout: 8000 }).catch(() => errors.push('changed drawings: could not open Drawing files'));
+            await page.waitForTimeout(1200);
+            t += await page.evaluate(() => document.body.innerText || '');
+          }
           for (const w of CHANGED_MUST_SHOW[route]) if (!t.includes(w)) errors.push(`changed drawings: did not show: ${w}`);
           if (route === '/projects/p1/plan-questions?pt=making' && /Nothing to ask/.test(t)) errors.push('the questions screen says there is nothing to ask while the drawings are read');
-          if (PHONE && /plan-questions/.test(route)) {
+          if (PHONE && /plan-questions\?pt=changed/.test(route)) {     // while the drawings are read there is no picture yet
             // the notice does not push the picture off the first screen: nobody answers about a drawing he has to look for
             await page.waitForTimeout(1500);
             const g = await page.evaluate(() => {
@@ -2721,7 +3223,11 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `changed-${route.split('/')[3].split('?')[0]}-${theme}.png`), fullPage: true });
           }
         }
-        if (route === '/projects/p1/plan-tools?pt=sleeves') await sleeveChecks(page, errors, theme, PHONE);
+        if (route === '/projects/p1/plan-tools?pt=answers') await problemAnswerChecks(page, errors, theme, PHONE);
+        if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
+        if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }
+        if (/plan-tools\?pt=phone/.test(route)) await phoneMenuChecks(page, errors, theme);
+        if (/plan-tools\?only=3d/.test(route)) await buildingAloneChecks(page, errors, theme);
         if (PHONE && route.startsWith('/projects/p1/plan-tools')) await phoneChecks(page, route, errors);
         // A REFUSAL IS NOT A MOUNT. See DENIAL_PANELS.
         const denied = await page.evaluate((panels) => {
@@ -2741,7 +3247,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       if (errors.length) {
         failures.push({ theme, route, errors });
         console.log(`✗ [${theme}] ${route}`);
-        errors.slice(0, 4).forEach((e) => console.log(`    ${e}`));
+        errors.slice(0, 10).forEach((e) => console.log(`    ${e}`));
       } else {
         console.log(`✓ [${theme}] ${route}`);
       }
