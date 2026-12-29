@@ -182,6 +182,15 @@ def check_floor_to_floor(lv: dict, ftf: Optional[dict]) -> Dict[str, Any]:
                        + ": which is right is not decided here")}
 FLAT_OUTLINE = "flat outline at the level line - no depth printed"
 
+
+def _flat_words(s: dict) -> str:
+    """What is said of the depth of a flat outline: the beam schedule's, where the row has it (lib.plan_scheduled_beams)."""
+    at = s.get("attrs") or {}
+    if at.get("schedule") and at.get("depth_in"):
+        return f"flat outline at the level line - {float(at['depth_in']):g} in deep by the {at['schedule']}, how high it hangs is not drawn"
+    return FLAT_OUTLINE
+
+
 #: A STAIR SHAFT is drawn only when the stored rows prove it (see stair_shafts). Two floors' readings of
 #: one stair agree when they sit within this many inches of each other on the registered plans: the
 #: tolerance plan_clash uses for "two floors agree where one stack stands" (AGREE_IN), itself
@@ -1307,7 +1316,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             if not _is_convex(poly):
                 refused.add(kind, _rid(s), _sheet_of(s), level, "the outline is not convex", kind)
                 continue
-            z0, z1, hs = li["bottom"], None, FLAT_OUTLINE
+            z0, z1, hs = li["bottom"], None, _flat_words(s)
             shapes = [("flat", poly)]
         elements.append({"row": s, "kind": kind, "shapes": shapes, "z0": z0, "z1": z1,
                          "level": level, "sheet": _sheet_of(s), "status": s.get("placement"),
@@ -2033,8 +2042,8 @@ def _heights_basis(lv: dict, printed_in, wall_h, ftf=None) -> str:
     if not ftf:
         s += ("Posts, shear walls, braced frames, bearing walls and stacks are also drawn level to level, "
               "height not confirmed. ")
-    s += ("Beams, headers, joist bays, hold-down zones and area labels have no printed "
-          "depth: flat outlines at the level line.")
+    s += ("Beams, headers, joist bays, hold-down zones and area labels are flat outlines at "
+          "the level line: how high they hang is not printed.")
     return s
 
 
