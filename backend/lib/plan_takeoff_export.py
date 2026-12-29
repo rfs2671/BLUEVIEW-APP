@@ -1404,7 +1404,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
     `tags_counted_from_plans`, lib.plan_plan_tags): tags holding a WIDTH, and marks on a set with no readable
     schedule of their kind. A line per tag per plan sheet. No building figure: a sheet may serve several floors.
     A count that is not settled is a refused line saying how many tags and why."""
-    mine = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
+    from lib import plan_drawn_widths as pdw
+    mine = [dict(h, detail=pdw.told(h)) if h.get("class") in pdw.CLASSES else h
+            for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
     # a bare number the schedule lists is told door by door there: the pass's own word that it cannot be told is dropped
     told = {(ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL, str(h.get("family")), S._type_name(str(h.get("subject"))))
             for h in mine if h.get("class") == "number"}
