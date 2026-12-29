@@ -490,7 +490,7 @@ class OffWatch:
     (they are kept in this server's memory), and a word to the operators when nobody reads."""
 
     def __init__(self, s):
-        self.s, self.since, self.alone = s, _now(), None
+        self.s, self.since, self.alone, self.made = s, _now(), None, {}
 
     async def look(self) -> None:
         s, db = self.s, self.s.db
@@ -499,11 +499,14 @@ class OffWatch:
             if got.matched_count:
                 await s._mail_plan_alert(row["_id"], row.get("step") or "", row.get("project_id"), row.get("error_type"))
         await self._anybody_there()
-        until = _now()
+        # looked back a little further than the last time: the clocks of two servers are not the same to the second
         done = await db["plan_run_queue"].find(
-            {"kind": "read", "status": "done", "finished_at": {"$gt": self.since, "$lte": until}}).to_list(50)
-        self.since = until
+            {"kind": "read", "status": "done", "finished_at": {"$gte": self.since - timedelta(minutes=2)}}).to_list(50)
+        self.since, made = _now(), self.made
+        self.made = {j["_id"]: j["finished_at"] for j in done}
         for job in done:
+            if made.get(job["_id"]) == job["finished_at"]:
+                continue
             await s._warm_takeoff_summary(job["project_id"])
             await s._warm_model3d(job["project_id"])
 
