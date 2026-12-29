@@ -1025,18 +1025,23 @@ def _other_rows(base, marks, risers, untold, every, read, missing) -> List[Dict[
 def _ask(lc, levels: Sequence[str], m: str) -> List[Dict[str, Any]]:
     """Where the tags of a count nothing confirms are, plan by plan, so that a person can be shown them
     (lib.plan_count_questions): [{the page, "levels", "boxes"}], or [] where one picture is not one floor's count: a floor
-    drawn more than once, or a sheet with several drawings that print the tag."""
+    drawn more than once, or a sheet with several drawings (a person asked about "this plan" would look at all of them)."""
     got: Dict[int, Dict[str, Any]] = {}
+    where = lambda d: (d["page"].get("file_id"), d["page"].get("page_number"))  # noqa: E731
+    on: Dict[tuple, set] = defaultdict(set)
+    for per in lc.values():
+        for c in per.values():
+            for d in c["drawings"]:
+                on[where(d)].add(id(d))
     for lv in levels:
         ds = lc[lv][m]["drawings"]
-        if len(ds) != 1:
+        if len(ds) != 1 or len(on[where(ds[0])]) != 1:
             return []
         d = ds[0]
         e = got.setdefault(id(d), {**_cite(d["page"]), "file_hash": d["page"].get("file_hash"), "sheet_title": d["page"].get("sheet_title"),
                                    "levels": [], "boxes": [[round(v, 1) for v in t["box"]] for t in d["tags"] if t["mark"] == m]})
         e["levels"].append(lv)
-    pages = [(e["file_id"], e["page_number"]) for e in got.values()]
-    return list(got.values()) if len(set(pages)) == len(pages) else []
+    return list(got.values())
 
 
 def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> List[Dict[str, Any]]:

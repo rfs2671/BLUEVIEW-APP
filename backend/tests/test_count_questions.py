@@ -335,6 +335,23 @@ class Plumbing(unittest.TestCase):
         self.assertEqual(len(flag), 1)
         self.assertIn("the architect's plans print 2 KITCHEN labels on floor 1", flag[0])
 
+    def test_a_sheet_with_several_plans_is_not_asked_about_and_says_so(self):
+        page = {**P.pagedict("P-301.00", "PLUMBING FLOOR PLANS", 1), "file_hash": "p" * 32}
+        rows = P._pf().run_track("filed", [page], lambda p: P.plan([("PLUMBING 1ST FLOOR PLAN", 1500, {"KS": 3}, 300),
+                                                                    ("PLUMBING 2ND FLOOR PLAN", 700, {"KS": 4}, 300)]))
+        for r in rows:
+            r["project_id"] = PID
+        m = nq.questions(nq.plumbing_items(rows, {}), PID)
+        self.assertEqual(m["units"], [])
+        tk = nq.apply(X.build([], plumbing_rows=rows), m, {})
+        self.assertTrue(all("Not asked: one sheet shows several plans" in l.reason for l in tk.refused if l.tag == "KS"))
+        self.assertTrue(any(l.tag == "KS" for l in tk.refused))
+        recs = world("7")
+        for r in recs:
+            if r.get("sheet_number") == "M-100.00":
+                r["sheet_title"] = "FIRST FLOOR & SECOND FLOOR HVAC PLANS"
+        self.assertEqual(model(recs)["units"], [])
+
     def test_a_reading_from_before_holds_no_places_and_asks_nothing(self):
         rows = self.rows()
         for r in rows:

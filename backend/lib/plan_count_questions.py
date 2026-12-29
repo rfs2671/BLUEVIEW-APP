@@ -107,6 +107,8 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                         p["boxes"].append(r["bbox"])
                     else:
                         p["lost"] = True                 # a counted place nobody can be shown
+                    if not S.typical_levels(r) and len(_title_floors(r.get("sheet_title"))) > 1:
+                        p["mixed"] = True                # several floors' plans on one sheet: which floor a new ring is on is not known
                     if not p["levels"]:
                         k = S._row_floor(r)
                         many = S.typical_levels(r)
@@ -126,8 +128,8 @@ def plumbing_items(rows: Sequence[Dict[str, Any]], sources: Dict[str, dict]) -> 
     out: Dict[tuple, Dict[str, Any]] = {}
     for r in rows:
         ev = r.get("evidence") if isinstance(r.get("evidence"), dict) else {}
-        if r.get("status") != "refused" or not ev.get("ask"):
-            continue
+        if r.get("status") != "refused" or not isinstance(ev.get("ask"), list):
+            continue                                      # (a reading from before the places were kept has no "ask")
         t = r.get("track")
         place = next((p for p in r.get("places") or [] if isinstance(p, dict)), {})
         label = (sources.get(str(place.get("file_id") or "")) or {}).get("set_name") or r.get("track_label") or (
@@ -138,6 +140,8 @@ def plumbing_items(rows: Sequence[Dict[str, Any]], sources: Dict[str, dict]) -> 
             "noun": re.sub(r"\s*\(.*\)$", "", said).lower() or str(r["mark"]), "found": 0, "says": None, "base": "", "against": "",
             "pages": [], "scope": str(r.get("scope") or "building"), "whys": []})
         it["whys"].append(str(r.get("refused") or ""))
+        if not ev["ask"]:
+            it["mixed"] = True
         if ev.get("against"):
             it["against"] = "; ".join(x for x in (it["against"], str(ev["against"])) if x)
         for a in ev["ask"]:
@@ -177,6 +181,9 @@ def questions(items: Sequence[Dict[str, Any]], project_id: Any = "") -> Dict[str
         for it in sorted(per[track], key=lambda i: (-i["found"], i["mark"], i["item"])):
             pages = sorted(it["pages"], key=lambda p: (str(p.get("sheet_number")), p.get("page_number") or 0))
             it["pages"] = pages
+            if it.get("mixed") or any(p.get("mixed") for p in pages):
+                it["why_not"] = "Not asked: one sheet shows several plans, or one floor is drawn more than once. Count it by hand"
+                continue
             if any(p.get("gone") for p in pages):
                 it["why_not"] = "Not asked: the app looks at the newest drawings first. Read the drawings again"
                 continue
@@ -438,7 +445,7 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
                 if n:
                     new.append(Line(it["trade"], it["item"], it["mark"], FLOOR, lv, float(n), "ea", it["set_label"], str(p.get("sheet_number") or ""),
                                     f"{p.get('sheet_number')}: {p.get('file_name') or ''} p{p.get('page_number')}", by, ""))
-        whole = len(done) == len(it["pages"])
+        whole = bool(done) and len(done) == len(it["pages"])          # (a mark with no plan to show is never settled)
         lines = [ln for ln in lines if not (mine(ln) and any(_same_level(ln.level, x.level) for x in new))] + new
         total = sum(n * len(p["levels"]) for p, _u, n, _a in done)
         on = _and([lv for p, _u, _n, _a in done for lv in p["levels"]])
