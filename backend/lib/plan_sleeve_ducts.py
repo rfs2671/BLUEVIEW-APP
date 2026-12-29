@@ -8,7 +8,8 @@ Which slab a duct goes through:
   - the plan of floor N says it goes DN: slab N;
   - the plan of the floor below says it goes UP, and plan N draws it at the same place, with a note of its own or with none: slab N;
   - the plan of the floor below says UP and plan N draws nothing there: a person is asked;
-  - it only starts here (UP): not this slab.
+  - it only starts here (UP): not this slab;
+  - a sprinkler or standpipe riser says UP/DN on the lowest floor of the set: the words are the riser's own on every floor, and nothing is under this one. No hole, and it is said.
 A register, a damper or a unit has no size with a direction and is never a hole. A duct inside an opening the framing plan draws has its hole there already.
 A size is the one printed for the way the duct crosses the slab; where the two plans print two sizes, it is to confirm.
 
@@ -645,6 +646,10 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
                            + (f"it {where(m, q)} and says {_ways(q.says)}" if q else "a riser mark at the same place, without a note"), "sh": sh, "doubt": []})
             else:
                 query(m, m.at, f"{m.sheet} calls it a riser (\"{m.note}\") and does not say UP or DN", f", and {f'the {trade} plan of the floor below draws ' + _there(T, (b, trade), lows, (m.at[0] + sh['dx'], m.at[1] + sh['dy']), ppi, sh) if low_used and sh else f'no {trade} plan of the floor below could be used'}", m, q, sh)
+        elif trade == SPRINKLER and i == 0 and q is None and D.UP in m.says and D.DOWN in m.says:
+            out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)} here, and {P.the_floor(f)} is the lowest floor this set draws. A sprinkler plan prints the same UP/DN at a riser on every floor, and no floor under this one is "
+                "drawn that the pipe could go down to: no hole is drawn in this slab. If the pipe does go under it, the sprinkler contractor says where")
+            continue
         elif D.DOWN in m.says:
             text = f"{m.sheet} says {_ways(m.says)}" + (f", and {q.sheet}, the floor below, draws it {where(m, q)} and says {_ways(q.says)}" if q else "")
             go.append({"m": m, "q": q, "at": m.at, "basis": "both_floors" if q else "up_dn_note", "text": text, "sh": sh,
