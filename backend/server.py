@@ -3243,6 +3243,7 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
         "bbl": None,
         "track_dob_status": False,
         "normalized_address": None,
+        "reached": False,           # did the city's list answer at all (an empty answer is an answer)
     }
     if not address or len(address.strip()) < 5:
         return result
@@ -3267,6 +3268,7 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
 
                 data = resp.json()
                 features = data.get("features", [])
+                result["reached"] = True
                 if not features:
                     logger.info(f"GeoSearch: no features for '{address}' via {endpoint}")
                     continue
@@ -17949,10 +17951,20 @@ async def _project_for_address(project_id: str, admin: dict) -> dict:
     return project
 
 
+async def _look_up_address(typed: str) -> dict:
+    """The city's answer, or a refusal: a list that cannot be reached is no answer, and never empties a building number."""
+    found = await fetch_nyc_bin_from_address(typed)
+    if found.get("reached") is False:
+        raise HTTPException(status_code=503, detail="The city's address list cannot be reached right now. Nothing was changed. Try again in a few minutes.")
+    return found
+
+
 async def _change_project_address(project_id: str, typed: str, admin: dict, seen: Optional[dict] = None) -> dict:
     """The address, and the building number and lot looked up for it, in one write; what was kept for another building is put away."""
     project, typed = await _project_for_address(project_id, admin), " ".join(str(typed).split())
-    found = await fetch_nyc_bin_from_address(typed)
+    if seen is None and job_address.as_it_stands(project, typed):
+        return project                  # a save of the whole project sends the address along: nothing was corrected
+    found = await _look_up_address(typed)
     now_shown = job_address.shown(project, typed, found)
     if seen is not None and any((seen.get(k) or None) != (now_shown[k] or None) for k in ("address", "nyc_bin", "bbl")):
         raise HTTPException(status_code=409, detail="The city's list gives another answer now. Look at it once more.")
@@ -17974,7 +17986,7 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
 async def look_up_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
     """What a new address would bring: the address as the city writes it, its building number and lot. Nothing is saved."""
     project, typed = await _project_for_address(project_id, admin), " ".join(body.address.split())
-    return job_address.shown(project, typed, await fetch_nyc_bin_from_address(typed))
+    return job_address.shown(project, typed, await _look_up_address(typed))
 
 
 @api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_access)])

@@ -124,6 +124,34 @@ class TheAddress(unittest.TestCase):
         self.assertEqual((r.status_code, w.project()["address"], w.project()["nyc_bin"]), (200, EAST["normalized_address"], "2000002"))
         self.assertEqual(w.kept("dob_logs"), {f"former:1:{w.pid}": "former:co"})
 
+    def test_a_save_that_sends_the_same_address_along_touches_nothing(self):
+        for found in (EAST, NONE, {**NONE, "reached": False}):
+            w = World()
+            w.found = found
+            w.project().pop("last_dob_sync_at")
+            before = {k: w.project().get(k) for k in ("address", "location", "nyc_bin", "bbl", "additional_bins", "address_history")}
+            self.assertEqual(w.ask("PUT", "", json={"address": " " + WEST["normalized_address"].lower()}).status_code, 200)
+            self.assertEqual({k: w.project().get(k) for k in before}, before)
+            self.assertEqual((w.asked, w.kept("dob_logs")), ([], {w.pid: "co"}))
+
+    def test_a_list_that_cannot_be_reached_changes_nothing_and_says_so(self):
+        w = World()
+        w.found = {**NONE, "reached": False}
+        seen = {"address": "900 East 299 St", "nyc_bin": None, "bbl": None}
+        for how in (("POST", "/address/look-up", {"address": "900 East 299 St"}), ("PUT", "/address", {"address": "900 East 299 St", "seen": seen}),
+                    ("PUT", "", {"address": "900 East 299 St"})):
+            r = w.ask(how[0], how[1], json=how[2])
+            self.assertEqual(r.status_code, 503)
+            self.assertIn("Nothing was changed", r.json()["detail"])
+        self.assertEqual((w.project()["address"], w.project()["nyc_bin"], w.kept("dob_logs")), (WEST["normalized_address"], "1000001", {w.pid: "co"}))
+
+    def test_the_same_lot_without_a_number_keeps_the_number_and_the_records(self):
+        w = World()
+        w.found = {**WEST, "nyc_bin": None, "normalized_address": "900 W 299 STREET, New York, NY, USA"}
+        got, r = self.save(w, "900 W 299 St")
+        self.assertEqual((r.status_code, got["same_building"], got["nyc_bin"]), (200, True, "1000001"))
+        self.assertEqual((w.project()["nyc_bin"], w.kept("dob_logs")), ("1000001", {w.pid: "co"}))
+
     def test_who_may(self):
         w = World()
         for method, path in (("POST", "/address/look-up"), ("PUT", "/address")):

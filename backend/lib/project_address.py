@@ -65,10 +65,22 @@ def _kind(street: str) -> Tuple[str, str]:
     return (name, last) if name and last in dot_sync._SUFFIX.values() else (street, "")
 
 
+def as_it_stands(project: dict, typed: Any) -> bool:
+    """The address typed is the one the project has, letter for letter (capitals and spaces aside)."""
+    plain = lambda v: " ".join(str(v or "").split()).upper()      # noqa: E731
+    return bool(plain(typed)) and plain(typed) == plain(project.get("address") or project.get("location"))
+
+
+def number_of(project: dict, found: dict) -> Optional[str]:
+    """The building number to keep: the city's, or the project's own when the city names the same lot and gives no number for it."""
+    lot = project.get("bbl") or project.get("nyc_bbl")
+    return found.get("nyc_bin") or (project.get("nyc_bin") if lot and lot == found.get("bbl") else None) or None
+
+
 def shown(project: dict, typed: str, found: dict) -> dict:
     """What the look-up found, for a person to look at before anything is saved."""
     address = found.get("normalized_address") or typed
-    return {"typed": typed, "address": address, "nyc_bin": found.get("nyc_bin"), "bbl": found.get("bbl"),
+    return {"typed": typed, "address": address, "nyc_bin": number_of(project, found), "bbl": found.get("bbl"),
             "known": bool(found.get("normalized_address")), "differs": bool(found.get("normalized_address")) and differs(typed, address),
             "same_building": same_building(project, address, found),
             "now": {"address": project.get("address") or project.get("location") or "", "nyc_bin": project.get("nyc_bin"),
@@ -77,7 +89,7 @@ def shown(project: dict, typed: str, found: dict) -> dict:
 
 def same_building(project: dict, address: str, found: dict) -> bool:
     """Only another way to write it: the same building number, or none known on either side and the same number and street."""
-    was, now = project.get("nyc_bin") or None, found.get("nyc_bin") or None
+    was, now = project.get("nyc_bin") or None, number_of(project, found)
     if was or now:
         return was == now
     a, b = key_of(project.get("address")), key_of(address)
@@ -89,7 +101,7 @@ def change(project: dict, address: str, found: dict, by: str, now: datetime) -> 
     same = same_building(project, address, found)
     old = {k: project[k] for k in ("address", "location", *_LOOKED_UP) if project.get(k) is not None}
     past = [h for h in project.get("address_history") or [] if isinstance(h, dict)]
-    put = {"address": address, "nyc_bin": found.get("nyc_bin") or None, "bbl": found.get("bbl") or None,
+    put = {"address": address, "nyc_bin": number_of(project, found), "bbl": found.get("bbl") or None,
            "bbl_source": "address_lookup_at_change" if found.get("bbl") else None, "bbl_last_synced": now if found.get("bbl") else None, "updated_at": now}
     if project.get("location"):
         put["location"] = address                   # shown before the address on a phone
