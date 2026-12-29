@@ -1965,13 +1965,17 @@ def not_rooms_words(n: int) -> str:
     if not n:
         return ""
     return (f". {n} more printed figure{' is' if n == 1 else 's are'} not {'a room of its' if n == 1 else 'rooms of their'} own (a number in a "
-            f"calculation, a limit or a line of text, a whole apartment or floor, or a room printed again) and {'is' if n == 1 else 'are'} listed, not counted")
+            f"calculation, a limit or a line of text, a whole apartment or floor, a roof, or a room printed again) and {'is' if n == 1 else 'are'} listed, not counted")
 
 
 #: a printed figure whose own words say what else it is (lib.plan_areas.LEFT_WHOLE, LEFT_CALC, LEFT_LIMIT). A figure in a line of
 #: text, one printed again and one a person spoke about are not here: they stay in the list of what is left out.
 _FIGURE_OF_SOMETHING_ELSE = re.compile(r"^(?:sheet \S+: )?[\d.,]+ SF is (?:the \w+ area printed for an apartment or a floor, not for one room$|"
-                                       r"a number in a calculation \(|a limit the drawing sets \()")
+                                       r"a number in a calculation \(|a limit the drawing sets \(|"
+                                       r"printed under \".*\": (?:the roof|a section of the code), which is no room$)|"
+                                       # a note that says the limit right before the figure: "NO AREAS EXCEEDING 50000 SF IN FLOOR AREA"
+                                       r"^(?:sheet \S+: )?[\d.,]+ SF stands in a line of text \(\"(?:[^\"]*\s)?(?:EXCEED(?:ING|S)?|MAX(?:IMUM|\.)?(?: OF)?|MIN(?:IMUM|\.)?(?: OF)?|"
+                                       r"(?:LESS|MORE|GREATER|LARGER|SMALLER) THAN|AT LEAST|UP TO) [\d.,]+ SF\b", re.I)
 
 
 def something_else(n: "NotChecked") -> bool:

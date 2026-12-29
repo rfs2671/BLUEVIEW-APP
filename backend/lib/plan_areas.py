@@ -448,8 +448,11 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
 
     `sheet_levels` / `set_levels` / `left_out`: table_for_floors."""
     boxes = out_of_brackets(page.directed_word_boxes if word_boxes is None else word_boxes)
+    from lib import plan_closets as _closets, plan_room_names as _names
     out = []
     table = cells = light_air_rows(boxes)
+    for t in cells:
+        t.name = _closets.one_name(t.name)
     if sheet_levels and set_levels:
         # a line left out is still a TABLE's cell (never a plan label below)
         table, left = table_for_floors(cells, sheet_levels, set_levels)
@@ -472,6 +475,8 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
     at = {(round(p.box[0]), round(p.box[1])) for p in named + left_ps}
     attached = [p for p in printed_room_labels(boxes, left_ps) if (round(p.box[0]), round(p.box[1])) not in at]
     rooms, again = once_each(named + attached, boxes)
+    for p in rooms:
+        p.name = _closets.one_name(p.name)
     left_ps = [p for p in left_ps if not in_table(p) and _is_said(p)] + again
     unread += [p for p in rooms if p.unread]
     rooms = [p for p in rooms if not p.unread]
@@ -481,7 +486,7 @@ def stated_only(page, why: str, word_boxes: Optional[Sequence[tuple]] = None, *,
     from lib import plan_enclosed_names as _round
     unread, spaces = _round.settle(page, boxes, unread)
     left_ps = left_ps + spaces
-    from lib import plan_closets as _closets
+    rooms, unread, left_ps = _names.settle(rooms, unread, left_ps)
     rooms, unread, whose = _closets.settle(page, rooms, unread, {t.name for t in table})
     out += [unread_row(p, why) for p in unread]
     if figures is not None:
@@ -673,7 +678,8 @@ def same_figure(a: str, b: str) -> bool:
 
 
 def _plain_name(name: str) -> str:
-    return " ".join(w for w in (w.strip(".,:") for w in name.upper().split()) if w)
+    from lib.plan_closets import one_name
+    return " ".join(w for w in (w.strip(".,:") for w in one_name(name.upper()).split()) if w)
 
 
 #: this many "NAME  120 SF" lines stacked at one left edge are a list, not labels standing in their rooms
@@ -1992,6 +1998,12 @@ def figures_in_clause(clause: str, records: Sequence[Dict[str, Any]],
     return allow - drop, drop
 
 
+def _no_room_why(p: Dict[str, Any]) -> str:
+    """Why a stored figure is no room's, of a reading made before its name was known to be none ("ROOF"); ""."""
+    from lib.plan_room_names import why
+    return why(p.get("name"), p.get("printed_sf"))
+
+
 def stated_kind(r: Dict[str, Any]) -> Optional[str]:
     """How a stored area row is stated, when it is a printed figure nothing
     measured: "twice" (plan label and apartment table agree), "plan", "table",
@@ -2002,7 +2014,7 @@ def stated_kind(r: Dict[str, Any]) -> Optional[str]:
     why, sb = str(p.get("why") or ""), list(p.get("stated_by") or [])
     if p.get("scope") != ROOM or r.get("status") != REFUSED:
         return None
-    if p.get("left_out"):
+    if p.get("left_out") or _no_room_why(p):
         return "not_room"
     if p.get("name") in (NOT_WHOLE, NO_NAME):
         return "unread"
@@ -2036,7 +2048,7 @@ def stated_text(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     fig = _figure(p.get("printed_sf"))
     sv = p.get("stated_values") or {}
     if kind == "not_room":
-        why = str(p.get("why") or "")
+        why = str(p.get("why") or "") if p.get("left_out") else _no_room_why(p)
         return {"kind": kind, "figure": float(fig) if fig else None, "sentence": f"Not counted as a room: {why}.", "detail": ""}
     if kind == "unread" and p.get("name") == NO_NAME:
         s = f"Not stated: {str(p.get('why') or '').split(';')[0].split(' [')[0]}. Not counted, not measured."

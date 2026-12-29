@@ -56,6 +56,16 @@ def is_closet(name: str) -> bool:
     return bool(ws) and all(w in CLOSET_WORDS for w in ws)
 
 
+def one_name(name: str) -> str:
+    """A closet by one name however it is printed: "CL.", "CLO" and "CLOSET #2" are CLOSET, CLOSET and CLOSET #2; "WALK-IN CLOSET" and
+    "W.I.C." are WIC. So a label and a list or a table that print it differently are one closet. Any other name as it is."""
+    if not is_closet(name):
+        return name
+    s = str(name).upper()
+    n = next((w.strip("(),:.") for w in s.split() if any(c.isdigit() for c in w)), "")
+    return ("WIC" if re.search(r"WALK|\bW\.?I\.?C\b", s) else "CLOSET") + (f" {n}" if n else "")
+
+
 def _doorway(o: Dict[str, Any], ppi: float) -> Optional[tuple]:
     """(one end of the doorway, the other, the way it opens, how far the open leaves reach), or None when any of it is not certain:
     the doorway is the line between a pair's two hinges, or the one gap in the wall a single door's hinge stands at; every leaf stands
