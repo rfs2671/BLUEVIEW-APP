@@ -1089,15 +1089,19 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
 
 
 def _level_words(levels) -> str:
-    """"floors 2 to 4", "floor 1 and cellar", ... : every floor named, in order."""
+    """"floors 2 to 4", "the cellar, floor 1 and the roof", ... : every floor named, in the order of the building from the
+    ground up. The levels come out of sets, so the order they arrive in says nothing and differs from run to run."""
+    from lib import plan_floor_order as _fo
+    rank = lambda x: 950.0 if "penthouse" in x.lower() else _fo.rank(x)      # noqa: E731  (under the roof)
     nums = sorted({int(x) for x in levels if str(x).isdigit()})
-    named = list(dict.fromkeys(str(x) for x in levels if not str(x).isdigit()))
-    parts = []
+    named = sorted({str(x) for x in levels if not str(x).isdigit()}, key=lambda x: (rank(x), x))
+    say = lambda x: x if len(x) > 20 else f"the {x.lower()}"                 # noqa: E731
+    parts = [say(x) for x in named if rank(x) < 1]
     if nums:
         run = len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1))
         parts.append(f"floors {nums[0]} to {nums[-1]}" if run else
                      ("floor " if len(nums) == 1 else "floors ") + ", ".join(str(n) for n in nums))
-    parts += [x if len(x) > 20 else f"the {x.lower()}" for x in named]
+    parts += [say(x) for x in named if rank(x) >= 1]
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
