@@ -2419,9 +2419,15 @@ def group_same_place(items: List[dict]) -> List[dict]:
 SHOWN_FIRST = 12
 
 
+def _beside(i: dict) -> bool:
+    """Drawn beside the concrete with a gap, and nothing else at the place: after everything that is drawn in it, or drawn two ways."""
+    from lib import plan_clash_list as L
+    return L.sort_of(i) == "beside"
+
+
 def _item_order(i: dict) -> Tuple:
     fl = i.get("floors") or [str(i.get("floor"))]
-    return ({STATUS_WITHIN: 1, STATUS_DIFF: 2}.get(i.get("status"), 0), i.get("rank", 1),
+    return ({STATUS_WITHIN: 1, STATUS_DIFF: 2}.get(i.get("status"), 0) if not _beside(i) else 3, i.get("rank", 1),
             0 if i.get("sort") == "moved" else 1,                  # where a column stands comes before what size it is
             -round(float(i.get("off_in") or 0)) if i.get("status") == STATUS_DIFF else 0,          # and the larger difference before the smaller
             min((int(f) if str(f).isdigit() else 99) for f in fl),
@@ -2440,7 +2446,7 @@ def _order_items(items: List[dict]) -> List[dict]:
         for t in dict.fromkeys(i.get("track") for i in items):
             mine = [i for i in items if i.get("track") == t]
             need = [i for i in mine if _item_order(i)[0] == 0]
-            first += need + sorted((i for i in mine if _item_order(i)[0] != 0), key=lambda i: (i.get("rank", 1),) + _item_order(i))[:max(SHOWN_FIRST - len(need), 0)]
+            first += need + sorted((i for i in mine if _item_order(i)[0] != 0), key=lambda i: (_beside(i), i.get("rank", 1)) + _item_order(i))[:max(SHOWN_FIRST - len(need), 0)]
         items = [i if any(i is f for f in first) else dict(i, more=True) for i in items]
     return sorted(items, key=_item_order)
 
@@ -2626,7 +2632,10 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     floors_ = [{k: r.get(k) for k in ("track", "floor", "level", "status", "count", "reasons", "text")} for r in floor_rows]
     # a flag that an item says in its place (a braced wall over all its floors) is not a line of its own; it stays stored and in the review queue
     said_ = {str(v) for r in rows if r.get("record_type") == "clash_more_item" for v in r.get("replaces") or []}
-    items = group_same_place([item_view(r) for r in sorted(flags + tol, key=_flag_order) if str(r.get("flag_id")) not in said_])
+    from lib import plan_clash_learn as _learn
+    items = [item_view(r) for r in sorted(flags + tol, key=_flag_order) if str(r.get("flag_id")) not in said_]
+    facts = _learn.of_concrete(items)
+    items = group_same_place(items)
     if inc:
         from lib import plan_clash_concrete as _Xh
         items += _Xh.no_hole_places(inc, floors_words)
@@ -2638,7 +2647,8 @@ def _route_payload(rows: Iterable[dict]) -> Dict[str, Any]:
     gaps_ = [i for i in pd if i["status"] == "plan_not_checked"]
     pd = [i for i in pd if i["status"] not in ("plan_note", "plan_not_checked", "plan_compared", "plan_ledger")]
     from lib import plan_clash_titles
-    items = _order_items(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN))
+    found = _learn.note_facts(plan_clash_titles.on_site_only(items + pd, rows, STATUS_FLAG, STATUS_WITHIN), facts)
+    items = _learn.note_joined(_order_items(found), found)
     from lib.plan_clash_concrete import picture_key
     for it in [p for i in items for p in (i, *(i.get("places") or ()))]:
         said = picture_key(it) if (it.get("crop") or {}).get("box") else None
@@ -2858,7 +2868,8 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str,
     ws.title = "Problems to check"
     from lib import plan_clash_answers as _A
     items = plain_items(payload)
-    said = payload.get("answers") or {}
+    from lib import plan_clash_learn as _learn
+    said = _learn.report_answers(payload)
     ids = [str(i.get("id")) for i in _places(payload.get("items") or [])]
     sets = [k for k in SET_ORDER if any(i[0] == k for i in items)]
     ws.append(["Problems to check"])
@@ -2876,6 +2887,8 @@ def _plain_sheet(ws, payload: Dict[str, Any], project_name: str, generated: str,
         ws.append(["In short", line + (f" ({SET_NAME[which_set(t)]})" if t else "")])
     if sm_.get("answered_line"):
         ws.append(["Answers", f"{sm_['answered_line']}. An answer takes no line off this list."])
+    if payload.get("usual"):
+        ws.append(["Not asked", _learn.report_line(payload["usual"])])
     for r in range(first, ws.max_row + 1):
         ws.cell(row=r, column=1).font = Font(bold=True)
     for u in (payload.get("summary") or {}).get("unread_lines") or []:
@@ -2964,7 +2977,8 @@ def xlsx_bytes(payload: Dict[str, Any], *, project_name: str = "", generated: st
     from openpyxl.styles import Font
     wb = Workbook()
     from lib import plan_clash_answers as _A
-    said, theirs = payload.get("answers") or {}, []
+    from lib import plan_clash_learn as _learn
+    said, theirs = _learn.report_answers(payload), []
     _plain_sheet(wb.active, payload, project_name, generated, theirs)
     ws = wb.create_sheet("Details - Items")
     from lib.plan_takeoff_plain import SET_NAME, which_set

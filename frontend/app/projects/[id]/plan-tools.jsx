@@ -36,6 +36,7 @@ import ClashSpot from '../../../src/components/ClashSpot';
 import ZoomPicture from '../../../src/components/ZoomPicture';
 import { AnswerBox, AnswerProgress, HatchBox, SaidStrip, ToldLine } from '../../../src/components/ProblemAnswers';
 import useProblemAnswers from '../../../src/hooks/useProblemAnswers';
+import { USUAL_LINE, apartUsual, usualWords } from '../../../src/utils/usuallyFine';
 import { CHOICES, answeredItems, isAnswered, keepSpot, nextAfter, openItems, openOrder, saidLine, spotOf, tally, toCheckWords, toldTogether } from '../../../src/utils/problemAnswers';
 import { afterWords, hatchFor, normalizeHatch } from '../../../src/utils/hatchQuestions';
 import ReadingProgress from '../../../src/components/ReadingProgress';
@@ -720,7 +721,8 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   useEffect(() => { setShown(PAGE); }, [set]);
   const { said } = answers;
   const listed = filterClash(clash.items, { track: set });
-  const everything = openItems(listed, said);           // an answered place is under "Answered", lower down
+  // an answered place is under "Answered", lower down; the ones people always said are fine are one closed line at the end
+  const { items: everything, line: usualLine } = apartUsual(openItems(listed, said), clash.usual, at && at.line !== USUAL_LINE && !at.usual ? at.id : null);
   const mine = firstPlaces(everything, all);
   // The list opens by itself with the page. The rows a phone can see come first, the rest of this page a few at a time
   // right after, so the screen answers a tap while they are being drawn.
@@ -765,11 +767,12 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   }).join(' '), []);
   const order = [...openOrder(byFloor.flatMap((g) => g.items)), ...openOrder(everything.filter((i) => !mine.includes(i))), ...openHatch.map((q) => ({ id: q.id, line: q.id })), ...[true, false].flatMap((x) => openUnread.filter((p) => p.crosses === x && p.shown && !isAnswered(said, p))).map((p) => ({ id: p.id, line: p.id }))];
   const first = order[0] || null;
-  const lineOf = (id) => everything.find((i) => i.id === id);
+  const apart = openOrder(usualLine ? [usualLine] : []);   // never opened by itself: a person opens it
+  const lineOf = (id) => everything.find((i) => i.id === id) || (usualLine && (id === usualLine.id || id === USUAL_LINE) ? usualLine : undefined);
   const spotAt = (o) => { const i = o && lineOf(o.line); return o ? (i && i.places && i.places.length ? { line: o.line, id: null, places: false } : { line: o.line, id: o.id, places: false }) : null; };
   // On a laptop the first one is open; on a phone the button over the list opens it, or a tap on any line.
   const wanted = at === undefined ? (phone ? null : spotAt(first)) : at;
-  const cur = wanted && (lineOf(wanted.line) || [...openHatch, ...openUnread].some((p) => p.id === wanted.line)) ? wanted : null;
+  const cur = wanted && (lineOf(wanted.line) || [...openHatch, ...openUnread].some((p) => p.id === wanted.line)) ? { ...wanted, line: (lineOf(wanted.line) || { id: wanted.line }).id } : null;
   const [last, setLast] = useState(null);                 // what was just answered: { items, answer, words, back, still, key }
   const [seen, setSeen] = useState(null);                 // the place open under "Answered"
   const answeredRef = useRef(null);
@@ -789,7 +792,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   const inGroup = (o) => { const i = o && lineOf(o.line); const g = i ? byFloor.find((x) => x.items.some((y) => y.id === i.id)) : null; return g ? groupKey(g) : o ? 'unread' : null; };
   const goTo = (o, more = {}) => {
     const k = inGroup(o);
-    if (o && !mine.some((i) => i.id === o.line) && lineOf(o.line)) { put({ all: true, at: spotAt(o), ...more }); setShown(everything.length); } else {
+    if (o && !mine.some((i) => i.id === o.line) && lineOf(o.line) && lineOf(o.line) !== usualLine) { put({ all: true, at: spotAt(o), ...more }); setShown(everything.length); } else {
       const n = o ? mine.findIndex((i) => i.id === o.line) : -1;
       if (n >= shown) setShown(mine.length);
       setSpot((s) => ({ ...s, at: spotAt(o), ...more, groups: k ? { ...(s.groups || {}), [k]: true } : s.groups }));
@@ -800,7 +803,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     setLast(null);
     setSpot((s) => {
       const isOpen = latest.current.cur && latest.current.cur.line === item.id;
-      return { ...s, at: isOpen ? null : { line: item.id, id: item.places && item.places.length ? null : item.id, places: false } };
+      return { ...s, at: isOpen ? null : { line: item.id, id: item.places && item.places.length ? null : item.id, places: false, usual: item.usual } };
     });
   }, []);
   const openPlace = useCallback((line, place, places) => {
@@ -809,20 +812,21 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     setSpot((s) => ({ ...s, at: { line: line.id, id: place ? place.id : null, places } }));
   }, []);
   const latest = useRef({});
-  latest.current = { cur, order, said, goTo, answers, spotAt };
+  latest.current = { cur, order, apart, said, goTo, answers, spotAt };
   const ask = useMemo(() => (canSay ? {
     said,
     say: (items, answer) => {
       if (Date.now() < lock.current) return;
       const l = latest.current;
       const ids = items.map((i) => i.id);
-      const open = ids.some((id) => l.order.some((o) => o.id === id));
+      const below = ids.some((id) => l.apart.some((o) => o.id === id));
+      const open = below || ids.some((id) => l.order.some((o) => o.id === id));
       l.answers.say(items, { answer });
       if (!open) return;                                   // a changed answer, or a line that stays where it is
       holdStill();
       setLast({ key: `${ids[0]}:${Date.now()}`, items, answer, words: ((items[0].choices || CHOICES).find((c) => c.key === answer) || {}).label, after: items[0].hatch ? afterWords(answer) : '', back: Object.fromEntries(ids.map((id) => [id, l.said[id]])),
         still: answer === 'not_a_problem' && items.some((i) => i.engineer !== false) });
-      const next = nextAfter(l.order, ids);
+      const next = (below && nextAfter(l.apart, ids)) || nextAfter(l.order, ids);
       const same = next && l.cur && l.cur.places && next.line === l.cur.line;
       l.goTo(next, same ? { at: { line: next.line, id: next.id, places: true } } : {});
       bring(boxRef);
@@ -835,7 +839,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     holdStill();
     answers.say(last.items, { undo: true, back: last.back });
     const p = last.items[0];
-    const line = listed.find((i) => i.places && i.places.some((x) => x.id === p.id));
+    const line = clash.usual.some((g) => g.ids.includes(p.id)) ? { id: USUAL_LINE } : listed.find((i) => i.places && i.places.some((x) => x.id === p.id));
     setSpot((s) => ({ ...s, at: line ? { line: line.id, id: last.items.length > 1 ? null : p.id, places: last.items.length === 1 } : { line: p.id, id: p.id, places: false } }));
     setLast(null);
     bring(boxRef);
@@ -844,7 +848,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
     answers.hear(t.id);
     setLast(null);
     if (said[t.id] && said[t.id].answer) { setSeen(t.id); put({ groups: { ...opened, answered: true } }); bring(answeredRef); return; }
-    const o = order.find((x) => x.id === t.id);
+    const o = [...order, ...apart].find((x) => x.id === t.id);
     if (o) { const line = lineOf(o.line); setSpot((s) => ({ ...s, at: line && line.places && line.places.length ? { line: o.line, id: o.id, places: true } : spotAt(o), groups: { ...(s.groups || {}), [inGroup(o)]: true } })); bring(boxRef); }
   };
   const known = (id) => [...everyPlace(listed), ...byHatch.lines, ...unread.places, ...disagree].some((i) => i.id === id);
@@ -931,6 +935,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
         <AnswerProgress tally={count} waiting={answers.waiting} trouble={answers.trouble} unread={answers.unread} more={!!first}
                         onNext={!cur && first ? () => { if (!locked()) { holdStill(); setLast(null); goTo(first); bring(boxRef); } } : null} />
       ) : null}
+      {usualLine ? <Text style={[styles.small, { color: colors.text.primary }]}>{usualWords(usualLine)}</Text> : null}
       {!cur ? strip : null}
       {phone ? byFloor.map((g) => (
         <Collapsible key={groupKey(g)} title={floorCount(g)} colors={colors} isOpen={!isShut(groupKey(g), byFloor.length === 1 || holdsAt(g))} onToggle={() => flip(groupKey(g), byFloor.length === 1 || holdsAt(g))}>
@@ -984,6 +989,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
           ))}
         </Collapsible>
       ) : null}
+      {usualLine ? <View><Rule colors={colors} />{row(usualLine)}</View> : null}
       {done.length || old.length ? (
         <View ref={answeredRef}>
           <Collapsible title={`Answered (${count.answered})`} colors={colors} isOpen={!isShut('answered', false)} onToggle={() => flip('answered', false)}>
