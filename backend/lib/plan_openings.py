@@ -81,6 +81,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_emit as emit
 from lib import plan_layer_words as plw
+from lib import plan_picture_tags
 from lib import plan_schedule_marks as psm
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
@@ -1125,7 +1126,7 @@ def prove_marks(fams: Dict[str, Dict[str, Any]], plans: Sequence[Any], legends: 
             elif t in printed:
                 unproven.append((t, "it is printed on a plan as text, in no tag that could be read"))
             else:
-                unproven.append((t, "no plan prints it in a tag symbol" + (
+                unproven.append((t, plan_picture_tags.unread_mark(layerless, t) or "no plan prints it in a tag symbol" + (
                     f" (OCR read {ocr_read} tag labels on the plans and left {ocr_unread} unread; "
                     f"none of them is {t})" if ocr_ran else
                     f" ({empty} tag-shaped outlines on the plans hold no text in the PDF's text "

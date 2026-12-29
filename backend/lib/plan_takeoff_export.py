@@ -1112,6 +1112,7 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     from lib import plan_spot_questions as _Q
     from lib import plan_schedule_exact as _pse
     from lib import plan_door_ledger as _pdl
+    from lib import plan_picture_tags as _ppic
     for t, book in ob.tracks.items():
         label = ob.labels.get(t) or S._FILED_LABEL
         mine = [h for h in records if h.get("record_type") == "set_health"
@@ -1176,7 +1177,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 shown = S._type_name(tag)
                 pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
                                for h in records)
-                words = _not_found_words(shown, noun, _level_words(missing), pictured)
+                words = _not_found_words(shown, noun, _level_words(missing) + _ppic.floors_note(
+                    missing, {lv: sh for lvs, sh in floors.values() for lv in lvs}, mine, _level_words), pictured)
                 if seen:
                     words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
                 counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name
