@@ -254,7 +254,7 @@ class Build(unittest.TestCase):
             self.assertEqual(c["drawn"] + c["refused"], c["rows"])
         js, _b = M.read_glb(m["glb"])
         self.assertEqual(len(M.element_nodes(js)), len(m["elements"]))
-        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"])
+        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"] + m["counts"].get("floor slab", 0))
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
 
     def test_nodes_carry_kind_sheet_level_status(self):
@@ -314,8 +314,10 @@ class Build(unittest.TestCase):
         m = build(mutate=sized)
         e = [x for x in m["elements"] if x["kind"] == "beam"]
         self.assertEqual(len(e), 1)
-        self.assertIsNone(e[0]["z_top_ft"])                  # how high it hangs is not drawn: still an outline
-        self.assertIn("24 in deep by the beam schedule", e[0]["height_status"])
+        self.assertAlmostEqual(e[0]["z_bottom_ft"], 112.5 - 2.0)         # that deep under the line of the floor it carries
+        self.assertLess(e[0]["z_top_ft"], 112.5)
+        self.assertIn("24 in deep as the beam schedule prints it", e[0]["height_status"])
+        self.assertIn("height not confirmed", e[0]["height_status"])
         self.assertNotIn("no depth", e[0]["height_status"])
         self.assertNotIn("no printed depth", m["heights_basis"])
 
@@ -333,7 +335,7 @@ class Build(unittest.TestCase):
         for n in M.element_nodes(js):
             lo, hi = M.node_bounds(js, n)
             L = lv[n["extras"]["level"]]
-            self.assertGreaterEqual(float(lo[1]), L["bottom"] - 1e-4)
+            self.assertGreaterEqual(float(lo[1]), L["bottom"] - (1.0 if n["extras"]["kind"] == "floor slab" else 1e-4))       # a slab lies under its floor's line
             self.assertLessEqual(float(hi[1]), L["top"] + 1e-4)
             if n["extras"]["kind"] == "wall":
                 self.assertGreaterEqual(float(lo[0]), o["x0"] - 1.0)
@@ -494,7 +496,7 @@ class Stairs(unittest.TestCase):
         self.assertEqual(m["rows"]["areas"]["rows"], 3)
         self.assertEqual(m["rows"]["areas"]["drawn"], 3)
         self.assertEqual(m["stairs"], {"candidates": 2, "shafts": 1, "refused": 0, "tread_nodes": 0, "columns": 1})
-        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"])
+        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"] + m["counts"].get("floor slab", 0))
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
 
     def test_a_stair_on_a_sheet_that_does_not_register_is_never_placed_approximately(self):
@@ -592,7 +594,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
         self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical",
-                                                "bytes", "floor_plans", "door_marks"})
+                                                "bytes", "floor_plans", "door_marks", "systems", "drops", "no_room_to_fall", "ceiling"})
         self.assertEqual(s["tracks"][0]["bytes"], len(out[s["tracks"][0]["track"]]["glb"]))
         self.assertTrue(s["tracks"][0]["url"].split("?v=")[0].endswith("/plan-model3d/filed.glb"))
 
@@ -983,7 +985,7 @@ class LayerlessScale(unittest.TestCase):
         m = M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A, level_record=LEVELS,
                           registrations=REGS)
         self.assertEqual([x for x in m["not_drawn"] if x["kind"] == "wall"], [])
-        self.assertEqual(m["not_drawn"], [])
+        self.assertEqual([x["kind"] for x in m["not_drawn"]], ["sprinkler run", "electric run"])     # no sheet of these was read
 
     def test_strong_walls_alone_are_not_the_rooms_walls_and_doors_windows_and_pipes_are_owned_up_to(self):
         why = [self.refused_sheet("FLOOR_1")]
@@ -1003,7 +1005,7 @@ class LayerlessScale(unittest.TestCase):
         st, ar = self.good()
         m = layerless(st, ar)
         t = M.summary({"filed": m}, "p1")["tracks"][0]
-        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "door", "structure", "stack"])
+        self.assertEqual([x["kind"] for x in t["not_drawn"]], ["wall", "door", "structure", "stack", "sprinkler run", "electric run"])
         self.assertIn("3/16", t["scale"])
         self.assertIn("agree", t["scale"])
         self.assertNotIn("1/4", t["scale"])

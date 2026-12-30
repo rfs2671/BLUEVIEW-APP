@@ -97604,19 +97604,64 @@ async def _model3d_inputs(pid: str) -> dict:
             _could_not_read("door and window schedules", e)
             return []
     # asked together: one after the other, every read waits for the answer to the one before it
-    (walls, struct, stacks, areas, stairs, regs, doors, filed, post_co, heights, ftf, marks, sized_filed,
+    from lib.plan_deck_height import COLLECTION as SLAB_ANSWERS, FLOORS_KIND
+    (walls, struct, stacks, areas, stairs, regs, doors, lines, slabs, risers, filed, post_co, heights, ftf, marks, sized_filed,
      sized_post) = await asyncio.gather(
         rows(WALLS), rows(STRUCT), rows(STACKS), rows(AREAS),
         rows(_ps.COLLECTION) if _ps.enabled() else no_rows(),
         rows(_m3.COLLECTION, {"record_type": _m3.RECORD_REGISTRATION}),
         rows(_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS}),
+        rows(_m3.COLLECTION, {"record_type": _m3.RECORD_LINES}),
+        rows(SLAB_ANSWERS, {"kind": FLOORS_KIND}), _model3d_risers(pid),
         level("filed"), level("post_co"), wall_heights(), floor_to_floor(), opening_marks(),
         opening_schedules("filed"), opening_schedules("post_co"))
     levels = {"filed": filed, "post_co": post_co}
     return {"walls": walls, "structure": struct, "stacks": stacks, "areas": areas, "stairs": stairs,
-            "registrations": regs, "doors": doors, "opening_marks": marks,
+            "registrations": regs, "doors": doors, "lines": lines, "slab_answers": slabs, "risers": risers[0], "risers_why": risers[1], "opening_marks": marks,
             "opening_schedules": {"filed": sized_filed, "post_co": sized_post}, "levels": levels,
             "wall_heights": heights, "floor_to_floor": ftf}
+
+
+async def _model3d_risers(pid: str) -> Tuple[List[dict], Dict[str, str]]:
+    """(the rows that hold, {set of drawings: why it has none}): the ducts and pipes that pass the slabs, taken from the kept sleeve drawing once
+    (_model3d_make_risers). A row made of an earlier reading does not hold."""
+    from lib import plan_model3d as _m3, plan_model3d_systems as _lines, plan_sleeve_store as _slv
+    kept = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": _slv.R_INPUT}, {"_id": 1, "track": 1, "created_at": 1}).to_list(50)
+    newest: Dict[str, dict] = {}
+    for r in kept:                          # while a new reading takes the place of the old one there are two: the last one counts
+        t = str(r.get("track") or "filed")
+        if t not in newest or str(r.get("created_at") or "") > str(newest[t].get("created_at") or ""):
+            newest[t] = r
+    rows = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS}, {"embedding": 0}).to_list(50)
+    rows.sort(key=lambda r: str(r.get("created_at") or ""))
+    hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id")) and r.get("made_by") == _lines.RISERS_VERSION]
+    have = {str(r.get("track")): r for r in hold}
+    return hold, {t: _lines.RISERS_NONE if t not in newest else _lines.RISERS_COMING if t not in have else _lines.RISERS_FAILED
+                  for t in sorted({"filed", "post_co", *newest}) if t not in have or have[t].get("failed")}
+
+
+async def _model3d_make_risers(pid: str) -> bool:
+    """Take the ducts, sprinkler and plumbing risers out of the kept sleeve drawing for the 3D and keep them, for each set whose rows do not hold. The floors of
+    that drawing take seconds to work out, so nobody waits for this: the building is shown without them and says so, and has them the next time it is opened.
+    True when something new was kept."""
+    from lib import plan_model3d as _m3, plan_model3d_systems as _lines, plan_sleeve_store as _slv
+    _hold, why = await _model3d_risers(pid)
+    made = False
+    for track in (t for t, w in why.items() if w == _lines.RISERS_COMING):
+        await _let_people_go_first()
+        row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track}, sort=[("created_at", -1)])
+        if not row:
+            continue
+        try:
+            floors, failed = await asyncio.to_thread(lambda: _lines.risers_of(_slv.floors(_slv.unpack(row["data"])))), False
+        except Exception as e:              # kept as failed, or every open would try again and promise them "in a minute"
+            logger.warning("the risers of %s (%s) were not placed for the 3D: %r", pid, track, e)
+            floors, failed = [], True
+        await db[_m3.COLLECTION].delete_many({"project_id": pid, "record_type": _m3.RECORD_RISERS, "track": track})
+        await db[_m3.COLLECTION].insert_one({"project_id": pid, "company_id": row.get("company_id"), "record_type": _m3.RECORD_RISERS, "track": track, "of": str(row["_id"]),
+                                             "made_by": _lines.RISERS_VERSION, "floors": floors, "failed": failed, "created_at": datetime.now(timezone.utc)})
+        made = True
+    return made
 
 
 async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
@@ -97633,6 +97678,8 @@ async def _model3d_build(pid: str) -> Dict[str, Dict[str, Any]]:
         wall_heights=inp["wall_heights"], floor_to_floor=inp.get("floor_to_floor"),
         stair_rows=inp.get("stairs") or [], door_rows=inp.get("doors") or [],
         opening_rows=inp.get("opening_marks") or [], opening_schedules=inp.get("opening_schedules") or {},
+        line_rows=inp.get("lines") or [], slab_answers=inp.get("slab_answers") or [],
+        riser_rows=inp.get("risers") or [], risers_why=inp.get("risers_why"),
         # the people's answers about walls: the model states a wall's type exactly as the takeoff does
         layer_answers=await _layer_answers(pid))
 
@@ -97751,7 +97798,13 @@ def _spawn_model3d_warm(pid: str) -> None:
 
 async def _model3d_warm(pid: str) -> None:
     """Make the floor pictures before anybody asks, lowest floor first, once per model. Only where they can be kept. Begun by
-    a build made ahead, it lets people go first between two pictures."""
+    a build made ahead, it lets people go first between two pictures. The risers of the sleeve drawing are taken out first."""
+    try:
+        if await _model3d_make_risers(pid):
+            await _let_people_go_first()
+            await _model3d_served(pid)
+    except Exception as e:
+        logger.warning("the risers of %s were not placed for the 3D: %r", pid, e)
     if not (_r2_client and R2_BUCKET_NAME):
         return
     try:
@@ -97771,7 +97824,8 @@ async def _model3d_fingerprint(project_id: str) -> str:
     """A hash of every stored input _model3d_build reads, from cheap reads, and of nothing else: the walls, structure,
     stacks, areas and stairs (and the stairs' switch), the model's own registrations and doors, the printed level marks and
     wall-height notes and the marks beside doors (plan_records), the door and window schedules, which files and pages are
-    current, the project's settings, the people's answers about walls (a wall's type, a wall left out) and the code. A
+    current, the project's settings, the people's answers about walls (a wall's type, a wall left out) and about how
+    thick a floor's slab is, which sleeve drawing is kept (the ducts and pipes that pass the slabs) and the code. A
     legend read again or a count a person answers changes the takeoff and not the building, so the building does not wait for it.
     tests/test_plan_model3d_served_from_store.py and test_a_sync_builds_no_plans_again.py take the list from what the build
     really reads, in both directions."""
@@ -97784,15 +97838,18 @@ async def _model3d_fingerprint(project_id: str) -> str:
     pid = str(project_id)
     by_project = {"project_id": pid}
     colls = (PLAN_RECORDS, WALLS, STRUCT, STACKS, AREAS, _ps.COLLECTION, _m3.COLLECTION, OPENING_SCHEDULES)
+    from lib.plan_deck_height import COLLECTION as SLAB_ANSWERS, FLOORS_KIND
     from lib.plan_layer_questions import COLLECTION as LAYER_ANSWERS
+    from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT
     from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
-    drawings, project, settings, walls_said, layers_said, *found = await asyncio.gather(
+    drawings, project, settings, walls_said, layers_said, slabs_said, sleeves, *found = await asyncio.gather(
         _files_and_pages_mark(pid, _LIVE_FILE_FIELDS, _MODEL_PAGE_FIELDS),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
         db["plan_settings"].find(by_project).to_list(100),
         db[WALL_ANSWERS].find(by_project).to_list(10000), db[LAYER_ANSWERS].find(by_project).to_list(10000),
+        db[SLAB_ANSWERS].find({"project_id": pid, "kind": FLOORS_KIND}).to_list(100), _coll_mark(SLEEVES, {"project_id": pid, "record_type": R_INPUT}),
         *(_coll_mark(c, by_project) for c in colls))
-    return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings,
+    return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings, sorted(_tc.digest(a.get("floors")) for a in slabs_said), sleeves,
                       sorted(_tc.digest(a) for a in walls_said), sorted(_tc.digest(a) for a in layers_said),
                       _ps.enabled(), _code_sha())
 
@@ -97867,6 +97924,10 @@ async def _warm_model3d(project_id: str) -> None:
     """Called when a glyph pass ends, like _warm_takeoff_summary; the floors' plan pictures follow in the background.
     Never raises."""
     try:
+        try:
+            await _model3d_make_risers(str(project_id))
+        except Exception as e:              # the building is made without them and says so
+            logger.warning("the risers of %s were not placed for the 3D: %r", project_id, e)
         await _model3d_served(project_id)
         await _sheets_not_read_kept(str(project_id))
         _spawn_model3d_warm(str(project_id))
@@ -97985,7 +98046,8 @@ async def _plans_opened_lately() -> List[str]:
 
 async def _warm_plans_after_a_deploy() -> None:
     """The takeoff and the 3D building of the projects people opened last, built before anybody opens them again. Somebody
-    who opens one meanwhile waits for that same build, never starts a second. READ ONLY. Never raises."""
+    who opens one meanwhile waits for that same build, never starts a second. Writes nothing but the risers the 3D keeps for
+    itself (_model3d_make_risers). Never raises."""
     try:
         await asyncio.sleep(PLAN_WARM_AFTER_S)
         until = _monotonic() + PLAN_WARM_GIVE_UP_S
