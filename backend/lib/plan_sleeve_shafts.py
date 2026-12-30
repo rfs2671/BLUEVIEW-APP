@@ -17,6 +17,7 @@ them there. A person is asked about each of them: what is added by hand is on no
 Pure: a page or a document in, plain data out."""
 from __future__ import annotations
 
+import logging
 import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -58,6 +59,7 @@ LARGE_IN = 54.0
 WORDS = {"elevator": "an elevator shaft", "stair": "a stair", "chute": "a chute", "shaft": "a shaft", "duct_shaft": "a duct shaft", "opening": "an opening in the slab"}
 
 Pt = Tuple[float, float]
+log = logging.getLogger(__name__)
 
 
 # ── what one plan prints and crosses out ────────────────────────────────────
@@ -141,15 +143,29 @@ def of_page(page) -> Dict[str, Any]:
 
 # ── the areas of one floor ──────────────────────────────────────────────────
 
+def _parts(g) -> list:
+    """The polygons a shape is made of."""
+    if g is None or g.is_empty:
+        return []
+    return [q for h in g.geoms for q in _parts(h)] if hasattr(g, "geoms") else [g] if g.geom_type == "Polygon" and g.area > 0 else []
+
+
 def _poly(pts):
-    from shapely.geometry import Polygon
-    q = Polygon([(float(x), float(y)) for x, y in pts])
-    return q if q.is_valid else q.buffer(0)
+    """The area inside an outline. One that crosses or touches itself has several pieces, and all of them are kept; None when it holds no area at all."""
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import polygonize, unary_union
+    ps = [(float(x), float(y)) for x, y in pts]
+    if len(set(ps)) < 3 or not all(math.isfinite(v) for p in ps for v in p):
+        return None
+    q = Polygon(ps)
+    if q.is_valid:
+        return q
+    ring = ps + [ps[0]]
 
-
-def _largest(g):
-    parts = [q for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon" and q.area > 0]
-    return max(parts, key=lambda q: q.area) if parts else None
+    def turns(p) -> int:                                  # how often the outline goes round a point: 0 is outside of it, or in a hole it goes round the other way
+        return sum((1 if y1 > y0 else -1) for (x0, y0), (x1, y1) in zip(ring, ring[1:]) if (y0 <= p.y) != (y1 <= p.y) and x0 + (p.y - y0) * (x1 - x0) / (y1 - y0) > p.x)
+    g = unary_union([f for f in polygonize(unary_union(LineString(ring))) if turns(f.representative_point())])
+    return g if _parts(g) else None
 
 
 def _space(at: Pt, solid, ppi: float, most_sf: float, shut_in: float = 0.0):
@@ -178,11 +194,17 @@ def edge_of(solid, ppi: float):
     """The outer edge of the building from its walls, doors and windows shut: a yard that is open to the outside is outside. None when too little of it was read."""
     reach = EDGE_GAP_IN / 2 * ppi
     g = solid.buffer(reach, join_style=2)
-    whole = [_poly(q.exterior.coords) for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon"]
+    whole = [w for w in (_poly(q.exterior.coords) for q in _parts(g)) if w is not None]
     from shapely.ops import unary_union
     g = unary_union(whole).buffer(-reach, join_style=2)
     parts = [q for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon" and q.area >= LEAST_SF * 144.0 * ppi * ppi]
     return parts or None
+
+
+def _members(doc: dict, under: bool) -> list:
+    """The columns and walls of a floor that have an area."""
+    got = [_poly(m["polygon_pt"]) for m in doc.get("frame_members") or () if m.get("kind") in ("column", "shear_wall", "wall") and (under or not m.get("under"))]
+    return [q for q in got if q is not None]
 
 
 def _whole(edge, doc: dict, rooms: Sequence[Pt], ppi: float):
@@ -190,13 +212,13 @@ def _whole(edge, doc: dict, rooms: Sequence[Pt], ppi: float):
     or a front that is open wider than a door, do not say where the building ends."""
     from shapely.geometry import MultiPoint, Point
     from shapely.ops import unary_union
-    mem = [_poly(m["polygon_pt"]) for m in doc.get("frame_members") or () if m.get("kind") in ("column", "shear_wall", "wall")]      # those under this slab hold it too
+    mem = _members(doc, under=True)                        # those under this slab hold it too
     if not edge or not mem:
         return edge if edge and len(edge) == 1 else None
     whole = unary_union(edge).buffer(CRACK_IN * ppi)
     if sum(whole.contains(q.centroid) for q in mem) < EDGE_HAS * len(mem):
         return None
-    among = MultiPoint([p for q in mem for p in q.exterior.coords]).convex_hull
+    among = MultiPoint([p for m in mem for q in _parts(m) for p in q.exterior.coords]).convex_hull
     holes = [r["at_pt"] for k in ("sleeves", "outlets", "ducts") for r in doc.get(k) or ()]
     return edge if all(sum(whole.contains(Point(p)) for p in ps) >= EDGE_HAS * len(ps) for ps in ([p for p in rooms if among.contains(Point(p))], holes)) else None
 
@@ -207,7 +229,9 @@ def _ring(q) -> List[List[float]]:
 
 def of_floor(doc: dict, seen: Optional[Dict[str, Any]], walls: Any = None) -> Dict[str, Any]:
     """{"areas": [{"id", "kind", "name", "polygon_pt", "sheets", "drawn", "tolerance_in", "sf"}], "edge": {"rings", "sheet"} or None: the outer walls, "around": the line
-    round the columns and walls where no edge was read, "lost": [the names without an outline], "looked": whether the architect's plan was looked at for names}.
+    round the columns and walls where no edge was read, "lost": [the names without an outline], "looked": whether the architect's plan was looked at for names, and
+    "unread" only when there are some: [the sheets that draw an opening whose outline holds no area or could not be worked out]}. One shape that cannot be used is
+    named so, and takes nothing else with it.
 
     `seen`: `of_page` of this floor's architect's plan, None when the plan was not looked at. `walls`: lib.plan_sleeve_walls.Page of it."""
     from shapely.geometry import Point
@@ -219,28 +243,43 @@ def of_floor(doc: dict, seen: Optional[Dict[str, Any]], walls: Any = None) -> Di
     tol = max([float(m.get("tolerance_in") or 0.0) for m in doc.get("frame_members") or ()] or [0.0])
     found: List[dict] = []
 
+    unread: List[str] = []
+
     def put(poly, name, sheets, drawn, tolerance):
-        if poly is None or poly.is_empty or poly.area <= 0:
-            return
-        found.append({"poly": poly, "names": [name] if name else [], "sheets": [s for s in sheets if s], "drawn": drawn, "tolerance_in": round(float(tolerance or 0.0), 2)})
+        whole = _parts(poly)
+        for q in [q for q in whole if len(whole) == 1 or q.area >= ppi * ppi]:      # a crumb of less than a square inch is where two of its lines cross
+            found.append({"poly": q, "names": [name] if name else [], "sheets": [s for s in sheets if s], "drawn": drawn, "tolerance_in": round(float(tolerance or 0.0), 2)})
     for o in doc.get("openings") or ():
-        put(_poly(o["polygon_pt"]), None, [o.get("sheet")], "opening", o.get("tolerance_in"))
+        try:
+            q = _poly(o["polygon_pt"])
+        except Exception:
+            log.exception("an opening of %s could not be outlined", o.get("sheet"))
+            q = None
+        if q is None:
+            unread.append(str(o.get("sheet") or "the framing plan"))
+        put(q, None, [o.get("sheet")], "opening", o.get("tolerance_in"))
     for s, areas in doc.get("crossed") or ():
         for x0, y0, x1, y1 in areas:
             q = _poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
-            if not any(q.intersection(f["poly"]).area >= 0.8 * min(q.area, f["poly"].area) for f in found):
+            if q is None:
+                unread.append(str(s or "the framing plan"))
+            elif not any(q.intersection(f["poly"]).area >= 0.8 * min(q.area, f["poly"].area) for f in found):
                 put(q, None, [s], "crossed", tol)
     names = list((seen or {}).get("names") or ())
     solid = None
     if walls is not None:
-        solid = unary_union([walls.walls, *(q for _w, q in walls.gaps), *(_poly(m["polygon_pt"]) for m in doc.get("frame_members") or () if m.get("kind") in ("column", "shear_wall", "wall") and not m.get("under"))])
+        solid = unary_union([walls.walls, *(q for _w, q in walls.gaps), *_members(doc, under=False)])
     lost = []
     for n in names:
         at = Point(n["at_pt"])
         mine = [f for f in found if f["poly"].buffer(CRACK_IN * ppi).contains(at)]
-        space = _space(n["at_pt"], solid, ppi, MOST_SF[n["kind"]]) if solid is not None else None
-        if space is None and solid is not None and n["kind"] == "elevator" and not mine:
-            space = _space(n["at_pt"], solid, ppi, MOST_SF[n["kind"]], LIFT_DOOR_IN)
+        try:
+            space = _space(n["at_pt"], solid, ppi, MOST_SF[n["kind"]]) if solid is not None else None
+            if space is None and solid is not None and n["kind"] == "elevator" and not mine:
+                space = _space(n["at_pt"], solid, ppi, MOST_SF[n["kind"]], LIFT_DOOR_IN)
+        except Exception:
+            log.exception("the space about %s on %s could not be worked out", n["text"], sheet)
+            space = None
         for f in mine:
             f["names"].append(n)
         # what the framing plan draws is the opening itself; a stair's landings, and a shaft only the architect draws, are the space between the walls
@@ -280,9 +319,13 @@ def of_floor(doc: dict, seen: Optional[Dict[str, Any]], walls: Any = None) -> Di
     out.sort(key=lambda a: (a["kind"], a["polygon_pt"][0]))
     for k, a in enumerate(out, 1):
         a["id"] = f"area-{k}"
-    edge = _whole(edge_of(solid, ppi), doc, (seen or {}).get("rooms") or (), ppi) if solid is not None else None
+    try:
+        edge = _whole(edge_of(solid, ppi), doc, (seen or {}).get("rooms") or (), ppi) if solid is not None else None
+    except Exception:
+        log.exception("the edge of the building on %s could not be worked out", sheet)
+        edge = None
     return {"areas": out, "edge": {"rings": [_ring(q) for q in edge], "sheet": sheet} if edge else None, "lost": [{"kind": n["kind"], "text": n["text"], "at_pt": n["at_pt"]} for n in lost],
-            "around": None if edge else _around(doc), "looked": seen is not None}
+            "around": None if edge else _around(doc), "looked": seen is not None, **({"unread": unread} if unread else {})}
 
 
 def _around(doc: dict) -> Optional[List[List[float]]]:
@@ -382,8 +425,14 @@ def said(t: dict, who: str, is_: str) -> str:
 
 # ── the floors ──────────────────────────────────────────────────────────────
 
+_ALL = "elevator shafts, stairs, openings in the slab and the edge of the slab"
+_FAILED = f"{_ALL}: they could not be worked out on this floor"
+
+
 def held_words(s: dict) -> Tuple[Optional[str], List[str]]:
     """(what the holes were held against, [what they were not held against, as "NOT CHECKED against .." goes on])"""
+    if s.get("failed"):
+        return None, [_FAILED]
     kinds = [k for k in _ORDER if any(a["kind"] == k for a in s["areas"])]
     parts = [_MANY[k] for k in kinds] + (["the outer walls"] if s.get("edge") else [])
     sheets = sorted({x for a in s["areas"] for x in a["sheets"]} | ({s["edge"]["sheet"]} if s.get("edge") else set()))
@@ -398,6 +447,9 @@ def held_words(s: dict) -> Tuple[Optional[str], List[str]]:
         n = [x["text"] for x in s["lost"] if x["kind"] == k]
         if n:
             no.append(f"{', '.join(dict.fromkeys(n))} of the architect's plan: the walls around the name do not close, so the outline is not known")
+    for x in dict.fromkeys(s.get("unread") or ()):
+        n = s["unread"].count(x)
+        no.append(f"{'an opening' if n == 1 else f'{n} openings'} that {x} draws in the slab: {'its outline' if n == 1 else 'their outlines'} could not be read")
     if not s.get("edge"):
         no.append("the edge of the slab: where it ends could not be read" + ("; a hole that a person placed was held against the line round the columns and walls" if s.get("around") else ""))
     return yes, no
@@ -409,12 +461,18 @@ def add(docs: Sequence[dict], held: Dict[str, Any], walls: Any = None) -> List[d
     out = []
     for d in docs:
         pid = str((d.get("frame") or {}).get("a_page_id") or "")
-        s = of_floor(d, (held.get("shafts") or {}).get(pid), (walls or {}).get(pid))
-        yes, no = held_words(s) if d["frame"].get("ppi") and pid else (None, ["elevator shafts, stairs, openings in the slab and the edge of the slab: this floor has no plan whose scale is known"])
+        known = bool(d["frame"].get("ppi") and pid)
+        try:
+            s = of_floor(d, (held.get("shafts") or {}).get(pid), (walls or {}).get(pid))
+            yes, no = held_words(s) if known else (None, [f"{_ALL}: this floor has no plan whose scale is known"])
+            hit = any(holds(h, dict(d, shafts=s)) for h in E.holes(d))
+        except Exception:                                 # the drawing of every floor stands on this step: what it cannot work out is said, and the drawing is made
+            log.exception("the shafts of %s could not be worked out", d["floor"].get("key"))
+            s, yes, no, hit = {"areas": [], "edge": None, "around": None, "lost": [], "looked": True, "failed": True}, None, [_FAILED], False
         c = d.get("checked") or {"framing": False, "text": "NOT CHECKED against columns, walls, beams or stairs", "not_held": []}
         d = dict(d, checked=dict(c, not_held=[*(c.get("not_held") or ()), *no], shafts=yes))
         d = dict(d, shafts=s)
-        out.append(E.decided(d) if any(holds(h, d) for h in E.holes(d)) else d)
+        out.append(E.decided(d) if hit else d)
     return out
 
 

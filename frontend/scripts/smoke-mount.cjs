@@ -1618,14 +1618,25 @@ async function sleeveRiserChecks(page, errors, { tag, shot, waits, tap, phone })
   await shot('riser-edit');
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   if (wide > 1) errors.push(`${tag}: adding a riser makes the page ${wide} wider than the screen`);
+  // the answer to the first save is lost on the way: the person is told what is not known, moves the hole, and saves again under the same name
+  seen.loseAnswer = true;
+  await tap(/^Move it 1 inch left$/);
+  await tap(/^Put it on the drawing$/);
+  await waits('No answer came back, so we do not know if it was saved.');
+  await shot('riser-no-answer');
+  seen.loseAnswer = false;
+  await tap(/^Move it 1 inch right$/);
+  await waits('7\'-7 1/2" to the right of grid line 2');
   await tap(/^Put it on the drawing$/);
   await waits('1 electric riser put in by a person, not from a drawing');
   await waits('E-1. Electric riser.');
-  const [how, path_, body] = (seen.sleeveRisers || [])[0] || [];
+  const saves = (seen.sleeveRisers || []).filter((v, i, all) => !all.slice(0, i).some((o) => JSON.stringify(o) === JSON.stringify(v)));
+  if (saves.length !== 2 || saves[0][1] !== saves[1][1] || saves[0][2].turn !== 1 || saves[1][2].turn !== 2 || Math.abs(saves[1][2].at[0] - saves[0][2].at[0] - m.ppi) > 0.05) errors.push(`${tag}: after a lost answer the riser was saved as ${JSON.stringify(saves.map((v) => [v[0], v[1], v[2].turn, v[2].at]))}`);
+  const [how, path_, body] = saves[1] || [];
   const g = m.rulers.lines.find((l) => l.name === '2').p1[0];
   if (how !== 'POST' || !/^\/2\/risers\/r-/.test(path_ || '')) errors.push(`${tag}: a new riser went as ${how} ${path_}`);
   else if (Math.abs(body.at[0] - (g + 91.5 * m.ppi)) > 0.05 || Math.abs(body.at[1] - at[1]) > 6) errors.push(`${tag}: the riser was sent at ${body.at}`);
-  else if (JSON.stringify({ ...body, at: 0 }) !== JSON.stringify({ trade: 'electric', what: null, size_in: 4, count: 3, way: 'across', at: 0, shown: m.shown, first: '2', last: 'roof', only_here: false })) errors.push(`${tag}: a new riser sent ${JSON.stringify(body)}`);
+  else if (JSON.stringify({ ...body, at: 0 }) !== JSON.stringify({ trade: 'electric', what: null, size_in: 4, count: 3, way: 'across', at: 0, shown: m.shown, first: '2', last: 'roof', only_here: false, turn: 2 })) errors.push(`${tag}: a new riser sent ${JSON.stringify(body)}`);
   await page.waitForTimeout(900);
   const seenAt = await page.evaluate(() => { const e = [...document.querySelectorAll('*')].find((x) => x.children.length === 0 && /^E-1\. ?Electric riser\./.test((x.textContent || '').replace(/[\u2060]/g, '').replace(/\u2011/g, '-').replace(/\u00a0/g, ' '))); return e ? e.getBoundingClientRect().top : null; });
   if (seenAt === null || seenAt < 0 || seenAt > (page.viewportSize() || { height: 800 }).height) errors.push(`${tag}: after it is saved the riser is not on the screen (${seenAt})`);
@@ -2141,6 +2152,7 @@ function apiHandler(req, res) {
       req.on('data', (c) => { raw += c; });
       req.on('end', () => {
         (seen.sleeveRisers = seen.sleeveRisers || []).push([req.method, rest, JSON.parse(raw || '{}'), u.search]);
+        if (req.method === 'POST' && seen.loseAnswer) { res.destroy(); return; }      // it came through, and the answer to it is lost (a browser sends it once more by itself)
         seen.sleeveRiser = req.method !== 'DELETE';
         res.writeHead(200, cors); res.end(JSON.stringify({ ok: true, changed_at: 'x' }));
       });
@@ -2383,6 +2395,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
+        if (seen.loseAnswer && /Failed to load resource/.test(t)) return;   // the answer this run lost on purpose
         if (/pt=(answers|hatching)/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });

@@ -1769,14 +1769,15 @@ def cover_page(docs: Sequence[dict], meta: Optional[dict] = None) -> Page:
             page.text(x + 150, y + 12, f"{n} duct{'s' if n > 1 else ''} or riser{'s' if n > 1 else ''} on its mechanical and sprinkler plans {'are' if n > 1 else 'is'} not placed: the reasons are in the workbook and on the screen.", 12, INK)
             y += 16
         for r in d.get("added_open") or ():
-            page.text(x + 150, y + 12, wrap(f"{r['no']}, {r['service']}: put through this floor by a person, and its place here is not shown: {r['why']}.", 12, w - 150)[0], 12, RED)
-            y += 16
+            for ln in wrap(f"{r['no']}, {r['service']}: put through this floor by a person, and its place here is not shown: {r['why']}.", 12, w - 150):
+                page.text(x + 150, y + 12, ln, 12, RED)
+                y += 16
         y += 10
         page.line([(x, y), (x + w, y)], PALE, 0.6)
         y += 6
     e = next((d["electric"] for d in docs if d.get("electric")), None)
     if e:
-        for ln in wrap(f"{AS.NOT_IN}. {AS.seen_words(e['status'], e)} The electrician must give the place and size of each.", 13, w, True):
+        for ln in wrap(f"{AS.NOT_IN}. {AS.seen_words(e['status'], e)} The electrician must give the place and size of each.{' ' + e['elsewhere'] if e.get('elsewhere') else ''}", 13, w, True):
             page.text(x, y + 16, ln, 13, RED, bold=True)
             y += 18
         y += 8

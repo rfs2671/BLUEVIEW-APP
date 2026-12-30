@@ -65,6 +65,7 @@ ok(!/last sheet of the PDF|Nothing in the way/.test(read('src/components/SleeveD
 ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=filed' && S.filePath(null, 'sheet.pdf') === 'sleeve-drawings/all/sheets.pdf' && S.filePath(null, 'schedule.xlsx') === 'sleeve-drawings/all/schedule.xlsx', 'the files\' addresses');
 ok(S.fileNameOf('sleeve-drawings/2/drawing.dxf?set=filed', '2026-12-24') === 'Levelog_sleeves_DRAFT_floor_2_2026-12-24.dxf' && S.fileNameOf('sleeve-drawings/all/sheets.pdf', 'd') === 'Levelog_sleeves_DRAFT_all_floors_d.pdf', 'DRAFT is in every file name');
 ok(S.saveErrorText({ response: { status: 409, data: { detail: 'Somebody else just changed this.' } } }) === 'Somebody else just changed this.' && S.saveErrorText({ response: { status: 500 } }) === 'It was not saved. Try again.', 'a refused save says why');
+ok([{ code: 'ERR_NETWORK', message: 'Network Error', request: {} }, { code: 'ECONNABORTED', message: 'timeout of 120000ms exceeded', request: {} }, { message: 'Network Error', request: {}, response: { status: 0 } }].every((e) => S.saveErrorText(e) === S.NO_ANSWER) && /do not know if it was saved/.test(S.NO_ANSWER) && !/offline|not saved\./i.test(S.NO_ANSWER), 'a save without an answer is not said to have failed');
 
 // the holes of ducts and sprinkler risers: a list and a count of their own
 const D = { placed: 24, not_placed: 1 };
