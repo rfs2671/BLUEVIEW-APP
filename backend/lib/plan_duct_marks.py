@@ -978,11 +978,12 @@ def _dot(pg, p, reach) -> Optional[Dict[str, Any]]:
     return {"shape": "round", "x": (x0 + x1) / 2, "y": (y0 + y1) / 2, "d": max(w, h)}
 
 
-def read(page, duct: bool) -> Dict[str, Any]:
+def read(page, duct: bool, ink: Any = None) -> Dict[str, Any]:
     """{"marks": [...], "lost": [...], "boxes": [...], "rings": [...]} of one plan. A mark: its note's `lines`, what they `say`, `service`, the `tag` beside the note,
     where the outline stands (`at`), its drawn `shape`, `w`/`h` or `d` (points) and `turn` (degrees). A lost note: its `lines`, `at` (the note's place), `ends` (the outlines its
-    leader ends at, when it could be followed) and `why`. Both: `also`, the other pipes the note names, and `rest`, the lines under it that go on with it."""
-    pg = _Page(page)
+    leader ends at, when it could be followed) and `why`. Both: `also`, the other pipes the note names, and `rest`, the lines under it that go on with it.
+    `ink`: the page's _Page when the caller has it."""
+    pg = ink or _Page(page)
     tags = [c for c in pg.rings if 5.0 <= c["r"] <= 40.0 and not c.get("open")]
     lines = _word_lines(page, tags) + _stroke_lines(pg, tags)
     marks, lost = [], []

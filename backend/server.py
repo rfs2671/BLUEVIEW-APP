@@ -71326,20 +71326,29 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         # THE SLEEVE DRAWING (lib.plan_sleeve_store), while the PDFs are still here: what a floor's sleeve sheet is made from, kept so that no
         # drawing is opened when one is looked at. Read in a process of its own. The job's own sleeve sheet goes along apart from the rest and is
         # only laid beside a finished floor. Own collection; a failure leaves the marker and the earlier drawing, and never sinks the pass.
-        from lib import plan_sleeve_store as _slv
-        sleeve_docs, sleeve_failure = [], None
+        from lib import plan_run_lines as _run_lines, plan_sleeve_store as _slv
+        sleeve_docs, sleeve_failure, run_lines = [], None, []
         if progress is not None:
             progress.server_stage("sleeves")
         try:
             _t_slv = _time.monotonic()
             slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp, look=look_at, saw=saw)
-            sleeve_docs = slv_run["docs"]
+            sleeve_docs, run_lines = slv_run["docs"], list(slv_run.get("lines") or ())
             opened.update(slv_run.get("opened") or ())              # what its own process opened (_pages_used)
             unfetched.update(slv_run.get("unfetched") or ())
             logger.info("plan sleeve drawing %s: %d rows in %.1fs", pid, len(sleeve_docs), _time.monotonic() - _t_slv)
         except Exception as e:
             logger.exception("plan sleeve drawing %s failed: %r", pid, e)
             sleeve_failure = type(e).__name__
+        # THE DUCTS AND SPRINKLER PIPES THAT RUN SIDEWAYS (lib.plan_run_lines), read with the sleeve drawing's own sheets, for the 3D view alone: the
+        # clash check above and the sleeve drawing never see these rows. A failure writes none and never sinks the pass.
+        try:
+            before = await db[_model3d.COLLECTION].find({"project_id": pid, "record_type": _run_lines.RECORD}).to_list(2000)
+            run_lines += _run_lines.other_rows(by_track, run_lines) if not sleeve_failure else []
+            model3d += [dict(r, model_version=_model3d.MODEL_VERSION, company_id=r.get("company_id") or cid3)
+                        for r in _run_lines.kept(run_lines, before, [str(p.get("page_id")) for _t, ps in by_track for p in ps], failed=bool(sleeve_failure))]
+        except Exception as e:
+            logger.exception("plan model3d lines %s failed: %r", pid, e)
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):

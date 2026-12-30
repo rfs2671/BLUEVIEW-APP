@@ -77,8 +77,11 @@ def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], s
     return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps]}
 
 
-def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -> List[Dict[str, Any]]:
-    """The documents of one reading: for each set an input, its underlays, and the job's own sleeve sheet when there is one."""
+def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, lines: Optional[List[dict]] = None) -> List[Dict[str, Any]]:
+    """The documents of one reading: for each set an input, its underlays, and the job's own sleeve sheet when there is one.
+
+    `lines` is filled with the 3D view's own rows of the ducts and sprinkler pipes that run sideways (lib.plan_run_lines): they are read here because the
+    sheets are open here, and nothing of the sleeve drawing holds or reads them."""
     from lib import plan_sleeve_ducts as DU, plan_sleeve_places as P, plan_sleeve_under as U
     refs = {str(p.get("page_id")): p for p in job["pages"]}
     out: List[Dict[str, Any]] = []
@@ -91,7 +94,11 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
         held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
         if t.get("floor_names"):
             held["floor_names"] = t["floor_names"]
-        held["trades"] = DU.read_sheets(held, [p for p in pages if str(p.get("page_id")) in mine], open_page, progress)
+        own = [p for p in pages if str(p.get("page_id")) in mine]
+        runs: Optional[Dict[str, dict]] = None if lines is None else {}
+        held["trades"] = DU.read_sheets(held, own, open_page, progress, **({} if runs is None else {"runs": runs}))
+        if runs is not None:
+            lines += _sideways(t["track"], held, runs, own, open_page)
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
             continue
@@ -115,8 +122,32 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
     return [d for d in out if len(d["data"]) <= MOST_BYTES]
 
 
+def _sideways(track: str, held: Dict[str, Any], runs: Dict[str, dict], pages: Sequence[dict], open_page) -> List[dict]:
+    """One set's rows for the 3D view. When they cannot be made each sheet says so, and the sleeve drawing goes on without them."""
+    from lib import plan_run_lines as RL, plan_sleeve_ducts as DU
+    try:
+        letters = {t for r in runs.values() for q in r["lines"] for t in q.get("letters") or ()}
+        legend: Dict[str, str] = {}
+        for i, p in enumerate(RL.legend_pages(pages) if letters else ()):
+            try:
+                pg = open_page(p)
+                try:
+                    legend = {**RL.legend_of(pg, letters, strokes=i == 0), **legend}
+                finally:
+                    pg.close()
+            except Exception as e:                       # the ducts stand without the air they carry
+                logger.warning("the legend of the mechanical plans was not read: %r", e)
+            if letters <= set(legend):
+                break
+        page_of = DU._set_of(held).page_of
+        return RL.rows(track, held["trades"]["sheets"], runs, page_of, held["scales"], lambda sh, pid: DU.drawn_on(sh, pid, page_of), legend)
+    except Exception as e:
+        logger.exception("the sideways ducts and sprinkler pipes were not kept: %r", e)
+        return RL.unread(track, held["trades"]["sheets"])
+
+
 def _in_process(job_file: str) -> Dict[str, Any]:
-    """IN THE PROCESS: the job read back, its pages opened from the files on this disk. {"docs", "opened", "unfetched"}, as `make` gives them."""
+    """IN THE PROCESS: the job read back, its pages opened from the files on this disk. {"docs", "lines", "opened", "unfetched"}, as `make` gives them."""
     from lib import plan_page as pp
     with open(job_file, "rb") as fh:
         held = pickle.load(fh)
@@ -133,21 +164,22 @@ def _in_process(job_file: str) -> Dict[str, Any]:
             unfetched.add(str(page.get("file_id")))
             raise FileNotFoundError(f"no file for {page.get('file_name')}")
         return pp.PlanPage(path, int(page["page_number"]), cache_dir=held["cache_dir"])
-    docs = read(held["job"], open_page)
-    return {"docs": docs, "opened": sorted(opened), "unfetched": sorted(unfetched)}
+    lines: List[dict] = []
+    docs = read(held["job"], open_page, lines=lines)
+    return {"docs": docs, "lines": lines, "opened": sorted(opened), "unfetched": sorted(unfetched)}
 
 
 async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, look: Callable[[dict], Any],
                make_pool: Optional[Callable] = None, saw: Optional[Callable[[dict], None]] = None) -> Dict[str, Any]:
     """`read`, off the web server's own work: in one process at a lower priority, or in a thread when there is no memory for a second reader.
 
-    {"docs"} and WHICH PAGES IT USED, as the clash comparison says it (lib.plan_clash_run.run): a reading is judged only by those, so the process
+    {"docs", "lines"} (`read`) and WHICH PAGES IT USED, as the clash comparison says it (lib.plan_clash_run.run): a reading is judged only by those, so the process
     says which it opened ("opened", and "unfetched": the files it wanted and did not get). Handing the files over is no use of a page: `look`
     opens one without counting it. In a thread `open_page` counts them itself. `saw(page)` hears of each drawing as it is opened, wherever the
     drawing is read (the progress bar)."""
     from lib import plan_clash_run as R, plan_set_health as H, work_memory
     if not job["tracks"]:
-        return {"docs": []}
+        return {"docs": [], "lines": []}
     job_file = None
     if H.room_for_a_reader():
         try:
@@ -155,7 +187,8 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
         except Exception as e:
             logger.warning("sleeve drawing: read in the web process, the job could not be handed over: %r", e)
     if job_file is None:
-        return {"docs": await asyncio.to_thread(read, job, R.seen_by(open_page, saw))}
+        lines: List[dict] = []
+        return {"docs": await asyncio.to_thread(read, job, R.seen_by(open_page, saw), None, lines), "lines": lines}
     pool, fine = None, False
     try:
         work_memory.promise("sleeves", H._WORKER_BUDGET_BYTES)
