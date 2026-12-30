@@ -459,7 +459,7 @@ function* start(world, i) {
   return best;
 }
 
-const RUN_STEP = 1.5;                 // feet between two dots along a line
+const RUN_STEP = 2;                   // feet between two dots along a line
 /** The lines that run sideways over a floor as dots [x, z, ux, uz, ...]: where, and which way the line goes there. Only what is not inside a wall. */
 export function runDots(world, i, shut) {
   const g = world.grid; const out = []; const seen = new Set();
@@ -492,7 +492,8 @@ function* underRuns(world, f, list) {
   const posts = world.over[f.i].filter((p) => !/ run$|^beam$|^header$/.test(p.legendKind) && p.box.min.y < f.base + EYE_FT + 1.5)
     .map((p) => ({ x: (p.box.min.x + p.box.max.x) / 2, z: (p.box.min.z + p.box.max.z) / 2, r: Math.max(p.box.max.x - p.box.min.x, p.box.max.z - p.box.min.z) / 2 }));
   yield;
-  let best = null; let score = -Infinity; const WAYS = 24; const every = Math.max(1, Math.floor(list.length / 420)); let looked = 0;
+  let best = null; let score = -Infinity; const WAYS = 24; const every = Math.max(1, Math.floor(list.length / 200)); let looked = 0;
+  const VX = Array.from({ length: WAYS }, (_, w) => -Math.sin((w / WAYS) * Math.PI * 2)); const VZ = Array.from({ length: WAYS }, (_, w) => -Math.cos((w / WAYS) * Math.PI * 2));
   for (let n = Math.floor(every / 2); n < list.length; n += every) {
     const k = list[n]; const x = xOf(g, k); const z = zOf(g, k); const room = Math.min(f.far[k], 2.6);
     if (room < 1.4 && best) continue;
@@ -504,17 +505,17 @@ function* underRuns(world, f, list) {
       const dx = dots[q] - x; const dz = dots[q + 1] - z; const d = Math.hypot(dx, dz);
       if (d < RUN_NEAR || d > RUN_FAR) continue;
       let open = true;
-      for (let s = g.c; s < d && open; s += g.c) if (shut[cellAt(g, x + (dx * s) / d, z + (dz * s) / d)]) open = false;
+      for (let s = 0.4; s < d && open; s += 0.4) if (shut[cellAt(g, x + (dx * s) / d, z + (dz * s) / d)]) open = false;
       if (!open) continue;
       for (let w = 0; w < WAYS; w++) {
-        const a = (w / WAYS) * Math.PI * 2; const vx = -Math.sin(a); const vz = -Math.cos(a); const mid = (dx * vx + dz * vz) / d;
+        const vx = VX[w]; const vz = VZ[w]; const mid = (dx * vx + dz * vz) / d;
         if (mid < 0.77) continue;                                          // out of the picture
         const along = Math.abs(dots[q + 2] * vx + dots[q + 3] * vz);
         sum[w] += (mid > 0.93 ? 1 : 0.4) * Math.min(1, 10 / d) * (0.35 + 0.65 * along * along);
       }
     }
     for (let w = 0; w < WAYS; w++) {
-      if (sum[w] < 5) continue;
+      if (sum[w] < 4 || sum[w] + 34 < score) continue;                      // nothing much, or not to be made good by any view
       const a = (w / WAYS) * Math.PI * 2; let mid = 16;
       for (let e = -2; e <= 2; e++) mid = Math.min(mid, seesFar(world, f, x, z, -Math.sin(a + e * 0.14), -Math.cos(a + e * 0.14), 16));
       const far = seesFar(world, f, x, z, -Math.sin(a), -Math.cos(a), 40);
