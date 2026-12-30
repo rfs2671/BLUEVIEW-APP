@@ -166,7 +166,9 @@ def pipe_runs(row: Dict[str, Any], risers: Sequence[Dict[str, Any]], ppf: float)
     {"runs": [{"system", "lines", "feet"}], "left_out": [{"system", "why", "feet", "n"}], "feet": {system: feet of all lines that are pipe}}. `risers`: the
     circles [{"x", "y", "r"}] of the risers of this very sheet; a line that comes to one goes on to its middle, so that the two are seen to meet (that last bit
     is not in `feet`)."""
-    pieces = _pieces(row)
+    fits = {k: [q for q in row.get(k) or () if _is_stroke(q)] for k in ("segments", "curves")}
+    lost = sum(len(row.get(k) or ()) - len(v) for k, v in fits.items())
+    pieces = _pieces(row if not lost else dict(row, **fits))
     marks = _Grid(12.0)
     for n, c in enumerate(risers):
         marks.add((c["x"] - c["r"], c["y"]), (c["x"] + c["r"], c["y"]), n)
@@ -217,7 +219,15 @@ def pipe_runs(row: Dict[str, Any], risers: Sequence[Dict[str, Any]], ppf: float)
             on = [n for n, c in enumerate(risers) if any(HIGH._along(p, (c["x"], c["y"]))[0] <= c["r"] + 1.5 * PS.END_PT for p in got)]
             size, note = size_of_run(nm, [risers[n] for n in on], ends_of_path(got, [risers[n] for n in on]))
             runs.append({"system": nm, "lines": got, "feet": ft, "joints": joints, "size": size, "size_note": note})
-    return {"runs": runs, "feet": dict(feet), "left_out": [{"system": s, "why": w, "n": n, "feet": ft} for (s, w), (n, ft) in left.items()]}
+    return {"runs": runs, "feet": dict(feet), "left_out": [{"system": s, "why": w, "n": n, "feet": ft} for (s, w), (n, ft) in left.items()] + ([{"system": None, "why": NO_POINTS, "n": lost, "feet": 0.0, "lost": True}] if lost else [])}
+
+
+def _is_stroke(q: Any) -> bool:
+    """Whether every number of a stored stroke is one."""
+    try:
+        return all(isinstance(v, str) or v is None and i > 3 or (_is_stroke(v) if isinstance(v, (list, tuple)) else number(v) is not None) for i, v in enumerate(q))
+    except TypeError:
+        return False
 
 
 FITTING = "the mark of a fitting on a pipe, not a pipe"
@@ -443,7 +453,7 @@ def size_of_run(system: Optional[str], on: Sequence[Dict[str, Any]], ends: Optio
             return said[0][0], f"Size {in_words(said[0][0])}, from " + (f"its risers {_and(sorted((a, b)))}." if a != b and a and b else f"riser {a} at both its ends." if a == b
                                                                           else f"riser {a or b} and the riser at its other end, which has no tag.")
     by: Dict[str, List[str]] = defaultdict(list)
-    for s, t in sorted(set(said), key=lambda q: q[1]):
+    for s, t in sorted(set(said), key=lambda q: (q[1], q[0])):
         if t:
             by[s].append(t)
     return None, ("No size is printed for this pipe. " + "; ".join(f"{in_words(s)} at riser{'s' if len(t) > 1 else ''} {_and(t)}" for s, t in by.items()) + ".") if by else None
@@ -496,11 +506,17 @@ def line_parts(rows: Sequence[dict], *, place, problem, unsure=lambda _row: Fals
             dx, dy, _ppf, li, level = got
             if runs is None:
                 here = [dict(c, x=c["x"] + dx, y=c["y"] + dy) for c in risers.get((sheet, level), ())]
-                runs = pipe_runs(row, here, ppf) if own else _given(row, ppf)
+                try:
+                    runs = pipe_runs(row, here, ppf) if own else _given(row, ppf)
+                    if not all(math.isfinite(v) for r in runs["runs"] for p in r["lines"] for q in p for v in q):
+                        raise ValueError("a point that is no number")
+                except _BAD:                            # one bad row does not keep the building from being drawn
+                    refused.add(kind, rid, sheet, level, BAD_SHEET, KINDS[kind])
+                    break
             tally: Dict[Any, Dict[str, Any]] = {s: {"sheet": sheet, "level": level, "kind": KINDS[kind], "system": s, "feet": ft, "drawn": 0.0, "runs": 0, "left_out": Counter()}
                                                 for s, ft in runs["feet"].items()}
             for x in runs["left_out"]:
-                refused.add(kind, rid, sheet, level, x["why"], KINDS[kind], drawn=True, n=x["n"])
+                refused.add(kind, rid, sheet, level, x["why"], KINDS[kind], drawn=not x.get("lost"), n=x["n"])
                 if x["system"] in tally and x["why"] != FITTING:
                     tally[x["system"]]["left_out"][x["why"]] += x["feet"]
             note = note_of(row)
@@ -547,10 +563,12 @@ def line_parts(rows: Sequence[dict], *, place, problem, unsure=lambda _row: Fals
     return parts, balance, none
 
 
-def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dict], slab_ft: Dict[str, float], ppf: float, origin: Pt) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dict], slab_ft: Dict[str, float], ppf: float, origin: Pt
+               ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Give every run its height, floor by floor (lib.plan_model3d_heights). Gives back the ones that have no room to fall, [{"id", "kind", "system", "level",
-    "sheet", "feet", "why"}], and where a duct crosses a drain or another duct (`_ceiling`), the deepest first. `origin`: the plan point where the model's x and z are 0. `elements`: the parts that hang and stand already, of which the beams and joists of known depth over it and the risers on it count."""
-    found, places = [], []
+    "sheet", "feet", "why"}], where a duct crosses a drain or another duct (`_ceiling`), the deepest first, and where a line had to be drawn through
+    another part, [{"level", "at", "ids", "said"}]. `origin`: the plan point where the model's x and z are 0. `elements`: the parts that hang and stand already, of which the beams and joists of known depth over it and the risers on it count."""
+    found, places, passes = [], [], []
     by: Dict[str, List[dict]] = defaultdict(list)
     for e in parts:
         by[e["level"]].append(e)
@@ -561,10 +579,28 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
                   and abs(levels[e["level"]]["bottom"] - li["top"]) < 1e-6 for sh in e["shapes"] if sh[0] == "prism"]
         risers = [(e["shapes"][0][1] / ppf, e["shapes"][0][2] / ppf, e["shapes"][0][3] / ppf, e["extra"]["system"], goes_down(e["row"])) for e in elements if e["kind"] == "stack" and e["level"] == lvl]
         asked, top = [e["run"] for e in mine], HIGH.underside(li, lvl, slab_ft.get(lvl)) - joists
-        got = HIGH.hang(asked, top=top, framed=joists > 0, bottom=li["bottom"], roof=roof, blocks=blocks, risers=risers, touch=1.5 * PS.END_PT / ppf)
+        try:
+            got = HIGH.hang(asked, top=top, framed=joists > 0, bottom=li["bottom"], roof=roof, blocks=blocks, risers=risers, touch=1.5 * PS.END_PT / ppf)
+            if not all(math.isfinite(q[2]) for g in got for p in g["lines"] for q in p):
+                raise ValueError("a height that is no number")
+        except _BAD:                                    # one floor that cannot be worked out does not keep the building from being drawn
+            got = HIGH.layers(asked, top=top, bottom=li["bottom"], roof=roof, why=HIGH.BROKEN)
+        through: Dict[int, List[str]] = defaultdict(list)
+        for n, g in enumerate(got):
+            for m, (x, y) in g["through"]:
+                one, other = _named(mine[n]), "a beam" if m is None else _named(mine[m])
+                for k, what in ((n, other), (m, one)):
+                    if k is not None and what not in through[k]:
+                        through[k].append(what)
+                if not any("place_note" in mine[k]["extra"] for k in (n, m) if k is not None):
+                    passes.append({"level": lvl, "at": [round(x - origin[0] / ppf, 2), round(y - origin[1] / ppf, 2)], "ids": [mine[k]["rid"] for k in (n, m) if k is not None],
+                                   "said": f"{one[:1].upper()}{one[1:]} is drawn through {other} here: no way round was found, and a person has to coordinate them."})
         if not roof:
             places += [_ceiling(c, mine, asked, li, lvl, slab_ft.get(lvl), joists, ppf, origin, blocks, bool(got[c["b"]]["pitch"])) for c in HIGH.crossings(asked, got, top)
                        if not any("place_note" in mine[n]["extra"] for n in (c["a"], c["b"]))]          # two lines that may be of two plans prove no crossing
+        for n, (e, g) in enumerate(zip(mine, got)):
+            if through.get(n):
+                g["said"] += HIGH.PASSES.format(what=_and(through[n]))
         for e, g in zip(mine, got):
             run, x = e.pop("run"), e["extra"]
             e["shapes"] = [("duct", p, run["wide"] / 2.0, run["high"] / 2.0) if run["square"] else ("tube", p, run["wide"] / 2.0) for p in ([(x * ppf, y * ppf, z) for x, y, z in q] for q in g["lines"])]
@@ -575,7 +611,18 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
             if g["stopped"]:
                 x["too_long"] = g["stopped"]
                 found.append({"id": e["rid"], "kind": KINDS[e["kind"]], "system": x["system"], "level": lvl, "sheet": e["row"].get("plumbing_sheet") or e["sheet"], "feet": x["feet"], "why": g["stopped"]})
-    return found, sorted(_once(places, lambda lvl: levels[lvl]["bottom"]), key=lambda c: -c["drop_in"])
+    return found, sorted(_once(places, lambda lvl: levels[lvl]["bottom"]), key=lambda c: -c["drop_in"]), passes
+
+
+#: what a stored row that is not as it should be raises
+_BAD = (ValueError, TypeError, LookupError, AttributeError, ArithmeticError)
+
+
+def _named(e: Dict[str, Any]) -> str:
+    """"a 12x8 duct", "a sanitary drain", "a cold water pipe": a line in plain words."""
+    system, size = e["extra"].get("system"), f"{in_words(e['size']) if e['kind'] != DUCT else e['size']} " if e["extra"].get("size_said") else ""
+    what = "duct" if e["kind"] == DUCT else "sprinkler pipe" if e["kind"] == SPRINKLER else "drain" if system == "drain" else f"{system} drain" if system in HIGH.DRAINS else f"{system or ''} pipe".strip()
+    return f"{'an' if (size or what)[0] in 'aeiou8' else 'a'} {size}{what}"
 
 
 def _once(places: Sequence[Dict[str, Any]], height) -> List[Dict[str, Any]]:
@@ -652,11 +699,36 @@ NONE_READ = "no pipe that runs sideways could be read on {sheet}"
 ONLY_UPRIGHT = "only pipes that go up and down were read on {sheet}, no pipe that runs sideways"
 
 
+NO_POINTS = "its stored points are no numbers, so it is not drawn"
+BAD_SHEET = "what is stored of this sheet could not be used; read the plans again"
+
+
+def number(v: Any) -> Optional[float]:
+    """A stored number, or None for anything else: also for one that is infinite or no number."""
+    try:
+        got = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return got if math.isfinite(got) else None
+
+
+def points(raw: Any) -> Optional[List[Pt]]:
+    """Stored points, or None where one of them is no place on a sheet."""
+    try:
+        got = [(number(q[0]), number(q[1])) for q in raw or ()]
+    except (TypeError, LookupError):
+        return None
+    return None if any(x is None or y is None or max(abs(x), abs(y)) > 1e6 for x, y in got) else got
+
+
 def _given(row: dict, ppf: float) -> Dict[str, Any]:
     """The lines a sprinkler or mechanical reader stored, as runs: two of one system and size that end at one point, where nothing else ends, are one run."""
     runs, feet, marks = [], Counter(), []
     for ln in row.get("lines") or ():
-        pts = [(float(q[0]), float(q[1])) for q in ln.get("pts") or ()]
+        pts = points(ln.get("pts")) if isinstance(ln, dict) else None
+        if pts is None:
+            marks.append({"system": None, "why": NO_POINTS, "feet": 0.0, "n": 1, "lost": True})
+            continue
         ft = length(pts) / ppf
         if len(pts) < 2 or ft <= 0:
             continue
@@ -664,14 +736,21 @@ def _given(row: dict, ppf: float) -> Dict[str, Any]:
         if len(pts) > 2 and math.dist(pts[0], pts[-1]) <= JOIN_FT * ppf and all(math.dist(pts[0], q) <= MARK_FT * ppf for q in pts):
             marks.append({"system": ln.get("system"), "why": MARK, "feet": ft, "n": 1})
             continue
-        w = ln.get("width_pt")
+        w = number(ln.get("width_pt"))
         runs.append({"system": ln.get("system"), "lines": [_plain_line(pts, 0.15)], "feet": ft, "size": ln.get("size"),
-                     "wide": float(w) / ppf if row.get("trade") == "mechanical" and w and 0.25 <= float(w) / ppf <= 8 else None})
-    whole = [r for n, r in enumerate(runs) if not any(_within(r, o, ppf) and (o["feet"] > r["feet"] or m < n) for m, o in enumerate(runs) if m != n)]
-    out = [{"system": r["system"], "why": WITHIN, "feet": r["feet"], "n": 1} for r in runs if not any(r is w for w in whole)]
-    over = [r for r in whole if any(_along_in(r, o, ppf) >= NOTE_FT for o in whole if o is not r)]
-    out += [{"system": r["system"], "why": NOTE, "feet": r["feet"], "n": 1} for r in over]
-    return {"runs": _chained([r for r in whole if not any(r is o for o in over)], JOIN_FT * ppf), "feet": dict(feet), "left_out": out + marks}
+                     "wide": w / ppf if row.get("trade") == "mechanical" and w and 0.25 <= w / ppf <= 8 else None})
+    two = [(n, r, HIGH._box(r["lines"], r["wide"] * ppf)) for n, r in enumerate(runs) if r["wide"]]          # the ducts drawn with both their sides
+    inner, over = set(), set()
+    for n, r in enumerate(runs):
+        box = HIGH._box(r["lines"], 0.0)
+        near = [(m, o) for m, o, b in two if m != n and HIGH._boxes_meet(box, b, 0.02 * ppf)]
+        if any(_within(r, o, ppf) and (o["feet"] > r["feet"] or m < n) for m, o in near):
+            inner.add(n)
+        elif r["feet"] >= NOTE_FT and not r["wide"]:
+            over |= {(n, m) for m, o in near if _along_in(r, o, ppf) >= NOTE_FT}
+    over = {n for n, m in over if m not in inner}
+    out = [{"system": runs[n]["system"], "why": why, "feet": runs[n]["feet"], "n": 1} for ns, why in ((inner, WITHIN), (over, NOTE)) for n in sorted(ns)]
+    return {"runs": _chained([r for n, r in enumerate(runs) if n not in inner and n not in over], JOIN_FT * ppf), "feet": dict(feet), "left_out": out + marks}
 
 
 #: a line that comes back to its own beginning within this is the outline of a mark (the flag of a damper), not a duct or a pipe; a main in a ring is far larger
@@ -729,7 +808,7 @@ def _chained(runs: List[Dict[str, Any]], near: float) -> List[Dict[str, Any]]:
         by = [j for u in (-1, 0, 1) for v in (-1, 0, 1) for j in at.get((c[0] + u, c[1] + v), ()) if j != k and math.dist(ends[j][0], p) <= near]
         if len(by) == 1 and by[0] > k and ends[by[0]][1] != n and same(runs[n], runs[ends[by[0]][1]]):
             m = ends[by[0]][1]
-            if not any(HIGH._along(r["lines"][0], p)[0] <= near for i, r in enumerate(runs) if i not in (n, m)):
+            if not any(HIGH._beside(p, r["lines"][0], near) and HIGH._along(r["lines"][0], p)[0] <= near for i, r in enumerate(runs) if i not in (n, m)):
                 pairs.append((n, m))
     into = {n: n for n in range(len(runs))}
     for n, m in pairs:
@@ -804,9 +883,7 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
             fl = sorted({f for _r, x in some for f in x}, key=_height_of)
             out.append({"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": "Some " + WHAT[kind].lower() + floors_said(fl), "levels": fl,
                         "why": f"these lines could not be told apart from others: {_and([str(r['unread']) + ' on ' + str(r.get('sheet')) for r, _f in some])}"})
-    if not any(r.get("record_type") == "model3d_lines" for r in line_rows):
-        out.append({"kind": KINDS[SPRINKLER], "kinds": [KINDS[SPRINKLER], KINDS[DUCT]], "what": "Sprinkler lines and ducts", "levels": [],
-                    "why": "these drawings were read before the app looked for them; read the plans again to see them"})
+    out += _never_read(line_rows)
     for kind in (SPRINKLER, DUCT):
         loose = sorted({(e["level"], str(e["sheet_from"])) for e in parts if e["kind"] == kind and "place_note" in e["extra"]}, key=lambda t: _height_of(t[0]))
         if loose:
@@ -815,10 +892,48 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
                         "why": f"{_and(own)} may be drawn over an earlier plan, and {'their' if len(own) > 1 else 'its'} place is not confirmed. The lines are shown where {'these sheets draw' if len(own) > 1 else 'this sheet draws'} them"})
     by_hand = {str(e.get("tag")) for e in parts if e["kind"] == "electric_riser" and e["extra"]["system"] == "electric"}
     out.append({"kind": "electric run", "kinds": ["electric run"], "what": f"Electric lines and {'other ' if by_hand else ''}electric pipes that go up", "levels": [],
-                "why": NO_ELECTRIC + (f". Only the {len(by_hand)} electric risers that people placed are drawn" if len(by_hand) > 1 else ". Only the one electric riser that a person placed is drawn" if by_hand else "")})
+                "why": _no_electric(line_rows) + (f". Only the {len(by_hand)} electric risers that people placed are drawn" if len(by_hand) > 1 else ". Only the one electric riser that a person placed is drawn" if by_hand else "")})
     if risers:
         out.append({"kind": KINDS["duct_riser"], "kinds": [KINDS["duct_riser"], KINDS["sprinkler_riser"]], "what": "Ducts and sprinkler pipes that go up and down", "levels": [], "why": risers})
     return out
+
+
+def _never_read(line_rows: Sequence[dict]) -> List[Dict[str, Any]]:
+    """What is said of sprinkler lines and ducts when no sheet of theirs is stored: that the set has none, that the last reading failed on them, or that it was
+    read before the app looked for them. The reading leaves a row that it looked (lib.plan_run_lines.looked)."""
+    rows = [r for r in line_rows if r.get("record_type") == "model3d_lines"]
+    failed = any(r.get("looked") == "failed" for r in rows)
+    none = [k for k in (SPRINKLER, DUCT) if not any(TRADES.get(str(r.get("trade"))) == k for r in rows)]
+    say = lambda kinds, what, why: {"kind": KINDS[kinds[0]], "kinds": [KINDS[k] for k in kinds], "what": what, "levels": [], "why": why}          # noqa: E731
+    out = []
+    if none:
+        why = "the last reading of the drawings could not read them; read the plans again" if failed else \
+            f"no {_and([{SPRINKLER: 'sprinkler', DUCT: 'mechanical'}[k] for k in none]).replace(' and ', ' or ')} plan was found in this set" if rows else \
+            "these drawings were read before the app looked for them; read the plans again to see them"
+        out.append(say(none, _one([WHAT[k] for k in none]), why))
+    if failed and len(none) < 2:
+        old = [k for k in (SPRINKLER, DUCT) if k not in none]
+        out.append(say(old, _one([WHAT[k] for k in old]) + " of the last reading", "it could not read them; what is drawn is from the reading before it"))
+    return out
+
+
+def _no_electric(line_rows: Sequence[dict]) -> str:
+    """Why no electric is drawn: the electrical sheets of the set by name, each with the reason that is stored with it, or that there are none."""
+    by: Dict[str, List[str]] = defaultdict(list)
+    for r in line_rows:
+        if r.get("trade") == "electrical" and r.get("why_none"):
+            by[str(r["why_none"])].append(str(r.get("sheet") or r.get("sheet_title") or "a sheet without a number"))
+    seen = {s for v in by.values() for s in v}
+    more = [s for r in line_rows for s in (r.get("electric") or {}).get("sheets") or () if s not in seen]
+    if more:
+        from lib.plan_run_lines import ELECTRIC_WHY
+        by[ELECTRIC_WHY] += more
+    if by:
+        def names(v):
+            v = sorted(dict.fromkeys(v))
+            return _and(v) if len(v) <= 6 else ", ".join(v[:5]) + f" and {len(v) - 5} more"
+        return "; ".join(f"{names(v)}: {why}" for why, v in by.items())
+    return NONE_ELECTRIC if any(r.get("looked") == "read" for r in line_rows) else NO_ELECTRIC
 
 
 _SHEET = re.compile(r"\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?(?![\d-])")
@@ -847,12 +962,16 @@ def _one(names: Sequence[str]) -> str:
 # ── ducts and sprinkler pipes that go up and down: from the kept sleeve drawing ─────────────────────────────────────────────
 
 #: raised when `risers_of` gives something else: rows made by another are made again
-RISERS_VERSION = 1
+RISERS_VERSION = 2
 #: electric is only drawn from an electrical drawing
 NO_ELECTRIC = "no electrical drawing was read for these plans"
+NONE_ELECTRIC = "no electrical drawing was found in this set"
 #: why none is drawn
 RISERS_COMING = "the app is placing them now; open this page again in a minute"
-RISERS_FAILED = "the app could not place them from these drawings"
+RISERS_AGAIN = "the app could not work them out the last time, and tries again by itself"
+RISERS_FAILED = "the app tried several times and could not work them out from these drawings"
+#: how often one version of the app tries, and how long it leaves between two tries (seconds)
+RISERS_TRIES, RISERS_REST_S = 3, 300
 RISERS_NONE = "these drawings have no sleeve drawing yet, and that is where the app reads them"
 #: within this (feet) the hole in the slab under a floor and the one over it are one duct or pipe
 SAME_RISER_FT = 0.5
@@ -864,7 +983,9 @@ def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
     out = []
     for d in docs:
         fr = d.get("frame") or {}
+        none = none_passes(d)
         if not fr.get("a_page_id"):
+            out.append({"floor": str(d["floor"]["key"]), "page_id": "", "sheet": None, "ducts": [], "pipes": [], "none": none})
             continue
         ducts = [{"id": x["id"], "what": x["kind"], "service": x["service"], "tag": x.get("tag"), "at": x["at_pt"], "outline": x.get("outline_pt") if x.get("shape") != "round" else None,
                   "in": (x.get("size") or {}).get("in") if (x.get("size") or {}).get("status") == "printed" else None,
@@ -872,7 +993,7 @@ def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
                  for x in d.get("ducts") or () if x.get("at_pt")]
         pipes = [{"at": x["at_pt"], "service": x["service"], "basis": x.get("service_basis"), "size": x["pipe_size"]["text"] if (x.get("pipe_size") or {}).get("status") == "printed" else None}
                  for x in d.get("sleeves") or () if x.get("at_pt") and x.get("service") in SYSTEMS]
-        out.append({"floor": str(d["floor"]["key"]), "page_id": str(fr["a_page_id"]), "sheet": fr.get("a_sheet"), "ducts": ducts, "pipes": pipes})
+        out.append({"floor": str(d["floor"]["key"]), "page_id": str(fr["a_page_id"]), "sheet": fr.get("a_sheet"), "ducts": ducts, "pipes": pipes, **({"none": none} if none else {})})
         placed = [{"id": x["id"], "no": x["no"], "trade": x["trade"], "service": x["service"], "each": x.get("each_pt") or [x["at_pt"]], "in": x.get("size_in"), "size": (x.get("size") or {}).get("text"),
                    "count": x.get("count") or 1, "by": x.get("by")} for x in d.get("added") or () if x.get("at_pt")]
         if placed:
@@ -888,6 +1009,62 @@ def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
     return out
 
 
+def none_passes(d: dict) -> Dict[str, str]:
+    """{"duct_riser" / "sprinkler_riser": why the sleeve drawing has none of it through this floor's slab}, for each of the two it has none of."""
+    info, out = d.get("duct_info") or {}, {}
+    for kind, trade, plan in (("duct_riser", "mechanical", "mechanical"), ("sprinkler_riser", "sprinkler", "sprinkler")):
+        if any((x.get("kind") == "duct") == (kind == "duct_riser") and x.get("at_pt") for x in d.get("ducts") or ()):
+            continue
+        its = [s for s in info.get("sheets") or () if s.get("trade") == trade]
+        used = [str(s["sheet"]) for s in its if s.get("used") and s.get("sheet")]
+        lost = [n for n in info.get("not_placed") or () if (n.get("service") == "duct" or "air" in str(n.get("service"))) == (kind == "duct_riser")]
+        if not (d.get("frame") or {}).get("a_page_id"):
+            out[kind] = "no architect's plan of the floor over it could be used"
+        elif lost:
+            out[kind] = f"{_and(list(dict.fromkeys(str(n['sheet']) for n in lost if n.get('sheet')))) or 'the drawing'} names some, and where they pass the slab over this floor could not be proven"
+        elif used:
+            out[kind] = f"{_and(used)} show{'' if len(used) > 1 else 's'} none that passes the slab over this floor"
+        elif its:
+            out[kind] = f"{its[0].get('sheet')}, the {plan} plan of the floor over it, could not be used" + (f": {its[0]['why_not']}" if its[0].get("why_not") else "")
+        else:
+            out[kind] = f"no {plan} plan of the floor over it was found in this set"
+    return out
+
+
+def riser_gaps(floors: Sequence[dict], parts: Sequence[dict], building: Sequence[str], floors_said, *, levels: Dict[str, dict], known: Iterable[str] = ()) -> List[Dict[str, Any]]:
+    """What is said of every floor of the building that has no duct, or no sprinkler pipe, going up through the slab over it: [{"kind", "kinds", "what", "why",
+    "levels"}], one line for the floors and trades with one reason. Only where the sleeve drawing gave the 3D its floors: without it there is one line for all."""
+    if not floors:
+        return []
+    order = sorted(levels, key=lambda k: levels[k]["bottom"])
+    names = {level_token(f["floor"]): f for f in floors}
+    over = {_under(t, levels, order, [*known, *names]): f for t, f in names.items()}
+    at: Dict[str, Dict[str, List[str]]] = defaultdict(dict)                       # why -> {floor: the kinds}
+    for kind in ("duct_riser", "sprinkler_riser"):
+        have = {e["level"] for e in parts if e["kind"] == kind}
+        for lvl in building:
+            if lvl not in have and lvl in levels:
+                f = over.get(lvl)
+                why = NO_SLAB_OVER if f is None else (f.get("none") or {}).get(kind) or NO_PLACE_OVER
+                at[why].setdefault(lvl, []).append(kind)
+    out = []
+    for why, its in at.items():
+        for kinds in dict.fromkeys(tuple(v) for v in its.values()):
+            lvls = sorted((k for k, v in its.items() if tuple(v) == kinds), key=_height_of)
+            out.append({"kind": KINDS[kinds[0]], "kinds": [KINDS[k] for k in kinds], "what": _one([WHAT[k] for k in kinds]) + floors_said(lvls), "why": why, "levels": lvls})
+    return out
+
+
+def slabs_over(floors: Sequence[dict], building: Sequence[str], *, levels: Dict[str, dict], known: Iterable[str] = ()) -> set:
+    """The slabs that lie over a floor of the building: what is refused of them is said by riser_gaps, at the floor under them."""
+    order, names = sorted(levels, key=lambda k: levels[k]["bottom"]), [level_token(f["floor"]) for f in floors]
+    return {t for t in names if _under(t, levels, order, [*known, *names]) in set(building)}
+
+
+NO_PLACE_OVER = "the plan of the floor over it could not be lined up with the plans of the other floors"
+NO_SLAB_OVER = "the sleeve drawing has no plan of the slab over this floor, and that is where the app reads them"
+
+
 def placed_mark(person: Optional[dict], track: str) -> Optional[str]:
     """What a person's risers of one set of drawings are known again by; None when he placed none."""
     live = sorted((r for r in (person or {}).get("added") or () if r.get("set") == track and not r.get("removed")), key=lambda r: str(r.get("id")))
@@ -895,9 +1072,51 @@ def placed_mark(person: Optional[dict], track: str) -> Optional[str]:
                                r.get("by"), r.get("at")) for r in live]).encode()).hexdigest()[:16] if live else None
 
 
+def try_again(row: Dict[str, Any], release: str, now) -> bool:
+    """Whether risers that could not be taken out are tried once more: a few times with a rest between them (it may have been a full memory), and again by every
+    new version of the app."""
+    if not row.get("failed"):
+        return False
+    if row.get("release") != release:
+        return True
+    at = row.get("created_at")
+    if getattr(at, "tzinfo", None) is None and hasattr(at, "replace"):
+        at = at.replace(tzinfo=now.tzinfo)
+    return int(row.get("tries") or 1) < RISERS_TRIES and (not hasattr(at, "timestamp") or (now - at).total_seconds() >= RISERS_REST_S)
+
+
 def level_token(floor: str) -> str:
     """The model's word for a floor of the sleeve drawing: 7 -> FLOOR_7, roof -> ROOF."""
     return f"FLOOR_{int(floor)}" if floor.isdigit() else floor.strip().upper().replace(" ", "_").replace("-", "_")
+
+
+def sound(floors: Sequence[dict]) -> Tuple[List[dict], List[Dict[str, Any]]]:
+    """(the floors with every riser whose place is a place, what is said of the others): one bad row does not keep the building from being drawn."""
+    out, lost = [], Counter()
+    fits = {"ducts": lambda x: points([x["at"]]) and (not x.get("outline") or points(x["outline"])), "pipes": lambda x: points([x["at"]]), "placed": lambda x: points(x["each"]) and
+            (x.get("in") is None or number(x["in"]))}
+    for f in floors:
+        try:
+            f = dict(f, floor=str(f["floor"]), page_id=str(f.get("page_id") or ""), ducts=f.get("ducts") or [], pipes=f.get("pipes") or [])
+        except _BAD:
+            lost["?"] += 1
+            continue
+        for k, fit in fits.items():
+            kept = []
+            for x in f.get(k) or ():
+                try:
+                    ok = fit(x)
+                except _BAD:
+                    ok = False
+                if ok:
+                    kept.append(x)
+                else:
+                    lost[level_token(f["floor"])] += 1
+            if k in f:
+                f[k] = kept
+        out.append(f)
+    return out, [{"kind": KINDS["duct_riser"], "what": f"{n} upright duct{'s' if n > 1 else ''} or pipe{'s' if n > 1 else ''}", "levels": [lvl] if lvl != "?" else [],
+                  "why": "what is stored of the place is no place on the plan" + ("" if lvl == "?" else f" ({lvl.replace('_', ' ').lower()} slab)")} for lvl, n in sorted(lost.items())]
 
 
 def settle_pipes(stacks: Sequence[dict], floors: Sequence[dict], offset_of, ppf: float) -> None:
@@ -930,19 +1149,32 @@ PLACED = {"electric": ("electric_riser", "electric"), "fire_alarm": ("electric_r
 NO_FLOOR_UNDER = "the height of the floor under it was not read"
 
 
-def _under(lvl: str, levels: Dict[str, dict], order: Sequence[str]) -> Optional[str]:
-    """The floor whose ceiling is the slab of `lvl`."""
-    return next((k for k in order if lvl in levels and abs(levels[k]["top"] - levels[lvl]["bottom"]) < 1e-6), None) or \
-        next((k for k in order if lvl not in levels and lvl == "ROOF" and k == order[-1]), None)
+def _under(lvl: str, levels: Dict[str, dict], order: Sequence[str], known: Iterable[str] = ()) -> Optional[str]:
+    """The floor whose ceiling is the slab of `lvl`, or None. `known`: every floor the set names, also those whose height was not read. The roof lies on the top floor
+    of the building: the highest one with a height is that only when the mark over it is the roof's and no floor of the set is higher. And a floor is never the one
+    under another when the set has a floor between the two."""
+    if lvl in levels:
+        got = next((k for k in order if abs(levels[k]["top"] - levels[lvl]["bottom"]) < 1e-6), None)
+    else:
+        got = order[-1] if order and lvl == "ROOF" and levels[order[-1]].get("top_token") == "ROOF" else None
+    if got is None:
+        return None
+    lo, hi, floors = _storey(got), _storey(lvl), [n for n in map(_storey, known) if n is not None]
+    return None if lo is not None and any(n > lo and (hi is None and lvl == "ROOF" or hi is not None and n < hi) for n in floors) else got
 
 
-def placed_parts(floors: Sequence[dict], floors_said, *, levels: Dict[str, dict], offset_of, slab_ft: Dict[str, float], ppf: float, sheets: Dict[str, str]) -> Tuple[List[dict], List[dict]]:
+def _storey(level: Any) -> Optional[int]:
+    m = re.fullmatch(r"FLOOR_(\d+)", str(level))
+    return int(m.group(1)) if m else None
+
+
+def placed_parts(floors: Sequence[dict], floors_said, *, levels: Dict[str, dict], offset_of, slab_ft: Dict[str, float], ppf: float, sheets: Dict[str, str], known: Iterable[str] = ()) -> Tuple[List[dict], List[dict]]:
     """(the risers people placed in the sleeve drawing, what is said of those that are not drawn). No drawing shows them, and each part says who placed it."""
     order = sorted(levels, key=lambda k: levels[k]["bottom"])
     at = {level_token(f["floor"]): f for f in floors}
     out, no = [], defaultdict(list)
     for lvl, f in at.items():
-        under, off = _under(lvl, levels, order), offset_of(f["page_id"]) if f["page_id"] else None
+        under, off = _under(lvl, levels, order, [*known, *at]), offset_of(f["page_id"]) if f["page_id"] else None
         for x in f.get("placed_open") or ():
             no[(x["no"], x["service"], x["trade"], f"{x['why']}. Show its place again in the sleeve drawing")].append((lvl, under))
         for x in f.get("placed") or ():
@@ -967,7 +1199,7 @@ def placed_parts(floors: Sequence[dict], floors_said, *, levels: Dict[str, dict]
     return out, said
 
 
-def riser_parts(floors: Sequence[dict], *, levels: Dict[str, dict], offset_of, refused, slab_ft: Dict[str, float], ppf: float, sheets: Dict[str, str]) -> List[dict]:
+def riser_parts(floors: Sequence[dict], *, levels: Dict[str, dict], offset_of, refused, slab_ft: Dict[str, float], ppf: float, sheets: Dict[str, str], known: Iterable[str] = ()) -> List[dict]:
     """The ducts, sprinkler pipes and standpipes that pass the slabs. What passes the slab over a floor is drawn on that floor: from its own slab up where the same
     thing passes that one too, else from the ceiling, for nothing says where on the floor it begins."""
     at: Dict[str, List[Tuple[float, float, dict, dict]]] = defaultdict(list)
@@ -982,7 +1214,7 @@ def riser_parts(floors: Sequence[dict], *, levels: Dict[str, dict], offset_of, r
     order = sorted(levels, key=lambda k: levels[k]["bottom"])
     out = []
     for lvl, items in at.items():
-        under = _under(lvl, levels, order)
+        under = _under(lvl, levels, order, [*known, *(level_token(f["floor"]) for f in floors)])
         for x, y, d, f in items:
             kind = "duct_riser" if d["what"] == "duct" else "sprinkler_riser"
             if under is None:

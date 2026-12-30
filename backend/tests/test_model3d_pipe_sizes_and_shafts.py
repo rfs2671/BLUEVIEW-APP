@@ -33,6 +33,18 @@ def run_of(segs, *risers, system="sanitary"):
 class ASizeFromBothEnds(unittest.TestCase):
     LINE = [[300, 600, 660, 600]]
 
+    def test_the_words_are_the_same_whatever_order_the_server_holds_them_in(self):
+        """Words that change from one server to the next make another file of the same rows."""
+        import os
+        import subprocess
+        import sys
+        code = ("from lib import plan_model3d_systems as L; r = [{'size': s, 'tag': 'V-1', 'system': 'vent'} for s in ('2\\x22', '3\\x22', '4\\x22', '1-1/4\\x22')]; "
+                "print(L.size_of_run('vent', r, None)[1])")
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        said = {subprocess.run([sys.executable, "-c", code], cwd=root, env={**os.environ, "PYTHONHASHSEED": str(n)}, capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout
+                for n in range(4)}
+        self.assertEqual(len(said), 1, said)
+
     def test_two_risers_of_one_size_give_it_and_the_slope_of_it(self):
         e = run_of(self.LINE, riser(2, 300, 600, "S-14", '4"', way="UP"), riser(3, 660, 600, "S-16", '4"', way="DN"))
         self.assertEqual((e["size"], e["size_said"], e["size_note"]), ('4"', True, "Size 4 in, from its risers S-14 and S-16."))

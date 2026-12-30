@@ -47,8 +47,13 @@ HEADROOM_FT = 7.0
 #: inches of fall for each foot: (up to this size in inches, fall). 2022 NYC Plumbing Code, table 704.1. It has no line for 7 inches.
 SLOPES = ((2.5, 1.0 / 4.0), (7.99, 1.0 / 8.0), (math.inf, 1.0 / 16.0))
 SLOPE_NO_SIZE = 1.0 / 4.0
-#: over a roof there is no slab: lines lie between the roof and this
+#: over a roof there is no slab and lines lie on the roof itself, one over the other; where a height to hang from is asked for all the same, it is this over it
 OVER_ROOF_FT = 1.5
+#: two parts that lie less than this in one another only touch
+TOUCH_FT, TOUCH_SQFT = 0.02, 1e-3
+#: more pieces of line than this on one floor are not held against one another, and neither are lines that meet more often than this: a real floor has a few
+#: hundred pieces, and a few seconds is all that this may take
+MOST_PIECES, MOST_MEETINGS = 3000, 200_000
 #: of a duct or a sprinkler pipe that goes up through the slab, and whose lower end is not known, this much is drawn
 RISER_TOP_FT = 2.0
 
@@ -60,6 +65,9 @@ FALLS = " It falls {fall} in per foot toward its riser."
 LEVEL_NONE = " Drawn level: the drawing shows no riser that it falls to."
 LEVEL_MANY = " Drawn level: it joins {n} risers, and nothing says which one it falls to."
 LEVEL_UP = " Drawn level: the risers it joins are marked as going up only, so where it falls to is not shown."
+LAYERS = " There are so many lines on this floor that each trade is drawn at one height, and lines may pass through one another."
+BROKEN = " The heights of this floor could not be worked out: each trade is drawn at one height, and lines may pass through one another."
+PASSES = " It passes through {what}: no way round was found, and a person has to coordinate them."
 TOO_LONG = "too long to fall {fall} in per foot in this height"
 
 
@@ -106,6 +114,10 @@ def fraction(v: float) -> str:
 
 # ── what is in the way ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
+class _TooMany(Exception):
+    """The lines of a floor meet so often that holding each against the others would take minutes."""
+
+
 class _Way:
     """What already hangs on a floor: upright blocks over convex outlines, each with a height that may fall from one end to the other."""
     CELL = 4.0
@@ -114,6 +126,7 @@ class _Way:
         self.blocks: List[tuple] = []
         self.owner: Any = None                          # whose blocks are being put in
         self.at: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        self.looked = 0                                 # how many blocks were looked at so far
 
     def _cells(self, x0, y0, x1, y1):
         s = self.CELL
@@ -150,14 +163,43 @@ class _Way:
             else:                                       # a piece that goes straight down
                 self._put(planes, box, a[:2], a[:2], (a[2] + b[2]) / 2, (a[2] + b[2]) / 2, half_high + abs(a[2] - b[2]) / 2)
 
+    def _near(self, x0, y0, x1, y1) -> List[int]:
+        got = sorted({n for c in self._cells(x0, y0, x1, y1) for n in self.at.get(c, ())})
+        self.looked += len(got)
+        if self.looked > MOST_MEETINGS:
+            raise _TooMany
+        return got
+
+    def shared(self, a: Pt3, b: Pt3, half_wide: float) -> List[Tuple[int, List[Pt]]]:
+        """[(block, the outline of the ground both cover)] of a piece of line as wide as it is, its ends cut square."""
+        d = math.dist(a[:2], b[:2])
+        w, u = half_wide, ((b[0] - a[0]) / d, (b[1] - a[1]) / d) if d > 1e-6 else (1.0, 0.0)
+        p, q = (a, b) if d > 1e-6 else ((a[0] - w, a[1]), (a[0] + w, a[1]))
+        box = [(p[0] - u[1] * w, p[1] + u[0] * w), (p[0] + u[1] * w, p[1] - u[0] * w), (q[0] + u[1] * w, q[1] - u[0] * w), (q[0] - u[1] * w, q[1] + u[0] * w)]
+        xs, ys, out = [c[0] for c in box], [c[1] for c in box], []
+        for n in self._near(min(xs), min(ys), max(xs), max(ys)):
+            got = box
+            for nx, ny, c in self.blocks[n][0]:
+                got = _half(got, nx, ny, c)
+                if not got:
+                    break
+            if len(got) > 2 and _ground(got) > TOUCH_SQFT:
+                out.append((n, got))
+        return out
+
+    def heights(self, n: int, at: Pt) -> Tuple[float, float]:
+        """(lowest, highest) of a block at a place."""
+        _planes, p, q, zp, zq, half, _whose = self.blocks[n]
+        z = _height_at((*p, zp), (*q, zq), at)
+        return z - half, z + half
+
     def across(self, a: Pt, b: Pt, half_wide: float) -> List[Tuple[float, float, float, float, Any]]:
         """[(from, to, lowest, highest, whose)] of what a piece of line of this width meets, from and to in feet along it."""
         d = math.dist(a, b)
         if d < 1e-9:
             return []
         w, out = half_wide + SIDE_FT, []
-        near = {n for c in self._cells(min(a[0], b[0]) - w, min(a[1], b[1]) - w, max(a[0], b[0]) + w, max(a[1], b[1]) + w) for n in self.at.get(c, ())}
-        for n in sorted(near):
+        for n in self._near(min(a[0], b[0]) - w, min(a[1], b[1]) - w, max(a[0], b[0]) + w, max(a[1], b[1]) + w):
             planes, p, q, zp, zq, half, whose = self.blocks[n]
             t0, t1 = 0.0, 1.0
             for nx, ny, c in planes:
@@ -184,6 +226,88 @@ class _Way:
         return out
 
 
+def _half(poly: Sequence[Pt], nx: float, ny: float, c: float) -> List[Pt]:
+    """What of a convex outline lies on the inner side of a line."""
+    out: List[Pt] = []
+    for p, q in zip(poly, [*poly[1:], poly[0]]):
+        a, b = nx * p[0] + ny * p[1] - c, nx * q[0] + ny * q[1] - c
+        if a <= 0:
+            out.append(p)
+        if a < 0 < b or b < 0 < a:
+            t = a / (a - b)
+            out.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
+    return out
+
+
+def _height_at(a: Pt3, b: Pt3, at: Pt) -> float:
+    d = math.dist(a[:2], b[:2])
+    t = 0.0 if d < 1e-6 else min(1.0, max(0.0, ((at[0] - a[0]) * (b[0] - a[0]) + (at[1] - a[1]) * (b[1] - a[1])) / d ** 2))
+    return a[2] + (b[2] - a[2]) * t
+
+
+def places(line: Sequence[Pt3], way: _Way, half_wide: float, half_high: float, joints) -> List[Dict[str, Any]]:
+    """Every place where a line covers the same ground as something in `way` that it is not one with there: [{"whose", "at": (x, y), "in": how far the two lie in
+    one another in feet (0 and less: one is over the other), "low": the lowest edge of the two}]. `joints`: {whose: [(feet along the line, how far on each side)]} where the
+    line and it run into one another: that much of the line is their joint, and any other place where the same two meet is not."""
+    met: Dict[Any, List[tuple]] = defaultdict(list)
+    s = 0.0
+    for k, (a, b) in enumerate(zip(line, line[1:])):
+        if math.dist(a, b) < 1e-9:
+            continue
+        d = math.dist(a[:2], b[:2])
+        for n, poly in way.shared(a, b, half_wide):
+            whose = way.blocks[n][6]
+            for poly in _apart(poly, a, b, d, [(at - s - r, at - s + r) for at, r in joints.get(whose, ())]):
+                met[whose].append((k, n, poly))
+        s += d
+    out = []
+    for whose, found in met.items():
+        left = list(range(len(found)))
+        boxes = [(min(p[0] for p in f[2]) - TOUCH_FT, min(p[1] for p in f[2]) - TOUCH_FT, max(p[0] for p in f[2]) + TOUCH_FT, max(p[1] for p in f[2]) + TOUCH_FT) for f in found]
+        while left:
+            one, todo = [], [left.pop(0)]
+            while todo:                                 # what hangs together over the bends and the dips of both is one place
+                i = todo.pop()
+                one.append(i)
+                more = [j for j in left if abs(found[j][0] - found[i][0]) <= 1 and boxes[i][0] <= boxes[j][2] and boxes[j][0] <= boxes[i][2]
+                        and boxes[i][1] <= boxes[j][3] and boxes[j][1] <= boxes[i][3]]
+                left = [j for j in left if j not in more]
+                todo += more
+            deep, low, at, wide = -math.inf, math.inf, None, 0.0
+            for i in one:
+                k, n, poly = found[i]
+                a, b = line[k], line[k + 1]
+                up = math.dist(a[:2], b[:2]) < 1e-6
+                signs = set()
+                for p in poly:
+                    z0, z1 = (min(a[2], b[2]), max(a[2], b[2])) if up else (_height_at(a, b, p),) * 2
+                    lo, hi = way.heights(n, p)
+                    signs.add(z0 + z1 > lo + hi)
+                    deep, low = max(deep, min(z1 + half_high, hi) - max(z0 - half_high, lo)), min(low, z0 - half_high, lo)
+                if len(signs) > 1:                      # the one goes from over the other to under it right here
+                    deep = max(deep, min(half_high, (hi - lo) / 2.0))
+                size = _ground(poly)
+                if size > wide:
+                    wide, at = size, (sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly))
+            out.append({"whose": whose, "at": at, "in": deep, "low": low})
+    return out
+
+
+def _apart(poly: List[Pt], a: Pt3, b: Pt3, d: float, joints: Sequence[Tuple[float, float]]) -> List[List[Pt]]:
+    """What of the ground is left without the joints, [(from, to)] in feet along the piece a-b."""
+    if d < 1e-6:
+        return [] if any(lo <= 0.0 <= hi for lo, hi in joints) else [poly]
+    u, left = ((b[0] - a[0]) / d, (b[1] - a[1]) / d), [poly]
+    at = u[0] * a[0] + u[1] * a[1]
+    for lo, hi in joints:
+        left = [q for p in left for q in (_half(p, u[0], u[1], at + lo), _half(p, -u[0], -u[1], -(at + hi))) if len(q) > 2 and _ground(q) > TOUCH_SQFT]
+    return left
+
+
+def _ground(poly: Sequence[Pt]) -> float:
+    return abs(sum(s[0] * t[1] - t[0] * s[1] for s, t in zip(poly, [*poly[1:], poly[0]]))) / 2.0
+
+
 def _highest(bands: Sequence[Tuple[float, float]], top: float) -> float:
     """The highest place at or under `top` that lies in none of the bands."""
     z = top
@@ -201,15 +325,18 @@ def _highest(bands: Sequence[Tuple[float, float]], top: float) -> float:
 # ── a level line ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _level_line(line: Sequence[Pt], way: _Way, top: float, half_wide: float, half_high: float, ramp: float, small: float,
-                joins: Sequence[Tuple[float, Any]] = ()) -> List[Pt3]:
-    """The line as high as it can go. Points are added on it where it goes down and comes up again. `joins`: (how far along it, whose) it and another line run into
-    one another, so that the other is not in its way there."""
+                joins: Dict[Any, Sequence[Tuple[float, float]]] = {}) -> List[Pt3]:
+    """The line as high as it can go. Points are added on it where it goes down and comes up again. `joins`: {whose: [(feet along it, how far on each side)]} where it
+    and another line run into one another, so that the other is not in its way there."""
     marks, at = [0.0], []
+    turn = 0.0 if ramp else 0.45 * half_wide            # a piece that goes straight down is as wide over its corners as this
     for a, b in zip(line, line[1:]):
-        at += [(marks[-1] + t0, marks[-1] + t1, lo - GAP_FT - half_high, hi + GAP_FT + half_high, whose) for t0, t1, lo, hi, whose in way.across(a, b, half_wide)]
+        at += [(marks[-1] + t0 - turn, marks[-1] + t1 + turn, lo - GAP_FT - half_high, hi + GAP_FT + half_high, whose) for t0, t1, lo, hi, whose in way.across(a, b, half_wide)]
         marks.append(marks[-1] + math.dist(a, b))
     whole = marks[-1]
-    at = [c for c in at if not any(whose == c[4] and c[0] - SIDE_FT - half_wide <= s <= c[1] + SIDE_FT + half_wide for s, whose in joins)]
+    for whose, its in joins.items():
+        for s, r in its:
+            at = [c for q in at for c in ([q] if q[4] != whose or q[1] < s - r or q[0] > s + r else [(q[0], s - r, *q[2:]), (s + r, q[1], *q[2:])]) if c[0] <= c[1]]
     in_way = [c for c in at if c[2] < top < c[3]]
     base, dips = top, []
     if in_way:
@@ -409,7 +536,10 @@ def _under_ducts(lines, z: float, top: float, least: float, fall_ft: float, half
     """The height of a drain's low end that takes the least of the ceiling: `z`, with every duct it crosses under it, or so much lower that some of them, or all,
     pass over it. `ducts`: [(line, half its width, its height)]. Never so low that the drain could not fall any more."""
     crossed = []                                        # (the drain's middle at the high side and at the low side of the duct, how high the duct is)
+    mine = _box(lines, 2 * half_wide)
     for line, wide, high in ducts:
+        if not _boxes_meet(mine, _box([line], 2 * wide), SIDE_FT):
+            continue
         for c, d in zip(line, line[1:]):
             for p in lines:
                 for a, b in zip(p, p[1:]):
@@ -478,26 +608,64 @@ def _height(p: Sequence[Pt3], s: float) -> float:
     return p[-1][2]
 
 
-def _down_to(p: Sequence[Pt3], e: int, z: float) -> List[Pt3]:
-    """A duct whose one end comes down to a height on a slant."""
-    p = list(p) if e == 0 else list(reversed(p))
-    d = math.dist(p[0][:2], p[1][:2])
-    if d > DUCT_RAMP_FT + 1e-6:
-        k = DUCT_RAMP_FT / d
-        p.insert(1, (p[0][0] + (p[1][0] - p[0][0]) * k, p[0][1] + (p[1][1] - p[0][1]) * k, p[0][2] + (p[1][2] - p[0][2]) * k))
-    p[0] = (p[0][0], p[0][1], z)
-    return p if e == 0 else list(reversed(p))
+def _bent(p: Sequence[Pt3], e: int, z: float, far: float, ramp: float) -> List[Pt3]:
+    """A line that lies at height `z` from one end to `far` feet along it, and goes to its own height there: straight up or down, or on a slant (`ramp`)."""
+    p = [tuple(q) for q in (p if e == 0 else reversed(p))]
+    at = [0.0]
+    for a, b in zip(p, p[1:]):
+        at.append(at[-1] + math.dist(a[:2], b[:2]))
+
+    def place(s):
+        for i, (a, b) in enumerate(zip(p, p[1:])):
+            if s <= at[i + 1] and at[i + 1] > at[i]:
+                t = max(0.0, s - at[i]) / (at[i + 1] - at[i])
+                return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+        return p[-1][:2]
+    far = min(far, at[-1])
+    up = min(far + ramp, at[-1])
+    own = _height(p, up)
+    out: List[Pt3] = [(*q[:2], z) for q, s in zip(p, at) if s < far - 1e-9]
+    out.append((*place(far), z))
+    out += [(*q[:2], z + (own - z) * (s - far) / (up - far)) for q, s in zip(p, at) if far + 1e-9 < s < up - 1e-9]
+    out.append((*place(up), own))
+    out += [q for q, s in zip(p, at) if s > up + 1e-9]
+    out = [q for n, q in enumerate(out) if not n or math.dist(q, out[n - 1]) > 1e-6]
+    return out if e == 0 else out[::-1]
 
 
-def _legs(lines: Sequence[Sequence[Pt]], hung: List[List[Pt3]], touch: float, joins: Dict[Tuple[int, int], float]) -> List[List[Pt3]]:
-    """Where a branch hangs at another height than the line it leaves, its end goes straight up or down to it. `joins`: {(line, end): the height of a line of
-    another run that it runs into}."""
+def _tied(p: List[Pt3], e: int, z: float, ramp: float, clear, others: Sequence[float], way: _Way, half_wide: float, again) -> List[Pt3]:
+    """A line brought to height `z` at one end, where it runs into another: right at that end, else farther back on it, else the whole of it at that height or under
+    it (`again`), the first way that goes through nothing (`clear`). `others`: how far from this end more lines run into it, which must find it where it was."""
+    first = _bent(p, e, z, 0.0, ramp)
+    if clear(first):
+        return first
+    q = p if e == 0 else p[::-1]
+    whole, s, tries = sum(math.dist(a[:2], b[:2]) for a, b in zip(q, q[1:])), 0.0, set()
+    for a, b in zip(q, q[1:]):
+        for t0, t1, *_z in way.across(a[:2], b[:2], half_wide):
+            tries |= {round(s + t1 + 0.05, 3), round(s + t0 - ramp - 0.05, 3)}
+        s += math.dist(a[:2], b[:2])
+    most = min([whole - ramp, *(o - half_wide - ramp for o in others)])
+    for far in sorted(t for t in tries if 0.0 < t <= most)[:24]:
+        got = _bent(p, e, z, far, ramp)
+        if clear(got):
+            return got
+    if z < p[e][2] and not others:
+        got = again(z)
+        if abs(got[e][2] - z) < 0.01 and clear(got):
+            return got
+    return first
+
+
+def _legs(lines: Sequence[Sequence[Pt]], hung: List[List[Pt3]], touch: float, joins: Dict[Tuple[int, int], float]) -> List[Tuple[int, int, float]]:
+    """[(line, end, height)] of the branches that hang at another height than the line they leave: that end has to come to that height. `joins`: {(line, end): the
+    height of a line of another run that it runs into}."""
     more = []
     for i, p in enumerate(lines):
         for e in (0, -1):
             own, through, ends = hung[i][e][2], [], []
             for j, o in enumerate(lines):
-                if j == i:
+                if j == i or not _beside(p[e], o, touch):
                     continue
                 off, s = _along(o, p[e])
                 if off <= touch:
@@ -506,20 +674,36 @@ def _legs(lines: Sequence[Sequence[Pt]], hung: List[List[Pt3]], touch: float, jo
             z = joins[(i, e)] if (i, e) in joins else through[0] if through else max(ends + [own])
             if abs(z - own) > 0.01:
                 more.append((i, e, z))
-    out = [list(p) for p in hung]
-    for i, e, z in more:
-        q = (out[i][e][0], out[i][e][1], z)
-        out[i].insert(0, q) if e == 0 else out[i].append(q)
-    return out
+    return more
+
+
+def _beside(q: Pt, line: Sequence[Pt], near: float) -> bool:
+    """Whether a point lies in the box round a line, or this near to it."""
+    return min(p[0] for p in line) - near <= q[0] <= max(p[0] for p in line) + near and min(p[1] for p in line) - near <= q[1] <= max(p[1] for p in line) + near
+
+
+def _passed(line: Sequence[Pt], e: int, other: Sequence[Pt], near: float) -> bool:
+    """Whether a line crosses the middle of another one in its last `near` feet before this end: then it passes it, and does not end on it."""
+    p, s = line if e == 0 else line[::-1], 0.0
+    for a, b in zip(p, p[1:]):
+        d = math.dist(a, b)
+        for c, f in zip(other, other[1:]):
+            got = _meet(a, b, c, f)
+            if got and s + got[0] * d <= near:
+                return True
+        s += d
+        if s > near:
+            return False
+    return False
 
 
 def meetings(a: Dict[str, Any], b: Dict[str, Any], touch: float) -> List[Tuple[int, float, int, float]]:
     """Where two runs of one trade are one: [(line of a, how far along it, line of b, how far along it)] of every end of the one that lies on the other. Two that
-    both have a name, and not the same, never are; two that only pass one another have no end there and are not either. A duct is as wide as it is: its end may lie
-    anywhere in the other."""
+    both have a name, and not the same, never are; two that only pass one another have no end there and are not either. A duct, and a pipe beside one that carries the same, is as wide
+    as it is: its end may lie anywhere in the other. One that goes on past the far side of the other has crossed it."""
     if a["kind"] != b["kind"] or a["system"] and b["system"] and a["system"] != b["system"]:
         return []
-    near = touch + ((a["wide"] + b["wide"]) / 2.0 if a["kind"] == "duct_run" else 0.0)
+    near = touch + ((a["wide"] + b["wide"]) / 2.0 if a["kind"] == "duct_run" or a["system"] and a["system"] == b["system"] else 0.0)
     out = []
     for i, p in enumerate(a["lines"]):
         for j, o in enumerate(b["lines"]):
@@ -530,24 +714,59 @@ def meetings(a: Dict[str, Any], b: Dict[str, Any], touch: float) -> List[Tuple[i
                 whole = sum(math.dist(u, v) for u, v in zip(mine, mine[1:]))
                 for e, s in ((0, 0.0), (-1, whole)):
                     off, at = _along(other, mine[e])
-                    if off <= near:
+                    if off <= near and not (off > (a if turned else b)["wide"] / 2.0 + touch and _passed(mine, e, other, 3.0 * near)):
                         out.append((i, at, j, s) if turned else (i, s, j, at))
     return out
 
 
 def hang(runs: Sequence[Dict[str, Any]], *, top: float, bottom: float, roof: bool = False, framed: bool = False, blocks: Sequence[Tuple[Sequence[Pt], float, float]] = (),
          risers: Sequence[Tuple[float, float, float, Optional[str], Dict[Optional[str], bool]]] = (), touch: float = 0.12) -> List[Dict[str, Any]]:
-    """The heights of all runs of one floor: [{"lines": [[(x, y, z)]], "said", "pitch", "stopped"}] in the order they were given.
+    """The heights of all runs of one floor: [{"lines": [[(x, y, z)]], "said", "pitch", "stopped", "through"}] in the order they were given.
 
     `runs`: [{"kind", "system", "lines": [[(x, y)]], "wide", "high", "inches", "joints": [(x, y, radius)]}], feet in the plan. `top`: the underside of the slab, or of the
     joists under it (`framed`).
-    `blocks`: [(convex outline, bottom, top)] of the beams of known depth. `risers`: (x, y, radius, system, what its notes say of going down) as `target` reads them."""
+    `blocks`: [(convex outline, bottom, top)] of the beams of known depth. `risers`: (x, y, radius, system, what its notes say of going down) as `target` reads them.
+    "through": [(the run it goes through, None for a beam; (x, y))] where no way round was found; it is said of both.
+
+    Over a roof nothing hangs: there the same is done upside down, from the roof up."""
+    try:
+        if sum(len(p) - 1 for r in runs for p in r["lines"]) > MOST_PIECES:
+            raise _TooMany
+        if roof:
+            got = _hang(runs, -bottom, -math.inf, True, framed, (), (), touch)
+            return [dict(g, lines=[[(x, y, -z) for x, y, z in p] for p in g["lines"]]) for g in got]
+        return _hang(runs, top, bottom, False, framed, blocks, risers, touch)
+    except _TooMany:
+        return layers(runs, top=top, bottom=bottom, roof=roof)
+
+
+def layers(runs: Sequence[Dict[str, Any]], *, top: float, bottom: float, roof: bool = False, why: str = LAYERS) -> List[Dict[str, Any]]:
+    """What `hang` gives, without holding one line against another: each trade at one height, under the one before it. Each says `why`, and has "layers"."""
+    deep: Dict[str, float] = {}
+    for r in runs:
+        g = group(r["kind"], r["system"])
+        deep[g] = max(deep.get(g, 0.0), r["high"])
+    at, z = {}, 0.0
+    for g in ORDER:
+        if g in deep:
+            at[g], z = z + GAP_FT, z + GAP_FT + deep[g]
+    out = []
+    for r in runs:
+        down = at[group(r["kind"], r["system"])] + r["high"] / 2.0
+        z = bottom + down if roof else top - down
+        low = not roof and z - r["high"] / 2.0 < bottom + HEADROOM_FT - 1e-6
+        out.append({"lines": [[(x, y, z) for x, y in p] for p in r["lines"]], "said": (HEIGHT_ROOF if roof else HEIGHT) + why + (LOW if low else ""), "pitch": None, "stopped": None, "through": [], "layers": True})
+    return out
+
+
+def _hang(runs, top: float, bottom: float, roof: bool, framed: bool, blocks, risers, touch: float) -> List[Dict[str, Any]]:
     way = _Way()
     for poly, lo, hi in blocks:
         way.outline(poly, lo, hi)
     out: List[Optional[Dict[str, Any]]] = [None] * len(runs)
     hung: List[int] = []
     ducts = [(p, r["wide"] / 2.0, r["high"]) for r in runs if r["kind"] == "duct_run" for p in r["lines"]] if ORDER.index("drain") < ORDER.index("duct") else []
+    boxes = [_box(r["lines"], r["wide"]) for r in runs]
 
     def rank(n):
         r = runs[n]
@@ -559,6 +778,11 @@ def hang(runs: Sequence[Dict[str, Any]], *, top: float, bottom: float, roof: boo
         g, w, h = group(r["kind"], r["system"]), r["wide"] / 2.0, r["high"] / 2.0
         high = top - h - (0.0 if g == "duct" else GAP_FT)
         said, pitch, stopped, lines = HEIGHT_ROOF if roof else HEIGHT_FRAMED if framed else HEIGHT, None, None, None
+        # what ends on another of its own trade is one with it there
+        into = [(m, *v) for m in hung if runs[m]["kind"] == r["kind"] and _boxes_meet(boxes[n], boxes[m], touch) for v in meetings(r, runs[m], touch)]
+        joints: List[Dict[int, List[Tuple[float, float]]]] = [defaultdict(list) for _p in r["lines"]]
+        for m, i, s, _j, _at in into:
+            joints[i][m].append((s, _reach(r, runs[m], touch)))
         if g == "drain" and not roof:
             mine = [q for q in risers if same_water(q[3], r["system"])]
             hit = set(joined(r["lines"], [q[:3] for q in mine], touch))
@@ -575,55 +799,90 @@ def hang(runs: Sequence[Dict[str, Any]], *, top: float, bottom: float, roof: boo
                 lines, _stop = _falling([[(x, y, 0.0) for x, y in p] for p in r["lines"]], way, high, bottom + HEADROOM_FT + h, w, h, 0.0, ducts)
                 said += unknown
         if lines is None:
-            # what ends on another of its own trade is one with it there
-            into, whole = [(m, *v) for m in hung for v in meetings(r, runs[m], touch)], [sum(math.dist(a, b) for a, b in zip(p, p[1:])) for p in r["lines"]]
-            lines = [_level_line(p, way, high, w, h, *((DUCT_RAMP_FT, 0.0) if g == "duct" else (0.0, SMALL_DROP_FT)), [(s, m) for m, k, s, _j, _at in into if k == i])
-                     for i, p in enumerate(r["lines"])]
-            if g != "duct":
-                lines = _legs(r["lines"], lines, touch, {(i, e): min(high, _height(out[m]["lines"][j], at)) for m, i, s, j, at in into for e in (0, -1)
-                                                         if abs(s - (whole[i] if e else 0.0)) < 1e-6})
-            for m, i, s, j, at in into if g == "duct" else ():
-                z = _height(out[m]["lines"][j], at) + runs[m]["high"] / 2.0 - h        # ducts that meet have their tops in one line
+            whole = [sum(math.dist(a, b) for a, b in zip(p, p[1:])) for p in r["lines"]]
+            ramp, small = (DUCT_RAMP_FT, 0.0) if g == "duct" else (0.0, SMALL_DROP_FT)
+            level = lambda i, z: _level_line(r["lines"][i], way, z, w, h, ramp, small, joints[i])          # noqa: E731
+            lines = [level(i, high) for i in range(len(r["lines"]))]
+            tops = {}                   # {(line, end): the height at which it runs into a line of another run}
+            for m, i, s, j, at in into:
                 for e in (0, -1):
-                    if abs(s - (whole[i] if e else 0.0)) < 1e-6 and z < lines[i][e][2] - 0.01:      # it is lower there, under a beam or a drain
-                        lines[i] = _down_to(lines[i], e, z)
+                    if abs(s - (whole[i] if e else 0.0)) < 1e-6:
+                        z = _height(out[m]["lines"][j], at)
+                        if g != "duct":
+                            tops[(i, e)] = min(high, z)
+                        elif z + runs[m]["high"] / 2.0 - h < lines[i][e][2] - 0.01:         # ducts that meet have their tops in one line; it is lower there, under a beam or a drain
+                            tops[(i, e)] = min(tops.get((i, e), math.inf), z + runs[m]["high"] / 2.0 - h)
+            for i, e, z in [(i, e, z) for (i, e), z in tops.items()] if g == "duct" else _legs(r["lines"], lines, touch, tops):
+                me = r["lines"][i]
+                on = [_along(me, o[k]) for j, o in enumerate(r["lines"]) if j != i for k in (0, -1) if _beside(o[k], me, touch)]
+                on = [s for off, s in on if off <= touch] + [s for _m, k, s, _j, _at in into if k == i]
+                clear = lambda p, i=i: not any(q["in"] > TOUCH_FT for q in places(p, way, w, h, joints[i]))                                       # noqa: E731
+                lines[i] = _tied(lines[i], e, z, ramp, clear, [s for s in ((whole[i] - s if e else s) for s in on) if s > touch], way, w, lambda z, i=i: level(i, z))
         if not roof and not stopped and min(q[2] for p in lines for q in p) - h < bottom + HEADROOM_FT - 1e-6:
             said += LOW
+        through = [(q["whose"], q["at"]) for i, p in enumerate(lines) for q in places(p, way, w, h, joints[i]) if q["in"] > TOUCH_FT]
         way.owner = n
         hung.append(n)
         for p in lines:
             way.line(p, w, h)
-        out[n] = {"lines": lines, "said": said, "pitch": pitch, "stopped": stopped}
+        out[n] = {"lines": lines, "said": said, "pitch": pitch, "stopped": stopped, "through": through}
     return out
 
 
+def _reach(a: Dict[str, Any], b: Dict[str, Any], touch: float) -> float:
+    """How far from the point where two lines run into one another they still cover the same ground, when they meet at a slant and not almost side by side."""
+    return 2.0 * (a["wide"] + b["wide"]) + touch
+
+
+def _box(lines, wide: float) -> Tuple[float, float, float, float]:
+    xs, ys = [q[0] for p in lines for q in p], [q[1] for p in lines for q in p]
+    return min(xs) - wide / 2.0, min(ys) - wide / 2.0, max(xs) + wide / 2.0, max(ys) + wide / 2.0
+
+
+def _boxes_meet(a, b, near: float) -> bool:
+    return a[0] <= b[2] + near and b[0] <= a[2] + near and a[1] <= b[3] + near and b[1] <= a[3] + near
+
+
 def crossings(runs: Sequence[Dict[str, Any]], hung: Sequence[Dict[str, Any]], top: float, touch: float = 0.12) -> List[Dict[str, Any]]:
-    """The places where a duct crosses a drain or another duct it is not one with: [{"a", "b": numbers of the two runs, the lower one last, "at": (x, y), "drop": feet from `top` down to the
-    lowest of the two there}], the deepest first, one for each two runs."""
-    ducts = [n for n, r in enumerate(runs) if r["kind"] == "duct_run"]
-    drains = [n for n, r in enumerate(runs) if group(r["kind"], r["system"]) == "drain"]
-    boxes = {n: (min(q[0] for p in hung[n]["lines"] for q in p), min(q[1] for p in hung[n]["lines"] for q in p), max(q[0] for p in hung[n]["lines"] for q in p),
-                 max(q[1] for p in hung[n]["lines"] for q in p)) for n in ducts + drains}
-    out = []
-    for i, n in enumerate(ducts):
-        for m in drains + ducts[i + 1:]:
-            u, v = boxes[n], boxes[m]
-            if u[0] > v[2] or v[0] > u[2] or u[1] > v[3] or v[1] > u[3]:
-                continue
-            if runs[m]["kind"] == "duct_run" and meetings(runs[n], runs[m], touch):
-                continue
-            worst = None
-            for p in hung[n]["lines"]:
-                for a, b in zip(p, p[1:]):
-                    for q in hung[m]["lines"]:
-                        for c, d in zip(q, q[1:]):
-                            got = _meet(a[:2], b[:2], c[:2], d[:2])
-                            if not got:
-                                continue
-                            lows = [e[2] + (f[2] - e[2]) * t - runs[k]["high"] / 2.0 for (e, f), t, k in (((a, b), got[0], n), ((c, d), got[1], m))]
-                            if worst is None or top - min(lows) > worst["drop"]:
-                                worst = {"a": n if lows[0] >= lows[1] else m, "b": m if lows[0] >= lows[1] else n, "drop": top - min(lows),
-                                         "at": (a[0] + (b[0] - a[0]) * got[0], a[1] + (b[1] - a[1]) * got[0])}
-            if worst:
-                out.append(worst)
+    """The places where a duct and a drain, or two ducts, cover the same ground, as wide as they are, and are not one there: [{"a", "b": numbers of the two runs, the
+    lower one last, "at": (x, y), "drop": feet from `top` down to the lowest edge of the two there}], the deepest first; none on a floor whose lines are drawn in layers. Two that run into one another at one place
+    and cross at another have that other place in the list."""
+    if any(g.get("layers") for g in hung):
+        return []
+    kinds = [group(r["kind"], r["system"]) for r in runs]
+    boxes = [_box(g["lines"], r["wide"]) for r, g in zip(runs, hung)]
+    way, out = _Way(), []
+    way.looked = -MOST_MEETINGS                         # `hang` has counted them: this is no more work than that was
+    for n in sorted((n for n, k in enumerate(kinds) if k in ("drain", "duct")), key=lambda n: (kinds[n] == "duct", n)):
+        if kinds[n] == "duct":
+            one = _Joints(runs, boxes, n, touch)
+            for i, p in enumerate(hung[n]["lines"]):
+                for q in places(p, way, runs[n]["wide"] / 2.0, runs[n]["high"] / 2.0, one.of(i)):
+                    m = q["whose"]
+                    mine, its = (_nearest_height(hung[k]["lines"], q["at"]) for k in (n, m))
+                    out.append({"a": m if mine < its else n, "b": n if mine < its else m, "drop": top - q["low"], "at": q["at"]})
+        way.owner = n
+        for p in hung[n]["lines"]:
+            way.line(p, runs[n]["wide"] / 2.0, runs[n]["high"] / 2.0)
     return sorted(out, key=lambda c: -c["drop"])
+
+
+class _Joints:
+    """{other run: [(feet along one line of this run, how far on each side)]} where the two run into one another, worked out for a run that is asked for."""
+
+    def __init__(self, runs, boxes, n: int, touch: float):
+        self.runs, self.boxes, self.n, self.touch, self.line, self.made = runs, boxes, n, touch, 0, {}
+
+    def of(self, i: int) -> "_Joints":
+        self.line = i
+        return self
+
+    def get(self, m, _none=()):
+        if m not in self.made:
+            a, b = self.runs[self.n], self.runs[m]
+            self.made[m] = [(i, s, _reach(a, b, self.touch)) for i, s, _j, _at in meetings(a, b, self.touch)] if _boxes_meet(self.boxes[self.n], self.boxes[m], self.touch) else []
+        return [(s, r) for i, s, r in self.made[m] if i == self.line]
+
+
+def _nearest_height(lines: Sequence[Sequence[Pt3]], at: Pt) -> float:
+    return min((_along([q[:2] for q in p], at)[0], _height(p, _along([q[:2] for q in p], at)[1])) for p in lines)[1]

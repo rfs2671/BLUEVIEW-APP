@@ -16,7 +16,7 @@ from test_plan_model3d_served_from_store import PID, T, TC, TheFileOnTheWire, _H
 class _Fresh(_Harness):
     def setUp(self):
         super().setUp()
-        for name in ("_MODEL3D_BEFORE", "_MODEL3D_STORED", "_MODEL3D_BUILDING", "_MODEL3D_SOON", "_MODEL3D_RISERS_LOCK", "_MODEL3D_WARMED", "_MODEL3D_PLANS"):
+        for name in ("_MODEL3D_BEFORE", "_MODEL3D_STORED", "_MODEL3D_BUILDING", "_MODEL3D_SOON", "_MODEL3D_RISERS_LOCK", "_MODEL3D_WARMED", "_MODEL3D_PLANS", "_MODEL3D_BROKEN"):
             p = patch.object(server, name, {})
             p.start()
             self.addCleanup(p.stop)
@@ -24,7 +24,7 @@ class _Fresh(_Harness):
 
         async def inputs(pid):
             return dict(await real(pid), registrations=T.REGS, levels={"filed": T.LEVELS, "post_co": None})
-        for name, v in (("MODEL3D_WAIT_S", 20.0), ("MODEL3D_FIRST_WAIT_S", 20.0), ("MODEL3D_SOON_S", 0.05), ("_model3d_inputs", inputs)):
+        for name, v in (("MODEL3D_WAIT_S", 20.0), ("MODEL3D_FIRST_WAIT_S", 20.0), ("MODEL3D_SOON_S", 0.05), ("MODEL3D_REST_S", 0.0), ("_model3d_inputs", inputs)):
             p = patch.object(server, name, v)
             p.start()
             self.addCleanup(p.stop)
@@ -115,14 +115,16 @@ class TheOneFromBefore(_Fresh):
             self.assertEqual(self.builds["model"], 1)
         asyncio.run(go())
 
-    def test_a_build_that_fails_is_an_error_and_is_tried_again(self):
+    def test_a_first_build_that_fails_is_said_and_is_tried_again(self):
         async def go():
             await self.seed()
 
             async def broken(pid):
                 raise RuntimeError("no")
-            with patch.object(server, "_model3d_build", broken), self.assertRaises(RuntimeError):
-                await self.open()
+            with patch.object(server, "_model3d_build", broken):
+                m = await self.open()
+            self.assertEqual((m["status"], m["tracks"]), ("not_ready", []))
+            self.assertIn("could not be made", m["reason"])
             await asyncio.sleep(0)
             self.assertEqual((await self.open())["status"], "ready")
         asyncio.run(go())
@@ -150,7 +152,134 @@ class TheOneFromBefore(_Fresh):
                     await asyncio.sleep(0.01)
             await self.finished()
             self.assertIsNone((await self.open()).get("reason"))
-            self.assertEqual(server._MODEL3D_BROKEN, set())
+            self.assertEqual(server._MODEL3D_BROKEN, {})
+        asyncio.run(go())
+
+    def test_one_that_fails_at_once_sends_the_one_from_before_and_is_not_made_at_every_opening(self):
+        async def go():
+            await self.seed()
+            first = await self.open()
+            await self.new_wall()
+            tried = []
+
+            async def broken(pid):
+                tried.append(1)
+                raise MemoryError()
+            with patch.object(server, "_model3d_build", broken):
+                for _ in range(8):
+                    m = await self.open()
+                    self.assertEqual((m["status"], m["tracks"][0]["url"]), ("ready", first["tracks"][0]["url"]))
+                    self.assertIn("could not be made", m["reason"])
+                self.assertEqual(len(tried), server.MODEL3D_TRIES)
+                with patch.object(server, "MODEL3D_REST_S", 60.0):
+                    await self.new_wall(10)                       # other drawings: that is another building
+                    await self.open()
+                    await self.open()
+                self.assertEqual(len(tried), server.MODEL3D_TRIES + 1)
+            await self.new_wall(11)
+            self.assertNotIn("preparing", await self.open())
+        asyncio.run(go())
+
+    def test_the_sheets_that_could_not_be_read_are_named_with_it(self):
+        from lib import plan_set_health as PH
+
+        async def not_read(pid):
+            return [{"sheet": "A-9"}]
+
+        async def go():
+            await self.seed()
+            with patch.object(server, "_sheets_not_read_kept", not_read), patch.object(PH, "add_to_model", lambda out, sheets: dict(out, named=[s["sheet"] for s in sheets])):
+                self.assertEqual((await self.open())["named"], ["A-9"])
+                await self.new_wall()
+                self.hold()
+                m = await self.open()
+                self.assertEqual((m["preparing"], m["named"]), (True, ["A-9"]))
+                await self.finished()
+        asyncio.run(go())
+
+
+class TheStoredOne(_Fresh):
+    def forget(self):
+        for memory in (server._MODEL3D_SERVED, server._MODEL3D_BEFORE, server._MODEL3D_PLANS, server._MODEL3D_STORED, TC._LOCK_BY_KEY):
+            memory.clear()
+
+    async def row(self):
+        return await self.db[server.MODEL3D_KEPT].find_one({"_id": PID})
+
+    def test_goes_when_the_drawings_give_no_building_any_more(self):
+        async def go():
+            await self.seed()
+            await self.open()
+            await server._model3d_warm(PID)
+            self.assertTrue(await self.row())
+            for name in ("plan_walls", "plan_structural", "plan_stacks"):
+                await self.db[name].delete_many({"project_id": PID})
+            self.assertEqual((await self.open())["status"], "not_ready")
+            await server._model3d_warm(PID)
+            self.assertIsNone(await self.row())
+            self.forget()
+            await self.new_wall()
+            self.hold()
+            self.assertEqual((await self.open())["tracks"], [])
+            await self.finished()
+        asyncio.run(go())
+
+    def test_is_never_an_older_one_over_a_newer(self):
+        async def go():
+            await self.seed()
+            await self.open()
+            old = server._MODEL3D_SERVED[PID]
+            await self.new_wall()
+            await self.open()
+            new = server._MODEL3D_SERVED[PID]
+            await server._model3d_keep(PID, new[1])
+            server._MODEL3D_SERVED[PID] = old                       # another server that finished late
+            server._MODEL3D_STORED.clear()
+            await server._model3d_keep(PID, old[1])
+            self.assertEqual((await self.row())["of"], new[0])
+            from datetime import datetime, timedelta, timezone      # the next version of the app stored one: this one leaves it
+            await self.db[server.MODEL3D_KEPT].update_one({"_id": PID}, {"$set": {"release": "next", "since": datetime.now(timezone.utc) + timedelta(hours=1), "of": "x"}})
+            server._MODEL3D_SERVED[PID] = new
+            await server._model3d_keep(PID, new[1])
+            self.assertEqual((await self.row())["of"], "x")
+        asyncio.run(go())
+
+    def test_is_the_file_of_a_building_that_fell_out_of_memory(self):
+        async def go():
+            await self.seed()
+            told = (await self.open())["tracks"][0]["url"].split("v=")[1]
+            await server._model3d_warm(PID)
+            await self.new_wall()
+            self.forget()
+            from starlette.requests import Request
+            r = await server.get_project_plan_model3d_glb(PID, "filed", Request({"type": "http", "headers": []}), v=told, current_user={"id": "u1", "role": "admin", "company_id": "co_a"})
+            self.assertIn(told, r.headers["etag"])
+        asyncio.run(go())
+
+    def test_belongs_to_its_project_and_few_are_held_in_memory(self):
+        self.assertIn(server.MODEL3D_KEPT, server._PROJECT_OWNED_COLLECTIONS)
+        self.assertLessEqual(server._MODEL3D_SERVED_MAX + server._MODEL3D_BEFORE_MAX, 8)
+        for i in range(9):
+            server._model3d_remember(f"p{i}", {"plans": {}, "files": {}, "summary": {}})
+        self.assertLessEqual(len(server._MODEL3D_BEFORE), server._MODEL3D_BEFORE_MAX)
+
+
+class TheKeyOfTheSleeveDrawing(_Fresh):
+    def test_is_moved_by_walls_and_doors_and_by_nothing_the_3d_keeps_for_itself(self):
+        from lib import plan_model3d as M3
+
+        async def go():
+            await self.seed()
+            was = await server._sleeve_arch_read(PID)
+            for kind in (M3.RECORD_RISERS, "model3d_lines"):
+                await self.db[M3.COLLECTION].insert_one({"project_id": PID, "record_type": kind, "created_at": "2026-12-28T10:00:00"})
+            self.assertEqual(await server._sleeve_arch_read(PID), was)
+            await self.db[M3.COLLECTION].insert_one({"project_id": PID, "record_type": M3.RECORD_DOORS, "created_at": "2026-12-28T11:00:00"})
+            now = await server._sleeve_arch_read(PID)
+            self.assertNotEqual(now, was)
+            await self.db.plan_walls.delete_many({"project_id": PID})
+            await self.db.plan_walls.insert_one({"project_id": PID, "payload": {"kind": "wall"}, "created_at": "2026-12-28T12:00:00"})
+            self.assertNotEqual(await server._sleeve_arch_read(PID), now)
         asyncio.run(go())
 
 

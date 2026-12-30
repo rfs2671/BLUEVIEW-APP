@@ -382,14 +382,14 @@ def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
             continue
         out[tok] = {"bottom": float(m["elevation_ft"]), "top": float(nxt["elevation_ft"]),
                     **({"datum": True} if str(m.get("name") or "") in NOT_A_STOREY else {}),
-                    "bottom_mark": _mark_text(m), "top_mark": _mark_text(nxt),
+                    "bottom_mark": _mark_text(m), "top_mark": _mark_text(nxt), "top_token": nxt.get("token"),
                     "first_storey_from_datum": False}
     first = marks[0]
     if (not first.get("token") and "FLOOR_1" not in out and len(marks) > 1
             and marks[1].get("token") == "FLOOR_2"):
         nxt = marks[1]
         out["FLOOR_1"] = {"bottom": float(first["elevation_ft"]), "top": float(nxt["elevation_ft"]),
-                          "bottom_mark": _mark_text(first), "top_mark": _mark_text(nxt),
+                          "bottom_mark": _mark_text(first), "top_mark": _mark_text(nxt), "top_token": nxt.get("token"),
                           "first_storey_from_datum": True}
     basis = ("levels as printed on " + sheet + ": "
              + ", ".join(_mark_text(m) for m in marks))
@@ -743,7 +743,7 @@ def write_glb(elements: Sequence[dict], meshes: Sequence[Mesh], *, name: str,
           "scene": 0, "scenes": [{"name": name, "nodes": [root]}], "nodes": nodes, "meshes": meshes_j,
           "materials": materials, "accessors": accessors, "bufferViews": views,
           "buffers": [{"byteLength": len(blob)}]}
-    jb = json.dumps(js, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    jb = json.dumps(js, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")          # (no browser opens a file with a NaN in it)
     jb += b" " * (-len(jb) % 4)
     while len(blob) % 4:
         blob.append(0)
@@ -1783,17 +1783,19 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     slab_over = {k: slabs_said[u]["in"] / 12.0 for k in lv["levels"] for u in lv["levels"]
                  if u in slabs_said and abs(lv["levels"][k]["top"] - lv["levels"][u]["bottom"]) < 1e-6}
     passing = [f for r in riser_rows if r.get("record_type") == RECORD_RISERS for f in r.get("floors") or ()]
+    passing, lost_risers = LINES.sound(passing)
+    known = [str(r.get("level")) for r in regs.values() if r.get("level")]
     LINES.settle_pipes([e for e in elements if e["kind"] == "stack"], passing, offset_of, base_ppf)
     row_of = {e["level"]: e["row"] for e in reversed(elements)}
     elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in LINES.riser_parts(
-        passing, levels=lv["levels"], offset_of=offset_of, refused=refused, slab_ft=slab_over, ppf=base_ppf, sheets={k: str(r.get("sheet_number") or "") for k, r in regs.items()})]
-    by_people, people_no = LINES.placed_parts(passing, _on_floors, levels=lv["levels"], offset_of=offset_of, slab_ft=slab_over, ppf=base_ppf, sheets={k: str(r.get("sheet_number") or "") for k, r in regs.items()})
+        passing, levels=lv["levels"], offset_of=offset_of, refused=refused, slab_ft=slab_over, ppf=base_ppf, sheets={k: str(r.get("sheet_number") or "") for k, r in regs.items()}, known=known)]
+    by_people, people_no = LINES.placed_parts(passing, _on_floors, levels=lv["levels"], offset_of=offset_of, slab_ft=slab_over, ppf=base_ppf, sheets={k: str(r.get("sheet_number") or "") for k, r in regs.items()}, known=known)
     elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in by_people]
     ground = (min(b[0] for b in all_of), min(b[1] for b in all_of), max(b[2] for b in all_of), max(b[3] for b in all_of))
     line_rows = [r for r in stack_rows if r.get("record_type") == "pipe_segments"] + [r for r in line_rows if r.get("record_type") == RECORD_LINES]
     runs, run_feet, no_lines = LINES.line_parts(line_rows, place=place, problem=pair_problem, unsure=not_confirmed, refused=refused, risers=circles, box=ground, ppf=base_ppf,
                                       rid_of=_rid, sheet_of=lambda r: _sheet_of(r) or str((regs.get(_page_of(r)) or {}).get("sheet_number") or ""), read_sheet_of=_read_sheet_of, levels_of=_levels_of, note_of=_typical_note)
-    no_room, ceiling = LINES.hang_parts(runs, elements, lv["levels"], slab_over, base_ppf, (x_min, y_max))
+    no_room, ceiling, passes = LINES.hang_parts(runs, elements, lv["levels"], slab_over, base_ppf, (x_min, y_max))
     elements += runs
 
     meshes: List[Mesh] = []
@@ -1856,6 +1858,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         e["name"], e["extras"] = name, ex
         outs.append(e)
 
+    floors_drawn = sorted({e["level"] for e in outs if e["kind"] in FRAME.OUTLINE_KINDS}, key=_level_key)
+    slabs = LINES.slabs_over(passing, floors_drawn, levels=lv["levels"], known=known)
     counts: Dict[str, int] = defaultdict(int)
     for e in outs:
         counts[plain(e["kind"])] += 1
@@ -1878,10 +1882,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + parts_only + people_no
-                + LINES.not_drawn(refused.items + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""),
-                                                                                      sorted({e["level"] for e in outs if e["kind"] in FRAME.OUTLINE_KINDS}, key=_level_key)),
-                "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling,
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + parts_only + people_no + lost_risers
+                + LINES.not_drawn([i for i in refused.items if i["kind"] not in ("duct_riser", "sprinkler_riser") or i["level"] not in slabs] + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""), floors_drawn)
+                + LINES.riser_gaps(passing, outs, floors_drawn, _on_floors, levels=lv["levels"], known=known),
+                "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling, "passes_through": passes,
                 "typical": typical_sentences(outs) + position_sentences(regs.values()),
                 "door_marks": door_marks(marks_on, outs, list(regs.values()), list(door_rows) + list(walls) + list(areas), same_floor),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
@@ -2307,22 +2311,52 @@ def build_all(*, wall_rows: Sequence[dict], structure_rows: Sequence[dict], stac
                      for r in rows if track_of(r) in ("filed", "post_co")})
     out = {}
     for t in tracks:
-        out[t] = build_track(
-            t, wall_rows=[r for r in wall_rows if track_of(r) == t],
-            structure_rows=[r for r in structure_rows if track_of(r) == t],
-            stack_rows=[r for r in stack_rows if track_of(r) == t],
-            area_rows=[r for r in area_rows if track_of(r) == t],
-            level_record=(level_records or {}).get(t), registrations=registrations,
-            wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t),
-            floor_to_floor=floor_to_floor, stair_rows=[r for r in stair_rows if track_of(r) == t],
-            door_rows=[r for r in door_rows if track_of(r) == t],
-            opening_rows=[r for r in opening_rows if track_of(r) == t],
-            # {track: schedules}, or one list for all: a set's doors are sized by its own schedules
-            opening_schedules=opening_schedules.get(t, ()) if isinstance(opening_schedules, dict) else opening_schedules,
-            layer_answers=layer_answers, line_rows=[r for r in line_rows if track_of(r) == t], slab_answers=slab_answers,
-            riser_rows=[r for r in riser_rows if track_of(r) == t], risers_why=risers_why)
-        out[t]["unfit"] = unfit_framing([r for r in structure_rows if track_of(r) == t])
+        mine = {k: [r for r in rows if track_of(r) == t] for k, rows in (
+            ("wall_rows", wall_rows), ("structure_rows", structure_rows), ("stack_rows", stack_rows), ("area_rows", area_rows), ("stair_rows", stair_rows),
+            ("door_rows", door_rows), ("opening_rows", opening_rows), ("line_rows", line_rows), ("riser_rows", riser_rows))}
+        mine["registrations"] = list(registrations)
+
+        def built(rows):
+            return build_track(
+                t, level_record=(level_records or {}).get(t), wall_height=(wall_heights or {}).get(t), label=(labels or {}).get(t), floor_to_floor=floor_to_floor,
+                # {track: schedules}, or one list for all: a set's doors are sized by its own schedules
+                opening_schedules=opening_schedules.get(t, ()) if isinstance(opening_schedules, dict) else opening_schedules,
+                layer_answers=layer_answers, slab_answers=slab_answers, risers_why=risers_why, **rows)
+        try:
+            out[t] = built(mine)
+        except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError):
+            fit, lost = _without_bad_rows(mine)         # one row with a number that is none does not keep the building from being drawn
+            if not lost:
+                raise
+            out[t] = built(fit)
+            out[t]["not_drawn"] = lost + list(out[t].get("not_drawn") or [])
+        out[t]["unfit"] = unfit_framing(mine["structure_rows"])
     return out
+
+
+#: what a stored row of each kind is, in words
+_ROW_WORDS = {"wall_rows": "walls", "structure_rows": "parts of the structure", "stack_rows": "plumbing", "area_rows": "rooms", "stair_rows": "stairs",
+              "door_rows": "doors and windows", "opening_rows": "door and window marks", "registrations": "the place of a sheet", "line_rows": "ducts and sprinkler lines",
+              "riser_rows": "ducts and pipes that go up"}
+
+
+def _without_bad_rows(rows: Dict[str, List[dict]]) -> Tuple[Dict[str, List[dict]], List[Dict[str, Any]]]:
+    """(the rows without those that hold a number that is none, or an infinite one; what is said of the others, one line for each kind)."""
+    def fits(r):
+        try:
+            json.dumps(r, default=str, allow_nan=False)
+            return True
+        except (ValueError, TypeError):
+            return False
+    out, lost = {}, []
+    for k, some in rows.items():
+        out[k] = [r for r in some if fits(r)]
+        bad = [r for r in some if not fits(r)] if len(out[k]) < len(some) else []
+        if bad:
+            sheets = sorted({str(_sheet_of(r) or r.get("sheet_number") or r.get("sheet") or "") for r in bad} - {""})
+            lost.append({"kind": "unread", "what": f"Some {_ROW_WORDS[k]}" if k != "registrations" else "The place of a sheet", "levels": [],
+                         "why": f"what is stored of {'it' if k == 'registrations' else 'them'}{' from ' + ', '.join(sheets[:6]) if sheets else ''} could not be used; read the plans again"})
+    return out, lost
 
 
 def unfit_framing(structure_rows: Sequence[dict]) -> List[str]:
@@ -2378,6 +2412,7 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        # what is drawn of the pipes, sprinkler lines and ducts: [{"kind", "system", "level", "count", "feet"}]
                        "systems": m.get("systems") or [],
                        "drops": m.get("drops") or [], "no_room_to_fall": m.get("no_room_to_fall") or [], "ceiling": m.get("ceiling") or [],
+                       "passes_through": m.get("passes_through") or [],
                        # the file's size, so a page can show honest progress while the file comes down squeezed
                        "bytes": len(m.get("glb") or b""),
                        # each floor's own plan drawing, for the floors whose sheet is proven to line up (lib/plan_floor_picture.py)

@@ -258,5 +258,86 @@ class NothingRunsThroughAnything(unittest.TestCase):
             self.assertLess(hang(runs)[1]["lines"][0][0][2], hang(runs)[0]["lines"][0][0][2])
 
 
+class EveryMeetingPointIsLookedAtByItself(unittest.TestCase):
+    """Two lines that run into one another at one place may cross at another, and they are as wide as they are, not a line."""
+
+    def test_two_ducts_joined_at_one_end_that_cross_again_are_listed_there_and_hang_free(self):
+        runs = [duct([(0, 0), (60, 0)]), duct([(5, 0), (5, 10), (40, 10), (40, -10)])]
+        got = hang(runs)
+        c = H().crossings(runs, got, TOP)
+        self.assertEqual([[round(v) for v in x["at"]] for x in c], [[40, 0]])
+        z = [z_at(g, 40, 0)[0] for g in got]
+        self.assertGreaterEqual(abs(z[0] - z[1]), 8 / 12 - 1e-6)
+
+    def test_a_duct_that_ends_just_past_the_far_side_crosses(self):
+        for past, places in ((0.9, 1), (0.3, 1), (-0.2, 0)):                                   # out on the other side; ended inside: joined
+            runs = [duct([(0, 0), (60, 0)]), duct([(20, 14), (20, -0.5 - past)], wide=0.5)]
+            self.assertEqual(len(H().crossings(runs, hang(runs), TOP)), places, past)
+
+    def test_two_that_overlap_by_their_widths_alone_do_not_share_the_height(self):
+        runs = [duct([(0, 0), (40, 0)], wide=2.0), run("sanitary", [(0, 0.9), (40, 0.9)], wide=0.35)]
+        a, b = hang(runs, risers=[riser(40, 0.9)])
+        for x in (5, 20, 35):
+            self.assertGreaterEqual(abs(z_at(a, x, 0)[0] - z_at(b, x, 0.9)[0]), (8 / 12 + 0.35) / 2 - 1e-6)
+        self.assertTrue(H().crossings(runs, [a, b], TOP))
+
+    def test_ducts_on_the_roof_stack_upward_from_it(self):
+        runs = [duct([(0, 0), (40, 0)]), duct([(20, -9), (20, 9)]), duct([(10, -9), (30, 9)]), run("sanitary", [(5, -9), (5, 9)])]
+        got = hang(runs, roof=True, top=FLOOR + 1.5, risers=[riser(5, 9)])
+        for r, g in zip(runs, got):
+            self.assertGreaterEqual(min(q[2] for p in g["lines"] for q in p) - r["high"] / 2, FLOOR - 1e-6)
+        self.assertEqual(through_each_other(runs, got), [])
+
+    def test_what_still_overlaps_on_made_up_floors_is_said_and_every_shared_ground_is_listed(self):
+        from shapely.geometry import LineString
+        for roof, high in ((False, 9.0), (False, 7.5), (True, 1.5)):
+            for seed in range(25):
+                rnd = random.Random(seed)
+                runs, risers = [], []
+                for _ in range(rnd.randint(4, 11)):
+                    x, y = rnd.uniform(0, 60), rnd.uniform(0, 40)
+                    line = [(x, y)]
+                    for _k in range(rnd.randint(1, 3)):
+                        line.append((line[-1][0] + rnd.uniform(-22, 22), line[-1][1] + rnd.uniform(-22, 22)))
+                    more = [[line[0], (x + rnd.uniform(-12, 12), y + rnd.uniform(-12, 12))]] if rnd.random() < .4 else []
+                    s = rnd.choice(["sanitary", "storm", "duct", "duct", "cold water", "sprinkler"])
+                    runs.append(duct(line, *more, wide=rnd.choice([.5, 1, 2])) if s == "duct" else
+                                run(s, line, *more, kind="sprinkler_run" if s == "sprinkler" else "pipe_run", wide=rnd.choice([.1, .2, .35])))
+                    if s in ("sanitary", "storm"):
+                        risers.append(riser(*line[-1], s))
+                got = hang(runs, risers=risers, top=FLOOR + high, roof=roof)
+                listed = {frozenset((c["a"], c["b"])) for c in ([] if roof else H().crossings(runs, got, FLOOR + high))}
+                solid = [[(a, b, LineString([a[:2], b[:2]]).buffer(r["wide"] / 2, cap_style=2)) for p in g["lines"] for a, b in zip(p, p[1:]) if math.dist(a[:2], b[:2]) > 1e-6]
+                         for r, g in zip(runs, got)]
+                for i, j in itertools.combinations(range(len(runs)), 2):
+                    if H().meetings(runs[i], runs[j], 0.12):
+                        continue
+                    kinds = {H().group(runs[k]["kind"], runs[k]["system"]) for k in (i, j)}
+                    said = any(w[0] == m for n, m in ((i, j), (j, i)) for w in got[n]["through"])
+                    for a, b, s in solid[i]:
+                        for c, d, t in solid[j]:
+                            if not s.intersects(t) or s.intersection(t).area < 2e-3:
+                                continue
+                            if not roof and "duct" in kinds and kinds <= {"duct", "drain"}:
+                                self.assertIn(frozenset((i, j)), listed, (seed, high, i, j))
+                            deep = max(min(u + runs[i]["high"] / 2, v + runs[j]["high"] / 2) - max(u - runs[i]["high"] / 2, v - runs[j]["high"] / 2)
+                                       for q in s.intersection(t).exterior.coords for u, v in [(self._z(a, b, q), self._z(c, d, q))])
+                            self.assertTrue(deep <= 0.03 or said, (seed, high, i, j, deep))
+
+    def _z(self, a, b, q):
+        t = ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / math.dist(a[:2], b[:2]) ** 2
+        return a[2] + (b[2] - a[2]) * min(1.0, max(0.0, t))
+
+    def test_thousands_of_lines_on_one_floor_are_drawn_in_layers_and_soon(self):
+        import time
+        rnd = random.Random(3)
+        runs = [duct([(x, y), (x + rnd.uniform(3, 40), y)] if rnd.random() < .5 else [(x, y), (x, y + rnd.uniform(3, 40))]) for x, y in ((rnd.uniform(0, 90), rnd.uniform(0, 90)) for _ in range(5000))]
+        t = time.process_time()
+        got = hang(runs)
+        self.assertEqual((len(got), H().crossings(runs, got, TOP)), (5000, []))
+        self.assertLess(time.process_time() - t, 10)
+        self.assertTrue(all(g["layers"] for g in got))
+
+
 if __name__ == "__main__":
     unittest.main()

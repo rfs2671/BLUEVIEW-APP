@@ -19127,6 +19127,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_clash_answers",
     # The same of "Drawings that disagree" and of what an engineer must decide (lib/plan_place_answers.py).
     "plan_place_answers",
+    # The last 3D building of the project, kept whole for the time a newer one is made (MODEL3D_KEPT).
+    "plan_model3d_kept",
 ]
 
 
@@ -71346,9 +71348,11 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             before = await db[_model3d.COLLECTION].find({"project_id": pid, "record_type": _run_lines.RECORD}).to_list(2000)
             run_lines += _run_lines.other_rows(by_track, run_lines) if not sleeve_failure else []
             model3d += [dict(r, model_version=_model3d.MODEL_VERSION, company_id=r.get("company_id") or cid3)
-                        for r in _run_lines.kept(run_lines, before, [str(p.get("page_id")) for _t, ps in by_track for p in ps], failed=bool(sleeve_failure))]
+                        for r in _run_lines.kept(run_lines, before, [str(p.get("page_id")) for _t, ps in by_track for p in ps], failed=bool(sleeve_failure))
+                        + _run_lines.looked(by_track, failed=bool(sleeve_failure))]
         except Exception as e:
             logger.exception("plan model3d lines %s failed: %r", pid, e)
+            model3d += [dict(r, model_version=_model3d.MODEL_VERSION, company_id=cid3) for r in _run_lines.looked(by_track, failed=True)]
     # one numbering across the tracks: a row is (page_id, ordinal), and every
     # track's rows of a mechanical sheet cite that sheet's page
     for i, r in enumerate(rows):
@@ -97735,36 +97739,44 @@ async def _model3d_risers(pid: str, light: bool = False) -> Tuple[List[dict], Di
         if t not in newest or str(r.get("created_at") or "") > str(newest[t].get("created_at") or ""):
             newest[t] = r
     rows = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS},
-                                          {"track": 1, "of": 1, "made_by": 1, "placed": 1, "failed": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
+                                          {"track": 1, "of": 1, "made_by": 1, "placed": 1, "failed": 1, "tries": 1, "release": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
     rows.sort(key=lambda r: str(r.get("created_at") or ""))
     person = await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})          # the risers people placed: rows made before they were are made again
     hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id")) and r.get("made_by") == _lines.RISERS_VERSION
             and r.get("placed") == _lines.placed_mark(person, str(r.get("track")))]
     have = {str(r.get("track")): r for r in hold}
-    return hold, {t: _lines.RISERS_NONE if t not in newest else _lines.RISERS_COMING if t not in have else _lines.RISERS_FAILED
-                  for t in sorted({"filed", "post_co", *newest}) if t not in have or have[t].get("failed")}
+    def state(t):
+        if t not in newest:
+            return _lines.RISERS_NONE
+        if t not in have:
+            return _lines.RISERS_COMING
+        return _lines.RISERS_AGAIN if have[t].get("release") != _code_sha() or int(have[t].get("tries") or 1) < _lines.RISERS_TRIES else _lines.RISERS_FAILED
+    return hold, {t: state(t) for t in sorted({"filed", "post_co", *newest}) if t not in have or have[t].get("failed")}
 
 
 async def _model3d_make_risers(pid: str) -> bool:
     """Take the ducts, sprinkler and plumbing risers out of the kept sleeve drawing for the 3D and keep them, for each set whose rows do not hold. The floors of
     that drawing take seconds to work out, once for each reading: it is done before the building is made (_model3d_whole), which is made ahead.
-    True when something new was kept."""
+    True when something new was kept. What failed is tried again (plan_model3d_systems.try_again)."""
     from lib import plan_model3d as _m3, plan_model3d_systems as _lines, plan_sleeve_store as _slv
-    _hold, why = await _model3d_risers(pid, light=True)
+    hold, why = await _model3d_risers(pid, light=True)
+    now, had = datetime.now(timezone.utc), {str(r.get("track")): r for r in hold}
     person = {"added": ((await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})) or {}).get("added") or []}
     made = False
-    for track in (t for t, w in why.items() if w == _lines.RISERS_COMING):
+    for track in (t for t, w in why.items() if w == _lines.RISERS_COMING or t in had and _lines.try_again(had[t], _code_sha(), now)):
         row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track}, sort=[("created_at", -1)])
         if not row:
             continue
         try:
             floors, failed = await asyncio.to_thread(lambda: _lines.risers_of(_slv.floors(_slv.unpack(row["data"]), _slv.of_set(person, track)))), False
-        except Exception as e:              # kept as failed, or every open would try again and promise them "in a minute"
+        except Exception as e:              # kept as failed, or every open would try again at once and promise them "in a minute"
             logger.warning("the risers of %s (%s) were not placed for the 3D: %r", pid, track, e)
             floors, failed = [], True
+        last = had.get(track) or {}
+        tries = (int(last.get("tries") or 1) + 1 if last.get("release") == _code_sha() else 1) if failed else 0
         await db[_m3.COLLECTION].delete_many({"project_id": pid, "record_type": _m3.RECORD_RISERS, "track": track})
         await db[_m3.COLLECTION].insert_one({"project_id": pid, "company_id": row.get("company_id"), "record_type": _m3.RECORD_RISERS, "track": track, "of": str(row["_id"]),
-                                             "made_by": _lines.RISERS_VERSION, "placed": _lines.placed_mark(person, track), "floors": floors, "failed": failed, "created_at": datetime.now(timezone.utc)})
+                                             "made_by": _lines.RISERS_VERSION, "placed": _lines.placed_mark(person, track), "floors": floors, "failed": failed, "tries": tries, "release": _code_sha(), "created_at": datetime.now(timezone.utc)})
         made = True
     return made
 
@@ -97960,10 +97972,12 @@ async def _model3d_fingerprint(project_id: str) -> str:
                       _ps.enabled(), _code_sha())
 
 
-#: {project_id: (fingerprint, what the two model routes send)}. The file is kept packed (about 0.25 MB for the biggest
-#: real set), so this holds a few MB; a project that falls out is simply built again.
+#: {project_id: (fingerprint, what the two model routes send)}. The file is kept packed, about 0.6 MB with all its pipes and ducts, and the server is small: a few
+#: projects are held, and one that falls out is read from the database again (_model3d_kept), or built.
 _MODEL3D_SERVED: Dict[str, tuple] = {}
-_MODEL3D_SERVED_MAX = 24
+_MODEL3D_SERVED_MAX = 6
+#: where the plans of so many projects lie: some lines each, no picture
+_MODEL3D_PLANS_MAX = 24
 #: {project: {(page, name): where a floor's plan picture lies}} of the building last sent, also of one that is not kept: the
 #: pictures it names are asked for next, and none of them may have the building made again
 _MODEL3D_PLANS: Dict[str, dict] = {}
@@ -98001,15 +98015,25 @@ async def _model3d_served(project_id: str) -> dict:
     pid = str(project_id)
 
     async def _build() -> dict:
-        kept = await _model3d_kept(pid, await _model3d_fingerprint(pid))          # made already, by the server that reads the drawings or before a restart
+        of = await _model3d_fingerprint(pid)
+        kept = await _model3d_kept(pid, of)          # made already, by the server that reads the drawings or before a restart
         if kept:
+            _MODEL3D_BROKEN.pop(pid, None)
             return kept
-        with _tc.reads_watched() as unread:
-            models = await _model3d_build(pid)
-        return await asyncio.to_thread(_model3d_pack, models, pid, not unread)
+        try:
+            with _tc.reads_watched() as unread:
+                models = await _model3d_build(pid)
+            got = await asyncio.to_thread(_model3d_pack, models, pid, not unread)
+        except Exception:
+            last = _MODEL3D_BROKEN.get(pid) or ("", 0, 0.0)
+            tries = last[1] + 1 if last[0] == of else 1
+            _MODEL3D_BROKEN[pid] = (of, tries, _monotonic() + MODEL3D_REST_S * 5 ** (tries - 1))
+            raise
+        _MODEL3D_BROKEN.pop(pid, None)
+        return got
     value, _hit = await _tc.get_or_build(pid, lambda: _model3d_fingerprint(pid), _build,
                                          cache=_MODEL3D_SERVED, max_entries=_MODEL3D_SERVED_MAX)
-    if pid not in _MODEL3D_PLANS and len(_MODEL3D_PLANS) >= _MODEL3D_SERVED_MAX:
+    if pid not in _MODEL3D_PLANS and len(_MODEL3D_PLANS) >= _MODEL3D_PLANS_MAX:
         _MODEL3D_PLANS.pop(next(iter(_MODEL3D_PLANS)))
     _MODEL3D_PLANS[pid] = value["plans"]
     return value
@@ -98025,20 +98049,26 @@ MODEL3D_KEPT = "plan_model3d_kept"
 MODEL3D_KEPT_MAX = 12_000_000
 MODEL3D_PREPARING = "A newer 3D building is being prepared from the latest drawings and answers. This is the one from before. Open this page again in a minute."
 MODEL3D_FAILED = "A newer 3D building could not be made from the latest drawings and answers. This is the one from before."
+MODEL3D_NONE = "The 3D building could not be made. The app tries again when a drawing or an answer changes."
 MODEL3D_FIRST = "The 3D building is being prepared. Open this page again in a minute."
 #: how long somebody who opens is held for the newest building: with one from before to show, and with none
 MODEL3D_WAIT_S, MODEL3D_FIRST_WAIT_S = 3.0, 25.0
 #: after a person's answer nothing is built until no other answer came for so long
 MODEL3D_SOON_S = 10.0
-#: {project: the building sent last}, which its screens may still ask the file of; {project: the fingerprint of the one stored}
+#: a build that failed is tried so often for the same rows, with this rest after the first (and five times as long after each other one)
+MODEL3D_TRIES, MODEL3D_REST_S = 3, 60.0
+#: {project: the building sent last}, which its screens may still ask the file of (one that fell out is in the database); {project: the fingerprint of the one stored}
 _MODEL3D_BEFORE: Dict[str, dict] = {}
+_MODEL3D_BEFORE_MAX = 2
 _MODEL3D_STORED: Dict[str, str] = {}
 #: {project: the building being made now}, one for however many ask; {project: the wait after an answer}
 _MODEL3D_BUILDING: Dict[str, asyncio.Task] = {}
 _MODEL3D_SOON: Dict[str, asyncio.Task] = {}
 _MODEL3D_RISERS_LOCK: Dict[str, asyncio.Lock] = {}
-#: the projects whose last build ended in an error: "in a minute" is not said of them
-_MODEL3D_BROKEN: set = set()
+#: {project: (the fingerprint of the build that ended in an error, how often it did, when it may be tried again)}: "in a minute" is not said of them
+_MODEL3D_BROKEN: Dict[str, tuple] = {}
+#: when this server came up: which of two versions of the app is the newer one
+_MODEL3D_SINCE = datetime.now(timezone.utc)
 
 
 async def _model3d_whole(pid: str) -> dict:
@@ -98053,29 +98083,44 @@ async def _model3d_whole(pid: str) -> dict:
 
 
 def _model3d_remember(pid: str, value: dict) -> None:
-    if pid not in _MODEL3D_BEFORE and len(_MODEL3D_BEFORE) >= _MODEL3D_SERVED_MAX:
+    _MODEL3D_BEFORE.pop(pid, None)
+    while len(_MODEL3D_BEFORE) >= _MODEL3D_BEFORE_MAX:
         _MODEL3D_BEFORE.pop(next(iter(_MODEL3D_BEFORE)))
     _MODEL3D_BEFORE[pid] = value
 
 
 async def _model3d_keep(pid: str, value: dict) -> None:
-    """Store a whole building as the one from before for the next server. Only a finished one with a file, and not twice."""
+    """Store a whole building as the one from before for the next server. Only a finished one with a file, and not twice; and never an older one over a newer: only
+    while the rows are still those it was made of, and not over what a newer version of the app stored. When the drawings give no building any more, the stored
+    one goes."""
     of, now = _MODEL3D_SERVED.get(pid) or (None, None)
-    if now is not value or not value["whole"] or not value["files"] or _MODEL3D_STORED.get(pid) == of:
+    if now is not value or not value["whole"] or value["files"] and _MODEL3D_STORED.get(pid) == of or await _model3d_fingerprint(pid) != of:
+        return
+    if not value["files"]:
+        await db[MODEL3D_KEPT].delete_one({"_id": pid})
+        _MODEL3D_BEFORE.pop(pid, None)
+        _MODEL3D_STORED.pop(pid, None)
+        return
+    there = await db[MODEL3D_KEPT].find_one({"_id": pid}, {"release": 1, "since": 1}) or {}
+    if there.get("since") and there.get("release") != _code_sha() and _utc(there["since"]) > _MODEL3D_SINCE:
         return
     if sum(len(f["gz"]) for f in value["files"].values()) > MODEL3D_KEPT_MAX:
         return
     from fastapi.encoders import jsonable_encoder
     told = await asyncio.to_thread(lambda: json.dumps(jsonable_encoder({"summary": value["summary"], "why": value["why"], "plans": [[*k, v] for k, v in value["plans"].items()]}), default=str))
-    row = {"project_id": pid, "of": of, "mark": value["mark"], "told": gzip.compress(told.encode("utf-8"), 6), "files": value["files"], "made_at": datetime.now(timezone.utc)}
+    row = {"project_id": pid, "of": of, "mark": value["mark"], "told": gzip.compress(told.encode("utf-8"), 6), "files": value["files"], "made_at": datetime.now(timezone.utc),
+           "release": _code_sha(), "since": _MODEL3D_SINCE}
     if not (await db[MODEL3D_KEPT].update_one({"_id": pid}, {"$set": row})).matched_count:
         await db[MODEL3D_KEPT].insert_one({**row, "_id": pid})
     _MODEL3D_STORED[pid] = of
 
 
-async def _model3d_kept(pid: str, of: Optional[str] = None) -> Optional[dict]:
-    """The stored building, or None. `of`: only the one that was made from these very inputs (the fingerprint)."""
+async def _model3d_kept(pid: str, of: Optional[str] = None, file: Optional[Tuple[str, str]] = None) -> Optional[dict]:
+    """The stored building, or None. `of`: only the one that was made from these very inputs (the fingerprint). `file`: only the one with this very file, (set of
+    drawings, name)."""
     try:
+        if file is not None and (((await db[MODEL3D_KEPT].find_one({"_id": pid}, {f"files.{file[0]}.etag": 1})) or {}).get("files") or {}).get(file[0], {}).get("etag") != file[1]:
+            return None
         if of is not None and ((await db[MODEL3D_KEPT].find_one({"_id": pid}, {"of": 1})) or {}).get("of") != of:
             return None
         row = await db[MODEL3D_KEPT].find_one({"_id": pid})
@@ -98103,29 +98148,34 @@ async def _model3d_before(pid: str) -> Optional[dict]:
     return None
 
 
-async def _model3d_opened(pid: str) -> Tuple[Optional[dict], bool]:
-    """(the building to send, whether a newer one is still being made). The newest one when it is there or made in a moment; else the one from before, whole;
-    (None, True) when there is none from before and the first one takes long."""
+async def _model3d_opened(pid: str) -> Tuple[Optional[dict], str]:
+    """(the building to send, what it is): "newest", when it is there or made in a moment; else the one from before, whole, or None when there is none, while a newer
+    one is "coming" or because it "failed". One that failed is not made again at every opening (MODEL3D_TRIES)."""
     before = await _model3d_before(pid)
     task = _MODEL3D_BUILDING.get(pid)
+    broken = _MODEL3D_BROKEN.get(pid)
+    if broken and await _model3d_fingerprint(pid) != broken[0]:         # that was of other drawings and answers
+        broken = None
+    if task is None and broken and (broken[1] >= MODEL3D_TRIES or _monotonic() < broken[2]):
+        return before, "failed"
+    task = task or _MODEL3D_BUILDING.get(pid)          # somebody else may have begun it meanwhile
     if task is None:
         task = _MODEL3D_BUILDING[pid] = asyncio.create_task(_model3d_whole(pid))
 
         def over(t):
             if _MODEL3D_BUILDING.get(pid) is t:
                 del _MODEL3D_BUILDING[pid]
-            if not t.cancelled() and t.exception():         # whoever still waits gets it
+            if not t.cancelled() and t.exception():
                 logger.warning("the 3D of %s was not made: %r", pid, t.exception())
-                _MODEL3D_BROKEN.add(pid)
-            else:
-                _MODEL3D_BROKEN.discard(pid)
         task.add_done_callback(over)
     done, _pending = await asyncio.wait({task}, timeout=MODEL3D_WAIT_S if before else MODEL3D_FIRST_WAIT_S)
     if not done:
-        return before, True
+        return before, "failed" if broken else "coming"
+    if task.cancelled() or task.exception():
+        return before, "failed"
     if task.result()["files"]:
         _model3d_remember(pid, task.result())
-    return task.result(), False
+    return task.result(), "newest"
 
 
 def _model3d_soon(project_id: Any) -> None:
@@ -98323,15 +98373,17 @@ async def get_project_plan_model3d(project_id: str, current_user=Depends(get_pro
     ?v=<name of the file>: the same address is always the same bytes."""
     pid = str(project_id)
     await _note_plans_opened(pid, current_user)
-    served, preparing = await _model3d_opened(pid)
+    from lib import plan_empty as _pe, plan_set_health as _health
+    served, state = await _model3d_opened(pid)
     if served is None:
-        return {"status": "not_ready", "reason": MODEL3D_FIRST, "preparing": True, "tracks": []}
-    if preparing:                               # the building from before, with all it had, and said to be that
-        return dict(served["summary"], reason=MODEL3D_FAILED if pid in _MODEL3D_BROKEN else MODEL3D_PREPARING, preparing=True)
+        out = {"status": "not_ready", "reason": MODEL3D_NONE if state == "failed" else MODEL3D_FIRST, "preparing": state != "failed", "tracks": []}
+        return _health.add_to_model(out, await _sheets_not_read_kept(pid)) if state == "failed" else out
+    if state != "newest":                       # the building from before, with all it had, and said to be that; the sheets that could not be read are today's
+        out = dict(served["summary"], reason=MODEL3D_FAILED if state == "failed" else MODEL3D_PREPARING, preparing=True)
+        return _health.add_to_model(out, await _sheets_not_read_kept(pid))
     if served["whole"] and _MODEL3D_WARMED.get(pid) != served["mark"]:
         _spawn_model3d_warm(pid)
     out = served["summary"]
-    from lib import plan_empty as _pe, plan_set_health as _health
     if _pe.model_has_no_rows(out):
         pages, refused, read = await _plan_sheet_index(pid)
         out = _pe.model_answer(out, pages, refused, read)
@@ -98358,6 +98410,10 @@ async def get_project_plan_model3d_glb(project_id: str, track: str, request: Req
     before = _MODEL3D_BEFORE.get(str(project_id))
     if v and not (f and f["etag"] == v) and before and (before["files"].get(track) or {}).get("etag") == v:
         served, f = before, before["files"][track]          # the building this very screen was just told of
+    elif v and not (f and f["etag"] == v):
+        kept = await _model3d_kept(str(project_id), file=(track, v))        # that one, told by another server or fallen out of this one's memory
+        if kept:
+            served, f = kept, kept["files"][track]
     if not (v and f and f["etag"] == v):        # not the very bytes asked for: look today's up
         served = await _model3d_served(project_id)
         f = served["files"].get(track)
@@ -98858,11 +98914,12 @@ class SleeveAnswerBody(BaseModel):
 
 
 async def _sleeve_arch_read(pid: str) -> str:
-    """When the architect's walls and doors were read last: a drawing kept in memory is made again after that."""
+    """When the architect's walls and doors were read last: a drawing kept in memory is made again after that. Only the rows _sleeve_arch_rows takes: what the 3D
+    keeps for itself beside them changes no sleeve."""
     from lib import plan_model3d as _m3
     out = []
-    for name in ("plan_walls", _m3.COLLECTION):
-        row = await db[name].find_one({"project_id": pid}, {"created_at": 1}, sort=[("created_at", -1)])
+    for name, only in (("plan_walls", {"payload.kind": "wall"}), (_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})):
+        row = await db[name].find_one({"project_id": pid, **only}, {"created_at": 1}, sort=[("created_at", -1)])
         out.append(str((row or {}).get("created_at") or ""))
     return "|".join(out)
 
