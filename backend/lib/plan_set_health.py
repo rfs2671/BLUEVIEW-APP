@@ -30,7 +30,12 @@ only the claims that depend on what it names:
   sheet_number_not_sure   several sheet numbers stand where a title block
                           would be and none is proven to be the sheet's own
                           (lib.plan_text.own_numbers): the one it is shown
-                          under may be another sheet's.
+                          under may be another sheet's. Also one that is known
+                          to be another sheet's and is kept because a person's
+                          answers are stored under it (`sheet_number_doubt`).
+  two_plans_of_a_floor    two files' plans of one floor are both in use, because
+                          the older one's number is not its own and so no new
+                          issue replaces it (floors_on_two_plans).
   mechanical_without_architectural  a mechanical plan with no architectural
                           partner: its per-apartment placement is refused
                           (sheet-scope floor and building totals still bind -
@@ -73,7 +78,8 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from lib.plan_text import one_trade
+from lib.plan_tag_words import system_of
+from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
 
 COLLECTION = "plan_set_health"
 
@@ -84,6 +90,7 @@ MENTIONED_UNLOCATED = "mentioned_unlocated"
 MISSING_REFERENCED_SHEET = "missing_referenced_sheet"
 DUPLICATE_SHEET_NUMBER = "duplicate_sheet_number"
 SHEET_NUMBER_NOT_SURE = "sheet_number_not_sure"
+TWO_PLANS_OF_A_FLOOR = "two_plans_of_a_floor"
 MECHANICAL_WITHOUT_ARCHITECTURAL = "mechanical_without_architectural"
 DRAWN_ON_REMOVAL_LAYER = "drawn_on_removal_layer"
 REMOVAL_LAYER_INK = "removal_layer_ink"
@@ -566,9 +573,52 @@ def duplicates(track: str, pages: Sequence[dict]) -> List[dict]:
 
 def not_sure_numbers(track: str, pages: Sequence[dict]) -> List[dict]:
     return [{"kind": SHEET_NUMBER_NOT_SURE, "sheet": p["sheet_number"], "subject": f"{p.get('file_name')} p{p.get('page_number')}", "track": track,
-             "detail": f"{p.get('file_name')} p{p.get('page_number')} is shown as {p['sheet_number']}, and that is not sure: the page prints "
-                       f"several sheet numbers and none of them is clearly its own"}
+             "detail": f"{p.get('file_name')} p{p.get('page_number')} is shown as {p['sheet_number']}, and that is not sure: "
+                       f"{p.get('sheet_number_doubt') or SEVERAL_NUMBERS}"}
             for p in pages if p.get("sheet_number_sure") is False and p.get("sheet_number")]
+
+
+def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[dict]:
+    """TWO FILES' PLANS OF ONE FLOOR, BOTH IN USE, because a new issue replaces a sheet by its NUMBER and the older page's number
+    is not its own: it is printed under a number that other pages of its file carry too, or that is not sure. Which of the two
+    counts is not known, so both sheets are named; nothing is dropped."""
+    from lib import plan_sheet_ledger as ledger
+    from lib.plan_sheet_roles import title_levels
+
+    out: List[dict] = []
+    for track, pages in tracks:
+        named: Dict[tuple, int] = {}
+        for p in pages:
+            k = (str(p.get("file_id")), sheet_stem(p.get("sheet_number")) or str(p.get("sheet_number") or ""))
+            named[k] = named.get(k, 0) + 1
+        plans = []
+        for p in pages:
+            title = str(p.get("sheet_title") or "")
+            floors = frozenset(title_levels(title))
+            if not floors or not re.search(ledger._FLOOR_PLAN, title.upper()) or ledger.not_its_floors_plan(title):
+                continue
+            number = str(p.get("sheet_number") or "")
+            loose = p.get("sheet_number_sure") is False or not looks_like_a_sheet_number(number) \
+                or named[(str(p.get("file_id")), sheet_stem(number) or number)] > 1
+            plans.append((p, floors, loose))
+        for i, (a, fa, la) in enumerate(plans):
+            for b, fb, lb in plans[:i]:
+                if not (fa & fb and (la or lb)) or str(a.get("file_id")) == str(b.get("file_id")) or a.get("discipline") != b.get("discipline"):
+                    continue
+                if _plain_title(a) != _plain_title(b) and (fa != fb or system_of(a.get("sheet_title")) != system_of(b.get("sheet_title"))):
+                    continue
+                told = " and ".join(f"{p.get('sheet_number') or 'a sheet with no number'} ({p.get('file_name')} p{p.get('page_number')})" for p in (b, a))
+                what = (f"Two plans of {floors_said(sorted(fa & fb))} are in use, and it is not sure which one counts: {told}. "
+                        f"Is the older one replaced?")
+                where = f"{a.get('file_name')} p{a.get('page_number')} / {b.get('file_name')} p{b.get('page_number')}"
+                out.append({"kind": SHEET_NOT_READ, "sheet": str((a if la else b).get("sheet_number") or "no number"), "track": track, "subject": f"twice {where}",
+                            "file": (a if la else b).get("file_name"), "reason": what, "floors": sorted(fa & fb), "structural": False,
+                            "trades": [], "own": sorted(ledger.sheet_trades(b if la else a) or ()), "only": [], "can_hold": False, "detail": what})
+    return out
+
+
+def _plain_title(p: dict) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(p.get("sheet_title") or "").upper())
 
 
 def unpaired_mechanical(track: str, unpaired: Sequence[dict]) -> List[dict]:
@@ -690,12 +740,12 @@ NOTES = {"caption": "The sheet is used. Floor name read from the drawing's capti
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
          "floor": "Which floor it shows cannot be told", "one_set": "Its framing is not counted in every drawing set",
          "one_step": "Not every quantity is counted from it", "by_drawing": "Its floors are read from its drawings",
-         "gap": "No plan is used for a floor", "paper": "Papers, not drawings",
+         "gap": "No plan is used for a floor", "twice": "Two plans of a floor are in use", "paper": "Papers, not drawings",
          "uncounted": "No fixture is counted from it", "later": "Not read for this drawing set yet",
          "callouts": "Its callout bubbles could not be read, so a missing sheet they point to may not be named"}
 
 #: said of a sheet that IS used
-_USED_STEPS = ("caption", "callouts", "floor", "one_set", "one_step", "by_drawing")
+_USED_STEPS = ("twice", "caption", "callouts", "floor", "one_set", "one_step", "by_drawing")
 _TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
@@ -779,7 +829,7 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
                         "subject": f"gap {t} {name}", "file": None, "reason": f"no {word} plan is used for {said}",
                         "floors": part, "structural": t == "S", "trades": [t] if short else [], "own": [t],
                         "can_hold": short, "detail": detail})
-    return out
+    return out + floors_on_two_plans(tracks or ())
 
 
 def later_items(pages: Iterable[dict], late: Dict[str, Dict[str, str]]) -> List[dict]:
@@ -854,7 +904,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
             continue
         if step == "paper":
             key: tuple = (step,)
-        elif step == "second":
+        elif step in ("second", "twice"):
             key = (step, u.get("reason"), u.get("track"))
         elif step == "gap":
             key = (step, u["sheet"], u.get("track"))
@@ -874,7 +924,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
     # drawings sent one sheet to a file: what is one line in one file is one line here
     alone: Dict[tuple, dict] = {}
     for key, g in list(by.items()):
-        if len(g["sheets"]) != 1 or key[0] in ("paper", "second", "gap", "conflict"):
+        if len(g["sheets"]) != 1 or key[0] in ("paper", "second", "gap", "conflict", "twice"):
             continue
         first = alone.setdefault((key[0],) + key[2:], g)
         if first is g or g["sheets"][0] in first["sheets"]:
@@ -890,7 +940,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         n = len(g["sheets"])
         if g["step"] == "paper":
             g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
-        elif n > 1 and g["step"] not in ("second", "gap"):
+        elif n > 1 and g["step"] not in ("second", "gap", "twice"):
             alike = _reason_of(g)          # words for several sheets not used, when there are any; else the reason they share
             names = _listed([str(s).replace(f"{g.get('file')} ", "", 1) for s in g["sheets"]])
             g["why"] = (f"{g['file']}: " if g.get("file") else "") + f"{n} sheets ({names}): " + (

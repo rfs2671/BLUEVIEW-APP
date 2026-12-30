@@ -70510,7 +70510,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> T
     raw = await db.document_page_index.find(
         {"project_id": pid},
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
-         "sheet_number": 1, "sheet_number_sure": 1, "sheet_title": 1, "discipline": 1,
+         "sheet_number": 1, "sheet_number_sure": 1, "sheet_number_doubt": 1, "sheet_title": 1, "discipline": 1,
          "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1, "floor": 1,
          "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
          # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
@@ -72081,6 +72081,7 @@ def _glyph_set_health(tracks: List[Tuple[str, List[dict]]], rows: List[dict],
     current: Dict[str, dict] = {}
     for track, pages in tracks:
         items += H.duplicates(track, pages) + H.not_sure_numbers(track, pages)
+        items += [dict(i, kind=H.TWO_PLANS_OF_A_FLOOR) for i in H.floors_on_two_plans([(track, pages)])]
         items += H.unpaired_mechanical(track, _derive.pair_plan_sheets(pages).get("unpaired_mech") or [])
         for p in pages:
             current.setdefault(str(p["_id"]), p)
@@ -72741,22 +72742,50 @@ def _names_kept(stored: Optional[dict], sheet_read: Optional[dict], file_hash: O
             "sheet_title": titled.get("sheet_title"), "title_read": titled.get("title_read")}
 
 
-async def _name_may_change(project_id: str, before: Optional[dict], file_hash: str) -> bool:
-    """Whether a page may take another sheet number than the one it was read under. A page read for the first time, or of new
-    content, takes the number its title block is proven to print. The same page read AGAIN keeps the name it had as soon as a
-    person has answered anything on the job: their answers are found by the sheet's name (lib.plan_answers.FOUND_BY_SHEET),
-    and a corrected name would lose them. What cannot be looked up counts as answered."""
-    if not (before or {}).get("index_version") or before.get("file_hash") != file_hash:
-        return True
+#: in place of the number a page was read under, where it was never read
+_NOT_READ_YET = object()
+
+
+async def _name_held(project_id: str, before: Optional[dict], file_hash: str, page_number: int) -> Optional[dict]:
+    """The row whose sheet number a page must keep, or None. A page read for the first time, or of new content, takes the number
+    its title block is proven to print. The same page read AGAIN keeps the name it had as soon as a person has answered anything
+    on the job: their answers are found by the sheet's name (lib.plan_answers.FOUND_BY_SHEET), and a corrected name would lose
+    them. "The same page" is the same page of the same PDF: also where the PDF was loaded again as another file, and where the
+    last reading of it failed and only its name is left. What cannot be looked up counts as answered."""
+    held = before if (before or {}).get("file_hash") == file_hash and before.get("sheet_number") else None
+    if not (held and held.get("index_version")):
+        copies = await db.document_page_index.find(
+            {"project_id": project_id, "file_hash": file_hash, "page_number": page_number},
+            {"sheet_number": 1, "is_document": 1, "superseded_by": 1, "indexed_at": 1, "index_version": 1}).to_list(200)
+        # a copy that was read, the one in use, the last one
+        held = max([r for r in copies if r.get("sheet_number")] + ([held] if held else []), default=None,
+                   key=lambda r: (bool(r.get("index_version")), not r.get("superseded_by"), str(r.get("indexed_at") or "")))
+    if not held:
+        return None
     from lib import plan_answers as _pans
     try:
         for name in _pans.FOUND_BY_SHEET:
             if any(_pans.answered(name, d) for d in await db[name].find({"project_id": project_id}).to_list(20000)):
-                return False
-        return True
+                return held
+        return None
     except Exception as e:
         logger.warning(f"answers of {project_id} not looked up, a sheet keeps its name: {e!r}")
-        return False
+        return held
+
+
+def _number_doubt(number: Optional[str], sheet_read: Optional[dict], flags=()) -> Optional[str]:
+    """Why the number a page is stored under is not sure, or None (said in the set's health: lib.plan_set_health)."""
+    read = sheet_read or {}
+    if not number:
+        return None
+    if read.get("printed") and plan_text.one_trade(read["printed"]) != plan_text.one_trade(number) and "sheet_number_not_sure" not in flags:
+        return f"its title block prints {read['printed']}"
+    if read.get("not_sure"):
+        return read["not_sure"]
+    # one of several numbers printed on the page, none proven its own
+    if "sheet_number_not_sure" in flags or "sheet_number_ambiguous" in flags and number != read.get("number"):
+        return plan_text.SEVERAL_NUMBERS
+    return None
 
 
 async def _index_single_page(
@@ -72836,12 +72865,25 @@ async def _index_single_page(
     key = {"file_id": file_id, "page_number": page_number}
     before = await db.document_page_index.find_one(
         key, {"file_hash": 1, "tries_hash": 1, "read_tries": 1, "index_version": 1,
-              "sheet_number": 1, "sheet_title": 1, "title_read": 1})
+              "sheet_number": 1, "sheet_title": 1, "title_read": 1, "is_document": 1})
     # the number proven to be the sheet's own (plan_text.own_numbers), unless a person's answers hold the page's old name
     printed = (sheet_read or {}).get("printed")
-    if printed and printed != (before or {}).get("sheet_number") and not await _name_may_change(paid_project, before, file_hash):
-        logger.info(f"plan index: {file_name} p{page_number} prints {printed}; it keeps its name, there are answers under it")
-        printed, sheet_read = None, {k: v for k, v in sheet_read.items() if k != "printed"}
+    held = None
+    read_as = (before or {}).get("sheet_number") if (before or {}).get("index_version") else _NOT_READ_YET
+    if printed and printed != read_as:
+        held = await _name_held(paid_project, before, file_hash, page_number)
+        if held and held["sheet_number"] != printed:
+            logger.info(f"plan index: {file_name} p{page_number} prints {printed}; it keeps its name, there are answers under it")
+            printed = None
+        else:
+            held = None
+
+    async def _kept_number(number: Optional[str]) -> Optional[str]:
+        """The number just read, or the one the page must keep."""
+        nonlocal held
+        if held is None and number != read_as:
+            held = await _name_held(paid_project, before, file_hash, page_number)
+        return held["sheet_number"] if held else number
     # a page that stepped back goes on where it was: with a call paid for, it is the same try
     had = _KEPT_PAGES.pop(_try_key(file_id, page_number, file_hash), None) or {}
     holds_try = bool(had.get("tries"))
@@ -72944,8 +72986,11 @@ async def _index_single_page(
             if spec_fields.get("sheet_number_proof"):
                 doc["sheet_number_proof"] = spec_fields["sheet_number_proof"]
             named = _sheet_names(sheet_read, spec_fields["sheet_number"], None)
-            spec_fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
+            spec_fields.update(sheet_number=await _kept_number(named["sheet_number"]), sheet_title=named["sheet_title"])
+            doubt = _number_doubt(spec_fields["sheet_number"], sheet_read)
             doc.update({
+                "sheet_number_sure": False if doubt else None,
+                "sheet_number_doubt": doubt,
                 "title_read":       named["title_read"],
                 "sheet_number":     spec_fields["sheet_number"],
                 "sheet_position":   spec_fields["sheet_position"],
@@ -73380,11 +73425,9 @@ async def _index_single_page(
         for name in ("sheet_number", "sheet_title"):
             fields[name] = fields.get(name) or kept.get(name)
     misread = fields.get("sheet_number_misread")           # what a scan was read as that is no sheet number
-    if misread and not fields.get("sheet_number") and misread == (before or {}).get("sheet_number") \
-            and not await _name_may_change(paid_project, before, file_hash):
-        fields["sheet_number"] = misread
     named = _sheet_names(sheet_read, fields.get("sheet_number"), fields.get("sheet_title"))
-    fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
+    fields.update(sheet_number=await _kept_number(named["sheet_number"]), sheet_title=named["sheet_title"])
+    doubt = _number_doubt(fields["sheet_number"], sheet_read, result["flags"].get("title_block") or ())
 
     # 3b. THE SCHEDULES THE TEXT LAYER CANNOT READ. A grid whose ruling lines
     # are printed and whose cells contain no characters is a schedule drawn as
@@ -73441,10 +73484,11 @@ async def _index_single_page(
         # is stored exactly as before.
         **({"sheet_number_proof": fields["sheet_number_proof"]}
            if fields.get("sheet_number_proof") else {}),
-        # One of several numbers printed on the page, none proven its own:
-        # said in the set's health (lib.plan_set_health.not_sure_numbers).
-        "sheet_number_sure":  False if "sheet_number_ambiguous" in (result["flags"].get("title_block") or ())
-                              and legacy["sheet_number"] != (sheet_read or {}).get("number") else None,
+        # One of several numbers printed on the page, none proven its own, or
+        # a name kept that is not the sheet's: said in the set's health
+        # (lib.plan_set_health.not_sure_numbers).
+        "sheet_number_sure":  False if doubt else None,
+        "sheet_number_doubt": doubt,
         # '16 OF 31' — corroborates two numbers being one sheet. See
         # _supersede_plan_pages.
         "sheet_position":     fields.get("sheet_position"),
@@ -73452,7 +73496,8 @@ async def _index_single_page(
         # the project's files and are not drawings. Their text stays
         # searchable; they are kept out of sheet lookup and out of the sheet
         # index the agent is given, where they read as sheets that exist.
-        "is_document":        bool(legacy["sheet_number"] or misread) and not
+        "is_document":        bool(held["is_document"]) if held and held.get("is_document") is not None else
+                              bool(legacy["sheet_number"] or misread) and not
                               plan_text.looks_like_a_sheet_number(legacy["sheet_number"])
                               # "A101" where this set prints its numbers
                               and not (legacy["sheet_number"] and legacy["sheet_number"] == (sheet_read or {}).get("number")),

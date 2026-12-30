@@ -11,19 +11,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_plan_index_v3 import _Db, plan_extract, server  # noqa: E402
-from lib import plan_answers, plan_text  # noqa: E402
+from lib import plan_answers, plan_set_health, plan_text  # noqa: E402
 
 TEXT = "THIRD FLOOR PLAN KITCHEN BEDROOM " * 12
 LAYOUT = {"text": TEXT, "width": 1224.0, "height": 792.0, "blocks": [], "tables": [], "page_number": 2}
 SPOT = {"_id": "g", "project_id": "p1", "sheet_number": "Q-300.00"}
 
 
-def read(stored=None, answers=(), printed="Q-101.00", says="Q-300.00", scan=False, broken=False):
+def read(stored=None, answers=(), printed="Q-101.00", says="Q-300.00", scan=False, broken=False, copies=(), flags=(), read_as=None):
     """The page's row after it is read: `says` is what is read without the title block's own number."""
     db = _Db()
     if stored:
         db.document_page_index.rows.append(dict({"_id": "r", "file_id": "f1", "page_number": 2, "file_hash": "h", "index_version": 3,
                                                  "page_complete": True, "sheet_number": says}, **stored))
+    for c in copies:
+        db.document_page_index.rows.append(dict({"_id": "c", "project_id": "p1", "file_id": "f0", "page_number": 2, "file_hash": "h", "index_version": 3,
+                                                 "page_complete": True, "sheet_number": says}, **c))
     for name, doc in answers:
         getattr(db, name).rows.append(doc)
     if broken:
@@ -34,7 +37,7 @@ def read(stored=None, answers=(), printed="Q-101.00", says="Q-300.00", scan=Fals
 
     def result(number, **more):
         return {"fields": dict(plan_extract.EMPTY_FIELDS, sheet_number=number, sheet_title="THIRD FLOOR PLAN", **more),
-                "flags": {}, "number_flags": [], "raw_vlm": {}, "prompt_text_chars": 0, "prompt_text_truncated": False}
+                "flags": {"title_block": list(flags)}, "number_flags": [], "raw_vlm": {}, "prompt_text_chars": 0, "prompt_text_truncated": False}
 
     async def vector(**kw):
         return result(kw.get("printed") or says)
@@ -55,8 +58,9 @@ def read(stored=None, answers=(), printed="Q-101.00", says="Q-300.00", scan=Fals
         asyncio.run(server._index_single_page(
             project_id="p1", company_id="c1", file_id="f1", file_name="Q.pdf", file_hash="h", page_number=2, discipline="AR",
             page_text="" if scan else TEXT, page_image_bytes=b"jpeg", layout=None if scan else dict(LAYOUT),
-            sheet_read=None if scan else {"number": "Q-101.00", "printed": printed, "title_block": None, "caption": [], "drawing_list": None}))
-    return next(r for r in db.document_page_index.rows if r["page_number"] == 2)
+            sheet_read=None if scan else {"number": "Q-101.00", "printed": printed, "title_block": None, "caption": [], "drawing_list": None,
+                                          **({"not_sure": read_as} if read_as else {})}))
+    return next(r for r in db.document_page_index.rows if r["page_number"] == 2 and r["file_id"] == "f1")
 
 
 class TheName(unittest.TestCase):
@@ -79,6 +83,40 @@ class TheName(unittest.TestCase):
         for one in answers:
             with self.subTest(collection=one[0]):
                 self.assertEqual(read({"revision": "1"}, [one])["sheet_number"], "Q-300.00")
+
+    def test_the_same_pdf_loaded_again_as_another_file_keeps_the_name_too(self):
+        said = [("plan_room_answers", {"_id": "a", "project_id": "p1", "answer": "yes", "sheet": "Q-300.00"})]
+        self.assertEqual(read(copies=[{}], answers=said)["sheet_number"], "Q-300.00")
+        self.assertEqual(read(copies=[{}], answers=said, scan=True, says="3 OF 3")["sheet_number"], "3 OF 3")
+        for copies, answers in (([{}], ()), ([{"page_number": 3}], said), ([{"file_hash": "other"}], said), ([{"project_id": "p2"}], said)):
+            self.assertEqual(read(copies=copies, answers=answers)["sheet_number"], "Q-101.00", copies)
+        # of several copies the one in use, not one that a later file replaced
+        two = [{"_id": "c1", "file_id": "f7", "sheet_number": "Q-200.00", "superseded_by": "f0"}, {}]
+        self.assertEqual(read(copies=two, answers=said)["sheet_number"], "Q-300.00")
+
+    def test_what_a_failed_reading_leaves(self):
+        said = [("plan_room_answers", {"_id": "a", "project_id": "p1", "answer": "yes", "sheet": "Q-300.00"})]
+        # a page that was never read leaves a row with no number: the page takes its own
+        self.assertEqual(read({"index_version": None, "sheet_number": None}, said)["sheet_number"], "Q-101.00")
+        # a row that lost its reading and kept its name: that name is what the answers know
+        self.assertEqual(read({"index_version": None}, said)["sheet_number"], "Q-300.00")
+        # a first reading that failed under its own name, of a PDF that was read before under another
+        self.assertEqual(read({"index_version": None, "sheet_number": "Q-101.00"}, said, copies=[{}])["sheet_number"], "Q-300.00")
+
+    def test_a_kept_name_is_kept_whatever_else_is_read_and_is_said_not_to_be_sure(self):
+        said = [("plan_room_answers", {"_id": "a", "project_id": "p1", "answer": "yes", "sheet": "Q-300.00"})]
+        row = read({"revision": "1", "sheet_number": "Q-300.00"}, said, says="Q-777.00")
+        self.assertEqual((row["sheet_number"], row["sheet_number_sure"]), ("Q-300.00", False))
+        self.assertEqual(plan_set_health.not_sure_numbers("filed", [row])[0]["detail"],
+                         "Q.pdf p2 is shown as Q-300.00, and that is not sure: its title block prints Q-101.00")
+        self.assertIsNone(read({"revision": "1", "sheet_number": "Q-101.00"}, said)["sheet_number_sure"])
+
+    def test_a_number_that_something_stands_in_the_way_of_is_not_sure(self):
+        self.assertIsNone(read()["sheet_number_sure"])
+        for more in ({"printed": None, "read_as": plan_text.SEVERAL_NUMBERS}, {"flags": ["sheet_number_not_sure"]}):
+            row = read(**more)
+            self.assertIs(row["sheet_number_sure"], False, more)
+            self.assertIn("several sheet numbers", plan_set_health.not_sure_numbers("filed", [row])[0]["detail"])
 
     def test_answers_that_cannot_be_looked_up_count_as_given(self):
         self.assertEqual(read({"revision": "1"}, broken=True)["sheet_number"], "Q-300.00")
@@ -116,6 +154,46 @@ class TwoTradesOnOneSheet(unittest.TestCase):
                 for f, ns in (("old", ("SD-002.00", "SD-003.00")), ("new", ("SP/SD-002.00", "SP/SD-003.00"))) for i, n in enumerate(ns, 1)]
         files = [{"_id": "old", "name": "SP - 1.2.26.pdf"}, {"_id": "new", "name": "SP - 3.4.26.pdf"}]
         self.assertEqual(server._supersession_winners(rows, files), {"old1": "new", "old2": "new"})
+
+
+class TwoPlansOfOneFloor(unittest.TestCase):
+    """A new issue replaces a sheet by its number. Where the older page is stored under a number that is not its own, both plans of
+    the floor stay in use: the app says so, and never counts one of them in silence."""
+    FLOORS = ("FIRST FLOOR PLAN", "SECOND FLOOR PLAN", "THIRD FLOOR PLAN", "SECTIONS")
+
+    def pages(self, f, numbers, **more):
+        return [dict({"_id": f"{f}{i}", "file_id": f, "file_name": f"{f}.pdf", "page_number": i, "sheet_number": n, "sheet_title": t, "discipline": "AR"}, **more)
+                for i, (n, t) in enumerate(zip(numbers, self.FLOORS), 1)]
+
+    def said(self, *files):
+        return plan_set_health.floors_on_two_plans([("filed", [p for f in files for p in f])])
+
+    def test_older_pages_that_share_one_number(self):
+        old, new = self.pages("old", ["Q-300.00"] * 4), self.pages("new", ["Q-101.00", "Q-102.00"])
+        rows, files = old + new, [{"_id": "old", "name": "AR - 1.2.26.pdf"}, {"_id": "new", "name": "AR - 3.4.26.pdf"}]
+        self.assertEqual(server._supersession_winners(rows, files), {})                     # that is how both stay in use
+        got = self.said(old, new)
+        self.assertEqual([i["floors"] for i in got], [["1"], ["2"]])
+        self.assertEqual(got[0]["detail"], "Two plans of floor 1 are in use, and it is not sure which one counts: Q-300.00 (old.pdf p1) and "
+                                           "Q-101.00 (new.pdf p1). Is the older one replaced?")
+        # it is among the lines of the takeoff and of the lists, and among what the assistant is told
+        lines = plan_set_health.grouped(plan_set_health.unread_list(plan_set_health.title_items(rows, [("filed", rows)])))
+        self.assertEqual([g["why"] for g in lines if g["step"] == "twice"], [i["detail"] for i in got])
+        told = [i["detail"] for i in server._glyph_set_health([("filed", rows)], [], [], {}) if i["kind"] == plan_set_health.TWO_PLANS_OF_A_FLOOR]
+        self.assertEqual(told, [i["detail"] for i in got])
+
+    def test_a_number_that_is_not_sure_or_is_none(self):
+        new = self.pages("new", ["Q-101.00"])
+        self.assertEqual(len(self.said(self.pages("old", ["Q-300.00"], sheet_number_sure=False), new)), 1)
+        self.assertEqual(len(self.said(self.pages("old", [None]), new)), 1)
+
+    def test_nothing_is_said_of_plans_that_are_two(self):
+        new = self.pages("new", ["Q-101.00", "Q-102.00"])
+        self.assertEqual(self.said(self.pages("old", ["Q-111.00", "Q-112.00"]), new), [])                           # both are sure of their numbers
+        self.assertEqual(self.said(self.pages("old", ["Q-300.00"] * 4, discipline="PL"), new), [])                  # another trade's
+        self.assertEqual(self.said(self.pages("one", ["Q-300.00"] * 4) + [dict(p, file_id="one") for p in new]), [])  # one file
+        roof = [dict(p, sheet_title="ROOF PLAN") for p in self.pages("old", ["Q-300.00"] * 2)]
+        self.assertEqual(self.said(roof, new), [])
 
 
 if __name__ == "__main__":

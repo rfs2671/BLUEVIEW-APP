@@ -1019,7 +1019,7 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             tail = ". So a total is at least what it says" if short_of else ""
             if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused", "callouts", "later"):
                 said = f"sheet {u['why'].rstrip('.')}" + tail
-            elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap")):
+            elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap", "twice")):
                 said = u["why"].rstrip(".?") + ("?" if u["why"].endswith("?") else "") + tail
             else:
                 read = _NOT_APART.get(u["step"], " could not be read")
