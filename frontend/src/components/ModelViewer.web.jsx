@@ -901,8 +901,11 @@ const ModelViewer = forwardRef(function ModelViewer(
   const tradeView = ready && info.trades.length > 1 ? (
     <View style={styles.gapS}>
       <TradeButtons trades={info.trades} on={show} onStep={stepTrades} />
-      {noneHere ? <Text style={[styles.small, { color: colors.text.primary }]} accessibilityLiveRegion="polite">{noneHere}</Text> : null}
     </View>
+  ) : null;
+  // under the floor buttons: over them it would push them down as one is pressed
+  const noneView = ready && info.trades.length > 1 && noneHere ? (
+    <Text style={[styles.small, { color: colors.text.primary }]} accessibilityLiveRegion="polite">{noneHere}</Text>
   ) : null;
 
   // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
@@ -1035,6 +1038,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : restView}</View>
         {beside ? null : tradeView}
         {beside ? null : floorPicker}
+        {beside ? null : noneView}
         {beside && !wide ? null : systemView}
         {beside ? null : tools}
         {beside && !wide ? null : keyView}
@@ -1050,6 +1054,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           {restView}
           {tradeView}
           {floorPicker}
+          {noneView}
           {wide ? null : systemView}
           {tools}
           {handView}
