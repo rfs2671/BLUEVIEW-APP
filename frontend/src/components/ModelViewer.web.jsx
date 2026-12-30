@@ -5,7 +5,7 @@ import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { flushSync } from 'react-dom';
 import Text from './PlanText';
 import {
-  Footprints, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X, Tag, Scissors, FileText, ChevronDown, ChevronUp,
+  Footprints, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X, Tag, Scissors, FileText, ChevronDown, ChevronUp, Check,
 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
@@ -21,7 +21,8 @@ import {
 import { aboveLabel, initialView, splitLabel, viewReducer } from './modelViewerMotion';
 import { lighterNote } from './modelViewerLook';
 import { stairsSay } from './modelViewerStairWords';
-import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
+import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine, overheadLine, beamLine } from './modelViewerGuide';
+import { RUNS, TRADES, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { sayWalking } from '../utils/buildingInApp';
@@ -168,6 +169,52 @@ function ToolButton({ title, onPress, icon, selected, variant, slim, half }) {
   );
 }
 
+// THE TRADES, ON AND OFF. Each is one button in two parts: the big one puts the trade on or out, "Only" shows that trade alone, and
+// "Show all" brings the rest back. A box with a tick says on or out without its colour.
+function TradeButtons({ trades, on, onStep }) {
+  const { colors, isDark } = useTheme();
+  const wash = useWash();
+  const all = trades.every((k) => on.has(k));
+  return (
+    <View accessibilityRole="group" accessibilityLabel="What do you want to see?" style={styles.trades}>
+      {TRADES.filter((t) => trades.includes(t.key)).map((t) => {
+        const is = on.has(t.key); const paint = isDark ? t.dark : t.side;
+        return (
+          <View key={t.key} style={[styles.trade, { backgroundColor: is ? withAlpha(paint, isDark ? 0.24 : 0.16) : wash, borderColor: is ? paint : colors.border.medium }]}>
+            <Pressable onPress={() => onStep({ type: 'step', key: t.key })} accessibilityRole="switch" accessibilityLabel={t.label} accessibilityState={{ checked: is }} aria-checked={is}
+                       style={({ pressed }) => [styles.tradeMain, pressed ? styles.pressed : null]}>
+              <View style={[styles.tick, { borderColor: paint, backgroundColor: is ? paint : 'transparent' }]}>{is ? <Check size={15} strokeWidth={3.5} color={isDark ? '#0E1820' : '#FFFFFF'} /> : null}</View>
+              <Text style={[styles.tradeText, { color: is ? colors.text.primary : colors.text.secondary }]}>{t.label}</Text>
+            </Pressable>
+            {trades.length > 1 ? (
+              <Pressable onPress={() => onStep({ type: 'only', key: t.key })} accessibilityRole="button"
+                         accessibilityLabel={`Only this: ${t.label}`} accessibilityState={{ selected: is && on.size === 1 }}
+                         style={({ pressed }) => [styles.tradeOnly, { borderLeftColor: is ? withAlpha(paint, 0.55) : colors.border.medium }, pressed ? styles.pressed : null]}>
+                <Text style={[styles.tradeOnlyText, { color: colors.text.primary }]}>Only</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        );
+      })}
+      {trades.length > 1 ? (
+        <Pressable onPress={() => onStep({ type: 'all' })} disabled={all} accessibilityRole="button" accessibilityState={{ disabled: all }}
+                   style={({ pressed }) => [styles.trade, styles.tradeAll, { backgroundColor: all ? 'transparent' : colors.primary, borderColor: all ? colors.border.subtle : colors.primary }, pressed ? styles.pressed : null]}>
+          <Text style={[styles.tradeText, { color: all ? colors.text.secondary : colors.onPrimary }]}>{all ? 'All are on' : 'Show all'}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+// A line as it is drawn: its colour, or its two colours in turn.
+function LineSwatch({ side, top, banded }) {
+  return (
+    <View style={styles.lineSwatch}>
+      {(banded ? [side, top, side, top, side] : [side]).map((c, i) => <View key={`${c}${i}`} style={{ flex: i % 2 ? 0.7 : 1, backgroundColor: c }} />)}
+    </View>
+  );
+}
+
 // The colour of a part as it is drawn: its cut top over its side.
 function Swatch({ side, top, size = 22 }) {
   return (
@@ -178,7 +225,7 @@ function Swatch({ side, top, size = 22 }) {
   );
 }
 
-const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], hasStructure: false, noWalls: false, heightsOpen: false };
+const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], rich: false, trades: [], tradesAt: new Map(), systemsAt: new Map(), hasStructure: false, noWalls: false, heightsOpen: false };
 const STALL_MS = 8000;                 // nothing has come down for this long: the person is told, and can try again
 const NONE = [];
 // The page is laid out afresh when a window is made narrower or wider: the building then opens on the floor that was being looked at.
@@ -248,6 +295,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [pictureAspect, setPictureAspect] = useState(null);   // the floors' own shape, width over height: a phone's picture is made for it
   const [stageW, setStageW] = useState(0);
   const [structFull, setStructFull] = useState(false);  // beams, framing and the like: quiet until asked for in their colours
+  const [on, setOn] = useState(null);                // the trades on show; null = all this building has
+  const onRef = useRef(on);
+  onRef.current = on;
   const [names, setNames] = useState(true);          // the room names on the picture
   const [low, setLow] = useState(true);              // the walls cut low, so every room can be looked into
   const [printed, setPrinted] = useState(true);      // the floor's own plan drawing, printed under the parts
@@ -506,7 +556,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         ctl = makeScene({
           renderer,
           THREE: lib.THREE, OrbitControls: lib.OrbitControls, host: hostRef.current, parts: read.parts, plans: plansRef.current,
-          theme: themeRef.current, touch: touchScreen(), calm: reducedMotion, view: viewRef.current,
+          theme: themeRef.current, touch: touchScreen(), calm: reducedMotion, view: viewRef.current, trades: onRef.current && [...onRef.current],
           early: (u) => (u === firstUrl ? firstBmp : null),
           getPlan: (u) => {
             if (u === firstUrl && !firstBmp && firstLeft) { firstLeft = false; return firstPlan; }      // the one asked for already; a second try asks anew
@@ -552,6 +602,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       setViewState(ctl.first);
       setInfo({
         floors: ctl.floors, kinds: ctl.kinds(), swatches: ctl.swatches(), counts: ctl.counts, stairs: ctl.stairs, arrive: ctl.arrive, flat: ctl.flat,
+        rich: ctl.rich, trades: ctl.trades, tradesAt: ctl.tradesAt, systemsAt: ctl.systemsAt,
         hasStructure: ctl.hasStructure, strays: ctl.strays, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen,
       });
       setPhase('ready');
@@ -582,6 +633,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, [isDark, structFull, phase]);
   useEffect(() => { if (ctlRef.current) ctlRef.current.setLow(low); }, [low, phase]);
   useEffect(() => { if (ctlRef.current) ctlRef.current.setPrinted(printed); }, [printed, phase]);
+  useEffect(() => { if (ctlRef.current && on) ctlRef.current.setTrades([...on]); }, [on, phase]);
   useEffect(() => { if (ctlRef.current) ctlRef.current.setNames(names); }, [names, phase]);
 
   // What stands on the picture (the buttons, the cards): names keep clear of it.
@@ -598,13 +650,32 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   const ready = phase === 'ready';
   const lvl = view.floor;
+  const show = useMemo(() => on || new Set(info.trades), [on, info.trades]);
+  const here = info.tradesAt.get(lvl == null ? '' : lvl) || new Set();
+  // With the trades in the file, what runs in the pipes and ducts has a colour list of its own, right under the picture.
+  const ownList = useCallback((kind) => info.rich && RUNS.has(tradeOf(kind)), [info.rich]);
   const legend = useMemo(
-    () => legendRows(info.kinds.get(lvl == null ? '' : lvl) || info.kinds.get('') || new Map()),
-    [info, lvl],
+    () => legendRows(new Map([...(info.kinds.get(lvl == null ? '' : lvl) || info.kinds.get('') || new Map())].filter(([k]) => !ownList(k)))),
+    [info, lvl, ownList],
   );
+  const systems = useMemo(() => (info.rich ? systemRows(info.systemsAt.get(lvl == null ? '' : lvl), show, isDark) : []), [info, lvl, show, isDark]);
+  const sysOn = /^sys:/.test(view.kind || '') ? systemRows([view.kind.slice(4)], null, isDark)[0] : null;
+  const stepTrades = (action) => {
+    const next = tradeStep(show, info.trades, action);
+    setOn(next);
+    setTapped(null);
+    if (ctlRef.current) ctlRef.current.clearTap();
+    // what was asked for by its colour goes with its trade
+    if (sysOn || (view.kind && action.type === 'only')) act({ type: 'kind', kind: null });
+  };
+  // A colour of a trade that is out puts that trade on: a tap must never light up nothing.
+  const lightKind = (kind, trade) => {
+    if (trade && info.trades.includes(trade) && !show.has(trade)) setOn(new Set([...show, trade]));
+    act({ type: 'kind', kind });
+  };
   const countsHere = info.counts.get(lvl == null ? '' : lvl) || new Map();
   const noteRow = view.kind ? legend.find((r) => r.label === view.kind) : null;
-  const note = view.kind
+  const note = sysOn ? `Only this is shown: ${sysOn.label}. Close this to see the rest again.` : view.kind
     ? legendNote(view.kind, noteRow ? noteRow.kinds.filter((k) => k !== 'stair treads').reduce((n, k) => n + (countsHere.get(k) || 0), 0) : 0, lvl, lvl == null ? allMarks(marks) : marks.get(lvl))
     : '';
   const notShown = notShownLine(refused);
@@ -618,7 +689,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   // THE LIGHTER-WALLS NOTE is on the first screen, never folded away: it is what a person must know to read the walls.
   const lighterLine = lighterNote(countsHere.get('lighter wall') || 0, lvl == null ? 'in the building' : 'on this floor');
   const allCounts = info.counts.get('') || new Map();
-  const keys = useMemo(() => keyRows(kindsHere, info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide]);
+  const keys = useMemo(() => keyRows(kindsHere.filter((k) => !ownList(k) && (!tradeOf(k) || show.has(tradeOf(k)))), info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide, ownList, show]);
+  const noneHere = lvl == null || !info.rich ? '' : [tradesMissing(info.trades, here, show), onlyUp(kindsHere, [...(info.kinds.get('') || new Map()).keys()], show)].filter(Boolean).join(' ');
+  const overhead = info.rich ? [['pipes', 'pipe run', 'sideways pipes'], ['sprinkler', 'sprinkler run', 'sprinkler pipes'], ['ducts', 'duct run', 'ducts']].filter(([k, kind]) => kindsHere.includes(kind) && show.has(k)).map(([, , w]) => w) : [];
   // Never folded away, under the picture on every floor: what may be missing from it, and that a wall's height is only drawn, not read.
   const underNow = lvl == null ? null : planOf(plans, lvl);
   const planHere = !!underNow && herePlan.includes(underNow.url);
@@ -628,7 +701,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   const apart = lvl != null || view.split;
   const underLine = [
     printed ? planLine(plans, lvl, noPlan, badPlan, herePlan) : '',
-    apart && low ? cutLine(kindsHere) : '',
+    apart && low ? cutLine(info.rich ? kindsHere.filter((k) => tradeOf(k) === 'rooms' && show.has('rooms')) : kindsHere) : '',
+    overheadLine(overhead),
+    info.rich && show.has('structure') ? beamLine(kindsHere, info.flat) : '',
     flatLine(info.flat.filter((k) => kindsHere.includes(k))),
     low ? heightLine(info.heightsOpen, kindsHere.includes('window')) : '',
     apart ? 'The board under a floor is only a stand. It is not the floor slab.' : '',
@@ -813,11 +888,38 @@ const ModelViewer = forwardRef(function ModelViewer(
         {lvl != null ? (
           <PlanButton style={styles.wayBtn} title={aboveLabel(view)} selected={view.above} icon={(c) => <Eye size={20} color={c} />}
                       onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
+        ) : hasFloors ? (
+          <PlanButton style={styles.wayBtn} title={splitLabel(view)} selected={!view.split} icon={(c) => <Layers size={20} color={c} />}
+                      onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
         ) : null}
         <PlanButton style={styles.homeBtn} title="Start over" onPress={startOver} icon={(c) => <Home size={18} color={c} />} />
       </View>
     </View>
   ) : null;
+  const tradeView = ready && info.trades.length > 1 ? (
+    <View style={styles.gapS}>
+      <TradeButtons trades={info.trades} on={show} onStep={stepTrades} />
+      {noneHere ? <Text style={[styles.small, { color: colors.text.primary }]} accessibilityLiveRegion="polite">{noneHere}</Text> : null}
+    </View>
+  ) : null;
+
+  // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
+  const systemView = ready && systems.length ? (
+    <View accessibilityLabel="What the pipe and duct colours mean" style={styles.systems}>
+      {systems.map((r) => {
+        const is = view.kind === `sys:${r.key}`;
+        return (
+          <Pressable key={r.key} onPress={() => lightKind(`sys:${r.key}`)} accessibilityRole="button" accessibilityState={{ selected: is }}
+                     accessibilityLabel={is ? `${r.label}. Show the rest again` : `Show only this: ${r.label}`}
+                     style={({ pressed }) => [styles.system, { backgroundColor: is ? withAlpha(colors.primary, isDark ? 0.3 : 0.18) : wash }, pressed ? styles.pressed : null]}>
+            <LineSwatch side={r.side} top={r.top} banded={r.banded} />
+            <Text style={[styles.systemText, { color: colors.text.primary, fontWeight: is ? '800' : '600' }]}>{r.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  ) : null;
+
   const handView = ready ? (
     <Text style={[styles.small, { color: colors.text.secondary }]}>
       {touchScreen() ? 'Slide sideways to turn. Use two fingers to zoom and to move. Tap any part, then Zoom in goes to it.'
@@ -831,7 +933,7 @@ const ModelViewer = forwardRef(function ModelViewer(
                   icon={(c) => (ways ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
       {ways ? (
         <View style={styles.btnRow}>
-          {hasFloors ? (
+          {hasFloors && lvl != null ? (
             <PlanButton grow title={splitLabel(view)} selected={view.split} icon={(c) => <Layers size={20} color={c} />}
                         onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
           ) : null}
@@ -865,7 +967,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           const on = view.kind === row.label;
           const sw = info.swatches.get(row.kinds[0]) || { side: row.color, top: row.color };
           return (
-            <Pressable key={row.label} onPress={() => userAct({ type: 'kind', kind: row.label })}
+            <Pressable key={row.label} onPress={() => lightKind(row.label, tradeOf(row.kinds[0]))}
                        accessibilityRole="button" accessibilityState={{ selected: on }}
                        style={[styles.legendRow, { backgroundColor: on ? withAlpha(colors.primary, 0.18) : wash }]}>
               <Swatch side={sw.side} top={sw.top} />
@@ -929,7 +1031,9 @@ const ModelViewer = forwardRef(function ModelViewer(
       <View ref={edgeRef} style={styles.edge} pointerEvents="none" />
       <View style={beside ? [styles.stageCol, wide ? null : styles.tallCol] : styles.gapM}>
         <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : restView}</View>
+        {beside ? null : tradeView}
         {beside ? null : floorPicker}
+        {beside && !wide ? null : systemView}
         {beside ? null : tools}
         {beside && !wide ? null : keyView}
         {beside ? null : handView}
@@ -942,7 +1046,9 @@ const ModelViewer = forwardRef(function ModelViewer(
       {beside ? (
         <View style={[styles.sideCol, wide ? null : [styles.sideColSlim, { width: sideWidth(winW) }]]}>
           {restView}
+          {tradeView}
           {floorPicker}
+          {wide ? null : systemView}
           {tools}
           {handView}
           {wide ? null : keyView}
@@ -1005,6 +1111,18 @@ const styles = StyleSheet.create({
   keyRow: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 2, minHeight: 24, alignItems: 'center' },
   keyItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   keyText: { fontSize: 16, lineHeight: 23, fontWeight: '700' },
+  trades: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  trade: { flexDirection: 'row', flexGrow: 1, flexBasis: 146, minHeight: 48, borderRadius: 13, borderWidth: 1.5, overflow: 'hidden' },
+  tradeAll: { alignItems: 'center', justifyContent: 'center' },
+  tradeMain: { flexGrow: 1, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 9, paddingRight: 4 },
+  tick: { width: 20, height: 20, borderRadius: 6, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  tradeText: { fontSize: 16, lineHeight: 21, fontWeight: '800', letterSpacing: -0.2, ...LONGEST_WORD },
+  tradeOnly: { width: 48, alignItems: 'center', justifyContent: 'center', borderLeftWidth: 1 },
+  tradeOnlyText: { fontSize: 16, lineHeight: 21, fontWeight: '600', letterSpacing: -0.2 },
+  systems: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  system: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 10, borderRadius: 12, flexGrow: 1 },
+  systemText: { fontSize: 16, lineHeight: 21, ...LONGEST_WORD },
+  lineSwatch: { width: 30, height: 8, borderRadius: 4, overflow: 'hidden', flexDirection: 'row' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { minHeight: 48, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, flexGrow: 1 },
   chipText: { fontSize: 17, fontWeight: '800', textAlign: 'center', ...LONGEST_WORD },

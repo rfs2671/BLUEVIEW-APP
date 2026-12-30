@@ -7,6 +7,7 @@
  * become the words a person who has never opened a drawing would use.
  */
 import { LIGHTER_WALLS_LEGEND } from './modelViewerLook';
+import { lineSentence, speaks } from './modelViewerTrades';
 
 function ordinal(n) {
   const k = n % 100;
@@ -62,8 +63,14 @@ const LEGEND = [
   { key: 'beam', label: 'Beams' },
   { key: 'header', label: 'Headers (beams over doors and windows)' },
   { key: 'joist bay', label: 'Floor framing' },
+  { key: 'floor slab', label: 'Floor slabs' },
   { key: 'hold-down zone', label: 'Anchor spots (where walls are tied down)' },
   { key: 'plumbing stack', label: 'Pipes going up through floors' },
+  { key: 'pipe run', label: 'Pipes' },
+  { key: 'sprinkler run', label: 'Sprinkler' },
+  { key: 'sprinkler riser', label: 'Sprinkler' },
+  { key: 'duct run', label: 'Ducts' },
+  { key: 'duct riser', label: 'Ducts' },
   { key: 'stair', label: STAIR_LABEL },
   { key: 'stair treads', label: STAIR_LABEL },
 ];
@@ -105,7 +112,8 @@ export const KIND_WORDS = [
   [['wall', 'lighter wall'], 'walls'], [['door'], 'doors'], [['window'], 'windows'], [['column'], 'columns'],
   [['structural post', 'post'], 'posts'], [['stair', 'stair treads'], 'stairs'], [['shear wall'], 'shear walls'],
   [['bearing wall'], 'load-bearing walls'], [['braced frame'], 'steel braces'], [['opening'], 'openings'],
-  [['plumbing stack'], 'pipes'], [['beam'], 'beams'], [['header'], 'headers'], [['joist bay'], 'floor framing'],
+  [['plumbing stack', 'pipe run'], 'pipes'], [['sprinkler run', 'sprinkler riser'], 'sprinkler pipes'], [['duct run', 'duct riser'], 'ducts'],
+  [['beam'], 'beams'], [['header'], 'headers'], [['joist bay'], 'floor framing'], [['floor slab'], 'floor slabs'],
   [['hold-down zone'], 'anchor spots'],
 ];
 
@@ -242,12 +250,29 @@ export function missingLevelRows(missing) {
 /**
  * What the model leaves out ON PURPOSE, said plainly: the server's [{ kind, what, why }] for the kinds of part it holds
  * none of. "Walls are not drawn: these drawings have no wall layers, so no wall is read from them."
+ * What is left out floor by floor, of one trade and for one reason, is one line that names the floors and the drawings.
  */
+const SHEET = /\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?\b/g;
+/** "on the 2nd floor, the 3rd floor and the roof"; what lies under the building last. */
+const onFloors = (levels) => {
+  const up = [...new Set(levels)].filter((l) => l !== 'BELOW_SLAB').map((l) => `the ${/^\d/.test(floorName(l)) ? floorName(l) : floorName(l).toLowerCase()}`);
+  const low = levels.includes('BELOW_SLAB') ? ['under the lowest floor'] : [];
+  return up.length ? `on ${andWords([...up, ...low])}` : low.join('');
+};
 export function notDrawnLines(notDrawn) {
-  return (Array.isArray(notDrawn) ? notDrawn : []).filter((n) => n && n.what && n.why).map((n) => {
-    const why = String(n.why).trim().replace(/\.$/, '');
-    const verb = /s$/i.test(String(n.what).trim()) ? 'are' : 'is';
-    return `${String(n.what).trim()} ${verb} not drawn: ${why}.`;
+  const rows = [];
+  for (const n of (Array.isArray(notDrawn) ? notDrawn : []).filter((q) => q && q.what && q.why)) {
+    const what = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
+    const levels = Array.isArray(n.levels) && / run$/.test(String(n.kind || '')) ? n.levels.map(String) : [];
+    if (!levels.length) { rows.push({ what, why, levels }); continue; }
+    const head = what.replace(/ on (?:the|floors?) .*$/, ''); const like = `${head}|${why.replace(SHEET, '#')}`;
+    const same = (why.match(SHEET) || []).length === 1 && rows.find((r) => r.like === like);
+    if (same) { same.levels.push(...levels); same.sheets.push(...why.match(SHEET)); } else rows.push({ what: head, why, levels: [...levels], like, sheets: why.match(SHEET) || [] });
+  }
+  return rows.map((r) => {
+    const verb = /s$/i.test(r.what) ? 'are' : 'is';
+    const why = r.sheets && r.sheets.length > 1 && r.levels.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
+    return `${r.what} ${verb} not drawn${r.levels.length ? ` ${onFloors(r.levels)}` : ''}: ${why}.`;
   });
 }
 
@@ -413,6 +438,12 @@ export function tapSentence(ex, name, inches, { noWindows = false } = {}) {
       : said ? `Wall${where}. ${said}.` : `Wall${where}. Its type is not stated.`;
     return `${lead}${open}${unconfirmed}${tail}`;
   }
+  if (kind === 'beam' && !speaks(x) && x.z_top_ft != null && x.z_bottom_ft != null) {
+    const deep = /^\s*(\d+(?:[ .\/-]\d+)*)\s*in deep/.exec(String(x.height_status || ''));
+    const size = deep ? `${deep[1]} inches deep, as the beam list prints it.` : "The drawings don't print its size here.";
+    return `Beam${x.tag ? ` ${x.tag}` : ''}${where}. ${size} It hangs under the floor it holds up.${unconfirmed}${tail}`;
+  }
+  if (speaks(x)) return `${lineSentence(x, where)}${tail}`;
   const own = TAP_NAMES[kind] ? `${TAP_NAMES[kind]}${x.tag ? ` ${String(x.tag)}` : ''}` : name || 'Part of the building';
   // An outline lying on the floor has no height at all to confirm; what stands up is drawn floor to floor.
   const height = x.z_top_ft == null && 'z_top_ft' in x ? ' Only its outline is drawn: the drawing does not say how high it is.' : unconfirmed;

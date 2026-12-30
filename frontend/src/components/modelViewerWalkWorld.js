@@ -20,7 +20,8 @@ export const THROUGH_FT = 14;         // how far "Go through" looks for the othe
 const STANDS_LOW = 5;                 // what starts higher than this above the floor (the wall over a door) is walked under
 const BUCKET = 3;                     // feet: walls are looked up in squares of this size
 
-const NOT_SOLID = new Set(['plumbing stack', 'beam', 'header', 'joist bay', 'hold-down zone']);
+// What runs or hangs overhead is seen and never bumped into; a floor's own slab is made here (slabSteps), so the file's is left out.
+const NOT_SOLID = new Set(['plumbing stack', 'pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'floor slab', 'beam', 'header', 'joist bay', 'hold-down zone']);
 /** What a part is on a walk: 'wall' | 'strong' | 'column' | 'glass' | 'door' | null (left out: pipes, and what is only an outline on the floor). */
 export function walkKind(p) {
   if (p.style === 'wall' || p.style === 'wall_light') return 'wall';
@@ -65,16 +66,19 @@ const boxTris = (b) => [b.x0, b.z0, b.x1, b.z0, b.x1, b.z1, b.x0, b.z0, b.x1, b.
 
 /**
  * makeWorld(parts, levels) -> the world.
- *   parts   [{ style, legendKind, lvl, box, pos, idx, from, to, extras }]     levels  [{ level, base }] from the bottom up
+ *   parts   [{ style, legendKind, lvl, box, pos, idx, from, to, extras, tint }]: a part with a `tint` (a number of the walk's colour list) hangs
+ *           overhead: it is only drawn. Nothing about where a person can go is worked out from it.
+ *      levels  [{ level, base }] from the bottom up
  *   names   [{ level, x, z, text, apartment }]
  */
 export const makeWorld = (parts, levels, names = []) => drain(worldSteps(parts, levels, names));
 export function* worldSteps(parts, levels, names = []) {
   const at = new Map(levels.map((l, i) => [l.level, i]));
-  const own = levels.map(() => []);
+  const own = levels.map(() => []); const over = levels.map(() => []);
   const all = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
   for (const p of parts) {
     const i = at.get(p.lvl); const kind = walkKind(p);
+    if (i != null && p.tint != null) { over[i].push(p); continue; }
     if (i == null || !kind) continue;
     own[i].push({ p: kind === 'door' ? wideOpen(p) : p, kind, over: p.box.min.y > levels[i].base + STANDS_LOW, shapes: null });
     all.x0 = Math.min(all.x0, p.box.min.x); all.x1 = Math.max(all.x1, p.box.max.x); all.z0 = Math.min(all.z0, p.box.min.z); all.z1 = Math.max(all.z1, p.box.max.z);
@@ -89,7 +93,7 @@ export function* worldSteps(parts, levels, names = []) {
     const joined = next != null && Math.abs(next - top) < 1.5;
     return { level: l.level, base: l.base, top: joined ? next : top, joined };
   });
-  const world = { grid, storeys, stairs: [], places: [], floors: levels.map(() => null), names, own, jobs: new Map() };
+  const world = { grid, storeys, stairs: [], places: [], floors: levels.map(() => null), names, own, over, jobs: new Map() };
   yield;
   for (const list of own) { let n = 0; for (const q of list) { shapesOf(q); if (++n % 200 === 0) yield; } yield; }
 

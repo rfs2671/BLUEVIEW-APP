@@ -9,7 +9,8 @@
 
 /**
  * mergeParts([{ pos, nrm, idx, paint, high }]) -> { position, normal, paint, index, starts }
- *   normal  one signed byte a direction (127 = 1)       paint   four bytes a dot: paint number, 1 when `high`, 0, 0
+ *   normal  one signed byte a direction (127 = 1)       paint   four bytes a dot: paint number, 1 when `high`, 1 when it `hangs` (it throws no
+ *           shadow on the floor), 2 when it also `rises` through the floors, and how thick a thin line is (`thin`, eighths of an inch from its middle; 0 = it is never drawn thicker)
  *   starts  the first triangle of each part, in order
  */
 export function mergeParts(list) {
@@ -28,7 +29,7 @@ export function mergeParts(list) {
     for (let i = 0; i < n; i++) {
       const o = (v + i) * 4;
       normal[o] = Math.round(p.nrm[i * 3] * 127); normal[o + 1] = Math.round(p.nrm[i * 3 + 1] * 127); normal[o + 2] = Math.round(p.nrm[i * 3 + 2] * 127);
-      paint[o] = p.paint; paint[o + 1] = p.high ? 1 : 0;
+      paint[o] = p.paint; paint[o + 1] = p.high ? 1 : 0; paint[o + 2] = p.hangs ? (p.rises ? 2 : 1) : 0; paint[o + 3] = p.thin || 0;
     }
     starts[q] = k / 3;
     for (let i = 0; i < p.idx.length; i++) index[k++] = p.idx[i] + v;
@@ -38,16 +39,37 @@ export function mergeParts(list) {
 }
 
 /**
+ * A LINE THAT CAN BE SEEN. A two-inch pipe is less than a dot wide on a picture of a whole floor, so thin lines are drawn at least so many dots thick:
+ * every point of them is pushed out along its own direction (modelViewerStudio.js). For that the directions of one place must agree, or the
+ * line would come apart at its edges: here the faces that meet in a point get one direction. `thin` is the line's own half thickness in feet.
+ */
+export function roundLine(pos, nrm) {
+  const at = new Map(); const out = new Float32Array(nrm.length); const of = new Array(pos.length / 3);
+  for (let i = 0; i < of.length; i++) {
+    const key = `${Math.round(pos[i * 3] * 500)},${Math.round(pos[i * 3 + 1] * 500)},${Math.round(pos[i * 3 + 2] * 500)}`;
+    let s = at.get(key);
+    if (!s) { s = [0, 0, 0]; at.set(key, s); }
+    s[0] += nrm[i * 3]; s[1] += nrm[i * 3 + 1]; s[2] += nrm[i * 3 + 2]; of[i] = s;
+  }
+  for (let i = 0; i < of.length; i++) {
+    const s = of[i]; const n = Math.hypot(s[0], s[1], s[2]);
+    for (let k = 0; k < 3; k++) out[i * 3 + k] = n > 1e-6 ? s[k] / n : nrm[i * 3 + k];
+  }
+  return out;
+}
+
+/**
  * WHICH PART A FINGER IS ON. `o` where the eye is, `d` which way it looks (unit), in the floor's own feet; `parts` the parts that
  * can be hit [{ box: {min,max}, high, mesh, from, to }] with their triangles `from`..`to` in `mesh` { position, index }; `cut` the
- * height everything is cut at (Infinity = full height). What is cut away cannot be hit. Boxes are asked first and triangles only
+ * height everything is cut at (Infinity = full height), or says it for a part (cut(part); -Infinity = it is not on show). What is cut away cannot be hit. Boxes are asked first and triangles only
  * of the boxes the look goes through, so a tap costs next to nothing. Returns { part, t } (t = feet from the eye) or null.
  */
-export function pickPart(o, d, parts, cut = Infinity) {
+export function pickPart(o, d, parts, limit = Infinity) {
   let best = null; let bestT = Infinity;
   const inv = { x: 1 / d.x, y: 1 / d.y, z: 1 / d.z };
   for (const p of parts) {
-    if (p.high && cut < p.box.max.y) continue;
+    const cut = typeof limit === 'function' ? limit(p) : limit;
+    if (cut < p.box.min.y - 1 || (p.high && cut < p.box.max.y)) continue;
     const top = Math.min(p.box.max.y, cut);
     const E = 1e-4;
     let t0 = 0; let t1 = bestT;

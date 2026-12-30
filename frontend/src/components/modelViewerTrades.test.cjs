@@ -1,0 +1,116 @@
+// Run: node src/components/modelViewerTrades.test.cjs
+// Rooms, Structure, Pipes, Sprinkler, Ducts in the 3D building: which button a part belongs to, the colours of what runs in the lines (by day, by
+// night, and for eyes that do not tell red from green), what the buttons do, what a tap says, what is said of a floor that has none, one draw for
+// all the lines of a floor, and a walk that no pipe, duct or beam ever stands in the way of.
+const fs = require('fs');
+const path = require('path');
+const { loadEsm } = require('../utils/esmHarness.cjs');
+const T = loadEsm('src/components/modelViewerTrades.js');
+const L = loadEsm('src/components/modelViewerLook.js');
+const W = loadEsm('src/components/modelViewerWords.js');
+const G = loadEsm('src/components/modelViewerGuide.js');
+const M = loadEsm('src/components/modelViewerMerge.js');
+const N = loadEsm('src/components/modelViewerWalkWorld.js');
+const H = loadEsm('src/components/modelViewerWalkShapes.js');
+const read = (p) => fs.readFileSync(path.join(__dirname, p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '');
+let pass = 0; let fail = 0;
+const ok = (c, m) => { if (c) { pass += 1; console.log('  PASS ', m); } else { fail += 1; console.log('  FAIL ', m); } };
+
+// ── the buttons ──
+const RUN = ['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'plumbing stack'];
+ok(T.TRADES.map((t) => t.label).join() === 'Rooms,Structure,Pipes,Sprinkler,Ducts', 'five buttons, in words anybody knows');
+ok(['wall', 'door', 'stair'].every((k) => T.tradeOf(k) === 'rooms') && ['beam', 'column', 'shear wall', 'floor slab', 'joist bay'].every((k) => T.tradeOf(k) === 'structure')
+  && RUN.map(T.tradeOf).join() === 'pipes,sprinkler,sprinkler,ducts,ducts,pipes' && T.tradeOf('something new') === null, 'every kind of part belongs to its button; one nobody has heard of to none, so it is always shown');
+const all = ['rooms', 'structure', 'pipes'];
+const off = T.tradeStep(new Set(all), all, { type: 'step', key: 'rooms' });
+ok([...off].join() === 'structure,pipes' && T.tradeStep(off, all, { type: 'step', key: 'rooms' }).size === 3, 'a tap puts a trade out, the next one brings it back');
+ok([...T.tradeStep(new Set(all), all, { type: 'only', key: 'pipes' })].join() === 'pipes' && T.tradeStep(new Set(['pipes']), all, { type: 'all' }).size === 3, '"Only" leaves one trade, "Show all" brings all of them back');
+ok([...T.tradeStep(new Set(['pipes']), all, { type: 'step', key: 'pipes' })].join() === 'pipes', 'the last trade on show is never put out: the picture is never empty');
+
+// ── the colours ──
+const PIPES = ['cold water', 'hot water', 'hot water return', 'sanitary', 'vent', 'storm', 'gas', null]; const AIR = ['supply air', 'return air', 'exhaust air', 'outside air'];
+const rgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+const contrast = (a, b) => { const [x, y] = [lum(rgb(a)), lum(rgb(b))].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const lab = ([r, g, b]) => {
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505); const y = f(0.2126 * r + 0.7152 * g + 0.0722 * b); const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+};
+// how a colour looks to eyes that lack the red or the green cones (Vienot, Brettel and Mollon 1999, on linear light)
+const EYES = { every: (c) => c, 'no red': ([r, g, b]) => { const v = 0.11238 * r + 0.88762 * g; return [v, v, 0.00401 * r - 0.00401 * g + b]; }, 'no green': ([r, g, b]) => { const v = 0.29275 * r + 0.70725 * g; return [v, v, -0.02234 * r + 0.02234 * g + b]; } };
+const apart = (a, b, eye) => { const p = lab(EYES[eye](rgb(a)).map((v) => Math.max(0, v))); const q = lab(EYES[eye](rgb(b)).map((v) => Math.max(0, v))); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+for (const dark of [false, true]) {
+  const board = dark ? '#21394D' : '#FFFEFA'; const when = dark ? 'by night' : 'by day';
+  const pipes = PIPES.map((s) => T.systemOf('pipe run', s, dark)); const air = AIR.map((s) => T.systemOf('duct run', s, dark));
+  const faint = [...pipes, ...air, T.systemOf('sprinkler run', 'sprinkler', dark)].filter((q) => contrast(q.side, board) < (/Gas|Vent/.test(q.label) ? 2 : 3));
+  ok(!faint.length, `${when}: every line stands out from the floor (${faint.map((q) => `${q.label} ${contrast(q.side, board).toFixed(1)}`).join(', ') || 'none too faint'})`);
+  for (const [name, list] of [['pipes', pipes], ['ducts', air]]) for (const eye of Object.keys(EYES)) {
+    const close = [];
+    // two systems must differ in colour, or one of them is banded and the other not
+    list.forEach((a, i) => list.slice(i + 1).forEach((b) => { const d = apart(a.side, b.side, eye); if (d < 12 && a.banded === b.banded) close.push(`${a.label} / ${b.label} ${d.toFixed(0)}`); }));
+    ok(!close.length, `${when}, ${eye === 'every' ? 'all eyes' : `eyes with ${eye}`}: no two ${name} look the same (${close.join(', ') || 'none'})`);
+  }
+  ok(['every', 'no red', 'no green'].every((eye) => apart(T.systemOf('sprinkler run', 'sprinkler', dark).side, T.systemOf('pipe run', 'hot water', dark).side, eye) > 12), `${when}: sprinkler is not taken for hot water`);
+  const grey = L.paintOf('other', 'post', null, { dark }).side;
+  ok(apart(T.systemOf('plumbing stack', null, dark).side, grey, 'every') > 15, `${when}: a pipe whose system was not read is not the grey of a column`);
+}
+ok(T.systemOf('pipe run', null).label === 'Pipes, system not read' && T.systemOf('wall', null) === null && T.systemOf('pipe run', 'hot_water').label === 'Hot water', 'what was not read is said to be so, never guessed');
+const rows = T.systemRows(['pipes|', 'ducts|supply air', 'pipes|hot water', 'pipes|cold water'], new Set(['pipes']));
+ok(rows.map((r) => r.label).join() === 'Cold water,Hot water,Pipes, system not read' && T.systemRows(null, null).length === 0, 'the colour list has only what is on this floor, of the trades that are on, in the trade\'s order');
+
+// ── the words ──
+const pipe = { kind: 'pipe run', system: 'hot water', size: '2"', size_said: true, level: 'FLOOR_3', sheet: 'A-103.00', read_sheet: 'P-103.00', height_said: "Drawn near the ceiling. The drawings don't print its height." };
+const say = (x) => W.tapSentence(x, '', (n) => `${n} in`);
+ok(say(pipe) === 'Hot water pipe, 3rd floor. Size 2", as the drawings print it. Drawn near the ceiling. The drawings don\'t print its height. Read from drawing P-103.00 and placed on the floor plan, drawing A-103.00.', `a tapped pipe: ${say(pipe)}`);
+ok(/^Pipe, 3rd floor\. What runs in it was not read\. The drawings don't print its size here\. It is drawn as a plain line\./.test(say({ ...pipe, system: null, size: null, size_said: false })), 'nothing read: said, and that the line is a plain one');
+ok(/Size/.test(say(pipe)) && !/Size 2/.test(say({ ...pipe, size_said: false })), 'a size that is not printed for this very run is never given as its size');
+ok(/^Pipe going up, 3rd floor\. One of a row of pipes: cold water and vent\. /.test(say({ kind: 'plumbing stack', system: null, system_note: 'One of a row of pipes: cold water and vent.', size: null, height_said: 'x', level: 'FLOOR_3' })), 'the drawing\'s own word on a row of pipes is passed on');
+ok(/^Supply air duct, 3rd floor\. Size 12x8/.test(say({ ...pipe, kind: 'duct run', system: 'supply air', size: '12x8' })) && /^Sprinkler pipe, /.test(say({ ...pipe, kind: 'sprinkler run', system: 'sprinkler' })) && /^Standpipe going up/.test(say({ ...pipe, kind: 'sprinkler riser', system: 'standpipe' })), 'a duct, a sprinkler pipe and a standpipe by their names');
+ok(/^Floor slab, 3rd floor\. Drawn thin: nobody/.test(say({ kind: 'floor slab', level: 'FLOOR_3', size: null, height_said: 'Drawn thin: nobody has confirmed how thick this slab is.' })), 'a slab says what is known of its thickness');
+const beam = { kind: 'beam', level: 'FLOOR_3', tag: 'B2', z_bottom_ft: 1, z_top_ft: 2, height_confirmed: false, height_status: '24 in deep as the beam schedule prints it, hung from the line of the floor it carries - height not confirmed' };
+ok(/^Beam B2, 3rd floor\. 24 inches deep, as the beam list prints it\. It hangs under the floor it holds up\./.test(say(beam)) && /don't print its size here/.test(say({ ...beam, height_status: 'x' })), 'a beam gives the depth the beam list prints, or says none is');
+ok(say({ kind: 'plumbing stack', level: 'FLOOR_3', z_top_ft: 9, height_confirmed: false }) === 'Pipe going up through floors, 3rd floor. Its height is not confirmed.' || !/size/i.test(say({ kind: 'plumbing stack', level: 'FLOOR_3', z_top_ft: 9 })), 'a pipe of an older file says no more than that file knows');
+ok(T.tradesMissing(['rooms', 'pipes', 'ducts'], new Set(['rooms', 'pipes']), new Set(['pipes', 'ducts'])) === 'No ducts are drawn on this floor.' && T.tradesMissing(['pipes', 'ducts'], new Set(['pipes']), new Set(['pipes'])) === '', 'a floor with none of a trade says so, and only of a trade that is on');
+ok(/Only the pipes that go up/.test(T.onlyUp(['plumbing stack'], ['pipe run', 'plumbing stack'])) && T.onlyUp(['plumbing stack', 'pipe run'], ['pipe run']) === '' && T.onlyUp(['plumbing stack'], ['plumbing stack']) === '', 'a floor whose sideways pipes could not be read says so');
+ok(G.overheadLine(['ducts']) === "Ducts are drawn near the ceiling. The drawings don't print how high they are." && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
+const why = (s) => `no pipe that runs sideways could be read on ${s}; the rest is drawn`;
+const nd = W.notDrawnLines([{ kind: 'pipe run', what: 'Sideways pipes on the 2', why: why('P-302.00'), levels: ['FLOOR_2'] }, { kind: 'pipe run', what: 'Sideways pipes on floors 5 to 6', why: why('P-305.00'), levels: ['FLOOR_5', 'FLOOR_6'] }]);
+ok(nd.length === 1 && nd[0] === `Sideways pipes are not drawn on the 2nd floor, the 5th floor and the 6th floor: ${why('P-302.00 and P-305.00')}.`, `one reason on many floors is one line: ${nd[0]}`);
+
+// ── one draw for all the lines of a floor, and a finger that finds only what is on show ──
+const cube = (x0, x1, y0, y1, z0, z1) => {
+  const p = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]; const pos = []; for (const y of [y0, y1]) for (const [x, z] of p) pos.push(x, y, z);
+  return { pos, idx: [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0] };
+};
+const boxOf = (m) => { const v = [0, 1, 2].map((k) => m.pos.filter((_, i) => i % 3 === k)); const o = (f) => ({ x: f(...v[0]), y: f(...v[1]), z: f(...v[2]) }); return { min: o(Math.min), max: o(Math.max) }; };
+const wall = cube(0, 1, 0, 9, 0, 10); const duct = cube(0, 10, 8, 8.8, 4, 5);
+const flatN = (m) => Float32Array.from(m.pos.map((_, i) => (i % 3 === 1 ? 1 : 0)));
+const m = M.mergeParts([{ pos: wall.pos, nrm: flatN(wall), idx: wall.idx, paint: 1 }, { pos: duct.pos, nrm: flatN(duct), idx: duct.idx, paint: 2, hangs: true, thin: 8 }]);
+ok(m.starts.join() === '0,12' && m.paint[2] === 0 && m.paint[8 * 4 + 2] === 1 && m.paint[8 * 4 + 3] === 8, 'walls and lines are one shape; every dot of a line knows that it hangs and how thin it is');
+const parts = [{ name: 'wall', box: boxOf(wall), mesh: m, from: 0, to: 12, ends: 2.6 }, { name: 'duct', box: boxOf(duct), mesh: m, from: 12, to: 24, ends: Infinity }];
+const down = { x: 0, y: -1, z: 0 }; const hit = (at, end) => { const q = M.pickPart(at, down, parts, end); return q && q.part.name; };
+ok(hit({ x: 0.5, y: 50, z: 4.5 }, (p) => p.ends) === 'duct' && hit({ x: 0.5, y: 50, z: 1 }, (p) => p.ends) === 'wall', 'with the walls low the duct over them is found, and the wall beside it');
+ok(hit({ x: 0.5, y: 50, z: 4.5 }, (p) => (p.name === 'duct' ? -Infinity : p.ends)) === 'wall' && hit({ x: 5, y: 50, z: 4.5 }, (p) => (p.name === 'duct' ? -Infinity : p.ends)) === null, 'a trade that is out cannot be tapped');
+
+// ── the walk: what hangs is seen and never in the way ──
+const part = (style, legendKind, lvl, g, more = {}) => ({ style, legendKind, lvl, box: boxOf(g), pos: Float32Array.from(g.pos), idx: Uint32Array.from(g.idx), extras: {}, ...more });
+const house = ['FLOOR_1', 'FLOOR_2'].flatMap((lvl, i) => { const y = i * 10; return [cube(0, 40, y, y + 10, 0, 0.5), cube(0, 40, y, y + 10, 29.5, 30), cube(0, 0.5, y, y + 10, 0, 30), cube(39.5, 40, y, y + 10, 0, 30)].map((g) => part('wall', 'wall', lvl, g)); });
+const levels = [{ level: 'FLOOR_1', base: 0 }, { level: 'FLOOR_2', base: 10 }];
+const lines = RUN.map((k, i) => part('other', k, 'FLOOR_1', / run$/.test(k) ? cube(1, 60, 9, 9.8, 4 + i * 3, 5 + i * 3) : cube(8 + i * 4, 9 + i * 4, 0, 10, 20, 21), { tint: i }));
+lines.push(part('other', 'beam', 'FLOOR_2', cube(1, 39, 8.2, 9.8, 15, 16), { tint: 6 }));
+const bareHouse = N.makeWorld(house, levels); const full = N.makeWorld([...house, ...lines], levels);
+const solid = (w) => N.floorAt(w, 0).solid;
+ok(full.over[0].length === 6 && full.over[1].length === 1 && full.own[0].length === 4 && JSON.stringify(full.grid) === JSON.stringify(bareHouse.grid), 'the lines and beams of a floor are kept apart, and one that sticks out of the building does not make it bigger');
+ok(solid(full).length === solid(bareHouse).length && solid(full).every((v, k) => v === solid(bareHouse)[k]), 'not one dot of the ground is taken by a pipe, a duct or a beam');
+ok([...RUN, 'floor slab', 'beam'].every((k) => N.walkKind(part('other', k, 'FLOOR_1', cube(0, 1, 0, 9, 0, 1))) === null), 'nor would it be if it came without its colour');
+const o = H.overShapes(full, 0); const tops = (t) => Math.max(...o.tint.map((v, i) => (v === t ? o.pos[i * 3 + 1] : -Infinity)));
+ok(o.tint.length * 3 === o.pos.length && tops(0) < 10 - N.SLAB_FT && Math.abs(tops(5) - 10) < 1e-6, 'all of a floor is one list; what runs under the ceiling is let down to be seen, what goes up through it is not');
+const u = H.overShapes(full, 1);
+ok(Math.abs(Math.max(...u.pos.filter((_, i) => i % 3 === 1)) - 9.8) < 1e-6, 'a beam stays under the floor that it holds up');
+
+// ── the screen ──
+const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
+ok(/<TradeButtons trades=\{info\.trades\}/.test(WEB) && /setTrades\(\[\.\.\.on\]\)/.test(WEB) && /systemRows\(info\.systemsAt/.test(WEB) && /tint: tintOf\(pt\)/.test(SCENE), 'the buttons, the colour list and the walk are on the screen');
+console.log(`\n${pass} passed, ${fail} failed`);
+if (fail) process.exit(1);

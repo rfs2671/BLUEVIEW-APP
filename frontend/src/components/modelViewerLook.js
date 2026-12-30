@@ -11,6 +11,8 @@
  * existed opens with the same look as one made after.
  */
 
+import { systemOf } from './modelViewerTrades';
+
 /** How each kind of part is painted. `side` the faces, `top` the faces that point up (walls only), `opacity` 1 = solid. */
 export const LOOK = {
   // An architect's card model: warm card, and a dark top where a wall is cut through, as a drawing inks a cut wall.
@@ -50,6 +52,11 @@ const STRUCTURE = {
   post: [['#4F7390', '#1C3A54'], ['#5C97C4', '#C4E4FB']],
   'structural post': [['#4F7390', '#1C3A54'], ['#5C97C4', '#C4E4FB']],
   'plumbing stack': [['#B4BABF', '#7F878E'], ['#667886', '#A3B3C0']],
+  // drawn at their real depth, under the floor they carry
+  beam: [['#8F989F', '#5D6871'], ['#7C8D9B', '#B9C7D2']],
+  header: [['#8F989F', '#5D6871'], ['#7C8D9B', '#B9C7D2']],
+  // concrete: seen through, so the drawing printed under it and what runs under it can still be read, and its openings are clear holes
+  'floor slab': [['#8E979E', '#A9B1B6'], ['#8296A6', '#5F7587']],
 };
 const OUTLINE = {
   beam: [['#2F6C9E', 0.5], ['#74B7E8', 0.5]],
@@ -64,9 +71,14 @@ const OUTLINE = {
  *   dark         the night drawing  full   the structure in the drawings' own colours
  *   alone        the model has no room walls: its posts and columns are what there is to see, so they are drawn strong
  *   front        which of two faces in one place is seen (a strong wall lies inside a room wall): higher wins
+ *   system       what runs in it, when the file says or may say (undefined = a file from before that was written: its pipes stay grey)
+ *   faint        the room walls are only a ground for something else now: pale, so what runs over them is what is seen
  */
-export function paintOf(style, kind, color, { flat = false, dark = false, full = false, alone = false } = {}) {
-  const base = (dark ? LOOK_DARK : LOOK)[style];
+export function paintOf(style, kind, color, { flat = false, dark = false, full = false, alone = false, system = undefined, faint = false, slab = SLAB_SEEN.floor } = {}) {
+  const run = system === undefined ? null : systemOf(kind, system, dark);
+  if (run) return { side: run.side, top: run.top, opacity: 1, front: 4, striped: run.banded };
+  if (norm(kind) === 'floor slab') { const [side, top] = STRUCTURE['floor slab'][dark ? 1 : 0]; return { side, top, opacity: slab[1], topOpacity: slab[0], front: 0, striped: false }; }
+  const base = faint && FAINT[style] ? { ...(dark ? LOOK_DARK : LOOK)[style], ...FAINT[style][dark ? 1 : 0] } : (dark ? LOOK_DARK : LOOK)[style];
   if (base) {
     if (style === 'column' && alone) { const [side, top] = STRUCTURE.post[dark ? 1 : 0]; return { side, top, opacity: 1, front: 3, striped: false }; }
     return { side: base.side, top: base.top, opacity: base.opacity, front: style === 'wall' || style === 'wall_light' ? 0 : style === 'column' ? 3 : 2, striped: false };
@@ -81,6 +93,20 @@ export function paintOf(style, kind, color, { flat = false, dark = false, full =
   const [side, top] = (STRUCTURE[k] || [['#A9AFB4', '#5C666F'], ['#75879A', '#BECBD6']])[dark ? 1 : 0];
   return { side, top, opacity: 1, front: 2, striped: false };
 }
+
+/**
+ * How much of a floor slab hides what is behind it: [its flat faces, its edge]. On one floor the drawing under it is still read; in the whole building a
+ * slab is its edge, so what goes up through the floors is seen; with the structure alone it is concrete.
+ */
+export const SLAB_SEEN = { floor: [0.13, 0.6], whole: [0.05, 0.5], bare: [0.5, 0.9], bareWhole: [0.72, 1] };
+/** The rooms as a ground for the pipes: the walls low and light, with a line along the top that is grey and not ink. */
+const FAINT = {
+  wall: [{ side: '#EFE9DC', top: '#868478' }, { side: '#3D566A', top: '#8CA5B8' }],
+  wall_light: [{ side: '#F7F3EA', top: '#C9C6BA' }, { side: '#36505F', top: '#5F7889' }],
+  door: [{ side: '#E3CBB2', top: '#CBAA88' }, { side: '#6D5B4A', top: '#94795F' }],
+  window: [{ side: '#C3DCE8', top: '#C3DCE8' }, { side: '#4B7C97', top: '#4B7C97' }],
+  opening: [{ side: '#EADBAF', top: '#D9C68B' }, { side: '#6E6238', top: '#85774A' }],
+};
 
 /** '#rrggbb' made darker (k < 1) or lighter (k > 1). */
 export function shade(hex, k) {
