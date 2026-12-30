@@ -267,6 +267,29 @@ def test_two_lines_across_a_duct_are_no_duct_though_the_size_stands_in_them():
     assert got and all(abs(y - 200) < 0.5 for q in got for _x, y in q["pts"])
 
 
+def test_the_short_neck_into_the_lower_of_two_risers_is_read_along_the_duct_not_across_it():
+    p, k = Page(), 0.92
+    p.duct((200, 200), (600, 200), 16 * K / k)
+    for x in (192, 608):
+        p.box(x, 200, 16, 18, cross=2)
+    for x in (400, 520):
+        p.word("16X8", x, 200)
+
+    def path(*pts):
+        for a, b in zip(pts, pts[1:]):
+            p.pen(a, b, 0.7)
+    p.box(311, 508, 10, 14, cross=2)                       # up from a register, round a cut corner, and into the lower of two risers
+    p.duct((311, 500), (311, 399), 5.5 * K, ends=(True, False))
+    path((319.2, 393.6), (316.9, 393.6), (313.7, 396.8), (313.7, 399.1), (308.2, 399.1), (308.2, 394.6), (314.6, 388.1), (319.2, 388.1), (319.2, 393.6))
+    path((324.4, 393.6), (319.2, 393.6), (319.2, 388.1), (324.4, 388.1), (324.4, 393.6))
+    for x, y, r in ((327.6, 375.9, 4.35), (328.8, 391.0, 3.3)):          # each in its frame, a duct's width apart
+        p.box(x, y, 2 * r, 2 * r, cross=2)
+        f = r + 1.1
+        path((x - f, y - f), (x + f, y - f), (x + f, y + f), (x - f, y + f), (x - f, y - f))
+    got = [q for q in RL.ducts(p, D.read(p, True)["marks"], None, k)["lines"] if q["pts"][0][1] > 250]
+    assert got and min(y for q in got for _x, y in q["pts"]) > 390 and long(got) == pytest.approx(120, abs=6)
+
+
 def test_a_small_box_between_two_ducts_does_not_take_the_side_of_one():
     p = two_lines()
     p.duct((200, 230), (600, 230), 6, ends=(False, False))

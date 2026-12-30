@@ -1228,10 +1228,10 @@ DUCT_WIDE_IN, DRAWN_IN = (2.6, 60.0), 1.0
 
 
 class _Piece:
-    __slots__ = ("a", "b", "w", "sides", "size", "caps", "ends")
+    __slots__ = ("a", "b", "w", "sides", "size", "caps", "ends", "shut")
 
     def __init__(self, a, b, w, sides):
-        self.a, self.b, self.w, self.sides, self.size, self.caps, self.ends = a, b, w, sides, None, 0, [None, None]
+        self.a, self.b, self.w, self.sides, self.size, self.caps, self.ends, self.shut = a, b, w, sides, None, 0, [None, None], []
 
     @property
     def length(self) -> float:
@@ -1328,6 +1328,7 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float], mains: Sequence[dict] = (
                 p.caps += bool(shut)
                 for i in shut:
                     closing[i].append(p)
+                p.shut.append(set(shut))
         for q in labels:
             b = q["box"]
             c = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
@@ -1345,9 +1346,17 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float], mains: Sequence[dict] = (
                 is_wide = [abs(fit[0][3].w * k - v) <= DRAWN_IN for v in q["in"]]
                 if is_wide[0] != is_wide[1]:
                     order.add("width first" if is_wide[0] else "depth first")
-        # between the closed ends of two ducts that face each other there is no third duct
-        sized = lambda i: any(q.size or q.length >= q.w for q in closing.get(i, ()))                                          # noqa: E731
-        pieces = [p for p in pieces if p.size or not all(map(sized, p.sides))]
+        # between the closed ends of two ducts that face each other there is no third duct; the two ends of one duct are only its box read the other way
+        sized = lambda i: [q for q in closing.get(i, ()) if q.size or q.length >= q.w]                                        # noqa: E731
+        slim = lambda q, p: bool(q.size) or q.length * p.w >= p.length * q.w                                                  # noqa: E731
+        facing = lambda p: any(q is not r or slim(q, p) for q in sized(p.sides[0]) for r in sized(p.sides[1]))                # noqa: E731
+        pieces = [p for p in pieces if p.size or not facing(p)]
+        # nor between two lines drawn across one duct
+        of_side = defaultdict(list)
+        for q in pieces:
+            of_side[q.sides[0]].append(q)
+        across = lambda p: any(q is not p and slim(q, p) and (q.sides[1] in p.shut[1 - e]) for e in (0, 1) for i in p.shut[e] for q in of_side.get(i, ()))      # noqa: E731
+        pieces = [p for p in pieces if p.size or not across(p)]
         pieces = [p for p in pieces if not ends.within(p.a, p.b) and not ends.covers(p.a, p.b)]
         for p in pieces:
             u = _unit(p.a, p.b)
