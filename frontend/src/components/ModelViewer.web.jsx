@@ -22,8 +22,8 @@ import { aboveLabel, initialView, splitLabel, viewReducer } from './modelViewerM
 import { lighterNote } from './modelViewerLook';
 import { stairsSay } from './modelViewerStairWords';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine, overheadLine, beamLine } from './modelViewerGuide';
-import { RUNS, TRADES, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
-import { CEILING_NOTE, ceilingButton, ceilingList, notDrawnShort } from './modelViewerCeiling';
+import { RUNS, TRADES, crowded, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
+import { CEILING_NOTE, ceilingButton, ceilingList, floorsName, notDrawnShort, placeOnFloor } from './modelViewerCeiling';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { sayWalking } from '../utils/buildingInApp';
@@ -246,7 +246,7 @@ function startView(url, level) {
 }
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, fileBytes, onRetry, active = true }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, noFall, drops, fileBytes, onRetry, onWalking, active = true }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
@@ -349,7 +349,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const notDrawnNow = notDrawnShort(notDrawn, view.floor);
   const notDrawnList = notDrawnLines(notDrawnNow.always);
   const notDrawnMore = notDrawnLines(notDrawnNow.more);
-  const places = useMemo(() => ceilingList(ceiling), [ceiling]);
+  const places = useMemo(() => ceilingList(ceiling, noFall), [ceiling, noFall]);
   const placeCount = places.reduce((n, f) => n + f.rows.length, 0);
   const allKinds = useMemo(() => [...(info.counts.get('') || new Map()).keys()], [info.counts]);
   const notWhole = notAll(allKinds, notDrawn);
@@ -373,7 +373,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, []);
   // Back leaves the walk, not the page: in a browser by itself, in the phone app the app is told that there is something to leave.
   useBackStep(walking, endWalk);
-  useEffect(() => { if (!walking) return undefined; sayWalking(true); return () => sayWalking(false); }, [walking]);
+  useEffect(() => { if (!walking) return undefined; sayWalking(true); if (onWalking) onWalking(true); return () => { sayWalking(false); if (onWalking) onWalking(false); }; }, [walking, onWalking]);
   // Closed while somebody walks in it: the walk is over. A phone that took the picture back in the meantime gets it made again when it is looked at.
   useEffect(() => { if (!active) setWalking(false); }, [active]);
   useEffect(() => {
@@ -684,13 +684,14 @@ const ModelViewer = forwardRef(function ModelViewer(
     act({ type: 'kind', kind });
   };
   // One place of the ceiling list: that floor comes up, the picture goes there, its lines are strong and all the rest is pale.
-  const goToPlace = (row) => {
+  const goToPlace = (row, level = row.place.level) => {
     const c = ctlRef.current;
     if (!c) return;
-    const need = c.tradesOf(row.place.ids).filter((k) => !show.has(k));
+    const place = placeOnFloor(row.place, level);
+    const need = c.tradesOf(place.ids).filter((k) => !show.has(k));
     if (need.length) setOn(new Set([...show, ...need]));
     c.clearTap();
-    act({ type: 'place', level: row.place.level }, { force: true, place: row.place });
+    act({ type: 'place', level }, { force: true, place });
     setTapAt(null);
     setTapped(row.said);
     setAtPlace(row.key);
@@ -724,7 +725,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const apart = lvl != null || view.split;
   const underLine = [
     printed ? planLine(plans, lvl, noPlan, badPlan, herePlan) : '',
-    apart && low ? cutLine(info.rich ? kindsHere.filter((k) => tradeOf(k) === 'rooms' && show.has('rooms')) : kindsHere) : '',
+    apart && low ? cutLine(info.rich ? kindsHere.filter((k) => show.has(tradeOf(k)) && (tradeOf(k) === 'rooms' || (tradeOf(k) === 'structure' && crowded(stageW || winW, lvl, show, info.trades)))) : kindsHere) : '',
     overheadLine(overhead),
     info.rich && show.has('structure') ? beamLine(kindsHere, info.flat) : '',
     flatLine(info.flat.filter((k) => kindsHere.includes(k))),
@@ -736,7 +737,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   const hasFloors = info.floors.length > 1;
   const planShown = !!underNow && !noPlan.includes(underNow.url) && !badPlan.includes(underNow.url);
   const said = tapped || note;
-  const placeOn = tapped && atPlace && places.some((f) => f.rows.some((r) => r.key === atPlace && r.said === tapped)) ? atPlace : null;
+  const placeRow = tapped && atPlace ? places.flatMap((f) => f.rows).find((r) => r.key === atPlace && r.said === tapped) : null;
+  const placeOn = placeRow ? placeRow.key : null;
   const tag = lvl == null ? '' : printed || !planShown ? planTag(plans, lvl, noPlan, badPlan, herePlan) : '';
 
   const ink = look.tagInk;
@@ -839,7 +841,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         </View>
       ) : null}
       {ready && said ? (
-        <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
+        <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, placeRow && placeRow.levels.length > 1 ? styles.tapWraps : null, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
           {room.narrow && answer.more ? (
             <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
                        accessibilityLabel={`${answer.say} ${allSaid ? 'Show less of this answer' : 'Show all of this answer'}`} style={[styles.grow, styles.narrowSaid]}>
@@ -855,6 +857,17 @@ const ModelViewer = forwardRef(function ModelViewer(
             </Pressable>
           ) : null}
           <Pressable onPress={closeTap} accessibilityRole="button" accessibilityLabel="Close this answer" style={styles.closeBtn}><X size={22} color={ink} /></Pressable>
+          {placeRow && placeRow.levels.length > 1 ? (
+            <View style={styles.sameOn}>
+              <Text style={[styles.small, { color: ink }]}>{wide ? 'The same place on the' : 'Same place:'}</Text>
+              {placeRow.levels.map((l) => (
+                <Pressable key={l} onPress={() => goToPlace(placeRow, l)} accessibilityRole="button" accessibilityState={{ selected: l === lvl }} accessibilityLabel={`Show this place on the ${floorName(l)}`}
+                           style={({ pressed }) => [styles.sameFloor, { borderColor: withAlpha(ink, 0.35), backgroundColor: l === lvl ? withAlpha(colors.primary, isDark ? 0.4 : 0.2) : 'transparent' }, pressed ? styles.pressed : null]}>
+                  <Text style={[styles.small, { color: ink, fontWeight: l === lvl ? '800' : '600' }]}>{wide ? floorName(l) : shortFloor(l)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -935,18 +948,20 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
+  const lowest = lvl == null ? null : (drops || []).find((d) => d.level === lvl);
   const ceilingView = ready && placeCount ? (
     <View style={styles.gapS}>
       <PlanButton variant="plain" title={ceilingButton(placeCount)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
                   icon={(c) => (ceilOpen ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
       {ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {ceilOpen && lowest ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`${floorName(lvl)}: ${lowest.said}`}</Text> : null}
       {ceilOpen ? <View style={wide ? styles.placesBox : styles.gapS}>{places.map((f) => (
         <View key={f.level} style={styles.places}>
           <Text style={[styles.label, { color: colors.text.primary }]}>{f.floor}</Text>
           {f.rows.map((r) => (
             <Pressable key={r.key} onPress={() => goToPlace(r)} accessibilityRole="button" accessibilityState={{ selected: placeOn === r.key }} accessibilityLabel={`Show this place. ${r.said}`}
                        style={({ pressed }) => [styles.place, { backgroundColor: placeOn === r.key ? withAlpha(colors.primary, isDark ? 0.3 : 0.18) : wash }, pressed ? styles.pressed : null]}>
-              <Text style={[styles.placeDrop, { color: colors.text.primary }]}>{`${r.place.dropIn} in.`}</Text>
+              {r.place.dropIn ? <Text style={[styles.placeDrop, { color: colors.text.primary }]}>{`${r.place.dropIn} in.`}</Text> : null}
               <Text style={[styles.small, styles.grow, { color: colors.text.primary }]}>{r.text}</Text>
             </Pressable>
           ))}
@@ -1166,6 +1181,9 @@ const styles = StyleSheet.create({
   goPlace: { right: 10, top: 10 },
   goBtn: { minHeight: 48, paddingHorizontal: 14, borderRadius: 13 },
   tapCard: { left: ANSWER.edge, right: ANSWER.edge, borderWidth: 1, borderRadius: 14, paddingLeft: ANSWER.side, paddingRight: 2, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', minHeight: 56, maxWidth: 560, zIndex: 6 },
+  tapWraps: { flexWrap: 'wrap' },
+  sameOn: { flexBasis: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingBottom: 6, paddingRight: 10 },
+  sameFloor: { minHeight: 48, paddingHorizontal: 12, borderWidth: 1, borderRadius: 12, justifyContent: 'center' },
   restCard: { borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 2, paddingVertical: 8, flexDirection: 'row', alignItems: 'flex-start' },
   moreBtn: { minWidth: ANSWER.more, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   moreText: { fontSize: 16, lineHeight: 21, fontWeight: '800', textDecorationLine: 'underline' },

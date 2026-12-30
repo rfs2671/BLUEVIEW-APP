@@ -52,7 +52,7 @@ ok(() => C.ceilingList(track.ceiling)[0].rows[0].said.startsWith('The ceiling co
 const web = read('ModelViewer.web.jsx'); const scene = read('modelViewerScene.js');
 ok(/ready && placeCount \?/.test(web) && /ceiling=\{track\.ceiling\}/.test(read('../../app/projects/[id]/plan-tools.jsx')), 'the button is there only when there are places');
 ok(() => { const s = V.viewReducer({ floor: 'A', split: true, above: true, kind: 'door' }, { type: 'place', level: 'B' }); return s.floor === 'B' && !s.split && !s.above && s.kind === null; }, 'a tap shows that floor from the side, with nothing else lit');
-ok(/PLACE_FT \/ Math\.max/.test(scene) && /to\.dim = PALE/.test(scene) && /const letGo = \(\) => \{ unpick\(\); dropPlace\(\);/.test(scene), 'the picture goes near it, the rest is pale, and it is let go of with any other tap');
+ok(/placed\.wide \/ Math\.max/.test(scene) && /to\.dim = pale/.test(scene) && /const letGo = \(\) => \{ unpick\(\); dropPlace\(\);/.test(scene), 'the picture goes near it, the rest is pale, and it is let go of with any other tap');
 
 // ── what is not drawn ──
 ok(() => track.notDrawn[0].kinds.length === 3 && track.notDrawn[1].levels.join() === 'FLOOR_3,FLOOR_4' && track.notDrawn[2].kinds.length === 1, 'which kinds a row is about comes through');
@@ -62,6 +62,36 @@ ok(() => { const s = C.notDrawnShort([{ kind: 'wall', what: 'Walls', why: 'no la
 ok(W.notDrawnLines(track.notDrawn).join('|') === gone.map((n) => `${n.what} are not drawn: ${n.why}.`).join('|'), `a joined row stands as the server wrote it: ${W.notDrawnLines(track.notDrawn)[1]}`);
 ok(G.notAll(['wall', 'door', 'window'], [gone[0]]) === 'Sideways pipes, sprinkler lines and ducts on the 1st floor and the cellar are not drawn.', 'and is never taken apart at a comma');
 ok(/'electric run'/.test(read('modelViewerWalkWorld.js')) && !!N, 'nothing electric stands in the way of a walk');
+
+// ── one place on several floors ──
+const many = P.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', ceiling: [
+  place('FLOOR_5', 14, ['duct 5"Ø', 'duct 5"Ø'], ['M-304.00'], { levels: ['FLOOR_5', 'FLOOR_6', 'FLOOR_7'], ids: ['a@FLOOR_5', 'b@FLOOR_5', 'a@FLOOR_6', 'b@FLOOR_6'] }),
+  place('FLOOR_5', 14, ['duct 5"Ø', 'duct 5"Ø'], ['M-304.00'], { at: [9, 9], levels: ['FLOOR_5', 'FLOOR_6', 'FLOOR_7'] }), place('FLOOR_5', 9, ['duct', 'duct'], ['M-304.00'])] }] }).tracks[0].ceiling;
+ok(() => { const l = C.ceilingList(many); return l.length === 2 && l[0].floor === '5th, 6th and 7th floor' && l[0].rows.length === 2 && l[0].rows[0].levels.length === 3 && l[1].floor === '5th floor' && /1 of 2 like this on these floors/.test(l[0].rows[0].text); }, 'a place that is the same on three floors is said once, with the three');
+ok(() => C.floorsName(['FLOOR_5', 'FLOOR_6', 'FLOOR_7', 'FLOOR_8']) === 'Floors 5 to 8' && C.floorsName(['FLOOR_2', 'FLOOR_5', 'FLOOR_6', 'FLOOR_7']) === '2nd, 5th, 6th and 7th floor' && C.floorsName(['CELLAR', 'FLOOR_1']) === 'Cellar and 1st floor' && C.floorsName(['FLOOR_3']) === '3rd floor', 'the floors by name');
+ok(() => C.placeOnFloor(many[0], 'FLOOR_6').ids.join() === 'a@FLOOR_6,b@FLOOR_6' && C.placeOnFloor(many[1], 'FLOOR_6').level === 'FLOOR_6' && C.placeOnFloor(many[1], 'FLOOR_6').ids.length === 2, 'on each floor its own lines');
+ok(/goToPlace\(placeRow, l\)/.test(web) && /Same place:/.test(web), 'and the other floors are offered where the place is shown');
+
+// ── what this app does not know: the server's own words ──
+const odd = P.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', ceiling: [
+  { level: 'FLOOR_2', at: [1, 2], drop_in: 12, because: ['duct 8x6 passes through beam B-1', 'beam 16 in deep'], sheets: ['M-1.00'], ids: ['a@FLOOR_2'], said: 'The duct passes through beam B-1, for a person to coordinate' },
+  { level: 'FLOOR_2', levels: ['FLOOR_2'], at: null, kind: 'passes through', said: 'A drain passes through a header, for a person to coordinate.' },
+  place('FLOOR_2', 22, ['duct 6x6', 'sanitary drain 1-1/2"'], ['M-102.00', 'P-203.00']), { level: 'FLOOR_2', at: [1, 2] }, { said: 'no floor' }],
+  no_room_to_fall: [{ id: 'p1@FLOOR_4', kind: 'pipe run', system: 'sanitary', level: 'FLOOR_4', sheet: 'P-203.00', feet: 40, why: 'too long to fall 1/4 in per foot in this height' }, { id: 'p1@FLOOR_5', system: 'sanitary', level: 'FLOOR_5', sheet: 'P-203.00' }, null],
+  drops: [{ level: 'FLOOR_2', in: 27, said: 'The lowest line is about 27 in under the slab.' }, { level: 'FLOOR_3' }] }] }).tracks[0];
+ok(() => { const r = C.ceilingList(odd.ceiling)[0].rows; return r.length === 3 && /^A duct 6x6 \(M-102\) and a sanitary drain 1-1\/2" \(P-203\) cross/.test(r[0].text) && r[1].text === 'The duct passes through beam B-1, for a person to coordinate.' && r[1].said === r[1].text && r[2].text === 'A drain passes through a header, for a person to coordinate.' && r[2].place.dropIn === null; }, 'a new kind of place stands in the server\'s own sentence, with or without a figure or a spot');
+ok(() => { const l = C.ceilingList([], odd.noFall); return l.length === 1 && l[0].floor === '4th and 5th floor' && l[0].rows[0].text === 'A sanitary drain (P-203) is too long to keep its fall under this slab.' && l[0].rows[0].place.ids.length === 2; }, 'a drain with no room for its fall is in the list, said once');
+ok(() => C.ceilingLine({ dropIn: 5, because: ['duct 24" x 12"', 'storm drain 10"'], sheets: [], said: 'x' }).startsWith('A duct 24" x 12" and a storm drain 10" cross') && C.ceilingLine({ dropIn: 5, because: ['duct exhaust thing', 'drain'], said: 'Own words' }) === 'Own words.', 'only words this list knows are put into its sentence');
+ok(() => odd.drops.length === 1 && /lowest\.said/.test(web) && /drops=\{track\.drops\}/.test(read('../../app/projects/[id]/plan-tools.jsx')) && /noFall=\{track\.noFall\}/.test(read('../../app/projects/[id]/plan-tools.jsx')), 'how low the lowest line of a floor hangs, in the server\'s words');
+
+// ── lines that are drawn, at a place nobody confirmed; and a slab with a part missing ──
+const more = P.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', not_drawn: [
+  kinds('sprinkler run', ['sprinkler run'], 'Sprinkler lines at a confirmed place on the 2nd floor', 'SD-004.00 may be drawn over an earlier plan, and its place is not confirmed. The lines are shown where this sheet draws them', ['FLOOR_2']),
+  { kind: 'floor slab', what: 'A part of the floor slab on the 1st floor', why: 'the walls close round a part only', levels: ['FLOOR_1'] },
+  { kind: 'electric riser', what: 'The part of electric riser E-1 that comes up through the slab on the 2nd floor', why: 'the height of the floor under it was not read', levels: [] }] }] }).tracks[0].notDrawn;
+ok(() => { const s = C.notDrawnShort(more, 'FLOOR_2'); return !/Some sprinkler/.test(s.short) && W.notDrawnLines(s.always)[0] === 'Sprinkler lines on the 2nd floor are drawn, but their place is not confirmed: SD-004 may be drawn over an earlier plan.'; }, 'lines that are drawn are never said to be missing');
+ok(() => { const f = (l) => C.notDrawnShort(more, l); return f('FLOOR_1').always.some((n) => n.kind === 'floor slab') && f(null).always.length === 3 && !f('FLOOR_3').always.some((n) => n.kind === 'floor slab') && f('FLOOR_3').more.length === 2 && f('FLOOR_3').short === 'Some parts of a floor slab are not drawn on other floors.'; }, 'a slab with a part missing is said in full on its floor, and behind More on the others');
+ok(() => W.notDrawnLines([more[2]])[0] === 'The part of electric riser E-1 that comes up through the slab on the 2nd floor is not drawn: the height of the floor under it was not read.', 'a placed riser that could not be drawn, in the server\'s words');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -258,10 +258,16 @@ const SHEET = /\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?\b/g;
 const PLACE = / ((?:on|in|under) (?:the|floors?) .+)$/;
 /** "on the 2nd floor, the 3rd floor and the roof": the same small word is said once. */
 const places = (list) => andWords([...new Set(list)].map((p, i, a) => (i && p.split(' ')[0] === a[i - 1].split(' ')[0] ? p.replace(/^\w+ /, '') : p)));
+/** The server's row about lines that are drawn on the sheet of an earlier plan: "Sprinkler lines at a confirmed place on the 2nd floor". */
+export const LOOSE = / at a confirmed place(?= |$)/;
 export function notDrawnLines(notDrawn) {
   const rows = [];
   for (const n of (Array.isArray(notDrawn) ? notDrawn : []).filter((q) => q && q.what && q.why)) {
     const said = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
+    if (LOOSE.test(said)) {
+      const own = why.replace(/,? and (?:its|their) place is not confirmed\.[^]*$/, '');
+      rows.push({ all: `${said.replace(LOOSE, '')} are drawn, but their place is not confirmed: ${own.replace(/(\d)\.00\b/g, '$1')}.` }); continue;
+    }
     // an entry that names its `kinds` was joined by the server: its floors and drawings stand as they are
     if (Array.isArray(n.kinds) && n.kinds.length) { rows.push({ what: said, why, joined: true }); continue; }
     const at = / run$/.test(String(n.kind || '')) ? PLACE.exec(said) : null;
@@ -271,6 +277,7 @@ export function notDrawnLines(notDrawn) {
     if (same) { same.at.push(at[1]); same.sheets.push(...sheets); } else rows.push({ what, why, at: [at[1]], like, sheets });
   }
   return rows.map((r) => {
+    if (r.all) return r.all;
     if (/^electric$/i.test(r.what)) return `Electric: ${r.why}.`;
     const head = r.what.replace(/ that .*$/, '');
     if (r.joined) return `${r.what} are not drawn: ${r.why}.`;

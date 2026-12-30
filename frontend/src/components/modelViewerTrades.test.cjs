@@ -163,6 +163,16 @@ ok(/No size printed; drawn as wide as on the sheet\./.test(noted({ size_note: 'N
 ok(/Size 4 in, from its risers S-14 and S-16\./.test(noted({ size: '4"', size_said: true, size_note: 'Size 4 in, from its risers S-14 and S-16.' })) && !/as the drawings print it/.test(noted({ size: '4"', size_said: true, size_note: 'Size 4 in, from its risers S-14 and S-16.' })), 'a size from the risers is not said to be printed on the pipe');
 ok(/3rd floor\. This sheet may be drawn over an earlier plan; its place is not confirmed\./.test(noted({ place_note: 'This sheet may be drawn over an earlier plan; its place is not confirmed.' })), 'a line whose place is not confirmed says it first');
 
+// ── many risers on one pipe; a riser that a person placed; a crowded phone ──
+const risers = noted({ kind: 'pipe run', system: 'cold water', size_note: 'No size is printed for this pipe. 2 in at riser CW-1; 3 in at riser CW-1-16; 1-1/4 in at risers CW-10, CW-11 and CW-13; 3/4 in at riser CW-2.' });
+ok(/No size is printed for this pipe\. The 6 risers on it are 3\/4 in to 3 in\./.test(risers), `a pipe with many risers says from which size to which: ${risers}`);
+ok(/2 in at riser CW-1\./.test(noted({ kind: 'pipe run', size_note: 'No size is printed for this pipe. 2 in at riser CW-1.' })), 'with one or two each is named');
+ok(T.onlyUp(['electric riser'], new Set(['electric'])) === '' && T.onlyUp(['duct riser'], new Set(['ducts'])) !== '', 'what there is of electric only the server says');
+ok(T.crowded && T.crowded(390, 'FLOOR_3', new Set(['pipes', 'ducts']), ['pipes', 'ducts']) && !T.crowded(390, 'FLOOR_3', new Set(['pipes', 'structure']), ['pipes', 'ducts', 'structure']) && !T.crowded(730, 'FLOOR_3', new Set(['pipes', 'ducts']), ['pipes', 'ducts']) && !T.crowded(390, null, new Set(['pipes', 'ducts']), ['pipes', 'ducts']), 'a phone\'s floor with several trades is crowded; one trade, a laptop or the whole building is not');
+ok(/isCrowded\(v\) \? \[0\.9/.test(read('modelViewerScene.js')) && /crowded\(stageW \|\| winW, lvl, show, info\.trades\)/.test(read('ModelViewer.web.jsx')), 'there the lines are thinner and what is cut low is said');
+ok(/refitNow = \(\) => \{\s+if \(heightsOf\(view\)\) \{ cur\.low = to\.low;/.test(read('modelViewerScene.js')), 'and a phone turned on its side gets the full height back');
+ok(/pt\.extras\.placed_by && pt\.extras\.tag/.test(read('modelViewerScene.js')), 'a riser that a person placed carries its name on the picture');
+
 // ── the screen ──
 const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
 ok(!/Electric is not|noElectric/.test(WEB), 'the screen adds no words of its own on electric');

@@ -116,6 +116,7 @@ export const dropPlanPages = (who) => inTurn(async () => {
 const compared = (raw) => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw);
   const { computed_at: _a, made_at: _b, built_at: _c, answers: _d, answers_kept: _e, answers_unread: _f, ...rest } = raw;
+  if (rest.preparing === true) { delete rest.preparing; rest.reason = null; }      // the building from before, sent once more
   if (rest.summary && rest.summary.answered_line) { const { answered_line: _g, ...sum } = rest.summary; rest.summary = sum; }
   return JSON.stringify(rest);
 };
@@ -173,6 +174,7 @@ export function freshLine(parts, when) {
   if (visit || now) {
     return { kind: 'changed', text: [visit && `Changed since your last visit: ${visit}.`, now && `Updated: ${now}.`].filter(Boolean).join(' ') };
   }
+  if (parts.some(([, p]) => p && p.data && p.data.preparing)) return null;      // a newer one is on its way: "nothing has changed" would be said too early
   if (parts.some(([, p]) => p && p.checked)) return { kind: 'same', text: 'Checked just now. Nothing has changed.' };
   return null;
 }
