@@ -24,6 +24,7 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_duct_marks as D
+from lib import plan_sleeve_titles as TI
 from lib import plan_stroke_text as T
 from lib.plan_run_clock import tick
 
@@ -1927,15 +1928,13 @@ def _with_what_joins(here, lines: Sequence[dict]):
 
 _DEMO = re.compile(r"\bDEMO(?:LITIONS?|S)?\b")
 _REMOVAL = re.compile(r"\bREMOVALS?\b")
-#: taking smoke, air or heat out of a building is new work: "SMOKE REMOVAL PLAN"
-_GOES_OUT = r"(?:SMOKE|AIR|HEAT|FUMES?)"
+#: taking smoke, air, heat or grease out of a building is new work: "SMOKE REMOVAL PLAN"
+_GOES_OUT = r"(?:SMOKE|AIR|HEAT|FUMES?|DUST|GREASE|ODOU?RS?|CO|CARBON\s+MONOXIDE)"
 _NO_REMOVAL = re.compile(rf"\b{_GOES_OUT}(?:\s*(?:&|/|,|\bAND\b)\s*{_GOES_OUT})*[\s-]+REMOVALS?\b"
                          rf"|\bREMOVALS?\s+OF\s+(?:THE\s+)?{_GOES_OUT}(?:\s*(?:&|/|,|\bAND\b)\s*{_GOES_OUT})*\b(?=\s*(?:$|[-,.;:()]|(?:HVAC|MECH[A-Z]*|FLOOR|FL|PLANS?)\b))")
 _GONE = re.compile(r"\b(?:DEMOLISH(?:ED|ES|ING)?|REMOV(?:E|ED|ES|ING))\b")
 _NEW = re.compile(r"\bNEW\b(?!\s+(?:YORK|LOTS)\b)|\bPROPOSED\b|\bCONSTRUCTION\b")
 _NOT_BUILT = re.compile(r"\bNOT\s+FOR\s+CONSTRUCTION\b")
-#: "(SEE M-102 FOR NEW WORK)" speaks of another sheet
-_SEE = re.compile(r"[(\[]\s*(?:SEE|REFER\s+TO)\b[^()\[\]]*[)\]]|\b(?:SEE|REFER\s+TO)\b.*$")
 #: "AFTER DEMOLITION", "NO REMOVALS": what the plan does not show
 _WITHOUT = re.compile(r"\b(?:AFTER|POST|NO|WITHOUT|EXCLUDING|EXCLUDES)[\s-]+(?:THE\s+)?(?:DEMO(?:LITIONS?|S)?|REMOVALS?)\b")
 #: beside DEMOLITION or REMOVALS, in the same clause: a remark on what the plan shows as well, and not what the plan is
@@ -1955,15 +1954,10 @@ _KNOWN = frozenset("""FLOOR FLOORS FL FLR FLRS FLS LEVEL LEVELS LVL LVLS ROOF BU
 #: what of a trade a plan is for. A plan of the pipes is no second plan of the ducts, nor is one of the smoke removal
 _DRAWS = {**dict.fromkeys(("DUCT", "DUCTS", "DUCTWORK"), "ducts"), **dict.fromkeys("PIPING PIPE PIPES HYDRONIC REFRIGERANT CONDENSATE STEAM GAS".split(), "pipes"), "SMOKE": "smoke",
           "HEATING": "heating", "HEAT": "heating", "COOLING": "cooling", "VENTILATION": "ventilation", "VENTILATING": "ventilation", "EXHAUST": "exhaust", "SUPPLY": "supply",
-          "RETURN": "return", "SPRINKLER": "sprinkler", "SPRINKLERS": "sprinkler", "STANDPIPE": "standpipe", "STANDPIPES": "standpipe"}
+          "RETURN": "return", "CONDITIONING": "cooling", "AC": "cooling", **dict.fromkeys(("HOT", "CHILLED", "CONDENSER", "WATER"), "pipes"), "SPRINKLER": "sprinkler", "SPRINKLERS": "sprinkler", "STANDPIPE": "standpipe", "STANDPIPES": "standpipe"}
 _TRADE_WORD = r"(?:HVAC|MECH(?:ANICAL)?|HEATING|COOLING|VENTILATION|AIR CONDITIONING|DUCT(?:S|WORK)?|SPRINKLERS?|FIRE PROTECTION)"
 #: "HVAC AND PIPING PLAN" is the plan of the ducts too
 _AND_MORE = re.compile(rf"\b{_TRADE_WORD}\s*(?:&|/|,|\+|\bAND\b|\bWITH\b)|(?:&|/|,|\+|\bAND\b|\bWITH\b)\s*{_TRADE_WORD}\b")
-_SIDE = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
-_AREA_NO = re.compile(r"\b(AREA|ZONE|PART|WING|BLOCK|SECTOR|QUADRANT|SECTION|BUILDING|BLDG|TOWER)[\s.#-]+([A-Z]|\d{1,2}[A-Z]?)\b(?!\s*(?:AND\b|&|,|/|\+|-|TO\b|THRU\b)\s*(?:[A-Z]|\d{1,2}[A-Z]?)\b)|(?<!SHEET )(?<!SHT )(?<!PAGE )(?<!DWG )\b(\d{1,2})\s+OF\s+(\d{1,2})\b")
-_AREA_SIDE = re.compile(rf"\b({_SIDE})\s+(WING|SIDE|HALF|PART|END|AREA)\b|(?:^|[-:,(])\s*({_SIDE})\s*(?:$|[-:,)])")
-
-
 #: "LEVELS 1, 2 & 3"
 _FLOOR_NOS = re.compile(r"\b(?:LEVELS?|LVLS?|FLOORS?|FLRS?|FLS?)\.?\s*\d{1,2}(?:\s*(?:,|&|/|\+|-|\b(?:AND|TO|THRU|THROUGH)\b)+\s*\d{1,2})*\b")
 
@@ -1976,7 +1970,7 @@ def work_of(title: Any) -> Optional[str]:
     """What a title says a plan is, when that is not simply the new work: "demolition" (and nothing else), "maybe demolition", "mixed" (new work, and work to be taken
     out), "alternate" or "existing"; else None."""
     from lib.plan_clash_titles import other_work
-    t = _SEE.sub(" ", _clean(title))
+    t = TI.less_the_rest(TI.SEE.sub(" ", _clean(title)))
     left = _WITHOUT.sub(" ", _NO_REMOVAL.sub(" ", t))
     noun = lambda c: bool(_DEMO.search(c) or _REMOVAL.search(c))                                                       # noqa: E731
     if noun(left):
@@ -1991,11 +1985,18 @@ def work_of(title: Any) -> Optional[str]:
     return "mixed" if _GONE.search(t) else other_work(t)
 
 
+_NTH = {"ONE": "1", "TWO": "2", "THREE": "3", "FOUR": "4", "I": "1", "II": "2", "III": "3", "IV": "4"}
+
+
 def _area_of(t: str) -> Dict[str, str]:
-    """The part of the floor a title says its plan is of: {"AREA": "A"}, {"PART OF 2": "1"}, {"SIDE": "EAST"}; {} of a whole floor."""
-    out = {m[1].replace("BLDG", "BUILDING") if m[1] else f"PART OF {m[4]}": m[2] or m[3] for m in _AREA_NO.finditer(t)}
-    for m in _AREA_SIDE.finditer(t):
+    """The part of the floor a title says its plan is of: {"AREA": "A"}, {"PART OF 2": "1"}, {"SIDE": "EAST"}, {"SOME": "PART"} where it does not say which; {} of
+    a whole floor."""
+    t = TI.less_the_rest(t)
+    out = {m[1].replace("BLDG", "BUILDING") if m[1] else f"PART OF {m[4]}": _NTH.get(m[2] or "", m[2] or m[3]) for m in TI.AREA_NO.finditer(t)}
+    for m in TI.AREA_SIDE.finditer(t):
         out["WING" if m[2] == "WING" else "SIDE"] = re.sub(r"[\s-]", "", m[1] or m[3])
+    if TI.PARTLY.search(TI.AREA_SIDE.sub(" ", TI.AREA_NO.sub(" ", t))):
+        out["SOME"] = "PART"
     return out
 
 
@@ -2005,19 +2006,54 @@ def _apart_from(a: Dict[str, str], b: Dict[str, str]) -> bool:
                for k in a.keys() & b.keys())
 
 
+_WORD = re.compile(r"\d+(?:ST|ND|RD|TH)\b|(\d+)|[A-Z]+|[^\s\-,.;:&/()\[\]'\"#+|_]")
+
+
 def _unknown(title: Any) -> List[str]:
-    """The words of a title that are not known, in its order. An ordinal is known, and a number that is a floor's."""
-    from lib import plan_floor_phrase as PHRASE, plan_sleeve_ducts as DU
+    """The words of a title that are not known, in its order. An ordinal is known, a number that is a floor's, the part of the floor, and what else is drawn on
+    the sheet ("AND DETAILS")."""
+    from lib import plan_floor_phrase as PHRASE
     t = _clean(title)
-    floors = {*DU._floors_said(t), *(n for m in _FLOOR_NOS.finditer(t) for n in re.findall(r"\d+", m[0]))}
-    t = _AREA_SIDE.sub(" ", _AREA_NO.sub(" ", t))
+    floors = {*TI.floors_said(t), *(n for m in _FLOOR_NOS.finditer(t) for n in re.findall(r"\d+", m[0]))}
+    t = _NO_REMOVAL.sub(" ", TI.less_the_part(TI.less_the_rest(t)))
     t = re.sub(r"\bT\.?\s?O\.?(?=\s*BULKHEAD)|(?<=\d)\s+(?=(?:ST|ND|RD|TH)\b)", "", t)
     out = []
-    for m in re.finditer(r"\d+(?:ST|ND|RD|TH)\b|(\d+)|[A-Z]+|[^\s\-,.;:&/()\[\]'\"#+|_]", t):
+    for m in _WORD.finditer(t):
         w = m.group(0)
         if not (re.match(r"\d+[A-Z]", w) or m[1] and str(int(w)) in {str(int(f)) for f in floors if f.isdigit()} or w in _KNOWN or w in PHRASE.WRITTEN or w in PHRASE.TENS):
             out.append(w)
     return out
+
+
+def _as_lettered(title: str, words: Sequence[str]) -> List[str]:
+    """These words of a title as they stand in it, those beside each other as one: ["N", "I", "C"] of "HVAC PLAN (N.I.C.)" is ["N.I.C."]."""
+    out: List[List[int]] = []
+    left = list(words)
+    for m in _WORD.finditer(title):
+        if m[0] not in left:
+            continue
+        left.remove(m[0])
+        if out and re.fullmatch(r"[\s.\-/&']*", title[out[-1][1]:m.start()]):
+            out[-1][1] = m.end()
+        else:
+            out.append([m.start(), m.end()])
+    return [title[a:b] + ("." if re.fullmatch(r"(?:[A-Z]\.)+[A-Z]", title[a:b]) and title[b:b + 1] == "." else "") for a, b in out]
+
+
+#: what says of a plan that it may not count
+_MAY_NOT_COUNT = re.compile(r"\bVOID(?:ED)?\b|\bSUPER[SC]EDED\b|\bN\.\s?I\.\s?C\b\.?|\bNIC\b|\bNOT\s+IN\s+(?:THE\s+)?CONTRACT\b|\bNOT\s+FOR\s+CONSTRUCTION\b|\bTEMP(?:ORARY)?\b|\bALT\b\.?"
+                            r"|\bOBSOLETE\b|\bCANCELL?ED\b|\bDELETED\b|\bWITHDRAWN\b|\bPRELIMINARY\b|\bDRAFT\b|\b(?:FOR\s+)?REFERENCE\s+ONLY\b|\bNOT\s+USED\b|\b(?:SEE|REFER\s+TO)\b[^()\[\]]*")
+
+
+def _odd_said(title: str, odd: Sequence[str]) -> List[str]:
+    """What a title says that the app does not know, or that may mean that the plan does not count, as it is lettered."""
+    known = [m[0] for m in _MAY_NOT_COUNT.finditer(title)]
+    left = list(odd)
+    for k in known:
+        for w in (m[0] for m in _WORD.finditer(k)):
+            if w in left:
+                left.remove(w)
+    return known + _as_lettered(_MAY_NOT_COUNT.sub(lambda m: "|" * len(m[0]), title), left)
 
 
 def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dict[str, str], scales: Dict[str, float], here, legend: Optional[Dict[str, str]] = None,
@@ -2124,7 +2160,7 @@ def unread(track: str, sheets: Sequence[dict]) -> List[Dict[str, Any]]:
 
 def proven(title: Any) -> bool:
     """Whether a title is, word for word, the one of a floor's plan of the new work."""
-    return not work_of(title) and not _unknown(title) and not _REMOVAL.search(_NO_REMOVAL.sub(" ", _clean(title)))
+    return not work_of(title) and not _unknown(title) and not _REMOVAL.search(_NO_REMOVAL.sub(" ", TI.less_the_rest(_clean(title))))
 
 
 class _Said:
@@ -2143,13 +2179,29 @@ class _Said:
             told = {w for t in others for w in re.findall(r"[A-Z0-9]+", _clean(t))}
             self.odd = [w for w in _unknown(sheet) if w not in told] if not self.new and not work_of(sheet) else []
             self.of_the_sheet = True
+        #: what else is said of a plan that is drawn: [(whose title says it, what, whether the plan may not count for it)]
+        whose = lambda s: "the sheet's title" if s else "its title"                                                    # noqa: E731
+        odd = _odd_said(_clean(sheet) if self.of_the_sheet else self.title, self.odd)[:5] if self.odd else []
+        self.why = f"{whose(self.of_the_sheet)} also says \"{', '.join(odd)}\"" if odd else None
+        told: Dict[str, Tuple[str, str, bool]] = {w: (whose(self.of_the_sheet), w, True) for w in odd}
+        of_others = " ".join(_clean(t) for t in others if t != own)
+        for t, s in ((self.title, False), (_clean(sheet), True)) if own else ((self.title, False),):
+            for w, bad in [(w, True) for w in _odd_said(t, ())] + [(w, False) for w in TI.besides(t)]:
+                if not (s and w in of_others) and not (self.kind == "alternate" and w.startswith("ALT")):
+                    told.setdefault(w, (whose(s), w, bad))
+        self.told = list(told.values())
         self.area = _area_of(self.title)
         self.plain = not self.kind and not self.odd and proven(self.title)
-        self.draws = {v for w, v in _DRAWS.items() if re.search(rf"\b{w}\b", self.title)}
-        if _AND_MORE.search(self.title):
+        alone = TI.less_the_rest(self.title)
+        out_of = " ".join(m[0] for m in _NO_REMOVAL.finditer(alone))
+        self.draws = {v for w, v in _DRAWS.items() if re.search(rf"\b{w}\b", _NO_REMOVAL.sub(" ", alone))}
+        if out_of:
+            self.draws.add("smoke" if re.search(r"SMOKE|FUME", out_of) else "exhaust")
+        if {"heating", "ventilation", "cooling"} <= self.draws:          # HVAC, written out
+            self.draws -= {"heating", "ventilation", "cooling"}
+        if self.draws and _AND_MORE.search(alone):
             self.draws.add("all")
-        self.smoke = "smoke" in self.draws and self.draws <= {"smoke", "exhaust"}
-        self.pipes = r["trade"] == "mechanical" and "pipes" in self.draws and not self.draws & {"ducts", "ventilation", "exhaust", "smoke", "all"}
+        self.pipes = r["trade"] == "mechanical" and self.draws == {"pipes"}
 
     def beats(self, o: "_Said") -> bool:
         """Whether this one is proven to be the floor's plan and the other is not, or shows only a part of what this one shows."""
@@ -2160,13 +2212,11 @@ class _Said:
         for; None where they are two plans of the same."""
         if _apart_from(self.area, o.area):
             return ""
-        if not self.plain or not o.plain or self.area != o.area:
+        if not self.plain or not o.plain or self.draws == o.draws:
             return None
-        if self.pipes != o.pipes:
+        if self.pipes != o.pipes and "pipes" not in self.draws & o.draws:
             return ""
-        if self.smoke != o.smoke or self.draws and o.draws and not self.draws & o.draws and not {"ducts", "all"} & (self.draws | o.draws):
-            return " and ".join(sorted(o.draws - {"all"})).replace("smoke", "smoke removal") or "the other ducts"
-        return None
+        return " and ".join(sorted(o.draws - {"all"})).replace("smoke", "smoke removal") or "the other ducts"
 
 
 def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
@@ -2200,8 +2250,7 @@ def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
     done: List[Tuple[Dict[str, Any], Dict[str, str], List[str]]] = []
     for i, r in enumerate(stand):
         me = say[id(r)]
-        because = lambda: (f"it is titled as {IS[me.kind]}" if me.kind else "it shows only a part of the floor" if not me.odd else                       # noqa: E731
-                           f"the sheet's title also says \"{' '.join(me.odd[:5])}\"" if me.of_the_sheet else f"its title also says \"{' '.join(me.odd[:5])}\"")
+        because = lambda: f"it is titled as {IS[me.kind]}" if me.kind else me.why or "it shows only a part of the floor"                                   # noqa: E731
         if not drawn[id(r)]:
             continue
         why, more = {}, []
@@ -2215,7 +2264,7 @@ def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
             both = ([over] if over else []) + [o for o in ties if drawn[id(o)]]
             if both and not over and all(alike(r, o) for o in both):
                 if any(at[id(o)] < i for o in both):
-                    why[lv] = TWICE_WHY
+                    why[lv] = TWICE_WHY if any(at[id(o)] < i and o["page_id"] != r["page_id"] for o in both) else TWICE_HERE_WHY
             elif both:
                 each = list(dict.fromkeys(name(o) for o in [r] + both))
                 n = len(each)
@@ -2228,6 +2277,10 @@ def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
                 what = me.beside(say[id(o)]) if which(o) != which(r) and o["trade"] == r["trade"] and lv in o["levels"] and drawn[id(o)] else None
                 if what:
                     more.append(f"{name(o)} shows this floor too, for {what}: a duct or a pipe may be drawn on both.")
+        if me.area and not any(which(o) != which(r) and o["trade"] == r["trade"] and drawn[id(o)] and set(o["levels"]) & set(r["levels"]) and _apart_from(me.area, say[id(o)].area) for o in stand):
+            more.insert(0, f"By its title {r['sheet'] or 'this sheet'} shows only a part of the floor.")
+        for whose, bad in dict.fromkeys((s, b) for s, _w, b in me.told):
+            more.insert(0, f"{r['sheet'] or 'This sheet'}: {whose} also says \"{', '.join(w for s, w, b in me.told if (s, b) == (whose, bad))}\".{' Check that this plan counts.' if bad else ''}")
         done.append((r, why, list(dict.fromkeys(more))))
     for r, why, more in done:
         me = say[id(r)]
@@ -2249,6 +2302,7 @@ def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
 
 
 TWICE_WHY = "its lines are drawn on another sheet of the same floor, and are shown from there"
+TWICE_HERE_WHY = "its lines are drawn on another plan of the same floor on this sheet, and are shown from there"
 
 
 def _twice(r: Dict[str, Any], others: Sequence[Dict[str, Any]], scales: Dict[str, float]) -> int:
@@ -2286,12 +2340,12 @@ def _once(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
         r["lines"] = _only(r, others, scales)
         r["heads"] = [h for h in r["heads"] if not any(math.dist((h["x"], h["y"]), (g["x"], g["y"])) <= reach for o in others for g in o["heads"])]
         if not r["lines"]:
-            r["why_none"] = TWICE_WHY
+            r["why_none"] = TWICE_WHY if any(o["page_id"] != r["page_id"] for o in others) else TWICE_HERE_WHY
 
 
 def other_rows(by_track: Sequence[Tuple[str, Sequence[dict]]], have: Sequence[dict]) -> List[Dict[str, Any]]:
-    """The rows of the sheets nothing is read from: each electrical and lighting plan, and the mechanical and sprinkler plans of a set of which no row came back:
-    none is left out without a word, and what an earlier reading kept of them stays (`kept`)."""
+    """The rows of the sheets nothing is read from: each electrical and lighting plan, the mechanical and sprinkler plans of a set of which no row came back, and
+    those that are not read for what they are (lib.plan_sleeve_ducts.set_aside): none is left out without a word, and what an earlier reading kept of them stays (`kept`)."""
     from lib import plan_sleeve_ducts as DU
     out = []
     read = {r["track"] for r in have}
@@ -2300,10 +2354,10 @@ def other_rows(by_track: Sequence[Tuple[str, Sequence[dict]]], have: Sequence[di
             sh = {"sheet": p.get("sheet_number"), "title": p.get("sheet_title"), "file_name": p.get("file_name"), "page_id": str(p.get("page_id"))}
             title = re.sub(r"\bREFLECTED CEILING PLANS?\b( AND\b)?", " ", str(p.get("sheet_title") or "").upper())
             out.append(dict(_row(track, sh, DU._floors_said(title), None, "electrical"), why_none=why))
+        of = lambda s: _row(track, {"sheet": s["sheet"], "title": s["title"], "file_name": s["ref"].get("file_name"), "page_id": s["page_id"]}, s["floors"], None, s["trade"])      # noqa: E731
         if track not in read:
-            for s in DU.trade_sheets(pages):
-                sh = {"sheet": s["sheet"], "title": s["title"], "file_name": s["ref"].get("file_name"), "page_id": s["page_id"]}
-                out.append(dict(_row(track, sh, s["floors"], None, s["trade"]), why_none=NOT_READ_WHY, not_read=True))
+            out += [dict(of(s), why_none=NOT_READ_WHY, not_read=True) for s in DU.trade_sheets(pages)]
+        out += [dict(of(s), why_none=why) for s, why in DU.set_aside(pages) if why]
     return out
 
 
@@ -2315,7 +2369,8 @@ def _electric(pages: Sequence[dict]) -> List[Tuple[dict, str]]:
     on it. What a sheet is is told in one place, for the sleeve drawing and for the 3D (lib.plan_electric_sheets)."""
     from lib import plan_electric_sheets as ES
     why = {"lighting": LIGHTING_WHY, "power": ELECTRIC_WHY, "maybe": MAYBE_WHY}
-    return [(p, why[k]) for p in pages if not _NO_ELECTRIC_PLAN.search(str(p.get("sheet_title") or "").upper()) and (k := ES.kind_of(p))]
+    return [(p, why[k]) for p in pages
+            if (not _NO_ELECTRIC_PLAN.search(str(p.get("sheet_title") or "").upper()) or TI.plan_of_a_floor(p.get("sheet_title"))) and (k := ES.kind_of(p))]
 
 
 def kept(new: Sequence[dict], old: Sequence[dict], pages: Iterable[str], failed: bool = False) -> List[Dict[str, Any]]:
@@ -2338,16 +2393,24 @@ def kept(new: Sequence[dict], old: Sequence[dict], pages: Iterable[str], failed:
 
 
 def looked(by_track: Sequence[Tuple[str, Sequence[dict]]], failed: bool = False) -> List[Dict[str, Any]]:
-    """One row for each set: that this reading looked for these lines ("read"), or could not ("failed"), and which sheets show electric. Without it nobody could tell
+    """One row for each set: that this reading looked for these lines ("read"), or could not ("failed"), which sheets show electric, and which
+    sheets of the ducts and sprinkler pipes name no plan of a floor (`aside`: {trade: [sheet]}). Without it nobody could tell
     a set that has none from one that was read before the app looked."""
-    from lib import plan_electric_sheets as ES
+    from lib import plan_electric_sheets as ES, plan_sleeve_ducts as DU
 
-    def electric(pages):
+    def names(of, pages):
         try:
-            return ES.of_pages(pages)
+            return of(pages)
         except Exception:                           # a name less is said; no line is lost over it
             return {}
-    return [dict(_row(track, {}, [], None, "looked"), looked="failed" if failed else "read", electric=electric(pages)) for track, pages in by_track]
+
+    def aside(pages):
+        got: Dict[str, List[str]] = defaultdict(list)
+        for s, why in DU.set_aside(pages):
+            if not why:
+                got[s["trade"]].append(str(s["sheet"] or s["title"] or "a sheet without a number"))
+        return {k: list(dict.fromkeys(v)) for k, v in got.items()}
+    return [dict(_row(track, {}, [], None, "looked"), looked="failed" if failed else "read", electric=names(ES.of_pages, pages), aside=names(aside, pages)) for track, pages in by_track]
 
 
 __all__ = ["looked", "Ink", "sprinkler", "ducts", "with_legend", "legend_pages", "legend_of", "of_sheet", "rows", "unread", "other_rows", "kept", "size_of", "air_of", "RECORD"]

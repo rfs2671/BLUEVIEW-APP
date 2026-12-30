@@ -2004,7 +2004,7 @@ def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows:
         # the refusals only: a layer asked about or a legend question is no reason a wall is missing, and what was read and is no wall (a column, a fixture, an
         # opening) is one only where no sheet says why it has none
         said = [r.get("payload") or {} for r in wall_rows if (r.get("payload") or {}).get("kind") not in ("wall", "unlisted_layer", "legend_issue", "legend_full_height")]
-        whys = sorted({str(q.get("why") or "") for q in [q for q in said if q.get("kind") == "refused_sheet"] or said} - {""})
+        whys = sorted({"the plan is a picture" if q.get("picture") else str(q.get("why") or "") for q in [q for q in said if q.get("kind") == "refused_sheet"] or said} - {""})
         if not any((r.get("payload") or {}).get("kind") == "wall" for r in wall_rows) and whys \
                 and all("no wall layer" in w for w in whys):
             why = "these drawings do not tell walls from other lines, so we could not read them"

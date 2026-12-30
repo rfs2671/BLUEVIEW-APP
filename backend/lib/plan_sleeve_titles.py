@@ -103,6 +103,75 @@ def floor_keys(title: Any) -> List[str]:
     return list(_keys(str(title or "")))
 
 
+# ── the title of a plan, less what else it says ───────────────────────────
+#
+# "FIRST FLOOR HVAC PLAN, NOTES & SCHEDULES", "FIRST FLOOR HVAC PLAN - PART A": the plan of the 1st floor. A CLOSED list: a word that is in none of these stays
+# in the title, and the parser refuses it as before.
+
+PLAN = re.compile(r"\b(?:PLANS?|PLN)\b")
+_JOIN = r"(?:\s*[,;/&+]\s*(?:(?:AND|&)\s+)?|[\s(]+(?:AND|WITH|INCLUDING|INCL\.?)\s+|[\s(]+W/\s*)"
+_THING = (r"(?:(?:GENERAL|HVAC|MECH(?:ANICAL)?|SPRINKLER|STANDPIPE|DUCT(?:WORK)?|PIPING|PIPE|EQUIPMENT|FAN|RISER|SYMBOLS?|INSTALLATION|TYPICAL|DRAWING|DEMO(?:LITION)?)\s+)*"
+          r"(?:NOTES?|DETAILS?|SCHEDULES?|LEGENDS?|SYMBOLS?|LISTS?|ABBREVIATIONS?|SPECIFICATIONS?|SECTIONS?(?!\s+(?:[A-Z]|\d{1,2})\b)|ELEVATIONS?|DIAGRAMS?|RISERS?)\b(?!\s+(?:PLANS?|PLN)\b)")
+_ALSO_AFTER, _ALSO_BEFORE = re.compile(rf"(?:{_JOIN}\b{_THING})+"), re.compile(rf"\b{_THING}{_JOIN}")
+_A_THING = re.compile(rf"\b{_THING}")
+#: "- PHASE 1", "(REV. 2)": a number that is no floor's
+_STAGE = re.compile(r"\b(?:PHASE|REV(?:ISION)?|BULLETIN)\b\.?\s*#?\s*(?:\d{1,2}|[IVX]+|[A-Z])\s*(?=$|[-,;:()])")
+#: "DEMOLITION BY OTHERS": it is not on this plan
+_BY_OTHERS = re.compile(r"\b(?:(?:ASBESTOS|EXISTING|ALL|HVAC|DUCT(?:WORK)?)\s+)*(?:DEMO(?:LITIONS?)?|REMOVALS?)\.?\s+(?:(?:WORK|IS|ARE|TO|BE|DONE|PERFORMED)\s+)*"
+                        r"BY\s+(?:THE\s+)?(?:OTHERS?|OWNERS?|LANDLORDS?|TENANTS?|G\.?\s?C\b\.?|(?:GENERAL\s+|OTHER\s+)?CONTRACTORS?\b)")
+#: "(SEE M-102 FOR NEW WORK)" speaks of another sheet
+SEE = re.compile(r"[(\[]\s*(?:SEE|REFER\s+TO)\b[^()\[\]]*[)\]]|\b(?:SEE|REFER\s+TO)\b.*$")
+_SIDE = r"(?:NORTH|SOUTH|EAST|WEST)(?:\s?-?\s?(?:EAST|WEST))?"
+_NO = r"(?:[A-Z]|\d{1,2}[A-Z]?|ONE|TWO|THREE|FOUR|II|III|IV)"
+AREA_NO = re.compile(rf"\b(AREA|ZONE|PART|WING|BLOCK|SECTOR|QUADRANT|SECTION|BUILDING|BLDG|TOWER)[\s.#-]+({_NO})\b(?!\s*(?:AND\b|&|,|/|\+|-|TO\b|THRU\b)\s*{_NO}\b)"
+                     r"|(?<!SHEET )(?<!SHT )(?<!PAGE )(?<!DWG )\b(\d{1,2})\s+OF\s+(\d{1,2})\b")
+AREA_SIDE = re.compile(rf"\b({_SIDE})\s+(WING|SIDE|HALF|PART|END|AREA)\b|(?:^|[-:,(])\s*({_SIDE})\s*(?:$|[-:,)])")
+#: a part, and not which
+PARTLY = re.compile(r"\bPARTIAL\b|\bPART(?=\s+(?:[A-Z]+\s+)?(?:PLANS?|PLN)\b)|\bENLARGED\b|\bPORTION\s+OF\b")
+_A_FLOOR = re.compile(r"\b(?:FLOORS?|FLRS?|FLS?|LEVELS?|LVLS?)\b\.?\s*\d|(?:\d\s?(?:ST|ND|RD|TH)|\b(?:FIRST|SECOND|THIRD|[A-Z]+TH|GROUND|MAIN|TYPICAL|TYP\.?|TOP|LOWER|UPPER))\s+(?:FLOORS?|FLRS?|FLS?|LEVELS?|LVLS?)\b"
+                      r"|\b(?:SUB)?CELLAR\b|\bBASEMENT\b|\bROOF\b|\bBULKHEADS?\b|\bPENTHOUSE\b|\bMEZZ(?:ANINE)?\b")
+
+
+def less_the_rest(t: str) -> str:
+    """A title in capitals less the notes, schedules and diagrams that its sheet draws besides the plan, and less what it says others do; the title itself when
+    no plan would be left of it."""
+    left = _ALSO_BEFORE.sub(" ", _ALSO_AFTER.sub(" ", _BY_OTHERS.sub(" ", t)))
+    return left if PLAN.search(left) else t
+
+
+def besides(t: str) -> List[str]:
+    """What such a title says of demolition that is not the plan's own: "DEMOLITION BY OTHERS", "DEMOLITION NOTES"."""
+    if less_the_rest(t) == t:
+        return []
+    return [re.sub(r"^[\s,;/&+(]+(?:(?:AND|WITH)\s+)?|[\s,;/&+]+(?:AND|WITH)?\s*$", "", m.group(0)) for rx in (_BY_OTHERS, _ALSO_AFTER, _ALSO_BEFORE) for m in rx.finditer(t)
+            if re.search(r"\bDEMO|\bREMOVAL", m.group(0))]
+
+
+def less_the_part(t: str) -> str:
+    """A title in capitals less the words for the part of the floor that its plan shows."""
+    return PARTLY.sub(" ", AREA_SIDE.sub(" ", AREA_NO.sub(" ", t)))
+
+
+def floors_said(title: Any) -> List[str]:
+    """The floors of a title, "roof" of one that says ROOF, and those of a plan's title that says besides which part of the floor it shows or what else is drawn."""
+    t = str(title or "").upper()
+    got = floor_keys(title) or (["roof"] if re.search(r"\bROOF\b", t) else [])
+    if got or not PLAN.search(t):
+        return got
+    left = _STAGE.sub(" ", _A_THING.sub(" ", less_the_part(less_the_rest(SEE.sub(" ", t)))))
+    return floor_keys(re.sub(r"[\s,;(:-]+$", "", left))
+
+
+def names_a_floor(title: Any) -> bool:
+    """Whether a title has the word for a floor in it, read or not."""
+    return bool(_A_FLOOR.search(str(title or "").upper()))
+
+
+def plan_of_a_floor(title: Any) -> bool:
+    """A TITLE THAT NAMES A FLOOR AND SAYS PLAN IS THE TITLE OF A PLAN, whatever else is on its sheet."""
+    return bool(PLAN.search(str(title or "").upper())) and names_a_floor(title)
+
+
 def in_known_words(title: Any) -> Optional[str]:
     """The title with a floor's own name (GROUND FLOOR) replaced by a level's name the one parser knows, so that every other rule of a title can be asked of it;
     None when it has no such name or names more than one floor."""

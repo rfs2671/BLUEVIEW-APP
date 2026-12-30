@@ -45,7 +45,7 @@ class Piece(NamedTuple):
 
 def _floors(text: str) -> Tuple[str, ...]:
     from lib import plan_sleeve_ducts as DU
-    if DU._NOT_A_PLAN.search(str(text).upper()):
+    if not DU._titled_plan(str(text).upper()):
         return ()
     return tuple(DU._floors_said(text))
 

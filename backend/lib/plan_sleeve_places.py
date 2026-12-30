@@ -1717,7 +1717,7 @@ NOT_READ = ["Stud rails (shear studs) at columns are not read: check each hole n
             "A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."]
 
 _TRADE = {"M": "mechanical", "H": "mechanical", "HVAC": "mechanical", "AC": "mechanical", "SP": "sprinkler", "FP": "sprinkler", "F": "sprinkler", "STP": "sprinkler", "SD": "sprinkler", "E": "electrical", "EL": "electrical"}
-_TRADE_TITLE = (("sprinkler", r"SPRINKLER|STANDPIPE|FIRE PROTECTION"), ("mechanical", r"MECHANICAL|HVAC|DUCT|VENTILATION"), ("electrical", r"ELECTRICAL|LIGHTING PLAN|POWER PLAN"))
+_TRADE_TITLE = (("sprinkler", r"SPRINKLER|STANDPIPE|FIRE PROTECTION"), ("mechanical", r"MECHANICAL|HVAC|\bDUCT|VENTILATION"), ("electrical", r"ELECTRICAL|LIGHTING PLAN|POWER PLAN"))
 
 
 def other_sheets(pages: Sequence[dict]) -> Dict[str, Any]:
@@ -1739,9 +1739,9 @@ def other_sheets(pages: Sequence[dict]) -> Dict[str, Any]:
         trade = next((t for t, w in _TRADE_TITLE if re.search(w, title)), None) or (_TRADE.get(pre) if pre != "SD" or sprinkler else None)
         if trade == "sprinkler" and re.search(r"\bRISERS?\b", title) and str(p.get("sheet_number")) not in fire:
             fire.append(str(p.get("sheet_number")))
-        if not trade or pre in ("A", "S", "EN", "FA", "G", "T") or re.search(r"\bENERGY\b|\bRISER\b|\bDIAGRAM\b|\bSCHEDULE|\bNOTES?\b|\bPLOT\b", title):
+        if not trade or pre in ("A", "S", "EN", "FA", "G", "T") or re.search(r"\bENERGY\b|\bRISER\b|\bDIAGRAM\b|\bSCHEDULE|\bNOTES?\b|\bPLOT\b", title) and not N.plan_of_a_floor(title):
             continue
-        for f in N.floor_keys(p.get("sheet_title")) or (["roof"] if re.search(r"\bROOF\b", title) else []):
+        for f in N.floors_said(p.get("sheet_title")):
             if all(x["sheet_number"] != p.get("sheet_number") for x in floors[f]):
                 floors[f].append({"sheet_number": p.get("sheet_number"), "title": p.get("sheet_title"), "trade": trade})
     return {"floors": {f: sorted(v, key=lambda x: str(x["sheet_number"])) for f, v in floors.items() if v}, "diagrams": sorted(diagrams), "fire_diagrams": sorted(fire)}

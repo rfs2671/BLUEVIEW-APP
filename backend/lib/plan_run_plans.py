@@ -188,7 +188,7 @@ def _read(pg: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: 
     from lib import plan_duct_marks as D, plan_sheet_kind as K, plan_sheet_pieces as PC
     from lib.plan_sheet_roles import MaskedPage
     # a title that is read as one floor's says so of the whole sheet; "4TH FLOOR AND PENTHOUSE PLAN" does not
-    if row["why_not"] or len(row["floors"]) != 1 or len(row["plans"]) > 1 or len(K.floors_of(row["title"])) != 1 or _two_kinds(pg):
+    if row["why_not"] or len(row["floors"]) != 1 or len(row["plans"]) > 1 or len(K.floors_of(_one_plan(row["title"]))) != 1 or _two_kinds(pg):
         drawn, why = PC.pieces(pg, ink, row["floors"])
         if why and row["floors"]:                                        # (a sheet of diagrams or schedules, that names no floor, keeps the reason it has)
             return [_plan(None, row["floors"], None, why)]
@@ -207,6 +207,13 @@ def _read(pg: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: 
     return [_laid(pg, ink, row, marks, plans, None)]
 
 
+def _one_plan(title: Any) -> str:
+    """A title less the part of the floor and what else it says is on the sheet."""
+    from lib import plan_sleeve_titles as N
+    t = str(title or "")
+    return t if not N.PLAN.search(t.upper()) else N.less_the_part(N.less_the_rest(t.upper()))
+
+
 def _two_kinds(pg: Any) -> bool:
     """Whether the sheet prints a plan's title of the new work and one that is not (an alternate, the existing building, a demolition plan): of one floor, it
     may be. Or, each over its scale, the title of a floor's plan and one of the same floor that says something else as well."""
@@ -214,7 +221,7 @@ def _two_kinds(pg: Any) -> bool:
     said = [t for t in PC._printed(pg) if t.floors]
     if len({RL.work_of(t.text) is None for t in said}) > 1:
         return True
-    sure = [(set(t.floors), RL.proven(t.text)) for t in said if t.scaled]
+    sure = [(set(t.floors), RL.proven(t.text) and not RL._area_of(RL._clean(t.text))) for t in said if t.scaled]
     return any(a & b for a, x in sure if x for b, y in sure if not y)
 
 

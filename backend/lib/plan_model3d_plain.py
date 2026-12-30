@@ -100,6 +100,12 @@ AS_IS = tuple(map(_shape, (
     "the sheet's title names this floor, and no plan titled for it was found on the sheet",
     "its title names no floor that could be read",
     "its lines are drawn on another sheet of the same floor, and are shown from there",
+    "its lines are drawn on another plan of the same floor on this sheet, and are shown from there",
+    "it is a sleeve plan, and the app reads sprinkler lines and ducts only from their own plans",
+    "it is numbered with the sheets of another trade, and the app reads sprinkler lines and ducts only from the sheets of their own",
+    "it is read as a sprinkler plan, and the app does not read the ducts of such a sheet",
+    "the app could not tell for certain which floor its title names",
+    "no title of the <w> sheets of this set (<s>) names the plan of a floor",
     "its lines were not read", "its lines could not be read",
     "the sheet could not be opened", "the sheet could not be read",
     "it is titled as an alternate plan, and <s> is the plan of this floor",
@@ -172,10 +178,11 @@ TOLD: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple((re.compile(p, re.S), sa
     # two plans of one floor, where a title holds what cannot be said as it is
     (r"^(?:its|the sheet's) title also says \".*\", and .+ is the plan of this floor$",
      "its title says more than the title of this floor's plan does, so that plan is drawn and not this one"),
-    (r"^(it is titled as [^:;]{1,60}|it shows only a part of the floor), and .+ is the plan of this floor$", r"\1, and another sheet is the plan of this floor"),
+    (r"^(it is titled as [^:;]{1,60}|it shows only a part of the floor), and .+ is the plan of this floor$", r"\1, and another plan is the plan of this floor"),
     (r"^\d+ plans show this floor \(.*\) and the app cannot tell which one counts$|^two sheets show this floor, both numbered .+ which one counts$",
      "more than one plan shows this floor, and the app cannot tell which one counts"),
     # where a sheet lies
+    (r"^it is drawn turned$", "it is drawn turned another way than the architect's plan, and the app does not read such a sheet yet"),
     (r"not an NCS sheet number|prints no sheet number", "this sheet has no number the app could read, so the app could not tell which floor plan it goes with"),
     (r"^not placed on the architectural plan: no footprint$", "the drawing does not show where it stands"),
     (r"^(?:not placed on the architectural plan|the sheet does not register to the base plan|this sheet has no stored registration to the base plan"
@@ -202,6 +209,9 @@ TOLD: Tuple[Tuple["re.Pattern[str]", str], ...] = tuple((re.compile(p, re.S), sa
     (r"^the figure is printed in the apartment table", "its size is printed in the apartment table and not on the room, so it has no place to be drawn"),
     (r"^the sheet prints no area for it", "the drawing prints no size on this room"),
     # walls
+    (r"^no wall could be read: (?=.*(?:a picture|no vector)).*no wall legend",
+     "on some of these floor plans the walls are a picture, not drawn lines, and for the others the set has no wall legend that the app could use"),
+    (r"^no wall could be read: (?=.*(?:a picture|no vector)).*; ", "on some of these floor plans the walls are a picture, not drawn lines, and on the others the app could not read them"),
     (r"^no wall could be read: .*(?:a picture|no vector)", "on these floor plans the walls are a picture, not drawn lines, so they cannot be measured"),
     (r"^no wall could be read: .*no wall legend", "the set has no wall legend that the app could use, so it could not tell the walls from the other lines"),
     (r"^no wall could be read: .*no filled wall body", "the app could not tell the walls from the other lines on these floor plans"),

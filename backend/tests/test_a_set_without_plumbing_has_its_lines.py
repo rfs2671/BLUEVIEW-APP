@@ -174,6 +174,35 @@ def test_a_process_that_dies_leaves_a_word_for_each_sheet(monkeypatch, tmp_path)
     assert got["docs"] == [] and got["lines_failed"] and [x["not_read"] for x in got["lines"]] == [True]
 
 
+@pytest.mark.parametrize("what", ["no new process", "no end to the old one"])
+def test_a_finished_sleeve_drawing_is_not_lost_with_the_process_of_the_lines(monkeypatch, tmp_path, what):
+    """The process dies at the set without plumbing, and no other can be made: what was read before it is handed back."""
+    made = []
+
+    def pool(n):
+        if made and what == "no new process":
+            raise OSError("no process can be made")
+        made.append(ThreadPoolExecutor(n))
+        return made[-1]
+
+    def dies(*_a, **_k):
+        raise MemoryError
+    if what != "no new process":
+        def stays(*_a):
+            raise RuntimeError("can't start new thread")
+        monkeypatch.setattr(H, "_stop_pool", stays)
+    monkeypatch.setattr(SV, "_in_process", lambda _f: {"docs": [{"made": True}], "opened": ["A-101"]})
+    monkeypatch.setattr(SV, "_without_plumbing_in_process", dies)
+    r = Reading(monkeypatch, tmp_path)
+    _by, job = r.job([("filed", [A1, SP1])])
+    job["tracks"] = job["tracks"] or [{"track": "owner", "page_ids": [], "plumbing": [], "structure": [], "titles": {}, "floor_names": {}, "holes": []}]
+    look = lambda _p: SimpleNamespace(path=str(r.pdf), close=lambda: None)                                        # noqa: E731
+    got = asyncio.run(SV.make(job, look, str(tmp_path), look=look, make_pool=pool))
+    for p in made:
+        p.shutdown(wait=False)
+    assert got["docs"] == [{"made": True}] and got["opened"][0] == "A-101"
+
+
 def test_a_reading_of_such_a_set_that_hangs_is_ended_and_the_other_sets_lines_stand(monkeypatch, tmp_path):
     import threading
     go_on, real = threading.Event(), SV._without_plumbing

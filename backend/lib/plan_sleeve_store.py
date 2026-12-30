@@ -375,8 +375,12 @@ async def _sets_without_plumbing(job_file: str, folder: str, pools: List[Any], n
         logger.warning("the plans of a set without plumbing were not read: %r", e)
         try:
             await stop(pools.pop())
-        finally:
+        except Exception as e2:
+            logger.warning("the process that read them could not be stopped: %r", e2)
+        try:
             pools.append(new_pool())
+        except Exception as e2:                     # no process can be made now: `_lines_after` tries once more, and the documents are made
+            logger.warning("no new process for the ducts and sprinkler pipes: %r", e2)
         return {}
 
 
@@ -388,6 +392,8 @@ async def _lines_after(job_file: str, folder: str, pools: List[Any], new_pool: C
     try:
         while True:
             told = len(await asyncio.to_thread(R._told, folder))
+            if not pools:
+                pools.append(new_pool())
             try:
                 return await _heard(asyncio.get_running_loop().run_in_executor(pools[-1], _lines_in_process, job_file, end - time.monotonic()), folder, saw, told, SHEET_S + GRACE_S)
             except Exception as e:
@@ -468,9 +474,13 @@ async def _make(job, open_page, folder, look, make_pool, saw) -> Dict[str, Any]:
     except asyncio.TimeoutError:
         raise RuntimeError("the sleeve drawing did not finish in the time it is given")
     finally:
-        for pool in pools:
-            await asyncio.to_thread(H._stop_pool, pool, fine)
-        work_memory.give_back("sleeves")
+        try:
+            for pool in pools:
+                await asyncio.to_thread(H._stop_pool, pool, fine)
+        except Exception as e:                      # what was read is handed back all the same
+            logger.warning("the process of the sleeve drawing could not be stopped: %r", e)
+        finally:
+            work_memory.give_back("sleeves")
 
 
 # ── a person's rule and answers ────────────────────────────────────────────
