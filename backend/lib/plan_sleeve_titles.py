@@ -173,6 +173,26 @@ def plan_of_a_floor(title: Any) -> bool:
     return bool(PLAN.search(str(title or "").upper())) and names_a_floor(title)
 
 
+_RANGE = re.compile(r"\b(?:TO|THRU|THROUGH|TYP(?:ICAL)?|ALL|EACH|EVERY|UPPER|LOWER|TOP)\b|\d\s?(?:ST|ND|RD|TH)?\s*-\s*\d")
+
+
+def floors_in(title: Any) -> Optional[frozenset]:
+    """The floors that a title names at all, read name by name, of a title whose list of floors the parser does not read as a whole: CELLAR AND 1ST FLOOR.
+    None when that cannot be told: it may name any floor. To say which sheet MAY show a floor, and never which one does."""
+    t = _plain(title)
+    if _RANGE.search(t):
+        return None
+    out: set = set()
+    for piece in re.split(r"\s*(?:[,;/&+]|\bAND\b)\s*", t):
+        if re.fullmatch(r"\d{1,2}(?:ST|ND|RD|TH)|" + "|".join(_ONE), piece):
+            piece += " FLOOR"
+        got = floors_said(piece)
+        if not got and (names_a_floor(piece) or re.search(r"\b(?:FLOORS?|FLRS?|LEVELS?|STOR(?:Y|EY|IES))\b", piece)):
+            return None
+        out.update(got)
+    return frozenset(out) or None
+
+
 def in_known_words(title: Any) -> Optional[str]:
     """The title with a floor's own name (GROUND FLOOR) replaced by a level's name the one parser knows, so that every other rule of a title can be asked of it;
     None when it has no such name or names more than one floor."""

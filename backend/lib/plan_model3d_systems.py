@@ -1108,6 +1108,9 @@ def none_passes(d: dict) -> Dict[str, str]:
             out[kind] = f"{_and(used)} show{'' if len(used) > 1 else 's'} none that passes the slab over this floor"
         elif its:
             out[kind] = f"{its[0].get('sheet')}, the {plan} plan of the floor over it, could not be used" + (f": {its[0]['why_not']}" if its[0].get("why_not") else "")
+        elif (info.get("maybe") or {}).get(trade):
+            from lib import plan_sleeve_ducts as DU
+            out[kind] = "; ".join(t.removesuffix(".") for t in DU.maybe_said(info["maybe"][trade], plan, "the floor over it", False))
         else:
             out[kind] = f"no {plan} plan of the floor over it was found in this set"
     return out

@@ -99,6 +99,7 @@ AS_IS = tuple(map(_shape, (
     "the scale of the architect's plan was not read",
     "the sheet's title names this floor, and no plan titled for it was found on the sheet",
     "its title names no floor that could be read",
+    "no title was read for this sheet",
     "its lines are drawn on another sheet of the same floor, and are shown from there",
     "its lines are drawn on another plan of the same floor on this sheet, and are shown from there",
     "it is a sleeve plan, and the app reads sprinkler lines and ducts only from their own plans",
@@ -166,6 +167,19 @@ AS_IS = tuple(map(_shape, (
     "<s> shows none that passes the slab over this floor",
     "no <w> plan of the floor over it was found in this set",
     "<s>, the <w> plan of the floor over it, could not be used",
+    # (lib.plan_sleeve_ducts.maybe_said)
+    "<s> has a plan of the floor over it, and was not used for it: the app read that sheet for <w> only",
+    *(f"<s> may be the <w> plan of the floor over it, and {used} not used: {why}" for used, whys in (
+        ("was", ("no title was read for this sheet", "its title names no floor that could be read", "the app could not tell for certain which floor its title names",
+                 "its title names a floor that the sleeve drawing does not have", "the app read that sheet for <w> only",
+                 "it is a sleeve plan, and the app reads sprinkler lines and ducts only from their own plans",
+                 "it is numbered with the sheets of another trade, and the app reads sprinkler lines and ducts only from the sheets of their own",
+                 "it is read as a sprinkler plan, and the app does not read the ducts of such a sheet")),
+        ("were", ("no title was read for these sheets", "their titles name no floor that could be read", "the app could not tell for certain which floors their titles name",
+                  "their titles name floors that the sleeve drawing does not have", "the app read that sheet for <w> only",
+                  "they are sleeve plans, and the app reads sprinkler lines and ducts only from their own plans",
+                  "they are numbered with the sheets of another trade, and the app reads sprinkler lines and ducts only from the sheets of their own",
+                  "they are read as sprinkler plans, and the app does not read the ducts of such sheets"))) for why in whys),
 )))
 
 #: (what the reason says, the plain sentence). The first that fits is said.
