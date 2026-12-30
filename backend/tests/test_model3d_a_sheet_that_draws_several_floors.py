@@ -212,3 +212,60 @@ def test_a_sheet_with_one_plan_is_named_as_before():
     rows = rows_of(1, ("1",), split=False)
     assert list(M.level_pages(rows)) == [("filed", "page1")]
     assert V.key("page1", "A-101") == "page1" and V.view_of("A-101") is None and V.view_of("A-101 [level roof]") == "roof"
+
+
+def _unnamed(typical=False):
+    """Three floors; the walls of the 2nd are on the 1st floor's page, 800 points lower (or, typical, on the very same place), and no row names the plan it is from."""
+    import copy
+
+    from tests import test_model3d_shows_the_trades_and_the_structure as X
+    walls = []
+    for r in X.T.rows()[0]:
+        if r["payload"]["floor"] == "FLOOR_2":
+            r = copy.deepcopy(r)
+            p, d = r["payload"], 0 if typical else 800
+            p["rect"] = [p["rect"][0], p["rect"][1] + d, p["rect"][2], p["rect"][3] + d]
+            p["pieces"] = [[q[0], q[1] + d, q[2], q[3] + d] for q in p["pieces"]]
+            r.update(page_id="p1", sheet_number="A-1", sheet_title="FIRST AND SECOND FLOOR PLANS")
+        walls.append(r)
+    ducts = dict(X.lines("FLOOR_2", "mechanical", [dict(pts=[[300, 300 + (0 if typical else 800)], [600, 300 + (0 if typical else 800)]])], rid="d2"), arch_page_id="p1",
+                 **({} if typical else {"arch_box": [100, 900, 1180, 1548]}))
+    regs = [dict(r, dx=0.0, dy=0.0) for r in X.T.REGS if r["page_id"] != "p2"]
+    return X.T, walls, ducts, regs
+
+
+def _floors(m):
+    js, _blob = M.read_glb(m["glb"])
+    out = {}
+    for n in M.element_nodes(js):
+        lo, hi = M.node_bounds(js, n)
+        b = out.setdefault((n["extras"]["kind"], n["extras"]["level"]), [1e9, 1e9, -1e9, -1e9])
+        b[:] = [min(b[0], lo[0]), min(b[1], lo[2]), max(b[2], hi[0]), max(b[3], hi[2])]
+    return out
+
+
+def test_a_second_plan_is_told_apart_also_where_no_row_names_it():
+    T, walls, ducts, regs = _unnamed()
+    m = M.build_track("filed", wall_rows=walls, structure_rows=[], stack_rows=[], area_rows=[], level_record=T.LEVELS, registrations=regs, line_rows=[ducts])
+    at = _floors(m)
+    one, two, three = (at["wall", f"FLOOR_{n}"] for n in (1, 2, 3))
+    assert [round(v) for v in one] == [round(v) for v in three]                       # over each other, as if the 2nd were on a sheet of its own
+    assert two[0] >= one[2] + V.CLEAR_FT - 0.1                                        # beside them, not shifted over them
+    d = at["duct run", "FLOOR_2"]
+    assert two[0] < d[0] < d[2] < two[2] and two[1] < d[1] < d[3] < two[3]            # its duct is in it
+    assert [(a["level"], a["sheet"]) for a in m["alone"]] == [("FLOOR_2", "A-1")] and "read the plans again" in m["alone"][0]["why"]
+
+
+def test_ducts_of_a_floor_the_page_has_no_plan_of_are_refused_by_name():
+    T, walls, ducts, regs = _unnamed()
+    m = M.build_track("filed", wall_rows=[w for w in walls if w["payload"]["floor"] != "FLOOR_2"], structure_rows=[], stack_rows=[], area_rows=[], level_record=T.LEVELS,
+                      registrations=regs, line_rows=[ducts])
+    assert ("duct run", "FLOOR_2") not in _floors(m)
+    assert any("could not be lined up" in x["why"] and x["levels"] == ["FLOOR_2"] for x in m["not_drawn"] if x["kind"] == "duct run"), m["not_drawn"]
+
+
+def test_one_plan_for_several_floors_stays_one_plan():
+    T, walls, ducts, regs = _unnamed(typical=True)
+    m = M.build_track("filed", wall_rows=walls, structure_rows=[], stack_rows=[], area_rows=[], level_record=T.LEVELS, registrations=regs, line_rows=[ducts])
+    at = _floors(m)
+    assert m["alone"] == [] and at["wall", "FLOOR_2"] == at["wall", "FLOOR_1"] and ("duct run", "FLOOR_2") in at

@@ -1223,6 +1223,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # {plan: its line-up}: a page is one plan, or several where a sheet draws the plans of several floors (lib.plan_model3d_views)
     places = VIEWS.Places([r for r in registrations if r.get("record_type") == RECORD_REGISTRATION and r.get("track") == track], same_floor)
     places.missing([*walls, *areas], _level_of)
+    places.strangers([(_page_of(r), _sheet_of(r), _level_of(r), [pc for pc in r["payload"].get("pieces") or [r["payload"].get("rect")] if pc]) for r in walls],
+                     [(_page_of(r), _levels_of(r)) for r in line_rows if r.get("arch_box") and r.get("track") == track])
     regs = places.regs
     plan_of = lambda row, level=None: places.at(_page_of(row), _sheet_of(row), level or _level_of(row)) or str(_page_of(row))      # noqa: E731
     base = next((r for r in regs.values() if r.get("is_base")), None)

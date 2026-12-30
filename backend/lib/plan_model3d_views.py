@@ -127,11 +127,37 @@ class Places:
         for r in rows:
             pid, k = str(r.get("page_id")), key(r.get("page_id"), r.get("sheet_number"))
             if pid in self._pages and k not in self.regs and k != pid:
-                first = self.regs[self._pages[pid][0]]
-                self.regs[k] = {"record_type": first.get("record_type"), "track": first.get("track"), "page_id": pid, "sheet_number": r.get("sheet_number"), "level": level_of(r),
-                                "is_base": False, "usable": False, "dx": None, "dy": None, "refused": OLD_READING}
-                self._pages[pid].append(k)
-                self.shared.add(pid)
+                self._without(pid, k, r.get("sheet_number"), level_of(r))
+
+    def _without(self, pid: str, k: str, sheet_number: Any, level: Optional[str]) -> None:
+        first = self.regs[self._pages[pid][0]]
+        self.regs[k] = {"record_type": first.get("record_type"), "track": first.get("track"), "page_id": pid, "sheet_number": sheet_number, "level": level,
+                        "is_base": False, "usable": False, "dx": None, "dy": None, "refused": OLD_READING}
+        self._pages[pid].append(k)
+        self.shared.add(pid)
+
+    def strangers(self, boxes: Iterable[Tuple[Any, Any, Optional[str], Sequence[Sequence[float]]]], lines: Iterable[Tuple[Any, Sequence[str]]]) -> None:
+        """A second plan on a page whose rows do not name the plans: another floor's walls that stand on a part of the page where the lined-up floor has none, or
+        lines an engineer's sheet draws over a part of the page of its own (`lines`: the page and the floors of each). One plan for several floors has them all on
+        the same place, and stays one plan. `boxes`: (page, sheet, floor, what stands there)."""
+        on: Dict[str, Dict[Any, List[Sequence[float]]]] = defaultdict(lambda: defaultdict(list))
+        for page_id, sheet, level, its in boxes:
+            pid = str(page_id or "")
+            if level and view_of(sheet) is None and pid in self._pages and pid not in self.shared:
+                on[pid][self._same(level)] += its
+        lost = {}
+        for pid, by in on.items():
+            own = _around(by.get(self._same(self.regs[pid].get("level"))) or [])
+            for level, its in by.items():
+                b = _around(its)
+                if own and b and level != self._same(self.regs[pid].get("level")) and (b[0] >= own[2] or b[2] <= own[0] or b[1] >= own[3] or b[3] <= own[1]):
+                    lost[pid, level] = True
+        for page_id, levels in lines:
+            pid, names = str(page_id or ""), [self._same(lv) for lv in levels if lv]
+            if names and pid in self._pages and pid not in self.shared and self._same(self.regs[pid].get("level")) not in names:
+                lost.update({(pid, lv): True for lv in names})
+        for pid, level in lost:
+            self._without(pid, f"{pid}#{level}", f"{bare(self.regs[pid].get('sheet_number'))} [level {level}]", level)
 
     def at(self, page_id: Any, sheet_number: Any = None, level: Optional[str] = None) -> Optional[str]:
         """The key of the line-up of what stands on this page, sheet and floor; None when none is stored."""
