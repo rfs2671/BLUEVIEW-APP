@@ -133,6 +133,18 @@ def test_a_sheet_that_two_sets_share_is_said_once_in_each(monkeypatch, tmp_path,
         ("filed", "M-201", "A-101", True, None), ("post_co", "M-201", "O-101", True, None)]
 
 
+def test_the_sleeve_screen_names_a_sheet_that_two_sets_share_once(monkeypatch, tmp_path):
+    shared, pipes = ref("M-201", "FIRST FLOOR HVAC PLAN", "ME"), ref("P-101", "FIRST FLOOR PLUMBING PLAN", "PL")
+    other = dict(ref("O-101", "FIRST FLOOR PLAN", "AR"), sheet_number="A-101")
+    r = Reading(monkeypatch, tmp_path, {"P-101": lambda: arch("1", title="1ST FLOOR PLUMBING PLAN")})
+    _by, job = r.job([("filed", [A1, shared, pipes]), ("post_co", [other, shared, pipes])], [pipes_of("filed"), pipes_of("post_co")])
+    assert [p["page_id"] for p in job["pages"]] == ["A-101", "M-201", "P-101", "O-101"]
+    for t in job["tracks"]:
+        held, own = SV._read_set(t, job, lambda p: r.page(p["page_id"]))
+        assert [s["sheet"] for s in held["trades"]["sheets"]] == ["M-201"] and len(own) == 3
+        assert all([s["sheet"] for s in d["duct_info"]["sheets"]].count("M-201") <= 1 for d in SV.floors(held))
+
+
 def test_the_job_of_a_set_with_plumbing_is_what_it_was(monkeypatch, tmp_path):
     _by, job = Reading(monkeypatch, tmp_path).job([("filed", [A1, SP1])], [pipes_of("filed")])
     assert set(job) == {"tracks", "pages"}

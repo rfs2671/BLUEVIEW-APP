@@ -88,7 +88,10 @@ def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], s
         (out if plumbing else lines_only).append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": framing,
                     "titles": {str(p.get("page_id")): p.get("sheet_title") for p in spelled[track]}, "floor_names": FN.of_pages(p for p in spelled[track] if str(p.get("page_id")) in used),
                     "holes": [r for r in (sleeve_read or {}).get("sleeves") or () if (r.get("track") or "filed") == track]})
-    return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps], **({"lines_only": lines_only} if lines_only else {})}
+    each: Dict[str, dict] = {}
+    for p in (p for _t, ps in by_track for p in ps):
+        each.setdefault(str(p.get("page_id")), p)                 # a sheet that two sets share stands in both of them, and is one sheet of the job
+    return {"tracks": out, "pages": list(each.values()), **({"lines_only": lines_only} if lines_only else {})}
 
 
 def _read_set(t: Dict[str, Any], job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -> Tuple[Dict[str, Any], List[dict]]:
@@ -107,13 +110,6 @@ def _read_set(t: Dict[str, Any], job: Dict[str, Any], open_page: Callable[[dict]
     return held, own
 
 
-def _for_lines(track: str, held: Dict[str, Any], own: Sequence[dict]) -> Dict[str, Any]:
-    """What `sideways` is given of a set. A sheet that two sets share stands in the job once for each of them: its lines are read and said once in each set."""
-    def once(rows):
-        return list({str(r.get("page_id")): r for r in reversed(rows)}.values())[::-1]
-    return {"track": track, "held": dict(held, trades=dict(held["trades"], sheets=once(held["trades"]["sheets"]))), "pages": once(own)}
-
-
 def _nothing_read(t: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
     """What `sideways` is given of a set of `lines_only` until it is read, and when it cannot be: each of its sheets says that it was not."""
     from lib import plan_sleeve_ducts as DU
@@ -121,7 +117,7 @@ def _nothing_read(t: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
     own = [dict(p, sheet_title=named.get(str(p.get("page_id")))) for p in job["pages"] if str(p.get("page_id")) in mine]
     sheets = [{**{k: s[k] for k in ("page_id", "sheet", "title", "trade", "floors")}, "regs": {}, "marks": [], "lost": [], "boxes": [], "rings": [], "joined": [], "plans": [],
                "why_not": "the sheet could not be read", "file_name": s["ref"].get("file_name"), "page_number": s["ref"].get("page_number")} for s in DU.trade_sheets(own)]
-    return _for_lines(t["track"], {"plumbing": [], "structure": [], "scales": {}, "trades": {"sheets": sheets}}, own)
+    return {"track": t["track"], "held": {"plumbing": [], "structure": [], "scales": {}, "trades": {"sheets": sheets}}, "pages": own}
 
 
 def _without_plumbing(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> List[dict]:
@@ -130,7 +126,7 @@ def _without_plumbing(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> 
     for t in job.get("lines_only") or ():
         try:
             held, own = _read_set(t, job, open_page)
-            out.append(_for_lines(t["track"], held, own))
+            out.append({"track": t["track"], "held": held, "pages": own})
         except Exception as e:
             logger.exception("the mechanical and sprinkler plans of %s were not read: %r", t["track"], e)
             out.append(_nothing_read(t, job))
@@ -147,7 +143,7 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, a
     for t in job["tracks"]:
         held, own = _read_set(t, job, open_page, progress)
         if after is not None:
-            after.append(_for_lines(t["track"], held, own))
+            after.append({"track": t["track"], "held": dict(held), "pages": own})
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
             continue
