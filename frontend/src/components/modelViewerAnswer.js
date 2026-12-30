@@ -35,7 +35,7 @@ export function splitAnswer(text, { lines, perLine, narrow = false }) {
   let room = Math.floor(lines * perLine * 0.8);         // a line never fills up: words go over whole
   if (t.length <= room) return { say: t, more: '' };
   if (narrow) room -= ' More'.length;
-  const bits = t.split(/(?<=[.!?])\s+(?=[A-Z0-9])/);
+  const bits = t.split(/(?<=[.!?])\s+(?=[A-Z0-9])/).reduce((l, b) => { if (l.length && /(^|\s)[A-Z]\.$/.test(l[l.length - 1])) l[l.length - 1] += ` ${b}`; else l.push(b); return l; }, []);      // "A. Smith" is one name
   let n = 0;
   let used = -1;
   while (n < bits.length && used + 1 + bits[n].length <= room) { used += 1 + bits[n].length; n += 1; }

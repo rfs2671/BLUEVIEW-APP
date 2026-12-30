@@ -307,7 +307,12 @@ def of_set(person: Optional[dict], track: str) -> Dict[str, Any]:
     d = dict(person or {})
     d["answers"] = [a for a in d.get("answers") or () if a.get("set") == track]
     if d.get("added"):                                              # the holes people placed (lib.plan_sleeve_added) are of one set too
+        n: Dict[str, int] = {}
+        for r in d["added"]:
+            if r.get("set") != track and not r.get("removed"):
+                n[str(r.get("set"))] = n.get(str(r.get("set")), 0) + 1
         d["added"] = [r for r in d["added"] if r.get("set") == track]
+        d["added_elsewhere"] = n                                    # how many stand on the others: it is said here
     return d
 
 
@@ -326,6 +331,7 @@ def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict]
     the screen showed), so that a second tap is known as one."""
     others = [a for a in (doc or {}).get("answers") or () if a.get("set") != track]
     d = with_answer(of_set(doc, track), question, qid, value, by, at, floor)
+    d.pop("added_elsewhere", None)                                  # counted when it is asked for, never kept
     if more:
         mine = {qid, *(s["id"] for s in (question or {}).get("same") or ())}
         d["answers"] = [dict(a, **more) if a["id"] in mine and a.get("at") == at else a for a in d["answers"]]

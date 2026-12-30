@@ -56,7 +56,7 @@ import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { spacing } from '../../../src/styles/theme';
 import { LONGEST_WORD, typedName, wordColumn } from '../../../src/styles/wordWidth';
 import {
-  canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
+  PREPARING, canUsePlanTools, canRunPlanReading, normalizeModel, normalizeClash, classifyFailure,
   clashStatusLabel, pictureWords, placeStatusLabel, problemsMeaning, filterClash, emptyClashLine, neverCompared, noRecord, clashTracks, levelLabel, sortLevels, plainPart, describePlanReading,
   coverageFor, limitsFor, styleNotesFor, unreadFor, unreadWords, openPlaces, floorsFor, floorSummaryFor, floorGroupsFor, summaryFor, runOutcome, runHeading, updateButton, runConfirm, jobLabel,
   downloadErrorText, trackLabel, CLASH_STATUS, readingHero, clashReasonRows,
@@ -1127,12 +1127,35 @@ let lastOpen = null;
 // On a wide window: big, and never past the lower edge of a short one (the top bar and the panel's own heading take 172 above it).
 const pictureHeight = (winH) => Math.max(260, Math.min(winH - 330, 780), Math.min(440, winH - 188));
 
-function ModelPanel({ track, projectName, colors, active, onRetry, floor, onFloor, floors, never, onProblems }) {
+const NEW_MS = 12000;      // how long "This is the new building." stands there
+// A newer building is taken up by itself, on the floor that is open; somebody who walks in the old one is left there until the walk is over.
+function useNewest(track, preparing) {
+  const [walking, setWalking] = useState(false);
+  const shown = useRef(track);
+  if (!walking || !track || track.track !== shown.current.track) shown.current = track;
+  const url = shown.current.url;
+  const was = useRef({ url, preparing });
+  const [isNew, setIsNew] = useState(false);
+  useEffect(() => {
+    const before = was.current;
+    was.current = { url, preparing: preparing || (before.url === url ? before.preparing : null) };
+    if (before.url === url || !before.preparing || preparing) return undefined;
+    setIsNew(true);
+    const t = setTimeout(() => setIsNew(false), NEW_MS);
+    return () => { clearTimeout(t); setIsNew(false); };
+  }, [url, preparing]);
+  const old = !!track && track.url !== url;
+  return { track: shown.current, setWalking, said: preparing || old ? PREPARING[preparing || 'yes'] : isNew ? PREPARING.done : '' };
+}
+
+function ModelPanel({ track: newest, preparing, projectName, colors, active, onRetry, floor, onFloor, floors, never, onProblems }) {
   const { height: winH } = useWindowDimensions();
+  const { track, setWalking, said } = useNewest(newest, preparing);
   // The viewer draws its own floor picker, turn / zoom / start-over buttons, hint and
   // "not shown" line; this panel only gives it the file, the size and what the server left out.
   return (
     <View style={styles.panelBody}>
+      {said ? <View accessibilityLiveRegion="polite"><StatusPill tone={said === PREPARING.failed ? 'warn' : said === PREPARING.done ? 'ready' : 'wait'}>{said}</StatusPill></View> : null}
       <ModelViewer
         url={track.url}
         level={floor}
@@ -1146,6 +1169,9 @@ function ModelPanel({ track, projectName, colors, active, onRetry, floor, onFloo
         typical={track.typical}
         doorMarks={track.doorMarks}
         ceiling={track.ceiling}
+        noFall={track.noFall}
+        drops={track.drops}
+        onWalking={setWalking}
         floorPlans={track.floorPlans}
         fileBytes={track.bytes}
         onRetry={onRetry}
@@ -1273,6 +1299,11 @@ export default function ProjectPlanToolsScreen() {
   const [runMessage, setRunMessage] = useState('');
   const [answerLost, setAnswerLost] = useState(false);
   useFollow(readingPart, waiting || answerLost || setRun.live, useCallback(() => { reloadReading({ quiet: true }); }, [reloadReading]));
+  // A building that is being made is asked for until it is there. One that could not be made is tried again by every look: seldom.
+  const making = modelPart.data && !modelPart.asOf ? modelPart.data.preparing : null;
+  const lookAtModel = useCallback(() => { reloadModel({ quiet: true }); }, [reloadModel]);
+  useFollow(modelPart, !!making && making !== 'failed', lookAtModel);
+  useEffect(() => (making === 'failed' ? lookEvery(lookAtModel, 60000) : undefined), [making, lookAtModel]);
   // Bring a section opened from further up into view.
   const bodyRef = useRef(null);
   const showInView = useCallback((node) => {
@@ -1565,7 +1596,7 @@ export default function ProjectPlanToolsScreen() {
                  icon={<Box size={26} color={colors.primary} />}>
         {track ? (
           <View ref={view3d}>
-            <ModelPanel key={track.track} track={track} projectName={projectName} colors={colors}
+            <ModelPanel key={track.track} track={track} preparing={modelPart.asOf ? null : model.preparing || null} projectName={projectName} colors={colors}
                         active={openCard === '3d'} onRetry={reloadModel} floor={floor3d} onFloor={setFloor3d}
                         floors={floorGroupsFor(clash, activeSet)} never={floorSummaryFor(clash, activeSet) || (clash ? clash.neverChecked : '')} onProblems={cardP.canOpen ? () => setPicked('problems') : null} />
           </View>

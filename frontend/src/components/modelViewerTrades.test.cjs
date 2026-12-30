@@ -149,6 +149,30 @@ const shutIn = N.startOn(N.makeWorld([...hall, ...pipes], levels), 0);
 ok(shutIn.z < 22 && Math.hypot(shutIn.x - usual.x, shutIn.z - usual.z) < 41, 'pipes behind a wall nobody can walk through or see past do not move it there');
 }
 
+// ── what a person placed ──
+const byHand = { kind: 'electric riser', system: 'electric', label: 'electric riser E-1', tag: 'E-1', level: 'FLOOR_3', sheet: 'A-3', size: '4 in', size_said: false, placed_by: 'A. Person',
+  height_said: 'Placed by A. Person, not taken from a drawing. Size 4 in, as given by that person. It goes up through the slab over this floor. Where on this floor it begins is not known, so only its top is drawn.' };
+const tapped = W.tapSentence(byHand, 'Part', (n) => `${n}`);
+ok(/^Electric riser E-1, 3rd floor\. Placed by A\. Person, not taken from a drawing\. Size 4 in, as given by that person\. It goes up/.test(tapped), 'a riser that a person placed says who placed it');
+ok(!/A-3|print|No size/.test(tapped), 'and names no drawing, and no size that the drawings would print');
+ok(T.speaks({ kind: 'other riser', placed_by: 'x' }) && T.hangs('other riser') && T.tradeOf('other riser') === null && T.tradeOf('electric riser') === 'electric', 'one of no trade is always shown, and speaks');
+
+// ── a size from its risers, a width as drawn, a sheet that may be of an earlier plan ──
+const noted = (more) => W.tapSentence({ kind: 'duct run', system: 'exhaust air', level: 'FLOOR_3', sheet: 'M-3', size_said: false, ...more }, 'Part', (n) => `${n}`);
+ok(/No size printed; drawn as wide as on the sheet\./.test(noted({ size_note: 'No size printed; drawn as wide as on the sheet.' })) && !/No size was read|plain line/.test(noted({ size_note: 'No size printed; drawn as wide as on the sheet.' })), 'a duct drawn as wide as on its sheet says so once');
+ok(/Size 4 in, from its risers S-14 and S-16\./.test(noted({ size: '4"', size_said: true, size_note: 'Size 4 in, from its risers S-14 and S-16.' })) && !/as the drawings print it/.test(noted({ size: '4"', size_said: true, size_note: 'Size 4 in, from its risers S-14 and S-16.' })), 'a size from the risers is not said to be printed on the pipe');
+ok(/3rd floor\. This sheet may be drawn over an earlier plan; its place is not confirmed\./.test(noted({ place_note: 'This sheet may be drawn over an earlier plan; its place is not confirmed.' })), 'a line whose place is not confirmed says it first');
+
+// ── many risers on one pipe; a riser that a person placed; a crowded phone ──
+const risers = noted({ kind: 'pipe run', system: 'cold water', size_note: 'No size is printed for this pipe. 2 in at riser CW-1; 3 in at riser CW-1-16; 1-1/4 in at risers CW-10, CW-11 and CW-13; 3/4 in at riser CW-2.' });
+ok(/No size is printed for this pipe\. The 6 risers on it are 3\/4 in to 3 in\./.test(risers), `a pipe with many risers says from which size to which: ${risers}`);
+ok(/2 in at riser CW-1\./.test(noted({ kind: 'pipe run', size_note: 'No size is printed for this pipe. 2 in at riser CW-1.' })), 'with one or two each is named');
+ok(T.onlyUp(['electric riser'], new Set(['electric'])) === '' && T.onlyUp(['duct riser'], new Set(['ducts'])) !== '', 'what there is of electric only the server says');
+ok(T.crowded && T.crowded(390, 'FLOOR_3', new Set(['pipes', 'ducts']), ['pipes', 'ducts']) && !T.crowded(390, 'FLOOR_3', new Set(['pipes', 'structure']), ['pipes', 'ducts', 'structure']) && !T.crowded(730, 'FLOOR_3', new Set(['pipes', 'ducts']), ['pipes', 'ducts']) && !T.crowded(390, null, new Set(['pipes', 'ducts']), ['pipes', 'ducts']), 'a phone\'s floor with several trades is crowded; one trade, a laptop or the whole building is not');
+ok(/isCrowded\(v\) \? \[0\.9/.test(read('modelViewerScene.js')) && /crowded\(stageW \|\| winW, lvl, show, info\.trades\)/.test(read('ModelViewer.web.jsx')), 'there the lines are thinner and what is cut low is said');
+ok(/refitNow = \(\) => \{\s+if \(heightsOf\(view\)\) \{ cur\.low = to\.low;/.test(read('modelViewerScene.js')), 'and a phone turned on its side gets the full height back');
+ok(/pt\.extras\.placed_by && pt\.extras\.tag/.test(read('modelViewerScene.js')), 'a riser that a person placed carries its name on the picture');
+
 // ── the screen ──
 const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
 ok(!/Electric is not|noElectric/.test(WEB), 'the screen adds no words of its own on electric');

@@ -5,7 +5,7 @@
  * NOTHING HERE IS A MEASURED HEIGHT, and it must not read like one: the sentence over the list says so, "about" stands before every figure, and a
  * size that was not read is said in the line itself. Pure functions, no React.
  */
-import { andWords, floorName } from './modelViewerWords';
+import { LOOSE, andWords, floorName } from './modelViewerWords';
 import { lengthWords } from '../utils/planTools';
 
 export const CEILING_NOTE = 'If everything hangs as high as it can. Heights are assumed. For the engineer to coordinate.';
@@ -25,8 +25,13 @@ function partOf(said) {
   return m ? { word: m[1], size: m[2] } : { word: t, size: null };
 }
 
-/** One place in words, without its floor: "A duct (M-102) and a sanitary drain (P-203) cross. The ceiling comes down about 22 in. here. ..." */
+// "duct 8x6", "sanitary drain, size not printed", "beam 16 in deep": the words this list knows how to put in a sentence
+const KNOWN = /^(?:beam(?: [\d./ -]+in deep)?|(?:duct|(?:[a-z]+ ){0,3}drain)(?:,? size not (?:printed|read|known)| \d(?:[^a-z]|x(?= ?\d))*(?:in\b[^a-z]*)?)?)$/i;
+const known = (p) => p.dropIn > 0 && (p.because || []).every((t) => KNOWN.test(String(t).trim())) && ((p.because || []).length > 1 || !p.said);
+const dot = (t) => (/[.!?]$/.test(t) ? t : `${t}.`);
+/** One place in words, without its floor. A kind of place this app does not know stands in the server's own words. "A duct (M-102) and a sanitary drain (P-203) cross. The ceiling comes down about 22 in. here. ..." */
 export function ceilingLine(p) {
+  if (p.said && !known(p)) return dot(p.said);
   const all = (p.because || []).map(partOf).filter((q) => q.word);
   const beams = all.filter((q) => q.beam);
   const sheets = [...new Set((p.sheets || []).map(shortSheet))];
@@ -52,39 +57,72 @@ export function ceilingLine(p) {
   return said.join(' ');
 }
 
-/** The list: [{ level, floor, rows: [{ key, no, text, said, place }] }]. The floor with the worst place first, and on a floor the worst place first. */
-export function ceilingList(places) {
+/** "5th, 6th and 7th floor"; four or more that follow each other: "Floors 5 to 10". */
+export function floorsName(levels) {
+  const names = (levels || []).map(floorName); const nos = names.map((t) => (/^(\d+)\w+ floor$/.exec(t) || [])[1]);
+  if (names.length < 2 || !nos.every(Boolean)) return andWords(names);
+  if (nos.length > 3 && nos.every((n, i) => !i || Number(n) === Number(nos[i - 1]) + 1)) return `Floors ${nos[0]} to ${nos[nos.length - 1]}`;
+  return `${andWords(names.map((t) => t.replace(/ floor$/, '')))} floor`;
+}
+/** The drains that are too long to keep their fall under the slab, as places of the same list: one drain of a plan that serves several floors is said once. */
+export function fallPlaces(rows) {
   const by = new Map();
-  (Array.isArray(places) ? places : []).map((p, i) => ({ p, i })).sort((a, b) => b.p.dropIn - a.p.dropIn || a.i - b.i).forEach(({ p, i }) => {
-    if (!by.has(p.level)) by.set(p.level, []);
-    by.get(p.level).push({ key: `${p.level}|${i}`, text: ceilingLine(p), place: p });
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const key = `${r.id.replace(/@[^@]*$/, '') || by.size}|${r.system}|${r.sheet}`;
+    if (!by.has(key)) by.set(key, { r, levels: [], ids: [] });
+    const g = by.get(key); if (!g.levels.includes(r.level)) g.levels.push(r.level); if (r.id) g.ids.push(r.id);
+  }
+  return [...by.values()].map(({ r, levels, ids }) => {
+    const what = /\bdrain$/i.test(r.system) ? r.system : `${r.system} drain`.trim();
+    return { level: levels[0], levels, at: null, dropIn: null, clearIn: null, because: [], sheets: [r.sheet], ids,
+      said: `${/^[aeiou]/i.test(what) ? 'An' : 'A'} ${what}${r.sheet ? ` (${shortSheet(r.sheet)})` : ''} is too long to keep its fall under this slab.` };
+  });
+}
+/** That place on one of its floors: the lines of that floor alone. */
+export function placeOnFloor(p, level) {
+  const own = (p.ids || []).filter((id) => id.endsWith(`@${level}`));
+  return { ...p, level, ids: own.length ? own : p.ids || [] };
+}
+
+/** The list: [{ level, floor, rows: [{ key, text, said, place, levels }] }]. `level` the key of the group. The floor with the worst place first, and on a floor the worst place first. */
+export function ceilingList(places, noFall) {
+  const by = new Map();
+  [...(Array.isArray(places) ? places : []), ...fallPlaces(noFall)].map((p, i) => ({ p, i })).sort((a, b) => (b.p.dropIn || 0) - (a.p.dropIn || 0) || a.i - b.i).forEach(({ p, i }) => {
+    // the same place on several floors is one row, under the names of them all
+    const levels = p.levels && p.levels.length ? p.levels : [p.level]; const on = levels.join('|');
+    if (!by.has(on)) by.set(on, []);
+    by.get(on).push({ key: `${on}|${i}`, text: ceilingLine(p), place: p, levels });
   });
   return [...by].map(([level, rows]) => {
     // two places in the same words are told apart by their number
     const same = (r) => rows.filter((q) => q.text === r.text);
-    const told = rows.map((r) => (same(r).length > 1 ? { ...r, text: `${r.text} (${same(r).indexOf(r) + 1} of ${same(r).length} like this on this floor.)` } : r));
-    const floor = floorName(level);
+    const told = rows.map((r) => (same(r).length > 1 ? { ...r, text: `${r.text} (${same(r).indexOf(r) + 1} of ${same(r).length} like this on ${r.levels.length > 1 ? 'these floors' : 'this floor'}.)` } : r));
+    const floor = floorsName(rows[0].levels);
     // on the picture, beside the floor's own name, what matters most comes first
-    return { level, floor, rows: told.map((r) => { const down = `The ceiling comes down about ${r.place.dropIn} in. here.`; return { ...r, said: `${down} ${r.text.replace(`${down} `, '').replace(down, '').trim()}` }; }) };
+    return { level, floor, rows: told.map((r) => { const down = `The ceiling comes down about ${r.place.dropIn} in. here.`; return { ...r, said: r.text.includes(down) ? `${down} ${r.text.replace(`${down} `, '').replace(down, '').trim()}` : r.text }; }) };
   });
 }
 
+const norm = (k) => String(k || '').replace(/_/g, ' ').toLowerCase();
 const SHORT = { 'pipe run': 'pipes', 'plumbing stack': 'pipes', 'sprinkler run': 'sprinkler lines', 'sprinkler riser': 'sprinkler lines', 'duct run': 'ducts', 'duct riser': 'ducts' };
 
 /**
  * What the building leaves out, first in few words and then in full. `rows` the server's own entries. An entry that names its `kinds` is one the
  * server has joined already; those get one short line: "Some pipes, sprinkler lines and ducts are not drawn.", on a floor only what is said of that floor.
- * Everything else (walls that are not drawn, electric: a whole trade) is always said in full, in the server's words: `always`.
+ * Everything else (walls that are not drawn, electric: a whole trade) is always said in full, in the server's words: `always`. What is said of other
+ * floors only waits behind "More". A row about lines that ARE drawn, at a place nobody confirmed, is not one of what is missing: said on its floor.
  */
 export function notDrawnShort(rows, level = null) {
   const list = (Array.isArray(rows) ? rows : []).filter((n) => n && n.what && n.why);
-  const folds = (n) => Array.isArray(n.kinds) && n.kinds.length > 0 && n.kinds.every((k) => SHORT[k]);
+  const elsewhere = (n) => level != null && (n.levels || []).length > 0 && !n.levels.includes(level);
+  const folds = (n) => Array.isArray(n.kinds) && n.kinds.length > 0 && n.kinds.every((k) => SHORT[k]) && !LOOSE.test(n.what);
   const words = (from) => [...new Set(Object.values(SHORT))].filter((w) => from.some((n) => n.kinds.some((k) => SHORT[k] === w)));
-  const more = list.filter(folds);
+  const more = list.filter(folds); const others = list.filter((n) => !folds(n) && elsewhere(n));
   const here = level == null ? [] : more.filter((n) => (n.levels || []).includes(level));
   const some = words(here.length ? here : more);
+  const slab = !here.length && others.some((n) => norm(n.kind) === 'floor slab'); if (slab) some.push('parts of a floor slab');
   return {
     short: !some.length ? '' : here.length ? `Some ${andWords(some)} are not drawn on this floor.` : `Some ${andWords(some)} are not drawn${level == null ? '' : ' on other floors'}.`,
-    more, always: list.filter((n) => !folds(n)),
+    more: list.filter((n) => folds(n) || others.includes(n)), always: list.filter((n) => !folds(n) && !others.includes(n)),
   };
 }

@@ -29,9 +29,11 @@ const norm = (x) => String(x == null ? '' : x).replace(/_/g, ' ').trim().toLower
 export const tradeOf = (kind) => KIND_TRADE[norm(kind)] || null;
 /** The trades that run through a building: what the walls must not hide. */
 export const RUNS = new Set(['pipes', 'sprinkler', 'ducts', 'electric']);
+/** A phone's picture of one floor with more than one of them on: there the lines are a little thinner, and columns and walls stand low, or nobody finds a pipe. */
+export const crowded = (wide, floor, on, all) => floor != null && wide < 600 && [...RUNS].filter((k) => on.has(k) && all.includes(k)).length > 1;
 
 /** Which of its floor's three heights a part ends at: cut with the room walls, cut with the structure, or drawn as it is (all that hangs from the ceiling). */
-export const hangs = (kind, flat = false) => { const k = norm(kind); return RUNS.has(tradeOf(k)) || (!flat && (k === 'beam' || k === 'header' || k === 'joist bay')) || k === 'floor slab'; };
+export const hangs = (kind, flat = false) => { const k = norm(kind); return RUNS.has(tradeOf(k)) || k === 'other riser' || (!flat && (k === 'beam' || k === 'header' || k === 'joist bay')) || k === 'floor slab'; };
 /** Kinds that say nothing about where the floor under them is. */
 export const offFloor = (kind) => { const k = norm(kind); return hangs(k); };
 
@@ -43,8 +45,8 @@ const SYSTEMS = [
   ['cold water', 'pipes', 'Cold water', ['#1B66D6', '#5AA2FF']],
   ['hot water', 'pipes', 'Hot water', ['#C4123A', '#FF5C7A']],
   ['hot water return', 'pipes', 'Hot water return', ['#D97408', '#FFB15C'], ['#FFE2BD', '#7A3E05']],
-  ['sanitary', 'pipes', 'Sanitary (waste)', ['#5A3512', '#AB7642']],
-  ['sanitary and vent', 'pipes', 'Sanitary and vent', ['#5A3512', '#AB7642'], ['#B4C7A6', '#E4F0D8']],
+  ['sanitary', 'pipes', 'Sanitary (waste)', ['#5A3512', '#9E7860']],
+  ['sanitary and vent', 'pipes', 'Sanitary and vent', ['#5A3512', '#9E7860'], ['#B4C7A6', '#E4F0D8']],
   ['vent', 'pipes', 'Vent', ['#7F9A72', '#CFE3BF'], ['#DCE8D2', '#7E9670']],
   ['storm', 'pipes', 'Storm (rain water)', ['#00939E', '#19A9B8']],
   ['drain', 'pipes', 'Drain', ['#5B5F12', '#C3C95A']],
@@ -101,10 +103,10 @@ export function tradesMissing(all, here, on) {
   return `No ${gone.length < 2 ? gone[0] : `${gone.slice(0, -1).join(', ')} or ${gone[gone.length - 1]}`} are drawn on this floor.`;
 }
 
-/** Said on a floor where a trade has only its lines that go up: without the words the sideways ones look as if there were none. */
+/** Said on a floor where a trade has only its lines that go up: without the words the sideways ones look as if there were none. Of electric the server says what there is. */
 export function onlyUp(kindsHere, on) {
   const has = (k) => kindsHere.includes(k);
-  const some = [['pipes', 'plumbing stack', 'pipe run'], ['sprinkler', 'sprinkler riser', 'sprinkler run'], ['ducts', 'duct riser', 'duct run'], ['electric', 'electric riser', 'conduit run']]
+  const some = [['pipes', 'plumbing stack', 'pipe run'], ['sprinkler', 'sprinkler riser', 'sprinkler run'], ['ducts', 'duct riser', 'duct run']]
     .filter(([k, up, run]) => has(up) && !has(run) && (!on || on.has(k))).map(([k]) => LINE[k]);
   if (!some.length) return '';
   return `Only the ${some.length < 2 ? some[0] : `${some.slice(0, -1).join(', ')} and ${some[some.length - 1]}`} that go up through the floors are drawn here, not the ones that run sideways.`;
@@ -140,7 +142,18 @@ function heightSaid(x) {
   return rest.map((t) => t.replace(/^The drawings don't print where it starts and ends\.$/i, 'Where it starts and ends was not read.').replace(/^(Where .*) is not printed\b/, '$1 was not read')).join(' ');
 }
 /** Whether a part speaks for itself: a line or a slab of the new model, or a beam drawn at its real depth. */
-export const speaks = (x) => !!x && (['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'conduit run', 'electric riser', 'floor slab'].includes(norm(x.kind)) || (norm(x.kind) in COMMON && (x.height_said != null || x.system != null || !!x.system_note)));
+export const speaks = (x) => !!x && (!!x.placed_by || ['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'conduit run', 'electric riser', 'floor slab'].includes(norm(x.kind)) || (norm(x.kind) in COMMON && (x.height_said != null || x.system != null || !!x.system_note)));
+
+const inch = (t) => { const m = /^(\d+)(?:-(\d+)\/(\d+))?$|^(\d+)\/(\d+)$/.exec(t); return !m ? NaN : m[4] ? m[4] / m[5] : Number(m[1]) + (m[2] ? m[2] / m[3] : 0); };
+/** What the file says of a size that is not printed on the line. A pipe with many risers names each of them: more than two are said as from the smallest to the largest. */
+function sizeNote(said) {
+  const m = /^(No size is printed for this pipe\.) (.+ in at risers? .+)$/.exec(String(said).trim());
+  const sizes = m ? [...m[2].matchAll(/([\d/-]+) in at risers? /g)].map((q) => q[1]).sort((a, b) => inch(a) - inch(b)) : [];
+  const named = m ? m[2].split(/, | and |; /).length : 0;
+  if (named < 3 || !sizes.every((t) => inch(t) > 0)) return end(said);
+  const [a, z] = [sizes[0], sizes[sizes.length - 1]];
+  return `${m[1]} The ${named} risers on it are ${a === z ? `${a} in` : `${a} in to ${z} in`}.`;
+}
 
 /**
  * What a tap on a pipe, a duct, a sprinkler line, a beam or a slab says, before the drawing it is from:
@@ -149,6 +162,8 @@ export const speaks = (x) => !!x && (['pipe run', 'sprinkler run', 'sprinkler ri
  * `where` ", 3rd floor". Nothing is said that the file does not carry.
  */
 export function lineSentence(x, where = '') {
+  // what a person placed is on no drawing: the file says who placed it, and what he said of its size
+  if (x.placed_by) return `${cap1(String(x.label || 'Riser'))}${where}. ${end(x.height_said)}`;
   const kind = norm(x.kind); const thing = COMMON[kind]; const s = norm(x.system);
   const up = kind === 'plumbing stack' || / riser$/.test(kind);
   const row = SYSTEMS.find((q) => q[0] === s);
@@ -157,9 +172,11 @@ export function lineSentence(x, where = '') {
   const size = String(x.size == null ? '' : x.size).trim();
   const line = RUNS.has(tradeOf(kind));
   const tag = line && x.tag ? ` ${String(x.tag).trim()}` : '';
-  const said = kind === 'floor slab' && x.height_said ? '' : size && x.size_said !== false ? `Size ${size}, as the drawings print it.`
+  const said = kind === 'floor slab' && x.height_said ? '' : x.size_note ? sizeNote(x.size_note) : size && x.size_said !== false ? `Size ${size}, as the drawings print it.`
     : `No size was read for it here.${line ? ' It is drawn as a plain line.' : ''}`;
   const unread = !s && line && !['sprinkler', 'electric'].includes(tradeOf(kind)) ? ` ${end(x.system_note) || 'What runs in it was not read.'}` : '';
   const height = [heightSaid(x) || (up ? 'It goes up through the floor.' : ''), /\bfalls\b/i.test(String(x.height_said || '')) ? '' : fallWords(x.pitch)].filter(Boolean).join(' ');
-  return `${cap1(name)}${tag}${up ? ' going up' : ''}${where}.${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
+  // a sheet that no second look confirms: said with every line of it
+  const place = x.place_note ? ` ${end(x.place_note)}` : '';
+  return `${cap1(name)}${tag}${up ? ' going up' : ''}${where}.${place}${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
 }

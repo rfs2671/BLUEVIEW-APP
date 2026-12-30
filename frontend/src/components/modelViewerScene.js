@@ -15,7 +15,7 @@ import { SLAB_SEEN, apartmentName, boxCorners, fitAspect, fitDistance, fitFrame,
 import { arrivingStairs } from './modelViewerStairWords';
 import { boundsOf } from './modelViewerFile';
 import { mergeParts, pickPart, roundLine } from './modelViewerMerge';
-import { RUNS, TRADES, hangs, heightProven, offFloor, systemOf, tradeOf } from './modelViewerTrades';
+import { RUNS, TRADES, crowded, hangs, heightProven, offFloor, systemOf, tradeOf } from './modelViewerTrades';
 import { bestTags, keepTags, floorNames, namesRoom, namesSide, noteFree, namesTurn, stairPlaces, stairsTag } from './modelViewerLabels';
 import { shortFloor } from './modelViewerGuide';
 import { strayParts } from './modelViewerBulk';
@@ -38,6 +38,7 @@ const NEAR = [5, 11].flatMap((d) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.co
 const MAX_PIXEL_RATIO = 1.5;         // a mid phone has 3x pixels it cannot afford to fill every frame
 const MORE_NAMES = 'Zoom in for more names.'; const NO_ROOM = 'Some names do not fit.'; const NO_FLOOR_ROOM = 'Some floor names do not fit.';
 const LOW_FT = 2.6;                  // how high the room walls stand while pipes, sprinkler or ducts are on: a ground for them, not a cover
+const CROWD_FT = 1;                  // and how high on a phone, with several of those on
 const SMALL_DUCT_FT = 1;             // a duct slimmer than this is drawn at least as wide as a pipe
 const FLAT_FT = 0.1;                 // the rooms put out: only their lines are left, on the floor
 const SLIM_GAP = 27;                 // how far apart short floor names stand
@@ -183,6 +184,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let on2 = new Set(firstTrades || trades);
   const isOn = (trade) => !trade || on2.has(trade) || !trades.includes(trade);
   const runsOn = () => rich && [...RUNS].some((k) => trades.includes(k) && on2.has(k));
+  const isCrowded = (v) => rich && crowded(W.w, v.floor, on2, trades);
   const gone = (q) => (q.trade === 'rooms' ? false : !isOn(q.trade)) || (litSys != null && q.sys != null && q.sys !== litSys);
   const studio = makeStudio(THREE, renderer, scene, NF + 1, paints.length);
   for (let i = 0; i < NF; i++) studio.uni[i].uBase.value = baseY[i];
@@ -420,7 +422,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const here = stairList.filter((q) => q.slot === i);
     stairPlaces(here).forEach((p, k) => stairTags.push({ key: `s${i}.${k}`, make: () => newTag(stairsTag(p.nos), 'stair-tag'), tag: null, x: p.x, y: p.y + 3, z: p.z, slot: i, nos: p.nos, tier: -1 }));
   }
-  const allTags = [...stairTags, ...roomTags];
+  // What a person placed is a thin line among many: it carries its own name (E-1), as long as its trade is on show.
+  const handTags = parts.filter((pt) => pt.slot < NF && pt.extras.placed_by && pt.extras.tag)
+    .map((pt, k) => ({ key: `h${k}`, make: () => newTag(String(pt.extras.tag), 'placed-tag'), tag: null, x: pt.cx, y: pt.box.max.y, z: pt.cz, slot: pt.slot, part: pt, tier: -1 }));
+  const allTags = [...stairTags, ...handTags, ...roomTags];
+  for (const g of handTags) g.must = handTags.filter((q) => q.slot === g.slot).length < 7;
   for (const g of stairTags) g.must = true;
   const namesNote = newEl(`position:absolute;left:8px;bottom:${noWalls ? 44 : 8}px;display:none;pointer-events:none;font:${FONT.replace('700', '600')};line-height:20px;padding:4px 10px;box-sizing:border-box;border-radius:10px;border:1.5px solid;z-index:3;`, 'names-note');
   dress(namesNote);
@@ -833,6 +839,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       for (const g of allTags) {
         if (g.slot !== one) continue;
         if (g.tier >= 0 && !namesOn) continue;
+        if (g.part && !isOn(g.part.trade)) continue;
         if (g.tier === 2 && !zoomedIn()) continue;      // a room name printed over and over shows only when the picture is zoomed in
         proj.set(g.x, g.y + cOff[g.slot], g.z).project(camera);
         if (proj.z > 1) continue;
@@ -998,7 +1005,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   // THE CEILING LIST: one place where lines cross is on show. Those lines wear their own colours, drawn over everything with an edge round them, a
   // ring says where they cross, and all the rest is pale (`dim`). It stays while walls are cut or a trade is put on, until something else is asked for.
   let placed = null;                               // { slot, ids, at, y, meshes, mats, ring }
-  const PALE = 1.1;                                // a little paler than what a lit colour leaves behind
+  const pale = () => (dark ? 1.17 : 1.1);              // a little paler than what a lit colour leaves behind; by night the colours shine through more
   const PLACE_FT = 24;                             // about how much of the floor is in the picture then
   const dropPlace = () => {
     if (!placed) return;
@@ -1026,6 +1033,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const q = cv.getContext('2d');
     for (const [w, ink] of [[13, look.tag], [7, look.hi]]) { q.beginPath(); q.arc(48, 48, 38, 0, Math.PI * 2); q.lineWidth = w; q.strokeStyle = ink; q.stroke(); }
     const map = new THREE.CanvasTexture(cv); map.colorSpace = THREE.SRGBColorSpace;
+    if (!placed.ring) { map.dispose(); return; }
     const mat = new THREE.PointsMaterial({ map, size: 58 * renderer.getPixelRatio(), sizeAttenuation: false, depthTest: false, transparent: true, toneMapped: false });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute([at[0], placed.y, at[1]], 3));
@@ -1195,7 +1203,9 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       lightTag(g);
       aim = { x: g.x, y: g.y, z: g.z };
       glowStair(g.nos || null);
+      if (g.part) lightPart(g.part, g.slot);
       wake();
+      if (g.part) { on.tap({ ex: { ...g.part.extras }, ...at }); return; }
       if (g.nos) on.tap({ stairs: g.nos.map((no) => parts.find((pt) => pt.style === 'stair' && pt.slot === g.slot && Number(pt.extras.stair_no) === no)).filter(Boolean).map((pt) => ({ ...pt.extras })), ...at });
       else on.tap({ name: { text: g.text, apartment: g.tier === 0, level: floors[g.slot], sheet: g.sheet }, ...at });
       return;
@@ -1253,7 +1263,14 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let lastFloor = null;
   const NO_KINDS = new Set();
   // The thinnest line of the picture: over two dots on one floor, less where many floors are on show, or they would run into one block.
-  function dots(v = view) { const k = (2 * Math.tan((camera.fov * Math.PI) / 360)) / W.h; const w = v.floor != null ? [1.25, 1.25] : v.split ? [0.7, 0.8] : [0.5, 1.3]; studio.thinnest(k * w[0], k * w[1]); }
+  function dots(v = view) { const k = (2 * Math.tan((camera.fov * Math.PI) / 360)) / W.h; const w = v.floor != null ? (isCrowded(v) ? [0.9, 0.9] : [1.25, 1.25]) : v.split ? [0.7, 0.8] : [0.5, 1.3]; studio.thinnest(k * w[0], k * w[1]); }
+  // How high walls and structure stand. True when that is another height than before.
+  function heightsOf(v) {
+    const inside = v.floor != null || v.split; const was = `${to.low}|${to.frame}`; const small = isCrowded(v);
+    to.low = !isOn('rooms') ? FLAT_FT : small ? CROWD_FT : runsOn() ? (inside ? LOW_FT : FLAT_FT) : CUT_FT;
+    to.frame = (rich && !small) || !(lowWanted && inside) ? 1 : 0;
+    return was !== `${to.low}|${to.frame}`;
+  }
   const setView = (v, o = {}) => {
     view = v;
     if (v.floor !== lastFloor) { sides = new Map(); lastFloor = v.floor; }
@@ -1269,12 +1286,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     tAlpha[NF] = NF === 1 ? 1 : t.ghost;                // parts that name no floor: with the whole building, which one floor is
     if (tAlpha[NF]) ensureFloor(NF);
     tOff[NF] = 0;
-    to.dim = placed && !o.place ? PALE : t.dim; to.lab = t.labels;
+    to.dim = placed && !o.place ? pale() : t.dim; to.lab = t.labels;
     const inside = v.floor != null || v.split;
     // The rooms make way for what runs over them: low walls on one floor, only their lines where every floor is on show at once.
     to.cut = isOn('rooms') && !(runsOn() && !inside) && !(lowWanted && inside) ? 1 : 0;
-    to.low = !isOn('rooms') ? FLAT_FT : runsOn() ? (inside ? LOW_FT : FLAT_FT) : CUT_FT;
-    to.frame = rich || !(lowWanted && inside) ? 1 : 0;
+    heightsOf(v);
     dots(v);
     if (inWhole !== !inside) { inWhole = !inside; repaint(); }
     studio.lie(inWhole && runsOn() ? 0.6 : 0);
@@ -1297,11 +1313,14 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     turnLeft = framed ? 0 : turnLeft;
     if (framed) letGo(); else unpick();
     if (framed && o.place && at >= 0) {
-      placed = { slot: at, ids: o.place.ids.map(String), at: o.place.at, y: baseY[at], meshes: [], mats: [] };
+      // a place that names no spot is where its parts are
+      const own = new THREE.Box3(); if (!o.place.at) for (const pt of parts) if (pt.slot === at && o.place.ids.includes(String(pt.extras.id))) own.union(pt.box);
+      if (own.isEmpty()) own.copy(floorBox[at]);
+      placed = { slot: at, ids: o.place.ids.map(String), at: o.place.at || [(own.min.x + own.max.x) / 2, (own.min.z + own.max.z) / 2], ring: !!o.place.at || Math.max(own.max.x - own.min.x, own.max.z - own.min.z) < 8, wide: o.place.at ? PLACE_FT : Math.max(PLACE_FT, 1.3 * Math.max(own.max.x - own.min.x, own.max.z - own.min.z)), y: baseY[at], meshes: [], mats: [] };
       lightPlace();
-      to.dim = PALE;
+      to.dim = pale();
       // the camera goes straight there, looking the way the floor is looked at
-      shown.box.getSize(half); zoomK = Math.min(Math.max(PLACE_FT / Math.max(half.x, half.z, 1), ZOOM_IN), 1);
+      shown.box.getSize(half); zoomK = Math.min(Math.max(placed.wide / Math.max(half.x, half.z, 1), ZOOM_IN), 1);
       mv.set(placed.at[0] - c.x, placed.y - c.y, placed.at[1] - c.z); c.add(within());
       toTarget.copy(c); toPos.copy(c).addScaledVector(dir, fitD * zoomK);
       aim = { x: placed.at[0], y: placed.y, z: placed.at[1] };
@@ -1321,6 +1340,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     wake();
   };
   refitNow = () => {
+    if (heightsOf(view)) { cur.low = to.low; cur.frame = to.frame; applyLook(); }      // (a phone turned on its side has room for the full height)
     // The picture changed shape: what is on show fits the new one, at once. A camera move already under way is simply given its new end.
     if (!fitD) return;
     if (anim.cam) { framePose(view); chooseNames(); plot(false); return; }
@@ -1530,7 +1550,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       studio.setTheme(look);
       repaint();
       hiMat.color.set(look.hi); edgeMat.color.set(look.tagInk);
-      if (placed) { const was2 = placed; dropPlace(); placed = { ...was2, meshes: [], mats: [] }; lightPlace(); to.dim = PALE; cur.dim = PALE; }
+      if (placed) { const was2 = placed; dropPlace(); placed = { ...was2, meshes: [], mats: [] }; lightPlace(); to.dim = pale(); cur.dim = pale(); }
       for (const L of labels) { dress(L.el); L.lead.style.background = look.tagInk; }
       for (const g of allTags) if (g.tag && g.tag.on) paintTag(g.tag);
       dress(namesNote); barTag.style.color = look.ink;

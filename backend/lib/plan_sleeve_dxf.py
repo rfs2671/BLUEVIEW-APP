@@ -124,9 +124,11 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     made = H.plan_alone(doc)
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"
-        for i, t in enumerate(head + [f"No sleeve plan of this floor can be drawn: {why}"]):
+        from lib.plan_sleeve_pdf import wrap
+        lines = head + [ln for t in (f"No sleeve plan of this floor can be drawn: {why}", *AS.text_lines(doc)) for ln in wrap(t, 1.0, 50.0)]      # what the sheet says of electric and of the risers people put through here
+        for i, t in enumerate(lines):
             f.text("DRAFT-NOTE", (0.0, -14.0 * i), 8.0, t)
-        return f.bytes((0.0, -40.0), (600.0, 20.0))
+        return f.bytes((0.0, -14.0 * len(lines)), (600.0, 20.0))
     plan, notes = made
     k = plan.ppi
     (ox, oy), zero = _zero(plan)

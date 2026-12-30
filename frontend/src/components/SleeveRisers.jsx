@@ -7,7 +7,7 @@ import { PlanButton, StatusPill, Segmented, useWash } from './PlanUI';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
-import { cap, saveErrorText } from '../utils/sleeveDrawing';
+import { NO_ANSWER, cap, saveErrorText } from '../utils/sleeveDrawing';
 import {
   MOST, SIZES, ZOOMS, boxesOf, distances, electricTitle, feetWords, fromWords, inWindow, inchesOf, missingWords, newId, nudged, onPlan, placeAt, placeOfTap, riserBody, riserLine, sizeWords, startPlaces, tradeOptions, windowOf,
 } from '../utils/sleeveRisers';
@@ -31,6 +31,7 @@ export default function SleeveRisers({ projectId, set, floors, at, doc, online, 
   const onError = (e) => setWrong(e ? saveErrorText(e) : '');
   const floor = at.key;
   const whole = useRef(null); const steps = useRef(null); const opened = useRef(null);
+  const turn = useRef(0);                            // which save of a new riser this is: the last one counts when no answer came to the first
   // The steps opened, or done: the page goes to what is new, and never stands where something else moved to.
   useEffect(() => {
     const was = opened.current; opened.current = edit && edit.key;
@@ -43,6 +44,8 @@ export default function SleeveRisers({ projectId, set, floors, at, doc, online, 
   if (!e && !at.can_place) return null;
   const can = at.can_place && online;
   const begin = (more) => { onError(null); setSure(''); setEdit({ key: newId(Date.now(), Math.random()), trade: 'electric', ...more }); };
+  // left after a save without an answer: it may be on the drawing, so the floor is fetched again and shows it
+  const stop = () => { setEdit(null); if (wrong === NO_ANSWER) { onError(null); line.save('riser:look', async () => {}); } };
   const change = (r, more) => begin({ key: `${r.id}:${r.at}`, riser: r, trade: r.trade, ...more });
   const takeOut = (r) => {
     onError(null);
@@ -83,10 +86,11 @@ export default function SleeveRisers({ projectId, set, floors, at, doc, online, 
         </View>
       ))}
       {edit ? (
-        <View ref={steps} collapsable={false}><RiserEditor key={edit.key} projectId={projectId} set={set} floor={floor} floors={floors} edit={edit} electric={e} online={online} onCancel={() => setEdit(null)}
+        <View ref={steps} collapsable={false}><RiserEditor key={edit.key} projectId={projectId} set={set} floor={floor} floors={floors} edit={edit} electric={e} online={online} onCancel={stop}
                      onSave={(body) => {
                        onError(null);
                        const id = edit.riser ? edit.riser.id : edit.key;
+                       if (!edit.riser) { turn.current += 1; body.turn = turn.current; }
                        return line.save(`riser:${id}`, async () => { await planToolsAPI.saveSleeveRiser(projectId, floor, id, body, set, !edit.riser); setEdit(null); }, onError);
                      }}
                      busy={busy.includes(`riser:${edit.riser ? edit.riser.id : edit.key}`)} /></View>

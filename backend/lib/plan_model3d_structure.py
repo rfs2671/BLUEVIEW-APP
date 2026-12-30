@@ -4,7 +4,8 @@ A BEAM of floor n's framing plan carries floor n's slab (the rule of lib.plan_cl
 the set's beam schedule prints it; a beam with no printed depth stays the flat outline it was, and says so.
 
 A FLOOR SLAB is a plate over the outline of the floor's own walls and of the walls of the floor under it, with the openings a framing plan draws in it and
-the stairs that come up through it cut out. Its thickness is the one a person confirmed for it (lib.plan_deck_height). Where nobody confirmed one, the
+the stairs that come up through it cut out, and so are the elevator shafts, trash chutes and stairs that its own plan and the plan of the floor under it
+both draw at one place (lib.plan_shafts). Its thickness is the one a person confirmed for it (lib.plan_deck_height). Where nobody confirmed one, the
 plate is thin and says that its thickness is not confirmed: no thickness is ever taken from a drawing in silence.
 
 Nothing here is a quantity, and no other reader looks at these parts. Pure: stored rows in, plain data out."""
@@ -183,10 +184,71 @@ def _apart(a: Sequence[Tuple[float, float]], b: Sequence[Tuple[float, float]]) -
     return [(p, q) for p, q in zip(cuts, cuts[1:]) if q - p > 1e-6 and inside(a, (p + q) / 2) != inside(b, (p + q) / 2)]
 
 
+#: a box on two floors is one shaft when this much of the smaller lies in the other
+ALIKE = 0.75
+#: a floor's plate is named as a part only when the floor over it stands on this much more ground, as a share of its own
+PART = 0.25
+
+
+def under_of(level: str, levels: Dict[str, dict], known: Iterable[str]) -> Optional[str]:
+    """The floor right under a level, of those `known`: the one whose ceiling is its line; where the lower floor has no height, the one its number names."""
+    line = (levels.get(level) or {}).get("bottom")
+    got = next((k for k, v in levels.items() if k != level and line is not None and v.get("top") is not None and abs(v["top"] - line) < 1e-6), None)
+    m = re.match(r"FLOOR_(\d+)$", level)
+    if got is None and m and int(m.group(1)) > 1:
+        got = f"FLOOR_{int(m.group(1)) - 1}"
+    return got if got in set(known) else None
+
+
+def wells(drawn: Dict[str, List[Tuple[str, Sequence[float]]]], levels: Dict[str, dict]) -> Dict[str, List[Tuple[str, List[Pt]]]]:
+    """{level: [(what, outline)]}: where that floor's slab is open, because its own plan and the plan of the floor under it draw the same shaft at one place.
+    `drawn`: {level: [(what, box)]} in the frame of the parts. What only one of the two floors draws cuts nothing."""
+    from lib.plan_shafts import alike
+    out: Dict[str, List[Tuple[str, List[Pt]]]] = {}
+    for lvl in drawn:
+        low = under_of(lvl, levels, drawn)
+        for what, a in drawn[lvl] if low and lvl in levels else ():
+            b = max((q for w, q in drawn[low] if w == what), key=lambda q: alike(a, q), default=None)
+            if b is not None and alike(a, b) >= ALIKE:
+                x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+                out.setdefault(lvl, []).append((what, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))
+    return out
+
+
+def _part_in(ring: Sequence[Pt], others: Sequence[Sequence[Pt]]) -> float:
+    """How much of a small outline lies in any of the others, told on a net of points."""
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    pts = [(min(xs) + (max(xs) - min(xs)) * (i + 0.5) / 12, min(ys) + (max(ys) - min(ys)) * (j + 0.5) / 12) for i in range(12) for j in range(12)]
+    pts = [p for p in pts if _in(p, ring)]
+    return sum(any(_in(p, o) for o in others) for p in pts) / len(pts) if pts else 0.0
+
+
+def _in(p: Pt, ring: Sequence[Pt]) -> bool:
+    odd = False
+    for (x0, y0), (x1, y1) in zip(ring, [*ring[1:], ring[0]]):
+        if (y0 > p[1]) != (y1 > p[1]) and p[0] < x0 + (p[1] - y0) / (y1 - y0) * (x1 - x0):
+            odd = not odd
+    return odd
+
+
+def _short_of(own: Sequence[Sequence[Pt]], over: Sequence[Sequence[Pt]], ppf: float) -> Optional[Tuple[float, float]]:
+    """(the ground of a plate, the ground the floor over it stands on), sq ft, when the plate leaves out a good part of that ground."""
+    if not own or not over:
+        return None
+    pts, step = [q for r in (*own, *over) for q in r], 2.0 * ppf
+    x0, y0 = min(p[0] for p in pts), min(p[1] for p in pts)
+    net = [(x0 + (i + 0.5) * step, y0 + (j + 0.5) * step) for i in range(int((max(p[0] for p in pts) - x0) / step) + 1) for j in range(int((max(p[1] for p in pts) - y0) / step) + 1)]
+    if len(net) > 60_000:
+        return None
+    a, b = [any(_in(p, r) for r in own) for p in net], [any(_in(p, r) for r in over) for p in net]
+    missing, mine, all_ = sum(v and not u for u, v in zip(a, b)) * 4.0, sum(a) * 4.0, sum(b) * 4.0
+    return (mine, all_) if missing > PART * mine else None
+
+
 def slabs(elements: Sequence[dict], levels: Dict[str, dict], openings: Dict[str, List[Sequence[Pt]]], confirmed: Dict[str, Dict[str, Any]],
-          ppf: float) -> List[Dict[str, Any]]:
-    """One plate for each floor that has walls or columns in the model: [{"level", "outer", "holes", "z0", "z1", "said", "cuts", "confirmed"}], in the frame of
-    the parts. `openings`: {level: outlines of the holes a framing plan draws in that floor's slab}. A floor whose walls enclose nothing gets none."""
+          ppf: float, shafts: Optional[Dict[str, List[Tuple[str, List[Pt]]]]] = None) -> List[Dict[str, Any]]:
+    """One plate for each floor that has walls or columns in the model: [{"level", "outer", "holes", "z0", "z1", "said", "cuts", "confirmed", "part"}], in the frame of
+    the parts. `shafts`: what `wells` says. "part": what _short_of says of it against the floor over it. `openings`: {level: outlines of the holes a framing plan draws in that floor's slab}. A floor whose walls enclose nothing gets none."""
     by: Dict[str, Tuple[list, list]] = {}
     for e in elements:
         if e["kind"] in OUTLINE_KINDS and not (e.get("extra") or {}).get("above_opening"):
@@ -212,11 +274,22 @@ def slabs(elements: Sequence[dict], levels: Dict[str, dict], openings: Dict[str,
         if stairs:
             n = len({(e.get("extra") or {}).get("stair_no") for e in elements if e["kind"] == "stair" and (e.get("extra") or {}).get("level_to") == lvl})
             cuts.append(f"{n} stair{'s' if n > 1 else ''} that come{'' if n > 1 else 's'} up through it")
+        more: List[Tuple[str, List[Pt]]] = []
+        for what, ring in (shafts or {}).get(lvl) or ():                          # what is cut out already is not told twice
+            if _part_in(ring, drawn + stairs + [r for _w, r in more]) < 0.5:
+                more.append((what, ring))
+        for what, many in (("elevator", "elevator shafts"), ("trash chute", "trash chutes")):
+            n = sum(w == what for w, _r in more)
+            if n:
+                cuts.append(f"{n} {many if n > 1 else many[:-1]}")
+        if any(w == "stair" for w, _r in more):
+            cuts.append("the stairs this floor and the floor under it both draw")
+        over = next((k for k in outline if k != lvl and abs(levels[k]["bottom"] - levels[lvl]["top"]) < 1e-6), None)
         said = (f"{c['in']:g} in thick, as {c['by'] or 'a person'} confirmed." if c else
                 "Drawn thin: nobody has confirmed how thick this slab is.")
-        said += " Its edge follows the walls. " + (f"Cut out: {' and '.join(cuts)}." if cuts else "No opening in it was read.")
-        out.append({"level": lvl, "outer": outer, "holes": drawn + stairs, "z0": line - UNDER_LINE_FT - t, "z1": line - UNDER_LINE_FT, "said": said,
-                    "confirmed": c, "openings": len(drawn), "size": f"{c['in']:g}\"" if c else None})
+        said += " Its edge follows the walls. " + (f"Cut out: {', '.join(cuts[:-1]) + ' and ' * (len(cuts) > 1) + cuts[-1]}." if cuts else "No opening in it was read.")
+        out.append({"level": lvl, "outer": outer, "holes": drawn + stairs + [r for _w, r in more], "z0": line - UNDER_LINE_FT - t, "z1": line - UNDER_LINE_FT, "said": said,
+                    "confirmed": c, "openings": len(drawn), "part": _short_of(outer, outline.get(over) or (), ppf), "size": f"{c['in']:g}\"" if c else None})
     return out
 
 
