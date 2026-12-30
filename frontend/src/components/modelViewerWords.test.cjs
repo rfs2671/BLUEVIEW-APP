@@ -36,6 +36,11 @@ ok(/\(279 columns, 4 room labels\)/.test(mixed), `279 columns are not hidden beh
 ok(W.whyText('no model of this kind: the sheet does not register to the base plan') === 'we could not line this drawing up with the floors under it', 'a roof that could not be lined up says so, not that roofs are never drawn');
 ok(!/slab/.test(W.whyText('the run is below the slab')), '"below the slab" is said in plain words');
 
+// a server that says its reasons in plain words itself marks the row: its words stand as they are, and are not guessed again
+const own = 'the app could not prove one scale for this sheet, so nothing on it can be measured';
+ok(W.notShownRows([{ what: '3 beam on S-1', why: own, plain: true }])[0].why === own && W.notShownRows([{ what: '3 beam on S-1', why: own }])[0].why !== own, 'plain words of the server are shown as written');
+ok(W.missingLevelRows([{ level: 'ROOF', label: 'Roof', why: `${own}.`, plain: true }])[0].why === own, 'and so for a floor that is missing');
+
 // where a part was read
 const inch = (n) => `${n} in`;
 ok(W.sheetWords({ sheet: 'A-103.00', label: 'S-104.00 beam', kind: 'beam' }) === 'Read from drawing S-104.00 and placed on the floor plan, drawing A-103.00.', 'a beam names the structural drawing it was read from, and the plan it stands on');

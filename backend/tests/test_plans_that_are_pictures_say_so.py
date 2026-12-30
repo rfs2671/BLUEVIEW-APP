@@ -66,7 +66,7 @@ def test_the_3d_card_is_told_and_other_reasons_stay():
         assert bool(re.match(r"nothing could be built\b", said["reason"], re.I)) == plain
         assert ("(A-9) the walls are a picture" in said["reason"]) == plain
         assert (E.ASK_FOR_LINES in said["reason"]) == plain
-        assert ("no single scale" in said["reason"]) != plain
+        assert ("could not prove the scale" in said["reason"]) != plain
 
 
 def test_the_clash_card_is_told_and_only_when_nothing_was_compared():

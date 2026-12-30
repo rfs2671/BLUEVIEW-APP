@@ -310,6 +310,7 @@ def verified_stair_scales(stair_rows: Sequence[dict], plan_of: Callable[[dict], 
 _UNDER = (("SUB_CELLAR", r"SUB[\s-]*CELLAR", "Sub-cellar"), ("SUB_BASEMENT", r"SUB[\s-]*BASEMENT", "Sub-basement"),
           ("CELLAR", r"(?<!SUB)(?<!SUB[\s-])CELLAR", "Cellar"), ("BASEMENT", r"(?<!SUB)(?<!SUB[\s-])BASEMENT", "Basement"))
 _UNDER_LABEL = {tok: label for tok, _rx, label in _UNDER}
+_TOP_LABEL = {"BULKHEAD_TOP": "Top of the bulkhead"}
 
 
 def _under_name(text: Any) -> Optional[str]:
@@ -328,7 +329,8 @@ def level_words(level: Any) -> str:
     from lib.plans.level_suggestion import LABELS
     if re.fullmatch(r"LEVEL_\d+", str(level)):
         return f"Level {str(level)[6:]}"
-    return _UNDER_LABEL.get(str(level)) or level_label(level) or LABELS.get(level, str(level))
+    said = _UNDER_LABEL.get(str(level)) or _TOP_LABEL.get(str(level)) or level_label(level) or LABELS.get(level) or str(level)
+    return said.replace("_", " ").capitalize() if said == str(level) else said
 
 
 def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
@@ -1898,7 +1900,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     slabs = LINES.slabs_over(passing, floors_drawn, levels=lv["levels"], known=known)
     counts: Dict[str, int] = defaultdict(int)
     for e in outs:
-        counts[plain(e["kind"])] += 1
+        counts[IN_DOUBT if _in_doubt(e["row"]) else plain(e["kind"])] += 1
     manifest = []
     for e in outs:
         manifest.append({k: e["extras"][k] for k in ("id", "kind", "sheet", "level", "status", "height_status",
@@ -1918,11 +1920,11 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + no_stairs(counts, stair_rs, floors_drawn) + parts_only + people_no + lost_risers
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + doubts_left_out(wall_rows, same_floor) + no_stairs(counts, stair_rs, floors_drawn) + parts_only + people_no + lost_risers
                 + LINES.not_drawn([i for i in refused.items if i["kind"] not in ("duct_riser", "sprinkler_riser") or i["level"] not in slabs] + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""), floors_drawn)
                 + LINES.riser_gaps(passing, outs, floors_drawn, _on_floors, levels=lv["levels"], known=known),
                 "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling, "passes_through": passes, "not_crossed": not_crossed,
-                "typical": typical_sentences(outs) + position_sentences(regs.values()),
+                "typical": typical_sentences(outs) + position_sentences(regs.values()) + LINES.work_sentences(outs, _on_floors),
                 "door_marks": door_marks(marks_on, outs, list(regs.values()), list(door_rows) + list(walls) + list(areas), same_floor),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
@@ -1998,7 +2000,7 @@ def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows:
     not the walls of the rooms: a model with only those says the rooms' are missing, and the doors and windows that
     stand in them. The reason is the one the stored rows give, never a guess."""
     out: List[Dict[str, str]] = []
-    if "wall" not in counts:
+    if "wall" not in counts and IN_DOUBT not in counts:
         # the refusals only: a layer asked about or a legend question is no reason a wall is missing, and what was read and is no wall (a column, a fixture, an
         # opening) is one only where no sheet says why it has none
         said = [r.get("payload") or {} for r in wall_rows if (r.get("payload") or {}).get("kind") not in ("wall", "unlisted_layer", "legend_issue", "legend_full_height")]
@@ -2097,8 +2099,12 @@ def _on_floors(levels: Sequence[str]) -> str:
     under = " under the lowest slab" if "BELOW_SLAB" in levels else ""
     numbered = sorted((x for x in levels if re.fullmatch(r"FLOOR_\d+", x)), key=lambda x: int(x[6:]))
     said = (["the " + level_words(numbered[0]).lower()] if len(numbered) == 1 else [floors_phrase([{"level_token": x} for x in numbered])] if numbered else []) \
-        + ["the " + level_words(x).lower() for x in sorted(levels, key=_level_key) if x not in numbered and x != "BELOW_SLAB"]
-    return (("" if said[0] == "the cellar" else " on") + (" in " if said[0] == "the cellar" else " ") + _names(said) if said else "") + (" and" if said and under else "") + under
+        + [("" if x.startswith("LEVEL_") else "the ") + level_words(x).lower() for x in sorted(levels, key=_level_key) if x not in numbered and x != "BELOW_SLAB"]
+    under_ground = [x.endswith(("cellar", "basement")) for x in said]
+    if said and under_ground[0] and False in under_ground:                         # "in the cellar and on the roof"
+        i = under_ground.index(False)
+        said = [*said[:i], "on " + said[i], *said[i + 1:]]
+    return ((" in " if under_ground[0] else " on ") + _names(said) if said else "") + (" and" if said and under else "") + under
 
 
 def _floor_words(level: str) -> str:
@@ -2273,6 +2279,8 @@ def _row_counts(walls, structure, stacks, areas, drawn, refusals, stairs=()) -> 
     drawn_by = defaultdict(int)
     seen_rows: set = set()
     for e in drawn:
+        if _in_doubt(e["row"]):         # its feet are in no figure, and it is in no count of walls
+            continue
         if e.get("derived"):            # a stair shaft stands on an area row that is already counted as a label
             continue
         if id(e["row"]) in seen_rows:   # a typical-floor row is drawn once per floor it names: it is still one row
@@ -2282,7 +2290,7 @@ def _row_counts(walls, structure, stacks, areas, drawn, refusals, stairs=()) -> 
     ref_by = defaultdict(int)
     for r in refusals:
         ref_by[r["kind"]] += 1
-    for name, rt, rows in (("walls", "wall", walls), ("structure", "structure", structure),
+    for name, rt, rows in (("walls", "wall", [w for w in walls if not _in_doubt(w)]), ("structure", "structure", structure),
                            ("stacks", "stack", stacks), ("areas", "area", areas)):
         out[name] = {"rows": len(rows), "drawn": drawn_by.get(rt, 0), "refused": len(rows) - drawn_by.get(rt, 0)}
     if stairs:      # only a project that has stair rows says so: the other counts are what they were
@@ -2444,31 +2452,36 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
     {"status": "ready"|"not_ready", "reason", "tracks": [{"track", "label",
     "url", "elements": {kind: n}, "refused": [{"what", "why"}],
     "heights_basis"}]}. A track that could not be built is not in `tracks`;
-    when none could, the status is not_ready and the reasons are named."""
+    when none could, the status is not_ready and the reasons are named.
+    Every reason is said in the plain words of lib.plan_model3d_plain; what the
+    reading wrote stays in the model."""
+    from lib import plan_model3d_plain as PLAIN
     tracks = []
     why = []
     for t, m in models.items():
         if m["status"] != "ready":
+            said = PLAIN.whole(m["reason"])
             # already a whole sentence for the reader: shown as it is where it is the only thing to say (planTools.js ALREADY_PLAIN)
-            alone = len(models) == 1 and not m.get("unfit") and str(m["reason"]).startswith("Nothing could be built")
-            why.append(m["reason"] if alone else f"{m['label']}: {m['reason']}")
-            why += m.get("unfit") or []
+            alone = len(models) == 1 and not m.get("unfit") and said.startswith("Nothing could be built")
+            why.append(said if alone else f"{m['label']}: {said}")
+            why += [PLAIN.whole(u) for u in m.get("unfit") or []]
             continue
+        levels = m.get("level_coverage") or {"shown": [], "missing": [], "note": None}
         tracks.append({"track": t, "label": m["label"],
                        # named after what is in the file, so a browser may keep it: another model has another name
                        "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb?v={file_name(m)}",
-                       "elements": m["counts"], "refused": m["refused"],
+                       "elements": m["counts"], "refused": PLAIN.refused(m["refused"]),
                        "heights_basis": m["heights_basis"],
-                       "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
-                       "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale")),
-                       "typical": m.get("typical") or [],
+                       "levels": dict(levels, missing=PLAIN.rows(levels.get("missing") or [])),
+                       "not_drawn": PLAIN.rows(m.get("not_drawn") or []), "scale": scale_sentence(m.get("scale")),
+                       "typical": [PLAIN.note(s) for s in m.get("typical") or []],
                        # the floors that stand beside the building, because no drawing proves where they lie over the others: [{"level", "label", "sheet", "why"}]
-                       "alone": m.get("alone") or [],
+                       "alone": PLAIN.rows(m.get("alone") or []),
                        # how many doors the drawing marks on each floor and how many of them are drawn here
                        "door_marks": m.get("door_marks") or [],
                        # what is drawn of the pipes, sprinkler lines and ducts: [{"kind", "system", "level", "count", "feet"}]
                        "systems": m.get("systems") or [],
-                       "drops": m.get("drops") or [], "no_room_to_fall": m.get("no_room_to_fall") or [], "ceiling": m.get("ceiling") or [],
+                       "drops": m.get("drops") or [], "no_room_to_fall": PLAIN.rows(m.get("no_room_to_fall") or []), "ceiling": m.get("ceiling") or [],
                        "passes_through": m.get("passes_through") or [],
                        # the floors of which `ceiling` and `passes_through` say nothing, because it was not worked out: [{"level", "said"}]
                        "not_crossed": m.get("not_crossed") or [],
@@ -2477,7 +2490,7 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        # each floor's own plan drawing, for the floors whose sheet is proven to line up (lib/plan_floor_picture.py)
                        "floor_plans": floor_plans(m, project_id)})
     if not tracks:
-        return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
+        return {"status": "not_ready", "reason": "; ".join(why) or PLAIN.NOT_READ,
                 "tracks": []}
     return {"status": "ready", "reason": ("; ".join(why) or None), "tracks": tracks}
 
@@ -3121,23 +3134,46 @@ def _span(poly, k):
 _ONE_WALL = re.compile(r"one wall (\d+)'-(\d+)\" thick")
 
 
+#: the walls that can be one or two side by side are counted under this name, never with the walls
+IN_DOUBT = "one wall or two"
+
+
+def _in_doubt(row: Any) -> bool:
+    return bool(((row or {}).get("payload") or {}).get("one_or_two"))
+
+
+def _doubts(wall_rows: Sequence[dict]) -> Iterable[Tuple[dict, List[Sequence[float]], List[Sequence[float]]]]:
+    """(row, the places as thick as the reading says the wall is, the others) of each wall that can be one or two."""
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        if p.get("kind") != "not_measured" or p.get("what") != IN_DOUBT:
+            continue
+        m, ppf = _ONE_WALL.search(str(p.get("why") or "")), points_per_foot(p.get("scale_text"))
+        thick = (int(m.group(1)) + int(m.group(2)) / 12.0) * ppf if m and ppf else None
+        at: List[Sequence[float]] = []
+        rest: List[Sequence[float]] = []
+        for q in p.get("places") or ():
+            (at if thick is not None and len(q) == 4 and abs(min(q[2] - q[0], q[3] - q[1]) - thick) <= ppf / 12.0 else rest).append(q)
+        yield r, at, rest
+
+
 def one_or_two(wall_rows: Sequence[dict]) -> List[dict]:
     """The walls whose feet are in no figure because the drawing does not say if each is one wall or two against each other, as walls to
     draw: they stand where they are drawn all the same (as plan_structural.bodies_of takes them). A place that is not as thick as the
-    reading says the wall is (one drawn at an angle: only the box round it is stored) is not where the wall stands, and is left out."""
-    out = []
-    for r in wall_rows:
-        p = r.get("payload") or {}
-        m = _ONE_WALL.search(str(p.get("why") or "")) if p.get("kind") == "not_measured" and p.get("what") == "one wall or two" else None
-        ppf = points_per_foot(p.get("scale_text"))
-        if not m or not ppf:
-            continue
-        thick = (int(m.group(1)) + int(m.group(2)) / 12.0) * ppf
-        at = [q for q in p.get("places") or () if len(q) == 4 and abs(min(q[2] - q[0], q[3] - q[1]) - thick) <= ppf / 12.0]
-        for n, q in enumerate(at):
-            out.append(dict(r, _id=f"{r.get('_id')}:{n}", status="untyped", payload={**{k: v for k, v in p.items() if k not in ("places", "what", "lf", "n")},
-                            "kind": "wall", "rect": list(q), "pieces": [list(q)], "one_or_two": True}))
-    return out
+    reading says the wall is (one drawn at an angle: only the box round it is stored) is not where the wall stands, and is left out
+    (doubts_left_out says so)."""
+    return [dict(r, _id=f"{r.get('_id')}:{n}", status="untyped", payload={**{k: v for k, v in r["payload"].items() if k not in ("places", "what", "lf", "n")},
+                 "kind": "wall", "rect": list(q), "pieces": [list(q)], "one_or_two": True}) for r, at, _rest in _doubts(wall_rows) for n, q in enumerate(at)]
+
+
+def doubts_left_out(wall_rows: Sequence[dict], same_floor: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """One line for each floor whose plan draws such walls at a place that is not known closely enough to draw them."""
+    n: Dict[Tuple[str, ...], int] = defaultdict(int)
+    for r, at, rest in _doubts(wall_rows):
+        n[tuple((same_floor or {}).get(lv, lv) for lv in _levels_of(r) if lv)] += len(rest) or (0 if at else 1)
+    return [{"kind": "wall", "kinds": ["wall"], "what": f"{k} wall{'s' if k > 1 else ''}" + _on_floors(lvs), "levels": list(lvs),
+             "why": "the plan does not say if this is one wall or two side by side, and its place could not be read closely enough to draw it (a wall drawn at an angle, for example)"}
+            for lvs, k in sorted(n.items(), key=lambda t: [_level_key(lv) for lv in t[0]]) if k]
 
 
 def _uncovered(poly: List[Tuple[float, float]], strong: Sequence[Tuple[float, float]], skin: float) -> Optional[List[List[Tuple[float, float]]]]:

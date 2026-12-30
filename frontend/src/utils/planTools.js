@@ -183,14 +183,14 @@ function cleanLevels(l) {
     shown: (Array.isArray(o.shown) ? o.shown : []).filter((m) => m && m.level && m.label).map((m) => ({ level: String(m.level), label: String(m.label) })),
     missing: (Array.isArray(o.missing) ? o.missing : [])
       .filter((m) => m && m.level)
-      .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || '') })),
+      .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || ''), ...(m.plain === true ? { plain: true } : {}) })),
   };
 }
 
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(r.plain === true ? { plain: true } : {}), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
       ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}),
       ...(typeof r.style_note === 'string' && r.style_note ? { styleNote: r.style_note } : {}) }));
 }
@@ -557,9 +557,9 @@ const REASON_RULES = [
   [/the elevations printed at the floors on .+? could not be proven/i, 'Elevations were found at the floors, but they could not be checked against a second drawing or a printed height, so the 3D building was not built.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
   [/confirmed floor-to-floor/i, 'The saved height between floors does not match the floor levels found on the drawings, so the 3D building was not built. Ask the office.'],
-  [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],
-  [/no single scale|prints no scale|sheet's scale|no length can be stated/i, 'One clear scale could not be found on the drawings, so lengths could not be worked out.'],
-  [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
+  [/level-to-level registration|model step|not lined up with each other yet/i, 'The floors have not been lined up yet. Read the drawings again.'],
+  [/no single scale|could not prove (?:the|one) scale|prints no scale|sheet's scale|no length can be stated/i, 'One clear scale could not be found on the drawings, so lengths could not be worked out.'],
+  [/no element could be placed|nothing that was read could be placed/i, 'Nothing could be placed in the 3D building yet.'],
   [/names no level|does not name one level|printed title/i, 'It could not be worked out which floor a drawing is.'],
   [/no height was read on the drawings for/i, 'No height could be read on the drawings for this floor and the one above it, so it is not drawn.'],
   [/no level mark is printed for|no level elevation is printed/i, 'A height for one of the floors could not be found on the drawings.'],

@@ -108,6 +108,41 @@ class APlaceWhereTheCeilingComesDown(unittest.TestCase):
             self.assertEqual(self.places(self.A, dict(self.B, pts=[[200, 480], [x, 480]])), [])
 
 
+class WhatASheetDrawsBesideThePlan(unittest.TestCase):
+    LINE = {"pts": [[300, 300], [300, 660]], "system": "exhaust air", "width_pt": 13.5}
+    NOTE = "2 ducts are drawn on this plan with a note for floor 4, which this plan does not name: shown on the floor it is drawn on"
+
+    def test_is_counted_on_the_list_and_so_is_a_duct_noted_for_another_floor(self):
+        m = build(line_rows=[lines("FLOOR_1", "mechanical", [self.LINE], sheet="M-1", beyond=3, notes=[self.NOTE, "3 lines on this sheet stand outside this plan and are not drawn"]),
+                             lines("FLOOR_2", "mechanical", [], sheet="M-2", rid="l2", beyond=1, why="no duct on this sheet could be proven"),
+                             lines("FLOOR_3", "mechanical", [], sheet="M-3", rid="l3", beyond=9, why="none of its lines is drawn on this floor's plan")])
+        t, = M.summary({"filed": m}, "p")["tracks"]
+        said = {n["what"]: n["why"] for n in t["not_drawn"] if n["kind"] == "duct run"}
+        self.assertEqual(said["Some ducts on floors 1 and 2"], "these lines stand outside the plan of the floor on their sheet: 3 on M-1 and 1 on M-2")
+        self.assertEqual(said["Ducts on the 4th floor that a note on M-1 speaks of"], "the plan they are drawn on does not name that floor, so they are shown on the floor of that plan")
+
+    def test_a_sheet_with_nothing_beside_the_plan_says_nothing(self):
+        m = build(line_rows=[lines("FLOOR_1", "mechanical", [self.LINE], sheet="M-1", beyond=0, notes=[])])
+        self.assertFalse([n for n in m["not_drawn"] if "outside" in n["why"] or "note" in n["what"]])
+
+    def test_a_note_nobody_here_knows_is_not_left_out(self):
+        m = build(line_rows=[lines("FLOOR_1", "mechanical", [self.LINE], sheet="M-1", notes=["the zork is frobnicated"])])
+        self.assertTrue([n for n in m["not_drawn"] if n["what"] == "Some ducts of M-1"])
+
+
+class APlanThatIsNotTheNewWork(unittest.TestCase):
+    LINE, ACROSS = {"pts": [[300, 300], [300, 660]], "system": "exhaust air", "width_pt": 13.5}, {"pts": [[200, 480], [400, 480]], "system": "exhaust air", "width_pt": 9.0}
+    WORK = "M-2 is titled as an alternate plan: it may not show what will be built."
+
+    def test_says_so_and_is_not_said_to_be_of_an_earlier_plan(self):
+        m = build(line_rows=[lines("FLOOR_1", "mechanical", [self.LINE], sheet="M-1", rid="one"), lines("FLOOR_1", "mechanical", [self.ACROSS], sheet="M-2", rid="two", work_said=self.WORK)])
+        self.assertEqual(sorted(e.get("place_note", "") for e in of(m, "duct run")), ["", self.WORK])
+        self.assertFalse([n for n in m["not_drawn"] if "earlier plan" in n["why"]])
+        self.assertIn(f"Ducts on the 1st floor are drawn from M-2. {self.WORK}", m["typical"])
+        self.assertEqual([u["said"] for u in m["not_crossed"]], ["Crossings with the lines of M-2 were not worked out on the 1st floor: what is drawn there may not be what will be built."])
+        self.assertEqual(m["ceiling"], [])
+
+
 class ASheetThatMayBeOfAnEarlierPlan(unittest.TestCase):
     LINE, ACROSS = {"pts": [[300, 300], [300, 660]], "system": "exhaust air", "width_pt": 13.5}, {"pts": [[200, 480], [400, 480]], "system": "exhaust air", "width_pt": 9.0}
 

@@ -98007,7 +98007,7 @@ def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str, whole: bool = Tru
     False when something could not be read, "plans": {(page, name): where a floor's plan picture lies}, "mark": this very
     building}. Each file's address (lib.plan_model3d.summary) carries the name of its bytes: a browser that holds that
     address never has to ask again. Runs in a thread."""
-    from lib import plan_floor_picture as _fp, plan_model3d as _m3, plan_takeoff_cache as _tc
+    from lib import plan_floor_picture as _fp, plan_model3d as _m3, plan_model3d_plain as _plain3d, plan_takeoff_cache as _tc
     files, plans = {}, {}
     for t, m in models.items():
         if m.get("status") == "ready" and m.get("glb"):
@@ -98019,7 +98019,7 @@ def _model3d_pack(models: Dict[str, Dict[str, Any]], pid: str, whole: bool = Tru
             t["not_drawn"] = [MODEL3D_UNREAD] + list(t.get("not_drawn") or [])
     return {"summary": out, "files": files, "whole": whole, "plans": plans,
             "mark": _tc.digest({t: f["etag"] for t, f in files.items()}, sorted(plans)),
-            "why": {t: m.get("reason") for t, m in models.items() if t not in files}}
+            "why": {t: _plain3d.whole(m.get("reason")) for t, m in models.items() if t not in files}}
 
 
 async def _model3d_served(project_id: str) -> dict:
@@ -98433,7 +98433,7 @@ async def get_project_plan_model3d_glb(project_id: str, track: str, request: Req
         f = served["files"].get(track)
     if not f:
         raise HTTPException(status_code=404,
-                            detail=served["why"].get(track) or "no plan rows are stored for this track")
+                            detail=served["why"].get(track) or "the drawings are not read yet")
     tag = f'W/"{f["etag"]}"'
     headers = {"ETag": tag, "Vary": "Authorization, Accept-Encoding",
                "Cache-Control": ("private, max-age=31536000, immutable" if v == f["etag"] and served["whole"]

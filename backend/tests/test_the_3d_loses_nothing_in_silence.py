@@ -47,6 +47,25 @@ class AWallThatCanBeOneOrTwoStandsWhereItIsDrawn(unittest.TestCase):
         self.assertEqual(sum(e["wall_type"] is None for e in walls), 3)
         self.assertEqual(len({e["id"] for e in walls}), 4)
 
+    def test_it_is_counted_under_a_name_of_its_own_and_never_with_the_walls(self):
+        none, one = self.model()[1], self.model((100, 730, 600, 745), (700, 730, 718, 745))[1]
+        self.assertEqual((one["counts"]["wall"], one["counts"]["one wall or two"]), (none["counts"]["wall"], 2))
+        self.assertNotIn("one wall or two", none["counts"])
+        self.assertEqual(one["rows"]["walls"], none["rows"]["walls"])
+
+    def left_out(self, *places, **k):
+        return [(n["what"], n["levels"], n["why"]) for n in self.model(*places, **k)[1]["not_drawn"] if "one wall or two" in n["why"]]
+
+    def test_a_place_that_is_not_drawn_is_said(self):
+        (what, levels, why), = self.left_out((100, 500, 406, 806), (100, 730, 600, 745))
+        self.assertEqual((what, levels), ("1 wall on the 3rd floor", ["FLOOR_3"]))
+        self.assertIn("a wall drawn at an angle", why)
+        self.assertEqual([w for w, _l, _y in self.left_out((100, 730, 600, 745), (700, 730, 1180, 745), thick="as")], ["2 walls on the 3rd floor"])
+        self.assertEqual([w for w, _l, _y in self.left_out()], ["1 wall on the 3rd floor"])
+
+    def test_one_that_is_drawn_is_not_on_that_list(self):
+        self.assertEqual(self.left_out((100, 730, 600, 745)), [])
+
     def test_the_box_round_a_wall_at_an_angle_is_no_wall(self):
         self.assertEqual(len(self.model((100, 500, 600, 745))[0]), 2)
 
