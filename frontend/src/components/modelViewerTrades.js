@@ -128,12 +128,24 @@ export function fallWords(slope) {
   }
   return `Falls ${inches} in per foot toward the riser.`;
 }
+/** Whether the height of a part is proven: the file says so. With no word from it, it is not. */
+export const heightProven = (x) => !!x && (x.height_confirmed === true || (x.height_confirmed !== false && !!x.height_status && !/not confirmed|assumed/i.test(String(x.height_status))));
+const ASSUMED = 'Its height is assumed: as high as it can go under the slab.';
+/** What the file says of a height, as it stands when it is proven. Where it is not, a guess is called one, and nothing is said of what the drawings do not print. */
+function heightSaid(x) {
+  const own = end(x.height_said);
+  if (!own || heightProven(x)) return own;
+  const rest = own.replace(/([.!?])\s+/g, '$1\n').split('\n');
+  if (/ run$/.test(norm(x.kind))) return [ASSUMED, ...rest.filter((t) => !/^Drawn (?:as high|near|under)|print its height/i.test(t))].join(' ');
+  return rest.map((t) => t.replace(/^The drawings don't print where it starts and ends\.$/i, 'Where it starts and ends was not read.').replace(/^(Where .*) is not printed\b/, '$1 was not read')).join(' ');
+}
 /** Whether a part speaks for itself: a line or a slab of the new model, or a beam drawn at its real depth. */
 export const speaks = (x) => !!x && (['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'conduit run', 'electric riser', 'floor slab'].includes(norm(x.kind)) || (norm(x.kind) in COMMON && (x.height_said != null || x.system != null)));
 
 /**
  * What a tap on a pipe, a duct, a sprinkler line, a beam or a slab says, before the drawing it is from:
- *   "Hot water pipe, 3rd floor. Size 2", as the drawings print it. Drawn near the ceiling. The drawings don't print its height."
+ *   "Hot water pipe, 3rd floor. Size 2", as the drawings print it. Its height is assumed: as high as it can go under the slab."
+ * What was not read is said to be not read: whether the drawings print it is not known.
  * `where` ", 3rd floor". Nothing is said that the file does not carry.
  */
 export function lineSentence(x, where = '') {
@@ -145,8 +157,8 @@ export function lineSentence(x, where = '') {
   const size = String(x.size == null ? '' : x.size).trim();
   const line = RUNS.has(tradeOf(kind));
   const said = size && x.size_said !== false ? `Size ${size}, as the drawings print it.` : kind === 'floor slab' && x.height_said ? ''
-    : `The drawings don't print its size here${line ? '. It is drawn as a plain line' : ''}.`;
+    : `No size was read for it here.${line ? ' It is drawn as a plain line.' : ''}`;
   const unread = !s && line && !['sprinkler', 'electric'].includes(tradeOf(kind)) ? ` ${end(x.system_note) || 'What runs in it was not read.'}` : '';
-  const height = [end(x.height_said) || (up ? 'It goes up through the floor.' : ''), /\bfalls\b/i.test(String(x.height_said || '')) ? '' : fallWords(x.pitch)].filter(Boolean).join(' ');
+  const height = [heightSaid(x) || (up ? 'It goes up through the floor.' : ''), /\bfalls\b/i.test(String(x.height_said || '')) ? '' : fallWords(x.pitch)].filter(Boolean).join(' ');
   return `${cap1(name)}${up ? ' going up' : ''}${where}.${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
 }

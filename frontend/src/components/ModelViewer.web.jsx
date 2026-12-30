@@ -225,7 +225,7 @@ function Swatch({ side, top, size = 22 }) {
   );
 }
 
-const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], rich: false, trades: [], tradesAt: new Map(), systemsAt: new Map(), hasStructure: false, noWalls: false, heightsOpen: false };
+const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], rich: false, assumed: new Set(), trades: [], tradesAt: new Map(), systemsAt: new Map(), hasStructure: false, noWalls: false, heightsOpen: false };
 const STALL_MS = 8000;                 // nothing has come down for this long: the person is told, and can try again
 const NONE = [];
 // The page is laid out afresh when a window is made narrower or wider: the building then opens on the floor that was being looked at.
@@ -340,9 +340,7 @@ const ModelViewer = forwardRef(function ModelViewer(
     if ((level == null ? null : level) !== viewRef.current.floor) act({ type: 'floor', level }, { silent: true });
   }, [level, act]);
 
-  // Electric is always spoken of: the server says why it is not drawn; with no word from it the plain fact is said, and no reason made up.
-  const noElectric = info.rich && !info.trades.includes('electric') && !/electric/i.test(JSON.stringify(notDrawn || []));
-  const notDrawnList = [...notDrawnLines(notDrawn), ...(noElectric ? ['Electric is not drawn here.'] : [])];
+  const notDrawnList = notDrawnLines(notDrawn);      // the server's own words and nothing added: it knows which drawings there are
   const allKinds = useMemo(() => [...(info.counts.get('') || new Map()).keys()], [info.counts]);
   const notWhole = notAll(allKinds, notDrawn);
 
@@ -605,7 +603,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       setInfo({
         floors: ctl.floors, kinds: ctl.kinds(), swatches: ctl.swatches(), counts: ctl.counts, stairs: ctl.stairs, arrive: ctl.arrive, flat: ctl.flat,
         rich: ctl.rich, trades: ctl.trades, tradesAt: ctl.tradesAt, systemsAt: ctl.systemsAt,
-        hasStructure: ctl.hasStructure, strays: ctl.strays, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen,
+        hasStructure: ctl.hasStructure, strays: ctl.strays, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen, assumed: ctl.assumed,
       });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: ctl.floors, meshes: read.parts.length });
@@ -693,7 +691,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const allCounts = info.counts.get('') || new Map();
   const keys = useMemo(() => keyRows(kindsHere.filter((k) => !ownList(k) && (!tradeOf(k) || show.has(tradeOf(k)))), info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide, ownList, show]);
   const noneHere = lvl == null || !info.rich ? '' : [tradesMissing(info.trades, here, show), onlyUp(kindsHere, show)].filter(Boolean).join(' ');
-  const overhead = info.rich ? [['pipes', 'pipe run', 'sideways pipes'], ['sprinkler', 'sprinkler run', 'sprinkler pipes'], ['ducts', 'duct run', 'ducts'], ['electric', 'conduit run', 'electric pipes']].filter(([k, kind]) => kindsHere.includes(kind) && show.has(k)).map(([, , w]) => w) : [];
+  const overhead = info.rich ? [['pipes', 'pipe run', 'sideways pipes'], ['sprinkler', 'sprinkler run', 'sprinkler pipes'], ['ducts', 'duct run', 'ducts'], ['electric', 'conduit run', 'electric pipes']].filter(([k, kind]) => kindsHere.includes(kind) && show.has(k) && info.assumed.has(`${lvl == null ? '' : lvl}|${kind}`)).map(([, , w]) => w) : [];
   // Never folded away, under the picture on every floor: what may be missing from it, and that a wall's height is only drawn, not read.
   const underNow = lvl == null ? null : planOf(plans, lvl);
   const planHere = !!underNow && herePlan.includes(underNow.url);

@@ -269,9 +269,10 @@ export function notDrawnLines(notDrawn) {
     if (same) { same.at.push(at[1]); same.sheets.push(...sheets); } else rows.push({ what, why, at: [at[1]], like, sheets });
   }
   return rows.map((r) => {
-    if (/^electric\b/i.test(r.what)) return `Electric: ${r.why}.`;
+    if (/^electric$/i.test(r.what)) return `Electric: ${r.why}.`;
+    const head = r.what.replace(/ that .*$/, '');
     const why = r.at.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
-    return `${r.what} ${/s$/i.test(r.what) ? 'are' : 'is'} not drawn${r.at.length ? ` ${places(r.at)}` : ''}: ${why}.`;
+    return `${r.what} ${/s$/i.test(head) || / and /.test(head) ? 'are' : 'is'} not drawn${r.at.length ? ` ${places(r.at)}` : ''}: ${why}.`;
   });
 }
 
@@ -439,7 +440,7 @@ export function tapSentence(ex, name, inches, { noWindows = false } = {}) {
   }
   if (kind === 'beam' && !speaks(x) && x.z_top_ft != null && x.z_bottom_ft != null) {
     const deep = /^\s*(\d+(?:[ .\/-]\d+)*)\s*in deep/.exec(String(x.height_status || ''));
-    const size = deep ? `${deep[1]} inches deep, as the beam list prints it.` : "The drawings don't print its size here.";
+    const size = deep ? `${deep[1]} inches deep, as the beam list prints it.` : 'No size was read for it here.';
     return `Beam${x.tag ? ` ${x.tag}` : ''}${where}. ${size} It hangs under the floor it holds up.${unconfirmed}${tail}`;
   }
   if (speaks(x)) return `${lineSentence(x, where)}${tail}`;

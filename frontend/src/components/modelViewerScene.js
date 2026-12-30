@@ -15,7 +15,7 @@ import { SLAB_SEEN, apartmentName, boxCorners, fitAspect, fitDistance, fitFrame,
 import { arrivingStairs } from './modelViewerStairWords';
 import { boundsOf } from './modelViewerFile';
 import { mergeParts, pickPart, roundLine } from './modelViewerMerge';
-import { RUNS, TRADES, hangs, offFloor, systemOf, tradeOf } from './modelViewerTrades';
+import { RUNS, TRADES, hangs, heightProven, offFloor, systemOf, tradeOf } from './modelViewerTrades';
 import { bestTags, keepTags, floorNames, namesRoom, namesSide, noteFree, namesTurn, stairPlaces, stairsTag } from './modelViewerLabels';
 import { shortFloor } from './modelViewerGuide';
 import { strayParts } from './modelViewerBulk';
@@ -1391,6 +1391,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     kinds: hexKinds, swatches: topKinds,
     arrive: arrivingStairs(stairList),
     strays: [...farAway].filter((pt, i, all) => all.findIndex((q) => String(q.extras.id).replace(/@[^@+]*$/, '') === String(pt.extras.id).replace(/@[^@+]*$/, '')) === i).map((pt) => ({ kind: pt.legendKind, level: pt.lvl })),
+    /** The kinds of line whose height is assumed, as 'floor|kind', and '|kind' for the whole building. */
+    assumed: new Set(parts.filter((pt) => RUNS.has(pt.trade) && !heightProven(pt.extras)).flatMap((pt) => [`${pt.lvl}|${pt.legendKind}`, `|${pt.legendKind}`])),
     heightsOpen: parts.some((pt) => pt.extras.height_confirmed === false && pt.extras.z_top_ft != null && drawnStyle(pt)),
     flat: [...new Set(parts.filter((pt) => pt.style === 'other' && pt.flat).map((pt) => pt.legendKind))],
     rich, trades, tradesAt, systemsAt,

@@ -417,8 +417,9 @@ export function longestView(world, f, x, z, ways = 36) {
 }
 
 /**
- * WHERE A WALK BEGINS on a floor: a free spot in its biggest connected part, with room round it and the longest view. The same every
- * time. Null when nobody can stand on this floor.
+ * WHERE A WALK BEGINS on a floor: a free spot in its biggest connected part, with room round it and the longest view. Where pipes or
+ * ducts that are on show run overhead: where the most of them are seen, looking along them. The same every time. Null when nobody can
+ * stand on this floor.
  */
 export const startOn = (world, i) => drain(startSteps(world, i));
 export const startSteps = (world, i) => once(world.jobs, `start ${i}`, () => start(world, i));
@@ -427,6 +428,8 @@ function* start(world, i) {
   if (!f.main) return null;
   const list = [];
   for (let k = 0; k < f.free.length; k++) if (f.patch[k] === f.main) list.push(k);
+  const under = yield* underRuns(world, f, list);
+  if (under) return under;
   let best = null; let score = -Infinity;
   const inside = yield* daySteps(world, i);
   const every = Math.max(1, Math.floor(list.length / 420));
@@ -453,6 +456,78 @@ function* start(world, i) {
     if (s > score) { score = s; best = { x, z, yaw: v.yaw, far: v.far }; }
   }
   if (!best) { const k = list[0]; best = { x: xOf(g, k), z: zOf(g, k), yaw: 0, far: 0 }; }
+  return best;
+}
+
+const RUN_STEP = 1.5;                 // feet between two dots along a line
+/** The lines that run sideways over a floor as dots [x, z, ux, uz, ...]: where, and which way the line goes there. Only what is not inside a wall. */
+export function runDots(world, i, shut) {
+  const g = world.grid; const out = []; const seen = new Set();
+  world.over[i].forEach((p, n) => {
+    if (!/ run$/.test(p.legendKind)) return;
+    const from = (p.from || 0) * 3; const to = p.to == null ? p.idx.length : p.to * 3;
+    for (let k = from; k < to; k += 3) {
+      let len = 0; let ax = 0; let az = 0; let ux = 0; let uz = 0;
+      for (let e = 0; e < 3; e++) {
+        const a = p.idx[k + e] * 3; const b = p.idx[k + ((e + 1) % 3)] * 3; const dx = p.pos[b] - p.pos[a]; const dz = p.pos[b + 2] - p.pos[a + 2]; const l = Math.hypot(dx, dz);
+        if (l > len) { len = l; ax = p.pos[a]; az = p.pos[a + 2]; ux = dx / l; uz = dz / l; }
+      }
+      if (len < 1) continue;
+      for (let d = Math.min(len, RUN_STEP) / 2; d < len; d += RUN_STEP) {
+        const x = ax + ux * d; const z = az + uz * d;
+        const key = `${n}|${Math.round(x / RUN_STEP)}|${Math.round(z / RUN_STEP)}`;
+        if (seen.has(key) || x < g.x0 || z < g.z0 || x > g.x0 + (g.w - 1) * g.c || z > g.z0 + (g.h - 1) * g.c || shut[cellAt(g, x, z)]) continue;
+        seen.add(key); out.push(x, z, ux, uz);
+      }
+    }
+  });
+  return out;
+}
+const RUN_NEAR = 4; const RUN_FAR = 34;      // feet: a line nearer than this is over the picture, one farther off is too small to count
+/** Of `list`, the spot and the way to look with the most of the lines overhead in the picture; null when there are next to none. */
+function* underRuns(world, f, list) {
+  if (!world.over[f.i].some((p) => / run$/.test(p.legendKind))) return null;
+  const g = world.grid; const shut = shutOf(world, f); const dots = runDots(world, f.i, shut);
+  // what stands upright on this floor and comes down to the eyes or lower: right before them it would hide all the rest
+  const posts = world.over[f.i].filter((p) => !/ run$|^beam$|^header$/.test(p.legendKind) && p.box.min.y < f.base + EYE_FT + 1.5)
+    .map((p) => ({ x: (p.box.min.x + p.box.max.x) / 2, z: (p.box.min.z + p.box.max.z) / 2, r: Math.max(p.box.max.x - p.box.min.x, p.box.max.z - p.box.min.z) / 2 }));
+  yield;
+  let best = null; let score = -Infinity; const WAYS = 24; const every = Math.max(1, Math.floor(list.length / 420)); let looked = 0;
+  for (let n = Math.floor(every / 2); n < list.length; n += every) {
+    const k = list[n]; const x = xOf(g, k); const z = zOf(g, k); const room = Math.min(f.far[k], 2.6);
+    if (room < 1.4 && best) continue;
+    if (++looked % 12 === 0) yield;
+    const sum = new Float64Array(WAYS);
+    const by = posts.filter((p) => Math.hypot(p.x - x, p.z - z) - p.r < 9 && !shut[cellAt(g, p.x, p.z)]);
+    if (by.some((p) => Math.hypot(p.x - x, p.z - z) - p.r < 2)) continue;
+    for (let q = 0; q < dots.length; q += 4) {
+      const dx = dots[q] - x; const dz = dots[q + 1] - z; const d = Math.hypot(dx, dz);
+      if (d < RUN_NEAR || d > RUN_FAR) continue;
+      let open = true;
+      for (let s = g.c; s < d && open; s += g.c) if (shut[cellAt(g, x + (dx * s) / d, z + (dz * s) / d)]) open = false;
+      if (!open) continue;
+      for (let w = 0; w < WAYS; w++) {
+        const a = (w / WAYS) * Math.PI * 2; const vx = -Math.sin(a); const vz = -Math.cos(a); const mid = (dx * vx + dz * vz) / d;
+        if (mid < 0.77) continue;                                          // out of the picture
+        const along = Math.abs(dots[q + 2] * vx + dots[q + 3] * vz);
+        sum[w] += (mid > 0.93 ? 1 : 0.4) * Math.min(1, 10 / d) * (0.35 + 0.65 * along * along);
+      }
+    }
+    for (let w = 0; w < WAYS; w++) {
+      if (sum[w] < 5) continue;
+      const a = (w / WAYS) * Math.PI * 2; let mid = 16;
+      for (let e = -2; e <= 2; e++) mid = Math.min(mid, seesFar(world, f, x, z, -Math.sin(a + e * 0.14), -Math.cos(a + e * 0.14), 16));
+      const far = seesFar(world, f, x, z, -Math.sin(a), -Math.cos(a), 40);
+      if (far < 6) continue;                                               // with the nose at a wall
+      let hid = 0;
+      for (const p of by) {
+        const dx = p.x - x; const dz = p.z - z; const d = Math.hypot(dx, dz);
+        if ((dx * -Math.sin(a) + dz * -Math.cos(a)) / d > 0.8) hid += (9 - d + p.r) * 2.5;
+      }
+      const s = sum[w] + mid + far * 0.25 + room * 3 - hid;
+      if (s > score) { score = s; best = { x, z, yaw: a, far }; }
+    }
+  }
   return best;
 }
 
@@ -528,12 +603,19 @@ export const lengthOf = (pts) => { let n = 0; for (let k = 2; k < pts.length; k 
 
 // ── names ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The walls of a floor with those over its doors: a room ends there, and what runs under the ceiling is not seen past it. */
+function shutOf(world, f) {
+  if (!f.shut) {
+    f.shut = new Uint8Array(f.solid);
+    for (const q of world.own[f.i]) if (q.over) for (const s of shapesOf(q)) markTriangles(world.grid, s.tris, f.shut);
+  }
+  return f.shut;
+}
 /** The printed name of where a person stands: the nearest one that can be seen from there with no wall and no door between. '' when none can. */
 export function nameHere(world, f, x, z) {
   const g = world.grid;
-  if (!f.shut) {
-    f.shut = new Uint8Array(f.solid);
-    for (const q of world.own[f.i]) if (q.over) for (const s of shapesOf(q)) markTriangles(g, s.tris, f.shut);      // the wall over a door: a room ends there
+  const shut = shutOf(world, f);
+  if (!f.names) {
     f.names = world.names.filter((n) => n.level === world.storeys[f.i].level);
   }
   let best = ''; let bd = 14 * 14;
@@ -541,7 +623,7 @@ export function nameHere(world, f, x, z) {
     const d = (n.x - x) * (n.x - x) + (n.z - z) * (n.z - z);
     if (d >= bd) continue;
     const len = Math.sqrt(d); const steps = Math.ceil(len / (g.c * 0.7)); let seen = true;
-    for (let k = 1; k < steps && seen; k++) if (f.shut[cellAt(g, x + ((n.x - x) * k) / steps, z + ((n.z - z) * k) / steps)]) seen = false;
+    for (let k = 1; k < steps && seen; k++) if (shut[cellAt(g, x + ((n.x - x) * k) / steps, z + ((n.z - z) * k) / steps)]) seen = false;
     if (seen) { bd = d; best = n.text; }
   }
   return best;

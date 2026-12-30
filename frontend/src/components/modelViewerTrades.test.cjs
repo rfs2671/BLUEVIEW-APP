@@ -63,27 +63,31 @@ const rows = T.systemRows(['pipes|', 'ducts|supply air', 'pipes|hot water', 'pip
 ok(rows.map((r) => r.label).join() === 'Cold water,Hot water,Pipes, system not read' && T.systemRows(null, null).length === 0, 'the colour list has only what is on this floor, of the trades that are on, in the trade\'s order');
 
 // ── the words ──
-const pipe = { kind: 'pipe run', system: 'hot water', size: '2"', size_said: true, level: 'FLOOR_3', sheet: 'A-103.00', read_sheet: 'P-103.00', height_said: "Drawn near the ceiling. The drawings don't print its height." };
+const pipe = { kind: 'pipe run', system: 'hot water', size: '2"', size_said: true, level: 'FLOOR_3', sheet: 'A-103.00', read_sheet: 'P-103.00', height_status: 'as high as it can go - height not confirmed', height_said: "Drawn as high as it can go under the slab. The drawings don't print its height." };
 const say = (x) => W.tapSentence(x, '', (n) => `${n} in`);
-ok(say(pipe) === 'Hot water pipe, 3rd floor. Size 2", as the drawings print it. Drawn near the ceiling. The drawings don\'t print its height. Read from drawing P-103.00 and placed on the floor plan, drawing A-103.00.', `a tapped pipe: ${say(pipe)}`);
-ok(/^Pipe, 3rd floor\. What runs in it was not read\. The drawings don't print its size here\. It is drawn as a plain line\./.test(say({ ...pipe, system: null, size: null, size_said: false })), 'nothing read: said, and that the line is a plain one');
+ok(say(pipe) === 'Hot water pipe, 3rd floor. Size 2", as the drawings print it. Its height is assumed: as high as it can go under the slab. Read from drawing P-103.00 and placed on the floor plan, drawing A-103.00.', `a tapped pipe: ${say(pipe)}`);
+ok(/^Pipe, 3rd floor\. What runs in it was not read\. No size was read for it here\. It is drawn as a plain line\./.test(say({ ...pipe, system: null, size: null, size_said: false })), 'nothing read: said, and that the line is a plain one');
 ok(/Size/.test(say(pipe)) && !/Size 2/.test(say({ ...pipe, size_said: false })), 'a size that is not printed for this very run is never given as its size');
 ok(/^Pipe going up, 3rd floor\. One of a row of pipes: cold water and vent\. /.test(say({ kind: 'plumbing stack', system: null, system_note: 'One of a row of pipes: cold water and vent.', size: null, height_said: 'x', level: 'FLOOR_3' })), 'the drawing\'s own word on a row of pipes is passed on');
 ok(/^Supply air duct, 3rd floor\. Size 12x8/.test(say({ ...pipe, kind: 'duct run', system: 'supply air', size: '12x8' })) && /^Sprinkler pipe, /.test(say({ ...pipe, kind: 'sprinkler run', system: 'sprinkler' })) && /^Standpipe going up/.test(say({ ...pipe, kind: 'sprinkler riser', system: 'standpipe' })), 'a duct, a sprinkler pipe and a standpipe by their names');
 ok(/^Floor slab, 3rd floor\. Drawn thin: nobody/.test(say({ kind: 'floor slab', level: 'FLOOR_3', size: null, height_said: 'Drawn thin: nobody has confirmed how thick this slab is.' })), 'a slab says what is known of its thickness');
 const beam = { kind: 'beam', level: 'FLOOR_3', tag: 'B2', z_bottom_ft: 1, z_top_ft: 2, height_confirmed: false, height_status: '24 in deep as the beam schedule prints it, hung from the line of the floor it carries - height not confirmed' };
-ok(/^Beam B2, 3rd floor\. 24 inches deep, as the beam list prints it\. It hangs under the floor it holds up\./.test(say(beam)) && /don't print its size here/.test(say({ ...beam, height_status: 'x' })), 'a beam gives the depth the beam list prints, or says none is');
+ok(/^Beam B2, 3rd floor\. 24 inches deep, as the beam list prints it\. It hangs under the floor it holds up\./.test(say(beam)) && /No size was read for it here/.test(say({ ...beam, height_status: 'x' })), 'a beam gives the depth the beam list prints, or says none is');
 ok(say({ kind: 'plumbing stack', level: 'FLOOR_3', z_top_ft: 9, height_confirmed: false }) === 'Pipe going up through floors, 3rd floor. Its height is not confirmed.' || !/size/i.test(say({ kind: 'plumbing stack', level: 'FLOOR_3', z_top_ft: 9 })), 'a pipe of an older file says no more than that file knows');
-const drain = { ...pipe, system: 'sanitary', height_said: "Drawn as high as it can go under the slab. The drawings don't print its height." };
-ok(/under the slab\. The drawings don't print its height\. Falls 1\/4 in per foot toward the riser\. /.test(say({ ...drain, pitch: 0.25 })) && !/Falls/.test(say(drain)), 'a drain says how it falls when the file gives its slope, and nothing when it does not');
+const drain = { ...pipe, system: 'sanitary' };
+ok(/under the slab\. Falls 1\/4 in per foot toward the riser\. /.test(say({ ...drain, pitch: 0.25 })) && !/Falls/.test(say(drain)), 'a drain says how it falls when the file gives its slope, and nothing when it does not');
 ok(['1/4 in per ft', 0.25, '0.25', { in_per_ft: 0.25, from: 'x' }].every((q) => T.fallWords(q) === 'Falls 1/4 in per foot toward the riser.') && T.fallWords(0.125) === 'Falls 1/8 in per foot toward the riser.' && [0, null, '', 'level'].every((q) => T.fallWords(q) === ''), 'a slope as a number or in words reads the same; level is not a slope');
 ok(/^Electric pipe, 3rd floor\./.test(say({ ...pipe, kind: 'conduit run', system: 'electric' })) && /^Electric pipe going up/.test(say({ ...pipe, kind: 'electric riser', system: 'electric' })), 'an electric pipe by its name');
-ok(W.notDrawnLines([{ kind: 'conduit run', what: 'Electric lines and electric pipes that go up', why: 'no electrical drawing in this set', levels: [] }])[0] === 'Electric: no electrical drawing in this set.', 'a set with no electrical drawing says so');
+ok(W.notDrawnLines([{ kind: 'conduit run', what: 'Electric lines and electric pipes that go up', why: 'no electrical drawing in this set', levels: [] }])[0] === 'Electric lines and electric pipes that go up are not drawn: no electrical drawing in this set.', 'why no electric is drawn is told in the server\'s own words');
+const falling = say({ ...drain, height_said: `${drain.height_said} It falls 1/4 in per foot toward its riser.`, pitch: { in_per_ft: 0.25 } });
+ok(/Its height is assumed: as high as it can go under the slab\. It falls 1\/4 in per foot toward its riser\. Read/.test(falling) && !/don't print/.test(falling), 'what the file says of the fall stays, once');
+ok(/Drawn at 9 ft, as the drawing prints it\./.test(say({ ...pipe, height_status: 'printed on the drawing', height_said: 'Drawn at 9 ft, as the drawing prints it.' })) && !/assumed/.test(say({ ...pipe, height_status: 'printed on the drawing', height_said: 'Drawn at 9 ft, as the drawing prints it.' })), 'a height that is proven is never called assumed');
+ok(/Where it starts and ends was not read\./.test(say({ kind: 'plumbing stack', system: 'vent', level: 'FLOOR_3', height_status: 'x - height not confirmed', height_said: "Drawn from this floor to the next one. The drawings don't print where it starts and ends." })), 'nor does a pipe that goes up blame the drawings');
 ok(T.tradesMissing(['rooms', 'pipes', 'ducts'], new Set(['rooms', 'pipes']), new Set(['pipes', 'ducts'])) === 'No ducts are drawn on this floor.' && T.tradesMissing(['pipes', 'ducts'], new Set(['pipes']), new Set(['pipes'])) === '', 'a floor with none of a trade says so, and only of a trade that is on');
 const page = require('fs').readFileSync(require('path').join(__dirname, 'ModelViewer.web.jsx'), 'utf8');
 ok((page.match(/floorPicker\}\s*\{(?:beside \? null : )?noneView\}/g) || []).length === 2 && !/noneHere \?/.test(page.split('const tradeView')[1].split('const noneView')[0]), 'the words about a floor stand under the floor buttons, never over them (they would move as one is pressed)');
 ok(T.onlyUp(['plumbing stack', 'duct riser']) === 'Only the pipes and ducts that go up through the floors are drawn here, not the ones that run sideways.' && T.onlyUp(['plumbing stack', 'pipe run']) === '' && !/ducts/.test(T.onlyUp(['plumbing stack', 'duct riser'], new Set(['pipes']))), 'a floor with only the lines that go up says so, for the trades that are on');
-ok(G.overheadLine(['ducts']) === "Ducts are drawn as high as they can go under the slab. The drawings don't print how high they are." && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
+ok(G.overheadLine(['ducts']) === 'Ducts are drawn as high as they can go under the slab: their height is assumed.' && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
 const why = (s) => `no pipe that runs sideways could be read on ${s}; the rest is drawn`;
 const nd = W.notDrawnLines([{ kind: 'pipe run', what: 'Sideways pipes on the 2nd floor', why: why('P-302.00') }, { kind: 'pipe run', what: 'Sideways pipes on floors 5 to 6', why: why('P-305.00') }, { kind: 'pipe run', what: 'Sideways pipes in the cellar', why: 'no height was read' }]);
 ok(nd.length === 2 && nd[0] === `Sideways pipes are not drawn on the 2nd floor and floors 5 to 6: ${why('P-302.00 and P-305.00')}.` && nd[1] === 'Sideways pipes are not drawn in the cellar: no height was read.', `one reason on many floors is one line: ${nd[0]}`);
@@ -118,9 +122,27 @@ const o = H.overShapes(full, 0); const tops = (t) => Math.max(...o.tint.map((v, 
 ok(o.tint.length * 3 === o.pos.length && tops(0) < 10 - N.SLAB_FT && Math.abs(tops(7) - 10) < 1e-6, 'all of a floor is one list; what runs under the ceiling is let down to be seen, what goes up through it is not');
 const u = H.overShapes(full, 1);
 ok(Math.abs(Math.max(...u.pos.filter((_, i) => i % 3 === 1)) - 9.8) < 1e-6, 'a beam stays under the floor that it holds up');
+// where it begins: under the lines, looking along them, and only for lines that are on show
+{
+const flat = (x0, x1, z0, z1) => [cube(x0, x1, 0, 10, z0, z1)].map((g) => part('wall', 'wall', 'FLOOR_1', g));
+const hall = [...house, ...flat(0, 40, 22, 22.5)];                       // a long hall, 7 ft wide, beside a room four times as big
+const pipes = [0, 1, 2].map((n) => part('other', 'pipe run', 'FLOOR_1', cube(2, 38, 9, 9.2, 24.5 + n, 24.7 + n), { tint: 1 }));
+const door = (z) => [...house, ...flat(0, 18, 22, 22.5), ...flat(22, 40, 22, 22.5), ...z];
+const at = N.startOn(N.makeWorld(door(pipes), levels), 0); const usual = N.startOn(N.makeWorld(door([]), levels), 0);
+ok(at.z > 22.5 && Math.abs(Math.sin(at.yaw)) > 0.95 && usual.z < 22, `a walk begins where the most pipes are overhead, looking along them (${at.x.toFixed(1)}, ${at.z.toFixed(1)}, ${at.yaw.toFixed(2)}; without them ${usual.x.toFixed(1)}, ${usual.z.toFixed(1)})`);
+const w1 = N.makeWorld(door(pipes), levels); ok(N.clear(w1, N.floorAt(w1, 0), at.x, at.z), 'and there is room to stand there');
+const post = part('other', 'plumbing stack', 'FLOOR_1', cube(at.x - Math.sin(at.yaw) * 3 - 0.2, at.x - Math.sin(at.yaw) * 3 + 0.2, 0, 10, at.z - 0.2, at.z + 0.2), { tint: 2 });
+const past = N.startOn(N.makeWorld(door([...pipes, post]), levels), 0); const px = (post.box.min.x + post.box.max.x) / 2 - past.x; const pz = (post.box.min.z + post.box.max.z) / 2 - past.z;
+ok(past.z > 22.5 && (Math.hypot(px, pz) > 7 || (px * -Math.sin(past.yaw) + pz * -Math.cos(past.yaw)) / Math.hypot(px, pz) < 0.8), 'and never with a pipe that goes up right before the eyes');
+const off = N.startOn(N.makeWorld(door(pipes.map((p) => ({ ...p, tint: null }))), levels), 0);
+ok(JSON.stringify(off) === JSON.stringify(usual), 'with the pipes put out the walk begins where it always did');
+const shutIn = N.startOn(N.makeWorld([...hall, ...pipes], levels), 0);
+ok(shutIn.z < 22 && Math.hypot(shutIn.x - usual.x, shutIn.z - usual.z) < 41, 'pipes behind a wall nobody can walk through or see past do not move it there');
+}
 
 // ── the screen ──
 const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
+ok(!/Electric is not|noElectric/.test(WEB), 'the screen adds no words of its own on electric');
 ok(/<TradeButtons trades=\{info\.trades\}/.test(WEB) && /setTrades\(\[\.\.\.on\]\)/.test(WEB) && /systemRows\(info\.systemsAt/.test(WEB) && /tint: tintOf\(pt\)/.test(SCENE), 'the buttons, the colour list and the walk are on the screen');
 ok(/const ends = pt\.hangs \? 2 : pt\.trade === 'rooms' \? 0 : 1;/.test(SCENE), 'only what makes rooms goes flat with the Rooms button: the upright pipes of an older file stay');
 console.log(`\n${pass} passed, ${fail} failed`);
