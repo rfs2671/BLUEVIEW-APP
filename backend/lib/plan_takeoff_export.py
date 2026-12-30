@@ -187,6 +187,8 @@ UNASKED_CHECK = "at least this many: places on the drawings that may be this tag
 
 #: nothing waits for an answer: the outline the tags are drawn in was not learned, so nothing looked for a tag the reading missed
 UNLOOKED_CHECK = "at least this many: the app could not check for tags it missed on this sheet"
+#: its tags were read from a picture of the plan (lib.plan_tag_ocr), and that is why
+IN_PICTURE_CHECK = "at least this many: the plan is a picture, and not all of its door and window tags could be read"
 UNLOOKED_SET_CHECK = "at least this many: the app could not check for tags it missed on the plans"
 
 
@@ -196,6 +198,8 @@ def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
     doubt = next((d for p in px for d in p.get("doubt_any" if whole else "doubt") or []), None)
     if doubt:
         return "at least this many" + doubt
+    if not whole and any(p.get("count_basis") == "tag_symbol_ocr" and (p.get("unlooked") or not p.get("open")) for p in px):
+        return IN_PICTURE_CHECK
     if any(p.get("unlooked_any" if whole else "unlooked") for p in px) and not any(
             p.get("open_any" if whole else "open") and not p.get("unlooked_any" if whole else "unlooked") for p in px):
         return UNLOOKED_SET_CHECK if whole else UNLOOKED_CHECK
@@ -1270,6 +1274,7 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         sib = [n for n, f in sorted(book.families.items())
                if any(x.rstrip("0123456789") == letters for x in f.tags)] if book else []
         from lib import plan_openings as _popen
+        sib = sib or sorted({str(h["family"]) for h in items_of[(t, tag)] if h.get(_popen.FOUND_BY_SHAPE) and h.get("family")})
         kinds = {_popen.schedule_kind(n) or "" for n in sib}
         kind = kinds.pop() if len(kinds) == 1 and "" not in kinds else "door or window"
         item = sib[0] if len(sib) == 1 else "DOOR SCHEDULE" if kind == "door" else "Door and window tags"
@@ -1285,6 +1290,13 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
                 DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
                 f"{shown} is drawn on the plans (sheets {sh}), and the {written['written_in']} lists it only together with others "
                 f"(\"{written.get('written_as')}\"), so it is not counted"))
+            continue
+        row = next((h for h in items_of.get((t, tag), []) if h.get("row_not_read")), None)
+        if row:
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}), and a row of the {row['row_not_read']} on sheet {row['row_on']} that was "
+                f"not read may list it, so it is not counted"))
             continue
         # A SCHEDULE WHOSE MARKS COULD NOT BE READ may well list it: the app does not know, and says so
         unread = next((h["unread_schedule"] for h in items_of.get((t, tag), []) if h.get("unread_schedule")), None) or next((
