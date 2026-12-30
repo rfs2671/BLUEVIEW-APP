@@ -361,8 +361,9 @@ def test_a_plan_of_demolition_alone_is_never_drawn(title):
     assert not row["lines"] and DEMO in row["why_none"]
 
 
-def test_a_title_of_demolition_with_a_word_nobody_knows_is_not_drawn_and_claims_nothing():
-    row, = titled("1ST FLOOR REMOVAL AND REPLACEMENT PLAN")
+@pytest.mark.parametrize("title", ["1ST FLOOR REMOVAL AND REPLACEMENT PLAN", "1ST FLOOR SMOKE EXHAUST REMOVAL PLAN", "1ST FLOOR HVAC DEMOLITION PLAN - PHASE 2"])
+def test_a_title_of_demolition_that_may_be_of_new_work_is_not_drawn_and_claims_nothing(title):
+    row, = titled(title)
     assert not row["lines"] and DEMO not in row["why_none"] and "cannot tell" in row["why_none"]
 
 

@@ -1985,7 +1985,7 @@ def work_of(title: Any) -> Optional[str]:
         if not any(noun(c) and not _REMARK & set(re.findall(r"[A-Z]+", c)) for c in re.split(r"[()\[\],;:]|\s-+\s", left)):
             return "mixed"
         odd = [w for w in _unknown(_NOT_BUILT.sub(" ", left)) if w not in _REMARK and w not in ("BE", "ITEMS", "REMAIN") and not re.search(rf"^(?:EXIST(?:ING)?|EXST)$|{_DEMO.pattern}|{_GONE.pattern}", w)]
-        return "maybe demolition" if odd or not _DEMO.search(left) and re.search(f"\b(?:SMOKE|FUMES?)\b", left) else "demolition"
+        return "maybe demolition" if odd or not _DEMO.search(left) and re.search(r"\b(?:SMOKE|FUMES?)\b", left) else "demolition"
     if _ONE_OF_SOME.search(t):
         return "alternate"
     return "mixed" if _GONE.search(t) else other_work(t)
