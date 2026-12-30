@@ -50,7 +50,7 @@ export function foundWords(got) {
   }
   const also = got.also || [];
   const other = got.differs && !also.length;             // one answer, and it is another place: never the first thing to press
-  const drawn = got.drawings ? `The drawings say ${got.drawings}.` : '';
+  const drawn = !got.drawings ? '' : got.job ? `The drawings carry DOB job ${got.job}. The city has that job at ${got.drawings}.` : `The drawings say ${got.drawings}.`;
   const say = (words) => [words, drawn].filter(Boolean).join(' ');
   return {
     title: also.length ? 'Which place is it?' : other ? 'The city found a different place' : 'Is this the right place?',
@@ -69,5 +69,7 @@ export function foundWords(got) {
 
 /** The quiet line of the plan page, '' when there is nothing to say. */
 export function drawingsSay(d) {
-  return d && d.drawings && d.project ? `The drawings say ${d.drawings}. The project says ${d.project}.` : '';
+  if (!d || !d.drawings || !d.project) return '';
+  const drawn = d.job ? `The drawings carry DOB job ${d.job}. The city has that job at ${d.drawings}.` : `The drawings say ${d.drawings}.`;
+  return `${drawn} The project says ${d.project}.`;
 }
