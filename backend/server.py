@@ -1,6 +1,8 @@
 # Redeploy marker 2026-10-22: Railway builds of #826 to #843 failed on a Railway platform outage (infrastructure error).
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Query, Request, BackgroundTasks
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -1392,6 +1394,16 @@ app = FastAPI(
     docs_url="/docs" if _API_DOCS else None,
     redoc_url="/redoc" if _API_DOCS else None,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _not_as_asked(request: Request, exc: RequestValidationError):
+    """FastAPI's own 422, which sends back what was sent. NaN and Infinity cannot be written in an answer and made a 500 of it: then without what was sent."""
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except ValueError:
+        return JSONResponse(status_code=422, content={"detail": [{"type": e.get("type"), "loc": [str(v) for v in e.get("loc") or ()], "msg": e.get("msg")} for e in exc.errors()]})
+
 
 ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "").split(",") if os.environ.get("ALLOWED_ORIGINS") else [
     "https://levelog.com",
@@ -98826,7 +98838,7 @@ class SleeveRiserBody(BaseModel):
     """A riser that no drawing shows, put on the floor of the address (lib.plan_sleeve_added). trade: electric, fire_alarm, low_voltage, refrigerant or other
     (then `what` says it). size_in: one pipe's size in inches, null when it is to be confirmed. at: the place on the architect's plan in points; null leaves
     the riser where it is. shown: the mark of the plan the screen showed. first, last: the floors it goes through. only_here: move it on this floor alone.
-    seen: when the riser was last changed, as the screen had it."""
+    seen: when the riser was last changed, as the screen had it. turn: which save of a new riser this is on that screen (1, 2 ..), sent again when no answer came."""
     trade: str = Field(max_length=20)
     what: Optional[str] = Field(None, max_length=60)
     size_in: Optional[float] = None
@@ -98838,6 +98850,7 @@ class SleeveRiserBody(BaseModel):
     last: str = Field(max_length=40)
     only_here: bool = False
     seen: Optional[str] = Field(None, max_length=60)
+    turn: int = Field(0, ge=0, le=1000000)
 
 
 class SleeveRuleBody(BaseModel):
@@ -98879,17 +98892,29 @@ async def _sleeve_arch_rows(pid: str) -> tuple:
         return (), ()
 
 
-_ELECTRIC_TITLES = "ELECTRIC|LIGHTING|POWER|PANEL|FEEDER|SWITCHGEAR|LINE DIAGRAM"
+_ELECTRIC_TITLES = r"ELEC|LIGHTING|POWER|PANEL|FEEDER|SWITCHGEAR|SWITCHBOARD|(?:ONE|SINGLE)[- ]+LINE|LINE DIAGRAM|\bM\.?/?E\.?/?P"
 
 
 async def _sleeve_electric(pid: str) -> Optional[dict]:
-    """What the job's sheets of today show of electric (lib.plan_electric_sheets): power and riser sheets, and lighting plans, by number. None when they could not be looked at: then it is not said that there are none."""
+    """What the job's sheets of today show of electric (lib.plan_electric_sheets): power and riser sheets, and lighting plans, by number; and in "not_read" the files
+    and pages whose sheets are not known. None when they could not be looked at: then it is not said that there are none."""
     from lib import plan_electric_sheets as _es
     try:
-        live = await _live_plan_file_ids(pid)
-        rows = await db.document_page_index.find({"project_id": pid, **_current_page_filter(live), "$or": [{"sheet_number": {"$regex": r"^\s*E(?!N)", "$options": "i"}}, {"discipline": "EL"}, {"sheet_title": {"$regex": _ELECTRIC_TITLES, "$options": "i"}}]},
-                                                 {"sheet_number": 1, "sheet_title": 1, "discipline": 1, "raw_text": 1}).to_list(2000)
-        return _es.of_pages(rows)
+        live = await _live_plan_file_ids(pid, strict=True)
+        mine = {"project_id": pid, **_current_page_filter(live)}
+        rows = await db.document_page_index.find({**mine, "$or": [{"sheet_number": {"$regex": r"^\s*(?:E(?!N)|MEP)", "$options": "i"}}, {"discipline": "EL"}, {"sheet_title": {"$regex": _ELECTRIC_TITLES, "$options": "i"}}]},
+                                                 {"sheet_number": 1, "sheet_title": 1, "discipline": 1, "raw_text": 1}).to_list(5000)
+        # a page that stands in another file now is known there: every page the index has of the files in use is asked for
+        pages = await db.document_page_index.find({"project_id": pid, "file_id": {"$in": live}}, {"file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "superseded_by": 1}).to_list(50000)
+        gone = set(live)
+        bare = [p["_id"] for p in pages if not p.get("sheet_title") and str(p.get("superseded_by")) not in gone]
+        words = {r["_id"]: r.get("raw_text") for r in await db.document_page_index.find({"project_id": pid, "_id": {"$in": bare}}, {"raw_text": 1}).to_list(5000)} if bare else {}
+        files = [f for f in await _drawing_rows(pid) if str(f["_id"]) in gone]
+
+        def _look():                                     # a set's sheets have many pages of words: not between other people's requests
+            known = [dict(p, raw_text=words.get(p["_id"]), superseded_by=p.get("superseded_by") if str(p.get("superseded_by")) in gone else None) for p in pages]
+            return {**_es.of_pages(rows), "not_read": _es.not_read(files, known)}
+        return await asyncio.to_thread(_look)
     except Exception:
         logger.exception("the electrical sheets of %s could not be looked up; the sleeve drawing says that none was read", pid)
         return None
@@ -98931,9 +98956,13 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
 
             def _build():
                 from lib import plan_sleeve_walls as _aw
-                arch = _aw.of_pages(*arch_rows)
+                try:
+                    arch = _aw.of_pages(*arch_rows)
+                except Exception:                        # a wall that cannot be used takes no drawing with it: what stands on the walls says that it was not checked
+                    logger.exception("the architect's walls of %s could not be used for the sleeve drawing", pid)
+                    arch = {}
                 held = _slv.unpack(row["data"])
-                seen = {k: sorted({*v, *((held.get("electric_sheets") or {}).get(k) or ())}) for k, v in electric.items()} if electric is not None else None      # and what the reading itself saw
+                seen = electric if electric is not None else {**(held.get("electric_sheets") or {}), "looked": False}      # else what the reading itself saw
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), seen, arch, project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
                 shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
@@ -99142,7 +99171,7 @@ async def _sleeve_put_riser(project_id: str, floor: str, rid: str, body: SleeveR
         if new:
             if sum(r.get("set") == track for r in d.get("added") or ()) >= 400:
                 raise ValueError("This drawing has too many added risers")
-            d = _ad.with_added(d, track, rid, said, span, places, why, by, me, at)
+            d = _ad.with_added(d, track, rid, said, span, places, why, by, me, at, body.turn)
         else:
             now = _ad.record(d, track, rid)
             if now is not None and old is not None and now["at"] != old["at"] and now.get("by_id") != me:
@@ -99187,7 +99216,8 @@ async def get_sleeve_place_map(project_id: str, floor: str, set: Optional[str] =
 @api_router.post("/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}",
                  dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def add_sleeve_riser(project_id: str, floor: str, riser_id: str, body: SleeveRiserBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
-    """A person puts a riser that no drawing shows. `riser_id` is made by the screen: the same tap sent twice is one riser."""
+    """A person puts a riser that no drawing shows. `riser_id` is made by the screen: the same tap sent twice is one riser, and the same riser saved again with
+    something else in it, because no answer to the first save came, is what the person said last."""
     return await _sleeve_put_riser(project_id, floor, riser_id, body, set, current_user, True)
 
 

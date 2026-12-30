@@ -194,7 +194,7 @@ def placed(held: Dict[str, Any], docs: Sequence[dict], floor: str, at: Optional[
     w, h = page_of(by[floor])
     if not (0 <= at[0] <= w and 0 <= at[1] <= h):                # (NaN is on no plan)
         raise ValueError("That place is not on the plan")
-    places, why = carried(held, docs, floor, at, span)
+    places, why = carried(held, docs, floor, at, span, keep.get(floor) if at is keep.get(floor, {}).get("at") else None)
     if floor in keep and keep[floor]["at"] == places[floor]["at"]:
         places[floor] = keep[floor]
     places.update({f: p for f, p in keep.items() if f != floor})
@@ -206,14 +206,15 @@ def placed(held: Dict[str, Any], docs: Sequence[dict], floor: str, at: Optional[
 _BY_HAND = "put there by a person"
 
 
-def carried(held: Dict[str, Any], docs: Sequence[dict], floor: str, at: Sequence[float], span: Sequence[str]) -> Tuple[Dict[str, dict], Dict[str, str]]:
+def carried(held: Dict[str, Any], docs: Sequence[dict], floor: str, at: Sequence[float], span: Sequence[str], start: Optional[dict] = None) -> Tuple[Dict[str, dict], Dict[str, str]]:
     """({floor: its place}, {floor: why its place there is not known}) of a riser that a person put on `floor` and that goes through `span`. A place is carried
-    by the lines both plans name, or by the columns and pipes both draw; where the two ways do not agree it is not carried."""
+    by the lines both plans name, or by the columns and pipes both draw; where the two ways do not agree it is not carried. `start`: the place it has on `floor`
+    already, which may itself have been carried there: how far off that one may be goes on to the next floors."""
     from lib.plan_sleeve_ducts import _set_of
     S = _set_of(held)
     by = {str(d["floor"]["key"]): d for d in docs}
     at = [round(float(v), 2) for v in at]
-    out = {floor: dict(mark_of(by[floor], at), at=at, err_in=0.0, how=_BY_HAND)}
+    out = {floor: dict(start) if start else dict(mark_of(by[floor], at), at=at, err_in=0.0, how=_BY_HAND)}
     why: Dict[str, str] = {}
     i = list(span).index(floor)
     for way in (span[i + 1:], span[:i][::-1]):
@@ -296,12 +297,32 @@ def _through(said: Dict[str, Any], span: Sequence[str], places: Dict[str, dict],
     return {**said, "from": span[0], "to": span[-1], "floors": list(span), "places": places, "not_carried": why, "by": by, "by_id": by_id, "at": at}
 
 
-def with_added(doc: Optional[dict], track: str, rid: str, said: Dict[str, Any], span: Sequence[str], places: Dict[str, dict], why: Dict[str, str], by: str, by_id: str, at: str) -> Dict[str, Any]:
-    """The person's document with one more riser. The same tap sent twice (`rid`) is one riser. Its number was never given to another of this trade in this set."""
-    if record(doc, track, rid):
-        return dict(doc or {})
+def _same(old: dict, said: Dict[str, Any], span: Sequence[str], places: Dict[str, dict]) -> bool:
+    """Whether a riser is already what is said: the thing, its size, how many, its floors and its places."""
+    return all(old.get(k) == v for k, v in said.items()) and list(old["floors"]) == list(span) and {f: p["at"] for f, p in old["places"].items()} == {f: p["at"] for f, p in places.items()}
+
+
+def with_added(doc: Optional[dict], track: str, rid: str, said: Dict[str, Any], span: Sequence[str], places: Dict[str, dict], why: Dict[str, str], by: str, by_id: str, at: str, turn: int = 0) -> Dict[str, Any]:
+    """The person's document with one more riser. The same tap sent twice (`rid`) is one riser. Its number was never given to another of this trade in this set.
+
+    The same `rid` with something else in it: the answer to the first save never came, the person moved the hole and saved again. What he said last is kept, under the
+    same number, as a change of his. `turn`: which save of that screen this is, so that a first one that arrives last does not put the hole back. When the riser was
+    changed from anywhere else since, he has not seen that: nothing is written and he is told."""
+    from lib.plan_sleeve_store import TakenError
+    old = record(doc, track, rid)
+    if old:
+        name = f"{old['no']}, {old.get('what') or TRADES[old['trade']].one}"
+        if old.get("removed"):
+            raise TakenError(f"{name}, was taken out of the drawing since your first save. Look at the list, then add it again if you need it.")
+        if _same(old, said, span, places):
+            return dict(doc or {})
+        if old.get("by_id") != by_id or "turn" not in old and old.get("was") or turn < old.get("turn", 0):
+            raise TakenError(f"{name}, is in the drawing already and was changed since your screen showed it. Look at it in the list, then change it if you need to.")
+        if said["trade"] != old["trade"]:
+            raise TakenError(f"Your first save came through: {name}, is in the drawing already, and it stays what it is. Take it out if it is wrong, then add the other one.")
+        return with_change(doc, track, rid, said, span, places, why, by, by_id, at, turn=turn)
     no = TRADES[said["trade"]].mark + str(1 + max((_n(r["no"]) for r in (doc or {}).get("added") or () if r.get("set") == track and r["trade"] == said["trade"]), default=0))
-    return _put(doc, {"id": rid, "set": track, "no": no, **_through(said, span, places, why, by, by_id, at)}, "added", by, at)
+    return _put(doc, {"id": rid, "set": track, "no": no, **_through(said, span, places, why, by, by_id, at), **({"turn": turn} if turn else {})}, "added", by, at)
 
 
 def _taken(old: Optional[dict], seen: Any, by_id: str) -> None:
@@ -312,14 +333,14 @@ def _taken(old: Optional[dict], seen: Any, by_id: str) -> None:
         raise TakenError(f"{old.get('by') or 'Somebody else'} changed {old['no']} just before you. Look at it, then change it if you need to.")
 
 
-def with_change(doc: Optional[dict], track: str, rid: str, said: Dict[str, Any], span: Sequence[str], places: Dict[str, dict], why: Dict[str, str], by: str, by_id: str, at: str, seen: Any = None) -> Dict[str, Any]:
-    """The riser moved, sized again or sent through other floors: the same number, with what it was before on its record."""
+def with_change(doc: Optional[dict], track: str, rid: str, said: Dict[str, Any], span: Sequence[str], places: Dict[str, dict], why: Dict[str, str], by: str, by_id: str, at: str, seen: Any = None, turn: Optional[int] = None) -> Dict[str, Any]:
+    """The riser moved, sized again or sent through other floors: the same number, with what it was before on its record. `turn`: only from `with_added`."""
     old = record(doc, track, rid)
     _taken(old, seen, by_id)
     if said["trade"] != old["trade"]:
         raise ValueError(f"{old['no']} stays what it is. Take it out and add another one instead")
     was = {k: old.get(k) for k in ("what", "size_in", "count", "way", "from", "to", "floors", "places", "by", "at")}
-    return _put(doc, {**{k: v for k, v in old.items() if k != "printed"}, **_through(said, span, places, why, by, by_id, at), "was": [*(old.get("was") or ()), was][-KEEP:]}, "changed", by, at)
+    return _put(doc, {**{k: v for k, v in old.items() if k not in ("printed", "turn")}, **({} if turn is None else {"turn": turn}), **_through(said, span, places, why, by, by_id, at), "was": [*(old.get("was") or ()), was][-KEEP:]}, "changed", by, at)
 
 
 def with_removed(doc: Optional[dict], track: str, rid: str, by: str, by_id: str, at: str, seen: Any = None) -> Dict[str, Any]:
@@ -374,15 +395,17 @@ def add(docs: Sequence[dict], held: Dict[str, Any], person: Optional[dict] = Non
                 rows[f].append(_row(r, span, place, by[f]))
         if lost:
             again[span[0] if span else order[0]].append(dict(_said(r, span or [order[0]]), why=f"it was put through {_and([_the(f) for f in lost])} too, and the drawings have no such floor now", at_pt=None))
-    known = sheets if sheets is not None else held.get("electric_sheets")
+    known = sheets if sheets is not None else held.get("electric_sheets")      # {.., "not_read": [files and pages], "looked": False when today's sheets could not be asked}
     more = ES.of_pages([x for v in ((held.get("others") or {}).get("floors") or {}).values() for x in v if x.get("trade") == "electrical"])
     says = {k: sorted({*((known or {}).get(k) or ()), *more[k]}) for k in more}
-    status = "sheets" if says["sheets"] else "lighting" if says["lighting"] else "none" if known is not None else "not_looked"
+    says["not_read"] = list((known or {}).get("not_read") or ())
+    status = "sheets" if says["sheets"] else "lighting" if says["lighting"] else "not_read" if says["not_read"] else "none" if known is not None and known.get("looked", True) else "not_looked"
+    elsewhere = _elsewhere((person or {}).get("added_elsewhere") or {})
     asked, out = _rooms(docs, held.get("electric_rooms") or {}, person), []
     for f, d in zip(order, docs):
         rooms, ask = asked.get(f, ([], []))
         d = dict(d, added=rows[f], added_open=again[f], questions=list(d["questions"]) + ask)
-        d["electric"] = _electric(d, status, says, rooms)
+        d["electric"] = _electric(d, status, says, rooms, elsewhere)
         d["not_read"] = _notes(d)
         out.append(E.decided(d) if rows[f] else d)
     return out
@@ -541,21 +564,37 @@ def _listed(v: Sequence[str]) -> str:
     return f"{', '.join(v[:12])}{f' and {len(v) - 12} more' if len(v) > 12 else ''}"
 
 
+def _unread(v: Sequence[str], which: str) -> str:
+    return f"Some sheets were not read ({', '.join(v[:3])}{f' and {len(v) - 3} more files' if len(v) > 4 else f' and {v[3]}' if len(v) == 4 else ''}), so it is not known whether {which} shows the electric risers."
+
+
+#: how a set is called in the middle of a sentence
+SETS = {"filed": "filed", "post_co": "post-CO"}
+
+
+def _elsewhere(n: Dict[str, int]) -> str:
+    """The risers people put on the job's other sets of drawings: they are of those sets, and nobody shall look for them here in vain."""
+    return " ".join(f"{k} {'riser was' if k == 1 else 'risers were'} added on the {SETS.get(t, t.replace('_', ' '))} set and {'is' if k == 1 else 'are'} not shown here." for t, k in sorted(n.items()) if k)
+
+
 def seen_words(status: str, says: Dict[str, Sequence[str]]) -> str:
     """What is true of the set, in one sentence or two."""
     if status == "sheets":
         return f"This set has electrical drawings ({_listed(says['sheets'])}) and the app has not read them yet."
     if status == "lighting":
         n = len(says["lighting"])
-        return f"This set has {'a lighting plan' if n == 1 else 'lighting plans'} ({_listed(says['lighting'])}) but no drawing that shows the electric risers."
+        has = f"This set has {'a lighting plan' if n == 1 else 'lighting plans'} ({_listed(says['lighting'])})"
+        return f"{has}. {_unread(says['not_read'], 'another sheet')}" if says.get("not_read") else f"{has} but no drawing that shows the electric risers."
+    if status == "not_read":
+        return _unread(says["not_read"], "one of them")
     return "No electrical drawing is in this set." if status == "none" else "No drawing that shows the electric risers was read."
 
 
 NOT_IN = "ELECTRIC RISERS: NOT IN THIS DRAWING"
 
 
-def _electric(doc: dict, status: str, says: Dict[str, Sequence[str]], rooms: Sequence[dict]) -> Dict[str, Any]:
-    """{"status", "sheets", "lighting", "placed", "head", "text", "rooms"}: what every sheet says of the electric risers, in capitals and in sentences."""
+def _electric(doc: dict, status: str, says: Dict[str, Sequence[str]], rooms: Sequence[dict], elsewhere: str = "") -> Dict[str, Any]:
+    """{"status", "sheets", "lighting", "not_read", "placed", "elsewhere", "head", "text", "rooms"}: what every sheet says of the electric risers, in capitals and in sentences."""
     n = sum(1 for r in doc["added"] if r["trade"] == "electric")
     if n:
         head = f"ELECTRIC RISERS: {n} PLACED BY A PERSON, NOT TAKEN FROM A DRAWING"
@@ -568,7 +607,9 @@ def _electric(doc: dict, status: str, says: Dict[str, Sequence[str]], rooms: Seq
     yes = [r["text"] for r in rooms if r["answer"] == "yes"]
     if yes and not n:
         text += f" A person says that they go through \"{_and(yes)}\" here. Their holes still must be placed."
-    return {"status": status, "sheets": list(says["sheets"]), "lighting": list(says["lighting"]), "placed": n, "head": head, "text": text, "rooms": list(rooms)}
+    if elsewhere:
+        text += f" {elsewhere}"
+    return {"status": status, "sheets": list(says["sheets"]), "lighting": list(says["lighting"]), "not_read": list(says["not_read"]), "elsewhere": elsewhere, "placed": n, "head": head, "text": text, "rooms": list(rooms)}
 
 
 #: what the notes say of the trades that are not in the drawing: the old line, and the ones that stand in its place

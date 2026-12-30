@@ -266,9 +266,12 @@ export function fileErrorText(error) {
   if (c.state === 'unavailable') return 'This file could not be made. Read the drawings again, then try once more.';
   return c.state === 'failed' ? 'The file did not come. Try again.' : STATE_WORDS[c.state];
 }
+/** The save went out and nothing came back: it may have come through. Sent again, it is the same one (backend lib/plan_sleeve_added.py with_added). */
+export const NO_ANSWER = 'No answer came back, so we do not know if it was saved. Check your internet, then save again. It is saved only once.';
 export function saveErrorText(error) {
   const d = error && error.response && error.response.data && error.response.data.detail;
   if (error && error.response && [409, 422].includes(error.response.status) && typeof d === 'string') return d;
   const c = classifyFailure(error);
+  if (c.state === 'offline' || c.slow) return NO_ANSWER;
   return c.state === 'failed' || c.state === 'unavailable' ? 'It was not saved. Try again.' : STATE_WORDS[c.state];
 }
