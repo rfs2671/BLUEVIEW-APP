@@ -216,6 +216,105 @@ def test_the_two_lines_of_a_wall_or_a_tub_are_no_duct_even_beside_a_real_one():
 
 # ── the air it carries, and which figure is the width ───────────────────────
 
+def riser(x, y, tag, *notes, w=12.0, h=12.0):
+    """A duct through the slab as lib.plan_duct_marks reads one: `notes`: (way, width, depth)."""
+    return {"tag": tag, "at": [x, y], "shape": "rect", "w": w, "h": h, "d": None, "service": None, "lines": [f'{a}"X{b}" {way.upper()}' for way, a, b in notes],
+            "says": [{"floors": None, "way": way, "size": (a, b), "kind": "rect"} for way, a, b in notes]}
+
+
+def offset(one="KE 7-80", two="KE 7-120"):
+    """The sheet of `two_lines`, and a duct drawn as one thick line from the riser it comes up at to the riser it goes on in."""
+    p = two_lines()
+    p.word("12X8", 520, 200)
+    for x in (300, 700):
+        p.box(x, 400, 12, 12, cross=2)
+    p.pen((306, 400), (694, 400), 1.5)
+    return p, [riser(300, 400, one, ("down", 8, 6)), riser(700, 400, two, ("up", 8, 6))]
+
+
+@pytest.mark.parametrize("one, two, taken", [("KE 7-80", "KE 7-120", True), ("KE 7-80", "KE 8-80", False), ("KE 7", "KE 8", False), ("KE 7", "TE 7", False)])
+def test_a_line_between_two_risers_is_a_duct_when_both_are_the_same_riser_whatever_air_each_carries(one, two, taken):
+    p, marks = offset(one, two)
+    got = [q for q in RL.ducts(p, marks, None, K)["lines"] if q["pts"][0][1] == 400]
+    assert bool(got) == taken and all(q["size"] == "8x6" for q in got)
+
+
+def test_a_duct_that_runs_into_the_side_of_an_offset_is_taken():
+    p, marks = offset()
+    p.duct((500, 300), (500, 400), 6, ends=(True, False))
+    p.box(500, 293, 10, 12, cross=2)
+    got = [q for q in RL.ducts(p, marks, None, K)["lines"] if abs(q["pts"][0][0] - 500) < 1 and abs(q["pts"][-1][0] - 500) < 1]
+    assert len(got) == 1 and got[0]["width_pt"] == pytest.approx(9.0, abs=0.3)
+
+
+def test_two_lines_across_a_duct_are_no_duct_though_the_size_stands_in_them():
+    p = two_lines()
+    p.pen((394, 195), (394, 205), 0.7)                     # 8 inches apart, as the size in them says
+    p.pen((406, 195), (406, 205), 0.7)
+    p.word("12X8", 520, 200)
+    got = ducts(p)["lines"]
+    assert got and all(abs(y - 200) < 0.5 for q in got for _x, y in q["pts"])
+
+
+def test_a_small_box_between_two_ducts_does_not_take_the_side_of_one():
+    p = two_lines()
+    p.duct((200, 230), (600, 230), 6, ends=(False, False))
+    p.word("6X6", 300, 230)
+    p.word("12X8", 520, 200)
+    p.box(606, 230, 12, 11, cross=2)
+    p.pen((396, 218), (396, 225.5), 0.7)
+    p.pen((403, 218), (403, 225.5), 0.7)
+    p.pen((396, 218), (403, 218), 0.7)
+    got = ducts(p)["lines"]
+    assert long(q for q in got if abs(q["pts"][0][1] - 230) < 1) == pytest.approx(400, abs=20)
+    assert all(abs(y - 200) < 1 or abs(y - 230) < 1 for q in got for _x, y in q["pts"])
+
+
+def test_a_duct_broken_in_two_and_drawn_with_its_middle_line_is_one_duct_and_the_gap_is_none():
+    p = Page()
+    p.box(192, 200, 16, 18, cross=2)
+    p.box(608, 200, 16, 18, cross=2)
+    p.duct((200, 200), (230, 200), 12, ends=(False, True))
+    p.pen((200, 200), (230, 200), 0.7)
+    p.duct((242, 200), (600, 200), 12, ends=(True, False))
+    p.word("12X8", 400, 200)
+    p.duct((200, 230), (600, 230), 12, ends=(False, False))
+    p.box(192, 230, 16, 18, cross=2)
+    p.word("12X8", 400, 230)
+    got = ducts(p)["lines"]
+    assert len(got) == 2 and all(abs(a[1] - b[1]) < 0.5 and q["width_pt"] == pytest.approx(18, abs=0.3) for q in got for a, b in zip(q["pts"], q["pts"][1:]))
+    assert sorted(round(q["pts"][0][1]) for q in got) == [200, 230] and long(got) == pytest.approx(800, abs=30)
+
+
+def test_a_branch_ends_at_the_middle_of_the_duct_it_enters_not_past_it():
+    p = Page()
+    p.pen((400, 100), (400, 300), 0.7)                     # a 18 inch duct that goes on 10 inches wide, flush at its right side
+    p.pen((427, 100), (427, 420), 0.7)
+    p.pen((400, 300), (412, 312), 0.7)
+    p.pen((400, 300), (427, 300), 0.7)
+    p.pen((412, 312), (427, 312), 0.7)
+    p.pen((412, 312), (412, 420), 0.7)
+    p.duct((300, 288), (400, 288), 10, ends=(True, False))
+    p.box(413.5, 92, 27, 16, cross=2)
+    p.box(419.5, 428, 15, 16, cross=2)
+    p.box(292, 288, 16, 15, cross=2)
+    p.word("18X12", 413, 200)
+    p.word("10X10", 419, 370)
+    p.word("10X10", 350, 288)
+    got = ducts(p)["lines"]
+    branch = [q for q in got if min(x for x, _y in q["pts"]) < 310]
+    assert len(branch) == 1 and all(abs(y - 288) < 1 for _x, y in branch[0]["pts"]) and max(x for x, _y in branch[0]["pts"]) == pytest.approx(413.5, abs=1)
+
+
+def test_the_neck_of_a_register_whose_duct_is_read_is_not_counted_as_missed():
+    p = two_lines()
+    p.word("12X8", 520, 200)
+    p.pen((604, 196), (622, 196), 0.7)                     # drawn through the register, narrower than the duct
+    p.pen((604, 204), (622, 204), 0.7)
+    got = ducts(p)
+    assert got["lines"] and got["unread"] == []
+
+
 def test_the_air_is_named_only_from_the_legend():
     p = one_line()
     p.box(700, 200, 20, 18, cross=0)
@@ -255,6 +354,17 @@ def test_a_sprinkler_pipe_runs_to_its_heads_and_carries_the_size_printed_along_i
     assert all(q["size"] is None for q in got["lines"] if abs(q["pts"][0][0] - 700) < 1 and abs(q["pts"][-1][0] - 700) < 1)       # none is printed there
 
 
+def test_a_branch_drawn_on_for_a_bit_along_its_main_is_not_there_twice():
+    p = sprinklers()
+    p.pen((330, 300.5), (321, 300.5), 2.0)
+    p.pen((330, 300.5), (330, 360), 2.0)
+    p.ring(330, 364, 4.0)
+    p.ring(330, 364, 2.0)
+    got = pipes(p)["lines"]
+    flat = sum(abs(a[0] - b[0]) for q in got for a, b in zip(q["pts"], q["pts"][1:]))
+    assert flat == pytest.approx(600, abs=3) and any(max(y for _x, y in q["pts"]) > 355 for q in got)
+
+
 def test_dimensions_between_the_heads_are_no_pipe():
     p = sprinklers()
     for a, b in ((250, 400), (400, 550), (550, 700)):
@@ -283,7 +393,7 @@ def test_round_columns_without_a_pipe_are_no_sprinkler_plan():
 
 # ── what is stored ──────────────────────────────────────────────────────────
 
-SCALE, REG = {"a5": 1.5}, {"usable": True, "scale": 1.0, "dx": 10.0, "dy": -5.0}
+SCALE, REG = {"a5": 1.5}, {"usable": True, "rms_in": 0.2, "scale": 1.0, "dx": 10.0, "dy": -5.0}
 
 
 def sheet(pid="m5", floors=("5",), trade="mechanical", **k):
@@ -302,6 +412,9 @@ def test_a_row_is_on_the_architects_page_and_a_typical_sheet_names_each_floor():
     from lib.plan_stacks import to_arch
     want = {tuple(round(v, 2) for v in to_arch(x, y, REG)) for q in got["lines"] for x, y in q["pts"]}
     assert {tuple(p) for q in row["lines"] for p in q["pts"]} == want
+    assert row["registration"]["usable"] and row["registration"]["rms_in"] == 0.2
+    a, b, c, d, e, f = row["registration"]["matrix"]       # who shows the row can check the line-up it was placed with
+    assert {(round(a * x + c * y + e, 2), round(b * x + d * y + f, 2)) for q in got["lines"] for x, y in q["pts"]} == want
 
 
 def test_an_offset_that_a_typical_plan_notes_for_one_floor_stands_on_that_floor_only():

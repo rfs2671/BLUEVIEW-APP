@@ -849,7 +849,10 @@ def sprinkler(page: Any, marks: Sequence[dict] = (), ink: Optional[Ink] = None) 
     if len(good) > 1 and good[0][1] < HEAVIER * good[1][1]:
         return none("two kinds of line run to the sprinkler heads, and the sheet does not show which are the pipes")
     pen = good[0][2]
-    segs, fittings = _no_fittings(pens[pen])
+    segs = pens[pen]
+    whole = _Grid([(a, b) for a, b, _w in segs])           # a short end drawn along a longer pipe is that pipe
+    segs = [q for q in segs if not _lies_on(q[:2], _Longer(whole, math.dist(q[0], q[1])), 0.6)]
+    segs, fittings = _no_fittings(segs)
     fit = lambda s: any(math.dist((s["x"], s["y"]), f) <= 2 * s["r"] for f in fittings)              # noqa: E731
     kinds = [k for k in kinds if sum(map(fit, k)) < CROWDED * len(k)]                                # the round parts of valves
     heads = [s for k in kinds if _ends_on(segs, k) >= HEAD_SHARE * len(k) for s in k if not _crowded(ink, s) and not fit(s)]
@@ -879,7 +882,7 @@ def sprinkler(page: Any, marks: Sequence[dict] = (), ink: Optional[Ink] = None) 
                 continue
             only = _only_to(net, part, {n for n, k in net.knot_at.items() if k >= len(heads) and marks[k - len(heads)].get("service") == "standpipe"})
             lines += [dict(q, system="standpipe") for q in net.lines(only)] + [dict(q, system="sprinkler") for q in net.lines([k for k in part if k not in only])]
-    lines = [{"pts": q["pts"], "system": q["system"], "size": q["size"], "width_pt": None, "kind": "run"} for q in lines]
+    lines = [{"pts": q["pts"], "system": q["system"], "size": q["size"], "width_pt": None, "kind": "run"} for q in _apart(lines)]
     shown = _Grid([e for q in lines for e in zip(q["pts"], q["pts"][1:])])
     return {"lines": lines, "heads": [{"x": s["x"], "y": s["y"]} for i, s in enumerate(heads) if i not in no_head and shown.near((s["x"], s["y"]), 2.2 * s["r"])],
             "unread": unread, "why": None if lines else "no pipe on this sheet could be proven"}
@@ -1051,18 +1054,43 @@ def _size_said(said: dict) -> Optional[str]:
     return f"{v[0]:g}x{v[1]:g}" if said.get("kind") == "rect" and len(v) == 2 else f'{v[0]:g}"Ø' if said.get("kind") == "round" and len(v) == 1 else None
 
 
-def _between_risers(ink: Ink, ends: _Ends, shown: Sequence[dict]) -> List[Dict[str, Any]]:
+def _riser(tag: Any) -> Optional[str]:
+    """The name of a riser without the air it carries: KE 7-80 and KE 7-120 are both KE 7."""
+    t = re.sub(r"\W+", "-", D.norm(str(tag or ""))).strip("-")
+    if not _letters_of(t):
+        return None
+    m = re.fullmatch(r"([A-Z]+-?\d{1,2})-(\d{2,5})", t)
+    return m[1] if m and int(m[2]) % 5 == 0 else t
+
+
+class _Longer:
+    """The lines of a grid that are longer than L."""
+
+    def __init__(self, grid: _Grid, L: float):
+        self.s, self.near = grid.s, lambda p, r: [i for i in grid.near(p, r) if math.dist(*grid.s[i]) > 1.2 * L]
+
+
+def _lies_on(pts: Sequence[Pt], shown: _Grid, reach: float) -> bool:
+    """Whether a line runs on another over all its length."""
+    for a, b in zip(pts, pts[1:]):
+        L, u = math.dist(a, b), _unit(a, b)
+        n = max(2, int(L / 6.0))
+        if not all(any(abs(u[0] * v[0] + u[1] * v[1]) > 0.98 for v in (_unit(*shown.s[k]) for k in shown.near(_at(a, b, L * t / n), reach))) for t in range(n + 1)):
+            return False
+    return True
+
+
+def _between_risers(ink: Ink, ends: _Ends) -> List[Dict[str, Any]]:
     """A duct that goes up at one place and down at another: a line from outline to outline of two risers of one and the same name (KE 8), on a sheet that
     else draws its ducts with their width."""
     by = defaultdict(list)
     for (x, y), r, m in ends.marks:
-        tag = re.sub(r"\W+", "-", D.norm(str(m.get("tag") or ""))).strip("-")
-        if _letters_of(tag):
+        tag = _riser(m.get("tag"))
+        if tag:
             by[tag].append((x, y, r, m))
     by = {t: v for t, v in by.items() if len(v) > 1}
     if not by:
         return []
-    drawn = _Grid([(tuple(a), tuple(b)) for q in shown for a, b in zip(q["pts"], q["pts"][1:])])
     out = []
     pens: Dict[Tuple, List[Tuple[Pt, Pt, float]]] = defaultdict(list)
     for (kind, _layer, colour, w), segs in ink.pens.items():
@@ -1087,8 +1115,7 @@ def _between_risers(ink: Ink, ends: _Ends, shown: Sequence[dict]) -> List[Dict[s
                 continue
             sizes = {_size_said(x) for h in hit for x in h[1][3].get("says") or ()}          # the two notes print one and the same size
             size = next(iter(sizes)) if len(sizes) == 1 else None
-            out += [dict(q, size=size, width_pt=None, tags=[h[1][3] for h in hit], duct=("riser", pen, ks[0])) for q in net.lines(ks)
-                    if not any(drawn.near(p, 3.0) for p in q["pts"][:1])]
+            out += [dict(q, size=size, width_pt=None, tags=[h[1][3] for h in hit], duct=("riser", pen, ks[0])) for q in net.lines(ks)]
     return out
 
 
@@ -1239,12 +1266,40 @@ def _pairs(segs: Sequence[Tuple[Pt, Pt, float]], k: float) -> List[_Piece]:
     return out
 
 
-def _double(ink: Ink, ends: _Ends, k: Optional[float]) -> Tuple[List[Dict[str, Any]], List[Pt], int, set]:
+def _whole(pieces: List[_Piece]) -> List[_Piece]:
+    """A duct drawn with its middle line gives two halves side by side: they are one, where a duct as wide as both goes on in the same line."""
+    by: Dict[int, List[int]] = defaultdict(list)
+    for i, p in enumerate(pieces):
+        for x in p.sides:
+            by[x].append(i)
+    gone, more = set(), []
+    for x, on in by.items():
+        for n, i in enumerate(on):
+            for j in on[n + 1:]:
+                p, q = pieces[i], pieces[j]
+                if abs(p.w - q.w) > 0.06 * p.w or i in gone or j in gone:
+                    continue
+                t = sorted(_foot(e, p.a, p.b)[0] for e in (q.a, q.b))
+                off = _foot(q.a, p.a, p.b)[1]
+                if abs(abs(off) - p.w) > 0.1 * p.w or abs(t[0]) > 1.5 or abs(t[1] - p.length) > 1.5:
+                    continue
+                u = _unit(p.a, p.b)
+                a, b = ((e[0] + u[1] * off / 2, e[1] - u[0] * off / 2) for e in (p.a, p.b))
+                w = p.w + q.w
+                if any(o.length >= 0.5 * w and abs(o.w - w) <= 0.06 * w and all(abs(_foot(e, a, b)[1]) <= 0.8 for e in (o.a, o.b))
+                       and min(math.dist(e, f) for e in (o.a, o.b) for f in (a, b)) <= 2.0 * w for o in pieces):
+                    gone |= {i, j}
+                    more.append(_Piece(a, b, w, tuple(y for y in p.sides + q.sides if y != x)))
+    return [p for i, p in enumerate(pieces) if i not in gone] + more
+
+
+def _double(ink: Ink, ends: _Ends, k: Optional[float], mains: Sequence[dict] = ()) -> Tuple[List[Dict[str, Any]], List[Pt], int, set]:
     """Ducts drawn with their width. The number: how many sizes are printed on two lines drawn at that very width: the sheet draws its ducts so. The last:
     which figure of 12x8 is the width that is drawn."""
     if not k:
         return [], [], 0, set()
     order = set()
+    main = _Grid([(tuple(a), tuple(b)) for q in mains for a, b in zip(q["pts"], q["pts"][1:])])
     pens: Dict[Tuple, List[Tuple[Pt, Pt, float]]] = defaultdict(list)
     for (kind, layer, colour, w), segs in ink.pens.items():
         if kind == "line":
@@ -1252,15 +1307,19 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float]) -> Tuple[List[Dict[str, A
     out, lost, shown = [], [], 0
     for _pen, raw in sorted(pens.items(), key=lambda kv: str(kv[0])):
         segs = [s for s in merged(raw) if math.dist(s[0], s[1]) >= 1.5]
-        pieces = _pairs(segs, k)
+        pieces = _whole(_pairs(segs, k))
         if not pieces:
             continue
         labels = _labels(ink, _Grid([(p.a, p.b) for p in pieces]), True)
         short = _Grid([(a, b) for a, b, _w in segs], 16.0)
+        closing: Dict[int, List[_Piece]] = defaultdict(list)
         for p in pieces:                                   # a line across an end closes it
             u = _unit(p.a, p.b)
             for e in (p.a, p.b):
-                p.caps += any(abs(_foot(e, *short.s[i])[1]) <= 0.8 and abs(_unit(*short.s[i])[0] * u[0] + _unit(*short.s[i])[1] * u[1]) < 0.1 and 0.85 * p.w <= math.dist(*short.s[i]) <= 1.6 * p.w + 2 for i in short.near(e, 1.0))
+                shut = [i for i in short.near(e, 1.0) if abs(_foot(e, *short.s[i])[1]) <= 0.8 and abs(_unit(*short.s[i])[0] * u[0] + _unit(*short.s[i])[1] * u[1]) < 0.1 and 0.85 * p.w <= math.dist(*short.s[i]) <= 1.6 * p.w + 2]
+                p.caps += bool(shut)
+                for i in shut:
+                    closing[i].append(p)
         for q in labels:
             b = q["box"]
             c = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
@@ -1278,6 +1337,9 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float]) -> Tuple[List[Dict[str, A
                 is_wide = [abs(fit[0][3].w * k - v) <= DRAWN_IN for v in q["in"]]
                 if is_wide[0] != is_wide[1]:
                     order.add("width first" if is_wide[0] else "depth first")
+        # between the closed ends of two ducts that face each other there is no third duct
+        sized = lambda i: any(q.size or q.length >= q.w for q in closing.get(i, ()))                                          # noqa: E731
+        pieces = [p for p in pieces if p.size or not all(map(sized, p.sides))]
         pieces = [p for p in pieces if not ends.within(p.a, p.b) and not ends.covers(p.a, p.b)]
         for p in pieces:
             u = _unit(p.a, p.b)
@@ -1291,10 +1353,12 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float]) -> Tuple[List[Dict[str, A
                         hit = ends.at((at[0] + go[0] * far * p.w, at[1] + go[1] * far * p.w), go)
                         if p.ends[e] is None and hit and not hit[0].startswith("plain") and hit[0] != "arrow":
                             p.ends[e] = hit
+                if p.ends[e] is None and any(abs(_foot(way, (0.0, 0.0), _unit(*main.s[i]))[0]) < 0.3 for i in main.near(at, 0.5 * p.w + 1.0)):     # it runs into the side of the duct between two risers
+                    p.ends[e] = ("main", (at[0], at[1], 0.0))
         # one line is the side of one duct: the better proven pair keeps it
         taken: Dict[int, List[Tuple[Pt, Pt]]] = defaultdict(list)
         good: List[_Piece] = []
-        for p in sorted(pieces, key=lambda p: (-(4 * (p.size is not None) + p.caps + sum(x is not None for x in p.ends)), p.w, -p.length)):
+        for p in sorted(pieces, key=lambda p: (p.length < p.w and p.size is None, -(4 * (p.size is not None) + p.caps + sum(x is not None for x in p.ends)), p.w, -p.length)):
             if any(max(0.0, min(_foot(x, p.a, p.b)[0], _foot(y, p.a, p.b)[0])) + 2.0 < min(p.length, max(_foot(x, p.a, p.b)[0], _foot(y, p.a, p.b)[0])) for i in p.sides for x, y in taken[i]):
                 continue
             good.append(p)
@@ -1304,7 +1368,9 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float]) -> Tuple[List[Dict[str, A
         while True:                                        # a piece wider than long is a duct only between an outline and a duct as wide
             led = {n for i, j, _x, how in joins if how != "tee" and abs(good[i].w - good[j].w) <= 0.12 * max(good[i].w, good[j].w) for n in (i, j)}
             led |= {i for i, _j, _x, how in joins if how == "tee"}
-            bad = [i for i, p in enumerate(good) if p.length < p.w and p.size is None and not (i in led and any(p.ends))]
+            bad = [i for i, p in enumerate(good) if p.length < p.w and not (i in led and (any(p.ends) or p.size))]
+            many = Counter(n for i, j, _x, _how in joins for n in (i, j))                       # and a short stub on the side of a duct must lead somewhere
+            bad += [i for i, _j, _x, how in joins if how == "tee" and many[i] == 1 and good[i].size is None and not any(good[i].ends) and good[i].w <= good[i].length < 2 * good[i].w]
             if not bad:
                 break
             good = [p for i, p in enumerate(good) if i not in set(bad)]
@@ -1332,7 +1398,7 @@ def _double(ink: Ink, ends: _Ends, k: Optional[float]) -> Tuple[List[Dict[str, A
 
 def _joints(good: Sequence[_Piece]) -> List[Tuple[int, int, Pt, str]]:
     """Where two pieces meet: straight on (lettering, a taper), round an elbow, into the side of another."""
-    out = []
+    out, tees = [], set()
     cell = 64.0
     by = defaultdict(set)
     for i, p in enumerate(good):
@@ -1362,12 +1428,16 @@ def _joints(good: Sequence[_Piece]) -> List[Tuple[int, int, Pt, str]]:
                 x = (at[0] + u[0] * s, at[1] + u[1] * s)
                 t = _foot(x, q.a, q.b)[0]
                 past = max(-t, t - q.length)               # how far beyond the other's end they would cross
-                if past > -0.6 * big:
+                if past > -0.6 * big and not (p.w < 0.88 * q.w and past <= 1.0 - 0.5 * p.w):
                     if j > i and abs(p.w - q.w) <= 0.12 * big and -0.6 * big <= s <= 1.9 * big and past <= 1.9 * big and turn > 0.25:
                         out.append((i, j, x, "elbow"))
                 elif abs(s - q.w / 2) <= 0.25 * q.w + 1.5 and p.w <= 1.1 * q.w:
                     out.append((i, j, x, "tee"))
-    return out
+                    tees.add((i, e))
+
+    def teed(i: int, x: Pt) -> bool:
+        return (i, 0 if math.dist(x, good[i].a) < math.dist(x, good[i].b) else 1) in tees
+    return [j for j in out if j[3] != "elbow" or not teed(j[0], j[2]) and not teed(j[1], j[2])]      # an end that runs into a side goes round no corner
 
 
 def _drawn(good: Sequence[_Piece], g: Sequence[int], joins, tags) -> List[Dict[str, Any]]:
@@ -1398,15 +1468,24 @@ def _ducts(page: Any, marks: Sequence[dict], k: Optional[float], ink: Optional[I
     """`ducts` before the legend is known: each line with the `letters` of the tags at its ends and the airs `said` in words there."""
     ink = ink or Ink(page)
     ends = _Ends(ink, marks)
-    got, lost, shown, order = _double(ink, ends, k)
+    mains = _between_risers(ink, ends)
+    got, lost, shown, order = _double(ink, ends, k, mains)
     one = _single(ink, ends) if shown < 2 else None
+    if one and got:                                        # the two sides of a duct drawn with its width are no two ducts
+        side = _Grid([((a[0] - n[1] * o, a[1] + n[0] * o), (b[0] - n[1] * o, b[1] + n[0] * o)) for q in got if q["hits"] and q["width_pt"] for a, b in zip(q["pts"], q["pts"][1:])
+                      for n in (_unit(a, b),) for o in (q["width_pt"] / 2, -q["width_pt"] / 2)])
+        bad = {q["duct"] for q in one[0] if any(_lies_on(e, side, 1.0) for e in zip(q["pts"], q["pts"][1:]))}
+        one = [q for q in one[0] if q["duct"] not in bad], one[1]
     if one and (one[0] or not shown):
         (got, lost), order = one, set()
     elif one:                                              # one size alone between two lines may stand in a wall: it is a duct where it leads to an outline
         got = [q for q in got if q["hits"]]
         order = order if got else set()
     else:
-        got += _between_risers(ink, ends, got)
+        drawn = _Grid([(tuple(a), tuple(b)) for q in got for a, b in zip(q["pts"], q["pts"][1:])])
+        got += [q for q in mains if not _lies_on(q["pts"], drawn, 1.5)]
+    near = _Grid([(tuple(a), tuple(b)) for q in got for a, b in zip(q["pts"], q["pts"][1:])])
+    lost = [p for p in lost if not near.near(p, 8.0)]      # the neck of a register whose duct is read
     for q in got:                                          # the same of a duct drawn with its width, where one floor's offset ends at its riser
         if "floors" not in q:
             q["floors"] = next((f for p, r, m in ends.marks for f in [_floors_noted(m)] if f and any(math.dist(p, q["pts"][e]) <= r + 6.0 for e in (0, -1))), None)
@@ -1418,7 +1497,22 @@ def _ducts(page: Any, marks: Sequence[dict], k: Optional[float], ink: Optional[I
             said[q["duct"]].add(air_of(" ".join(m.get("lines") or ())))
         letters[q["duct"]] |= {t for x, y, r, t in named if any(math.dist((x, y), q["pts"][e]) <= r + 6.0 for e in (0, -1))}
     lines = [{"pts": q["pts"], "size": q["size"], "width_pt": q["width_pt"], "letters": sorted(letters[q["duct"]] - {None}), "said": sorted(said[q["duct"]] - {None}), "floors": q.get("floors")} for q in got]
+    lines = _apart(lines)
     return {"lines": lines, "unread": lost, "why": None if lines else "no duct on this sheet could be proven", "orders": sorted(order)}
+
+
+def _apart(lines: List[Dict[str, Any]], reach: float = 1.0) -> List[Dict[str, Any]]:
+    """The lines without an end stretch that is drawn on another line: a branch lettered along the main it leaves is not twice there."""
+    out = [dict(q) for q in lines]
+    for i in sorted(range(len(out)), key=lambda i: sum(math.dist(a, b) for a, b in zip(out[i]["pts"], out[i]["pts"][1:]))):
+        rest = _Grid([(tuple(a), tuple(b)) for j, q in enumerate(out) if j != i for a, b in zip(q["pts"], q["pts"][1:])])
+        pts = out[i]["pts"]
+        while len(pts) > 1 and _lies_on(pts[-2:], rest, reach):
+            pts = pts[:-1]
+        while len(pts) > 1 and _lies_on(pts[:2], rest, reach):
+            pts = pts[1:]
+        out[i]["pts"] = pts
+    return [q for q in out if len(q["pts"]) > 1]
 
 
 def with_legend(got: Dict[str, Any], legend: Optional[Dict[str, str]]) -> Dict[str, Any]:
@@ -1602,7 +1696,16 @@ def _row(track: str, sh: Dict[str, Any], floors: Sequence[str], arch: Optional[s
     levels = [level_of(f) for f in floors]
     return {"record_type": RECORD, "track": track, "level": levels[0] if levels else None, "levels": levels, "sheet": sh.get("sheet"), "sheet_title": sh.get("title"),
             "file_name": sh.get("file_name"), "page_id": sh.get("page_id"), "arch_page_id": arch, "frame": "arch_page_pt", "trade": trade, "lines": [], "heads": [],
-            "size_order": None, "unread": 0, "unread_said": None, "why_none": None, "not_read": False}
+            "size_order": None, "registration": None, "unread": 0, "unread_said": None, "why_none": None, "not_read": False}
+
+
+def placed(reg: Dict[str, Any]) -> Dict[str, Any]:
+    """The line-up a row's places were made with, so that who shows them can check it: the measures the shared floors (lib.plan_registration_confidence) are
+    read from, its error in inches on the job, and as `matrix` [a, b, c, d, e, f] what it does to a point of the sheet: x' = a x + c y + e, y' = b x + d y + f."""
+    from lib.plan_stacks import to_arch
+    o, x, y = to_arch(0.0, 0.0, reg), to_arch(1.0, 0.0, reg), to_arch(0.0, 1.0, reg)
+    m = [x[0] - o[0], x[1] - o[1], y[0] - o[0], y[1] - o[1], o[0], o[1]]
+    return dict({k: v for k, v in reg.items() if k not in ("parts", "area")}, matrix=[round(v, 6) for v in m])
 
 
 def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dict[str, str], scales: Dict[str, float], here, legend: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
@@ -1639,6 +1742,7 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
             on, s = here(sh, arch), scale_of(reg)
             done = with_legend(got, legend) if sh["trade"] == "mechanical" else got
             put = lambda p: [round(v, 2) for v in to_arch(p[0], p[1], reg)]                                         # noqa: E731
+            row["registration"] = placed(reg)
             of: Dict[Tuple[str, ...], Dict[str, Any]] = {tuple(floors): row}
             for q in map(dict, done["lines"]):
                 if all(on(p) for p in q["pts"]):
@@ -1647,7 +1751,7 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
                     if not mine:
                         continue
                     if mine not in of:
-                        of[mine] = dict(_row(track, sh, mine, arch, sh["trade"]), size_order=done.get("size_order"))
+                        of[mine] = dict(_row(track, sh, mine, arch, sh["trade"]), size_order=done.get("size_order"), registration=row["registration"])
                         out.append(of[mine])
                     of[mine]["lines"].append(dict(q, pts=[put(p) for p in q["pts"]], width_pt=round(q["width_pt"] * s, 2) if q["width_pt"] else None))
             row["heads"] = [dict(zip("xy", put((h["x"], h["y"])))) for h in done.get("heads") or () if on((h["x"], h["y"]))]
