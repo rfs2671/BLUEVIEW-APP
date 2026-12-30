@@ -1170,6 +1170,8 @@ function ModelPanel({ track: newest, preparing, projectName, colors, active, onR
         doorMarks={track.doorMarks}
         ceiling={track.ceiling}
         noFall={track.noFall}
+        notLooked={track.notLooked}
+        alone={track.alone}
         drops={track.drops}
         onWalking={setWalking}
         floorPlans={track.floorPlans}

@@ -920,21 +920,33 @@ def _never_read(line_rows: Sequence[dict]) -> List[Dict[str, Any]]:
 
 
 def _no_electric(line_rows: Sequence[dict]) -> str:
-    """Why no electric is drawn: the electrical sheets of the set by name, each with the reason that is stored with it, or that there are none."""
+    """Why no electric is drawn: the electrical sheets of the set by name, each with the reason that is stored with it, those that may show electric, or that there
+    are none. A reading from before the app told the sure ones from the others is looked at again by the names of its sheets."""
+    from lib import plan_electric_sheets as ES
+    from lib.plan_run_lines import ELECTRIC_WHY, MAYBE_WHY
     by: Dict[str, List[str]] = defaultdict(list)
+    looks = [r["electric"] for r in line_rows if r.get("electric")]
+    today = any("maybe" in e for e in looks)
+    seen = set()
     for r in line_rows:
         if r.get("trade") == "electrical" and r.get("why_none"):
-            by[str(r["why_none"])].append(str(r.get("sheet") or r.get("sheet_title") or "a sheet without a number"))
-    seen = {s for v in by.values() for s in v}
-    more = [s for r in line_rows for s in (r.get("electric") or {}).get("sheets") or () if s not in seen]
-    if more:
-        from lib.plan_run_lines import ELECTRIC_WHY
-        by[ELECTRIC_WHY] += more
-    if by:
+            why, name = str(r["why_none"]), str(r.get("sheet") or r.get("sheet_title") or "a sheet without a number")
+            seen.add(name)
+            if why == ELECTRIC_WHY and not today:
+                kind = ES.kind_of({"sheet_number": r.get("sheet"), "sheet_title": r.get("sheet_title")})
+                if kind != "power":
+                    why = MAYBE_WHY if kind else ""
+            if why:
+                by[why].append(name)
+    by[ELECTRIC_WHY] += [s for e in looks for s in e.get("sheets") or () if s not in seen]
+    by[MAYBE_WHY] += [s for e in looks for s in e.get("maybe") or () if s not in seen]
+    maybe = sorted(dict.fromkeys(by.pop(MAYBE_WHY)))
+    by = {why: v for why, v in by.items() if v}
+    if by or maybe:
         def names(v):
             v = sorted(dict.fromkeys(v))
             return _and(v) if len(v) <= 6 else ", ".join(v[:5]) + f" and {len(v) - 5} more"
-        return "; ".join(f"{names(v)}: {why}" for why, v in by.items())
+        return "; ".join([f"{names(v)}: {why}" for why, v in by.items()] + ([f"{ES.maybe_words(maybe)}: {ES.NOT_YET}"] if maybe else []))
     return NONE_ELECTRIC if any(r.get("looked") == "read" for r in line_rows) else NO_ELECTRIC
 
 

@@ -8,6 +8,7 @@ import { makeStage } from './modelViewerStage';
  *
  *   warmBuilding({ url, bytes, plans })  fetch them ahead. Never on a phone told to save data or on a very slow line.
  *   takeEarly(url, onProgress)           what was fetched ahead for this address, once; null when nothing was
+ *   liveStage(stage, make)               that surface, or a new one when the phone took it back meanwhile
  *   takeStage()                          the drawing surface with its paints ready (modelViewerStage.js), once; null when there is none
  *   loadThree()                          the 3D library: the one door to it (modelViewerThree.js)
  *   loadThreeAgain()                     somebody tapped "Try again" while it was still on its way: it is asked for once more beside the one that hangs
@@ -73,6 +74,16 @@ export function takeStage() {
   const s = stage; stage = null;
   if (s && s.lost()) { s.drop(); return null; }
   return s;
+}
+
+/** The surface the building is about to be drawn on. One that the phone took back meanwhile stays white for ever: another one is made, or it throws. */
+export function liveStage(s, make) {
+  if (!s.lost()) return s;
+  s.drop();
+  const other = make();
+  if (!other.lost()) return other;
+  other.drop();
+  throw new Error('webgl context lost');
 }
 
 /** Somebody who asked their phone to save data, or is on a very slow line, pays for the building only when they open it. */

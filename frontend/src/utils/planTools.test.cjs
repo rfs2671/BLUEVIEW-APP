@@ -1056,6 +1056,7 @@ ok(empty.tone !== 'ready' && !/none found/i.test(empty.badge) && !empty.canOpen,
   const making = [
     ['PREPARING', { status: 'ready', preparing: true, tracks: one }, true, /^Ready$/, /A new one is being made\./],
     ['FAILED', { status: 'ready', preparing: true, tracks: one }, true, /^Ready$/, /The new one could not be made\./],
+    ['NONE', { status: 'not_ready', preparing: false, tracks: [] }, false, /^The 3D building could not be made\.$/, /^The app tries again when a drawing or an answer changes\.$/],
     ['FIRST', { status: 'not_ready', preparing: true, tracks: [] }, false, /^The building is being made$/, /comes here by itself/],
   ];
   ok(Object.keys(said).sort().join() === making.map((m) => m[0]).sort().join(), `every sentence the server has of a building being made is in this table: ${Object.keys(said)}`);

@@ -1855,7 +1855,8 @@ def _explained(words: Sequence[Tuple[Any, Box]], wanted: set, text, said: Dict[s
 RECORD = "model3d_lines"
 #: how far (inches on the job) two sheets may draw one pipe apart
 TWICE_IN = 3.0
-ELECTRIC_WHY = "the app does not read electrical plans yet"
+ELECTRIC_WHY = "the app does not read electrical plans yet"         # as lib.plan_electric_sheets.NOT_YET says it
+MAYBE_WHY = "it may show electric, and the app does not read electrical plans yet"
 LIGHTING_WHY = "this is a lighting plan: it shows lights and switches, not where the electric runs"
 NO_PLUMBING_WHY = "these lines are read together with the plumbing plans, and this set has none"
 
@@ -2124,19 +2125,11 @@ _NO_ELECTRIC_PLAN = re.compile(r"\bENERGY\b|\bRISERS?\b|\bDIAGRAMS?\b|\bSCHEDULE
 
 
 def _electric(pages: Sequence[dict]) -> List[Tuple[dict, str]]:
-    """Each plan of the lights or of the electric work, by whoever drew it (an architect letters his lighting plan A or E), and why nothing runs on it."""
-    from lib import plan_sleeve_places as P
-    out = []
-    for p in pages:
-        title = str(p.get("sheet_title") or "").upper()
-        pre = re.match(r"[A-Z]*", str(p.get("sheet_number") or "").upper()).group(0)
-        if _NO_ELECTRIC_PLAN.search(title):
-            continue
-        if re.search(r"\bLIGHTING\b", title):
-            out.append((p, LIGHTING_WHY))
-        elif re.search(r"\bELECTRICAL\b|\bPOWER PLAN", title) or P._TRADE.get(pre) == "electrical":
-            out.append((p, ELECTRIC_WHY))
-    return out
+    """Each plan of the lights or of the electric work, by whoever drew it (an architect letters his lighting plan A or E), or that may be one, and why nothing runs
+    on it. What a sheet is is told in one place, for the sleeve drawing and for the 3D (lib.plan_electric_sheets)."""
+    from lib import plan_electric_sheets as ES
+    why = {"lighting": LIGHTING_WHY, "power": ELECTRIC_WHY, "maybe": MAYBE_WHY}
+    return [(p, why[k]) for p in pages if not _NO_ELECTRIC_PLAN.search(str(p.get("sheet_title") or "").upper()) and (k := ES.kind_of(p))]
 
 
 def kept(new: Sequence[dict], old: Sequence[dict], pages: Iterable[str], failed: bool = False) -> List[Dict[str, Any]]:

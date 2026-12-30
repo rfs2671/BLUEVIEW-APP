@@ -43,17 +43,23 @@ export function mergeParts(list) {
  * every point of them is pushed out along its own direction (modelViewerStudio.js). For that the directions of one place must agree, or the
  * line would come apart at its edges: here the faces that meet in a point get one direction. `thin` is the line's own half thickness in feet.
  */
+let table = new Int32Array(0); let same = new Int32Array(0); let spot = new Int32Array(0); let sum = new Float64Array(0);      // used again for the next line
 export function roundLine(pos, nrm) {
-  const at = new Map(); const out = new Float32Array(nrm.length); const of = new Array(pos.length / 3);
-  for (let i = 0; i < of.length; i++) {
-    const key = `${Math.round(pos[i * 3] * 500)},${Math.round(pos[i * 3 + 1] * 500)},${Math.round(pos[i * 3 + 2] * 500)}`;
-    let s = at.get(key);
-    if (!s) { s = [0, 0, 0]; at.set(key, s); }
-    s[0] += nrm[i * 3]; s[1] += nrm[i * 3 + 1]; s[2] += nrm[i * 3 + 2]; of[i] = s;
+  const n = pos.length / 3; const out = new Float32Array(nrm.length);
+  let size = 16; while (size < n * 2) size *= 2;
+  if (table.length < size) { table = new Int32Array(size); same = new Int32Array(size); spot = new Int32Array(size * 3); sum = new Float64Array(size * 3); }
+  table.fill(0, 0, size);
+  for (let i = 0; i < n; i++) {
+    const x = Math.round(pos[i * 3] * 500); const y = Math.round(pos[i * 3 + 1] * 500); const z = Math.round(pos[i * 3 + 2] * 500);
+    let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)); h = (h ^ (h >>> 15)) & (size - 1);
+    let s = table[h] - 1;                                     // the first point of that place, if one was there before
+    while (s >= 0 && (spot[s * 3] !== x || spot[s * 3 + 1] !== y || spot[s * 3 + 2] !== z)) { h = (h + 1) & (size - 1); s = table[h] - 1; }
+    if (s < 0) { s = i; table[h] = i + 1; spot[i * 3] = x; spot[i * 3 + 1] = y; spot[i * 3 + 2] = z; sum[i * 3] = 0; sum[i * 3 + 1] = 0; sum[i * 3 + 2] = 0; }
+    same[i] = s; sum[s * 3] += nrm[i * 3]; sum[s * 3 + 1] += nrm[i * 3 + 1]; sum[s * 3 + 2] += nrm[i * 3 + 2];
   }
-  for (let i = 0; i < of.length; i++) {
-    const s = of[i]; const n = Math.hypot(s[0], s[1], s[2]);
-    for (let k = 0; k < 3; k++) out[i * 3 + k] = n > 1e-6 ? s[k] / n : nrm[i * 3 + k];
+  for (let i = 0; i < n; i++) {
+    const s = same[i] * 3; const len = Math.hypot(sum[s], sum[s + 1], sum[s + 2]);
+    for (let k = 0; k < 3; k++) out[i * 3 + k] = len > 1e-6 ? sum[s + k] / len : nrm[i * 3 + k];
   }
   return out;
 }

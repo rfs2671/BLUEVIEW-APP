@@ -112,6 +112,21 @@ function cropFingerprint(crop) {
 
 const spot = (at) => (Array.isArray(at) && at.length === 2 && at.every((v) => typeof v === 'number' && Number.isFinite(v)) ? at : null);
 const ownSaid = (p) => (typeof p.said === 'string' ? p.said.trim() : '');
+const NOT_LOOKED = 'Where the lines cross was not worked out on this floor.';
+/**
+ * The floors where nobody worked out what crosses: [{ level, said }], once a floor. They are no places, and a floor of them is never said to have none.
+ * The server's list is known by its name (it speaks of crossings) or by its row: no spot, no parts, no figure, and a
+ * sentence that says it was not worked out (a place whose spot is not known is still a place).
+ */
+function floorsNotLooked(t) {
+  const known = [t.ceiling, t.passes_through].flatMap((l) => (Array.isArray(l) ? l : [])).filter(wholeFloor);
+  const named = Object.keys(t).filter((k) => /cross/i.test(k)).flatMap((k) => (Array.isArray(t[k]) ? t[k] : []))
+    .map((p) => (typeof p === 'string' ? { level: p } : p)).filter((p) => p && p.level);
+  const by = new Map();
+  for (const p of [...named, ...known]) for (const l of [p.level, ...(Array.isArray(p.levels) ? p.levels : [])]) if (l && !by.has(String(l))) by.set(String(l), ownSaid(p) || String(p.why || '').trim() || NOT_LOOKED);
+  return [...by].map(([level, said]) => ({ level, said }));
+}
+const wholeFloor = (p) => !!(p && p.level && /\bnot\b.{0,30}\b(?:worked out|checked|compared|looked at)\b/i.test(ownSaid(p)) && !spot(p.at) && !(Number(p.drop_in) > 0) && !(Array.isArray(p.ids) && p.ids.length));
 function cleanTracks(list) {
   const seen = new Set();
   const out = [];
@@ -133,11 +148,15 @@ function cleanTracks(list) {
           // a server that joins its rows says which kinds of part each one is about, and on which floors
           ...(Array.isArray(n.kinds) && n.kinds.length ? { kinds: n.kinds.map(String) } : {}), ...(Array.isArray(n.levels) ? { levels: n.levels.map(String) } : {}) })),
       // where a duct and a drain, or two ducts, cross and the ceiling has to go under both
-      ceiling: (Array.isArray(t.ceiling) ? t.ceiling : [])
+      // (the lines that still pass through another part stand in the same list, in the server's words)
+      ceiling: [t.ceiling, t.passes_through].flatMap((l) => (Array.isArray(l) ? l : []))
         // (a kind of place this app does not know comes with the server's own sentence, and may have no drop or no spot)
-        .filter((p) => p && p.level && ((Number(p.drop_in) > 0 && spot(p.at)) || ownSaid(p)))
+        .filter((p) => p && p.level && ((Number(p.drop_in) > 0 && spot(p.at)) || ownSaid(p)) && !wholeFloor(p))
         .map((p) => ({ ...(ownSaid(p) ? { said: ownSaid(p) } : {}), level: String(p.level), levels: [...new Set([p.level, ...(Array.isArray(p.levels) ? p.levels : [])].filter(Boolean).map(String))], at: spot(p.at), dropIn: Number(p.drop_in) > 0 ? Number(p.drop_in) : null, clearIn: Number(p.clear_height_in) > 0 ? Number(p.clear_height_in) : null,
           because: (Array.isArray(p.because) ? p.because : []).map(String), sheets: (Array.isArray(p.sheets) ? p.sheets : []).map(String), ids: (Array.isArray(p.ids) ? p.ids : []).map(String) })),
+      notLooked: floorsNotLooked(t),
+      // the floors nothing proves to lie over the others: they stand beside the building, and the server says why
+      alone: (Array.isArray(t.alone) ? t.alone : []).filter((p) => p && p.level && p.why).map((p) => ({ level: String(p.level), why: String(p.why).trim() })),
       // the drains that have no room for their legal fall, and how low the lowest line of each floor hangs, in the server's words
       noFall: (Array.isArray(t.no_room_to_fall) ? t.no_room_to_fall : []).filter((p) => p && p.level)
         .map((p) => ({ level: String(p.level), id: String(p.id == null ? '' : p.id), system: String(p.system || ''), sheet: String(p.sheet || ''), why: String(p.why || '') })),
@@ -516,10 +535,12 @@ const NOT_READ_REASON = 'The drawings have not been read yet.';
 const ALREADY_PLAIN = /^nothing (?:was compared|could be built)\b/i;
 
 // [pattern, plain sentence]. A reason can match several: the sentences are joined.
+const NEVER_MADE = /^The 3D building could not be made\b/i;
 const REASON_RULES = [
   // a building that is being made, or was made again and failed: nobody has to read anything again for that
   [/3D building is being prepared/i, 'The 3D building is being made. It comes here by itself.'],
   [/newer 3D building could not be made/i, 'The new 3D building could not be made. This is the one from before.'],
+  [NEVER_MADE, 'The 3D building could not be made. The app tries again when a drawing or an answer changes.'],
   FINISHED_RULES[0].slice(0, 2),
   [/^the drawings have not been read yet\.?$|no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
@@ -1548,6 +1569,7 @@ export function readingTone({ quantities, model, problems }) {
 
 export function modelCard({ load, model, now, finished }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
+  if (model.status === 'not_ready' && NEVER_MADE.test(model.reason || '')) return { tone: 'warn', badge: 'The 3D building could not be made.', note: 'The app tries again when a drawing or an answer changes.', detail: '', canOpen: false };
   if (model.preparing === 'first') return { tone: 'wait', badge: 'The building is being made', note: 'It comes here by itself.', detail: '', canOpen: false };
   if (model.status !== 'ready') {
     return { ...notReady(model.reason || NOT_READ_REASON, finished, 'model'), note: '', detail: detailOf(model.reason), canOpen: false };
