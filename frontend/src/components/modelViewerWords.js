@@ -71,6 +71,8 @@ const LEGEND = [
   { key: 'sprinkler riser', label: 'Sprinkler' },
   { key: 'duct run', label: 'Ducts' },
   { key: 'duct riser', label: 'Ducts' },
+  { key: 'conduit run', label: 'Electric' },
+  { key: 'electric riser', label: 'Electric' },
   { key: 'stair', label: STAIR_LABEL },
   { key: 'stair treads', label: STAIR_LABEL },
 ];
@@ -112,7 +114,7 @@ export const KIND_WORDS = [
   [['wall', 'lighter wall'], 'walls'], [['door'], 'doors'], [['window'], 'windows'], [['column'], 'columns'],
   [['structural post', 'post'], 'posts'], [['stair', 'stair treads'], 'stairs'], [['shear wall'], 'shear walls'],
   [['bearing wall'], 'load-bearing walls'], [['braced frame'], 'steel braces'], [['opening'], 'openings'],
-  [['plumbing stack', 'pipe run'], 'pipes'], [['sprinkler run', 'sprinkler riser'], 'sprinkler pipes'], [['duct run', 'duct riser'], 'ducts'],
+  [['plumbing stack', 'pipe run'], 'pipes'], [['sprinkler run', 'sprinkler riser'], 'sprinkler pipes'], [['duct run', 'duct riser'], 'ducts'], [['conduit run', 'electric riser'], 'electric pipes'],
   [['beam'], 'beams'], [['header'], 'headers'], [['joist bay'], 'floor framing'], [['floor slab'], 'floor slabs'],
   [['hold-down zone'], 'anchor spots'],
 ];
@@ -265,11 +267,12 @@ export function notDrawnLines(notDrawn) {
     const what = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
     const levels = Array.isArray(n.levels) && / run$/.test(String(n.kind || '')) ? n.levels.map(String) : [];
     if (!levels.length) { rows.push({ what, why, levels }); continue; }
-    const head = what.replace(/ on (?:the|floors?) .*$/, ''); const like = `${head}|${why.replace(SHEET, '#')}`;
+    const head = what.replace(/ (?:on|in|under) (?:the|floors?) .*$/, ''); const like = `${head}|${why.replace(SHEET, '#')}`;
     const same = (why.match(SHEET) || []).length === 1 && rows.find((r) => r.like === like);
     if (same) { same.levels.push(...levels); same.sheets.push(...why.match(SHEET)); } else rows.push({ what: head, why, levels: [...levels], like, sheets: why.match(SHEET) || [] });
   }
   return rows.map((r) => {
+    if (/^electric$/i.test(r.what)) return `Electric: ${r.why}.`;
     const verb = /s$/i.test(r.what) ? 'are' : 'is';
     const why = r.sheets && r.sheets.length > 1 && r.levels.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
     return `${r.what} ${verb} not drawn${r.levels.length ? ` ${onFloors(r.levels)}` : ''}: ${why}.`;

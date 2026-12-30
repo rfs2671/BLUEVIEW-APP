@@ -140,7 +140,7 @@ function skipped(kindsOf, floors, level) {
 }
 
 /** Where what runs overhead is drawn, said wherever some of it is on show: no plan prints how high a pipe hangs. */
-export const overheadLine = (words) => (words && words.length ? `${cap1(andWords(words))} are drawn near the ceiling. The drawings don't print how high they are.` : '');
+export const overheadLine = (words) => (words && words.length ? `${cap1(andWords(words))} are drawn as high as they can go under the slab. The drawings don't print how high they are.` : '');
 
 /** Beams that hang under the floor they hold up: on that floor's own picture they are seen through it. */
 export const beamLine = (kinds, flat) => ((kinds || []).includes('beam') && !(flat || []).includes('beam') ? 'Beams are drawn under the floor they hold up.' : '');

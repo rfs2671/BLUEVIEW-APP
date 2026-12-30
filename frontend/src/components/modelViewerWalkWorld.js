@@ -21,7 +21,7 @@ const STANDS_LOW = 5;                 // what starts higher than this above the 
 const BUCKET = 3;                     // feet: walls are looked up in squares of this size
 
 // What runs or hangs overhead is seen and never bumped into; a floor's own slab is made here (slabSteps), so the file's is left out.
-const NOT_SOLID = new Set(['plumbing stack', 'pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'floor slab', 'beam', 'header', 'joist bay', 'hold-down zone']);
+const NOT_SOLID = new Set(['plumbing stack', 'pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'conduit run', 'electric riser', 'floor slab', 'beam', 'header', 'joist bay', 'hold-down zone']);
 /** What a part is on a walk: 'wall' | 'strong' | 'column' | 'glass' | 'door' | null (left out: pipes, and what is only an outline on the floor). */
 export function walkKind(p) {
   if (p.style === 'wall' || p.style === 'wall_light') return 'wall';

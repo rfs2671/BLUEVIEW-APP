@@ -340,7 +340,9 @@ const ModelViewer = forwardRef(function ModelViewer(
     if ((level == null ? null : level) !== viewRef.current.floor) act({ type: 'floor', level }, { silent: true });
   }, [level, act]);
 
-  const notDrawnList = notDrawnLines(notDrawn);
+  // Electric is always spoken of: the server says why it is not drawn; with no word from it the plain fact is said, and no reason made up.
+  const noElectric = info.rich && !info.trades.includes('electric') && !/electric/i.test(JSON.stringify(notDrawn || []));
+  const notDrawnList = [...notDrawnLines(notDrawn), ...(noElectric ? ['Electric is not drawn here.'] : [])];
   const allKinds = useMemo(() => [...(info.counts.get('') || new Map()).keys()], [info.counts]);
   const notWhole = notAll(allKinds, notDrawn);
 
@@ -691,7 +693,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const allCounts = info.counts.get('') || new Map();
   const keys = useMemo(() => keyRows(kindsHere.filter((k) => !ownList(k) && (!tradeOf(k) || show.has(tradeOf(k)))), info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide, ownList, show]);
   const noneHere = lvl == null || !info.rich ? '' : [tradesMissing(info.trades, here, show), onlyUp(kindsHere, [...(info.kinds.get('') || new Map()).keys()], show)].filter(Boolean).join(' ');
-  const overhead = info.rich ? [['pipes', 'pipe run', 'sideways pipes'], ['sprinkler', 'sprinkler run', 'sprinkler pipes'], ['ducts', 'duct run', 'ducts']].filter(([k, kind]) => kindsHere.includes(kind) && show.has(k)).map(([, , w]) => w) : [];
+  const overhead = info.rich ? [['pipes', 'pipe run', 'sideways pipes'], ['sprinkler', 'sprinkler run', 'sprinkler pipes'], ['ducts', 'duct run', 'ducts'], ['electric', 'conduit run', 'electric pipes']].filter(([k, kind]) => kindsHere.includes(kind) && show.has(k)).map(([, , w]) => w) : [];
   // Never folded away, under the picture on every floor: what may be missing from it, and that a wall's height is only drawn, not read.
   const underNow = lvl == null ? null : planOf(plans, lvl);
   const planHere = !!underNow && herePlan.includes(underNow.url);

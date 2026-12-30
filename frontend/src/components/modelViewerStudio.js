@@ -259,7 +259,13 @@ export function makeStudio(THREE, renderer, scene, slots, paintCount) {
     const rt = new THREE.WebGLRenderTarget(4, 4); const s = new THREE.Scene();
     s.add(new THREE.Mesh(plane, black), new THREE.Mesh(plane, quad.material), new THREE.Mesh(plane, depthFor(0)));
     const was = renderer.getRenderTarget();
-    renderer.setRenderTarget(rt); renderer.compile(s, cam); renderer.setRenderTarget(was);
+    renderer.setRenderTarget(rt); renderer.compile(s, cam);
+    // What draws the shadows, just as the first picture will ask for it: the far sides, with the sun of the scene. Made then, it held that picture up.
+    const plain = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }); const own = depthFor(0); const side = own.side;
+    plain.side = THREE.BackSide; own.side = THREE.BackSide;
+    const sh = new THREE.Scene(); sh.add(new THREE.Mesh(plane, plain), new THREE.Mesh(plane, own));
+    renderer.compile(sh, camera, scene); own.side = side;
+    renderer.setRenderTarget(was);
     spare.push(rt);
   };
   const prepared = () => renderer.info.programs.every((p) => p.isReady());

@@ -17,10 +17,10 @@ let pass = 0; let fail = 0;
 const ok = (c, m) => { if (c) { pass += 1; console.log('  PASS ', m); } else { fail += 1; console.log('  FAIL ', m); } };
 
 // ── the buttons ──
-const RUN = ['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'plumbing stack'];
-ok(T.TRADES.map((t) => t.label).join() === 'Rooms,Structure,Pipes,Sprinkler,Ducts', 'five buttons, in words anybody knows');
+const RUN = ['conduit run', 'electric riser', 'pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'plumbing stack'];
+ok(T.TRADES.map((t) => t.label).join() === 'Rooms,Structure,Pipes,Sprinkler,Ducts,Electric', 'six buttons, in words anybody knows');
 ok(['wall', 'door', 'stair'].every((k) => T.tradeOf(k) === 'rooms') && ['beam', 'column', 'shear wall', 'floor slab', 'joist bay'].every((k) => T.tradeOf(k) === 'structure')
-  && RUN.map(T.tradeOf).join() === 'pipes,sprinkler,sprinkler,ducts,ducts,pipes' && T.tradeOf('something new') === null, 'every kind of part belongs to its button; one nobody has heard of to none, so it is always shown');
+  && RUN.map(T.tradeOf).join() === 'electric,electric,pipes,sprinkler,sprinkler,ducts,ducts,pipes' && T.tradeOf('something new') === null, 'every kind of part belongs to its button; one nobody has heard of to none, so it is always shown');
 const all = ['rooms', 'structure', 'pipes'];
 const off = T.tradeStep(new Set(all), all, { type: 'step', key: 'rooms' });
 ok([...off].join() === 'structure,pipes' && T.tradeStep(off, all, { type: 'step', key: 'rooms' }).size === 3, 'a tap puts a trade out, the next one brings it back');
@@ -52,6 +52,9 @@ for (const dark of [false, true]) {
     ok(!close.length, `${when}, ${eye === 'every' ? 'all eyes' : `eyes with ${eye}`}: no two ${name} look the same (${close.join(', ') || 'none'})`);
   }
   ok(['every', 'no red', 'no green'].every((eye) => apart(T.systemOf('sprinkler run', 'sprinkler', dark).side, T.systemOf('pipe run', 'hot water', dark).side, eye) > 12), `${when}: sprinkler is not taken for hot water`);
+  const el = T.systemOf('conduit run', 'electric', dark).side;
+  const near = ['cold water', 'hot water', 'gas', 'storm', null].map((q) => T.systemOf('pipe run', q, dark)).concat(T.systemOf('sprinkler run', 'sprinkler', dark)).filter((q) => !q.banded === !T.systemOf('conduit run', 'electric', dark).banded && ['every', 'no red', 'no green'].some((eye) => apart(el, q.side, eye) < 12));
+  ok(contrast(el, board) >= 3 && !near.length, `${when}: electric is its own colour, or banded where a plain line is near it, for all eyes (${near.map((q) => q.label).join() || 'nothing near it'})`);
   const grey = L.paintOf('other', 'post', null, { dark }).side;
   ok(apart(T.systemOf('plumbing stack', null, dark).side, grey, 'every') > 15, `${when}: a pipe whose system was not read is not the grey of a column`);
 }
@@ -71,9 +74,14 @@ ok(/^Floor slab, 3rd floor\. Drawn thin: nobody/.test(say({ kind: 'floor slab', 
 const beam = { kind: 'beam', level: 'FLOOR_3', tag: 'B2', z_bottom_ft: 1, z_top_ft: 2, height_confirmed: false, height_status: '24 in deep as the beam schedule prints it, hung from the line of the floor it carries - height not confirmed' };
 ok(/^Beam B2, 3rd floor\. 24 inches deep, as the beam list prints it\. It hangs under the floor it holds up\./.test(say(beam)) && /don't print its size here/.test(say({ ...beam, height_status: 'x' })), 'a beam gives the depth the beam list prints, or says none is');
 ok(say({ kind: 'plumbing stack', level: 'FLOOR_3', z_top_ft: 9, height_confirmed: false }) === 'Pipe going up through floors, 3rd floor. Its height is not confirmed.' || !/size/i.test(say({ kind: 'plumbing stack', level: 'FLOOR_3', z_top_ft: 9 })), 'a pipe of an older file says no more than that file knows');
+const drain = { ...pipe, system: 'sanitary', height_said: "Drawn as high as it can go under the slab. The drawings don't print its height." };
+ok(/under the slab\. The drawings don't print its height\. Falls 1\/4 in per foot toward the riser\. /.test(say({ ...drain, pitch: 0.25 })) && !/Falls/.test(say(drain)), 'a drain says how it falls when the file gives its slope, and nothing when it does not');
+ok(['1/4 in per ft', 0.25, '0.25', { in_per_ft: 0.25, from: 'x' }].every((q) => T.fallWords(q) === 'Falls 1/4 in per foot toward the riser.') && T.fallWords(0.125) === 'Falls 1/8 in per foot toward the riser.' && [0, null, '', 'level'].every((q) => T.fallWords(q) === ''), 'a slope as a number or in words reads the same; level is not a slope');
+ok(/^Electric pipe, 3rd floor\./.test(say({ ...pipe, kind: 'conduit run', system: 'electric' })) && /^Electric pipe going up/.test(say({ ...pipe, kind: 'electric riser', system: 'electric' })), 'an electric pipe by its name');
+ok(W.notDrawnLines([{ kind: 'conduit run', what: 'Electric', why: 'no electrical drawing in this set', levels: [] }])[0] === 'Electric: no electrical drawing in this set.', 'a set with no electrical drawing says so');
 ok(T.tradesMissing(['rooms', 'pipes', 'ducts'], new Set(['rooms', 'pipes']), new Set(['pipes', 'ducts'])) === 'No ducts are drawn on this floor.' && T.tradesMissing(['pipes', 'ducts'], new Set(['pipes']), new Set(['pipes'])) === '', 'a floor with none of a trade says so, and only of a trade that is on');
 ok(/Only the pipes that go up/.test(T.onlyUp(['plumbing stack'], ['pipe run', 'plumbing stack'])) && T.onlyUp(['plumbing stack', 'pipe run'], ['pipe run']) === '' && T.onlyUp(['plumbing stack'], ['plumbing stack']) === '', 'a floor whose sideways pipes could not be read says so');
-ok(G.overheadLine(['ducts']) === "Ducts are drawn near the ceiling. The drawings don't print how high they are." && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
+ok(G.overheadLine(['ducts']) === "Ducts are drawn as high as they can go under the slab. The drawings don't print how high they are." && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
 const why = (s) => `no pipe that runs sideways could be read on ${s}; the rest is drawn`;
 const nd = W.notDrawnLines([{ kind: 'pipe run', what: 'Sideways pipes on the 2', why: why('P-302.00'), levels: ['FLOOR_2'] }, { kind: 'pipe run', what: 'Sideways pipes on floors 5 to 6', why: why('P-305.00'), levels: ['FLOOR_5', 'FLOOR_6'] }]);
 ok(nd.length === 1 && nd[0] === `Sideways pipes are not drawn on the 2nd floor, the 5th floor and the 6th floor: ${why('P-302.00 and P-305.00')}.`, `one reason on many floors is one line: ${nd[0]}`);
@@ -98,19 +106,20 @@ const part = (style, legendKind, lvl, g, more = {}) => ({ style, legendKind, lvl
 const house = ['FLOOR_1', 'FLOOR_2'].flatMap((lvl, i) => { const y = i * 10; return [cube(0, 40, y, y + 10, 0, 0.5), cube(0, 40, y, y + 10, 29.5, 30), cube(0, 0.5, y, y + 10, 0, 30), cube(39.5, 40, y, y + 10, 0, 30)].map((g) => part('wall', 'wall', lvl, g)); });
 const levels = [{ level: 'FLOOR_1', base: 0 }, { level: 'FLOOR_2', base: 10 }];
 const lines = RUN.map((k, i) => part('other', k, 'FLOOR_1', / run$/.test(k) ? cube(1, 60, 9, 9.8, 4 + i * 3, 5 + i * 3) : cube(8 + i * 4, 9 + i * 4, 0, 10, 20, 21), { tint: i }));
-lines.push(part('other', 'beam', 'FLOOR_2', cube(1, 39, 8.2, 9.8, 15, 16), { tint: 6 }));
+lines.push(part('other', 'beam', 'FLOOR_2', cube(1, 39, 8.2, 9.8, 15, 16), { tint: 8 }));
 const bareHouse = N.makeWorld(house, levels); const full = N.makeWorld([...house, ...lines], levels);
 const solid = (w) => N.floorAt(w, 0).solid;
-ok(full.over[0].length === 6 && full.over[1].length === 1 && full.own[0].length === 4 && JSON.stringify(full.grid) === JSON.stringify(bareHouse.grid), 'the lines and beams of a floor are kept apart, and one that sticks out of the building does not make it bigger');
+ok(full.over[0].length === 8 && full.over[1].length === 1 && full.own[0].length === 4 && JSON.stringify(full.grid) === JSON.stringify(bareHouse.grid), 'the lines and beams of a floor are kept apart, and one that sticks out of the building does not make it bigger');
 ok(solid(full).length === solid(bareHouse).length && solid(full).every((v, k) => v === solid(bareHouse)[k]), 'not one dot of the ground is taken by a pipe, a duct or a beam');
 ok([...RUN, 'floor slab', 'beam'].every((k) => N.walkKind(part('other', k, 'FLOOR_1', cube(0, 1, 0, 9, 0, 1))) === null), 'nor would it be if it came without its colour');
 const o = H.overShapes(full, 0); const tops = (t) => Math.max(...o.tint.map((v, i) => (v === t ? o.pos[i * 3 + 1] : -Infinity)));
-ok(o.tint.length * 3 === o.pos.length && tops(0) < 10 - N.SLAB_FT && Math.abs(tops(5) - 10) < 1e-6, 'all of a floor is one list; what runs under the ceiling is let down to be seen, what goes up through it is not');
+ok(o.tint.length * 3 === o.pos.length && tops(0) < 10 - N.SLAB_FT && Math.abs(tops(7) - 10) < 1e-6, 'all of a floor is one list; what runs under the ceiling is let down to be seen, what goes up through it is not');
 const u = H.overShapes(full, 1);
 ok(Math.abs(Math.max(...u.pos.filter((_, i) => i % 3 === 1)) - 9.8) < 1e-6, 'a beam stays under the floor that it holds up');
 
 // ── the screen ──
 const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
 ok(/<TradeButtons trades=\{info\.trades\}/.test(WEB) && /setTrades\(\[\.\.\.on\]\)/.test(WEB) && /systemRows\(info\.systemsAt/.test(WEB) && /tint: tintOf\(pt\)/.test(SCENE), 'the buttons, the colour list and the walk are on the screen');
+ok(/const ends = pt\.hangs \? 2 : pt\.trade === 'rooms' \? 0 : 1;/.test(SCENE), 'only what makes rooms goes flat with the Rooms button: the upright pipes of an older file stay');
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

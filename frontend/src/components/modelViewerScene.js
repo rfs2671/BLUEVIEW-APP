@@ -165,7 +165,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   for (const pt of parts) {
     if (!drawnStyle(pt)) continue;
     const no = (pt.style === 'stair' || pt.style === 'stair treads') && pt.extras.stair_no != null ? Number(pt.extras.stair_no) : null;
-    const ends = pt.hangs ? 2 : pt.trade === 'structure' ? 1 : 0;
+    const ends = pt.hangs ? 2 : pt.trade === 'rooms' ? 0 : 1;      // only what makes rooms goes down with them: an older file's pipes stay when Rooms is put out
     const key = pt.sys || `${pt.style}|${pt.legendKind}|${pt.style === 'other' ? pt.color : ''}|${pt.flat ? 1 : 0}|${no == null ? '' : no}|${ends}`;
     if (!paintAt.has(key)) { paintAt.set(key, paints.length); paints.push({ style: pt.style, kind: pt.legendKind, color: pt.color, flat: pt.flat && pt.style === 'other' && !pt.sys, stair: no, trade: pt.trade, ends, sys: pt.sys, system: pt.sys ? pt.extras.system || null : undefined }); }
     pt.paint = paintAt.get(key);
@@ -881,6 +881,38 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   barTag.style.color = look.ink;
   roomTags.forEach((g, k) => { g.order = k; });
 
+  // ── the slab over a floor ──
+  // Looked at from low down, a floor alone gives no hint of what its ducts hang from. The edge of the slab over it is drawn then, and only then: from
+  // above it would lie over everything. The file's own slab of the next floor; no slab there, no line.
+  const ceilMat = new THREE.MeshBasicMaterial({ color: 0x5d6871, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false });
+  let ceil = null;
+  const dropCeil = () => { if (!ceil) return; if (ceil.obj) { scene.remove(ceil.obj); ceil.obj.children.forEach((q) => q.geometry.dispose()); } ceil = null; };
+  const makeCeil = (slot) => {
+    dropCeil(); ceil = { slot, obj: null };
+    const pt = rich && parts.find((q) => q.slot === slot + 1 && slot + 1 < NF && q.legendKind === 'floor slab'); const from = pt && (pt.raw || pt.mesh);
+    if (!from) return;
+    const P = from.pos || from.position; const I = from.idx || from.index; const tri = []; const line = [];
+    for (let k = (pt.raw ? 0 : pt.from) * 3; k < (pt.raw ? I.length : pt.to * 3); k += 3) {
+      const v = [0, 1, 2].map((q) => [P[I[k + q] * 3], P[I[k + q] * 3 + 1], P[I[k + q] * 3 + 2]]); const lo = Math.min(v[0][1], v[1][1], v[2][1]);
+      if (Math.max(v[0][1], v[1][1], v[2][1]) - lo < 0.02) continue;                  // its flat faces: only the edge all round is drawn
+      for (const q of v) tri.push(...q);
+      const low = v.filter((q) => q[1] - lo < 0.01); if (low.length === 2) line.push(...low[0], ...low[1]);
+    }
+    const geo = (a) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); return g; };
+    ceil.obj = new THREE.Group(); ceil.obj.add(new THREE.Mesh(geo(tri), ceilMat), new THREE.LineSegments(geo(line), ceilMat));
+    for (const q of ceil.obj.children) { q.renderOrder = 5; q.frustumCulled = false; }
+    scene.add(ceil.obj);
+  };
+  const stepCeil = () => {
+    const slot = view.floor == null ? -1 : slotOf.get(view.floor); const d = camera.position.distanceTo(controls.target) || 1;
+    const rise = Math.asin(Math.min(1, Math.max(-1, (camera.position.y - controls.target.y) / d)));
+    const k = slot == null || slot < 0 || !isOn('structure') || cAlpha[slot] < 0.9 ? 0 : Math.min(1, Math.max(0, (0.38 - rise) / 0.14));      // from 22 degrees up, all there at 14
+    if (k > 0 && (!ceil || ceil.slot !== slot)) makeCeil(slot);
+    if (!ceil || !ceil.obj) return;
+    ceil.obj.visible = k > 0 && ceil.slot === slot; ceil.obj.position.y = cOff[ceil.slot] || 0;
+    ceilMat.opacity = k * 0.8; ceilMat.color.set(paintOf('other', 'beam', null, { dark }).side);
+  };
+
   // ── the one frame loop ───────────────────────────────────────────────────────────────────────────────────────────────
   let lastNow = 0; let frameAt = 0;
   frameCb = (now) => {
@@ -894,6 +926,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (keepFit(Math.min(Math.max(now - frameAt, 8), 120))) more = true;
     frameAt = now;
     if (stepGlow(now)) more = true;
+    stepCeil();
     // Projecting needs the camera's CURRENT matrix. Three refreshes it only inside render(), which comes after the names are placed, so
     // without this every name was placed with the previous frame's camera and a move that ends in a jump left them wrong.
     // (The suite's stale switch turns this off, to measure what the bug did.)
@@ -1325,7 +1358,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   }
   if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
   // Every paint program is asked for before any is used: the graphics card makes them side by side instead of one at a time.
-  studio.prepare(scene, camera, [hiMat, edgeMat]);
+  studio.prepare(scene, camera, [hiMat, edgeMat, ceilMat]);
   if (!rehearse) frameCb(performance.now());        // drawn now, not a frame later
   const firstFrame = performance.now();
   const buildMs = Math.round(firstFrame - buildT0);
@@ -1446,12 +1479,12 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       return true;
     },
     /** The stage only: off the surface, leaving it and its programs to the next building. Returns what frees the rest. */
-    leave: () => { clear(); return () => { studio.dispose(); for (const m of mats) m.mt.dispose(); hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); }; },
+    leave: () => { clear(); return () => { studio.dispose(); for (const m of mats) m.mt.dispose(); hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); dropCeil(); ceilMat.dispose(); }; },
     dispose: () => {
       clear();
       for (const m of mats) m.mt.dispose();
       studio.dispose();
-      hiMat.dispose(); edgeMat.dispose(); coreMat.dispose();
+      hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); dropCeil(); ceilMat.dispose();
       renderer.dispose();
       renderer.forceContextLoss();                 // hand the GPU memory back now, not when the page is collected
     },
