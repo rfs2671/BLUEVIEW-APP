@@ -158,6 +158,28 @@ def test_every_reason_of_the_3d_has_its_plain_words(where, line, why):
     assert not PLAIN.TECHNICAL.search(got), got
 
 
+def _notes():
+    """The notes a row of lines carries: whole sentences, made where lib.plan_run_lines fills row["notes"]."""
+    tree = ast.parse((LIB / "plan_run_lines.py").read_text(encoding="utf-8"))
+    is_notes = lambda x: isinstance(x, ast.Subscript) and isinstance(x.slice, ast.Constant) and x.slice.value == "notes"                    # noqa: E731
+    made = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign) and any(is_notes(t) for t in n.targets)]
+    made += [a for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "extend") and is_notes(n.func.value) for a in n.args]
+    whole = lambda t: "outside" not in t or len({" lines " in t, " stand " in t, " are not " in t}) == 1            # one and many are not mixed  # noqa: E731
+    return sorted({t for m in made for s in ast.walk(m) if isinstance(s, ast.JoinedStr) for t in _texts(s, {}) if len(t.split()) > 6 and whole(t)})
+
+
+@pytest.mark.parametrize("note", _notes())
+def test_every_note_of_the_line_reading_reaches_the_list_in_plain_words(note):
+    assert PLAIN.known(note), note
+    row = {"record_type": "model3d_lines", "trade": "mechanical", "level": "FLOOR_1", "levels": ["FLOOR_1"], "sheet": "M-1", "notes": [note], "beyond": 12 if "outside" in note else 0}
+    (said,) = LINES._left_beside(LINES.DUCT, [row], M._on_floors)
+    assert PLAIN.plain(said["why"]) == said["why"], said
+
+
+def test_the_notes_are_found_in_the_code():
+    assert len(_notes()) >= 4 and any("does not name" in n for n in _notes()) and any("outside this plan" in n for n in _notes())
+
+
 def test_the_table_is_plain_and_what_it_does_not_know_is_never_shown():
     for _rx, said in PLAIN.TOLD + PLAIN.WHOLE:
         assert not PLAIN.TECHNICAL.search(said.replace(r"\1", "")), said

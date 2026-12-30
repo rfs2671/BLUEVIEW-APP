@@ -86,6 +86,7 @@ AS_IS = tuple(map(_shape, (
     "no line could be read on <s>",
     "these lines could not be told apart from others: <s>",
     "these lines stand outside the plan of the floor on their sheet: <s>",
+    "the plan does not say if this is one wall or two side by side, and its place could not be read closely enough to draw it (a wall drawn at an angle, for example)",
     "the plan they are drawn on does not name that floor, so they are shown on the floor of that plan",
     "<s> may be drawn over an earlier plan, and its place is not confirmed. The lines are shown where this sheet draws them",
     "<s> may be drawn over an earlier plan, and their place is not confirmed. The lines are shown where these sheets draw them",
