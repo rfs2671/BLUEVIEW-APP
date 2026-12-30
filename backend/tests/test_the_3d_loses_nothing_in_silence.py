@@ -87,6 +87,23 @@ class WhyATradeIsMissing(unittest.TestCase):
             self.assertIn("does not read electrical plans yet", electric)
             self.assertNotIn("No electrical", electric)
 
+    def test_a_sheet_that_is_not_sure_is_said_as_such(self):
+        for title, more in (("EXISTING SITE PLAN", ()), ("EXISTING RISER DIAGRAM", ()), ("ELEVATOR PLANS", (self.E,))):
+            for failed in (False, True):
+                electric = self.why(self.A, {"sheet_number": "ES-101", "sheet_title": title, "page_id": "x"}, *more, failed=failed)[0]
+                self.assertIn("ES-101 may show electric: the app does not read electrical plans yet", electric)
+                self.assertNotIn("in this set", electric)
+                self.assertEqual("E-101: the app does not read" in electric, bool(more))
+
+    def test_sheets_that_are_surely_none_leave_that_there_is_none(self):
+        self.assertIn("no electrical drawing was found in this set", self.why(self.A, {"sheet_number": "EL-1", "sheet_title": "BUILDING ELEVATIONS", "page_id": "x"})[0])
+
+    def test_a_reading_from_before_is_looked_at_again_by_the_names_of_its_sheets(self):
+        row = lambda n, t: {"record_type": RL.RECORD, "trade": "electrical", "sheet": n, "sheet_title": t, "why_none": "the app does not read electrical plans yet"}      # noqa: E731
+        looked = {"record_type": RL.RECORD, "trade": "looked", "looked": "read", "electric": {"sheets": ["ES-101", "E-101"], "lighting": []}}
+        said_ = L._no_electric([row("ES-101", "EXISTING SITE PLAN"), row("E-101", "FIRST FLOOR ELECTRICAL PLAN"), looked])
+        self.assertEqual(said_, "E-101: the app does not read electrical plans yet; ES-101 may show electric: the app does not read electrical plans yet")
+
     def test_the_reading_step_stores_that_it_looked_and_that_it_failed(self):
         import re
         import server

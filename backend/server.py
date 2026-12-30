@@ -98951,17 +98951,17 @@ async def _sleeve_arch_rows(pid: str) -> tuple:
         return (), ()
 
 
-_ELECTRIC_TITLES = r"ELEC|LIGHTING|POWER|PANEL|FEEDER|SWITCHGEAR|SWITCHBOARD|(?:ONE|SINGLE)[- ]+LINE|LINE DIAGRAM|\bM\.?/?E\.?/?P"
+_ELECTRIC_TITLES = r"ELEC|LIGHTING|LIGHT FIXTURE|POWER|PANEL|FEEDER|SWITCHGEAR|SWITCHBOARD|CONDUIT|GROUNDING|LOW[- ]+VOLTAGE|SERVICE +ENTRANCE|(?:ONE|SINGLE)[- ]+LINE|LINE DIAGRAM|\bM\.?/?E\.?/?P"
 
 
 async def _sleeve_electric(pid: str) -> Optional[dict]:
-    """What the job's sheets of today show of electric (lib.plan_electric_sheets): power and riser sheets, and lighting plans, by number; and in "not_read" the files
+    """What the job's sheets of today show of electric (lib.plan_electric_sheets): electrical sheets, lighting plans, and those that are not sure, by number; and in "not_read" the files
     and pages whose sheets are not known. None when they could not be looked at: then it is not said that there are none."""
     from lib import plan_electric_sheets as _es
     try:
         live = await _live_plan_file_ids(pid, strict=True)
         mine = {"project_id": pid, **_current_page_filter(live)}
-        rows = await db.document_page_index.find({**mine, "$or": [{"sheet_number": {"$regex": r"^\s*(?:E(?!N)|MEP)", "$options": "i"}}, {"discipline": "EL"}, {"sheet_title": {"$regex": _ELECTRIC_TITLES, "$options": "i"}}]},
+        rows = await db.document_page_index.find({**mine, "$or": [{"sheet_number": {"$regex": r"^\s*(?:E(?!N)|MEP)", "$options": "i"}}, {"discipline": "EL"}, {"sheet_number": {"$in": [None, ""]}}, {"sheet_title": {"$regex": _ELECTRIC_TITLES, "$options": "i"}}]},
                                                  {"sheet_number": 1, "sheet_title": 1, "discipline": 1, "raw_text": 1}).to_list(5000)
         # a page that stands in another file now is known there: every page the index has of the files in use is asked for
         pages = await db.document_page_index.find({"project_id": pid, "file_id": {"$in": live}}, {"file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "superseded_by": 1}).to_list(50000)
@@ -99228,7 +99228,7 @@ async def _sleeve_put_riser(project_id: str, floor: str, rid: str, body: SleeveR
 
     def change(d, by, at):
         if new:
-            if sum(r.get("set") == track for r in d.get("added") or ()) >= 400:
+            if _ad.record(d, track, rid) is None and sum(r.get("set") == track for r in d.get("added") or ()) >= 400:      # one that is stored already takes no more room
                 raise ValueError("This drawing has too many added risers")
             d = _ad.with_added(d, track, rid, said, span, places, why, by, me, at, body.turn)
         else:

@@ -57,7 +57,7 @@ const NONE = new Float32Array(0);
 /**
  * makeScene({ THREE, OrbitControls, host, parts, plans, theme, touch, calm, tall, view, on, ... }) -> the building's controls.
  *   parts   from readModelFile (or the general loader): [{ extras, matName, color, pos, nrm, idx }]
- *   plans   planOrder rows          getPlan(url) -> Promise({ bmp, box, cut })       early (url) -> the same | null, already here
+ *   plans   planOrder rows          getPlan(url) -> Promise({ bmp, px, box, cut })       early (url) -> the same | null, already here
  *           `box` the feet that picture really covers when it was trimmed to its plan (else null), `cut` the sides where the plan runs off it
  *   theme   { look }                calm() true when motion is to be left out
  *   on      { tap({ ex | stairs: [ex] | name: { text, apartment, level, sheet }, y, y0, y1 } | null), openFloor(level), shape(aspect), lost(error),
@@ -226,9 +226,14 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   // The model proves no outline for a floor, so what a floor stands on is a card board, one size for the whole building, never
   // drawn as the building's own slab. Where the floor's plan drawing is proven to line up, the drawing is printed on it.
   const planAt = floors.map((f) => { const p = planOf(plans, f); return p ? { ...p, box: p.searched ? null : p.box } : null; });      // a picture still to be trimmed has no size yet
+  // A floor nothing proves to lie over the others stands beside the building (`alone`): it has a board of its own size, and does not make theirs bigger.
+  const besideIt = floors.map((_, i) => bySlot[i].some((pt) => pt.extras.alone === true));
+  if (besideIt.every(Boolean)) besideIt.fill(false);
   const foot = new THREE.Box3();
-  for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) foot.union(floorBox[i]);
+  for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty() && !besideIt[i]) foot.union(floorBox[i]);
   const rect = { x0: foot.min.x - BOARD_MARGIN, z0: foot.min.z - BOARD_MARGIN, x1: foot.max.x + BOARD_MARGIN, z1: foot.max.z + BOARD_MARGIN };
+  const own = floors.map((_, i) => { const b = floorBox[i]; return !besideIt[i] || b.isEmpty() ? null : { x0: b.min.x - BOARD_MARGIN, z0: b.min.z - BOARD_MARGIN, x1: b.max.x + BOARD_MARGIN, z1: b.max.z + BOARD_MARGIN }; });
+  const rectOf = (i) => own[i] || rect;
   const holds = (b) => {                             // the ground made as big as a plan drawing; true when it had to grow
     const was = [rect.x0, rect.z0, rect.x1, rect.z1];
     rect.x0 = Math.min(rect.x0, b.x0); rect.z0 = Math.min(rect.z0, b.z0); rect.x1 = Math.max(rect.x1, b.x1); rect.z1 = Math.max(rect.z1, b.z1 + BAR_Z * 1.4);
@@ -247,7 +252,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     whole.makeEmpty();
     for (let i = 0; i < NF; i++) {
       if (floorBox[i].isEmpty()) continue;
-      floorBox[i].min.x = rect.x0; floorBox[i].max.x = rect.x1; floorBox[i].min.z = rect.z0; floorBox[i].max.z = rect.z1;
+      const q = rectOf(i);
+      floorBox[i].min.x = q.x0; floorBox[i].max.x = q.x1; floorBox[i].min.z = q.z0; floorBox[i].max.z = q.z1;
       floorBox[i].min.y = baseY[i] - BOARD_T;
     }
     for (const b of floorBox) if (!b.isEmpty()) whole.union(b);
@@ -294,7 +300,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const under = (pt) => (pt.legendKind === 'floor slab' ? 0 : pt.flat ? 1 : 2);
     shape(slot, list.filter(slab).sort((a, b) => under(a) - under(b)), false);
     if (slot < NF && !floorBox[slot].isEmpty()) {
-      const b = studio.makeBoard(slot, rect, baseY[slot] - 0.04);
+      const b = studio.makeBoard(slot, rectOf(slot), baseY[slot] - 0.04);
       groups[slot].add(b.mesh);
       mats.push({ mt: b.mt, slot, solid: true, board: true });
       casters.push({ mesh: b.mesh, slot, board: true });
@@ -880,9 +886,9 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     let bar = one >= 0 && cAlpha[one] >= 0.9;
     if (bar) {
       // off the board's edge, under the middle of the bar: outside the floor whichever way it is turned
-      proj.set(rect.x0 + 1 + BAR_FT / 2, baseY[one], rect.z1).project(camera);
+      proj.set(rectOf(one).x0 + 1 + BAR_FT / 2, baseY[one], rectOf(one).z1).project(camera);
       const px = proj.x; const py = proj.y;
-      proj.set(rect.x0 + 1 + BAR_FT / 2, baseY[one], rect.z1 + 4).project(camera);
+      proj.set(rectOf(one).x0 + 1 + BAR_FT / 2, baseY[one], rectOf(one).z1 + 4).project(camera);
       const n = Math.hypot((proj.x - px) * W.w, (proj.y - py) * W.h) || 1;
       const x = (px * 0.5 + 0.5) * W.w + (((proj.x - px) * W.w) / n) * (barW / 2 + 4) - barW / 2; const y = (-py * 0.5 + 0.5) * W.h - (((proj.y - py) * W.h) / n) * 14 - 10;
       bar = x > 2 && x + barW < W.w - 2 && y > 2 && y < W.h - 22 && !OBSTACLES.some((b) => (!b.note || said) && x < b.r && x + barW > b.l && y < b.b && y + 20 > b.t);
@@ -984,7 +990,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       if (tAlpha[i] <= 0.5 || floorBox[i].isEmpty()) continue;
       const t = (baseY[i] + cOff[i] - ray.o.y) / ray.d.y;
       const x = ray.o.x + ray.d.x * t; const z = ray.o.z + ray.d.z * t;
-      if (t > 0 && t < bt && x >= rect.x0 && x <= rect.x1 && z >= rect.z0 && z <= rect.z1) { bt = t; at = i; }
+      if (t > 0 && t < bt && x >= rectOf(i).x0 && x <= rectOf(i).x1 && z >= rectOf(i).z0 && z <= rectOf(i).z1) { bt = t; at = i; }
     }
     return at;
   };
@@ -1359,20 +1365,20 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   // One that does not come is asked for again on its own: after a few seconds, then less and less often, and at once when its floor is chosen,
   // the internet comes back or the building is opened again. One that hangs does not hold up the others (modelViewerQueue.js).
   const planTex = new Map();
-  const print = (url, { bmp, box: own }, fade) => {
-    const tex = studio.planTexture(bmp);
+  const print = (url, { bmp, px, box: own }, fade) => {
+    const tex = studio.planTexture(bmp, px);
+    if (bmp.close) bmp.close();                    // on the card: the unpacked picture (31 MB) goes back before anything else is made
     if (own) {
       // The plan was found in a picture that reaches past it: its floors' ground is as big as the plan, and what is on show still fits.
       for (const p of planAt) if (p && p.url === url) p.box = own;
       if (holds(own)) {
         lay();
-        for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) { footU.union(floorBox[i]); studio.growBoard(i, rect); if (tAlpha[i] > 0.5) studio.makeSoft(i, groups[i]); }
+        for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) { footU.union(floorBox[i]); studio.growBoard(i, rectOf(i)); if (tAlpha[i] > 0.5) studio.makeSoft(i, groups[i]); }
         aimLamp();
         if (anim.cam) { framePose(view); plot(false); } else { measure(view); dirty(); }
       }
     }
     planTex.set(url, tex);
-    if (bmp.close) bmp.close();
     for (let i = 0; i < NF; i++) {
       if (!planAt[i] || planAt[i].url !== url || !studio.boards[i]) continue;
       studio.setPlan(i, tex, planAt[i].box);
@@ -1409,7 +1415,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     // shape (not taller than the floor needs), so the floor fills the picture and the buttons stay where they are on every floor.
     const u = new THREE.Box3();
     let hMax = 0;
-    for (let i = 0; i < NF; i++) { if (floorBox[i].isEmpty()) continue; u.union(floorBox[i]); hMax = Math.max(hMax, Math.min(floorBox[i].max.y, rich ? Infinity : baseY[i] + CUT_FT) - floorBox[i].min.y); }
+    for (let i = 0; i < NF; i++) { if (floorBox[i].isEmpty() || besideIt[i]) continue; u.union(floorBox[i]); hMax = Math.max(hMax, Math.min(floorBox[i].max.y, rich ? Infinity : baseY[i] + CUT_FT) - floorBox[i].min.y); }
     if (!u.isEmpty()) {
       u.min.y = 0; u.max.y = hMax;
       const uc = new THREE.Vector3(); u.getCenter(uc);
@@ -1564,7 +1570,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       return true;
     },
     /** The stage only: off the surface, leaving it and its programs to the next building. Returns what frees the rest. */
-    leave: () => { clear(); return () => { studio.dispose(); for (const m of mats) m.mt.dispose(); hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); dropCeil(); ceilMat.dispose(); }; },
+    leave: () => { clear(); studio.dropShadow(); return () => { studio.dispose(); for (const m of mats) m.mt.dispose(); hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); dropCeil(); ceilMat.dispose(); }; },
     dispose: () => {
       clear();
       for (const m of mats) m.mt.dispose();

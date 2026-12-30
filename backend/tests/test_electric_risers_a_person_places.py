@@ -26,7 +26,7 @@ from lib import plan_sleeve_store as S  # noqa: E402
 from lib import plan_sleeve_xlsx as X  # noqa: E402
 
 fresh = R.fresh
-NONE, LIGHTS, POWER = {"sheets": [], "lighting": []}, {"sheets": [], "lighting": ["E-100.00"]}, {"sheets": ["E-201"], "lighting": ["E-100.00"]}
+NONE, LIGHTS, POWER = {"sheets": [], "lighting": [], "maybe": []}, {"sheets": [], "lighting": ["E-100.00"], "maybe": []}, {"sheets": ["E-201"], "lighting": ["E-100.00"], "maybe": []}
 RULE = {"add_in": 2.0, "by": "Pat", "at": "2026-12-29T09:00:00", "suggested_by_app": True}
 HELD = lambda: D.held([D.sheet("1", [D.mark(200, 200, "12X8 UP", 12, 8)]), D.sheet("2", [D.mark(200, 200, "12X8 UP/DN", 12, 8)]), D.sheet("3", [D.mark(200, 200, "12X8 DN", 12, 8)])])      # noqa: E731
 
@@ -59,9 +59,9 @@ LIGHT_TEXT = "LIGHTING LEGEND SWITCH FIXTURE: RECESSED LIGHTING FIXTURES COUNT A
     ("E-100.00", "LIGHTING PLAN", LIGHT_TEXT, "lighting"), ("E-100.00", None, LIGHT_TEXT, "lighting"), ("A.3.1", "FIRST FLOOR REFLECTED CEILING PLAN AND LIGHTING PLAN", "", "lighting"),
     ("A.3.1", "FIRST FLOOR REFLECTED CEILING PLAN", "UP 16 L1 L1 LIGHTING PLAN A.3.1 25", "lighting"), ("A.3.0", "FACADE LIGHTING AND APPLIANCES SCHEDULE", "", "lighting"),
     ("E-201", "POWER PLAN 2ND FLOOR", "", "power"), ("E-300", "ELECTRICAL RISER DIAGRAM", "", "power"), ("E-2", "LIGHTING AND POWER PLAN", "", "power"), ("E-1", "LIGHTING PLAN", LIGHT_TEXT + " ELECTRICAL RISER DIAGRAM", "power"),
-    ("E-5", None, "", "power"), ("E-400", "PANEL SCHEDULES", "", "power"), ("EL-1", "2ND FLOOR", "ONE LINE DIAGRAM", "power"),
+    ("E-5", None, "", "maybe"), ("E-5", None, "ELECTRICAL RISER DIAGRAM", "power"), ("E-400", "PANEL SCHEDULES", "", "power"), ("EL-1", "2ND FLOOR", "ONE LINE DIAGRAM", "power"),
     ("EN-001", "LIGHTING PLANS (E-100) ENERGY ANALYSIS", "", None), ("EN-001", "COM CHECK", "LIGHTING PLANS (E-100)", None), ("FA-100", "FIRE ALARM RISER", "", None), ("A-101", "1ST FLOOR PLAN", "SEE LIGHTING PLAN E-100 FOR FIXTURES", None),
-    ("A-501", "ELECTRIC METER ROOM DETAILS", "", None), ("P-101", "PLUMBING PLAN", "ELECTRIC WATER HEATER", None), ("T-001", "TITLE SHEET", "E-201 POWER PLAN", None)])
+    ("A-501", "ELECTRIC METER ROOM DETAILS", "", "maybe"), ("P-101", "PLUMBING PLAN", "ELECTRIC WATER HEATER", None), ("T-001", "TITLE SHEET", "E-201 POWER PLAN", None)])
 def test_a_lighting_plan_is_told_from_a_sheet_that_shows_risers(number, title, text, kind):
     assert ES.kind_of({"sheet_number": number, "sheet_title": title, "raw_text": text}) == kind
 
@@ -92,7 +92,7 @@ def test_every_floor_says_what_is_true_of_the_set_where_nobody_can_miss_it(elect
         if S.nothing_to_draw(d):
             continue
         text = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(S.drawn(d, {}, {"project": "House"})["pdf"])).pages).split())
-        assert text.count("ELECTRIC RISERS: NOT IN THIS DRAWING") >= 3 and text.count(says) >= 3, text          # under the plan, beside the schedules, in the notes
+        assert text.count("ELECTRIC RISERS: NOT IN THIS DRAWING") == text.count(says) == 2, text          # under the plan's title and in the notes
     from openpyxl import load_workbook
     buf = io.BytesIO()
     X.workbook(docs, {"project": "House"}).save(buf)

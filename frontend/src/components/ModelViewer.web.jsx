@@ -23,7 +23,7 @@ import { lighterNote } from './modelViewerLook';
 import { stairsSay } from './modelViewerStairWords';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine, overheadLine, beamLine } from './modelViewerGuide';
 import { RUNS, TRADES, crowded, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
-import { CEILING_NOTE, ceilingButton, ceilingList, floorsName, notDrawnShort, placeOnFloor } from './modelViewerCeiling';
+import { CEILING_NOTE, ceilingButton, ceilingList, floorsName, notDrawnShort, notLookedLines, saidOn, placeOnFloor } from './modelViewerCeiling';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { sayWalking } from '../utils/buildingInApp';
@@ -33,10 +33,11 @@ import { readModelFile, readWithLoader } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
 import { SCROLL_UP_DOWN, makeScene } from './modelViewerScene';
 import { makeStage } from './modelViewerStage';
+import { planPicture } from './modelViewerPicture';
 import ModelViewerWalk from './ModelViewerWalk';
 import { WALK_WORDS } from './modelViewerWalkWords';
-import { loadThree, loadThreeAgain, takeEarly, takeStage } from './modelViewerWarm';
-import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
+import { loadThree, liveStage, loadThreeAgain, takeEarly, takeStage } from './modelViewerWarm';
+import { openingPlan, planCutLine, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -95,35 +96,6 @@ function touchScreen() {
 const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });
 /** Between two long steps: the browser paints and answers taps, so a slow phone never stands still for all of them together. */
 const breath = () => wait(0);
-
-/**
- * A plan drawing as the scene wants it: { bmp, box, cut }. The server sends a picture that reaches well past what was read of the building,
- * so that the whole plan is on it: it is trimmed here to that plan, and `box` is the ground it really covers.
- */
-async function planPicture(blob, plan) {
-  const bmp = await window.createImageBitmap(blob);
-  await breath();
-  if (!plan || !plan.searched) return { bmp, box: null, cut: [] };
-  const k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.imageSmoothingQuality = 'high';
-  g.drawImage(bmp, 0, 0, c.width, c.height);
-  const rgba = g.getImageData(0, 0, c.width, c.height).data;
-  await breath();
-  const grey = new Uint8Array(c.width * c.height);
-  for (let i = 0; i < grey.length; i += 1) grey[i] = rgba[i * 4];
-  const ink = inkBox(grey, c.width, c.height, plan.box, 1.5, plan.known);
-  if (!ink) return { bmp, box: plan.box, cut: [] };
-  const [x0, y0, x1, y1] = ink.px.map((v) => Math.round(v / k));
-  const w = Math.min(x1, bmp.width) - x0; const h = Math.min(y1, bmp.height) - y0;
-  if (w < 2 || h < 2) return { bmp, box: plan.box, cut: ink.cut };
-  await breath();
-  const own = await window.createImageBitmap(bmp, x0, y0, w, h);
-  bmp.close();
-  return { bmp: own, box: ink.box, cut: ink.cut };
-}
 
 /** What a tap says: a stair's whole run, or what the part is, where, and which drawing it is on. */
 function sayPart(ex, noWindows) {
@@ -246,7 +218,7 @@ function startView(url, level) {
 }
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, noFall, drops, fileBytes, onRetry, onWalking, active = true }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, noFall, notLooked, alone, drops, fileBytes, onRetry, onWalking, active = true }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
@@ -273,7 +245,6 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [stalled, setStalled] = useState(false);     // the internet stopped in the middle
   const [pct, setPct] = useState(0);
   const [errorText, setErrorText] = useState('');
-  const [canRetry, setCanRetry] = useState(true);
   const [updated, setUpdated] = useState(false);     // the library is gone because a new app is on the server
   const askAgain = useRef(false);                    // the building was not there: "Try again" also asks the screen for its new address
   const [attempt, setAttempt] = useState(0);
@@ -347,7 +318,8 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   // What is not drawn: a few words, and all of it in the server's own words behind "More".
   const notDrawnNow = notDrawnShort(notDrawn, view.floor);
-  const notDrawnList = notDrawnLines(notDrawnNow.always);
+  const besideHere = (alone || []).filter((a) => view.floor == null || a.level === view.floor).map((a) => a.why);      // floors that stand beside the building, and why
+  const notDrawnList = [...notDrawnLines(notDrawnNow.always), ...new Set(besideHere)];
   const notDrawnMore = notDrawnLines(notDrawnNow.more);
   const places = useMemo(() => ceilingList(ceiling, noFall), [ceiling, noFall]);
   const placeCount = places.reduce((n, f) => n + f.rows.length, 0);
@@ -480,14 +452,14 @@ const ModelViewer = forwardRef(function ModelViewer(
     let heard = Date.now();
     const stallT = setInterval(() => { if (!disposed) setStalled(Date.now() - heard > STALL_MS); }, 1000);
 
-    const fail = (text, err, retry = true) => {
+    let letGo = () => {};                            // the opening floor's drawing, unpacked and not wanted any more
+    const fail = (text, err) => {
       if (disposed) return;
       clearTimeout(slowT); clearInterval(stallT);
       if (ctl) { ctl.dispose(); ctl = null; ctlRef.current = null; }
       if (stage) { stage.drop(); stage = null; }
-      setWalking(false);
+      letGo(); setWalking(false);
       setErrorText(text);
-      setCanRetry(retry);
       setPhase('error');
       if (cbRef.current.onFail) cbRef.current.onFail(err || new Error(text));
     };
@@ -502,14 +474,14 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (!disposed && all) setPct(Math.min(99, Math.round((100 * ev.loaded) / all)));
       };
       const ahead = takeEarly(url, tell);
-      const file = ahead ? ahead.catch(() => planToolsAPI.modelFile(url, tell)) : planToolsAPI.modelFile(url, tell);
+      let file = ahead ? ahead.catch(() => planToolsAPI.modelFile(url, tell)) : planToolsAPI.modelFile(url, tell);
       file.catch(() => {});
       // The drawing of the floor it opens on: asked for now, unless it is here already.
       const firstUrl = openingPlan(floorPlans);
-      const decode = (u) => (b) => planPicture(b, plansRef.current.find((p) => p.url === u));
+      const decode = (u) => (b) => planPicture(b, plansRef.current.find((p) => p.url === u), { breath });
       const firstAhead = firstUrl ? takeEarly(firstUrl) : null;
       const firstPlan = firstUrl ? (firstAhead ? firstAhead.catch(() => planToolsAPI.floorPicture(firstUrl)) : planToolsAPI.floorPicture(firstUrl)).then(decode(firstUrl)) : null;
-      if (firstPlan) firstPlan.catch(() => {});
+      if (firstPlan) { firstPlan.catch(() => {}); letGo = () => { firstPlan.then((q) => q.bmp.close()).catch(() => {}); }; }
       let lib;
       try {
         lib = await libs;
@@ -528,7 +500,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         stage = takeStage() || makeStage(lib);
       } catch (e) {
         const again = performance.now() - remadeAt.current < 20000;      // it could a moment ago
-        fail(again ? 'The 3D picture stopped. Tap Try again.' : 'This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.', e, again);
+        fail(again ? 'The 3D picture stopped. Tap Try again.' : 'This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.', e);
         return;
       }
       let firstLeft = !!firstPlan;
@@ -550,17 +522,18 @@ const ModelViewer = forwardRef(function ModelViewer(
       if (disposed) return;
       let read = readModelFile(bytes);
       await breath();
-      bytes = null;
       if (!read) {
         try {
-          read = await readWithLoader(lib, bytes || await file);
+          read = await readWithLoader(lib, bytes);
         } catch (e) {
           fail('The 3D building could not be opened.', e);
           return;
         }
       }
+      bytes = null; file = null;      // read: the file itself is not kept beside the building made of it
       if (disposed || !hostRef.current) return;
       try {
+        stage = liveStage(stage, () => makeStage(lib));      // the phone may have taken it back while the file came down
         const free = stage.hand();
         const { renderer } = stage;
         ctl = makeScene({
@@ -601,7 +574,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         free();                     // the building is drawn: the rehearsal's own things go, its paint programs are in use
         stage = null;
       } catch (e) {
-        fail('This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.', e, false);
+        fail('The 3D picture stopped. Tap Try again.', e);
         return;
       }
       clearTimeout(slowT);
@@ -625,6 +598,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       clearTimeout(slowT); clearInterval(stallT);
       if (ctl) lastLook = { url, seen: sight.current.on, view: { ...viewRef.current, kind: null }, at: Date.now() };
       if (ctl) ctl.dispose();
+      letGo();
       if (stage) { stage.drop(); stage = null; }
       ctlRef.current = null;
     };
@@ -827,7 +801,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         <View style={styles.center}>
           <Text style={[styles.msg, { color: ink }]}>{errorText}</Text>
           {updated ? <PlanButton variant="primary" title="Open this page again" onPress={() => window.location.reload()} />
-            : canRetry ? <PlanButton variant="primary" title="Try again" onPress={tryAgain} /> : null}
+            : <PlanButton variant="primary" title="Try again" onPress={tryAgain} />}
         </View>
       )}
       {saysNoWalls ? (
@@ -949,11 +923,15 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
   const lowest = lvl == null ? null : (drops || []).find((d) => d.level === lvl);
-  const ceilingView = ready && placeCount ? (
+  const openFloors = notLooked || [];                                       // nobody worked out what crosses there
+  const openHere = openFloors.find((f) => f.level === lvl);
+  const ceilingView = ready && (placeCount || openFloors.length) ? (
     <View style={styles.gapS}>
-      <PlanButton variant="plain" title={ceilingButton(placeCount)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
+      <PlanButton variant="plain" title={ceilingButton(placeCount, openFloors.length)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
                   icon={(c) => (ceilOpen ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
-      {ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {openHere && !ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{saidOn([lvl], openHere.said)}</Text> : null}
+      {ceilOpen && placeCount ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {ceilOpen ? notLookedLines(openFloors).map((line) => <Text key={line} style={[styles.small, { color: colors.text.primary }]}>{line}</Text>) : null}
       {ceilOpen && lowest ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`${floorName(lvl)}: ${lowest.said}`}</Text> : null}
       {ceilOpen ? <View style={wide ? styles.placesBox : styles.gapS}>{places.map((f) => (
         <View key={f.level} style={styles.places}>

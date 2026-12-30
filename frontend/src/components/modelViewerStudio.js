@@ -285,14 +285,20 @@ export function makeStudio(THREE, renderer, scene, slots, paintCount) {
     b.u.uBar.value.set(r.x0 + 1, r.z1 - BAR_Z, BAR_FT, 0.24);
     if (b.soft) { b.soft.dispose(); b.soft = null; b.u.uSoftOn.value = 0; }
   };
-  const planTexture = (bitmap) => {
-    const t = new THREE.Texture(bitmap);
-    t.format = THREE.RedFormat; t.type = THREE.UnsignedByteType; t.colorSpace = THREE.NoColorSpace;
+  const dropShadow = () => { if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } };
+  /** The drawing on the graphics card, one byte a dot. `px` the piece of the picture that is wanted: it goes there straight from the picture, with no copy between. */
+  const planTexture = (bitmap, px) => {
+    const [x0, y0, x1, y1] = px || [0, 0, bitmap.width, bitmap.height];
+    const t = new THREE.DataTexture(null, x1 - x0, y1 - y0, THREE.RedFormat, THREE.UnsignedByteType);
+    t.source.dataReady = false;                                     // its room is made first, and filled from the picture below
+    t.colorSpace = THREE.NoColorSpace;
     t.flipY = false; t.unpackAlignment = 1; t.generateMipmaps = true;
     t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
     t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     t.needsUpdate = true;
-    renderer.initTexture(t);                                        // onto the graphics card now, not in the middle of a turn
+    renderer.initTexture(t);
+    // onto the graphics card now, not in the middle of a turn
+    renderer.copyTextureToTexture(new THREE.Texture(bitmap), t, new THREE.Box2(new THREE.Vector2(x0, y0), new THREE.Vector2(x1, y1)));
     return t;
   };
   const setPlan = (slot, tex, r) => {
@@ -352,13 +358,15 @@ export function makeStudio(THREE, renderer, scene, slots, paintCount) {
     /** How pale the lines that lie are, so the ones that go up through the building are what is seen. */
     lie: (k) => { uTheme.lie.value = k; },
     shadows: () => { renderer.shadowMap.needsUpdate = true; },
+    /** The lamp's shadow picture alone goes back: it is the biggest single thing on the graphics card (32 MB), and the next building makes its own. */
+    dropShadow,
     dispose: () => {
       plane.dispose(); tableMat.dispose(); haloMat.dispose(); white.dispose();
       for (const d of depth) if (d) d.dispose();
       for (const b of boards) if (b) { b.mesh.geometry.dispose(); b.mt.dispose(); if (b.soft) b.soft.dispose(); }
       if (bake) { bake.quad.geometry.dispose(); bake.quad.material.dispose(); bake.black.dispose(); }
       for (const t of spare) t.dispose();
-      if (sun.shadow.map) sun.shadow.map.dispose();
+      dropShadow();
     },
   };
 }

@@ -9,7 +9,16 @@ import { LOOSE, andWords, floorName } from './modelViewerWords';
 import { lengthWords } from '../utils/planTools';
 
 export const CEILING_NOTE = 'If everything hangs as high as it can. Heights are assumed. For the engineer to coordinate.';
-export const ceilingButton = (n) => `Ceiling: ${n} ${n === 1 ? 'place' : 'places'} to coordinate`;
+/** `open` how many floors nobody worked out: they are named beside the places, and "0 places" is never said of them. */
+export const ceilingButton = (n, open = 0) => `Ceiling: ${[n ? `${n} ${n === 1 ? 'place' : 'places'} to coordinate` : '', open ? `${open} ${open === 1 ? 'floor' : 'floors'} not worked out` : ''].filter(Boolean).join(', ')}`;
+/** A sentence that does not name its floor gets the floor's name before it. */
+export const saidOn = (levels, said) => (levels.some((l) => said.toLowerCase().includes(floorName(l).toLowerCase())) ? dot(said) : `${floorsName(levels)}: ${dot(said)}`);
+/** Those floors, one line for each sentence: "3rd and 4th floor: ..." */
+export function notLookedLines(rows) {
+  const by = new Map();
+  for (const r of Array.isArray(rows) ? rows : []) by.set(r.said, [...(by.get(r.said) || []), r.level]);
+  return [...by].map(([said, levels]) => saidOn(levels, said));
+}
 
 const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 const shortSheet = (s) => String(s).trim().replace(/\.00$/, '');
@@ -78,6 +87,17 @@ export function fallPlaces(rows) {
       said: `${/^[aeiou]/i.test(what) ? 'An' : 'A'} ${what}${r.sheet ? ` (${shortSheet(r.sheet)})` : ''} is too long to keep its fall under this slab.` };
   });
 }
+/** A line that passes through another on a plan that serves several floors comes once for each of them: it is one place. */
+function oncePerPlan(places) {
+  const by = new Map(); const out = [];
+  for (const p of Array.isArray(places) ? places : []) {
+    const key = p.dropIn || !(p.ids || []).length ? null : `${p.said}|${p.at}|${p.ids.map((id) => id.replace(/@[^@]*$/, '')).join()}`;
+    const g = key && by.get(key);
+    if (!g) { const q = { ...p }; out.push(q); if (key) by.set(key, q); continue; }
+    g.levels = [...new Set([...(g.levels || [g.level]), ...(p.levels || [p.level])])]; g.ids = [...new Set([...g.ids, ...p.ids])];
+  }
+  return out;
+}
 /** That place on one of its floors: the lines of that floor alone. */
 export function placeOnFloor(p, level) {
   const own = (p.ids || []).filter((id) => id.endsWith(`@${level}`));
@@ -87,7 +107,7 @@ export function placeOnFloor(p, level) {
 /** The list: [{ level, floor, rows: [{ key, text, said, place, levels }] }]. `level` the key of the group. The floor with the worst place first, and on a floor the worst place first. */
 export function ceilingList(places, noFall) {
   const by = new Map();
-  [...(Array.isArray(places) ? places : []), ...fallPlaces(noFall)].map((p, i) => ({ p, i })).sort((a, b) => (b.p.dropIn || 0) - (a.p.dropIn || 0) || a.i - b.i).forEach(({ p, i }) => {
+  [...oncePerPlan(places), ...fallPlaces(noFall)].map((p, i) => ({ p, i })).sort((a, b) => (b.p.dropIn || 0) - (a.p.dropIn || 0) || a.i - b.i).forEach(({ p, i }) => {
     // the same place on several floors is one row, under the names of them all
     const levels = p.levels && p.levels.length ? p.levels : [p.level]; const on = levels.join('|');
     if (!by.has(on)) by.set(on, []);
