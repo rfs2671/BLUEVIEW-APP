@@ -3,6 +3,7 @@
 Pure: floor documents in, a workbook out."""
 from __future__ import annotations
 
+import re
 from typing import Any, List, Optional, Sequence, Tuple
 
 from lib import plan_sleeve_added_sheet as AS
@@ -116,9 +117,16 @@ def _in(d: Optional[dict], s: dict) -> Optional[float]:
     return round(round(d["distance_in"] / step) * step, 2)
 
 
+#: what the file of a workbook cannot hold: control marks, half letters, and two that are none
+_MARKS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
 def _safe(v: Any) -> Any:
-    """Words from a drawing are words, never a formula."""
-    return "'" + v if isinstance(v, str) and v.startswith(("=", "+", "@")) else v
+    """Words from a drawing or from a person are words, never a formula; a control mark, which no workbook can hold, is left out."""
+    if not isinstance(v, str):
+        return v
+    v = _MARKS.sub("", v)
+    return "'" + v if v.startswith(("=", "+", "@")) else v
 
 
 __all__ = ["workbook"]

@@ -8,6 +8,7 @@ Pure: a floor document in, the file's bytes out."""
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -36,10 +37,13 @@ _LETTERS = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013"
 
 def _plain(text: Any) -> str:
     """Words in the letters of the oldest CAD programs: an accent is left off its letter, a curly mark becomes a straight one. What is left over (another
-    alphabet) is written as its number, the way CAD programs read it."""
+    alphabet) is written as its number, the way CAD programs read it. What a person typed is never one of their codes: %%U underlines, %%D is a degree mark, \\U+ a
+    letter by its number, and ^ makes a control mark. The programs do not agree on how a doubled % is written, so a space parts it."""
     import unicodedata
     t = unicodedata.normalize("NFKD", "".join(_LETTERS.get(c, c) for c in str(text)))
-    return "".join(c if ord(c) < 128 else f"\\U+{ord(c):04X}" if ord(c) < 65536 else "?" for c in t if not unicodedata.combining(c)).replace("\n", " ")
+    t = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in t if not unicodedata.combining(c))
+    t = re.sub(r"\\(?=[UM]\+)", r"\\ ", re.sub(r"%(?=%)", "% ", t.replace("^", "^ ")))
+    return "".join(c if ord(c) < 128 else f"\\U+{ord(c):04X}" if ord(c) < 65536 else "?" for c in t)
 
 
 class _File:

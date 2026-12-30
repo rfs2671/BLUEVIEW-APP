@@ -1,9 +1,13 @@
-"""WHAT A SET OF DRAWINGS HOLDS OF ELECTRIC, said without opening one: the sheets that show power and its risers, and the sheets that show lights alone.
+"""WHAT A SET OF DRAWINGS HOLDS OF ELECTRIC, said without opening one: the sheets that surely show the electric work, those that show lights alone, and those of
+which nobody can say it by their names.
 
 A LIGHTING PLAN shows lights and switches, and no conduit and no riser. So a set can hold "E-100.00, LIGHTING PLAN" and still have no drawing that shows where the
-electric goes up. The two are told apart by what the sheet prints: its title, and where the title is not known its legend and schedules.
+electric goes up. And a sheet lettered E may be the architect's ("ES-101, EXISTING SITE PLAN"). So there are three answers. A sure one is only given when EVERY word of
+a title is one this file knows; one word more, and the answer is "maybe": that is said as such, never as a drawing the set has, and never as none.
 
-    of_pages(pages)     {"sheets": [numbers of the power and riser sheets], "lighting": [numbers of the lighting plans]}
+    kind_of(page)       "power" (surely electrical) | "lighting" (surely lights alone) | "maybe" (not sure) | None (surely not, or nothing speaks for it)
+
+    of_pages(pages)     {"sheets": [numbers of the electrical sheets], "lighting": [of the lighting plans], "maybe": [of those that are not sure]}
 
     not_read(files, rows)   the files and pages whose sheets are not known, in words: while there is one, nobody may say that the set has no electrical drawing
 
@@ -11,39 +15,43 @@ And the rooms the architect names for electric, for a question ("ELECTRIC CLOSET
 
     rooms_of(boxes)     [{"text", "at_pt"}] of the words of one plan
 
-Energy and fire alarm sheets are neither, unless their number or title says electric, power or lighting too ("ELECTRICAL AND FIRE ALARM PLAN"). What ELECTRIC and POWER
-stand before decides: a closet, a meter room or a water heater is no drawing of the electric. A sheet lettered E whose title and legend say nothing known is named with
-the power sheets: it is not read, and nobody may be told that it does not exist. Pure."""
+A word that is not in the lists below is no mistake: it makes "maybe". They need no new words for a new set. Pure."""
 from __future__ import annotations
 
 import math
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
-#: the letters of an electrical sheet (the second letter: site, demolition, power, lighting ..)
-_E = ("E", "EL", "EP", "ELEC", "ELE", "EE", "ED", "ES", "ER", "ET", "EY")
-#: after the letters that may stand for something else too, a title with one of these is about that ("ES-1 EROSION CONTROL", "EL-1 ELEVATIONS")
-_ELSE = {"ELEVATION", "ELEVATIONS", "EROSION", "SEDIMENT", "EXCAVATION", "ENVIRONMENTAL", "EGRESS", "ENERGY", "STRUCTURAL"}
-_NAMES = {"ELECTRIC", "ELECTRICAL", "ELEC", "ELECT", "MEP", "MEPS", "MEPFP"}
-#: what a sheet is; the words between ELECTRIC and the first of these say what the sheet is of
-_NOUN = {"PLAN", "PLANS", "RISER", "RISERS", "DIAGRAM", "DIAGRAMS", "SCHEDULE", "SCHEDULES", "NOTES", "NOTE", "LAYOUT", "LAYOUTS", "DETAIL", "DETAILS", "LEGEND", "LEGENDS", "SYMBOLS", "SHEET", "DRAWING", "DRAWINGS",
-         "SPECIFICATION", "SPECIFICATIONS", "SPECS"}
-#: a room or a thing that is only called electric, and what others draw
-_THING = {"ROOM", "ROOMS", "RM", "RMS", "CLOSET", "CLOSETS", "CLO", "CLOS", "CL", "METER", "METERS", "VAULT", "SHAFT", "SHAFTS", "ENCLOSURE", "HEATER", "HEATERS", "HEAT", "HEATING", "BASEBOARD", "BASEBOARDS", "RADIATOR", "RADIATORS",
-          "BOILER", "BOILERS", "FURNACE", "STRIKE", "STRIKES", "LOCK", "LOCKS", "HARDWARE", "DOOR", "DOORS", "GATE", "GATES", "VEHICLE", "VEHICLES", "CAR", "CARS", "EV", "BIKE", "BIKES", "BICYCLE", "BICYCLES", "CHARGING", "CHARGER",
-          "CHARGERS", "RANGE", "RANGES", "STOVE", "STOVES", "OVEN", "OVENS", "COOKTOP", "COOKTOPS", "DRYER", "DRYERS", "APPLIANCE", "APPLIANCES", "FIREPLACE", "FIREPLACES", "ELEVATOR", "ELEVATORS", "DUMBWAITER", "LIFT", "HAND",
-          "BY", "UNDER", "SEPARATE", "SEPARATELY", "OTHERS"}
-_FLOORS = {"CELLAR", "BASEMENT", "GROUND", "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH", "TENTH", "TYPICAL", "TYP", "ROOF", "BULKHEAD", "MEZZANINE", "FLOOR", "FLOORS", "LEVEL", "SITE", "PART", "ENLARGED"}
-#: POWER is a drawing of the electric at the end of a title, before "and", and before these; "POWER WASHER" and "LIGHTING POWER DENSITY" are none
-_AFTER_POWER = _NOUN | {"&", "DISTRIBUTION", "PANEL", "PANELS", "PANELBOARD", "PANELBOARDS", "SYSTEM", "SYSTEMS", "SIGNAL", "DATA", "COMMUNICATION", "COMMUNICATIONS", "TELECOM", "LIGHTING", "ONE", "SINGLE", "SERVICE", "FEEDER",
-                                  "FEEDERS", "DEMOLITION", "LOAD", "LOADS"}
-_NOT_LIGHTS = {"COMPLIANCE", "DENSITY", "ALLOWANCE", "ALLOWANCES", "CALCULATION", "CALCULATIONS", "ANALYSIS", "EFFICIENCY", "EFFICACY", "CODE"}
-#: words that the drawings of other trades have too: they count where no other trade is named
-_WEAK = {"PANELBOARD", "PANELBOARDS", "SWITCHGEAR", "SWITCHBOARD", "SWITCHBOARDS", "FEEDER", "FEEDERS"}
-_TRADES = {"PLUMBING", "SANITARY", "STORM", "GAS", "WATER", "SPRINKLER", "STANDPIPE", "MECHANICAL", "HVAC", "DUCT", "DUCTWORK", "ALARM", "FIRE"}
-_PANELS = {"ACCESS", "WALL", "METAL", "GLASS", "ACOUSTIC", "ACOUSTICAL", "PRECAST", "CONCRETE", "WOOD", "CEILING", "FACADE", "CLADDING", "STONE", "GWB", "CURTAIN", "INFILL", "SPANDREL", "SHEAR", "SOLAR", "CONTROL"}
+#: a number that begins with E is the electrical engineer's, or the architect's (existing, elevations, enlarged ..), but for these two: energy, existing
+_NOT_E = ("EN", "EX")
+_NAMES = {"ELECTRIC", "ELECTRICAL", "ELEC", "ELECT"}
+_MEP = {"MEP", "MEPS", "MEPFP"}
+_TRADES = {"PLUMBING", "MECHANICAL", "HVAC", "SPRINKLER", "FIREALARM"}
+#: every word a title may have beside ELECTRICAL or POWER and still be surely an electrical drawing: what a sheet is, which part of the building, and the parts of the work
+_KNOWN_WORDS = _NAMES | _MEP | _TRADES | set("""PLAN PLANS RISER RISERS DIAGRAM DIAGRAMS SCHEDULE SCHEDULES NOTES NOTE LAYOUT LAYOUTS DETAIL DETAILS LEGEND LEGENDS SYMBOLS SHEET DRAWING DRAWINGS
+    SPECIFICATION SPECIFICATIONS SPECS ABBREVIATIONS GENERAL AND TO THRU THROUGH CELLAR SUBCELLAR BASEMENT GROUND FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH TYPICAL TYP ROOF BULKHEAD
+    PENTHOUSE MEZZANINE FLOOR FLOORS LEVEL LEVELS SITE PART ENLARGED DEMOLITION POWER LIGHTING DISTRIBUTION SYSTEM SYSTEMS SERVICE SIGNAL DATA COMMUNICATION COMMUNICATIONS TELECOM LOAD LOADS PANEL PANELS BOARD
+    PANELBOARD PANELBOARDS SWITCHGEAR SWITCHBOARD SWITCHBOARDS FEEDER FEEDERS ONE SINGLE LINE REFLECTED CEILING""".split())
+#: .. and beside LIGHTING, and still be surely lights alone
+_LIGHT_WORDS = (_KNOWN_WORDS - _NAMES - _MEP - {"POWER"}) | {"FIXTURE", "FIXTURES", "FACADE", "EXTERIOR", "INTERIOR", "EMERGENCY", "APPLIANCES"}
+#: an energy sheet speaks of the lights and the power of others
+_ENERGY = {"ENERGY", "COMPLIANCE", "DENSITY", "ALLOWANCE", "ALLOWANCES", "CALCULATION", "CALCULATIONS", "ANALYSIS", "EFFICIENCY", "EFFICACY", "CODE"}
+_ENERGY_WORDS = _NAMES | _MEP | _TRADES | _ENERGY | {"LIGHTING", "POWER", "SHEET", "SHEETS", "STATEMENT", "NOTES", "GENERAL", "AND"}
+#: a sheet numbered EL-, ES-, EP- .. whose title has one of the first and no word but these is surely about that ("EL-1 BUILDING ELEVATIONS", "ES-1 EROSION CONTROL")
+_ELSE = {"ELEVATION", "ELEVATIONS", "EROSION", "SEDIMENT", "EXCAVATION", "EGRESS"}
+_ELSE_WORDS = _ELSE | {"NORTH", "SOUTH", "EAST", "WEST", "FRONT", "REAR", "SIDE", "STREET", "YARD", "COURT", "BUILDING", "EXTERIOR", "INTERIOR", "CONTROL", "SECTION", "SECTIONS", "PLAN", "PLANS", "DETAILS", "NOTES", "AND"}
+#: words of electric that alone make nothing sure
+_HINTS = {"CONDUIT", "CONDUITS", "GROUNDING", "PANELBOARD", "PANELBOARDS", "SWITCHGEAR", "SWITCHBOARD", "SWITCHBOARDS"}
+_HINT = re.compile(r"\bLOW[- ]VOLTAGE\b|\bSERVICE ENTRANCE\b")
+#: a line in the street on a survey or a site plan
+_WIRE = re.compile(r"\b(?:POWER|ELEC(?:T|TRIC|TRICAL)?\.?) LINE\b")
+#: these stand on the drawings of other trades too: there they are none of electric
+_SHARED = re.compile(r"\bFEEDERS?\b|\b(?:ONE|SINGLE)[- ]+LINE\b|\bPANEL(?: BOARD)? SCHEDULES?\b")
+_BUILT_PANEL = re.compile(r"\b(?:ACCESS|WALL|METAL|GLASS|ACOUSTIC|ACOUSTICAL|PRECAST|CONCRETE|WOOD|CEILING|FACADE|CLADDING|STONE|GWB|CURTAIN|INFILL|SPANDREL|SHEAR) PANEL SCHEDULES?\b")
+_OTHER_TRADE = {"P", "PL", "SP", "FP", "M", "MH", "H", "S", "ST", "FA"}
 #: headings that stand only on a sheet that shows power: words like PANEL, POWER or CIRCUIT stand in the notes of a lighting plan too
 _POWER_TEXT = re.compile(r"\bPANEL (?:BOARD )?SCHEDULE\b|\b(?:ELECTRIC(?:AL)?|POWER) RISER\b|\b(?:ONE|SINGLE)[- ]LINE DIAGRAM\b|\bFEEDER SCHEDULE\b|\bPOWER PLAN\b|\bELECTRIC(?:AL)? (?:LEGEND|SYMBOLS)\b")
+_ELECTRIC_TEXT = re.compile(r"\bELECTRIC(?:AL)? (?:RISER|PLAN|LEGEND|SYMBOLS)\b|\bPOWER (?:RISER|PLAN)\b")
 _CONDUIT, _FEEDER = re.compile(r"\bCONDUIT\b"), re.compile(r"\bFEEDERS?\b")
 _LIGHT_TEXT = re.compile(r"\bLIGHTING (?:PLAN|LEGEND|SCHEDULE|FIXTURES?)\b")
 #: a page without a name whose words have none of these is no electrical sheet
@@ -61,30 +69,11 @@ def _power_text(text: str) -> bool:
     return bool(a and _FEEDER.search(text, a.end()))
 
 
-def _says(title: str) -> set:
-    """What the words of a title say: "power", "lighting", and "drawn" when what is said to be electric is a plan, a riser, a schedule .."""
-    ws = ["&" if w in ("AND", "&", ",", "/", "+") else w for w in re.findall(r"[A-Z0-9]+|[&,/+]", title.replace("M.E.P.", "MEP").replace("M/E/P", "MEP"))]
-    out, others = set(), any(w in _TRADES for w in ws)
-    for i, w in enumerate(ws):
-        nxt = ws[i + 1] if i + 1 < len(ws) else None
-        if w in _NAMES:
-            run = []
-            for v in ws[i + 1:]:
-                run.append(v)
-                if v in _NOUN:
-                    break
-            if any(v in _THING for v in run) and run[-1] not in ("RISER", "RISERS"):      # "ELECTRIC CLOSET PLAN"; "ELECTRIC METER RISER" is a riser
-                continue
-            out |= {"power", "drawn"} if run and run[-1] in _NOUN else {"power"}
-        elif w == "POWER" and ((then := next((v for v in ws[i + 1:] if v not in _FLOORS and not v[0].isdigit()), None)) is None or then in _AFTER_POWER):      # past the floor: "POWER 1ST FLOOR PLAN"
-            out |= {"power", "drawn"} if then in _NOUN else {"power"}
-        elif w == "LIGHTING" and nxt not in _NOT_LIGHTS and not (nxt == "POWER" and ws[i + 2:i + 3] and ws[i + 2] in _NOT_LIGHTS):
-            out.add("lighting")
-        elif not others and (w in _WEAK or w in ("ONE", "SINGLE") and nxt == "LINE"):
-            out.add("power")
-        elif not others and w == "PANEL" and (nxt in ("SCHEDULE", "SCHEDULES") or ws[i + 1:i + 2] == ["BOARD"] and ws[i + 2:i + 3] in (["SCHEDULE"], ["SCHEDULES"])) and not (i and ws[i - 1] in _PANELS):
-            out.add("power")
-    return out
+def _words(title: str) -> List[str]:
+    """The words of a title. Numbers, single letters of a part ("PART A") and "1 OF 2" say nothing of what it shows."""
+    for a, b in ((r"\bM\.E\.P\b\.?|\bM/E/P\b", "MEP"), (r"\bFIRE[- ]+ALARM\b", "FIREALARM"), (r"\bLIGHT FIXTURE", "LIGHTING FIXTURE"), (r"\b\d+ OF \d+\b", " "), (r"\bPART [A-Z]\b", "PART")):
+        title = re.sub(a, b, title)
+    return [w for w in re.findall(r"[^\W_]+", title) if not re.fullmatch(r"\d+(?:ST|ND|RD|TH)?", w)]
 
 
 def _letters(number: str) -> str:
@@ -93,37 +82,67 @@ def _letters(number: str) -> str:
 
 
 def kind_of(page: dict) -> Optional[str]:
-    """"power", "lighting" or None: what one sheet shows of electric."""
+    """"power", "lighting", "maybe" or None: what one sheet shows of electric."""
     number, title, text = _flat(page.get("sheet_number")), _flat(page.get("sheet_title")), _flat(page.get("raw_text"))
-    pre, says = _letters(number), _says(title)
+    pre, ws = _letters(number), _words(title)
+    has, all_of = set(ws), lambda known: all(w in known for w in ws)                                    # noqa: E731
     if not pre and str(page.get("discipline") or "").upper() == "EL":      # the number was not read, and the index says whose sheet it is
         pre = "E"
-    if pre == "EN":                                       # an energy sheet speaks of the lights and the power of others; one that is an electrical plan too says that
-        return "power" if "drawn" in says else None
-    if "power" in says:                                   # "LIGHTING AND POWER PLAN" shows both
+    his = pre[:1] == "E" and pre not in _NOT_E            # the electrical engineer's letter, or the architect's
+    named = bool(has & _NAMES) or pre in _NAMES
+    theirs = named or has & _MEP or "POWER" in has and "LIGHTING POWER" not in title                    # on a sheet that is no energy sheet by its number
+    if has & _ENERGY and not (his or theirs) and (pre == "EN" or all_of(_ENERGY_WORDS)) or has & _ENERGY and pre == "EN" and all_of(_ENERGY_WORDS):
+        return None
+    shared = bool(_SHARED.search(title)) and not _BUILT_PANEL.search(title)
+    power = "POWER" in has and "LIGHTING POWER" not in title and not has & _TRADES
+    if all_of(_KNOWN_WORDS) and not _WIRE.search(title) and (named or power or his and (shared or has & _HINTS)):
         return "power"
-    if "lighting" in says:                                # a lighting plan that carries the riser diagram too
-        return "power" if _power_text(text) else "lighting"
-    words = set(re.findall(r"[A-Z]+", title))
-    if pre in _E and not (pre not in ("E", "ELEC") and words & _ELSE):
-        return "power" if _power_text(text) or not _LIGHT_TEXT.search(text) else "lighting"
-    if pre == "MEP" and not words & _TRADES and not words & _NAMES:      # a sheet of the three trades, and nothing says that it is of another one alone
-        return "power"
+    if "LIGHTING" in has and all_of(_LIGHT_WORDS):        # a lighting plan may carry the riser diagram too
+        return "lighting" if not _power_text(text) else "power" if his else "maybe"
+    if any(w.startswith("ELEC") for w in has) or has & (_MEP | _HINTS | {"POWER", "LIGHTING"}) or _HINT.search(title):
+        return "maybe"
+    if shared and not (pre in _OTHER_TRADE or has & _TRADES) or shared and his:
+        return "maybe"
+    if his:
+        if has & _ELSE and all_of(_ELSE_WORDS) and pre != "E":
+            return None
+        if all_of(_KNOWN_WORDS) and _power_text(text):    # nothing in the title is of another, and its headings are of electric
+            return "power"
+        return "lighting" if all_of(_LIGHT_WORDS) and _LIGHT_TEXT.search(text) else "maybe"
+    if pre in _MEP:                                       # a sheet of the three trades, and nothing says that it is of another one alone
+        return None if has & _TRADES and all_of(_KNOWN_WORDS) else "maybe"
     # the title of an architect's sheet as its title block prints it: beside the sheet's own number
     beside = lambda what: bool(number) and any(number in text[max(0, w.start() - 12):w.end() + 12] for w in re.finditer(what, text))      # noqa: E731
     if not title and beside(r"\bELECTRICAL (?:RISER DIAGRAM|PLAN)\b|\bPOWER PLAN\b"):
         return "power"
-    return "lighting" if beside(r"\bLIGHTING PLAN\b") else None
+    if beside(r"\bLIGHTING PLAN\b"):
+        return "lighting"
+    # nobody knows whose sheet it is, and its words have a heading of electric
+    return "maybe" if not pre and title and str(page.get("discipline") or "").upper() not in _KNOWN and _ELECTRIC_TEXT.search(text) else None
+
+
+#: the list of `of_pages` for each answer of `kind_of`
+_LIST = {"power": "sheets", "lighting": "lighting", "maybe": "maybe"}
 
 
 def of_pages(pages: Sequence[dict]) -> Dict[str, List[str]]:
-    out: Dict[str, List[str]] = {"sheets": [], "lighting": []}
+    out: Dict[str, List[str]] = {"sheets": [], "lighting": [], "maybe": []}
     for p in pages:
         k = kind_of(p)
         name = " ".join(str(p.get("sheet_number") or p.get("sheet_title") or "").split())
-        if k and name and name not in out[key := "sheets" if k == "power" else "lighting"]:
-            out[key].append(name)
+        if k and name and name not in out[_LIST[k]]:
+            out[_LIST[k]].append(name)
     return {k: sorted(v) for k, v in out.items()}
+
+
+#: why none of it is drawn
+NOT_YET = "the app does not read electrical plans yet"
+
+
+def maybe_words(names: Sequence[str]) -> str:
+    """"ES-101 may show electric": said of the sheets that are not sure, in the sleeve drawing and in the 3D, each time with NOT_YET."""
+    v = list(names)
+    return f"{', '.join(v[:5]) + f' and {len(v) - 5} more' if len(v) > 6 else v[0] if len(v) == 1 else ', '.join(v[:-1]) + ' and ' + v[-1]} may show electric"
 
 
 #: the index's own letters for the trade of a page ("GN" and "other" say none)
@@ -206,4 +225,4 @@ def rooms_of(boxes: Sequence[tuple]) -> List[Dict[str, Any]]:
     return out
 
 
-__all__ = ["kind_of", "of_pages", "not_read", "rooms_of"]
+__all__ = ["kind_of", "of_pages", "maybe_words", "NOT_YET", "not_read", "rooms_of"]

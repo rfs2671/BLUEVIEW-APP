@@ -397,9 +397,10 @@ def add(docs: Sequence[dict], held: Dict[str, Any], person: Optional[dict] = Non
             again[span[0] if span else order[0]].append(dict(_said(r, span or [order[0]]), why=f"it was put through {_and([_the(f) for f in lost])} too, and the drawings have no such floor now", at_pt=None))
     known = sheets if sheets is not None else held.get("electric_sheets")      # {.., "not_read": [files and pages], "looked": False when today's sheets could not be asked}
     more = ES.of_pages([x for v in ((held.get("others") or {}).get("floors") or {}).values() for x in v if x.get("trade") == "electrical"])
-    says = {k: sorted({*((known or {}).get(k) or ()), *more[k]}) for k in more}
+    seen = {s for k in more for s in (known or {}).get(k) or ()}               # what today's look says of a sheet stands: the kept rows have no words of the sheet
+    says = {k: sorted({*((known or {}).get(k) or ()), *(s for s in more[k] if s not in seen)}) for k in more}
     says["not_read"] = list((known or {}).get("not_read") or ())
-    status = "sheets" if says["sheets"] else "lighting" if says["lighting"] else "not_read" if says["not_read"] else "none" if known is not None and known.get("looked", True) else "not_looked"
+    status = "sheets" if says["sheets"] else "maybe" if says["maybe"] else "lighting" if says["lighting"] else "not_read" if says["not_read"] else "none" if known is not None and known.get("looked", True) else "not_looked"
     elsewhere = _elsewhere((person or {}).get("added_elsewhere") or {})
     asked, out = _rooms(docs, held.get("electric_rooms") or {}, person), []
     for f, d in zip(order, docs):
@@ -579,12 +580,14 @@ def _elsewhere(n: Dict[str, int]) -> str:
 
 def seen_words(status: str, says: Dict[str, Sequence[str]]) -> str:
     """What is true of the set, in one sentence or two."""
+    maybe = ES.maybe_words(says["maybe"]) if says.get("maybe") else ""
     if status == "sheets":
-        return f"This set has electrical drawings ({_listed(says['sheets'])}) and the app has not read them yet."
-    if status == "lighting":
+        return f"This set has electrical drawings ({_listed(says['sheets'])}) and the app has not read them yet." + (f" {maybe} too." if maybe else "")
+    if status in ("lighting", "maybe"):
         n = len(says["lighting"])
-        has = f"This set has {'a lighting plan' if n == 1 else 'lighting plans'} ({_listed(says['lighting'])})"
-        return f"{has}. {_unread(says['not_read'], 'another sheet')}" if says.get("not_read") else f"{has} but no drawing that shows the electric risers."
+        has = f"This set has {'a lighting plan' if n == 1 else 'lighting plans'} ({_listed(says['lighting'])})" if n else ""
+        more = [*([f"{maybe}: {ES.NOT_YET}."] if maybe else ()), *([_unread(says["not_read"], "another sheet")] if says.get("not_read") else ())]
+        return " ".join([*([f"{has}."] if has else ()), *more]) if more else f"{has} but no drawing that shows the electric risers."
     if status == "not_read":
         return _unread(says["not_read"], "one of them")
     return "No electrical drawing is in this set." if status == "none" else "No drawing that shows the electric risers was read."
@@ -594,7 +597,7 @@ NOT_IN = "ELECTRIC RISERS: NOT IN THIS DRAWING"
 
 
 def _electric(doc: dict, status: str, says: Dict[str, Sequence[str]], rooms: Sequence[dict], elsewhere: str = "") -> Dict[str, Any]:
-    """{"status", "sheets", "lighting", "not_read", "placed", "elsewhere", "head", "text", "rooms"}: what every sheet says of the electric risers, in capitals and in sentences."""
+    """{"status", "sheets", "lighting", "maybe", "not_read", "placed", "elsewhere", "head", "text", "rooms"}: what every sheet says of the electric risers, in capitals and in sentences."""
     n = sum(1 for r in doc["added"] if r["trade"] == "electric")
     if n:
         head = f"ELECTRIC RISERS: {n} PLACED BY A PERSON, NOT TAKEN FROM A DRAWING"
@@ -609,7 +612,7 @@ def _electric(doc: dict, status: str, says: Dict[str, Sequence[str]], rooms: Seq
         text += f" A person says that they go through \"{_and(yes)}\" here. Their holes still must be placed."
     if elsewhere:
         text += f" {elsewhere}"
-    return {"status": status, "sheets": list(says["sheets"]), "lighting": list(says["lighting"]), "not_read": list(says["not_read"]), "elsewhere": elsewhere, "placed": n, "head": head, "text": text, "rooms": list(rooms)}
+    return {"status": status, "sheets": list(says["sheets"]), "lighting": list(says["lighting"]), "maybe": list(says["maybe"]), "not_read": list(says["not_read"]), "elsewhere": elsewhere, "placed": n, "head": head, "text": text, "rooms": list(rooms)}
 
 
 #: what the notes say of the trades that are not in the drawing: the old line, and the ones that stand in its place
