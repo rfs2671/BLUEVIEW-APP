@@ -1,0 +1,347 @@
+"""THE DUCTS AND SPRINKLER PIPES THAT RUN SIDEWAYS, on made-up plans (no customer drawing): what is taken, what must never be, the printed sizes, and what is
+stored for the 3D view when a sheet can or cannot be read."""
+from __future__ import annotations
+
+import math
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_sleeve_duct_and_riser_holes import Page as Drawn  # noqa: E402
+from lib import plan_duct_marks as D  # noqa: E402
+from lib import plan_run_lines as RL  # noqa: E402
+
+K = 12.0 / 18.0                 # inches per point at 1/4" = 1'-0"
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+class Page(Drawn):
+    def pen(self, a, b, w=1.5, **k):
+        self.line(a, b, **k)
+        self.drawings[-1]["width"] = w
+
+    def word(self, text, x, y, high=6.0):
+        """One word with its middle at (x, y)."""
+        wide = 0.6 * high * len(text)
+        self.directed_word_boxes.append((text, x - wide / 2, y - high / 2, x + wide / 2, y + high / 2, "ltr"))
+
+    def duct(self, a, b, wide_in, ends=(True, True), **k):
+        """A duct drawn with its width: two lines, and the seams at its ends."""
+        L, w = math.dist(a, b), wide_in / K / 2
+        n = (-(b[1] - a[1]) / L * w, (b[0] - a[0]) / L * w)
+        p = [(q[0] + s * n[0], q[1] + s * n[1]) for q, s in ((a, 1), (b, 1), (b, -1), (a, -1))]
+        self.pen(p[0], p[1], 0.7, **k)
+        self.pen(p[2], p[3], 0.7, **k)
+        for on, x, y in ((ends[0], p[3], p[0]), (ends[1], p[1], p[2])):
+            if on:
+                self.pen(x, y, 0.7, **k)
+
+
+def ducts(p, legend=None):
+    return RL.ducts(p, D.read(p, True)["marks"], legend, K)
+
+
+def pipes(p):
+    return RL.sprinkler(p, D.read(p, False)["marks"])
+
+
+def long(lines):
+    return sum(math.dist(a, b) for q in lines for a, b in zip(q["pts"], q["pts"][1:]))
+
+
+# ── ducts drawn as one line ─────────────────────────────────────────────────
+
+def one_line():
+    """Two registers on a main that goes to a duct through the slab: 6 and 5 inches, then 8x6."""
+    p = Page()
+    for x, y in ((200, 200), (400, 300)):
+        p.box(x, y, 14, 14, cross=2)
+    p.box(700, 200, 16, 14, cross=2)
+    p.pen((207, 200), (400, 200))
+    p.pen((400, 293), (400, 200))
+    p.pen((400, 200), (692, 200))
+    p.word("6Ø", 300, 194)
+    p.word("8X6", 550, 194)
+    p.word("5Ø", 409, 250)
+    return p
+
+
+def test_a_duct_drawn_as_one_line_is_taken_with_the_size_lettered_along_each_stretch():
+    got = ducts(one_line())
+    assert sorted(q["size"] for q in got["lines"]) == ['5"Ø', '6"Ø', "8x6"]
+    assert long(got["lines"]) == pytest.approx(193 + 93 + 292, abs=6)
+    assert all(q["system"] is None and q["kind"] == "run" for q in got["lines"])           # no print says which air it carries
+
+
+def test_a_size_that_could_be_the_short_branchs_is_not_given_to_the_main():
+    p = Page()
+    p.box(200, 200, 14, 14, cross=2)
+    p.box(420, 182, 12, 12, cross=2)
+    p.box(700, 200, 16, 14, cross=2)
+    p.pen((207, 200), (420, 200))
+    p.pen((420, 200), (692, 200))
+    p.pen((420, 188), (420, 200))
+    p.word("5Ø", 412, 194)
+    p.word("10X6", 421, 207)
+    assert all(q["size"] is None for q in ducts(p)["lines"])
+
+
+@pytest.mark.parametrize("what", ["dimension", "leader", "wall", "no register", "equipment", "door", "pale"])
+def test_what_is_no_duct_is_never_taken(what):
+    p = Page()
+    if what == "dimension":
+        p.pen((200, 200), (500, 200), 0.4)
+        for x in (200, 500):
+            p.pen((x - 3, 203), (x + 3, 197), 0.4)
+        p.word("8X6", 350, 194)
+    if what == "leader":
+        p.note(400, 150, ["8X6", "TYP."], to=((250, 300), 0.0))
+    if what == "wall":
+        p.pen((200, 200), (600, 200))
+        p.pen((200, 209), (600, 209))
+        p.word("CORRIDOR", 400, 230)
+    if what == "no register":
+        p.pen((200, 200), (600, 200))
+        p.word("BEDROOM", 400, 230)
+    if what == "equipment":
+        p.box(300, 300, 90, 30, cross=0)
+        p.box(300, 300, 84, 24, cross=0)
+        p.word("AC-1", 300, 300)
+    if what == "door":
+        p.pen((300, 300), (300, 250))
+        p.line(*[(300 + 50 * math.sin(t * math.pi / 40), 300 - 50 * math.cos(t * math.pi / 40)) for t in range(21)])
+    if what == "pale":                                         # the architect's plan behind it
+        p.pen((207, 200), (692, 200), colour=(190, 190, 190))
+        p.box(200, 200, 14, 14, cross=2, colour=(190, 190, 190))
+        p.box(700, 200, 16, 14, cross=2, colour=(190, 190, 190))
+        p.word("8X6", 450, 194)
+    assert ducts(p)["lines"] == []
+    assert ducts(p)["why"]
+
+
+# ── ducts drawn with their width ────────────────────────────────────────────
+
+def two_lines(second=True):
+    """A 12 inch wide duct from one register to another, its size printed in it."""
+    p = Page()
+    p.duct((200, 200), (600, 200), 12)
+    p.box(192, 200, 16, 18, cross=2)
+    if second:
+        p.box(608, 200, 16, 18, cross=2)
+    p.word("12X8", 400, 200)
+    return p
+
+
+def test_a_duct_drawn_as_two_lines_has_its_middle_its_width_and_its_size():
+    got = ducts(two_lines())
+    assert [q["size"] for q in got["lines"]] == ["12x8"]
+    q = got["lines"][0]
+    assert q["width_pt"] == pytest.approx(18.0, abs=0.3)
+    assert all(abs(y - 200) < 0.5 for _x, y in q["pts"]) and long([q]) == pytest.approx(400, abs=20)
+    assert got["size_order"] == "width first"                       # it is drawn as wide as its first figure
+
+
+def test_a_size_that_is_not_the_drawn_width_is_not_that_ducts():
+    p = Page()
+    p.duct((200, 200), (600, 200), 12)
+    p.box(192, 200, 16, 18, cross=2)
+    p.box(608, 200, 16, 18, cross=2)
+    p.word("20X16", 400, 200)
+    assert all(q["size"] is None for q in ducts(p)["lines"])
+
+
+def test_two_ducts_that_cross_stay_two():
+    p = two_lines()
+    p.duct((400, 50), (400, 188), 6, ends=(True, False))
+    p.duct((400, 212), (400, 400), 6, ends=(False, True))
+    p.box(400, 42, 12, 16, cross=2)
+    p.box(400, 408, 12, 16, cross=2)
+    p.word("6Ø", 400, 120)
+    got = ducts(p)["lines"]
+    level = [q for q in got if abs(q["pts"][0][1] - q["pts"][-1][1]) < 1]
+    assert {q["size"] for q in level} == {"12x8"}
+    assert all(q["width_pt"] == pytest.approx(9.0, abs=0.3) for q in got if q not in level)
+
+
+def test_a_size_alone_between_two_lines_of_a_wall_is_no_duct():
+    p = Page()
+    p.pen((200, 500), (800, 500), 0.7)
+    p.pen((200, 512), (800, 512), 0.7)
+    p.word("8X6", 500, 506)
+    assert ducts(p)["lines"] == []
+
+
+def test_the_two_lines_of_a_wall_or_a_tub_are_no_duct_even_beside_a_real_one():
+    p = two_lines()
+    p.pen((200, 500), (800, 500), 0.7)                                                      # a wall
+    p.pen((200, 509), (800, 509), 0.7)
+    p.box(300, 650, 90, 45, cross=0)                                                       # a tub
+    p.box(300, 650, 80, 35, cross=0)
+    got = ducts(p)["lines"]
+    assert [q["size"] for q in got] == ["12x8"] and all(y < 300 for q in got for _x, y in q["pts"])
+
+
+# ── the air it carries, and which figure is the width ───────────────────────
+
+def test_the_air_is_named_only_from_the_legend():
+    p = one_line()
+    p.box(700, 200, 20, 18, cross=0)
+    p.word("KE-1", 700, 184)
+    assert {q["system"] for q in ducts(p)["lines"]} == {None}
+    assert {q["system"] for q in ducts(p, {"KE": "exhaust air"})["lines"]} == {"exhaust air"}
+
+
+def test_the_legend_is_read_from_its_own_rows():
+    p = Page()
+    p.note(100, 100, ["ABBREVIATIONS", "KE KITCHEN EXHAUST", "SA SUPPLY AIR", "OA OUTSIDE AIR", "AC AIR CONDITIONING UNIT"])
+    assert RL.legend_of(p, {"KE", "SA", "OA", "AC", "TE"}) == {"KE": "exhaust air", "SA": "supply air", "OA": "outside air"}
+
+
+# ── sprinkler ───────────────────────────────────────────────────────────────
+
+def sprinklers():
+    p = Page()
+    p.pen((200, 300), (800, 300), 2.0)
+    for x in (250, 400, 550, 700):
+        p.pen((x, 300), (x, 220), 2.0)
+        p.ring(x, 216, 4.0)
+        p.ring(x, 216, 2.0)
+    p.word('2"', 325, 294)
+    p.word('1"', 408, 260)
+    p.note(860, 240, ['4" SPR RISER UP/DN'], to=((800, 300), 5.0))
+    p.ring(800, 300, 5.0)
+    return p
+
+
+def test_a_sprinkler_pipe_runs_to_its_heads_and_carries_the_size_printed_along_it():
+    got = pipes(sprinklers())
+    assert len(got["heads"]) == 4 and {q["system"] for q in got["lines"]} == {"sprinkler"}
+    size = {q["size"] for q in got["lines"] if abs(q["pts"][0][0] - 400) < 1 and abs(q["pts"][-1][0] - 400) < 1}
+    assert size == {'1"'}
+    assert any(q["size"] == '2"' for q in got["lines"])
+    assert all(q["size"] is None for q in got["lines"] if abs(q["pts"][0][0] - 700) < 1 and abs(q["pts"][-1][0] - 700) < 1)       # none is printed there
+
+
+def test_dimensions_between_the_heads_are_no_pipe():
+    p = sprinklers()
+    for a, b in ((250, 400), (400, 550), (550, 700)):
+        p.pen((a, 180), (b, 180), 0.4)
+        p.word("10'-0\"", (a + b) / 2, 174)
+    assert all(y > 200 for q in pipes(p)["lines"] for _x, y in q["pts"])
+
+
+def test_a_meter_on_the_water_service_is_no_head():
+    p = sprinklers()
+    p.pen((200, 600), (500, 600), 2.0)
+    p.ring(350, 600, 4.0)
+    p.ring(350, 600, 2.0)
+    got = pipes(p)
+    assert len(got["heads"]) == 4 and all(y < 500 for q in got["lines"] for _x, y in q["pts"])
+
+
+def test_round_columns_without_a_pipe_are_no_sprinkler_plan():
+    p = Page()
+    for x in (250, 400, 550, 700):
+        p.ring(x, 216, 4.0)
+    p.pen((200, 300), (800, 300), 2.0)
+    got = pipes(p)
+    assert got["lines"] == [] and "could not be told" in got["why"]
+
+
+# ── what is stored ──────────────────────────────────────────────────────────
+
+SCALE, REG = {"a5": 1.5}, {"usable": True, "scale": 1.0, "dx": 10.0, "dy": -5.0}
+
+
+def sheet(pid="m5", floors=("5",), trade="mechanical", **k):
+    return {"page_id": pid, "sheet": "M-105", "title": "5TH FLOOR", "trade": trade, "floors": list(floors), "regs": {"a5": dict(REG)}, "why_not": None, "file_name": "m.pdf", **k}
+
+
+def stored(sh, got, **k):
+    return RL.rows("filed", [sh], {} if got is None else {sh["page_id"]: got}, {f: "a5" for f in sh["floors"]}, SCALE, lambda s, a: lambda p: True, **k)
+
+
+def test_a_row_is_on_the_architects_page_and_a_typical_sheet_names_each_floor():
+    got = RL.of_sheet(one_line(), None, True, [], K)
+    row, = stored(sheet(floors=("5", "6", "7")), got)
+    assert (row["record_type"], row["track"], row["trade"], row["frame"], row["arch_page_id"]) == ("model3d_lines", "filed", "mechanical", "arch_page_pt", "a5")
+    assert row["levels"] == ["FLOOR_5", "FLOOR_6", "FLOOR_7"] and row["level"] == "FLOOR_5" and row["why_none"] is None
+    from lib.plan_stacks import to_arch
+    want = {tuple(round(v, 2) for v in to_arch(x, y, REG)) for q in got["lines"] for x, y in q["pts"]}
+    assert {tuple(p) for q in row["lines"] for p in q["pts"]} == want
+
+
+def test_an_offset_that_a_typical_plan_notes_for_one_floor_stands_on_that_floor_only():
+    p = one_line()
+    p.box(550, 340, 16, 14, cross=1)
+    p.pen((550, 332), (550, 200))
+    p.note(600, 380, ["7FL 10X8 UP"], to=((550, 340), 9.0))
+    rows = stored(sheet(floors=("5", "6", "7")), RL.of_sheet(p, None, True, D.read(p, True)["marks"], K))
+    from lib.plan_stacks import to_arch
+    x = to_arch(550, 300, REG)[0]
+    at = lambda r: [q for q in r["lines"] if abs(q["pts"][0][0] - x) < 1 and abs(q["pts"][-1][0] - x) < 1]          # noqa: E731
+    assert [(r["levels"], len(at(r))) for r in rows] == [(["FLOOR_5", "FLOOR_6", "FLOOR_7"], 0), (["FLOOR_7"], 1)]
+    assert all("floors" not in q for r in rows for q in r["lines"])
+
+
+@pytest.mark.parametrize("change, said", [({"regs": {}}, "architect"), ({"regs": {"a5": {"usable": False, "refused": "it is drawn turned"}}}, "turned"), ({"why_not": "it draws 3 plans on one sheet"}, "3 plans")])
+def test_a_sheet_that_is_not_lined_up_gives_no_line_and_says_why(change, said):
+    row, = stored(sheet(**change), RL.of_sheet(one_line(), None, True, [], K))
+    assert row["lines"] == [] and said in row["why_none"]
+
+
+def test_a_sheet_whose_reading_fails_says_so_and_keeps_what_it_had():
+    class Broken:
+        drawings = [{"items": [("l", None, None)], "rect": None}]
+        directed_word_boxes = []
+    got = RL.of_sheet(Broken(), None, True, [], K)
+    assert got["failed"] and got["lines"] == []
+    row, = stored(sheet(), got)
+    assert row["not_read"] and row["why_none"]
+    had = dict(stored(sheet(), RL.of_sheet(one_line(), None, True, [], K))[0], _id=1)
+    assert [len(r["lines"]) for r in RL.kept([row], [had], ["m5"])] == [len(had["lines"])]
+    assert RL.kept([row], [had], ["another page"]) == [row]                                 # the sheet was taken out of the set
+    assert RL.kept([row], [], ["m5"]) == [row]
+
+
+def test_a_failed_step_keeps_every_row_of_the_sheets_still_in_the_set():
+    had = [dict(stored(sheet(p), None)[0], not_read=False, _id=p) for p in ("m5", "gone")]
+    out = RL.kept([], had, ["m5"], failed=True)
+    assert [r["page_id"] for r in out] == ["m5"] and "_id" not in out[0]
+    assert RL.kept([], had, ["m5"]) == []                                                   # a good reading without the sheet replaces them
+
+
+def test_one_pipe_on_two_sheets_of_a_floor_is_stored_once():
+    got = RL.of_sheet(one_line(), None, True, [], K)
+    a, b = sheet("m5"), sheet("m5b")
+    out = RL.rows("filed", [a, b], {"m5": got, "m5b": got}, {"5": "a5"}, SCALE, lambda s, p: lambda q: True)
+    assert sum(len(r["lines"]) for r in out) == len(got["lines"])
+    assert [r["why_none"] for r in out if not r["lines"]] == ["its lines are drawn on another sheet of the same floor, and are shown from there"]
+
+
+def test_an_electrical_and_a_lighting_plan_each_say_what_they_are():
+    pages = [{"page_id": "e1", "sheet_number": "E-101", "sheet_title": "1ST FLOOR ELECTRICAL PLAN"}, {"page_id": "e2", "sheet_number": "E-100.00", "sheet_title": "LIGHTING PLAN"},
+             {"page_id": "a3", "sheet_number": "A.3.2", "sheet_title": "FOURTH FLOOR REFLECTED CEILING PLAN AND LIGHTING PLAN"}, {"page_id": "x", "sheet_number": "A-101", "sheet_title": "1ST FLOOR PLAN"},
+             {"page_id": "y", "sheet_number": "E-200", "sheet_title": "LIGHTING SCHEDULE"}, {"page_id": "z", "sheet_number": "EN-1", "sheet_title": "ENERGY ANALYSIS"}]
+    out = {r["page_id"]: r for r in RL.other_rows([("filed", pages)], [])}
+    assert set(out) == {"e1", "e2", "a3"} and all(r["trade"] == "electrical" and r["lines"] == [] for r in out.values())
+    assert out["e1"]["why_none"] == "the app does not read electrical plans yet" and out["e1"]["levels"] == ["FLOOR_1"]
+    assert out["e2"]["why_none"] == out["a3"]["why_none"] == "this is a lighting plan: it shows lights and switches, not where the electric runs"
+    assert out["a3"]["levels"] == ["FLOOR_4"]
+
+
+def test_no_clash_no_take_off_and_no_sleeve_reads_these_lines():
+    """Only the pass step that stores them, the step that has the sheets open, and the 3D model may name the reader or its rows."""
+    may = {"plan_run_lines.py", "plan_sleeve_store.py", "plan_sleeve_ducts.py"}
+    for f in sorted((BACKEND / "lib").glob("*.py")):
+        if f.name in may or f.name.startswith("plan_model3d"):
+            continue
+        assert not re.search(r"plan_run_lines|model3d_lines", f.read_text(encoding="utf-8")), f.name
+    # and the step that has the sheets open keeps nothing of them in the sleeve drawing
+    store = (BACKEND / "lib" / "plan_sleeve_store.py").read_text(encoding="utf-8")
+    assert "pack(lines)" not in store and 'held["runs"]' not in store
