@@ -57,7 +57,7 @@ const NONE = new Float32Array(0);
 /**
  * makeScene({ THREE, OrbitControls, host, parts, plans, theme, touch, calm, tall, view, on, ... }) -> the building's controls.
  *   parts   from readModelFile (or the general loader): [{ extras, matName, color, pos, nrm, idx }]
- *   plans   planOrder rows          getPlan(url) -> Promise({ bmp, box, cut })       early (url) -> the same | null, already here
+ *   plans   planOrder rows          getPlan(url) -> Promise({ bmp, px, box, cut })       early (url) -> the same | null, already here
  *           `box` the feet that picture really covers when it was trimmed to its plan (else null), `cut` the sides where the plan runs off it
  *   theme   { look }                calm() true when motion is to be left out
  *   on      { tap({ ex | stairs: [ex] | name: { text, apartment, level, sheet }, y, y0, y1 } | null), openFloor(level), shape(aspect), lost(error),
@@ -1359,8 +1359,9 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   // One that does not come is asked for again on its own: after a few seconds, then less and less often, and at once when its floor is chosen,
   // the internet comes back or the building is opened again. One that hangs does not hold up the others (modelViewerQueue.js).
   const planTex = new Map();
-  const print = (url, { bmp, box: own }, fade) => {
-    const tex = studio.planTexture(bmp);
+  const print = (url, { bmp, px, box: own }, fade) => {
+    const tex = studio.planTexture(bmp, px);
+    if (bmp.close) bmp.close();                    // on the card: the unpacked picture (31 MB) goes back before anything else is made
     if (own) {
       // The plan was found in a picture that reaches past it: its floors' ground is as big as the plan, and what is on show still fits.
       for (const p of planAt) if (p && p.url === url) p.box = own;
@@ -1372,7 +1373,6 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       }
     }
     planTex.set(url, tex);
-    if (bmp.close) bmp.close();
     for (let i = 0; i < NF; i++) {
       if (!planAt[i] || planAt[i].url !== url || !studio.boards[i]) continue;
       studio.setPlan(i, tex, planAt[i].box);
