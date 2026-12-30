@@ -2444,31 +2444,36 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
     {"status": "ready"|"not_ready", "reason", "tracks": [{"track", "label",
     "url", "elements": {kind: n}, "refused": [{"what", "why"}],
     "heights_basis"}]}. A track that could not be built is not in `tracks`;
-    when none could, the status is not_ready and the reasons are named."""
+    when none could, the status is not_ready and the reasons are named.
+    Every reason is said in the plain words of lib.plan_model3d_plain; what the
+    reading wrote stays in the model."""
+    from lib import plan_model3d_plain as PLAIN
     tracks = []
     why = []
     for t, m in models.items():
         if m["status"] != "ready":
+            said = PLAIN.whole(m["reason"])
             # already a whole sentence for the reader: shown as it is where it is the only thing to say (planTools.js ALREADY_PLAIN)
-            alone = len(models) == 1 and not m.get("unfit") and str(m["reason"]).startswith("Nothing could be built")
-            why.append(m["reason"] if alone else f"{m['label']}: {m['reason']}")
-            why += m.get("unfit") or []
+            alone = len(models) == 1 and not m.get("unfit") and said.startswith("Nothing could be built")
+            why.append(said if alone else f"{m['label']}: {said}")
+            why += [PLAIN.whole(u) for u in m.get("unfit") or []]
             continue
+        levels = m.get("level_coverage") or {"shown": [], "missing": [], "note": None}
         tracks.append({"track": t, "label": m["label"],
                        # named after what is in the file, so a browser may keep it: another model has another name
                        "url": f"/api/projects/{project_id}/plan-model3d/{t}.glb?v={file_name(m)}",
-                       "elements": m["counts"], "refused": m["refused"],
+                       "elements": m["counts"], "refused": PLAIN.refused(m["refused"]),
                        "heights_basis": m["heights_basis"],
-                       "levels": m.get("level_coverage") or {"shown": [], "missing": [], "note": None},
-                       "not_drawn": m.get("not_drawn") or [], "scale": scale_sentence(m.get("scale")),
-                       "typical": m.get("typical") or [],
+                       "levels": dict(levels, missing=PLAIN.rows(levels.get("missing") or [])),
+                       "not_drawn": PLAIN.rows(m.get("not_drawn") or []), "scale": scale_sentence(m.get("scale")),
+                       "typical": [PLAIN.note(s) for s in m.get("typical") or []],
                        # the floors that stand beside the building, because no drawing proves where they lie over the others: [{"level", "label", "sheet", "why"}]
-                       "alone": m.get("alone") or [],
+                       "alone": PLAIN.rows(m.get("alone") or []),
                        # how many doors the drawing marks on each floor and how many of them are drawn here
                        "door_marks": m.get("door_marks") or [],
                        # what is drawn of the pipes, sprinkler lines and ducts: [{"kind", "system", "level", "count", "feet"}]
                        "systems": m.get("systems") or [],
-                       "drops": m.get("drops") or [], "no_room_to_fall": m.get("no_room_to_fall") or [], "ceiling": m.get("ceiling") or [],
+                       "drops": m.get("drops") or [], "no_room_to_fall": PLAIN.rows(m.get("no_room_to_fall") or []), "ceiling": m.get("ceiling") or [],
                        "passes_through": m.get("passes_through") or [],
                        # the floors of which `ceiling` and `passes_through` say nothing, because it was not worked out: [{"level", "said"}]
                        "not_crossed": m.get("not_crossed") or [],
@@ -2477,7 +2482,7 @@ def summary(models: Dict[str, Dict[str, Any]], project_id: str) -> Dict[str, Any
                        # each floor's own plan drawing, for the floors whose sheet is proven to line up (lib/plan_floor_picture.py)
                        "floor_plans": floor_plans(m, project_id)})
     if not tracks:
-        return {"status": "not_ready", "reason": "; ".join(why) or "no plan rows are stored for this project",
+        return {"status": "not_ready", "reason": "; ".join(why) or PLAIN.NOT_READ,
                 "tracks": []}
     return {"status": "ready", "reason": ("; ".join(why) or None), "tracks": tracks}
 

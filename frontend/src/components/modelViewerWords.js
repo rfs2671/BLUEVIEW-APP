@@ -168,7 +168,8 @@ export function partsText(what) {
 }
 
 /** The server's reason for leaving a part out, said plainly. */
-export function whyText(why, noun = '') {
+export function whyText(why, noun = '', plain = false) {
+  if (plain && why) return String(why).trim().replace(/\.$/, '');          // a server that says its reasons in plain words itself (`plain` on the row)
   const t = String(why == null ? '' : why).toLowerCase();
   // Walls and columns are drawn, from the architect's floor plans: these ones stand on an engineer's drawing.
   if (/no model of this kind/.test(t) && /^(wall|column)$/.test(noun)) return "they were read from an engineer's drawing, and we draw these only from the floor plans";
@@ -246,7 +247,7 @@ export function missingLevelsLine(missing) {
 /** The rows under "More detail" for the missing levels: [{ text, why }]. */
 export function missingLevelRows(missing) {
   return (Array.isArray(missing) ? missing : []).filter((m) => m && m.level)
-    .map((m) => ({ text: floorName(m.level), why: whyText(m.why) }));
+    .map((m) => ({ text: floorName(m.level), why: whyText(m.why, '', m.plain === true) }));
 }
 
 /**
@@ -301,7 +302,7 @@ export function notShownRows(refused) {
   const by = new Map();
   for (const r of leftOut(refused)) {
     const p = partsOf(r.what);
-    const why = whyText(r.why, p ? p.noun : '');
+    const why = whyText(r.why, p ? p.noun : '', r.plain === true);
     const on = p && p.m[3] ? p.m[3] : '';
     const key = [p ? p.noun : r.what, on, why].join('|');
     if (!by.has(key)) by.set(key, { n: 0, what: r.what, noun: p && p.noun, on, why });
