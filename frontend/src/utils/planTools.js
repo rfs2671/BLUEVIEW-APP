@@ -133,7 +133,8 @@ function cleanTracks(list) {
           // a server that joins its rows says which kinds of part each one is about, and on which floors
           ...(Array.isArray(n.kinds) && n.kinds.length ? { kinds: n.kinds.map(String) } : {}), ...(Array.isArray(n.levels) ? { levels: n.levels.map(String) } : {}) })),
       // where a duct and a drain, or two ducts, cross and the ceiling has to go under both
-      ceiling: (Array.isArray(t.ceiling) ? t.ceiling : [])
+      // (the lines that still pass through another part stand in the same list, in the server's words)
+      ceiling: [t.ceiling, t.passes_through].flatMap((l) => (Array.isArray(l) ? l : []))
         // (a kind of place this app does not know comes with the server's own sentence, and may have no drop or no spot)
         .filter((p) => p && p.level && ((Number(p.drop_in) > 0 && spot(p.at)) || ownSaid(p)))
         .map((p) => ({ ...(ownSaid(p) ? { said: ownSaid(p) } : {}), level: String(p.level), levels: [...new Set([p.level, ...(Array.isArray(p.levels) ? p.levels : [])].filter(Boolean).map(String))], at: spot(p.at), dropIn: Number(p.drop_in) > 0 ? Number(p.drop_in) : null, clearIn: Number(p.clear_height_in) > 0 ? Number(p.clear_height_in) : null,
@@ -516,10 +517,12 @@ const NOT_READ_REASON = 'The drawings have not been read yet.';
 const ALREADY_PLAIN = /^nothing (?:was compared|could be built)\b/i;
 
 // [pattern, plain sentence]. A reason can match several: the sentences are joined.
+const NEVER_MADE = /^The 3D building could not be made\b/i;
 const REASON_RULES = [
   // a building that is being made, or was made again and failed: nobody has to read anything again for that
   [/3D building is being prepared/i, 'The 3D building is being made. It comes here by itself.'],
   [/newer 3D building could not be made/i, 'The new 3D building could not be made. This is the one from before.'],
+  [NEVER_MADE, 'The 3D building could not be made. The app tries again when a drawing or an answer changes.'],
   FINISHED_RULES[0].slice(0, 2),
   [/^the drawings have not been read yet\.?$|no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
@@ -1548,6 +1551,7 @@ export function readingTone({ quantities, model, problems }) {
 
 export function modelCard({ load, model, now, finished }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
+  if (model.status === 'not_ready' && NEVER_MADE.test(model.reason || '')) return { tone: 'warn', badge: 'The 3D building could not be made.', note: 'The app tries again when a drawing or an answer changes.', detail: '', canOpen: false };
   if (model.preparing === 'first') return { tone: 'wait', badge: 'The building is being made', note: 'It comes here by itself.', detail: '', canOpen: false };
   if (model.status !== 'ready') {
     return { ...notReady(model.reason || NOT_READ_REASON, finished, 'model'), note: '', detail: detailOf(model.reason), canOpen: false };

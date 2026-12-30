@@ -78,6 +78,17 @@ export function fallPlaces(rows) {
       said: `${/^[aeiou]/i.test(what) ? 'An' : 'A'} ${what}${r.sheet ? ` (${shortSheet(r.sheet)})` : ''} is too long to keep its fall under this slab.` };
   });
 }
+/** A line that passes through another on a plan that serves several floors comes once for each of them: it is one place. */
+function oncePerPlan(places) {
+  const by = new Map(); const out = [];
+  for (const p of Array.isArray(places) ? places : []) {
+    const key = p.dropIn || !(p.ids || []).length ? null : `${p.said}|${p.at}|${p.ids.map((id) => id.replace(/@[^@]*$/, '')).join()}`;
+    const g = key && by.get(key);
+    if (!g) { const q = { ...p }; out.push(q); if (key) by.set(key, q); continue; }
+    g.levels = [...new Set([...(g.levels || [g.level]), ...(p.levels || [p.level])])]; g.ids = [...new Set([...g.ids, ...p.ids])];
+  }
+  return out;
+}
 /** That place on one of its floors: the lines of that floor alone. */
 export function placeOnFloor(p, level) {
   const own = (p.ids || []).filter((id) => id.endsWith(`@${level}`));
@@ -87,7 +98,7 @@ export function placeOnFloor(p, level) {
 /** The list: [{ level, floor, rows: [{ key, text, said, place, levels }] }]. `level` the key of the group. The floor with the worst place first, and on a floor the worst place first. */
 export function ceilingList(places, noFall) {
   const by = new Map();
-  [...(Array.isArray(places) ? places : []), ...fallPlaces(noFall)].map((p, i) => ({ p, i })).sort((a, b) => (b.p.dropIn || 0) - (a.p.dropIn || 0) || a.i - b.i).forEach(({ p, i }) => {
+  [...oncePerPlan(places), ...fallPlaces(noFall)].map((p, i) => ({ p, i })).sort((a, b) => (b.p.dropIn || 0) - (a.p.dropIn || 0) || a.i - b.i).forEach(({ p, i }) => {
     // the same place on several floors is one row, under the names of them all
     const levels = p.levels && p.levels.length ? p.levels : [p.level]; const on = levels.join('|');
     if (!by.has(on)) by.set(on, []);
