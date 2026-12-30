@@ -149,6 +149,14 @@ const shutIn = N.startOn(N.makeWorld([...hall, ...pipes], levels), 0);
 ok(shutIn.z < 22 && Math.hypot(shutIn.x - usual.x, shutIn.z - usual.z) < 41, 'pipes behind a wall nobody can walk through or see past do not move it there');
 }
 
+// ── what a person placed ──
+const byHand = { kind: 'electric riser', system: 'electric', label: 'electric riser E-1', tag: 'E-1', level: 'FLOOR_3', sheet: 'A-3', size: '4 in', size_said: false, placed_by: 'A. Person',
+  height_said: 'Placed by A. Person, not taken from a drawing. Size 4 in, as given by that person. It goes up through the slab over this floor. Where on this floor it begins is not known, so only its top is drawn.' };
+const tapped = W.tapSentence(byHand, 'Part', (n) => `${n}`);
+ok(/^Electric riser E-1, 3rd floor\. Placed by A\. Person, not taken from a drawing\. Size 4 in, as given by that person\. It goes up/.test(tapped), 'a riser that a person placed says who placed it');
+ok(!/A-3|print|No size/.test(tapped), 'and names no drawing, and no size that the drawings would print');
+ok(T.speaks({ kind: 'other riser', placed_by: 'x' }) && T.hangs('other riser') && T.tradeOf('other riser') === null && T.tradeOf('electric riser') === 'electric', 'one of no trade is always shown, and speaks');
+
 // ── the screen ──
 const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
 ok(!/Electric is not|noElectric/.test(WEB), 'the screen adds no words of its own on electric');

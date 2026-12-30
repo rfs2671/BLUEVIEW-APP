@@ -142,6 +142,7 @@ COLOURS: Dict[str, Tuple[float, float, float, float]] = {
     "outside air": (0.30, 0.78, 0.72, 1.0),
     "pipe_run": (0.45, 0.50, 0.55, 1.0), "sprinkler_run": (0.86, 0.10, 0.42, 1.0), "duct_run": (0.60, 0.66, 0.72, 1.0),
     "sprinkler_riser": (0.86, 0.10, 0.42, 1.0), "duct_riser": (0.60, 0.66, 0.72, 1.0),
+    "electric_riser": (0.76, 0.09, 0.56, 1.0), "pipe_riser": (0.45, 0.50, 0.55, 1.0), "other_riser": (0.40, 0.40, 0.44, 1.0),
 }
 #: A wall is coloured by its type, one plain hue per type (walls are grey,
 #: untyped walls a lighter grey); the node keeps the type as text.
@@ -1762,7 +1763,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     parts_only: List[Dict[str, Any]] = []
     for p in FRAME.slabs(elements, lv["levels"], holes, slabs_said, base_ppf, FRAME.wells(upright, lv["levels"])):
         if p["part"]:
-            parts_only.append({"kind": "floor slab", "kinds": ["floor slab"], "what": "A part of the floor slab" + _on_floors([p["level"]]), "levels": [p["level"]],
+            parts_only.append({"kind": "floor slab", "what": "A part of the floor slab" + _on_floors([p["level"]]), "levels": [p["level"]],
                                "why": f"the walls read on this floor close round about {p['part'][0]:,.0f} sq ft only, and the floor over it stands on about {p['part'][1]:,.0f} sq ft"})
         at = next(e for e in elements if e["level"] == p["level"] and e["kind"] in FRAME.OUTLINE_KINDS)
         elements.append({"row": at["row"], "kind": "floor_slab", "shapes": [("plate", p["outer"], p["holes"])], "z0": p["z0"], "z1": p["z1"], "level": p["level"],
@@ -1781,6 +1782,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     row_of = {e["level"]: e["row"] for e in reversed(elements)}
     elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in LINES.riser_parts(
         passing, levels=lv["levels"], offset_of=offset_of, refused=refused, slab_ft=slab_over, ppf=base_ppf, sheets={k: str(r.get("sheet_number") or "") for k, r in regs.items()})]
+    by_people, people_no = LINES.placed_parts(passing, _on_floors, levels=lv["levels"], offset_of=offset_of, slab_ft=slab_over, ppf=base_ppf, sheets={k: str(r.get("sheet_number") or "") for k, r in regs.items()})
+    elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in by_people]
     ground = (min(b[0] for b in all_of), min(b[1] for b in all_of), max(b[2] for b in all_of), max(b[3] for b in all_of))
     line_rows = [r for r in stack_rows if r.get("record_type") == "pipe_segments"] + [r for r in line_rows if r.get("record_type") == RECORD_LINES]
     runs, run_feet, no_lines = LINES.line_parts(line_rows, place=place, problem=pair_problem, refused=refused, risers=circles, box=ground, ppf=base_ppf,
@@ -1860,7 +1863,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                       "width_in", "gap_in", "size_w_in", "size_h_in", "size_from", "size_sheet", "size_other_w_in",
                                                       "size_other_h_in", "size_other_sheet", "door_type", "window_type", "swing", "swing_side", "hinge", "open_deg", "leaves",
                                                       "above_opening", "shape", "type_note", "wall_type", "system", "size", "size_said", "height_said",
-                                                      "system_note", "size_note", "feet", "openings", "pitch", "too_long") if k in e["extras"]})
+                                                      "system_note", "size_note", "feet", "openings", "pitch", "too_long", "placed_by") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -1870,7 +1873,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + parts_only
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + parts_only + people_no
                 + LINES.not_drawn(refused.items + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""),
                                                                                       sorted({e["level"] for e in outs if e["kind"] in FRAME.OUTLINE_KINDS}, key=_level_key)),
                 "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling,

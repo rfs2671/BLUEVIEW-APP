@@ -97735,9 +97735,11 @@ async def _model3d_risers(pid: str, light: bool = False) -> Tuple[List[dict], Di
         if t not in newest or str(r.get("created_at") or "") > str(newest[t].get("created_at") or ""):
             newest[t] = r
     rows = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS},
-                                          {"track": 1, "of": 1, "made_by": 1, "failed": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
+                                          {"track": 1, "of": 1, "made_by": 1, "placed": 1, "failed": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
     rows.sort(key=lambda r: str(r.get("created_at") or ""))
-    hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id")) and r.get("made_by") == _lines.RISERS_VERSION]
+    person = await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})          # the risers people placed: rows made before they were are made again
+    hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id")) and r.get("made_by") == _lines.RISERS_VERSION
+            and r.get("placed") == _lines.placed_mark(person, str(r.get("track")))]
     have = {str(r.get("track")): r for r in hold}
     return hold, {t: _lines.RISERS_NONE if t not in newest else _lines.RISERS_COMING if t not in have else _lines.RISERS_FAILED
                   for t in sorted({"filed", "post_co", *newest}) if t not in have or have[t].get("failed")}
@@ -97749,19 +97751,20 @@ async def _model3d_make_risers(pid: str) -> bool:
     True when something new was kept."""
     from lib import plan_model3d as _m3, plan_model3d_systems as _lines, plan_sleeve_store as _slv
     _hold, why = await _model3d_risers(pid, light=True)
+    person = {"added": ((await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})) or {}).get("added") or []}
     made = False
     for track in (t for t, w in why.items() if w == _lines.RISERS_COMING):
         row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track}, sort=[("created_at", -1)])
         if not row:
             continue
         try:
-            floors, failed = await asyncio.to_thread(lambda: _lines.risers_of(_slv.floors(_slv.unpack(row["data"])))), False
+            floors, failed = await asyncio.to_thread(lambda: _lines.risers_of(_slv.floors(_slv.unpack(row["data"]), _slv.of_set(person, track)))), False
         except Exception as e:              # kept as failed, or every open would try again and promise them "in a minute"
             logger.warning("the risers of %s (%s) were not placed for the 3D: %r", pid, track, e)
             floors, failed = [], True
         await db[_m3.COLLECTION].delete_many({"project_id": pid, "record_type": _m3.RECORD_RISERS, "track": track})
         await db[_m3.COLLECTION].insert_one({"project_id": pid, "company_id": row.get("company_id"), "record_type": _m3.RECORD_RISERS, "track": track, "of": str(row["_id"]),
-                                             "made_by": _lines.RISERS_VERSION, "floors": floors, "failed": failed, "created_at": datetime.now(timezone.utc)})
+                                             "made_by": _lines.RISERS_VERSION, "placed": _lines.placed_mark(person, track), "floors": floors, "failed": failed, "created_at": datetime.now(timezone.utc)})
         made = True
     return made
 
@@ -97925,7 +97928,7 @@ async def _model3d_fingerprint(project_id: str) -> str:
     stacks, areas and stairs (and the stairs' switch), the model's own registrations and doors, the printed level marks and
     wall-height notes and the marks beside doors (plan_records), the door and window schedules, which files and pages are
     current, the project's settings, the people's answers about walls (a wall's type, a wall left out) and about how
-    thick a floor's slab is, which sleeve drawing is kept (the ducts and pipes that pass the slabs) and the code. A
+    thick a floor's slab is, which sleeve drawing is kept (the ducts and pipes that pass the slabs), the risers people placed in it and the code. A
     legend read again or a count a person answers changes the takeoff and not the building, so the building does not wait for it.
     tests/test_plan_model3d_served_from_store.py and test_a_sync_builds_no_plans_again.py take the list from what the build
     really reads, in both directions."""
@@ -97942,14 +97945,17 @@ async def _model3d_fingerprint(project_id: str) -> str:
     from lib.plan_layer_questions import COLLECTION as LAYER_ANSWERS
     from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT
     from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
-    drawings, project, settings, walls_said, layers_said, slabs_said, sleeves, *found = await asyncio.gather(
+    from lib.plan_sleeve_store import ANSWERS as SLEEVE_ANSWERS
+    drawings, project, settings, walls_said, layers_said, slabs_said, sleeves, placed, *found = await asyncio.gather(
         _files_and_pages_mark(pid, _LIVE_FILE_FIELDS, _MODEL_PAGE_FIELDS),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
         db["plan_settings"].find(by_project).to_list(100),
         db[WALL_ANSWERS].find(by_project).to_list(10000), db[LAYER_ANSWERS].find(by_project).to_list(10000),
         db[SLAB_ANSWERS].find({"project_id": pid, "kind": FLOORS_KIND}).to_list(100), _coll_mark(SLEEVES, {"project_id": pid, "record_type": R_INPUT}),
+        db[SLEEVE_ANSWERS].find_one(by_project, {"added": 1}),
         *(_coll_mark(c, by_project) for c in colls))
     return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings, sorted(_tc.digest(a.get("floors")) for a in slabs_said), sleeves,
+                      [_tc.digest(r) for r in (placed or {}).get("added") or () if not r.get("removed")],
                       sorted(_tc.digest(a) for a in walls_said), sorted(_tc.digest(a) for a in layers_said),
                       _ps.enabled(), _code_sha())
 
@@ -99239,8 +99245,12 @@ async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_S
         try:
             if old is None:
                 await db[_slv.ANSWERS].insert_one(dict(new, _id=f"sleeves:{pid}"))
+                if new.get("added"):
+                    _model3d_soon(pid)
                 return {"ok": True, "changed_at": new["changed_at"]}
             if (await db[_slv.ANSWERS].update_one({"_id": old["_id"], "changed_at": old.get("changed_at")}, {"$set": new})).matched_count:
+                if (new.get("added") or []) != (old.get("added") or []):          # a riser placed, moved or taken out stands so in the 3D too
+                    _model3d_soon(pid)
                 return {"ok": True, "changed_at": new["changed_at"]}
         except DuplicateKeyError:
             pass
