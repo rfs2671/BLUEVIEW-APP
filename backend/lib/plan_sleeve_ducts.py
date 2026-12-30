@@ -104,11 +104,9 @@ def _titles_on(pg) -> List[Tuple[str, List[str], Tuple[float, float]]]:
 
 # ── the only step that opens pages ─────────────────────────────────────────
 
-def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress=None, runs: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
+def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress=None) -> Dict[str, Any]:
     """{"sheets": [{page_id, sheet, title, trade, floors, regs: {architect's page id: line-up}, marks, lost, boxes, rings, why_not}]}: what the mechanical and
-    sprinkler plans draw, kept with the reading. A sheet that cannot be used is in the list with the reason.
-
-    `runs` is filled, for the 3D view alone and never kept with the sleeves: {page_id: what the sheet draws sideways} (lib.plan_run_lines), read while the sheet is open."""
+    sprinkler plans draw, kept with the reading. A sheet that cannot be used is in the list with the reason."""
     from lib.plan_sheet import load_sheet
     sheets = trade_sheets(pages)
     if not sheets:
@@ -116,7 +114,6 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
     S = _set_of(held)
     refs = {str(p.get("page_id")): p for p in pages}
     arch: Dict[str, Any] = {}
-    plans: Any = None                                       # the architect's plans once more, for a sheet of several plans (lib.plan_run_plans)
 
     def plan(pid):
         if pid not in arch:
@@ -160,17 +157,6 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                     if not a:
                         continue
                     row["regs"][a_pid] = line_up(a, mine, words, pg, lambda: open_page(refs.get(a_pid) or S.pages[a_pid]), held["scales"].get(a_pid))
-            if runs is not None:
-                from lib import plan_run_plans as RP
-                plans = plans or RP.Plans(held, S, pages, open_page)
-                each = RP.read(pg, ink, row, got["marks"], plans)
-                if each is not None:
-                    runs[row["page_id"]] = {"plans": each}
-                elif row["why_not"] is None:
-                    ks = [scale_of(v) / held["scales"][p] for p, v in row["regs"].items() if v.get("usable") and held["scales"].get(p)]
-                    if ks:
-                        from lib import plan_run_lines as RL
-                        runs[row["page_id"]] = RL.of_sheet(pg, ink, s["trade"] == MECHANICAL, got["marks"], ks[0])
         except Exception as e:
             row["why_not"] = f"the sheet could not be read ({type(e).__name__})"
         finally:

@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_duct_marks as D
 from lib import plan_stroke_text as T
+from lib.plan_run_clock import tick
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ class _Grid:
     def __init__(self, segs: Sequence[Tuple[Pt, Pt]], cell: float = 16.0):
         self.s, self.c, self.g = segs, cell, defaultdict(list)
         for i, (a, b) in enumerate(segs):
+            tick()
             n = max(1, int(math.dist(a, b) / (cell / 2)) + 1)
             seen = set()
             for k in range(n + 1):
@@ -89,6 +91,7 @@ class _Grid:
 
     def near(self, p: Pt, r: float) -> List[int]:
         """The lines that pass within r of a point."""
+        tick()
         out = set()
         for x in range(int((p[0] - r) // self.c), int((p[0] + r) // self.c) + 1):
             for y in range(int((p[1] - r) // self.c), int((p[1] + r) // self.c) + 1):
@@ -231,6 +234,7 @@ def _heaps(polys: Sequence[Sequence[Pt]], most: float = 7.0) -> List[List[int]]:
             for y in range(int((b[1] - gap) // 10), int((b[3] + gap) // 10) + 1):
                 cell[(x, y)].append(i)
     for ids in cell.values():
+        tick()
         for n, i in enumerate(ids):
             for j in ids[n + 1:]:
                 gap = max(tall[i], tall[j])
@@ -500,6 +504,7 @@ class Net:
             q = self.segs[i][e]
             by[(int(q[0] // CROSS_BREAK_PT), int(q[1] // CROSS_BREAK_PT))].append(x)
         for x, (i, e, m) in enumerate(loose):
+            tick()
             a, b, w = self.segs[i]
             p, back = (a, b) if e == 0 else (b, a)
             u = _unit(back, p)
@@ -596,6 +601,7 @@ class Net:
             w, h = b[2] - b[0], b[3] - b[1]
             tall = max(h if q["way"] == "h" else w, 3.0)
             hits = []
+            tick()
             for k, g in enumerate(self.edges):
                 p, r = self.nodes[g["n"][0]], self.nodes[g["n"][1]]
                 L = math.dist(p, r)
@@ -771,6 +777,7 @@ def _kinds(symbols: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
 
 def _crowded(ink: Ink, s: Dict[str, Any]) -> bool:
     """Another round thing stands right beside it, or a larger one on either side of it in one line: a valve or a meter in a row of fittings, not a head."""
+    tick()
     r = s["r"]
     near = [((c["x"] - s["x"]) / r, (c["y"] - s["y"]) / r, c["r"] / r) for c in ink.pg.rings if not c.get("open") and abs(c["x"] - s["x"]) <= 6 * r and abs(c["y"] - s["y"]) <= 6 * r]
     if any(big >= 0.5 and 0.6 < math.hypot(x, y) <= 3.3 for x, y, big in near):
@@ -781,6 +788,7 @@ def _crowded(ink: Ink, s: Dict[str, Any]) -> bool:
 
 def _lettered(ink: Ink, s: Dict[str, Any]) -> bool:
     """Letters or a number stand inside it: a tag."""
+    tick()
     c, r = (s["x"], s["y"]), s["r"]
     if any(math.dist(((w[1] + w[3]) / 2, (w[2] + w[4]) / 2), c) <= 0.5 * r and max(w[3] - w[1], w[4] - w[2]) <= 2.2 * r for w in ink.words):
         return True
@@ -808,6 +816,7 @@ def _no_fittings(segs: Sequence[Tuple[Pt, Pt, float]]) -> Tuple[List[Tuple[Pt, P
     mid = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b, _w in short]
     out = set()
     for i, (m, s) in enumerate(zip(mid, short)):
+        tick()
         by = [j for j, q in enumerate(mid) if j != i and math.dist(m, q) <= 9.0]
         if math.dist(s[0], s[1]) <= 10.0 and sum(math.dist(*short[j][:2]) <= 10.0 for j in by) >= 4:
             out.add(i)
@@ -829,6 +838,7 @@ def _split(net: Net, ks: Sequence[int], at: set) -> List[List[int]]:
         part, todo = [], [min(left)]
         left.discard(todo[0])
         while todo:
+            tick()
             k = todo.pop()
             part.append(k)
             for n in net.edges[k]["n"]:
@@ -1018,6 +1028,7 @@ class _Ends:
 
     def at(self, p: Pt, u: Optional[Pt] = None, slack: float = OUTLINE_PT) -> Optional[Tuple[str, Any]]:
         """What a line that ends at p, going the way u, ends at."""
+        tick()
         got = None
         for kind, q in self.grid.get((int(p[0] // 32), int(p[1] // 32)), ()):
             if kind in ("rect", "plain"):
@@ -1258,9 +1269,9 @@ def _flags(net: Net, ks: Sequence[int]) -> set:
 
 
 def _floors_noted(mark: dict) -> Optional[Tuple[int, ...]]:
-    """The floors a riser's note speaks of, when each line of it names some."""
+    """The floors a riser's note speaks of, when each line of it names some: "3FL 8X8 DN" is of the 2nd floor as well, where that riser comes from."""
     says = mark.get("says") or ()
-    return tuple(sorted({f for x in says for f in x["floors"]})) if says and all(x.get("floors") for x in says) else None
+    return tuple(sorted({g for x in says for f in x["floors"] for g in ((f, f - 1) if x.get("way") == "down" else (f,))})) if says and all(x.get("floors") for x in says) else None
 
 
 def _proven_single(net: Net, ks: Sequence[int], ends: _Ends) -> Tuple[List[int], List[Any], Dict[int, Tuple[int, ...]]]:
@@ -1346,6 +1357,7 @@ def _pairs(segs: Sequence[Tuple[Pt, Pt, float]], k: float) -> List[_Piece]:
             row.append((((a[0] + b[0]) * n[0] + (a[1] + b[1]) * n[1]) / 2, t[0], t[1], i))
         row.sort()
         for x, (o, t0, t1, i) in enumerate(row):
+            tick()
             free = [(t0, t1)] if t1 - t0 >= 4.0 else []
             for v, l0, l1, j in row[x + 1:]:
                 w = v - o
@@ -1374,6 +1386,7 @@ def _whole(pieces: List[_Piece]) -> List[_Piece]:
     for x, on in by.items():
         for n, i in enumerate(on):
             for j in on[n + 1:]:
+                tick()
                 p, q = pieces[i], pieces[j]
                 if abs(p.w - q.w) > 0.06 * p.w or i in gone or j in gone:
                     continue
@@ -1600,41 +1613,61 @@ def _ducts(page: Any, marks: Sequence[dict], k: Optional[float], ink: Optional[I
     lost += [p for p in _ring_to_ring(ink, ends) if not near.near(p, 1.0)]
     for q in got:                                          # the same of a duct drawn with its width, where one floor's offset ends at its riser
         if "floors" not in q:
-            q["floors"] = next((f for p, r, m in ends.marks for f in [_floors_noted(m)] if f and any(math.dist(p, q["pts"][e]) <= r + 6.0 for e in (0, -1))), None)
-    named = _named_ends(ink, ends) if got else []
-    letters, said = defaultdict(set), defaultdict(set)     # what is said of one line is said of the duct it is a part of
+            of = [f for p, r, m in ends.marks for f in [_floors_noted(m)] if f and any(math.dist(p, q["pts"][e]) <= r + 6.0 for e in (0, -1))]
+            q["floors"] = tuple(sorted(set(of[0]).intersection(*of[1:]))) or of[0] if of else None
+    named, crossed = (_named_ends(ink, ends), _spots(ends)) if got else ([], [])
+    tips = Counter((q["duct"], round(q["pts"][e][0]), round(q["pts"][e][1])) for q in got for e in (0, -1))
+    letters, said, clear = defaultdict(set), defaultdict(set), defaultdict(set)     # what is said of one line is said of the duct it is a part of
     for q in got:
         for m in q["tags"]:
-            letters[q["duct"]].add(_letters_of(m.get("tag")))
-            said[q["duct"]].add(air_of(" ".join(m.get("lines") or ())))
-        letters[q["duct"]] |= {t for x, y, r, t in named if any(math.dist((x, y), q["pts"][e]) <= r + 6.0 for e in (0, -1))}
-    lines = [{"pts": q["pts"], "size": q["size"], "width_pt": q["width_pt"], "letters": sorted(letters[q["duct"]] - {None}), "said": sorted(said[q["duct"]] - {None}), "floors": q.get("floors")} for q in got]
+            tag, air = _letters_of(m.get("tag")), air_of(" ".join(m.get("lines") or ()))
+            letters[q["duct"]].add(tag)
+            said[q["duct"]].add(air)
+            clear[q["duct"]] |= {tag} if air else set()
+        letters[q["duct"]] |= {t for e in (0, -1) for t in _named_at(named, crossed, q["pts"][e], tips[q["duct"], round(q["pts"][e][0]), round(q["pts"][e][1])] > 1)}
+    lines = [{"pts": q["pts"], "size": q["size"], "width_pt": q["width_pt"], "letters": sorted(letters[q["duct"]] - {None}), "clear": sorted(clear[q["duct"]] - {None}), "said": sorted(said[q["duct"]] - {None}), "floors": q.get("floors")} for q in got]
     lines = _apart(lines)
     return {"lines": lines, "unread": lost, "why": None if lines else "no duct on this sheet could be proven", "orders": sorted(order)}
+
+
+class _Others:
+    """The stretches of a grid without those of one line, and without those left out."""
+
+    def __init__(self, grid: _Grid, of: Sequence[int], gone: Set[int], i: int):
+        self.s, self.near = grid.s, lambda p, r: [k for k in grid.near(p, r) if of[k] != i and k not in gone]
 
 
 def _apart(lines: List[Dict[str, Any]], reach: float = 1.0) -> List[Dict[str, Any]]:
     """The lines without an end stretch that is drawn on another line: a branch lettered along the main it leaves is not twice there."""
     out = [dict(q) for q in lines]
+    of = [i for i, q in enumerate(out) for _e in q["pts"][1:]]                       # each stretch of the grid -> its line
+    grid = _Grid([(tuple(a), tuple(b)) for q in out for a, b in zip(q["pts"], q["pts"][1:])])
+    ks: Dict[int, List[int]] = defaultdict(list)
+    for k, i in enumerate(of):
+        ks[i].append(k)
+    gone: Set[int] = set()                                                           # stretches already left out
     for i in sorted(range(len(out)), key=lambda i: sum(math.dist(a, b) for a, b in zip(out[i]["pts"], out[i]["pts"][1:]))):
-        rest = _Grid([(tuple(a), tuple(b)) for j, q in enumerate(out) if j != i for a, b in zip(q["pts"], q["pts"][1:])])
-        pts = out[i]["pts"]
+        rest, pts, mine = _Others(grid, of, gone, i), out[i]["pts"], list(ks[i])
         while len(pts) > 1 and _lies_on(pts[-2:], rest, reach):
             pts = pts[:-1]
+            gone.add(mine.pop())
         while len(pts) > 1 and _lies_on(pts[:2], rest, reach):
             pts = pts[1:]
+            gone.add(mine.pop(0))
         out[i]["pts"] = pts
     return [q for q in out if len(q["pts"]) > 1]
 
 
 def with_legend(got: Dict[str, Any], legend: Optional[Dict[str, str]]) -> Dict[str, Any]:
-    """The ducts with the air each carries, where its tags name one and the same air."""
+    """The ducts with the air each carries, where its tags name one and the same air. A tag that neither the legend nor its own note explains may be any
+    air's: a duct that also leads there is not named."""
     legend = legend or {}
     lines = []
     for q in got["lines"]:
         air = {legend.get(t) for t in q["letters"]} | set(q["said"])
+        dark = any(not legend.get(t) and t not in (q.get("clear") or ()) for t in q["letters"])
         air -= {None}
-        lines.append({"pts": q["pts"], "system": next(iter(air)) if len(air) == 1 else None, "size": q["size"], "width_pt": q["width_pt"], "kind": "run", **({"floors": q["floors"]} if q.get("floors") else {})})
+        lines.append({"pts": q["pts"], "system": next(iter(air)) if len(air) == 1 and not dark else None, "size": q["size"], "width_pt": q["width_pt"], "kind": "run", **({"floors": q["floors"]} if q.get("floors") else {})})
     order = got["orders"][0] if len(got["orders"]) == 1 else legend.get(ORDER) if not got["orders"] else None
     return {"lines": lines, "unread": got["unread"], "why": got["why"], "size_order": order}
 
@@ -1644,20 +1677,58 @@ def _letters_of(tag: Optional[str]) -> Optional[str]:
     return m.group(0) if m else None
 
 
-def _named_ends(ink: Ink, ends: _Ends) -> List[Tuple[float, float, float, str]]:
-    """The fans and registers with a tag beside them (EF-1): (place, reach, the letters)."""
-    spots = [(q["x"], q["y"], max(q["w"], q["h"]) / 2) for q in ends.rects + ends.plain] + list(ends.rings) + [tuple(c) for c in ends.crosses]
-    out = []
+#: an outline a tag may name or a duct may end at: (x, y, half its size, its corners when it is no round one)
+Spot = Tuple[float, float, float, Optional[Tuple[Pt, ...]]]
+
+
+def _spots(ends: _Ends) -> List[Spot]:
+    """The crossed outlines: registers, fans, risers."""
+    return [_box(q) for q in ends.rects] + [(*c[:3], None) for c in list(ends.rings) + list(ends.crosses)]
+
+
+def _box(q: Dict[str, Any]) -> Spot:
+    return q["x"], q["y"], max(q["w"], q["h"]) / 2, tuple(tuple(c) for c in q["corners"])
+
+
+def _on(s: Spot, p: Pt, slack: float) -> bool:
+    return D._inside(s[3], p, slack) if s[3] else math.dist(s[:2], p) <= s[2] + slack
+
+
+def _named_ends(ink: Ink, ends: _Ends) -> List[Tuple[Spot, str]]:
+    """The fans and registers with a tag beside them (EF-1, with the air it moves under it): (the outline, the letters).
+
+    A large outline (an air unit) is named by a tag that stands in it, and not by one that is a small outline's: a small one has the tag nearest to it."""
+    spots = _spots(ends) + [_box(q) for q in ends.plain]
+    tags = []
     for t, x0, y0, x1, y1, *_w in ink.words if spots else ():
         m = re.fullmatch(r"([A-Z]{2,4})-?\d{1,3}[A-Z]?", D.norm(t))
-        if not m:
-            continue
-        c = ((x0 + x1) / 2, (y0 + y1) / 2)
-        off = lambda s: math.hypot(max(x0 - s[0], 0.0, s[0] - x1), max(y0 - s[1], 0.0, s[1] - y1)) - s[2]            # noqa: E731
-        s = min(spots, key=lambda s: (off(s), math.dist(c, s[:2])))
-        if off(s) <= 12.0:
-            out.append((s[0], s[1], s[2], m.group(1)))
+        if m:
+            h = y1 - y0
+            for w in ink.words:                                # 50 CFM, on the next line
+                if re.fullmatch(r"\d{1,5}|CFM", D.norm(w[0])) and w[1] < x1 + h and w[3] > x0 - h and -0.3 * h <= w[2] - y1 <= 0.9 * h and 0.6 * h <= w[4] - w[2] <= 1.6 * h:
+                    y1 = max(y1, w[4])
+            tags.append((m.group(1), (x0, y0, x1, y1)))
+            tick()
+    off = lambda b, s: math.hypot(max(b[0] - s[0], 0.0, s[0] - b[2]), max(b[1] - s[1], 0.0, s[1] - b[3])) - s[2]            # noqa: E731
+    near = [[s for s in spots if off(b, s) <= 12.0] for _t, b in tags]
+    first: Dict[Spot, float] = {}                              # how near its nearest tag stands to each
+    for (_t, b), some in zip(tags, near):
+        for s in some:
+            first[s] = min(first.get(s, 99.0), off(b, s))
+    out = []
+    for (t, b), some in zip(tags, near):
+        c, long = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), b[2] - b[0]
+        mine = [s for s in some if s[2] <= long and off(b, s) <= first[s] + 0.01] or [s for s in some if s[2] > long and _on(s, c, 0.0)]
+        if mine:
+            out.append((min(mine, key=lambda s: (off(b, s), math.dist(c, s[:2]))), t))
     return out
+
+
+def _named_at(named: Sequence[Tuple[Spot, str]], spots: Sequence[Spot], p: Pt, joint: bool) -> Set[str]:
+    """The letters of what a duct ends at. An end on a small outline that is drawn in or at a large one is the small one's, whether that has a tag or not.
+    `joint`: the duct goes on from here, and only a crossed outline it lies on is its own."""
+    small = [s for s in spots if _on(s, p, OUTLINE_PT)]
+    return {t for n, t in named if _on(n, p, OUTLINE_PT if joint else 6.0) and not any(2.0 * o[2] <= n[2] for o in small) and (not joint or n in spots)}
 
 
 # ── the legend ─────────────────────────────────────────────────────────────
@@ -1690,6 +1761,7 @@ def legend_of(page: Any, wanted: Iterable[str], strokes: bool = True) -> Dict[st
         read: Dict[Any, str] = {}
 
         def text(w):
+            tick()
             if w[0] not in read:
                 n, ids = w[0]
                 read[w[0]] = T.read_line(T.joined([pens[n][i] for i in ids])).strip()
@@ -1809,7 +1881,11 @@ def _row(track: str, sh: Dict[str, Any], floors: Sequence[str], arch: Optional[s
     levels = [level_of(f) for f in floors]
     return {"record_type": RECORD, "track": track, "level": levels[0] if levels else None, "levels": levels, "sheet": sh.get("sheet"), "sheet_title": sh.get("title"),
             "file_name": sh.get("file_name"), "page_id": sh.get("page_id"), "arch_page_id": arch, "frame": "arch_page_pt", "trade": trade, "lines": [], "heads": [],
-            "size_order": None, "registration": None, "unread": 0, "unread_said": None, "why_none": None, "not_read": False}
+            "size_order": None, "registration": None, "unread": 0, "unread_said": None, "beyond": 0, "notes": [], "why_none": None, "not_read": False}
+
+
+#: a floor of the sheet's title that none of its plans is titled for
+NOT_FOUND = "the sheet's title names this floor, and no plan titled for it was found on the sheet"
 
 
 def placed(reg: Dict[str, Any]) -> Dict[str, Any]:
@@ -1844,10 +1920,24 @@ def _with_what_joins(here, lines: Sequence[dict]):
     return lambda p: here(p) or (here(p) is None and bool(on.near(tuple(p[:2]), JOIN_PT)))
 
 
-def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dict[str, str], scales: Dict[str, float], here, legend: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+#: what a title says a plan is, when that is not the new work. A closed list: a word that is not here says nothing
+_TAKEN_OUT = re.compile(r"\bDEMO(?:LITION|LISH(?:ED|ES)?)?\b|\bREMOVALS?\b|\bTO BE REMOVED\b", re.I)
+_ONE_OF_SOME = re.compile(r"\bALTERNATIVE\b|\bALTERNATE\b(?!\s+FL)|\bALT\.?\s*(?:NO\.?|#)\s*\d|\b(?:OPTION|SCHEME)\s+(?:[A-Z]|\d{1,2})\b", re.I)
+IS = {"demolition": "a demolition plan", "existing": "the plan of the existing building", "alternate": "an alternate plan"}
+
+
+def work_of(title: Any) -> Optional[str]:
+    """"demolition", "alternate" or "existing" when a title says that the plan is not the one of the new work, else None."""
+    from lib.plan_clash_titles import other_work
+    t = str(title or "")
+    return "demolition" if _TAKEN_OUT.search(t) else "alternate" if _ONE_OF_SOME.search(t) else other_work(t)
+
+
+def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dict[str, str], scales: Dict[str, float], here, legend: Optional[Dict[str, str]] = None,
+         arch: Optional[Dict[str, dict]] = None) -> List[Dict[str, Any]]:
     """The stored rows of one set: for each mechanical and sprinkler sheet one for each architect's plan its floors stand on. `sheets`, with their line-up: what
     lib.plan_sleeve_ducts.read_sheets keeps; `runs`: {page id: of_sheet's}; `page_of`: {floor: the architect's page}; `here(sheet, page)`: a function that says
-    whether a place of the sheet is drawn on that architect's plan."""
+    whether a place of the sheet is drawn on that architect's plan; `arch`: {page id: the architect's page}, for what its title says."""
     from lib.plan_stacks import to_arch
     from lib.plan_lineup import scale_of
     out: List[Dict[str, Any]] = []
@@ -1859,23 +1949,26 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
             continue
         for q in got["plans"]:                                           # a sheet of several plans: each by itself, and nothing of it is another's
             every.append((dict(sh, floors=q["floors"], regs=q["regs"], why_not=q["why_not"]), q["run"], q["page_of"], q["scales"], lambda _sh, _pid: lambda _p: True, q))
+        left = [f for f in sh["floors"] if not any(f in q["floors"] for q in got["plans"])]
+        if left:                                                         # its title names more floors than plans were found on it
+            every.append((dict(sh, floors=left, regs={}, why_not=NOT_FOUND), {"lines": [], "failed": False}, {}, {}, lambda _sh, _pid: lambda _p: True, None))
     ppis = dict(scales)
     for sh, got, page_of, scales, here, plan in every:
         ppis.update(scales)
         by: Dict[Optional[str], List[str]] = defaultdict(list)
         for f in sh["floors"]:
             by[page_of.get(f)].append(f)
-        for arch, floors in (by or {None: []}).items():
-            row = _row(track, sh, floors, None if str(arch).startswith("none:") else arch, sh["trade"])
+        for on_page, floors in (by or {None: []}).items():
+            row = _row(track, sh, floors, None if str(on_page).startswith("none:") else on_page, sh["trade"])
             if plan:                                                     # which plan of the sheet, and which of the architect's
-                row.update(plan_title=plan["title"], plan_box=plan["box"] and [round(v, 1) for v in plan["box"]], arch_box=plan["view"].get(arch))
+                row.update(plan_title=plan["title"], plan_box=plan["box"] and [round(v, 1) for v in plan["box"]], arch_box=plan["view"].get(on_page))
             out.append(row)
-            reg = sh["regs"].get(arch or "") or {}
-            ppi = scales.get(arch or "")
+            reg = sh["regs"].get(on_page or "") or {}
+            ppi = scales.get(on_page or "")
             why = sh.get("why_not")
             if why:
                 row["not_read"] = plan["failed"] if plan else got is None
-            elif not arch or not reg:
+            elif not on_page or not reg:
                 why = "no architect's plan of this floor could be used"
             elif not reg.get("usable"):
                 why = str(reg.get("refused") or "; ".join(reg.get("why_not") or ()) or "it could not be lined up with the architect's plan")
@@ -1887,30 +1980,51 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
                 row["why_none"] = why
                 continue
             done = with_legend(got, legend) if sh["trade"] == "mechanical" else got
-            on, s = _with_what_joins(here(sh, arch), done["lines"]), scale_of(reg)
+            on, s = _with_what_joins(here(sh, on_page), done["lines"]), scale_of(reg)
             put = lambda p: [round(v, 2) for v in to_arch(p[0], p[1], reg)]                                         # noqa: E731
             row["registration"] = placed(reg)
+            theirs = (arch or {}).get(str(on_page)) or {}
+            if work_of((plan or {}).get("arch_titles", {}).get(on_page) or theirs.get("sheet_title")) == "existing":
+                row["work_said"] = f"It is laid on {theirs.get('sheet_number') or 'a sheet without a number'}, the plan of the existing building: this set has no other plan of the floor to lay it on."
             of: Dict[Tuple[str, ...], Dict[str, Any]] = {tuple(floors): row}
+            row["beyond"], elsewhere = got.get("beyond", 0), Counter()
             for q in map(dict, done["lines"]):
-                if all(on(p) for p in q["pts"]):
+                says = [on(p) for p in q["pts"]]
+                if any(says) and not any(v is False for v in says):      # one that begins on the plan and goes on past its edge is the plan's
                     said = q.pop("floors", None)
-                    if said and not {str(f) for f in said} <= set(sh["floors"]):                           # it names floors of the riser, not those of this plan
+                    if said and not {str(f) for f in said} & set(sh["floors"]):                            # it names floors of the riser, and none of this plan
+                        elsewhere[tuple(said)] += 1
                         said = None
                     mine = tuple(f for f in floors if not said or f.isdigit() and int(f) in said)          # an offset that a typical plan notes for one floor
                     if not mine:
                         continue
                     if mine not in of:
-                        of[mine] = dict(_row(track, sh, mine, arch, sh["trade"]), size_order=done.get("size_order"), registration=row["registration"],
-                                        **{k: row[k] for k in ("plan_title", "plan_box", "arch_box") if k in row})
+                        of[mine] = dict(_row(track, sh, mine, on_page, sh["trade"]), size_order=done.get("size_order"), registration=row["registration"],
+                                        **{k: row[k] for k in ("plan_title", "plan_box", "arch_box", "work_said") if k in row})
                         out.append(of[mine])
                     of[mine]["lines"].append(dict(q, pts=[put(p) for p in q["pts"]], width_pt=round(q["width_pt"] * s, 2) if q["width_pt"] else None))
+                elif not says or says[0] is None or any(says):
+                    row["beyond"] += 1
+            row["notes"] = [f"{n} duct{'s are' if n > 1 else ' is'} drawn on this plan with a note for floor{'s' if len(f) > 1 else ''} {', '.join(map(str, f))}, which this plan does not name: shown on the floor it is drawn on"
+                            for f, n in elsewhere.items()]
+            if row["beyond"]:
+                row["notes"].append(f"{row['beyond']} line{'s' if row['beyond'] > 1 else ''} on this sheet {'stand' if row['beyond'] > 1 else 'stands'} outside this plan and {'are' if row['beyond'] > 1 else 'is'} not drawn")
             row["heads"] = [dict(zip("xy", put((h["x"], h["y"])))) for h in done.get("heads") or () if on((h["x"], h["y"]))]
             row["size_order"] = done.get("size_order")
             row["unread"] = sum(1 for p in done["unread"] if on(p))
             if row["unread"]:
                 row["unread_said"] = f"{row['unread']} line{'s' if row['unread'] > 1 else ''} on this sheet could not be told apart"
-            if not row["lines"] and len(of) == 1:
-                row["why_none"] = done["why"] or "none of its lines is drawn on this floor's plan"
+            if not row["lines"]:
+                if len(of) == 1:
+                    row["why_none"] = done["why"] or "none of its lines is drawn on this floor's plan"
+                else:                                                    # every line of a typical plan is noted for one of its floors
+                    left = [f for f in floors if not any(f in m for m in of if m != tuple(floors))]
+                    if left:
+                        row.update(level=level_of(left[0]), levels=[level_of(f) for f in left], why_none="every line on this plan is noted for another floor")
+                    else:
+                        first = next(r for m, r in of.items() if m != tuple(floors))
+                        first.update({k: row[k] for k in ("heads", "unread", "unread_said", "beyond", "notes")})
+                        out.remove(row)
     _instead(out)
     _once(out, ppis)
     return out
@@ -1922,15 +2036,46 @@ def unread(track: str, sheets: Sequence[dict]) -> List[Dict[str, Any]]:
 
 
 def _instead(out: List[Dict[str, Any]]) -> None:
-    """A sheet titled as an alternate plan of a floor shows its lines only where no other sheet of the trade draws that floor: both at once is a building with
-    its pipes twice."""
-    from lib.plan_clash_titles import other_work
+    """The plans that are not titled as the new work, each judged by its own title. A demolition plan is never drawn. An alternate plan, and one of the existing
+    building, is drawn only for a floor that no other plan of the trade is for, and its lines say what it is: both at once is a building with its pipes twice."""
+    none = lambda: dict(lines=[], heads=[], unread=0, unread_said=None, beyond=0, notes=[])                          # noqa: E731
+    which = lambda r: (r["page_id"], r.get("plan_title"))                                                            # noqa: E731
+    word: Dict[int, Optional[str]] = {}
     for r in out:
-        if r["lines"] and other_work(r["sheet_title"]):
-            for o in out:
-                if o["lines"] and o["trade"] == r["trade"] and set(r["levels"]) <= set(o["levels"]) and not other_work(o["sheet_title"]):
-                    r.update(lines=[], heads=[], unread=0, unread_said=None, why_none=f"it is titled as an alternate plan, and {o['sheet'] or 'another sheet'} is the plan of this floor")
-                    break
+        own, sheet = work_of(r.get("plan_title")), work_of(r["sheet_title"])
+        # the word in the sheet's title is of every plan on it, unless one of them has it in its own
+        if not own and sheet and (not r.get("plan_title") or not any(work_of(o.get("plan_title")) for o in out if o["page_id"] == r["page_id"])):
+            own = sheet
+        word[id(r)] = own
+    every = list(out)
+    for r in every:
+        w = word[id(r)]
+        if w == "demolition":
+            r.update(none(), why_none="it is a demolition plan: what it draws is taken out", not_read=False)
+        if not w or not r["lines"]:
+            continue
+        same = [o for o in every if which(o) != which(r) and o["trade"] == r["trade"] and set(o["levels"]) & set(r["levels"])]
+        is_ = lambda o: f"{o['sheet'] or 'another sheet'} is the plan of this floor" if o["page_id"] != r["page_id"] else "another plan on this sheet is the plan of this floor"      # noqa: E731
+        why = {}
+        for lv in r["levels"]:
+            real = next((o for o in same if lv in o["levels"] and word[id(o)] is None and o.get("why_none") != NOT_FOUND), None)
+            rival = next((o for o in same if lv in o["levels"] and word[id(o)] in ("alternate", "existing") and (o["lines"] or o.get("one_of_some"))), None)
+            if real:
+                why[lv] = f"it is titled as {IS[w]}, and {is_(real)}"
+            elif rival:
+                why[lv] = f"it is titled as {IS[w]}, and so {'is' if word[id(rival)] == w else 'there is'} {rival['sheet'] or 'another sheet'}{'' if word[id(rival)] == w else ', ' + IS[word[id(rival)]]}: nothing says which will be built"
+                r["one_of_some"] = True
+        left = [lv for lv in r["levels"] if lv not in why]
+        for text in dict.fromkeys(why.values()):
+            of = [lv for lv in r["levels"] if why.get(lv) == text]
+            if left:
+                out.append({**r, **none(), "levels": of, "level": of[0], "why_none": text})
+            else:
+                r.update(none(), why_none=text)
+        if left:
+            r.update(levels=left, level=left[0], work_said=" ".join(filter(None, (f"{r['sheet'] or 'This sheet'} is titled as {IS[w]}: it may not show what will be built.", r.get("work_said")))))
+    for r in every:
+        r.pop("one_of_some", None)
 
 
 def _once(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:

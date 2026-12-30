@@ -13,10 +13,14 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_run_clock import TooLong, tick, within
+
 log = logging.getLogger(__name__)
 
 NO_PLAN = "no architect's plan of this floor could be used"
 NO_SCALE = "the scale of the architect's plan was not read"
+#: the longest one architect's plan is looked at (seconds), and how many are held at once
+VIEW_S, HELD = 60.0, 3
 
 
 def _only_a_floor(p: dict) -> bool:
@@ -61,9 +65,11 @@ class Plans:
         return None, f"{len(left[0][1])} architect's plans are titled for this floor, and nothing says which one to use" if left and left[0][1] else NO_PLAN
 
     def several(self, pid: str) -> bool:
-        """Whether the title of an architect's sheet names more floors than one: it may draw a plan of each, or one plan for all of them."""
-        from lib import plan_sleeve_ducts as DU
-        return len(DU._floors_said(self.ref(pid).get("sheet_title"))) > 1
+        """Whether the title of an architect's sheet names more floors than one: it may draw a plan of each, or one plan for all of them. Or the floor as it
+        is and as it will be."""
+        from lib import plan_clash_titles as CT, plan_sleeve_ducts as DU
+        title = self.ref(pid).get("sheet_title")
+        return len(DU._floors_said(title)) > 1 or bool(CT._EXISTING.search(str(title or "")) and CT._THE_WORK.search(str(title or "")))
 
     def serves(self, floor: str) -> bool:
         """Whether what was read already holds this floor's plan: its page, the page's scale, and one plan on the page."""
@@ -86,10 +92,17 @@ class Plans:
         key = (pid, tuple(floors) if self.several(pid) else ())
         if key not in self._views:
             try:
-                self._views[key] = self._read(pid, key[1])
+                with within(VIEW_S):
+                    self._views[key] = self._read(pid, key[1])
             except Exception as e:
                 log.warning("the architect's plan %s was not read for the lines: %r", pid, e)
                 self._views[key] = {"why": f"the architect's plan could not be read ({type(e).__name__})"}
+            except TooLong:                                              # said once, and not tried again for the next sheet
+                self._views[key] = {"why": "the architect's sheet of this floor is too dense to read"}
+                tick()
+            held = [k for k, v in self._views.items() if v.get("sheet")]
+            for k in held[:-HELD]:                                       # a large sheet is many megabytes: it is read once more when it is asked for again
+                del self._views[k]
         return self._views[key]
 
     def open(self, pid: str, box, others) -> Any:
@@ -99,12 +112,13 @@ class Plans:
 
     def _read(self, pid: str, floors: Tuple[str, ...]) -> Dict[str, Any]:
         from lib import plan_duct_marks as D, plan_sheet_pieces as PC, plan_sleeve_ducts as DU, plan_sleeve_places as P
+        from lib.plan_run_lines import work_of
         from lib.plan_sheet import load_sheet
         from lib.plan_sheet_roles import MaskedPage
         from lib.plan_tag_ocr import page_is_picture
         pg = self.open_page(self.ref(pid))
         try:
-            box, others, page = None, (), pg
+            box, others, title, page = None, (), None, pg
             if floors:
                 if pid not in self._drawn:
                     self._drawn[pid] = PC.pieces(pg, D._Page(pg), DU._floors_said(self.ref(pid).get("sheet_title")))
@@ -113,15 +127,19 @@ class Plans:
                     return {"why": f"the architect's sheet of this floor: {why}"}
                 if drawn:
                     mine = [q for q in drawn if set(floors) <= set(q.floors)]
+                    mine = [q for q in mine if work_of(q.title) is None] or [q for q in mine if work_of(q.title) == "existing"]
                     if len(mine) != 1:
                         return {"why": "the architect's sheet draws several plans, and not one of them alone is titled for this floor"}
-                    box, others = mine[0].box, mine[0].others
+                    box, others, title = mine[0].box, mine[0].others, mine[0].title
                     page = MaskedPage(pg, box, others)
             sheet = load_sheet(page)
             if page_is_picture(pg):
                 from lib import plan_picture_lines as PL
-                sheet = _within(PL.with_lines(sheet, pg), page if box else None)
-            return {"sheet": sheet, "words": [tuple(w[:3]) for w in page.words], "box": box, "others": others, "ppi": self._scale(pid, page), "printed": P._all_scales(page), "why": None}
+                try:
+                    sheet = _within(PL.with_lines(sheet, pg), page if box else None)
+                except PL.TooMuch as e:
+                    return {"why": f"the architect's sheet of this floor: {e}"}
+            return {"sheet": sheet, "words": [tuple(w[:3]) for w in page.words], "box": box, "others": others, "title": title, "ppi": self._scale(pid, page), "printed": P._all_scales(page), "why": None}
         finally:
             pg.close()
 
@@ -132,6 +150,25 @@ class Plans:
         from lib import plan_align as AL, plan_sleeve_places as P
         got = AL.one_plan_scale(page)
         return float(got[0]) if got else P._one_scale(page)
+
+
+def of_sheet(row: Dict[str, Any], plans: Plans) -> Optional[Dict[str, Any]]:
+    """What one mechanical or sprinkler sheet draws sideways: {"plans": [..]} of a sheet read plan by plan, plan_run_lines.of_sheet's of any other, None of one
+    nothing can be read from. `row`: the sheet as lib.plan_sleeve_ducts.read_sheets keeps it, for the sleeves; nothing in it is changed."""
+    from lib import plan_duct_marks as D, plan_run_lines as RL, plan_sleeve_ducts as DU
+    from lib.plan_lineup import scale_of
+    if str(row["why_not"] or "").startswith("the sheet could not be"):
+        return None
+    pg = plans.open_page(plans.ref(row["page_id"]))
+    try:
+        ink = D._Page(pg)
+        each = read(pg, ink, row, row["marks"], plans)
+        if each is not None:
+            return {"plans": each}
+        ks = [scale_of(v) / plans.scales[p] for p, v in row["regs"].items() if v.get("usable") and plans.scales.get(p)] if row["why_not"] is None else []
+        return RL.of_sheet(pg, ink, row["trade"] == DU.MECHANICAL, row["marks"], ks[0]) if ks else None
+    finally:
+        pg.close()
 
 
 def read(pg: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: Plans) -> Optional[List[Dict[str, Any]]]:
@@ -148,7 +185,7 @@ def _read(pg: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: 
     from lib import plan_duct_marks as D, plan_sheet_kind as K, plan_sheet_pieces as PC
     from lib.plan_sheet_roles import MaskedPage
     # a title that is read as one floor's says so of the whole sheet; "4TH FLOOR AND PENTHOUSE PLAN" does not
-    if row["why_not"] or len(row["floors"]) != 1 or len(row["plans"]) > 1 or len(K.floors_of(row["title"])) != 1:
+    if row["why_not"] or len(row["floors"]) != 1 or len(row["plans"]) > 1 or len(K.floors_of(row["title"])) != 1 or _two_kinds(pg):
         drawn, why = PC.pieces(pg, ink, row["floors"])
         if why and row["floors"]:                                        # (a sheet of diagrams or schedules, that names no floor, keeps the reason it has)
             return [_plan(None, row["floors"], None, why)]
@@ -167,8 +204,15 @@ def _read(pg: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: 
     return [_laid(pg, ink, row, marks, plans, None)]
 
 
+def _two_kinds(pg: Any) -> bool:
+    """Whether the sheet prints a plan's title of the new work and one that is not (an alternate, the existing building, a demolition plan): of one floor, it
+    may be."""
+    from lib import plan_run_lines as RL, plan_sheet_pieces as PC
+    return len({RL.work_of(t.text) is None for t in PC._printed(pg) if t.floors}) > 1
+
+
 def _plan(title, floors, box, why=None) -> Dict[str, Any]:
-    return {"title": title, "floors": list(floors), "box": box, "regs": {}, "page_of": {}, "scales": {}, "view": {}, "why_not": why, "run": None, "failed": False}
+    return {"title": title, "floors": list(floors), "box": box, "regs": {}, "page_of": {}, "scales": {}, "view": {}, "arch_titles": {}, "why_not": why, "run": None, "failed": False}
 
 
 def _laid(page: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: Plans, piece) -> Dict[str, Any]:
@@ -207,6 +251,7 @@ def _laid(page: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans
             out["scales"][pid] = ppi
         if a["box"]:
             out["view"][pid] = [round(v, 1) for v in a["box"]]
+            out["arch_titles"][pid] = a["title"]
         if reg.get("usable") and k is None:
             k = scale_of(reg) / ppi
     if k is not None:
@@ -223,12 +268,14 @@ def _within(sheet: Dict[str, Any], page: Any) -> Dict[str, Any]:
 
 
 def _own(run: Dict[str, Any], page: Any) -> Dict[str, Any]:
-    """What was read, less what lies outside this plan's part of the sheet: a legend, a detail, the ink beside a neighbour."""
+    """What was read, less what lies outside this plan's part of the sheet: a legend, a detail, the ink beside a neighbour. `beyond` counts the lines left out.
+    A line that begins on the plan and goes on past its edge is the plan's, unless it goes into another."""
     if page is None:
         return run
     on = lambda p: not page.beyond(*p[:2]) and not page._inside_other(*p[:2])                                     # noqa: E731
-    return dict(run, lines=[q for q in run["lines"] if all(on(p) for p in q["pts"])], heads=[h for h in run.get("heads") or () if on((h["x"], h["y"]))],
+    lines = [q for q in run["lines"] if any(on(p) for p in q["pts"]) and not any(page._inside_other(*p[:2]) for p in q["pts"])]
+    return dict(run, lines=lines, beyond=len(run["lines"]) - len(lines), heads=[h for h in run.get("heads") or () if on((h["x"], h["y"]))],
                 unread=[p for p in run["unread"] if on(p)])
 
 
-__all__ = ["Plans", "read"]
+__all__ = ["Plans", "of_sheet", "read"]
