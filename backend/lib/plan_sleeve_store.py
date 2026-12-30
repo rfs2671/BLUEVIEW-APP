@@ -635,7 +635,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), unused=held.get("unused"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
+                          unnamed=held.get("unnamed") or (), unused=held.get("unused"), several=held.get("several"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
                           riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
     docs = AD.add(SF.add(DU.add(docs, held, said), held, walls), held, person, electric)
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
