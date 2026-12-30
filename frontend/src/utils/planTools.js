@@ -127,7 +127,14 @@ function cleanTracks(list) {
       heightsBasis: typeof t.heights_basis === 'string' ? t.heights_basis : '',
       levels: cleanLevels(t.levels),
       notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
-        .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+        .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why),
+          // a server that joins its rows says which kinds of part each one is about, and on which floors
+          ...(Array.isArray(n.kinds) && n.kinds.length ? { kinds: n.kinds.map(String), levels: (Array.isArray(n.levels) ? n.levels : []).map(String) } : {}) })),
+      // where a duct and a drain, or two ducts, cross and the ceiling has to go under both
+      ceiling: (Array.isArray(t.ceiling) ? t.ceiling : [])
+        .filter((p) => p && p.level && Number(p.drop_in) > 0 && Array.isArray(p.at) && p.at.length === 2 && p.at.every((v) => typeof v === 'number' && Number.isFinite(v)))
+        .map((p) => ({ level: String(p.level), at: p.at, dropIn: Number(p.drop_in), clearIn: Number(p.clear_height_in) > 0 ? Number(p.clear_height_in) : null,
+          because: (Array.isArray(p.because) ? p.because : []).map(String), sheets: (Array.isArray(p.sheets) ? p.sheets : []).map(String), ids: (Array.isArray(p.ids) ? p.ids : []).map(String) })),
       // how many doors the drawings mark on each floor, and how many of them are drawn
       doorMarks: (Array.isArray(t.door_marks) ? t.door_marks : []).filter((m) => m && m.level && Number(m.marked) >= 0)
         .map((m) => ({ level: String(m.level), marked: Number(m.marked), drawn: Number(m.drawn) || 0 })),
