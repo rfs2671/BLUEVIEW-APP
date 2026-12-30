@@ -106,6 +106,25 @@ def test_the_slashes_of_two_risers_on_a_duct_are_no_ducts():
     assert [q["size"] for q in got] == ['6"Ø'] and long(got) == pytest.approx(93 + 100 + 93, abs=3)
 
 
+def test_two_ducts_that_end_at_two_risers_side_by_side_are_not_one():
+    """The kitchen's duct comes down to its riser, the bathroom's up to the riser under it: nothing is drawn between, and the two airs never meet."""
+    p = Page()
+    p.box(400, 200, 14, 14, cross=2)
+    p.box(400, 500, 14, 14, cross=2)
+    p.box(600, 337, 15, 15, cross=1)
+    p.box(600, 352.5, 15, 12, cross=1)
+    for a, b in (((407, 200), (600, 200)), ((600, 200), (600, 329.5)), ((600, 358.5), (600, 500)), ((407, 500), (600, 500))):
+        p.pen(a, b)
+    for d in p.drawings:                                   # one pen for the ducts, the risers and their slashes
+        d["width"] = 1.5
+    p.word("6Ø", 500, 194)
+    p.word("5Ø", 500, 494)
+    got = ducts(p)["lines"]
+    assert sorted(q["size"] for q in got) == ['5"Ø', '6"Ø']
+    assert not any(min(a[1], b[1]) < 345 < max(a[1], b[1]) for q in got for a, b in zip(q["pts"], q["pts"][1:]))
+    assert long(got) == pytest.approx(193 + 129.5 + 141.5 + 193, abs=2)
+
+
 def test_a_level_size_nearer_to_an_upright_duct_is_not_the_level_ducts():
     p = one_line()
     p.directed_word_boxes.append(("8X6", 588, 230, 594, 250, "ttb"))                       # some sizes of the sheet are lettered upright
@@ -489,6 +508,18 @@ def test_an_offset_that_a_typical_plan_notes_for_one_floor_stands_on_that_floor_
     assert all("floors" not in q for r in rows for q in r["lines"])
 
 
+def test_a_riser_noted_with_its_size_at_other_floors_does_not_take_its_duct_off_the_floors_of_the_plan():
+    """"3FL 8X8 DN 10X8 UP, 4FL 10X10 UP" on the plan of floors 2 and 3 is the riser on its way up, and no word of the duct that enters it."""
+    p = one_line()
+    p.box(550, 340, 16, 14, cross=1)
+    p.pen((550, 332), (550, 200))
+    p.note(600, 380, ["3FL 8X8 DN 10X8 UP", "4FL 10X10 UP"], to=((550, 340), 9.0))
+    got = RL.of_sheet(p, None, True, D.read(p, True)["marks"], K)
+    assert any(q.get("floors") for q in got["lines"])
+    row, = stored(sheet(floors=("2", "3")), got)
+    assert row["levels"] == ["FLOOR_2", "FLOOR_3"] and len(row["lines"]) == len(got["lines"])
+
+
 @pytest.mark.parametrize("change, said", [({"regs": {}}, "architect"), ({"regs": {"a5": {"usable": False, "refused": "it is drawn turned"}}}, "turned"), ({"why_not": "it draws 3 plans on one sheet"}, "3 plans")])
 def test_a_sheet_that_is_not_lined_up_gives_no_line_and_says_why(change, said):
     row, = stored(sheet(**change), RL.of_sheet(one_line(), None, True, [], K))
@@ -536,12 +567,12 @@ def test_an_electrical_and_a_lighting_plan_each_say_what_they_are():
 
 
 def test_no_clash_no_take_off_and_no_sleeve_reads_these_lines():
-    """Only the pass step that stores them, the step that has the sheets open, and the 3D model may name the reader or its rows."""
-    may = {"plan_run_lines.py", "plan_sleeve_store.py", "plan_sleeve_ducts.py"}
+    """Only the pass step that stores them, the step that has the sheets open, the reader's own second file, and the 3D model may name the reader or its rows."""
+    may = {"plan_run_lines.py", "plan_run_plans.py", "plan_sleeve_store.py", "plan_sleeve_ducts.py"}
     for f in sorted((BACKEND / "lib").glob("*.py")):
         if f.name in may or f.name.startswith("plan_model3d"):
             continue
-        assert not re.search(r"plan_run_lines|model3d_lines", f.read_text(encoding="utf-8")), f.name
+        assert not re.search(r"plan_run_lines|plan_run_plans|model3d_lines", f.read_text(encoding="utf-8")), f.name
     # and the step that has the sheets open keeps nothing of them in the sleeve drawing
     store = (BACKEND / "lib" / "plan_sleeve_store.py").read_text(encoding="utf-8")
     assert "pack(lines)" not in store and 'held["runs"]' not in store
