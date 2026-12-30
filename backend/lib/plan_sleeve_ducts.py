@@ -63,30 +63,63 @@ _NOT_A_PLAN = re.compile(r"\bENERGY\b|\bRISER\b|\bDIAGRAMS?\b|\bSCHEDULES?\b|\bN
 
 # ── which sheets ───────────────────────────────────────────────────────────
 
+#: why a sheet of ducts or sprinkler pipes that names a floor is not read
+SLEEVES_WHY = "it is a sleeve plan, and the app reads sprinkler lines and ducts only from their own plans"
+OTHERS_WHY = "it is numbered with the sheets of another trade, and the app reads sprinkler lines and ducts only from the sheets of their own"
+BOTH_WHY = "it is read as a sprinkler plan, and the app does not read the ducts of such a sheet"
+NO_FLOOR = "its title names no floor that could be read"
+UNSURE_FLOOR = "the app could not tell for certain which floor its title names"
+#: a part of the building, and not what a mechanical plan draws: "ROOF AND MECHANICAL BULKHEAD PLAN"
+_NO_TRADE = re.compile(r"\bMECH(?:ANICAL|\.)?\s+(?:BULKHEADS?|ROOMS?|PENTHOUSE|LEVEL|FLOOR|SPACE|MEZZANINE|SHAFTS?|EQUIPMENT|PADS?|DUNNAGE)\b")
+
+
 def trade_sheets(pages: Sequence[dict]) -> List[Dict[str, Any]]:
     """The mechanical and sprinkler sheets that are, or may be, the plan of a floor: [{page_id, sheet, title, trade, floors, ref}]. `floors` is [] for a sheet
-    without a title: what it is, the sheet itself must say."""
+    without a title: what it is, the sheet itself must say. A title that names a floor and says PLAN is a plan's, whatever else is on the sheet."""
+    return [s for s, why in _sorted(pages) if why is None]
+
+
+def set_aside(pages: Sequence[dict]) -> List[Tuple[Dict[str, Any], str]]:
+    """The sheets of these trades that are not read, as `trade_sheets` has them, each with why. "" for one whose title names no plan of a floor: notes, details,
+    schedules, riser diagrams."""
+    return [(s, why) for s, why in _sorted(pages) if why is not None]
+
+
+def _sorted(pages: Sequence[dict]) -> List[Tuple[Dict[str, Any], Optional[str]]]:
     def prefix(p):
         return sheet_letters(p.get("sheet_number"))
     sprinkler = any(prefix(p) == "SD" and (str(p.get("discipline") or "").upper() == "SP" or re.search(P._TRADE_TITLE[0][1], str(p.get("sheet_title") or "").upper())) for p in pages)
     out = []
     for p in pages:
         title, pre = str(p.get("sheet_title") or "").upper(), prefix(p)
-        if K.is_discipline(p, "P") or re.search(r"\bSLEEVES?\b", title) or pre in ("A", "S", "EN", "FA", "G", "T"):
-            continue
         trade = next((t for t, w in P._TRADE_TITLE if re.search(w, title)), None) or (P._TRADE.get(pre) if pre != "SD" or sprinkler else None)
-        if trade not in (MECHANICAL, SPRINKLER) or _NOT_A_PLAN.search(title):
+        if trade not in (MECHANICAL, SPRINKLER):
             continue
+        plan, why = N.plan_of_a_floor(title), None
+        if re.search(r"\bSLEEVES?\b", title):
+            if K.is_discipline(p, "P") or pre in ("A", "S", "EN", "FA", "G", "T") or not N.names_a_floor(title):
+                continue
+            why = SLEEVES_WHY
+        elif K.is_discipline(p, "P") or pre in ("A", "S", "EN", "FA", "G", "T"):
+            if not plan or not any(re.search(w, _NO_TRADE.sub(" ", title)) for t, w in P._TRADE_TITLE[:2]):
+                continue
+            why = OTHERS_WHY
+        elif _NOT_A_PLAN.search(title) and not plan:
+            why = ""
         fs = _floors_said(title)
-        if title and not fs:
-            fs = None
-        out.append({"page_id": str(p.get("page_id")), "sheet": p.get("sheet_number"), "title": p.get("sheet_title"), "trade": trade, "floors": fs or [], "named": bool(fs), "ref": p})
+        s = {"page_id": str(p.get("page_id")), "sheet": p.get("sheet_number"), "title": p.get("sheet_title"), "trade": trade, "floors": fs, "named": bool(fs), "ref": p}
+        out.append((s, why))
+        if why is None and plan and trade == SPRINKLER and re.search(P._TRADE_TITLE[1][1], _NO_TRADE.sub(" ", title)):
+            out.append((dict(s, trade=MECHANICAL), BOTH_WHY))
     return out
 
 
-def _floors_said(title: Optional[str]) -> List[str]:
-    t = str(title or "").upper()
-    return N.floor_keys(title) or (["roof"] if re.search(r"\bROOF\b", t) else [])
+_floors_said = N.floors_said
+
+
+def _titled_plan(t: str) -> bool:
+    """Whether a line lettered on a sheet is the title of a plan, and not of its notes or of a detail."""
+    return not _NOT_A_PLAN.search(t) or N.plan_of_a_floor(t) and not _NOT_A_PLAN.search(N.less_the_part(N.less_the_rest(t)))
 
 
 def _titles_on(pg) -> List[Tuple[str, List[str], Tuple[float, float]]]:
@@ -94,7 +127,7 @@ def _titles_on(pg) -> List[Tuple[str, List[str], Tuple[float, float]]]:
     out: Dict[Tuple[str, ...], Tuple[str, List[str], Tuple[float, float]]] = {}
     for q in D._word_lines(pg):
         t = D.norm(q["text"])
-        if len(t) <= 90 and re.search(r"\bPLANS?\b", t) and not _NOT_A_PLAN.search(t):
+        if len(t) <= 90 and re.search(r"\bPLANS?\b", t) and _titled_plan(t):
             fs = _floors_said(t)
             if fs:
                 b = q["box"]
@@ -142,7 +175,7 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
             if not row["floors"] and len(said) == 1:
                 row["floors"], row["title"] = said[0][1], said[0][0]
             elif not row["floors"] and not said:
-                row["why_not"] = "its title names no floor that could be read"
+                row["why_not"] = UNSURE_FLOOR if N.plan_of_a_floor(row["title"]) else NO_FLOOR
             elif len(said) > 1 and not any(set(row["floors"]) == set(fs) for _t, fs, _p in said):
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
@@ -1175,7 +1208,7 @@ def _not_read(doc, f, T, rows, info) -> List[str]:
         if not used and not un:
             said.append(f"No {trade} plan of this floor was found. {rest}" if n else f"{what} are NOT in this drawing: no {trade} plan of this floor was found. Their holes must be added.")
     for u in info["unnamed"]:
-        said.append(f"{u['sheet']} was not used on any floor: {u['why'] or 'its title names no floor that could be read'}.")
+        said.append(f"{u['sheet']} was not used on any floor: {u['why'] or NO_FLOOR}.")
     said.append("Electrical and fire alarm are not in this drawing: their holes must be added.")
     said.append("Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; "
                 "one that only one of them draws is not in this drawing.")

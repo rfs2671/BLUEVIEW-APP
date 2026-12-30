@@ -958,11 +958,18 @@ def _never_read(line_rows: Sequence[dict]) -> List[Dict[str, Any]]:
     none = [k for k in (SPRINKLER, DUCT) if not any(TRADES.get(str(r.get("trade"))) == k for r in rows)]
     say = lambda kinds, what, why: {"kind": KINDS[kinds[0]], "kinds": [KINDS[k] for k in kinds], "what": what, "levels": [], "why": why}          # noqa: E731
     out = []
-    if none:
+    name = {SPRINKLER: "sprinkler", DUCT: "mechanical"}
+    # the set has sheets of the trade, and no title of theirs names a floor's plan: which they are, and not that there are none
+    aside = {k: list(dict.fromkeys(n for r in rows for t, ns in (r.get("aside") or {}).items() if TRADES.get(str(t)) == k for n in ns)) for k in none if not failed}
+    for k in [k for k in none if aside.get(k)]:
+        n = aside[k]
+        out.append(say([k], WHAT[k], f"no title of the {name[k]} sheets of this set ({', '.join(n[:6])}{f' and {len(n) - 6} more' if len(n) > 6 else ''}) names the plan of a floor"))
+    left = [k for k in none if not aside.get(k)]
+    if left:
         why = "the last reading of the drawings could not read them; read the plans again" if failed else \
-            f"no {_and([{SPRINKLER: 'sprinkler', DUCT: 'mechanical'}[k] for k in none]).replace(' and ', ' or ')} plan was found in this set" if rows else \
+            f"no {_and([name[k] for k in left]).replace(' and ', ' or ')} plan was found in this set" if rows else \
             "these drawings were read before the app looked for them; read the plans again to see them"
-        out.append(say(none, _one([WHAT[k] for k in none]), why))
+        out.append(say(left, _one([WHAT[k] for k in left]), why))
     if failed and len(none) < 2:
         old = [k for k in (SPRINKLER, DUCT) if k not in none]
         out.append(say(old, _one([WHAT[k] for k in old]) + " of the last reading", "it could not read them; what is drawn is from the reading before it"))
