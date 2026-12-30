@@ -635,7 +635,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
+                          unnamed=held.get("unnamed") or (), unused=held.get("unused"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
                           riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
     docs = AD.add(SF.add(DU.add(docs, held, said), held, walls), held, person, electric)
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
@@ -647,6 +647,12 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
         for d in docs:
             d["comparison"] = C.compare(d, holes)
     return docs
+
+
+def not_used(held: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The plumbing sheets that no drawing at all was made from, each with why: [{sheet, title, why}]."""
+    from lib import plan_sleeve_ducts as DU
+    return [dict(u, why=u.get("why") or DU.why_no_floor(u["title"])) for u in held.get("unused") or held.get("unnamed") or () if u.get("why") != DU.BELOW_ONLY]
 
 
 def date_of(*stamps: Any) -> str:
@@ -664,7 +670,7 @@ def _left(person: Optional[dict]) -> set:
 
 
 def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence[dict], track: str, made_at: Any, date: str, unnamed: Sequence[dict] = ()) -> Dict[str, Any]:
-    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_sheet as H
+    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_ducts as DU, plan_sleeve_sheet as H
     from lib.plan_sleeve_sizes import SUGGESTED
     rule = docs[0]["hole_rule"] if docs else {}
     needs = any(s["pipe_size"]["status"] == "printed" for d in docs for s in d["sleeves"])
@@ -678,7 +684,7 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
                         "can_place": bool(d["frame"].get("ppi") and d["frame"].get("a_page_id")), "drawn": bool(d["frame"].get("ppi") and _has_holes(d))} for d in docs],
             "electric": next(({"status": d["electric"]["status"], "head": AS.NOT_IN, "text": f"{AS.seen_words(d['electric']['status'], d['electric'])} The electrician must give the place and size of each."} for d in docs if d.get("electric")), None),
             "trades": [{"key": k, "one": t.one, "many": t.many} for k, t in AS.TRADES.items()],
-            "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" for u in unnamed]}
+            "sheets_not_used": [DU.unused_said(u) for u in unnamed]}
 
 
 def _has_holes(doc: dict) -> bool:

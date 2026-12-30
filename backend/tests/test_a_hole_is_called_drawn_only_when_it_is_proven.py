@@ -179,3 +179,70 @@ def test_the_number_of_a_tag_is_kept():
     pg.note(324, 304, [], to=((300, 340), 7.6))
     m, = D.read(pg, True)["marks"]
     assert m["tag"] == "KE 2"
+
+
+# ── told of by both plans and drawn from neither ───────────────────────────
+
+def _split(d):
+    """The list of a floor: (what the plan below sends up, what this floor's plan draws), each [(settled, reason)]."""
+    ns = [(n["settled"], n["reason"]) for n in d["duct_info"]["not_placed"]]
+    return [n for n in ns if "goes up through this slab" in n[1]], [n for n in ns if "goes up through this slab" not in n[1]]
+
+
+@pytest.mark.parametrize("tags", [none, letters])
+def test_two_that_neither_plan_could_place_are_both_listed_and_each_says_which_it_may_be(tags):
+    """TE 1 below and TE 2 here, one size and no number: they may be two ducts, and as many of a size proved that they were one."""
+    d = U.floors([plan("1", ["TE 1"], "UP", tags, ok=False), plan("2", ["TE 2"], "DN", tags, ok=False)])["2"]
+    (low,), (here,) = _split(d)
+    called = " called TE" if tags is letters else ""
+    assert not low[0] and f"It may be the same duct as the 10 x 10 in one{called} that M-102 draws coming up through it" in low[1] and '"10X10 UP" on M-101' in low[1]
+    assert not here[0] and f"It may be the same duct as the 10 x 10 in one{called} that M-101 sends up from the floor below" in here[1]
+    assert d["duct_info"]["counts"]["not_placed"] == 2
+
+
+def test_the_same_printed_tag_makes_them_one():
+    d = U.floors([plan("1", ["TE 1", "KE 1"], "UP", whole, ok=False), plan("2", ["TE 1", "KE 1"], "DN", whole, ok=False)])["2"]
+    low, here = _split(d)
+    assert all(ok and "counted once, with the one that M-102 draws coming up through it, which is in this list: both print the tag" in t for ok, t in low) and len(low) == 2
+    assert not any(ok or "may be the same" in t for ok, t in here) and d["duct_info"]["counts"]["not_placed"] == len(here) == 2
+
+
+def test_a_tag_of_two_ducts_and_two_numbers_do_not():
+    eight = lambda n: "KE 8"                                                                                            # noqa: E731
+    d = U.floors([plan("1", ["KE 1"], "UP", eight, ok=False), plan("2", ["KE 1", "KE 2"], "DN", eight, ok=False)])["2"]
+    assert d["duct_info"]["counts"]["not_placed"] == 3 and "one of the 2 ducts of 16 x 10 in called KE 8 that M-102 draws" in _split(d)[0][0][1]
+    d = U.floors([plan("1", ["KE 1"], "UP", whole, ok=False), plan("2", ["KE 2"], "DN", whole, ok=False)])["2"]
+    assert d["duct_info"]["counts"]["not_placed"] == 2 and not any("may be the same" in r for r in U.reasons(d))
+
+
+def test_the_same_place_among_the_others_makes_them_one():
+    """Four risers on both plans; this floor's plan calls the fourth a riser and says no way, so a person is asked: the one below is that one, by its place."""
+    at = [(100, 60), (180, 60), (180, 200), (330, 160)]
+    low = U.sheet("1", [U.mark(x + 7, y, '2" UP', d=4) for x, y in at], "sprinkler", ok=False)
+    here = U.sheet("2", [U.mark(x, y, '2" DN' if k < 3 else '2" RISER', d=4) for k, (x, y) in enumerate(at)], "sprinkler")
+    d = U.floors([low, here])["2"]
+    got = {n["at_sheet_pt"][0]: n for n in d["duct_info"]["not_placed"] if "goes up through this slab" in n["reason"]}
+    four = got[round(337 * PPI, 2)]
+    assert four["settled"] and "it stands at the same place among the other risers" in four["reason"] and "counted once" in four["reason"]
+
+
+def test_one_mark_on_the_sheet_of_both_floors_is_one_riser():
+    m = U.mark(100, 60, '2" UP/DN', d=4)
+    d = U.floors([U.sheet(["1", "2"], [m], "sprinkler", ok=False)])["2"]
+    low, here = _split(d)
+    assert low[0][0] and "it is one mark on SP-101, which is the sheet of both floors" in low[0][1] and d["duct_info"]["counts"]["not_placed"] == 1
+
+
+def test_fuzz_the_list_and_the_holes_are_never_fewer_than_the_ducts():
+    """Ducts of few sizes; each plan draws some of them, with tags or without, and may or may not lie on the architect's plan. What goes through the slab is each
+    duct that one of the two plans draws: the holes and the open rows are never fewer. (They stand further apart than a riser may step aside.)"""
+    rnd = random.Random(30)
+    for i in range(250):
+        n = rnd.randint(1, 6)
+        size = [rnd.choice(((10, 10), (12, 8))) for _ in range(n)]
+        at = [(80 + 190 * k + rnd.randint(-20, 20), 60 + 40 * rnd.randint(0, 3)) for k in range(n)]
+        tags = rnd.choice((lambda k: f"KE {k}", lambda k: "KE", lambda k: None, lambda k: f"KE {k}" if k % 2 else None))
+        low, here = [[k for k in range(n) if rnd.random() < .7] for _ in range(2)]
+        make = lambda f, ks, way, ok: U.sheet(f, [U.mark(*at[k], f"{size[k][0]}X{size[k][1]} {way}", *size[k], tag=tags(k)) for k in ks], ok=ok)      # noqa: E731
+        d = U.floors([make("1", low, "UP", rnd.random() < .4), make("2", here, "DN", rnd.random() < .3)])["2"]
+        assert len(d["ducts"]) + d["duct_info"]["counts"]["not_placed"] >= len(set(low) | set(here)), i

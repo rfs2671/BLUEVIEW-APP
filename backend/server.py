@@ -70937,6 +70937,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    "floor": p.get("floor"),
                    # the notes it prints: the engineer's own rules on openings are read from them (plan_clash.opening_facts)
                    "notes": p.get("notes"),
+                   "is_spec_page": p.get("is_spec_page"),
                    "discipline": p.get("discipline")}
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set
@@ -99321,7 +99322,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), seen, arch, project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
                 shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
-                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": _slv.not_used(held)}
             made_ = await asyncio.to_thread(_build)
             await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"), named)
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)
