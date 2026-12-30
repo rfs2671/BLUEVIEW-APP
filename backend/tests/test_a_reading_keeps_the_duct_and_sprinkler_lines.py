@@ -35,11 +35,14 @@ class Kept(unittest.TestCase):
             return None
         got = J.during_a_reading(self, happens, before=before, sleeves=lambda w, fid, other: sleeves(held["page"]))
         self.assertEqual(got["last"]["result"], "ok", got["last"])
-        return held["page"], [r for r in held["w"].db[COLLECTION].docs if r.get("record_type") == "model3d_lines"]
+        rows = [r for r in held["w"].db[COLLECTION].docs if r.get("record_type") == "model3d_lines"]
+        self.looked = [r["looked"] for r in rows if r.get("looked")]                     # one row a set says that this reading looked, or could not
+        return held["page"], [r for r in rows if not r.get("looked")]
 
     def test_the_rows_of_a_reading_are_stored_for_the_3d_view(self):
         page, rows = self.stored(lambda page: {"lines": [row(page)]})
         self.assertEqual([(r["page_id"], r["lines"][0]["size"], bool(r["project_id"])) for r in rows], [(page, "12x8", True)])
+        self.assertEqual(self.looked, ["read"])
 
     def test_a_new_reading_replaces_the_old_row(self):
         _page, rows = self.stored(lambda page: {"lines": [row(page, ((5, 5), (6, 6)))]}, [row])
@@ -54,6 +57,7 @@ class Kept(unittest.TestCase):
             raise RuntimeError("the sleeve step broke")
         page, rows = self.stored(fails, [row, lambda _p: row("a page that left the set")])
         self.assertEqual([r["page_id"] for r in rows], [page])
+        self.assertEqual(self.looked, ["failed"])
 
 
 if __name__ == "__main__":
