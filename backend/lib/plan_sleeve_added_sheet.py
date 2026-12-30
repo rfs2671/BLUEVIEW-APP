@@ -113,32 +113,19 @@ COLUMNS = (("No.", 34), ("What", 74), ("Pipes", 58), ("Hole", 82), ("Across the 
 
 
 def blocks(doc: dict, w: float, f: float) -> List[Any]:
-    """The table of each trade a person placed holes for, ELECTRIC first and always there: without a riser it says that they are not in the drawing."""
+    """The table of each trade a person placed holes for, ELECTRIC first. That the electric risers are not in the drawing, why, and who must give them stands in red
+    under the plan's title and in the notes: a third time it would only push the lists on."""
     from lib import plan_sleeve_sheet as H
-    e = doc.get("electric")
     out = []
     for k, T in TRADES.items():
         rows = rows_of(doc, k)
         lost = [r for t in open_lines(doc, k) for r in H._para(t, w, f, colour=H.RED, bold=True, gap=3.5)]
-        say = H._para(e["text"], w, f, colour=H.RED, bold=True, gap=4.0) if k == "electric" and e else []
         if rows:
             made, head = _table(doc, rows, w, f)
-            if say:                                          # what is said under a table goes with its last line, to whatever column that comes
-                made[-1:] = [_together(made[-1:] + say)]
             out.append(H._Block(f"{T.head}: RISER SCHEDULE   {len(rows)} placed by a person in the app, on no drawing that was read", made + lost, head))
-        elif k == "electric" and e:
-            out.append(H._Block(e['head'], say + lost, colour=H.RED))
         elif lost:
             out.append(H._Block(f"{T.head}: RISER SCHEDULE   none drawn on this floor", lost))
     return out
-
-
-def _together(rows: Sequence[tuple]) -> tuple:
-    def ink(page, x, y, w):
-        for h, draw in rows:
-            draw(page, x, y, w)
-            y += h
-    return sum(h for h, _d in rows), ink
 
 
 def _table(doc: dict, them: Sequence[dict], w: float, f: float):
