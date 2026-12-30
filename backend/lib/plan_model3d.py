@@ -70,6 +70,7 @@ import numpy as np
 
 from lib import plan_model3d_structure as FRAME
 from lib import plan_model3d_systems as LINES
+from lib import plan_shafts as SHAFTS
 from lib import plan_parts as PARTS
 from lib import plan_scale
 from lib import plan_stair_direction
@@ -1446,6 +1447,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                             if (s.get("attrs") or {}).get("drawn_elsewhere") else {}),
                          "label": s.get("label") or kind, "ppf": ppf})
     # stacks ---------------------------------------------------------------
+    stood: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)          # {(sheet, level, tag): the upright pipes drawn from it}
     for s in stacks:
         if s.get("status") != "located":
             refused.add("stack_tag", _rid(s), _sheet_of(s), None,
@@ -1475,6 +1477,17 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             note = _typical_note(s)
             system, why_none = LINES.riser_system(s)
             size = LINES.riser_size(s, system)
+            # one circle of a sheet that two notes point at is one pipe: the same middle, the same tag, and no two systems. The note that names its system is kept
+            here = (fp["x"] - dx, fp["y"] - dy)
+            twin = next((e for e in stood[(_read_sheet_of(s) or _sheet_of(s), level, s.get("tag_id"))] if math.dist(e["shapes"][0][1:3], here) <= SAME_RISER_FT * ppf
+                         and (e["extra"]["system"] == system or None in (e["extra"]["system"], system)) and (e["size"] == size or None in (e["size"], size))), None)
+            if twin is not None:
+                refused.add("stack", _rid(s), _sheet_of(s), level, f"the same pipe is on {_read_sheet_of(s) or _sheet_of(s)} once more at this place", "stack", drawn=True)
+                if twin["extra"]["system"] is None and system or twin["extra"]["system"] == system and twin["size"] is None and size:
+                    twin["extra"].pop("system_note", None)
+                    twin["extra"].update(system=system, size_said=size is not None)
+                    twin["size"] = size
+                continue
             said = {"system": system, "size_said": size is not None, **({"system_note": why_none} if why_none else {}),
                     **({"typical_note": note} if note else {})}
             elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
@@ -1482,6 +1495,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                              "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
                              "label": f"stack {s.get('tag_id')}", "ppf": ppf, "size": size, "extra": said,
                              **({"rid": f"{_rid(s)}@{level}"} if note else {})})
+            stood[(_read_sheet_of(s) or _sheet_of(s), level, s.get("tag_id"))].append(elements[-1])
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
@@ -1733,7 +1747,23 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 "rid": shaft_rid, "extra": extra, "rows_used": [lo_c["row"], hi_c["row"]]})
 
     # the slabs and the lines of the trades stand in a building whose place is settled: they come last and move nothing
-    for p in FRAME.slabs(elements, lv["levels"], holes, slabs_said, base_ppf):
+    def offset_of(page_id):
+        reg = regs.get(str(page_id)) or {}
+        same = page_ppf.get(str(page_id)) or {base_ppf}
+        return (float(reg.get("dx") or 0.0), float(reg.get("dy") or 0.0)) if reg.get("usable") and all(abs(v - base_ppf) <= _PPF_TOL for v in same) else None
+    upright: Dict[str, List[Tuple[str, List[float]]]] = defaultdict(list)          # {level: the shafts and stairs its plan draws}, also of a floor with no height
+    for r in [*door_rows, *stair_rs]:
+        p = r.get("payload") or {}
+        got = [(s["what"], s["box"]) for s in r.get("shafts") or ()] if r.get("record_type") == RECORD_DOORS else \
+            [("stair", [f(q[k] for q in ring) for f in (min, max) for k in (0, 1)]) for ring in p.get("outline") or ()] if p.get("kind") == "stair" and p.get("scale_verified") and not p.get("id_conflict") else []
+        off = offset_of(_page_of(r)) if got else None
+        for lvl in _levels_of(r) if off else ():
+            upright[same_floor.get(lvl, lvl)] += [(what, [b[0] - off[0], b[1] - off[1], b[2] - off[0], b[3] - off[1]]) for what, b in got if lvl]
+    parts_only: List[Dict[str, Any]] = []
+    for p in FRAME.slabs(elements, lv["levels"], holes, slabs_said, base_ppf, FRAME.wells(upright, lv["levels"])):
+        if p["part"]:
+            parts_only.append({"kind": "floor slab", "kinds": ["floor slab"], "what": "A part of the floor slab" + _on_floors([p["level"]]), "levels": [p["level"]],
+                               "why": f"the walls read on this floor close round about {p['part'][0]:,.0f} sq ft only, and the floor over it stands on about {p['part'][1]:,.0f} sq ft"})
         at = next(e for e in elements if e["level"] == p["level"] and e["kind"] in FRAME.OUTLINE_KINDS)
         elements.append({"row": at["row"], "kind": "floor_slab", "shapes": [("plate", p["outer"], p["holes"])], "z0": p["z0"], "z1": p["z1"], "level": p["level"],
                          "sheet": at["sheet"], "status": "confirmed" if p["confirmed"] else "thin", "height_status": "its top is this floor's printed line", "size": p["size"],
@@ -1743,15 +1773,10 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     for e in elements:
         if e["kind"] == "stack":
             _c, x, y, r = e["shapes"][0]
-            circles[(str(e["row"].get("plumbing_sheet") or ""), e["level"])].append({"x": x, "y": y, "r": r})
+            circles[(str(e["row"].get("plumbing_sheet") or ""), e["level"])].append({"x": x, "y": y, "r": r, "tag": e.get("tag"), "size": e.get("size"), "system": (e.get("extra") or {}).get("system")})
     slab_over = {k: slabs_said[u]["in"] / 12.0 for k in lv["levels"] for u in lv["levels"]
                  if u in slabs_said and abs(lv["levels"][k]["top"] - lv["levels"][u]["bottom"]) < 1e-6}
     passing = [f for r in riser_rows if r.get("record_type") == RECORD_RISERS for f in r.get("floors") or ()]
-
-    def offset_of(page_id):
-        reg = regs.get(str(page_id)) or {}
-        same = page_ppf.get(str(page_id)) or {base_ppf}
-        return (float(reg.get("dx") or 0.0), float(reg.get("dy") or 0.0)) if reg.get("usable") and all(abs(v - base_ppf) <= _PPF_TOL for v in same) else None
     LINES.settle_pipes([e for e in elements if e["kind"] == "stack"], passing, offset_of, base_ppf)
     row_of = {e["level"]: e["row"] for e in reversed(elements)}
     elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in LINES.riser_parts(
@@ -1835,7 +1860,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                       "width_in", "gap_in", "size_w_in", "size_h_in", "size_from", "size_sheet", "size_other_w_in",
                                                       "size_other_h_in", "size_other_sheet", "door_type", "window_type", "swing", "swing_side", "hinge", "open_deg", "leaves",
                                                       "above_opening", "shape", "type_note", "wall_type", "system", "size", "size_said", "height_said",
-                                                      "system_note", "feet", "openings", "pitch", "too_long") if k in e["extras"]})
+                                                      "system_note", "size_note", "feet", "openings", "pitch", "too_long") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,
@@ -1845,7 +1870,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows)
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + parts_only
                 + LINES.not_drawn(refused.items + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""),
                                                                                       sorted({e["level"] for e in outs if e["kind"] in FRAME.OUTLINE_KINDS}, key=_level_key)),
                 "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling,
@@ -2593,6 +2618,11 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
                 got["apartments"] = PD.apartment_boxes(boxes)
                 # where the page's own words stand, on and round its walls: the plan printed under the 3D floor is cleaned of them
                 got["writing"] = _words_round(boxes, rects, quads)
+                try:                        # elevators and trash chutes: the 3D's slabs are open there
+                    got["shafts"] = SHAFTS.shafts(boxes, rects, ppf)
+                except Exception as e:      # the doors do not wait for them
+                    log.exception("plan doors %s: the shafts were not read: %r", pid, e)
+                    got["shafts"] = []
             finally:
                 op.close()
         except Exception as e:      # a page that cannot be read says so; it never sinks the pass
@@ -2602,11 +2632,13 @@ def door_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *, project
             continue
         base.update(pt_per_ft=ppf, doors=_clean(got["doors"]), openings=_clean(got["openings"]),
                     windows=_clean(got.get("windows") or []), columns=list(got.get("columns") or []),
-                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"], writing=got["writing"])
+                    apartments=_clean(got.get("apartments") or []), leaf_panels=got["leaves"], writing=got["writing"], shafts=got["shafts"])
         out.append(base)
     return out
 
 
+#: two upright pipes of one sheet and tag whose middles are this near to one another are one pipe (an inch)
+SAME_RISER_FT = 1.0 / 12.0
 _SPREAD_KINDS = ("wall", "column", "door", "opening", "apartment", "stack")
 
 
@@ -2626,6 +2658,8 @@ def _spread_typical(elements: List[dict], lv: dict) -> None:
         note = TYPICAL_NOTE.format(names=_names(tl))
         base_level = e["level"]
         rid = e.get("rid") or _rid(row)
+        if rid.endswith(f"@{e['level']}"):          # it was put on each of its floors when it was read (a pipe of a sheet that names its floors)
+            continue
         names = None
         if e["kind"] == "apartment":
             parts = [x.strip() for x in str(e.get("label") or "").split(",")]

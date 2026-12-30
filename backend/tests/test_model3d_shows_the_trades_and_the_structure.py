@@ -110,7 +110,10 @@ class PipesStandWhereTheirSheetDrawsThem(unittest.TestCase):
 
     def test_a_sheet_with_no_line_says_so_for_its_floor(self):
         m = build([pipes("FLOOR_1", []), pipes("FLOOR_2", [[300, 300, 660, 300, "gas"]], rid="r2")])
-        self.assertEqual(said(m, "pipe run"), {"FLOOR_1": "no pipe that runs sideways could be read on P-A-1", "FLOOR_3": "no plumbing drawing that was read names this floor"})
+        self.assertEqual(said(m, "pipe run"), {"FLOOR_1": "only pipes that go up and down were read on P-A-1, no pipe that runs sideways", "FLOOR_3": "no plumbing drawing that was read names this floor"})
+
+    def test_a_sheet_that_gave_no_pipe_at_all_is_not_said_to_hold_upright_ones(self):
+        self.assertEqual(said(build([pipes("FLOOR_1", [], sheet="P-7")]), "pipe run")["FLOOR_1"], "no pipe that runs sideways could be read on P-7")
 
     def test_a_building_made_again_does_not_tell_pipes_from_letters_again(self):
         rows = [pipes("FLOOR_1", [[300, 300, 700, 300, "sanitary"]])]
@@ -171,9 +174,9 @@ class SprinklerLinesAndDucts(unittest.TestCase):
         self.assertEqual((n["what"], n["kinds"], n["levels"]), ("Sprinkler lines and ducts on the 8th floor and the cellar", ["sprinkler run", "duct run"], ["CELLAR", "FLOOR_8"]))
         n, = [x for x in m["not_drawn"] if "names these floors" in x["why"] and "sprinkler" in x["why"]]
         self.assertEqual(n["levels"], ["FLOOR_1", "FLOOR_2", "FLOOR_3"])
-        for part in (build([pipes("FLOOR_1", []), pipes("FLOOR_2", [], rid="r2")]),):
+        for part in (build([pipes("FLOOR_1", [], sheet="P-7"), pipes("FLOOR_2", [], rid="r2")]),):
             n, = [x for x in part["not_drawn"] if "could be read on" in x["why"]]
-            self.assertEqual((n["why"], n["levels"]), ("no pipe that runs sideways could be read on P-A-1 and P-A-2", ["FLOOR_1", "FLOOR_2"]))
+            self.assertEqual((n["why"], n["levels"]), ("no pipe that runs sideways could be read on P-7 and P-A-2", ["FLOOR_1", "FLOOR_2"]))
 
     def test_what_a_sheet_could_not_tell_apart_is_one_line_with_its_numbers(self):
         rows = [lines(lvl, "mechanical", [{"pts": [[500, 200], [500, 700]]}], sheet=f"M-{n}", rid=str(n), unread=n, unread_said="x") for n, lvl in ((3, "FLOOR_2"), (4, "FLOOR_1"))]

@@ -213,7 +213,9 @@ def pipe_runs(row: Dict[str, Any], risers: Sequence[Dict[str, Any]], ppf: float)
                     if c and 0.3 < math.dist(p[end], (c["x"], c["y"])) <= c["r"] + 1.5 * PS.END_PT:
                         p.insert(0 if end == 0 else len(p), (c["x"], c["y"]))
             joints = [c for c in circles.get(nm, ()) if any(math.dist(p[e], c[:2]) <= c[2] + PS.END_PT for p in got for e in (0, -1))]
-            runs.append({"system": nm, "lines": got, "feet": ft, "joints": joints})
+            on = [n for n, c in enumerate(risers) if any(HIGH._along(p, (c["x"], c["y"]))[0] <= c["r"] + 1.5 * PS.END_PT for p in got)]
+            size, note = size_of_run(nm, [risers[n] for n in on], ends_of_path(got, [risers[n] for n in on]))
+            runs.append({"system": nm, "lines": got, "feet": ft, "joints": joints, "size": size, "size_note": note})
     return {"runs": runs, "feet": dict(feet), "left_out": [{"system": s, "why": w, "n": n, "feet": ft} for (s, w), (n, ft) in left.items()]}
 
 
@@ -413,6 +415,43 @@ def _size(text: Any, drawn_ft: Optional[float] = None) -> Tuple[Optional[str], O
     return t, (v / 12.0 if v else None), None
 
 
+def ends_of_path(lines: Sequence[Sequence[Pt]], risers: Sequence[Dict[str, Any]], touch: float = 1.5 * PS.END_PT) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """The two risers a pipe runs between, when it is one way from the one to the other: it may pass through more risers and goes off to no side. None otherwise."""
+    meet: List[List[Any]] = []                              # the points where lines end: [point, the riser there, how many lines end there]
+    for p in lines:
+        for e in (0, -1):
+            c = next((r for r in risers if math.dist(p[e], (r["x"], r["y"])) <= r["r"] + touch), None)
+            m = next((m for m in meet if (m[1] is c if c or m[1] else math.dist(m[0], p[e]) <= touch)), None)
+            if m:
+                m[2] += 1
+            else:
+                meet.append([p[e], c, 1])
+            if c is None and any(q is not p and HIGH._along(q, p[e])[0] <= touch and min(math.dist(p[e], q[0]), math.dist(p[e], q[-1])) > touch for q in lines):
+                return None                                 # it comes to the middle of another: a branch
+    last = [m for m in meet if m[2] == 1]
+    return (last[0][1], last[1][1]) if len(last) == 2 and all(m[1] for m in last) and len(meet) == len(lines) + 1 and all(m[2] <= 2 for m in meet) else None
+
+
+def size_of_run(system: Optional[str], on: Sequence[Dict[str, Any]], ends: Optional[Tuple[Dict[str, Any], Dict[str, Any]]]) -> Tuple[Optional[str], Optional[str]]:
+    """(size, the words for where it comes from) of a pipe that no drawing prints a size on. It has the size of its risers only where it runs from one to another
+    without a branch (`ends`), and every riser `on` it prints the same size for the same system. What is printed at some of them is said and is no size of it."""
+    said = [(r["size"], str(r.get("tag") or "")) for r in on if r.get("size") and system and r.get("system") == system]
+    if ends and len(said) == len(on) and len({s for s, _t in said}) == 1:
+        a, b = (str(r.get("tag") or "") for r in ends)
+        if a or b:
+            return said[0][0], f"Size {in_words(said[0][0])}, from " + (f"its risers {_and(sorted((a, b)))}." if a != b and a and b else f"riser {a} at both its ends." if a == b
+                                                                          else f"riser {a or b} and the riser at its other end, which has no tag.")
+    by: Dict[str, List[str]] = defaultdict(list)
+    for s, t in sorted(set(said), key=lambda q: q[1]):
+        if t:
+            by[s].append(t)
+    return None, ("No size is printed for this pipe. " + "; ".join(f"{in_words(s)} at riser{'s' if len(t) > 1 else ''} {_and(t)}" for s, t in by.items()) + ".") if by else None
+
+
+def in_words(size: str) -> str:
+    return size.replace('"', "").strip() + " in"
+
+
 def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tuple[str, str], List[dict]],
                box: Tuple[float, float, float, float], ppf: float, rid_of, sheet_of, read_sheet_of, levels_of, note_of) -> Tuple[List[dict], List[dict], List[dict]]:
     """(parts, balance, none) of every stored row of lines: a plumbing sheet's strokes ("pipe_segments") and a sprinkler or mechanical sheet's lines ("model3d_lines").
@@ -437,7 +476,7 @@ def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tu
             continue
         if own and not (row.get("segments_p") or row.get("curves_p")) or not own and not row.get("lines"):
             why = (NONE_READ.format(sheet=sheet) if own else str(row.get("why_none") or f"no line could be read on {sheet}"))
-            none += [{"kind": kind, "level": lvl, "why": why, "sheet": sheet} for lvl in many]
+            none += [{"kind": kind, "level": lvl, "why": ONLY_UPRIGHT.format(sheet=sheet) if own and risers.get((sheet, lvl)) else why, "sheet": sheet} for lvl in many]
             continue
         if row.get("level") == "BELOW_SLAB":
             refused.add(kind, rid, sheet, "BELOW_SLAB", "below the slab: no level elevation is printed for it", KINDS[kind])
@@ -453,7 +492,7 @@ def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tu
                 break
             dx, dy, _ppf, li, level = got
             if runs is None:
-                here = [{"x": c["x"] + dx, "y": c["y"] + dy, "r": c["r"]} for c in risers.get((sheet, level), ())]
+                here = [dict(c, x=c["x"] + dx, y=c["y"] + dy) for c in risers.get((sheet, level), ())]
                 runs = pipe_runs(row, here, ppf) if own else _given(row, ppf)
             tally: Dict[Any, Dict[str, Any]] = {s: {"sheet": sheet, "level": level, "kind": KINDS[kind], "system": s, "feet": ft, "drawn": 0.0, "runs": 0, "left_out": Counter()}
                                                 for s, ft in runs["feet"].items()}
@@ -481,6 +520,8 @@ def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tu
                 tally[sysm]["runs"] += 1
                 name = sysm or "a system the drawing does not name"
                 extra = {"system": sysm, "size": size, "size_said": said, "height_said": None, "feet": round(run["feet"], 1)}
+                if run.get("size_note"):
+                    extra["size_note"] = run["size_note"]
                 if size and not said:
                     extra["size_note"] = f"The size {size} could not be turned into a width."
                 if not sysm:
@@ -526,7 +567,17 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
             if g["stopped"]:
                 x["too_long"] = g["stopped"]
                 found.append({"id": e["rid"], "kind": KINDS[e["kind"]], "system": x["system"], "level": lvl, "sheet": e["row"].get("plumbing_sheet") or e["sheet"], "feet": x["feet"], "why": g["stopped"]})
-    return found, sorted(places, key=lambda c: -c["drop_in"])
+    return found, sorted(_once(places, lambda lvl: levels[lvl]["bottom"]), key=lambda c: -c["drop_in"])
+
+
+def _once(places: Sequence[Dict[str, Any]], height) -> List[Dict[str, Any]]:
+    """One plan drawn for several floors has one place on each of them: it is said once, with its floors ("levels") and the parts of all of them ("ids"). A floor on
+    which another drop comes out keeps its own; the height left under it is told where it is known and the same on all of them."""
+    by: Dict[tuple, List[Dict[str, Any]]] = {}
+    for c in sorted(places, key=lambda c: height(c["level"])):
+        key = (tuple(i.split("@")[0] for i in c["ids"]), tuple(c["at"]), c["drop_in"], tuple(c["because"]))
+        by.setdefault(key, []).append(c)
+    return [dict(some[0], levels=[c["level"] for c in some], clear_height_in=some[0]["clear_height_in"] if len({c["clear_height_in"] for c in some}) == 1 else None, ids=[i for c in some for i in c["ids"]]) for some in by.values()]
 
 
 def _ceiling(c: Dict[str, Any], parts: Sequence[dict], runs: Sequence[dict], li: Dict[str, Any], level: str, slab_ft: Optional[float], joists: float, ppf: float,
@@ -585,6 +636,7 @@ def drops(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dic
 OVERHEAD = ("beam",)
 UNNAMED = "The sheet does not mark what this line carries."
 NONE_READ = "no pipe that runs sideways could be read on {sheet}"
+ONLY_UPRIGHT = "only pipes that go up and down were read on {sheet}, no pipe that runs sideways"
 
 
 def _given(row: dict, ppf: float) -> Dict[str, Any]:
@@ -604,13 +656,31 @@ def _given(row: dict, ppf: float) -> Dict[str, Any]:
                      "wide": float(w) / ppf if row.get("trade") == "mechanical" and w and 0.25 <= float(w) / ppf <= 8 else None})
     whole = [r for n, r in enumerate(runs) if not any(_within(r, o, ppf) and (o["feet"] > r["feet"] or m < n) for m, o in enumerate(runs) if m != n)]
     out = [{"system": r["system"], "why": WITHIN, "feet": r["feet"], "n": 1} for r in runs if not any(r is w for w in whole)]
-    return {"runs": _chained(whole, JOIN_FT * ppf), "feet": dict(feet), "left_out": out + marks}
+    over = [r for r in whole if any(_along_in(r, o, ppf) >= NOTE_FT for o in whole if o is not r)]
+    out += [{"system": r["system"], "why": NOTE, "feet": r["feet"], "n": 1} for r in over]
+    return {"runs": _chained([r for r in whole if not any(r is o for o in over)], JOIN_FT * ppf), "feet": dict(feet), "left_out": out + marks}
 
 
 #: a line that comes back to its own beginning within this is the outline of a mark (the flag of a damper), not a duct or a pipe; a main in a ring is far larger
 MARK_FT = 1.5
 MARK = "it closes on itself in a foot or so: a mark of the drawing, no line"
 WITHIN = "it lies wholly inside another duct of this sheet, which is drawn"
+
+#: a single line that runs this far inside a duct that is drawn with both its sides is no second duct there: it is the line from a note to the duct
+NOTE_FT = 3.0
+NOTE = "it is one line that runs along inside a duct drawn with both its sides: the line of a note, not another duct"
+
+
+def _along_in(r: Dict[str, Any], o: Dict[str, Any], ppf: float) -> float:
+    """How many feet of a line without a drawn width run inside a duct drawn with its two sides."""
+    if r["wide"] or not o["wide"]:
+        return 0.0
+    got, step, half = 0.0, 0.25, o["wide"] * ppf / 2.0
+    for a, b in zip(r["lines"][0], r["lines"][0][1:]):
+        ft = math.dist(a, b) / ppf
+        n = max(1, int(round(ft / step)))
+        got += ft / n * sum(HIGH._along(o["lines"][0], (a[0] + (b[0] - a[0]) * (i + 0.5) / n, a[1] + (b[1] - a[1]) * (i + 0.5) / n))[0] < half for i in range(n))
+    return got
 
 
 def _within(r: Dict[str, Any], o: Dict[str, Any], ppf: float) -> bool:
@@ -832,7 +902,7 @@ def riser_parts(floors: Sequence[dict], *, levels: Dict[str, dict], offset_of, r
         for x, y, d, f in items:
             kind = "duct_riser" if d["what"] == "duct" else "sprinkler_riser"
             if under is None:
-                refused.add(kind, d["id"], str(d["sheet"] or ""), lvl, "it comes up from a floor whose height was not read", "riser")
+                refused.add(kind, d["id"], str(d["sheet"] or ""), lvl, "they come up from a floor whose height was not read", "riser")
                 continue
             li = levels[under]
             low = any(q[2]["what"] == d["what"] and math.dist((q[0], q[1]), (x, y)) <= SAME_RISER_FT * ppf for q in at.get(under, ()))
