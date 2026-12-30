@@ -14,6 +14,7 @@ WHAT SIZE. Only one that is printed for that very pipe. A run with none is a lin
 Pure: stored rows in, plain data out. Lengths are in the points of the plan (`ppf` a foot) until `tube` draws them."""
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter, defaultdict
@@ -140,13 +141,31 @@ def chained(lines: Sequence[Sequence[Pt]], touch: float = PS.END_PT) -> List[Lis
     return out
 
 
+def _pieces(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The pipes of a sheet's strokes. They follow from the strokes alone and take longer to tell than all the rest of a sheet, so a building that is made
+    again because a person answered something does not work them out again. Nobody may change what comes back."""
+    segs, curves = row.get("segments") or (), row.get("curves") or ()
+    key = hashlib.sha256(repr((segs, curves)).encode("utf-8")).digest()
+    got = _KEPT.pop(key, None)
+    if got is None:
+        got = PS.split(segs, curves)
+    _KEPT[key] = got                                      # the one used last stands last
+    while len(_KEPT) > KEPT_SHEETS:
+        _KEPT.pop(next(iter(_KEPT)), None)
+    return got
+
+
+KEPT_SHEETS = 96
+_KEPT: Dict[bytes, List[Dict[str, Any]]] = {}
+
+
 def pipe_runs(row: Dict[str, Any], risers: Sequence[Dict[str, Any]], ppf: float) -> Dict[str, Any]:
     """The runs of one plumbing sheet's stored strokes, in the frame of the plan it is placed on.
 
     {"runs": [{"system", "lines", "feet"}], "left_out": [{"system", "why", "feet", "n"}], "feet": {system: feet of all lines that are pipe}}. `risers`: the
     circles [{"x", "y", "r"}] of the risers of this very sheet; a line that comes to one goes on to its middle, so that the two are seen to meet (that last bit
     is not in `feet`)."""
-    pieces = PS.split(row.get("segments") or (), row.get("curves") or ())
+    pieces = _pieces(row)
     marks = _Grid(12.0)
     for n, c in enumerate(risers):
         marks.add((c["x"] - c["r"], c["y"]), (c["x"] + c["r"], c["y"]), n)
@@ -570,21 +589,27 @@ NONE_READ = "no pipe that runs sideways could be read on {sheet}"
 
 def _given(row: dict, ppf: float) -> Dict[str, Any]:
     """The lines a sprinkler or mechanical reader stored, as runs: two of one system and size that end at one point, where nothing else ends, are one run."""
-    runs, feet = [], Counter()
+    runs, feet, marks = [], Counter(), []
     for ln in row.get("lines") or ():
         pts = [(float(q[0]), float(q[1])) for q in ln.get("pts") or ()]
         ft = length(pts) / ppf
         if len(pts) < 2 or ft <= 0:
             continue
         feet[ln.get("system")] += ft
+        if len(pts) > 2 and math.dist(pts[0], pts[-1]) <= JOIN_FT * ppf and all(math.dist(pts[0], q) <= MARK_FT * ppf for q in pts):
+            marks.append({"system": ln.get("system"), "why": MARK, "feet": ft, "n": 1})
+            continue
         w = ln.get("width_pt")
         runs.append({"system": ln.get("system"), "lines": [_plain_line(pts, 0.15)], "feet": ft, "size": ln.get("size"),
                      "wide": float(w) / ppf if row.get("trade") == "mechanical" and w and 0.25 <= float(w) / ppf <= 8 else None})
     whole = [r for n, r in enumerate(runs) if not any(_within(r, o, ppf) and (o["feet"] > r["feet"] or m < n) for m, o in enumerate(runs) if m != n)]
     out = [{"system": r["system"], "why": WITHIN, "feet": r["feet"], "n": 1} for r in runs if not any(r is w for w in whole)]
-    return {"runs": _chained(whole, JOIN_FT * ppf), "feet": dict(feet), "left_out": out}
+    return {"runs": _chained(whole, JOIN_FT * ppf), "feet": dict(feet), "left_out": out + marks}
 
 
+#: a line that comes back to its own beginning within this is the outline of a mark (the flag of a damper), not a duct or a pipe; a main in a ring is far larger
+MARK_FT = 1.5
+MARK = "it closes on itself in a foot or so: a mark of the drawing, no line"
 WITHIN = "it lies wholly inside another duct of this sheet, which is drawn"
 
 
@@ -707,7 +732,7 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
 
 _SHEET = re.compile(r"\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?(?![\d-])")
 _NO_HEIGHT = re.compile(r"no height was read on the drawings for the .+? and the level above it")
-_NO_PLACE = re.compile(r"^(?:the sheet does not register to the base plan|this sheet's plan does not line up with the base plan).*$", re.S)
+_NO_PLACE = re.compile(r"^(?:the sheet does not register to the base plan|this sheet's plan does not line up with the base plan|not placed on the architectural plan).*$", re.S)
 NO_PLACE = "the plan of this floor could not be lined up with the plans of the other floors"
 NO_SHEET = {PIPE: "no plumbing drawing that was read names this floor", SPRINKLER: "no sprinkler drawing that was read names this floor",
             DUCT: "no mechanical drawing that was read names this floor"}

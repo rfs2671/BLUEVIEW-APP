@@ -16,6 +16,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import plan_model3d as M  # noqa: E402
+try:
+    from lib import plan_model3d_systems as LINES  # noqa: E402
+except ImportError:                             # the code before there were lines in the building
+    LINES = None
 from tests import test_plan_model3d as T  # noqa: E402
 
 PT = 18.0
@@ -101,11 +105,22 @@ class PipesStandWhereTheirSheetDrawsThem(unittest.TestCase):
         self.assertEqual(of(m, "pipe run"), [])
         n = next(x for x in m["not_drawn"] if x["kind"] == "pipe run")
         self.assertEqual((n["what"], n["levels"]), ("Sideways pipes on the 2nd floor", ["FLOOR_2"]))
-        self.assertIn("too few walls agree", n["why"])
+        self.assertEqual(n["why"], "the plan of this floor could not be lined up with the plans of the other floors")
+        self.assertTrue(any("too few walls agree" in i["why"] for i in m["refused_detail"]))          # the numbers stay beside the refusal
 
     def test_a_sheet_with_no_line_says_so_for_its_floor(self):
         m = build([pipes("FLOOR_1", []), pipes("FLOOR_2", [[300, 300, 660, 300, "gas"]], rid="r2")])
         self.assertEqual(said(m, "pipe run"), {"FLOOR_1": "no pipe that runs sideways could be read on P-A-1", "FLOOR_3": "no plumbing drawing that was read names this floor"})
+
+    def test_a_building_made_again_does_not_tell_pipes_from_letters_again(self):
+        rows = [pipes("FLOOR_1", [[300, 300, 700, 300, "sanitary"]])]
+        LINES._KEPT.clear()
+        with patch.object(LINES.PS, "split", side_effect=LINES.PS.split) as split:
+            a, b = build(rows), build(rows)
+            self.assertEqual((split.call_count, a["glb"]), (1, b["glb"]))
+            rows = [pipes("FLOOR_1", [[300, 300, 720, 300, "sanitary"]])]                    # the same row, read again
+            self.assertAlmostEqual(of(build(rows), "pipe run")[0]["feet"], 420 / PT, places=1)
+            self.assertEqual(split.call_count, 2)
 
     def test_two_hundred_lines_stay_small(self):
         segs = [[200 + 4 * (i % 50), 150 + 130 * (i // 50), 200 + 4 * (i % 50), 250 + 130 * (i // 50), "vent"] for i in range(200)]
@@ -185,6 +200,16 @@ class SprinklerLinesAndDucts(unittest.TestCase):
         self.assertTrue(any("inside another duct" in i["why"] for i in m["refused_detail"]))
         for row in m["run_feet"]:
             self.assertAlmostEqual(row["feet"], row["drawn"] + sum(row["left_out"].values()), places=6)
+
+    def test_the_flag_of_a_damper_is_no_duct_and_a_ring_of_sprinkler_pipe_is_one(self):
+        flag = {"pts": [[700, 300], [704, 296], [704, 304], [700, 300]]}
+        m = build(line_rows=[lines("FLOOR_2", "mechanical", [{"pts": [[300, 300], [700, 300]], "size": "12x8", "system": "exhaust air"}, flag])])
+        self.assertEqual([round(e["z_top_ft"], 3) for e in of(m, "duct run")], [round(125 - 8 / 12, 3)])
+        self.assertTrue(any("closes on itself" in i["why"] for i in m["refused_detail"]))
+        for row in m["run_feet"]:
+            self.assertAlmostEqual(row["feet"], row["drawn"] + sum(row["left_out"].values()), places=6)
+        ring = [{"pts": [[300, 300], [700, 300], [700, 600], [300, 600], [300, 300]], "system": "sprinkler"}]
+        self.assertEqual(len(of(build(line_rows=[lines("FLOOR_2", "sprinkler", ring)]), "sprinkler run")), 1)
 
     def test_a_size_is_wide_the_way_the_plan_draws_it(self):
         for wide, high in ((18.0, 8), (12.0, 12)):

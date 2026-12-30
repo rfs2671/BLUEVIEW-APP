@@ -254,7 +254,7 @@ class Build(unittest.TestCase):
             self.assertEqual(c["drawn"] + c["refused"], c["rows"])
         js, _b = M.read_glb(m["glb"])
         self.assertEqual(len(M.element_nodes(js)), len(m["elements"]))
-        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"] + m["counts"]["floor slab"])
+        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"] + m["counts"].get("floor slab", 0))
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
 
     def test_nodes_carry_kind_sheet_level_status(self):
@@ -496,7 +496,7 @@ class Stairs(unittest.TestCase):
         self.assertEqual(m["rows"]["areas"]["rows"], 3)
         self.assertEqual(m["rows"]["areas"]["drawn"], 3)
         self.assertEqual(m["stairs"], {"candidates": 2, "shafts": 1, "refused": 0, "tread_nodes": 0, "columns": 1})
-        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"] + m["counts"]["floor slab"])
+        self.assertEqual(len(m["elements"]), sum(c["drawn"] for c in m["rows"].values()) + m["stairs"]["shafts"] + m["counts"].get("floor slab", 0))
         self.assertEqual(len({e["id"] for e in m["elements"]}), len(m["elements"]))
 
     def test_a_stair_on_a_sheet_that_does_not_register_is_never_placed_approximately(self):
