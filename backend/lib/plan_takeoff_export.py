@@ -559,7 +559,7 @@ NOT_LISTED = "no schedule lists it"
 def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
     """WHY a symbol count the schedule does not confirm is still said to be a minimum: nothing was recorded
     unread on it, so the reason is the missing number to check against, never "a tag could not be read"."""
-    short = (fam.short or {}).get(tag)
+    short = (getattr(fam, "short", None) or {}).get(tag)
     if short:                                   # a tag of it is printed and is not in the count (lib.plan_printed_count)
         return f"at least this many: {short['why']}"
     if S._qty_check(fam, [tag], 0)[0] != "unreadable":
@@ -569,7 +569,7 @@ def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
 
 
 def _mech_minimum(rows: Sequence[Dict[str, Any]], fam: S.GlyphFamily, tag: str, n: int) -> bool:
-    short = (fam.short or {}).get(tag)
+    short = (getattr(fam, "short", None) or {}).get(tag)
     if n and short and short["floor"]:          # a floor's own sheet is not in the set: the schedule's number is no proof of this one
         return True
     return bool(n) and (bool(_mech_count_note(rows)) or bool(short)) and S._qty_check(fam, [tag], n)[0] != "agrees"

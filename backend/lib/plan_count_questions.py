@@ -192,7 +192,7 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                 state, q = S._qty_check(fam, [tag], n)
                 if not n or state not in ("disagrees", "twice"):
                     continue
-                short = (fam.short or {}).get(tag)
+                short = (getattr(fam, "short", None) or {}).get(tag)
                 again = [r for r in fam.again if r.get("label") == tag]         # (sheets that show the same ones once more)
                 label = gb.labels.get(track) or S._FILED_LABEL if per_set else \
                     "; ".join(sorted({X._row_set(r, sources) for r in rows}))
