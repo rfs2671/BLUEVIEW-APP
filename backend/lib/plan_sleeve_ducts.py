@@ -175,7 +175,7 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
             if not row["floors"] and len(said) == 1:
                 row["floors"], row["title"] = said[0][1], said[0][0]
             elif not row["floors"] and not said:
-                row["why_not"] = UNSURE_FLOOR if N.plan_of_a_floor(row["title"]) else NO_FLOOR
+                row["why_not"] = UNSURE_FLOOR if N.names_a_floor(row["title"]) else NO_FLOOR
             elif len(said) > 1 and not any(set(row["floors"]) == set(fs) for _t, fs, _p in said):
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
