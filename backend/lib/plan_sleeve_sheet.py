@@ -1266,8 +1266,9 @@ def clear_words(doc: dict) -> Tuple[str, bool]:
     bare += "A drain whose hole has no size yet was held at the size of its pipe. " if unholed(doc) else ""
     if not c["framing"]:
         low = c.get("under")
-        return (c["text"] + f". The {word}s were held against each other" + (f" and against the columns and walls under this slab ({', '.join(low)})" if low else "") + " only. " + bare).rstrip(), True
-    return ("" if doc["trouble"] else f"Nothing was found that a {word} touches. ") + c["text"] + ". " + each + bare + "What was not read is in the notes.", False
+        bare = (f"{c['shafts']} " if c.get("shafts") else "") + bare
+        return (c["text"] + f". The {word}s were held against each other" + (f" and against the columns and walls under this slab ({', '.join(low)})" if low else "") + (". " if c.get("shafts") else " only. ") + bare).rstrip(), True
+    return ("" if doc["trouble"] else f"Nothing was found that a {word} touches. ") + c["text"] + ". " + (f"{c['shafts']} " if c.get("shafts") else "") + each + bare + "What was not read is in the notes.", False
 
 
 def doubts(doc: dict) -> List[Tuple[List[int], str]]:
@@ -1802,11 +1803,12 @@ _DRAWN = (0.45, 0.45, 0.45)
 
 
 def place_page(doc: dict, under: Dict[str, bytes]) -> Optional[Tuple[Page, Tuple[float, float]]]:
-    """The picture a person puts a riser on: the plan with the holes that are drawn already and the grid lines. (the page, the place of the plan at its corner)"""
+    """The picture a person puts a riser on: the plan and its grid lines. The holes that are drawn already are laid over it by the screen, large enough to read at
+    every size (lib.plan_sleeve_shafts.map_of). (the page, the place of the plan at its corner)"""
     if not doc["frame"].get("ppi") or not doc["frame"].get("a_page_id"):
         return None
     plan = _Plan(doc, under)
-    page = _ends(doc, plan, ())
+    page = _ends(doc, plan, (), False)
     return page, (-plan.dx, -plan.dy)
 
 
@@ -1817,14 +1819,14 @@ def ends_page(doc: dict, under: Dict[str, bytes], choices: Sequence[dict]) -> Op
     return _ends(doc, _Plan(doc, under), choices)
 
 
-def _ends(doc: dict, plan: "_Plan", choices: Sequence[dict]) -> Page:
+def _ends(doc: dict, plan: "_Plan", choices: Sequence[dict], marks: bool = True) -> Page:
     plan.put(20, 40)
     page = Page(plan.box[2] - plan.box[0] + 40, plan.box[3] - plan.box[1] + 60)
     plan.underlay(page)
     plan.members(page)
     page.rect(0, 0, page.w, 26, RED)
     page.text(page.w / 2, 18, DRAFT, 14, PAPER, bold=True, anchor="middle")
-    held = [(s["at_pt"], str(s["no"])) for s in list(doc["sleeves"]) + list(doc.get("ducts") or ()) + list(doc.get("added") or ())]
+    held = [(s["at_pt"], str(s["no"])) for s in list(doc["sleeves"]) + list(doc.get("ducts") or ()) + list(doc.get("added") or ())] if marks else []
     for p, no in held:                                   # the holes that are drawn already: what is asked about is seen beside them
         x, y = plan.at(p)
         page.rect(x - 2.2, y - 2.2, x + 2.2, y + 2.2, None, _DRAWN, 0.9)

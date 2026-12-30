@@ -98620,7 +98620,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 arch = _aw.of_pages(*arch_rows)
                 held = _slv.unpack(row["data"])
                 seen = {k: sorted({*v, *((held.get("electric_sheets") or {}).get(k) or ())}) for k, v in electric.items()} if electric is not None else None      # and what the reading itself saw
-                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), seen, project_id=pid, track=track, made_at=made_at)
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), seen, arch, project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
                 shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
                 return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
@@ -98846,7 +98846,7 @@ async def _sleeve_put_riser(project_id: str, floor: str, rid: str, body: SleeveR
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
 async def get_sleeve_place_map(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floor's plan to put a riser on: a picture, where its corner is on the plan and how much of the plan one dot is, and the lines a place is measured from."""
-    from lib import plan_sleeve_added as _ad, plan_sleeve_sheet as _sheet
+    from lib import plan_sleeve_added as _ad, plan_sleeve_shafts as _shafts, plan_sleeve_sheet as _sheet
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
     ck = got["key"] + (floor, "place-map")
@@ -98860,7 +98860,8 @@ async def get_sleeve_place_map(project_id: str, floor: str, set: Optional[str] =
             page, corner = made
             png, w, h = _sheet.picture(_write([page], "Place", _sheet.DRAFT), 0, 3000)
             return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "corner_pt": [round(v, 3) for v in corner], "pt_per_dot": page.w / w, "ppi": doc["frame"]["ppi"],
-                    "page_pt": list(_ad.page_of(doc)), "rulers": _ad.rulers(doc), "shown": _ad.shown(doc), "draft": _sheet.DRAFT}
+                    "page_pt": list(_ad.page_of(doc)), "rulers": _ad.rulers(doc), "shown": _ad.shown(doc), "draft": _sheet.DRAFT,
+                    "near": _shafts.map_of(doc)}
         out = await asyncio.to_thread(_render)
         if out is None:
             raise HTTPException(status_code=404, detail="There is no plan of this floor to put a riser on")

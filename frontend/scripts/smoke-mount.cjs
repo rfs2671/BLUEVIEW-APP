@@ -1570,6 +1570,45 @@ async function sleeveRiserChecks(page, errors, { tag, shot, waits, tap, phone })
   await near.scrollIntoViewIfNeeded().catch(() => null);
   await page.waitForTimeout(400);
   await shot('riser-near');
+  const marks = await near.evaluate((el) => ({ numbers: [...el.querySelectorAll('svg text')].map((t) => ({ no: t.textContent, high: parseFloat(getComputedStyle(t).fontSize), box: (({ left, top, right, bottom }) => [left, top, right, bottom])(t.getBoundingClientRect()) })),
+    dots: [...el.querySelectorAll('svg circle')].map((c) => c.getBoundingClientRect().width) }));
+  if (!marks.dots.length || !marks.numbers.length) errors.push(`${tag}: the holes that are drawn are not on the plan to tap (${marks.dots.length} marks, ${marks.numbers.length} numbers)`);
+  if (marks.dots.some((w) => w < 13.5) || marks.numbers.some((n) => n.high < 16)) errors.push(`${tag}: a mark or a number on the plan to tap is too small to read`);
+  if (marks.numbers.some((n, i) => marks.numbers.some((o, j) => j > i && n.box[0] < o.box[2] - 1 && o.box[0] < n.box[2] - 1 && n.box[1] < o.box[3] - 3 && o.box[1] < n.box[3] - 3))) errors.push(`${tag}: two numbers on the plan to tap stand on one another`);
+  // into the elevator: asked at once, not saved before the answer, kept when the person says so, and asked again after it was moved out and back
+  const put = page.getByRole('button', { name: /^Put it on the drawing$/ }).first();
+  const tapAt = async (to) => {                           // the whole plan first, then the place on it
+    const far = page.getByRole('button', { name: /^Further away$/ }).first();
+    while (await far.isEnabled().catch(() => false)) { await far.click(); await page.waitForTimeout(150); }
+    const b = await near.boundingBox(); const q = Math.min(b.width / m.width, b.height / m.height);
+    await near.click({ position: { x: (b.width - m.width * q) / 2 + ((to[0] - m.corner_pt[0]) / m.pt_per_dot) * q, y: (b.height - m.height * q) / 2 + ((to[1] - m.corner_pt[1]) / m.pt_per_dot) * q } });
+  };
+  const lift = m.near.areas.find((q) => q.kind === 'elevator').ring; const inLift = [0, 1].map((i) => (Math.min(...lift.map((q) => q[i])) + Math.max(...lift.map((q) => q[i]))) / 2);
+  await tapAt(inLift);
+  await waits('This is inside an elevator shaft. Is that right?');
+  if (!(await put.isDisabled())) errors.push(`${tag}: a riser in an elevator shaft is saved before the question is answered`);
+  // right under the plan, where the eyes are after a tap: no more than a few points below it
+  const gap = await page.evaluate(() => {
+    const plan_ = [...document.querySelectorAll('[aria-label^="The plan, close by"]')].pop(); const q = [...document.querySelectorAll('*')].find((x) => x.children.length === 0 && (x.textContent || '').includes('This is inside an elevator shaft'));
+    return plan_ && q ? q.getBoundingClientRect().top - plan_.getBoundingClientRect().bottom : null;
+  });
+  if (gap === null || gap < 0 || gap > 60) errors.push(`${tag}: the question about the place stands ${gap} from the plan`);
+  await page.getByText('This is inside an elevator shaft. Is that right?').first().scrollIntoViewIfNeeded().catch(() => null);
+  await shot('riser-in-elevator');
+  await tap(/^Yes, keep it here\. This is inside an elevator shaft/);
+  await waits('This is inside an elevator shaft. It stays here. An engineer must decide.');
+  if (await put.isDisabled()) errors.push(`${tag}: a riser the person keeps in a shaft cannot be saved`);
+  await shot('riser-kept');
+  await tapAt(at);
+  await page.waitForTimeout(300);
+  if (await page.getByText('This is inside an elevator shaft.').count()) errors.push(`${tag}: moved out of the shaft, and it is still said to be in it`);
+  await tapAt(inLift);
+  await waits('This is inside an elevator shaft. Is that right?');
+  await tapAt(at);
+  await waits('to the right of grid line 2');
+  await feet.fill('7'); await inches.fill('7 1/2');
+  await tap(/^Use 7 feet 7 1\/2 inches/);
+  await waits('7\'-7 1/2" to the right of grid line 2');
   await page.getByText('Move it 1 inch', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
   await shot('riser-distances');
   await tap(/^4 inches$/);

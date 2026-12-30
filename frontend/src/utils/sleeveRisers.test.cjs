@@ -59,8 +59,9 @@ ok(!/fontSize:\s*(1[0-5]|[0-9])\b/.test(src), 'no word smaller than 16');
 
 // The words Roy banned (the list is planTools.test.cjs's own), on this screen and in what the server says for it.
 const BANNED = eval(read('src/utils/planTools.test.cjs').match(/const BANNED = (\/.*\/i);/)[1]);
-const quoted = [src, read('src/utils/sleeveRisers.js')].join('\n').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, '').match(/'(?:[^'\\\n]|\\.)*'|"[^"\n]*"|`[^`]*`|>[^<>{}]*[A-Za-z][^<>{}]*</g).filter((t) => /\s/.test(t));
+const quoted = [src, read('src/utils/sleeveRisers.js'), read('src/utils/sleeveNear.js')].join('\n').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, '').match(/'(?:[^'\\\n]|\\.)*'|"[^"\n]*"|`[^`]*`|>[^<>{}]*[A-Za-z][^<>{}]*</g).filter((t) => /\s/.test(t));
 const told = Object.values(FIX.added.floors).flatMap((f) => [f.electric.head, f.electric.text, ...f.added.flatMap((r) => [R.riserLine(r), ...r.confirm]), ...f.added_open.map((r) => r.why)]);
+told.push(...MAP.near.areas.flatMap((a) => [a.what, a.from]), ...MAP.near.members.map((m) => m.what), ...MAP.near.marks.flatMap((m) => [m.name, m.trade]), ...MAP.near.not_checked);
 const said = [...quoted, ...told].filter((t) => BANNED.test(t.replace(/'100%'/g, '')));
 ok(quoted.length > 40 && told.length > 8 && said.length === 0, `no word Roy banned: ${said.slice(0, 3).join(' | ') || 'clean'}`);
 

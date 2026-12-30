@@ -19,7 +19,7 @@ from lib import plan_clash_holes as H
 
 #: two holes with less than this between them are one opening, or one of them moves (inches)
 BETWEEN_IN = 1.0
-_RANK = {"column": 0, "beam": 1, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6}
+_RANK = {"column": 0, "beam": 1, "shaft": 1.4, "edge": 1.6, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6}
 
 
 def order(no: Any) -> Tuple[int, str, int]:
@@ -166,6 +166,21 @@ def _members(hs: List[_Hole], doc: dict, ppi: float) -> List[dict]:
     return [_said_once(g) for g in _alike(found)]
 
 
+def _shafts(hs: List[_Hole], doc: dict) -> List[dict]:
+    """The holes where the floor has no slab: in an elevator shaft, a stair or an opening, or past the edge of the building (lib.plan_sleeve_shafts)."""
+    from lib import plan_sleeve_shafts as SF
+    by: Dict[tuple, List[Tuple[Any, dict]]] = {}
+    for h in hs:
+        for t in SF.holds(h, doc):
+            alone = h.no if t["of"] != "area" and h.row.get("basis") == "person" else None         # past the edge each stands at a distance of its own
+            by.setdefault((t["of"], (t["area"] or {}).get("id"), t["how"], alone), []).append((h.no, t))
+    out = []
+    for (of, _a, how, _alone), hits in by.items():
+        nos, t = [n for n, _t in hits], min((t for _n, t in hits), key=lambda t: t["gap"])
+        out.append(_line(nos, "shaft" if of == "area" else "edge", SF.said(t, names(nos), "is" if len(nos) == 1 else "are"), how != "at", t["gap"], t["tol"], (t["area"] or {}).get("id")))
+    return out
+
+
 def _said_once(g: List[dict]) -> dict:
     """One line for what the same holes stand in or at."""
     from lib.plan_sleeve_places import NEAR_COLUMN_IN, feet
@@ -287,7 +302,7 @@ def decided(doc: dict) -> dict:
     ppi = (doc.get("frame") or {}).get("ppi")
     if not hs or not ppi:
         return _said(doc, [])
-    found = _members(hs, doc, ppi) + _together(hs, ppi)
+    found = _members(hs, doc, ppi) + _shafts(hs, doc) + _together(hs, ppi)
     found.sort(key=lambda t: (not t["certain"], _RANK.get(t["kind"], 9), [order(n) for n in t["of"]]))
     by = {h.no: h.row for h in hs}
     for k, t in enumerate(found, 1):

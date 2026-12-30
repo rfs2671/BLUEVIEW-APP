@@ -96,7 +96,8 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
             continue
         held["electric_sheets"] = ES.of_pages(job["pages"])     # of the whole job: what stands in another set is no "no electrical drawing"
-        held["electric_rooms"] = AD.read_rooms(docs, open_page)
+        held["shafts"] = {}
+        held["electric_rooms"] = AD.read_rooms(docs, open_page, held["shafts"])
         out.append({"record_type": R_INPUT, "track": t["track"], "version": VERSION, "data": pack(held), **({"floor_names": t["floor_names"]} if t.get("floor_names") else {})})
         if len(out[-1]["data"]) > MOST_BYTES:            # said as a failure, never as "nothing to draw"
             raise ValueError("what the sleeve drawing is made from is too large to keep")
@@ -303,11 +304,12 @@ def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict]
 
 # ── the floors ─────────────────────────────────────────────────────────────
 
-def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[Sequence[dict]] = None, given: Optional[Sequence[dict]] = None, electric: Optional[dict] = None, **base) -> List[Dict[str, Any]]:
+def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[Sequence[dict]] = None, given: Optional[Sequence[dict]] = None, electric: Optional[dict] = None, walls: Optional[dict] = None, **base) -> List[Dict[str, Any]]:
     """The `sleeve_floor` documents from what a reading kept and what a person said; then, and only then, the job's own sleeve sheet beside each.
     `given`: the numbers the holes were given before (lib.plan_sleeve_numbers). `electric`: what the job's sheets show of electric today
-    (lib.plan_electric_sheets.of_pages); without it what the reading saw."""
-    from lib import plan_sleeve_added as AD, plan_floor_names as FN, plan_sleeve_ducts as DU, plan_sleeve_numbers as NO, plan_sleeve_places as P, plan_sleeve_said as SD
+    (lib.plan_electric_sheets.of_pages); without it what the reading saw. `walls`: {page: the architect's walls} (lib.plan_sleeve_walls.of_pages): shafts, stairs and
+    the edge of the building are outlined by them."""
+    from lib import plan_sleeve_added as AD, plan_floor_names as FN, plan_sleeve_ducts as DU, plan_sleeve_numbers as NO, plan_sleeve_places as P, plan_sleeve_said as SD, plan_sleeve_shafts as SF
     person = person or {}
     said = {a["id"]: a["value"] for a in person.get("answers") or () if a["value"] != NOT_SURE}
     said[SD.KEY] = SD.records(person)
@@ -320,7 +322,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
                           unnamed=held.get("unnamed") or (), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
                           riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
-    docs = AD.add(DU.add(docs, held, said), held, person, electric)
+    docs = AD.add(SF.add(DU.add(docs, held, said), held, walls), held, person, electric)
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
     every = {i: [p for q in marks if q["id"] == i for p in q["places"]] for i in {q["id"] for q in marks}}
     for q in marks:                                                 # one answer for this mark on every floor: it is kept with the places of them all

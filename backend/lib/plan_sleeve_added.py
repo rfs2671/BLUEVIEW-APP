@@ -426,6 +426,13 @@ def _said(r: dict, span: Sequence[str]) -> Dict[str, Any]:
             "floors_text": _the(span[0]) if len(span) == 1 else f"{_the(span[0])} to {_the(span[-1])}", "by": r.get("by"), "at": r["at"], "tag": None}
 
 
+def tolerance(doc: dict, err_in: float) -> float:
+    """How far off a place that a person gave may stand (inches). `err_in`: what carrying it from another floor adds."""
+    from lib import plan_sleeve_places as P
+    laid = 3 * ((doc["grids"].get("from") or {}).get("rms_in") or 0.0)
+    return P._up_eighth(math.sqrt(_rms(doc) ** 2 + laid ** 2 + (3 * P.DRAWN_PT / doc["frame"]["ppi"]) ** 2 + err_in ** 2))
+
+
 def _row(r: dict, span: Sequence[str], place: dict, doc: dict) -> Dict[str, Any]:
     """One riser on one floor, in the shape of a duct's hole (lib.plan_sleeve_ducts), with a place for each of its pipes ("each_pt")."""
     from lib import plan_sleeve_places as P
@@ -442,8 +449,7 @@ def _row(r: dict, span: Sequence[str], place: dict, doc: dict) -> Dict[str, Any]
     else:
         (x0, y0), (x1, y1) = each[0], each[-1]
         outline = [(x0 - rad, y0 - rad), (x1 + rad, y0 - rad), (x1 + rad, y1 + rad), (x0 - rad, y1 + rad)]
-    laid = 3 * ((doc["grids"].get("from") or {}).get("rms_in") or 0.0)
-    tol = P._up_eighth(math.sqrt(_rms(doc) ** 2 + laid ** 2 + (3 * P.DRAWN_PT / ppi) ** 2 + (place.get("err_in") or 0.0) ** 2))
+    tol = tolerance(doc, place.get("err_in") or 0.0)
     dims, why = dims_of((x, y), doc)
     inside = any(P._dist(np.array(o["polygon_pt"], float), (x, y))[1] for o in doc["openings"])
     confirm = [f"put in the app by {r.get('by') or 'a person'} and on no drawing that was read: {T.who} confirms the place, the size and how many"]
@@ -467,8 +473,10 @@ def _row(r: dict, span: Sequence[str], place: dict, doc: dict) -> Dict[str, Any]
 
 # ── the rooms the architect names for electric ─────────────────────────────
 
-def read_rooms(docs: Sequence[dict], open_page) -> Dict[str, List[Dict[str, Any]]]:
-    """{the architect's page: its rooms for electric} of the floors that have a plan; a page that does not open is left out."""
+def read_rooms(docs: Sequence[dict], open_page, shafts: Optional[Dict[str, dict]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """{the architect's page: its rooms for electric} of the floors that have a plan; a page that does not open is left out. `shafts`: filled with what the same
+    page says of elevators, stairs and shafts (lib.plan_sleeve_shafts.of_page), so that it is opened once."""
+    from lib import plan_sleeve_shafts as SF
     out: Dict[str, List[Dict[str, Any]]] = {}
     for d in docs:
         fr = d["frame"]
@@ -479,10 +487,12 @@ def read_rooms(docs: Sequence[dict], open_page) -> Dict[str, List[Dict[str, Any]
             pg = open_page({"page_id": pid, "file_id": fr.get("file_id"), "file_name": fr.get("file_name"), "page_number": fr.get("page_number"), "sheet_number": fr.get("a_sheet")})
             try:
                 out[pid] = ES.rooms_of(getattr(pg, "directed_word_boxes", None) or [])
+                if shafts is not None:
+                    shafts[pid] = SF.of_page(pg)
             finally:
                 pg.close()
         except Exception:
-            out[pid] = []
+            out.setdefault(pid, [])
     return {k: v for k, v in out.items() if v}
 
 

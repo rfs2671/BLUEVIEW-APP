@@ -188,7 +188,7 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. A drain whose hole has no size yet was held at the size of its pipe. What was not read is in the notes.",
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-101). A drain whose hole has no size yet was held at the size of its pipe. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
@@ -390,7 +390,7 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets and the holes of ducts and risers were held against one another too. A duct whose hole has no size yet was held at the size of the duct. A drain whose hole has no size yet was held at the size of its pipe. What was not read is in the notes.",
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-102). The sleeves, the outlets and the holes of ducts and risers were held against one another too. A duct whose hole has no size yet was held at the size of the duct. A drain whose hole has no size yet was held at the size of its pipe. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
@@ -1529,7 +1529,7 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes.",
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-101). What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
@@ -1731,7 +1731,7 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets and the holes of ducts and risers were held against one another too. What was not read is in the notes.",
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-102). The sleeves, the outlets and the holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
@@ -2880,7 +2880,7 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. What was not read is in the notes.",
+"text": "Nothing was found that a sleeve touches. Checked against 7 columns of S-101; no walls and no beams and no stairs could be read there. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-101). What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
@@ -3108,7 +3108,7 @@
 "tolerance": "Places are read from the drawings to within 3/4\".",
 "checked": {
 "framing": true,
-"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The sleeves, the outlets, the holes of ducts and risers and the holes a person placed were held against one another too. What was not read is in the notes.",
+"text": "Checked against 7 columns of S-102; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-101) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-102). The sleeves, the outlets, the holes of ducts and risers and the holes a person placed were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
@@ -4318,6 +4318,1837 @@
 }
 }
 }
+],
+"near": {
+"areas": [
+{
+"kind": "duct_shaft",
+"what": "a duct shaft",
+"from": "MECH SHAFT on A-102",
+"ring": [
+[
+840.0,
+60.0
+],
+[
+840.0,
+120.0
+],
+[
+885.0,
+120.0
+],
+[
+885.0,
+60.0
+]
+],
+"tol": 0.0,
+"drawn": false,
+"rank": 3,
+"fine_for": []
+},
+{
+"kind": "elevator",
+"what": "an elevator shaft",
+"from": "ELEVATOR on A-102",
+"ring": [
+[
+705.0,
+30.0
+],
+[
+705.0,
+120.0
+],
+[
+810.0,
+120.0
+],
+[
+810.0,
+30.0
+]
+],
+"tol": 0.0,
+"drawn": false,
+"rank": 0,
+"fine_for": []
+},
+{
+"kind": "stair",
+"what": "a stair",
+"from": "STAIR A on A-102",
+"ring": [
+[
+277.5,
+375.0
+],
+[
+277.5,
+255.0
+],
+[
+195.0,
+255.0
+],
+[
+195.0,
+375.0
+]
+],
+"tol": 0.0,
+"drawn": false,
+"rank": 2,
+"fine_for": []
+}
+],
+"edge": [
+[
+[
+-42.0,
+507.0
+],
+[
+1047.0,
+507.0
+],
+[
+1047.0,
+-42.0
+],
+[
+-42.0,
+-42.0
+]
+]
+],
+"around": null,
+"members": [
+{
+"what": "column C0",
+"ring": [
+[
+0.0,
+0.0
+],
+[
+18.0,
+0.0
+],
+[
+18.0,
+27.0
+],
+[
+0.0,
+27.0
+]
+],
+"tol": 0.002,
+"near": true
+},
+{
+"what": "column C1",
+"ring": [
+[
+285.0,
+10.5
+],
+[
+303.0,
+10.5
+],
+[
+303.0,
+37.5
+],
+[
+285.0,
+37.5
+]
+],
+"tol": 0.002,
+"near": true
+},
+{
+"what": "column C2",
+"ring": [
+[
+616.5,
+4.5
+],
+[
+634.5,
+4.5
+],
+[
+634.5,
+31.5
+],
+[
+616.5,
+31.5
+]
+],
+"tol": 0.002,
+"near": true
+},
+{
+"what": "column C3",
+"ring": [
+[
+19.5,
+390.0
+],
+[
+37.5,
+390.0
+],
+[
+37.5,
+417.0
+],
+[
+19.5,
+417.0
+]
+],
+"tol": 0.002,
+"near": true
+},
+{
+"what": "column C4",
+"ring": [
+[
+310.5,
+436.5
+],
+[
+328.5,
+436.5
+],
+[
+328.5,
+463.5
+],
+[
+310.5,
+463.5
+]
+],
+"tol": 0.002,
+"near": true
+},
+{
+"what": "column C5",
+"ring": [
+[
+649.5,
+415.5
+],
+[
+667.5,
+415.5
+],
+[
+667.5,
+442.5
+],
+[
+649.5,
+442.5
+]
+],
+"tol": 0.002,
+"near": true
+},
+{
+"what": "column C6",
+"ring": [
+[
+975.0,
+217.5
+],
+[
+993.0,
+217.5
+],
+[
+993.0,
+244.5
+],
+[
+975.0,
+244.5
+]
+],
+"tol": 0.002,
+"near": true
+}
+],
+"marks": [
+{
+"no": "1",
+"name": "sleeve 1",
+"at": [
+46.24,
+56.86
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "2",
+"name": "sleeve 2",
+"at": [
+59.41,
+56.86
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "gas",
+"colour": "#857000"
+},
+{
+"no": "3",
+"name": "sleeve 3",
+"at": [
+593.93,
+82.97
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "4",
+"name": "sleeve 4",
+"at": [
+595.2,
+22.75
+],
+"r": 2.0,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "5",
+"name": "sleeve 5",
+"at": [
+607.05,
+22.75
+],
+"r": 2.0,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "6",
+"name": "sleeve 6",
+"at": [
+615.57,
+82.97
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "7",
+"name": "sleeve 7",
+"at": [
+624.48,
+82.97
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "storm",
+"colour": "#5E2E8F"
+},
+{
+"no": "8",
+"name": "sleeve 8",
+"at": [
+660.35,
+82.97
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "gas",
+"colour": "#857000"
+},
+{
+"no": "9",
+"name": "sleeve 9",
+"at": [
+600.29,
+130.69
+],
+"r": 2.0,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "10",
+"name": "sleeve 10",
+"at": [
+615.34,
+130.69
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "storm",
+"colour": "#5E2E8F"
+},
+{
+"no": "11",
+"name": "sleeve 11",
+"at": [
+627.35,
+130.69
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "storm",
+"colour": "#5E2E8F"
+},
+{
+"no": "12",
+"name": "sleeve 12",
+"at": [
+646.46,
+130.69
+],
+"r": 1.5,
+"tol": 0.75,
+"trade": "vent",
+"colour": "#0D7838"
+},
+{
+"no": "13",
+"name": "sleeve 13",
+"at": [
+669.58,
+130.69
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "14",
+"name": "sleeve 14",
+"at": [
+678.61,
+130.69
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "15",
+"name": "sleeve 15",
+"at": [
+382.3,
+221.64
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "gas",
+"colour": "#857000"
+},
+{
+"no": "16",
+"name": "sleeve 16",
+"at": [
+405.65,
+221.64
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "17",
+"name": "sleeve 17",
+"at": [
+425.41,
+221.64
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "vent",
+"colour": "#0D7838"
+},
+{
+"no": "18",
+"name": "sleeve 18",
+"at": [
+437.35,
+221.64
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "19",
+"name": "sleeve 19",
+"at": [
+125.85,
+340.06
+],
+"r": 1.5,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "20",
+"name": "sleeve 20",
+"at": [
+157.36,
+340.06
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "21",
+"name": "sleeve 21",
+"at": [
+177.8,
+340.06
+],
+"r": 2.0,
+"tol": 0.75,
+"trade": "storm",
+"colour": "#5E2E8F"
+},
+{
+"no": "22",
+"name": "sleeve 22",
+"at": [
+299.98,
+303.02
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "23",
+"name": "sleeve 23",
+"at": [
+132.27,
+379.59
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "24",
+"name": "sleeve 24",
+"at": [
+156.02,
+379.59
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "storm",
+"colour": "#5E2E8F"
+},
+{
+"no": "25",
+"name": "sleeve 25",
+"at": [
+165.18,
+403.08
+],
+"r": 2.0,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "26",
+"name": "sleeve 26",
+"at": [
+840.7,
+423.85
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "27",
+"name": "sleeve 27",
+"at": [
+863.25,
+423.85
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "vent",
+"colour": "#0D7838"
+},
+{
+"no": "28",
+"name": "sleeve 28",
+"at": [
+882.31,
+423.85
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "hot water",
+"colour": "#DE6B00"
+},
+{
+"no": "29",
+"name": "sleeve 29",
+"at": [
+902.22,
+423.85
+],
+"r": 1.5,
+"tol": 0.75,
+"trade": "vent",
+"colour": "#0D7838"
+},
+{
+"no": "30",
+"name": "sleeve 30",
+"at": [
+913.28,
+423.85
+],
+"r": 2.5,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "31",
+"name": "sleeve 31",
+"at": [
+932.03,
+423.85
+],
+"r": 1.5,
+"tol": 0.75,
+"trade": "sanitary",
+"colour": "#78450F"
+},
+{
+"no": "F-1",
+"name": "outlet F-1",
+"at": [
+363.0,
+336.0
+],
+"r": 1.0,
+"tol": 0.75,
+"trade": "outlet of a fixture",
+"colour": "#731A8C"
+},
+{
+"no": "F-2",
+"name": "outlet F-2",
+"at": [
+513.0,
+336.0
+],
+"r": 1.0,
+"tol": 0.75,
+"trade": "outlet of a fixture",
+"colour": "#731A8C"
+},
+{
+"no": "F-3",
+"name": "outlet F-3",
+"at": [
+358.5,
+390.0
+],
+"r": 1.0,
+"tol": 0.75,
+"trade": "outlet of a fixture",
+"colour": "#731A8C"
+},
+{
+"no": "D-1",
+"name": "hole D-1",
+"at": [
+840.0,
+300.0
+],
+"r": 0.0,
+"tol": 0.75,
+"trade": "sprinkler",
+"colour": "#007A85",
+"ring": [
+[
+844.5,
+300.0
+],
+[
+844.35,
+301.16
+],
+[
+843.9,
+302.25
+],
+[
+843.18,
+303.18
+],
+[
+842.25,
+303.9
+],
+[
+841.16,
+304.35
+],
+[
+840.0,
+304.5
+],
+[
+838.84,
+304.35
+],
+[
+837.75,
+303.9
+],
+[
+836.82,
+303.18
+],
+[
+836.1,
+302.25
+],
+[
+835.65,
+301.16
+],
+[
+835.5,
+300.0
+],
+[
+835.65,
+298.84
+],
+[
+836.1,
+297.75
+],
+[
+836.82,
+296.82
+],
+[
+837.75,
+296.1
+],
+[
+838.84,
+295.65
+],
+[
+840.0,
+295.5
+],
+[
+841.16,
+295.65
+],
+[
+842.25,
+296.1
+],
+[
+843.18,
+296.82
+],
+[
+843.9,
+297.75
+],
+[
+844.35,
+298.84
+]
+]
+},
+{
+"no": "D-2",
+"name": "hole D-2",
+"at": [
+453.0,
+378.0
+],
+"r": 0.0,
+"tol": 0.75,
+"trade": "duct",
+"colour": "#59661A",
+"ring": [
+[
+442.5,
+370.5
+],
+[
+463.5,
+370.5
+],
+[
+463.5,
+385.5
+],
+[
+442.5,
+385.5
+]
+]
+},
+{
+"no": "E-1",
+"name": "electric riser E-1",
+"at": [
+424.0,
+176.0
+],
+"r": 3.0,
+"tol": 0.75,
+"trade": "electric riser",
+"colour": "#5C3D00",
+"id": "r-smoke-one",
+"ring": [
+[
+407.5,
+171.5
+],
+[
+440.5,
+171.5
+],
+[
+440.5,
+180.5
+],
+[
+407.5,
+180.5
+]
+]
+}
+],
+"hole": {
+"by_size": {
+"0.5": 3.0,
+"0.75": 3.0,
+"1": 3.0,
+"1.25": 4.0,
+"1.5": 4.0,
+"1.75": 4.0,
+"2": 4.0,
+"2.25": 5.0,
+"2.5": 5.0,
+"2.75": 5.0,
+"3": 5.0,
+"3.25": 6.0,
+"3.5": 6.0,
+"3.75": 6.0,
+"4": 6.0,
+"4.25": 8.0,
+"4.5": 8.0,
+"4.75": 8.0,
+"5": 8.0,
+"5.25": 8.0,
+"5.5": 8.0,
+"5.75": 8.0,
+"6": 8.0,
+"6.25": 10.0,
+"6.5": 10.0,
+"6.75": 10.0,
+"7": 10.0,
+"7.25": 10.0,
+"7.5": 10.0,
+"7.75": 10.0,
+"8": 10.0,
+"8.25": 12.0,
+"8.5": 12.0,
+"8.75": 12.0,
+"9": 12.0,
+"9.25": 12.0,
+"9.5": 12.0,
+"9.75": 12.0,
+"10": 12.0,
+"10.25": 14.0,
+"10.5": 14.0,
+"10.75": 14.0,
+"11": 14.0,
+"11.25": 14.0,
+"11.5": 14.0,
+"11.75": 14.0,
+"12": 14.0
+},
+"none": 2.0,
+"gap": 2.0
+},
+"tol": 0.75,
+"limits": {
+"between": 1.0,
+"column": 36.0
+},
+"not_checked": []
+},
+"held": [
+"{\"at\": [-60.0, -60.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, -34.5], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, -9.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 16.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 42.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 67.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 93.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 118.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 144.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 169.5], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 195.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 220.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 246.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 271.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 297.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 322.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 348.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 373.5], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 399.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 424.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 450.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 475.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-60.0, 501.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-31.5, -60.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-31.5, -34.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, -9.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 16.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 42.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 67.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 93.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 118.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 144.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 169.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 195.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 220.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 246.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 271.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 297.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 322.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 348.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 373.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 399.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 424.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 450.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-31.5, 475.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-31.5, 501.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, -60.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [-3.0, -34.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [-3.0, -9.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 16.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 42.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 67.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 93.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 118.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 144.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 169.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 195.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 220.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 246.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 271.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 297.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 322.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 348.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 373.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [-3.0, 399.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 424.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 450.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 475.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [-3.0, 501.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, -60.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [25.5, -34.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, -9.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 16.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 42.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 67.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 93.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 118.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 144.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 169.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 195.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 220.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 246.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 271.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 297.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 322.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 348.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 373.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 399.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [25.5, 424.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 450.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 475.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [25.5, 501.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [54.0, -60.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [54.0, -34.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, -9.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 16.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 42.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 67.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 93.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 118.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 144.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 169.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 195.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 220.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 246.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 271.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 297.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 322.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 348.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 373.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 399.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 424.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [54.0, 450.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 475.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [54.0, 501.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, -60.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [82.5, -34.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, -9.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 16.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 42.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 67.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 93.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 118.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 144.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 169.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 195.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 220.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 246.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 271.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 297.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 322.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 348.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 373.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 399.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 424.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 450.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [82.5, 475.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [82.5, 501.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, -60.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [111.0, -34.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [111.0, -9.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 16.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 42.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 67.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 93.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 118.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 144.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 169.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 195.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 220.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 246.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 271.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 297.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 322.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 348.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 373.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [111.0, 399.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 424.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 450.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 475.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [111.0, 501.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, -60.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [139.5, -34.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, -9.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 16.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 42.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 67.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 93.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 118.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 144.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 169.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 195.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 220.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 246.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 271.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 297.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 322.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 348.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 373.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 399.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [139.5, 424.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 450.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 475.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [139.5, 501.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [168.0, -60.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [168.0, -34.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, -9.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 16.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 42.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 67.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 93.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 118.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 144.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 169.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 195.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 220.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 246.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 271.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 297.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 322.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 348.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 373.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 399.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 424.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [168.0, 450.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 475.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [168.0, 501.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [196.5, -60.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [196.5, -34.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, -9.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 16.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 42.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 67.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [196.5, 93.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [196.5, 118.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [196.5, 144.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [196.5, 169.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 195.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 220.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 246.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 271.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [196.5, 297.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [196.5, 322.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [196.5, 348.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [196.5, 373.5], \"size\": null, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [196.5, 399.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 424.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 450.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [196.5, 475.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [196.5, 501.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [225.0, -60.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [225.0, -34.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [225.0, -9.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 16.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 42.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 67.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 93.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [225.0, 118.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [225.0, 144.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [225.0, 169.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [225.0, 195.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 220.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 246.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 271.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [225.0, 297.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [225.0, 322.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [225.0, 348.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [225.0, 373.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [225.0, 399.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 424.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 450.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 475.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [225.0, 501.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, -60.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [253.5, -34.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, -9.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, 16.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 42.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 67.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 93.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 118.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, 144.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, 169.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, 195.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, 220.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 246.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 271.5], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [253.5, 297.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [253.5, 322.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [253.5, 348.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [253.5, 373.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"stair\"]]}",
+"{\"at\": [253.5, 399.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [253.5, 424.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 450.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 475.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [253.5, 501.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [282.0, -60.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [282.0, -34.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, -9.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 16.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 42.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 67.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 93.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 118.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 144.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 169.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 195.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 220.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 246.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 271.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 297.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"area\", \"at\", \"stair\"]]}",
+"{\"at\": [282.0, 322.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"area\", \"cuts\", \"stair\"]]}",
+"{\"at\": [282.0, 348.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 373.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 399.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 424.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [282.0, 450.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 475.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [282.0, 501.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, -60.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [310.5, -34.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, -9.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 16.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 42.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 67.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 93.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 118.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 144.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 169.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 195.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 220.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 246.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 271.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 297.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 322.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 348.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 373.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 399.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 424.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 450.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [310.5, 475.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [310.5, 501.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, -60.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [339.0, -34.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [339.0, -9.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 16.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 42.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 67.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 93.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 118.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 144.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 169.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 195.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 220.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 246.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 271.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 297.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 322.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 348.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 373.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [339.0, 399.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 424.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 450.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 475.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [339.0, 501.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, -60.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [367.5, -34.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, -9.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 16.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 42.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 67.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 93.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 118.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 144.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 169.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 195.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 220.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 246.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 271.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 297.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 322.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 348.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 373.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 399.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [367.5, 424.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 450.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 475.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [367.5, 501.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [396.0, -60.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [396.0, -34.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, -9.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 16.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 42.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 67.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 93.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 118.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 144.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 169.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 195.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 220.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 246.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 271.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 297.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 322.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 348.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 373.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 399.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 424.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [396.0, 450.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 475.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [396.0, 501.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, -60.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [424.5, -34.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, -9.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 16.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 42.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 67.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 93.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 118.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 144.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 169.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 195.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 220.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 246.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 271.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 297.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 322.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 348.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 373.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 399.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 424.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 450.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [424.5, 475.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [424.5, 501.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, -60.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [453.0, -34.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [453.0, -9.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 16.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 42.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 67.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 93.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 118.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 144.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 169.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 195.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 220.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 246.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 271.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 297.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 322.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 348.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 373.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [453.0, 399.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 424.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 450.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 475.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [453.0, 501.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, -60.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [481.5, -34.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, -9.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 16.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 42.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 67.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 93.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 118.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 144.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 169.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 195.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 220.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 246.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 271.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 297.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 322.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 348.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 373.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 399.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [481.5, 424.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 450.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 475.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [481.5, 501.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [510.0, -60.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [510.0, -34.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, -9.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 16.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 42.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 67.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 93.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 118.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 144.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 169.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 195.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 220.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 246.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 271.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 297.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 322.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 348.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 373.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 399.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 424.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [510.0, 450.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 475.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [510.0, 501.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, -60.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [538.5, -34.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, -9.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 16.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 42.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 67.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 93.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 118.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 144.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 169.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 195.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 220.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 246.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 271.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 297.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 322.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 348.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 373.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 399.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 424.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 450.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [538.5, 475.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [538.5, 501.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, -60.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [567.0, -34.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [567.0, -9.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 16.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 42.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 67.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 93.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 118.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 144.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 169.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 195.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 220.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 246.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 271.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 297.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 322.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 348.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 373.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [567.0, 399.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 424.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 450.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 475.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [567.0, 501.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, -60.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [595.5, -34.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, -9.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 16.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 42.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 67.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 93.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 118.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 144.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 169.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 195.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 220.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 246.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 271.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 297.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 322.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 348.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 373.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 399.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [595.5, 424.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 450.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 475.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [595.5, 501.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [624.0, -60.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [624.0, -34.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, -9.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 16.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 42.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 67.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 93.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 118.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 144.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 169.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 195.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 220.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 246.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 271.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 297.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 322.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 348.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 373.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 399.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 424.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [624.0, 450.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 475.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [624.0, 501.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, -60.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [652.5, -34.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, -9.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 16.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 42.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 67.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 93.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 118.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 144.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 169.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 195.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 220.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 246.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 271.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 297.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 322.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 348.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 373.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 399.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 424.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 450.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [652.5, 475.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [652.5, 501.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, -60.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [681.0, -34.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [681.0, -9.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 16.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 42.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 67.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 93.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 118.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 144.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 169.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 195.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 220.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 246.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 271.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 297.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 322.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 348.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 373.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [681.0, 399.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 424.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 450.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 475.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [681.0, 501.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, -60.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [709.5, -34.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, -9.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 16.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 42.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [709.5, 67.5], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [709.5, 93.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [709.5, 118.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [709.5, 144.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 169.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 195.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 220.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 246.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 271.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 297.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 322.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 348.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 373.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 399.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [709.5, 424.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 450.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 475.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [709.5, 501.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [738.0, -60.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [738.0, -34.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, -9.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 16.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 42.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [738.0, 67.5], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [738.0, 93.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [738.0, 118.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [738.0, 144.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 169.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 195.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 220.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 246.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [738.0, 271.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [738.0, 297.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [738.0, 322.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [738.0, 348.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 373.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 399.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 424.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [738.0, 450.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [738.0, 475.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [738.0, 501.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, -60.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [766.5, -34.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, -9.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 16.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 42.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [766.5, 67.5], \"size\": null, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [766.5, 93.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [766.5, 118.5], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [766.5, 144.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, 169.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 195.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 220.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 246.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 271.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, 297.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, 322.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, 348.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, 373.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 399.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 424.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 450.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [766.5, 475.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [766.5, 501.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, -60.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [795.0, -34.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [795.0, -9.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 16.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 42.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [795.0, 67.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [795.0, 93.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [795.0, 118.5], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"area\", \"in\", \"elevator\"]]}",
+"{\"at\": [795.0, 144.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, 169.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, 195.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 220.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 246.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 271.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 297.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, 322.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, 348.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, 373.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [795.0, 399.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 424.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 450.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 475.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [795.0, 501.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, -60.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [823.5, -34.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, -9.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 16.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 42.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 67.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 93.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 118.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 144.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 169.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 195.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 220.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 246.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 271.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 297.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 322.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 348.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 373.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 399.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [823.5, 424.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 450.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 475.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [823.5, 501.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [852.0, -60.0], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [852.0, -34.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, -9.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 16.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 42.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 67.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"duct_shaft\"]]}",
+"{\"at\": [852.0, 93.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"duct_shaft\"]]}",
+"{\"at\": [852.0, 118.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"duct_shaft\"]]}",
+"{\"at\": [852.0, 144.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 169.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 195.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 220.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 246.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 271.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 297.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 322.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 348.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 373.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 399.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 424.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [852.0, 450.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 475.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [852.0, 501.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, -60.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [880.5, -34.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, -9.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 16.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 42.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 67.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"duct_shaft\"]]}",
+"{\"at\": [880.5, 93.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"duct_shaft\"]]}",
+"{\"at\": [880.5, 118.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"area\", \"in\", \"duct_shaft\"]]}",
+"{\"at\": [880.5, 144.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, 169.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 195.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 220.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 246.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 271.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, 297.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, 322.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, 348.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, 373.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 399.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 424.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 450.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [880.5, 475.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [880.5, 501.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, -60.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [909.0, -34.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [909.0, -9.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 16.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 42.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 67.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 93.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 118.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 144.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 169.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 195.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 220.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 246.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 271.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 297.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 322.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 348.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 373.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [909.0, 399.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 424.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 450.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 475.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [909.0, 501.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, -60.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [937.5, -34.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, -9.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 16.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 42.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 67.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 93.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 118.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 144.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 169.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 195.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 220.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 246.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 271.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 297.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 322.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 348.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 373.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 399.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [937.5, 424.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 450.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 475.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [937.5, 501.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"cuts\", null]]}",
+"{\"at\": [966.0, -60.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [966.0, -34.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, -9.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 16.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 42.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 67.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 93.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 118.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 144.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 169.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 195.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 220.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 246.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 271.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 297.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 322.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 348.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 373.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 399.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 424.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [966.0, 450.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 475.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [966.0, 501.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, -60.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [994.5, -34.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, -9.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 16.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 42.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 67.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 93.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 118.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 144.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 169.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 195.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 220.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 246.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 271.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 297.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 322.5], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 348.0], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 373.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 399.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 424.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 450.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [994.5, 475.5], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [994.5, 501.0], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, -60.0], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1023.0, -34.5], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"at\", null]]}",
+"{\"at\": [1023.0, -9.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 16.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 42.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 67.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 93.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 118.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 144.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 169.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 195.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 220.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 246.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 271.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 297.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 322.5], \"size\": 2, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 348.0], \"size\": 4, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 373.5], \"size\": 8, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1023.0, 399.0], \"size\": null, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 424.5], \"size\": 2, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 450.0], \"size\": 4, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 475.5], \"size\": 8, \"trade\": \"refrigerant\", \"says\": []}",
+"{\"at\": [1023.0, 501.0], \"size\": null, \"trade\": \"electric\", \"says\": []}",
+"{\"at\": [1051.5, -60.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, -34.5], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, -9.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 16.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 42.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 67.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 93.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 118.5], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 144.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 169.5], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 195.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 220.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 246.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 271.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 297.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 322.5], \"size\": null, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 348.0], \"size\": 2, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 373.5], \"size\": 4, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 399.0], \"size\": 8, \"trade\": \"electric\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 424.5], \"size\": null, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 450.0], \"size\": 2, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 475.5], \"size\": 4, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}",
+"{\"at\": [1051.5, 501.0], \"size\": 8, \"trade\": \"refrigerant\", \"says\": [[\"edge\", \"in\", null]]}"
 ]
 },
 "picture": {

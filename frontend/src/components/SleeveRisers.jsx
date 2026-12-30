@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, Image, TextInput, StyleSheet, useWindowDimensions } from 'react-native';
+import Svg, { Circle, G, Line, Polygon, Rect, Text as SvgText } from 'react-native-svg';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Minus, Plus, Zap } from 'lucide-react-native';
 import Text from './PlanText';
 import { PlanButton, StatusPill, Segmented, useWash } from './PlanUI';
@@ -10,6 +11,7 @@ import { cap, saveErrorText } from '../utils/sleeveDrawing';
 import {
   MOST, SIZES, ZOOMS, boxesOf, distances, electricTitle, feetWords, fromWords, inWindow, inchesOf, missingWords, newId, nudged, onPlan, placeAt, placeOfTap, riserBody, riserLine, sizeWords, startPlaces, tradeOptions, windowOf,
 } from '../utils/sleeveRisers';
+import { LETTER, legendOf, marksIn, nearby } from '../utils/sleeveNear';
 
 // The risers no drawing shows: what the drawing says of electric, on every floor and where nobody can miss it; the risers people put in; and the few steps to
 // put one in: tap its place, make it exact, say the pipes and the floors. For somebody who has never used an app: words of 16 points, taps of 48.
@@ -123,7 +125,13 @@ function RiserEditor({ projectId, set, floor, floors, edit, electric, online, on
   const names = floors.map((f) => ({ key: f.key, label: cap(f.label) }));
   const place = (k) => names.findIndex((f) => f.key === k);
   const here = place(floor);
-  const missing = missingWords(s);
+  const [kept, setKept] = useState([]);               // the questions about its place that were answered "yes, keep it"
+  const near = map ? nearby(s, map, r && r.id) : { asks: [], notes: [] };
+  const asked = near.asks.map((a) => a.key).join('|');
+  useEffect(() => { setKept((k) => (k.every((q) => asked.split('|').includes(q)) ? k : k.filter((q) => asked.split('|').includes(q)))); }, [asked]);      // moved out of it and back in: asked again
+  const same = r && !s.moved && ['size', 'count', 'way', 'trade'].every((k) => s[k] === { size: r.size_in, count: r.count, way: r.way, trade: r.trade }[k]);
+  const open = same ? [] : near.asks.filter((a) => !kept.includes(a.key));             // a riser that stays as it is was asked about when it was put there
+  const missing = missingWords(s) || (open.length ? 'Answer the question about its place first.' : '');
   const starts = s.trade === 'electric' && !s.at ? startPlaces(electric) : [];
   const title = r ? `${r.no}: ${edit.again ? 'show its place on this floor' : 'move or change it'}` : s.trade === 'electric' ? 'Add an electric riser' : 'Add a hole that no drawing shows';
   return (
@@ -145,7 +153,11 @@ function RiserEditor({ projectId, set, floor, floors, edit, electric, online, on
             <Text style={[styles.body, text]}>The plan did not come.</Text>
             <PlanButton title="Try again" onPress={() => setTries((t) => t + 1)} style={styles.left} />
           </>
-        ) : !map ? <StatusPill tone="wait">Getting the plan of this floor...</StatusPill> : <Where map={map} at={s.at} onMove={move} />}
+        ) : !map ? <StatusPill tone="wait">Getting the plan of this floor...</StatusPill> : (
+          <Where map={map} at={s.at} onMove={move} mine={r && r.id}>
+            <NearWords near={near} asks={open} kept={near.asks.filter((a) => !open.includes(a))} unchecked={(map.near && map.near.not_checked) || []} onKeep={(a) => setKept((k) => [...k, a.key])} />
+          </Where>
+        )}
       </View>
       <View style={styles.gap}>
         <Text style={[styles.label, text]}>2. How big is one pipe?</Text>
@@ -205,8 +217,31 @@ function RiserEditor({ projectId, set, floor, floors, edit, electric, online, on
   );
 }
 
+/** What the place stands in or near, at once: a question for what no hole belongs in, the distance to what is close, and what could not be looked at. */
+function NearWords({ near, asks, kept, unchecked, onKeep }) {
+  const { colors } = useTheme();
+  const text = { color: colors.text.primary };
+  return (
+    <View style={styles.gap}>
+      {asks.map((a) => (
+        <View key={a.key} accessibilityLiveRegion="assertive" style={[styles.ask, { borderColor: colors.status.error }]}>
+          <Text style={[styles.body, styles.strong, { color: colors.status.error }]}>{a.text}</Text>
+          {a.from ? <Text style={[styles.small, text]}>{`${a.from.replace(/\.$/, '')}.`}</Text> : null}
+          <View style={styles.wrap}>
+            <PlanButton variant="primary" title="Yes, keep it here" hint={`Yes, keep it here. ${a.text}`} onPress={() => onKeep(a)} />
+          </View>
+          <Text style={[styles.small, text]}>If not, tap another place on the plan.</Text>
+        </View>
+      ))}
+      {kept.map((a) => <Text key={a.key} style={[styles.body, text]}>{`${a.text.replace(/ Is that right\?$/, '')} It stays here. An engineer must decide.`}</Text>)}
+      {near.notes.map((n) => <Text key={n} accessibilityLiveRegion="polite" style={[styles.body, { color: colors.status.error }]}>{n}</Text>)}
+      {unchecked.map((n) => <Text key={n} style={[styles.small, text]}>{n}</Text>)}
+    </View>
+  );
+}
+
 /** The plan to tap: all of it first, then close by where it was tapped; the two distances, seen and typed; and the arrows. */
-function Where({ map, at, onMove }) {
+function Where({ map, at, onMove, mine, children }) {
   const { colors } = useTheme();
   const text = { color: colors.text.primary };
   const win = useWindowDimensions();
@@ -225,6 +260,12 @@ function Where({ map, at, onMove }) {
     if (to) { started.current = true; onMove(to); if (!zoom) setZoom(1); }
   };
   const dot = box && at ? inWindow(map, box, at) : null;
+  const marks = useMemo(() => {
+    if (!box) return [];
+    const spot = at ? inWindow(map, box, at) : null;
+    return marksIn(map, box, wide, high, { numbers: zoom > 0, mine, keep: spot ? [[spot[0] - 13, spot[1] - 13, spot[0] + 13, spot[1] + 13]] : [] });
+  }, [map, box, wide, high, zoom, mine, at]);
+  const hidden = zoom ? marks.filter((m) => !m.label).length : 0;
   const bar = (one, upright) => {                       // the grid line it is measured from, and the way to it
     const [fx, fy] = inWindow(map, box, one.foot);
     return (
@@ -242,11 +283,30 @@ function Where({ map, at, onMove }) {
         {box ? (
           <Pressable onPress={tap} accessibilityRole="button" accessibilityLabel={at ? 'The plan, close by. Tap to move the riser' : 'The plan of this floor. Tap the place of the riser'} style={styles.fill}>
             <Image source={{ uri: map.image }} style={[styles.over, { left: box.left, top: box.top, width: box.w, height: box.h }]} resizeMode="stretch" accessible={false} />
+            <Svg width={wide} height={high} style={styles.over}>
+              {zoom && map.near ? map.near.areas.map((a, i) => <Polygon key={`a${i}`} points={a.ring.map((p) => inWindow(map, box, p).join(',')).join(' ')} fill={MARK} fillOpacity={0.12} stroke={MARK} strokeWidth={1.5} strokeDasharray="6 4" />) : null}
+              {marks.map((m) => (m.label && m.label.far ? <Line key={`l${m.no}`} x1={m.x} y1={m.y} x2={m.label.x + m.label.w / 2} y2={m.label.y + m.label.h / 2} stroke={m.colour} strokeWidth={1.2} /> : null))}
+              {marks.map((m) => (m.ring ? <Polygon key={`r${m.no}`} points={m.ring.map((p) => p.join(',')).join(' ')} fill={m.colour} fillOpacity={0.3} stroke={m.colour} strokeWidth={1.5} /> : null))}
+              {marks.filter((m) => !m.ring || Math.min(m.w, m.h) <= m.r).map((m) => <Circle key={`c${m.no}`} cx={m.x} cy={m.y} r={m.r - 1} fill={m.colour} fillOpacity={m.r > 12 ? 0.35 : 0.85} stroke={PAPER} strokeWidth={1} />)}
+              {marks.map((m) => (m.label ? (
+                <G key={`n${m.no}`}>
+                  <Rect x={m.label.x} y={m.label.y} width={m.label.w} height={m.label.h} rx={3} fill={PAPER} fillOpacity={0.92} stroke={m.colour} strokeWidth={1} />
+                  <SvgText x={m.label.x + m.label.w / 2} y={m.label.y + m.label.h - 5} fontSize={LETTER} fontWeight="700" textAnchor="middle" fill={m.colour}>{m.no}</SvgText>
+                </G>
+              ) : null))}
+            </Svg>
             {dot && d && zoom ? [bar(d.x, true), bar(d.y, false)] : null}
             {dot ? <View style={[styles.over, styles.dot, { left: dot[0] - 11, top: dot[1] - 11 }]}><View style={styles.dotMid} /></View> : null}
           </Pressable>
         ) : null}
       </View>
+      {at ? children : null}
+      {marks.length ? (
+        <View style={styles.wrap}>
+          {legendOf(map).map((l) => <View key={l.word} style={styles.key}><View style={[styles.keyDot, { backgroundColor: l.colour }]} /><Text style={[styles.small, text]}>{cap(l.word)}</Text></View>)}
+        </View>
+      ) : null}
+      {hidden ? <Text style={[styles.small, text]}>{`${hidden} ${hidden === 1 ? 'number has' : 'numbers have'} no room here. Come closer to read ${hidden === 1 ? 'it' : 'them'}.`}</Text> : null}
       {at ? (
         <>
           <View style={styles.wrap}>
@@ -324,6 +384,9 @@ const styles = StyleSheet.create({
   window: { width: '100%', borderWidth: 1, borderRadius: 12, overflow: 'hidden', backgroundColor: PAPER },
   fill: { flex: 1, overflow: 'hidden' },
   over: { position: 'absolute', pointerEvents: 'none' },
+  ask: { borderWidth: 2, borderRadius: 12, padding: spacing.md, gap: spacing.sm },
+  key: { flexDirection: 'row', alignItems: 'center', gap: 6, marginRight: spacing.sm },
+  keyDot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1, borderColor: PAPER },
   dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 3, borderColor: MARK, alignItems: 'center', justifyContent: 'center' },
   dotMid: { width: 4, height: 4, borderRadius: 2, backgroundColor: MARK },
 });
