@@ -14,6 +14,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 
 import plan_run_harness as H
 from plan_run_harness import server
+from lib import drawings_job  # noqa: E402
 from lib import project_address as A, rate_limits
 
 WEST = {"nyc_bin": "1000001", "bbl": "1000010001", "track_dob_status": True, "normalized_address": "900 WEST 299 STREET, New York, NY, USA"}
@@ -584,6 +585,127 @@ class WhatTheDrawingsSay(unittest.TestCase):
         got = w.ask("GET", "/plan-address").json()
         self.assertEqual(got, {"drawings": "900 East 299th Street, Bronx", "project": "900 WEST 299 STREET, New York", "may_edit": True})
         self.assertEqual(w.project(), before)
+
+    def test_a_corner_building_has_two_addresses(self):
+        w = World()
+        pages = lambda a, n: [{"_id": f"{a}{i}", "project_id": w.pid, "superseded_by": None, "raw_text": self.TITLE.format(a=a)} for i in range(n)]      # noqa: E731
+        w.db["document_page_index"].docs += pages("900 EAST 299TH STREET", 20)
+        line = w.ask("GET", "/plan-address").json()
+        shown = {k: line[k] for k in ("drawings", "project")}
+        before = dict(w.project())
+        self.assertEqual(w.ask("PUT", "/plan-address/same", json={**shown, "drawings": "7 Other Street, Bronx"}).status_code, 409)
+        self.assertEqual(w.project(), before)
+        self.assertEqual(w.ask("PUT", "/plan-address/same", json=shown).status_code, 200)
+        self.assertEqual({k: v for k, v in w.project().items() if k != "drawings_address_same"}, before)       # the address and all that hangs on it stay
+        self.assertIsNone(w.ask("GET", "/plan-address").json()["drawings"])
+        self.assertEqual(w.ask("PUT", "/plan-address/same", json=shown).status_code, 200)                      # a second press is no error
+        w.project()["address"] = "902 WEST 299 STREET, New York, NY, USA"                                      # another project address: asked again
+        self.assertEqual(w.ask("GET", "/plan-address").json()["drawings"], "900 East 299th Street, Bronx")
+        w.project()["address"] = before["address"]
+        w.db["document_page_index"].docs[:] = pages("77 OAK STREET", 25)                                       # other drawings: asked again
+        self.assertIn("77 Oak Street", w.ask("GET", "/plan-address").json()["drawings"])
+
+    def test_the_look_up_says_what_the_drawings_say(self):
+        """The city's list lacks a new building and answers with the one across: the drawings print the address that was typed, and the same screen says so."""
+        w = World()
+        w.db["document_page_index"].docs += [{"_id": f"p{i}", "project_id": w.pid, "superseded_by": None, "raw_text": self.TITLE.format(a="900 EAST 299TH STREET")} for i in range(20)]
+        w.found = {**EAST, "normalized_address": "900 WEST 299 STREET, New York, NY, USA", "nyc_bin": "1000001", "bbl": "1000010001"}
+        got = w.ask("POST", "/address/look-up", json={"address": "900 East 299th Street, Bronx"}).json()
+        self.assertEqual((got["differs"], got["drawings"], got["as_drawings"]), (True, "900 East 299th Street, Bronx", True))
+        got = w.ask("POST", "/address/look-up", json={"address": "900 West 299th Street"}).json()              # the wrong one typed and found: said as well
+        self.assertEqual((got["differs"], got["drawings"], got["as_drawings"]), (False, "900 East 299th Street, Bronx", False))
+        w.found = dict(EAST)
+        self.assertIsNone(w.ask("POST", "/address/look-up", json={"address": "900 East 299 St"}).json()["drawings"])
+        w.project()["drawings_address_same"] = {"drawings": "900 East 299th Street, Bronx", "address": "900 WEST 299 STREET, New York, NY, USA"}      # one building, two addresses
+        w.found = {**EAST, "normalized_address": "900 WEST 299 STREET, New York, NY, USA", "nyc_bin": "1000001", "bbl": "1000010001"}
+        self.assertIsNone(w.ask("POST", "/address/look-up", json={"address": "900 West 299th Street"}).json()["drawings"])
+
+    # the DOB job on the sheets
+    JOB = "X09999901"
+
+    def filed(self, w, house="900", street="EAST  299 STREET", b="2000002", lot="2", printed="910 OTHER AVENUE", n=20, rows=None):
+        w.db["document_page_index"].docs += [{"_id": f"j{i}", "project_id": w.pid, "superseded_by": None,
+                                              "raw_text": self.TITLE.format(a=printed) + f"\nDOB NOW: {self.JOB}-I1"} for i in range(n)]
+        w.jobs = []
+
+        async def ask(number):
+            w.jobs.append(number)
+            return rows if rows is not None else [{"job_filing_number": f"{self.JOB}-{k}", "house_no": house, "street_name": street, "borough": "Bronx", "block": "2", "lot": lot, "bin": b} for k in ("I1", "S1")]
+        server._JOB_PLACES.clear()
+        old, server._dob_job_filings = server._dob_job_filings, ask
+        self.addCleanup(lambda: (setattr(server, "_dob_job_filings", old), server._JOB_PLACES.clear()))
+
+    def test_one_job_one_building_whatever_street_the_drawings_print(self):
+        """A corner building: the drawings print its other street, and the city has the job at the project's own building number. Nobody is asked."""
+        w = World()
+        w.project().update(address=EAST["normalized_address"], nyc_bin=EAST["nyc_bin"])
+        self.filed(w)
+        self.assertIsNone(w.ask("GET", "/plan-address").json()["drawings"])
+        w.ask("GET", "/plan-address")
+        self.assertEqual(w.jobs, [self.JOB])                          # the city is asked once
+        w.project()["nyc_bin"] = "2000009"                            # the number of the building that stood there before
+        self.assertIsNone(w.ask("GET", "/plan-address").json()["drawings"])
+
+    def test_a_job_at_another_building_is_said_and_taken(self):
+        w = World()                                                   # the project stands on the WEST side
+        self.filed(w)
+        got = w.ask("GET", "/plan-address").json()
+        self.assertEqual((got["drawings"], got["job"]), ("900 East 299 Street, Bronx", self.JOB))
+        w.found = {**EAST, "normalized_address": "900 WEST 299 STREET, New York, NY, USA", "nyc_bin": "1000001", "bbl": "1000010001"}
+        look = w.ask("POST", "/address/look-up", json={"address": "900 East 299th Street, Bronx"}).json()      # the address list lacks it, the job does not
+        self.assertEqual((look["differs"], look["nyc_bin"], look["bbl"]), (False, "2000002", "2000020002"))
+        seen = {k: look[k] for k in ("address", "nyc_bin", "bbl")}
+        self.assertEqual(w.ask("PUT", "/address", json={"address": "900 East 299th Street, Bronx", "seen": seen}).status_code, 200)
+        self.assertEqual((w.project()["nyc_bin"], w.project()["bbl"]), ("2000002", "2000020002"))
+        self.assertIsNone(w.ask("GET", "/plan-address").json()["drawings"])
+        wrong = w.ask("POST", "/address/look-up", json={"address": "900 West 299th Street"}).json()
+        self.assertEqual((wrong["drawings"], wrong["job"], wrong["as_drawings"]), ("900 East 299 Street, Bronx", self.JOB, False))
+
+    def test_same_building_is_said_of_two_addresses_not_of_a_third(self):
+        for with_job in (True, False):
+            w = World()
+            self.filed(w, printed="900 EAST 299TH STREET", rows=None if with_job else [])
+            now = w.ask("GET", "/plan-address").json()
+            self.assertEqual(w.ask("PUT", "/plan-address/same", json={"drawings": now["drawings"], "project": now["project"]}).status_code, 200)
+            self.assertIsNone(w.ask("GET", "/plan-address").json()["drawings"])
+            w.found = {**EAST, "normalized_address": "77 OTHER AVENUE, Bronx, NY, USA", "nyc_bin": "2000077", "bbl": "2000770077"}
+            self.assertEqual(w.ask("POST", "/address/look-up", json={"address": "77 Other Avenue, Bronx"}).json()["drawings"], now["drawings"])
+            w.found = dict(WEST)
+            self.assertIsNone(w.ask("POST", "/address/look-up", json={"address": "900 West 299 St, New York"}).json()["drawings"])
+
+    def test_a_city_that_cannot_be_reached_is_not_asked_at_every_opening(self):
+        w, asked = World(), []
+        self.filed(w)
+
+        async def down(n):
+            asked.append(n)
+        server._dob_job_filings = down
+        for _ in range(3):
+            w.ask("GET", "/plan-address")
+        self.assertEqual(len(asked), 1)
+
+    def test_a_job_that_proves_nothing_is_not_used(self):
+        for rows in ([], None, [{"job_filing_number": self.JOB + "-I1", "house_no": "900", "street_name": "EAST 299 STREET", "block": "2", "lot": "2", "bin": "2000000"}]):
+            w = World()
+            self.filed(w, printed="900 EAST 299TH STREET", rows=rows or [])
+            if rows is None:
+                async def down(_n):
+                    return None
+                server._dob_job_filings = down
+            got = w.ask("GET", "/plan-address").json()
+            self.assertEqual((got["drawings"], got.get("job")), ("900 East 299th Street, Bronx", None))             # what is printed, as before
+
+    def test_which_job_and_which_building(self):
+        n, p = drawings_job.number_of, drawings_job.place_of
+        self.assertEqual(n(["X09999901-I1"] * 5 + ["X09999901-S4 X09999910-S2"]), "X09999901")
+        self.assertIsNone(n(["X09999901-I1"] * 2))
+        self.assertIsNone(n(["X09999901-I1"] * 5 + ["X09999910-I1"] * 2))
+        self.assertIsNone(n(["AX09999901 X099999012 220473217", None] * 5))
+        row = {"job_filing_number": "X09999901-I1", "house_no": "900", "street_name": "EAST  299 STREET", "block": "2", "lot": "2", "bin": "2000002"}
+        self.assertEqual(p("X09999901", [row])["bbl"], "2000020002")
+        self.assertIsNone(p("X09999901", [row, {**row, "bin": "2000003"}]))        # two buildings
+        self.assertIsNone(p("X09999901", [{**row, "bin": "3000002"}]))             # another borough's number
+        self.assertIsNone(p("X09999901", [{**row, "job_filing_number": "X09999902-I1"}]))
 
 
 if __name__ == "__main__":

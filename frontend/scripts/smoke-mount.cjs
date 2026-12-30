@@ -2253,6 +2253,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
+        if (/pt=address/.test(route) && /Failed to load resource.*\b409\b/.test(t)) return;   // the refused save this run asks for
         if (/pt=(answers|hatching)/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
@@ -3415,6 +3416,16 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `address-${name}-${PHONE ? 'phone-' : ''}${theme}.png`) }); };
           if (!await page.getByText('The drawings say 9 East Test Street, Bronx. The project says 1 Test St, Brooklyn.', { exact: true }).first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false)) errors.push('address: the line is not shown');
           await shot('line');
+          // a corner building has two addresses: one press says so. A save that fails is said, and the line stays.
+          const same = () => page.getByRole('button', { name: 'Same building. Keep the address.', exact: true }).first();
+          const answerSame = (status) => page.route('**/plan-address/same', async (r) => {
+            if (r.request().method() === 'OPTIONS') { await r.fallback(); return; }
+            await r.fulfill({ status, headers: { 'access-control-allow-origin': (await r.request().allHeaders()).origin || '*', 'access-control-allow-credentials': 'true' }, json: status === 200 ? { ok: true } : { detail: 'no' } });
+          });
+          await answerSame(409);
+          await same().click({ timeout: 15000 }).catch(() => errors.push('address: no "Same building"'));
+          if (!await page.getByText('That was not saved. Please try again.', { exact: true }).first().waitFor({ timeout: 8000 }).then(() => true).catch(() => false)) errors.push('address: a failed "Same building" is not said');
+          await page.unroute('**/plan-address/same');
           await page.getByRole('button', { name: 'Change the address', exact: true }).first().click({ timeout: 15000 }).catch(() => errors.push('address: the window did not open'));
           await page.waitForTimeout(500);
           await shot('type');
@@ -3432,18 +3443,23 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (r.request().method() === 'OPTIONS') { await r.fallback(); return; }
             // answered here: a request of this check never leaves the machine
             await r.fulfill({ status: 200, headers: { 'access-control-allow-origin': (await r.request().allHeaders()).origin || '*', 'access-control-allow-credentials': 'true' },
-              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false,
+              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false, drawings: '9 East Test Street, Bronx', as_drawings: false,
                 now: { address: PROJECT.address, nyc_bin: PROJECT.nyc_bin, bbl: '3000010002' } } });
           });
           await page.getByText('Go back', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no "Go back"'));
           await page.getByLabel('Address', { exact: true }).first().fill(mine).catch(() => errors.push('address: the field cannot be typed in again'));
           await page.getByText('Look it up', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no second "Look it up"'));
           await page.waitForTimeout(700);
-          for (const said of ['The city found another address', 'Use the address the city found', `Keep ${mine}`, 'Go back']) {
+          for (const said of ['The city found a different place', 'Use the address the city found', `Keep ${mine}`, 'Look up 9 East Test Street, Bronx', 'Go back']) {
             if (!await page.getByText(said, { exact: true }).last().isVisible().catch(() => false)) errors.push(`address: "${said}" is not shown when the city answers with another place`);
           }
           await shot('another');
           await page.unroute('**/address/look-up');
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await answerSame(200);
+          await same().click({ timeout: 20000 }).catch(() => errors.push('address: no "Same building" after a reload'));
+          if (!await page.getByText(/^The drawings say /).first().waitFor({ state: 'detached', timeout: 8000 }).then(() => true).catch(() => false)) errors.push('address: the line stays after "Same building"');
+          await page.unroute('**/plan-address/same');
         }
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }

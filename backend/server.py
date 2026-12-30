@@ -140,6 +140,7 @@ from lib import dot_permits  # noqa: E402
 from lib import dot_summons  # noqa: E402
 from lib import dob_site_bins  # noqa: E402
 from lib import project_address as job_address  # noqa: E402
+from lib import drawings_job  # noqa: E402
 from lib import dob_alert_gate  # noqa: E402
 from lib import source_sync  # noqa: E402
 from lib import bis_complaints, bis_violations, complaint_watch  # noqa: E402
@@ -17989,7 +17990,10 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
     project, typed = await _project_for_address(project_id, admin), " ".join(str(typed).split())
     if seen is None and job_address.as_it_stands(project, typed):
         return project                  # a save of the whole project sends the address along: nothing was corrected
-    found = dict(job_address.AS_TYPED, address_unmatched=job_address.KEPT) if as_typed else await _look_up_address(typed)
+    place = await _drawings_place(project_id) if seen is not None and not as_typed else None
+    if place and job_address.elsewhere(typed, place):
+        place = None
+    found = dict(job_address.AS_TYPED, address_unmatched=job_address.KEPT) if as_typed else dict(place) if place else await _look_up_address(typed)
     if seen is None:
         found = job_address.taken(typed, found)
         if job_address.only_respelled(project, typed, found):
@@ -18018,7 +18022,22 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
 async def look_up_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
     """What a new address would bring: the address as the city writes it, its building number and lot. Nothing is saved."""
     project, typed = await _project_for_address(project_id, admin), " ".join(body.address.split())
-    return job_address.shown(project, typed, await _look_up_address(typed))
+    place = await _drawings_place(project_id)
+    if place and not job_address.elsewhere(typed, place):
+        # the address of the DOB job that the drawings print: its building number and lot, whatever the address list has (a new building is not in it yet)
+        return {**job_address.shown(project, typed, place), "drawings": None, "as_drawings": True, "job": place["job"]}
+    got = job_address.shown(project, typed, await _look_up_address(typed))
+    if place:
+        other = not drawings_job.same_place(got, place) and not job_address.said_same(project, job_address.name_of(place["normalized_address"]), got["address"])
+        return {**got, "drawings": job_address.name_of(place["normalized_address"]) if other else None, "as_drawings": False, "job": place["job"] if other else None}
+    try:                            # what the drawings print, where that is another place than the answer: said on the same screen, before it is saved
+        drawings = job_address.drawings_say(got["address"], *(await _printed_on_drawings(project_id))[0])
+        if job_address.said_same(project, drawings, got["address"]):
+            drawings = None
+    except Exception as e:
+        logger.warning("the drawings' address could not be read for %s: %r", project_id, e)
+        drawings = None
+    return {**got, "drawings": drawings, "as_drawings": bool(drawings) and job_address.key_of(typed.split(",")[0]) == job_address.key_of(drawings)}
 
 
 @api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_access)])
@@ -18038,19 +18057,90 @@ _PRINTED_ADDRESSES: Dict[str, tuple] = {}
 async def plan_address(project_id: str, current_user=Depends(get_project_admin_user)):
     """{drawings, project} when the drawings clearly print another address than the project's, else both null. Changes nothing."""
     pid = str(project_id)
-    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1}) or {}
+    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1, "nyc_bin": 1, "drawings_address_same": 1}) or {}
     mine = project.get("address") or project.get("location") or ""
+    place = await _drawings_place(pid)
+    if place:                       # the city's own answer: one building, however many addresses it has, or another one
+        said = None if drawings_job.same_place(project, place) else job_address.name_of(place["normalized_address"])
+    else:
+        said = job_address.drawings_say(mine, *(await _printed_on_drawings(pid))[0])
+    if job_address.said_same(project, said, mine):
+        said = None
+    return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user), **({"job": place["job"]} if place and said else {})}
+
+
+#: DOB job number -> (when it was asked, its place or None). A job does not move; one the city does not list yet is asked again after an hour.
+_JOB_PLACES: Dict[str, tuple] = {}
+
+
+async def _dob_job_filings(number: str) -> Optional[list]:
+    """The filings of one job in the city's open list (DOB NOW), None when it cannot be asked."""
+    try:
+        async with ServerHttpClient(timeout=8.0) as http_client:
+            resp = await http_client.get("https://data.cityofnewyork.us/resource/w9ak-ipjd.json", params={
+                "$where": f"starts_with(job_filing_number,'{number}')", "$select": "job_filing_number,house_no,street_name,borough,block,lot,bin", "$limit": "100"})
+        return resp.json() if resp.status_code == 200 else None
+    except Exception as e:
+        logger.warning("DOB job %s could not be looked up: %r", number, e)
+        return None
+
+
+async def _drawings_place(project_id: str) -> Optional[dict]:
+    """The building of the DOB job that the drawings print, None when they print none clearly, or the city names none. Never raises: it is a help, not a gate."""
+    try:
+        number = (await _printed_on_drawings(str(project_id)))[1]
+        if not number:
+            return None
+        kept = _JOB_PLACES.get(number)
+        if kept and (kept[1] or _monotonic() - kept[0] < 3600):
+            return kept[1]
+        rows = await _dob_job_filings(number)
+        if rows is None:            # not reached: asked again in a minute, not at every opening
+            _JOB_PLACES[number] = (_monotonic() - 3540, None)
+            return None
+        if len(_JOB_PLACES) > 500:
+            _JOB_PLACES.clear()
+        _JOB_PLACES[number] = (_monotonic(), drawings_job.place_of(number, rows))
+        return _JOB_PLACES[number][1]
+    except Exception as e:
+        logger.warning("the drawings' DOB job could not be read for %s: %r", project_id, e)
+        return None
+
+
+async def _printed_on_drawings(pid: str) -> tuple:
+    """(what the pages of a project print as its address: lib/project_address.printed; the DOB job they are for or None), kept until its pages change."""
     marks = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"indexed_at": 1}).to_list(50000)
     mark = (len(marks), max((str(m.get("indexed_at") or "") for m in marks), default=""), hash(frozenset(str(m["_id"]) for m in marks)))
     kept = _PRINTED_ADDRESSES.get(pid)
     if not kept or kept[0] != mark:
         rows = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"raw_text": 1}).to_list(50000)
-        kept = (mark, await asyncio.to_thread(job_address.printed, [r.get("raw_text") for r in rows]))
+        texts = [r.get("raw_text") for r in rows]
+        kept = (mark, (await asyncio.to_thread(job_address.printed, texts), await asyncio.to_thread(drawings_job.number_of, texts)))
         if len(_PRINTED_ADDRESSES) > 200:
             _PRINTED_ADDRESSES.clear()
         _PRINTED_ADDRESSES[pid] = kept
-    said = job_address.drawings_say(mine, *kept[1])
-    return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user)}
+    return kept[1]
+
+
+class SameBuildingBody(BaseModel):
+    #: what the line showed: {drawings, project}
+    drawings: str = Field(min_length=1, max_length=300)
+    project: str = Field(min_length=1, max_length=300)
+
+
+@api_router.put("/projects/{project_id}/plan-address/same", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def same_building_as_the_drawings(project_id: str, body: SameBuildingBody, admin=Depends(get_project_admin_user)):
+    """A person says the drawings' address and the project's are one building (a corner has two). Only the line goes; the address stays as it is."""
+    project = await _project_for_address(project_id, admin)
+    now = await plan_address(project_id, admin)
+    if not now["drawings"]:
+        return {"ok": True}
+    if (now["drawings"], now["project"]) != (body.drawings, body.project):
+        raise HTTPException(status_code=409, detail="The address changed since you opened this page. Open it again.")
+    mine = project.get("address") or project.get("location") or ""
+    await db.projects.update_one({"_id": project["_id"]}, {"$set": {"drawings_address_same": {
+        "drawings": now["drawings"], "address": mine, "by": str(admin.get("id") or admin.get("_id") or ""), "at": datetime.now(timezone.utc)}}})
+    return {"ok": True}
 
 
 @api_router.put("/projects/{project_id}", response_model=ProjectResponse, dependencies=[Depends(require_approved), Depends(require_project_admin_access)])

@@ -725,6 +725,11 @@ export const projectsAPI = {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-address`);
     return response.data;
   },
+  // both addresses are one building (a corner): the line goes, the address stays
+  sameBuilding: async (projectId, { drawings, project }) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/plan-address/same`, { drawings, project });
+    return response.data;
+  },
 
   updateReportSettings: async (projectId, settingsData) => {
     const response = await apiClient.put(`/api/projects/${projectId}/report-settings`, settingsData);
