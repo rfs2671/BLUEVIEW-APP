@@ -446,7 +446,7 @@ export function tapSentence(ex, name, inches, { noWindows = false } = {}) {
     const size = deep ? `${deep[1]} inches deep, as the beam list prints it.` : 'No size was read for it here.';
     return `Beam${x.tag ? ` ${x.tag}` : ''}${where}. ${size} It hangs under the floor it holds up.${unconfirmed}${tail}`;
   }
-  if (speaks(x)) return `${lineSentence(x, where)}${tail}`;
+  if (speaks(x)) return `${lineSentence(x, where)}${x.placed_by ? '' : tail}`;
   const own = TAP_NAMES[kind] ? `${TAP_NAMES[kind]}${x.tag ? ` ${String(x.tag)}` : ''}` : name || 'Part of the building';
   // An outline lying on the floor has no height at all to confirm; what stands up is drawn floor to floor.
   const height = x.z_top_ft == null && 'z_top_ft' in x ? ' Only its outline is drawn: the drawing does not say how high it is.' : unconfirmed;
