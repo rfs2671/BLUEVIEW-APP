@@ -1,0 +1,831 @@
+"""THE PIPES, SPRINKLER LINES AND DUCTS OF THE 3D.
+
+WHAT IS DRAWN. The lines that a plumbing, sprinkler or mechanical floor plan draws, where it draws them: plan position is the sheet's own, put on the
+architect's plan by the registration that is stored with it (the caller's `place`, the rule of every other part). Which strokes of a plumbing sheet are pipe
+and which are letters, ticks and fitting marks is decided by lib.plan_pipe_strokes, as for the clash check. One RUN is one connected line of one system on one
+sheet. What is not drawn is refused by name, with its feet: nothing is dropped in silence.
+
+HOW HIGH. A floor plan does not print it. Every run hangs as high as it can under the slab over its floor (lib.plan_model3d_heights), and says so.
+No other reader looks at these heights: the clash check, the take-off and the sleeve drawing read the stored rows, never this file.
+
+WHAT SYSTEM. The one the drawing gives: the layer of the line, the letter of a riser's tag. Where they do not agree, or give several, the part has none and says why.
+WHAT SIZE. Only one that is printed for that very pipe. A run with none is a line of one standard width.
+
+Pure: stored rows in, plain data out. Lengths are in the points of the plan (`ppf` a foot) until `tube` draws them."""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter, defaultdict
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from lib import plan_model3d_heights as HIGH, plan_pipe_strokes as PS
+
+Pt = Tuple[float, float]
+
+#: the plain names of the kinds this module makes
+PIPE, SPRINKLER, DUCT = "pipe_run", "sprinkler_run", "duct_run"
+KINDS = {PIPE: "pipe run", SPRINKLER: "sprinkler run", DUCT: "duct run", "sprinkler_riser": "sprinkler riser", "duct_riser": "duct riser"}
+SYSTEMS = ("cold water", "hot water", "hot water return", "gas", "vent", "sanitary", "sanitary and vent", "storm", "drain", "sprinkler", "standpipe",
+           "supply air", "return air", "exhaust air", "outside air")
+
+#: a line with no size printed for it is drawn this wide (a 2 inch pipe; a 1-1/2 inch sprinkler line; a duct 8 inches wide)
+STANDARD_FT = {PIPE: 2.375 / 12.0, SPRINKLER: 1.9 / 12.0, DUCT: 8.0 / 12.0}
+#: a line may be drawn this far outside the walls of the floors and still be of this building (a pipe that leaves it)
+OUTSIDE_FT = 6.0
+#: two sheets of one floor draw one line when it lies within this of the other all along
+SAME_LINE_FT = 0.25
+#: the least piece of a run that is worth drawing on its own
+LEAST_FT, STUB_FT = 0.1, 0.5
+
+# ── runs ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def length(p: Sequence[Pt]) -> float:
+    return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
+
+
+def _plain_line(p: Sequence[Pt], off: float) -> List[Pt]:
+    """The same line with the points left out that lie on it."""
+    if len(p) < 3:
+        return list(p)
+    keep, todo = {0, len(p) - 1}, [(0, len(p) - 1)]
+    while todo:
+        a, b = todo.pop()
+        far, at = off, None
+        for i in range(a + 1, b):
+            d = PS._near(p[i], p[a], p[b])
+            if d > far:
+                far, at = d, i
+        if at is not None:
+            keep.add(at)
+            todo += [(a, at), (at, b)]
+    return [p[i] for i in sorted(keep)]
+
+
+class _Grid:
+    """Pieces of line by the squares they touch."""
+
+    def __init__(self, size: float):
+        self.size, self.at = size, defaultdict(set)
+
+    def add(self, a: Pt, b: Pt, what: Any):
+        s, n = self.size, max(1, int(math.dist(a, b) / self.size * 2) + 1)
+        for k in range(n + 1):
+            x, y = a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n
+            self.at[(int(x // s), int(y // s))].add(what)
+
+    def near(self, p: Pt) -> set:
+        i, j = int(p[0] // self.size), int(p[1] // self.size)
+        return {w for x in (i - 1, i, i + 1) for y in (j - 1, j, j + 1) for w in self.at.get((x, y), ())}
+
+
+def connected(lines: Sequence[Sequence[Pt]], circles: Sequence[Tuple[float, float, float]] = (), touch: float = PS.END_PT) -> List[List[int]]:
+    """The lines of one system that are one run: an end of one lies on another, or both come to the same circle (a pipe that goes up or down there)."""
+    up = list(range(len(lines) + len(circles)))
+
+    def top(i):
+        while up[i] != i:
+            up[i] = up[up[i]]
+            i = up[i]
+        return i
+    grid = _Grid(12.0)
+    for n, p in enumerate(lines):
+        for k in range(len(p) - 1):
+            grid.add(p[k], p[k + 1], (n, k))
+    round_ = _Grid(12.0)
+    for n, (x, y, r) in enumerate(circles):
+        round_.add((x - r, y), (x + r, y), n)
+        round_.add((x, y - r), (x, y + r), n)
+    for n, p in enumerate(lines):
+        for q in (p[0], p[-1]):
+            for m, k in grid.near(q):
+                if m != n and top(m) != top(n) and PS._near(q, lines[m][k], lines[m][k + 1]) <= touch:
+                    up[top(m)] = top(n)
+            for c in round_.near(q):
+                x, y, r = circles[c]
+                if math.dist(q, (x, y)) <= r + touch:
+                    up[top(len(lines) + c)] = top(n)
+    by: Dict[int, List[int]] = defaultdict(list)
+    for n in range(len(lines)):
+        by[top(n)].append(n)
+    return list(by.values())
+
+
+def chained(lines: Sequence[Sequence[Pt]], touch: float = PS.END_PT) -> List[List[Pt]]:
+    """Lines that meet end to end, two at a place, as one line: a bend is then drawn as a bend."""
+    left = {i: list(p) for i, p in enumerate(lines)}
+    ends = _Grid(4.0)
+    for i, p in left.items():
+        for q in (p[0], p[-1]):
+            ends.add(q, q, i)
+
+    def at(q):
+        return [(i, k) for i in ends.near(q) if i in left for k in (0, -1) if math.dist(left[i][k], q) <= touch]
+    out = []
+    for i in range(len(lines)):
+        if i not in left:
+            continue
+        p = left.pop(i)
+        for turn in (0, 1):
+            while True:
+                got = at(p[-1])
+                own = 1 if math.dist(p[0], p[-1]) <= touch else 0
+                if len(got) != 1 or own:
+                    break
+                j, k = got[0]
+                q = left.pop(j)
+                p += (q if k == 0 else q[::-1])[1:]
+            p.reverse()
+        out.append(p)
+    return out
+
+
+def pipe_runs(row: Dict[str, Any], risers: Sequence[Dict[str, Any]], ppf: float) -> Dict[str, Any]:
+    """The runs of one plumbing sheet's stored strokes, in the frame of the plan it is placed on.
+
+    {"runs": [{"system", "lines", "feet"}], "left_out": [{"system", "why", "feet", "n"}], "feet": {system: feet of all lines that are pipe}}. `risers`: the
+    circles [{"x", "y", "r"}] of the risers of this very sheet; a line that comes to one goes on to its middle, so that the two are seen to meet (that last bit
+    is not in `feet`)."""
+    pieces = PS.split(row.get("segments") or (), row.get("curves") or ())
+    marks = _Grid(12.0)
+    for n, c in enumerate(risers):
+        marks.add((c["x"] - c["r"], c["y"]), (c["x"] + c["r"], c["y"]), n)
+        marks.add((c["x"], c["y"] - c["r"]), (c["x"], c["y"] + c["r"]), n)
+    lines: Dict[Any, List[List[Pt]]] = defaultdict(list)
+    circles: Dict[Any, List[Tuple[float, float, float]]] = defaultdict(list)
+    feet: Counter = Counter()
+    left: Dict[Tuple[Any, str], List[float]] = defaultdict(lambda: [0, 0.0])
+
+    def leave(name, why, ft):
+        left[(name, why)][0] += 1
+        left[(name, why)][1] += ft
+
+    def stub(some, ft):
+        """A bit under half a foot, all of it at the circle of a riser: the end of the branch it is drawn with, not a line of its own."""
+        return ft < STUB_FT and any(all(math.dist(q, (c["x"], c["y"])) <= 2.5 * c["r"] for p in some for q in p) for c in (risers[n] for n in marks.near(some[0][0])))
+    for p in pieces:
+        pts = [(float(x), float(y)) for x, y in p["points"]]
+        nm, ft = p["name"], length(pts) / ppf
+        if p["what"] == "collar":
+            leave(nm, FITTING, ft)
+            continue
+        if p["what"] == "upright":
+            circles[nm].append(p["circle"])
+            continue
+        feet[nm] += ft
+        mid = pts[len(pts) // 2]
+        if any(all(abs(math.dist(q, (risers[n]["x"], risers[n]["y"])) - risers[n]["r"]) <= max(1.0, 0.25 * risers[n]["r"]) for q in pts) for n in marks.near(mid)):
+            leave(nm, RIM, ft)
+            continue
+        lines[nm].append(pts)
+    runs = []
+    for nm in sorted(lines, key=str):
+        some, all_c = lines[nm], circles.get(nm, []) + [(c["x"], c["y"], c["r"]) for c in risers]
+        for of in connected(some, all_c):
+            mine = [some[i] for i in of]
+            ft = sum(length(p) for p in mine) / ppf
+            if ft < LEAST_FT or stub(mine, ft):
+                leave(nm, BIT if ft < LEAST_FT else STUB, ft)
+                continue
+            got = [_plain_line(p, 0.15) for p in chained(mine)]
+            for p in got:
+                for end in (0, -1):
+                    c = min((risers[n] for n in marks.near(p[end])), key=lambda c: math.dist(p[end], (c["x"], c["y"])), default=None)
+                    if c and 0.3 < math.dist(p[end], (c["x"], c["y"])) <= c["r"] + 1.5 * PS.END_PT:
+                        p.insert(0 if end == 0 else len(p), (c["x"], c["y"]))
+            joints = [c for c in circles.get(nm, ()) if any(math.dist(p[e], c[:2]) <= c[2] + PS.END_PT for p in got for e in (0, -1))]
+            runs.append({"system": nm, "lines": got, "feet": ft, "joints": joints})
+    return {"runs": runs, "feet": dict(feet), "left_out": [{"system": s, "why": w, "n": n, "feet": ft} for (s, w), (n, ft) in left.items()]}
+
+
+FITTING = "the mark of a fitting on a pipe, not a pipe"
+RIM = "the circle of a riser, which is drawn as the riser"
+STUB = "a stub under half a foot at the circle of a riser, part of the riser's own mark"
+BIT = "shorter than an inch and tied to nothing"
+OUTSIDE = "drawn outside the building's walls on that sheet, so it is not of this floor's plan"
+
+
+def outside(lines: Sequence[Sequence[Pt]], box: Tuple[float, float, float, float], ppf: float) -> bool:
+    """Whether nothing of a run lies within the walls of the building."""
+    s = OUTSIDE_FT * ppf
+    return all(max(p[0] for p in ln) < box[0] - s or min(p[0] for p in ln) > box[2] + s or max(p[1] for p in ln) < box[1] - s or min(p[1] for p in ln) > box[3] + s for ln in lines)
+
+
+class Drawn:
+    """The lines drawn so far on each floor, so that a line two sheets show is drawn once."""
+
+    def __init__(self, ppf: float):
+        self.off, self.grids, self.lines = SAME_LINE_FT * ppf, {}, {}
+
+    def twice(self, level: str, system: Any, sheet: str, lines: Sequence[Sequence[Pt]]) -> Optional[str]:
+        """The other sheet that draws all of this run (nine tenths of it), or None."""
+        g = self.grids.get((level, system))
+        if g is None:
+            return None
+        hit: Counter = Counter()
+        n = 0
+        for p in lines:
+            for a, b in zip(p, p[1:]):
+                k = max(1, int(math.dist(a, b) / (4 * self.off)))
+                for i in range(k):
+                    q = (a[0] + (b[0] - a[0]) * (i + 0.5) / k, a[1] + (b[1] - a[1]) * (i + 0.5) / k)
+                    n += 1
+                    hit.update({s for s, c, d in g.near(q) if s != sheet and PS._near(q, c, d) <= self.off})
+        best = hit.most_common(1)
+        return best[0][0] if best and best[0][1] >= 0.9 * n else None
+
+    def add(self, level: str, system: Any, sheet: str, lines: Sequence[Sequence[Pt]]):
+        g = self.grids.setdefault((level, system), _Grid(max(12.0, 2 * self.off)))
+        for p in lines:
+            for a, b in zip(p, p[1:]):
+                g.add(a, b, (sheet, a, b))
+
+
+# ── risers ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def riser_system(row: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """(system, None) for a riser, or (None, why it is not known). The drawing gives it twice: the letter of the tag and the layer of the circle. They have to
+    agree, or one of them has to be all there is."""
+    tag = row.get("tag_system")
+    drawn = [s for s in dict.fromkeys(row.get("pipe_systems") or ()) if s and s != "unknown"]
+    if tag and (not drawn or tag in drawn):
+        return tag, None
+    if tag == "hot water" and drawn == ["hot water return"]:       # one letter stands for the hot water and its return; the layer says which
+        return drawn[0], None
+    if tag:
+        return None, f"The tag says {tag} and the pipe is drawn as {_and(drawn)}, so its system is not settled."
+    if len(drawn) == 1:
+        return drawn[0], None
+    if drawn:
+        return None, f"Drawn as {_and(drawn)}, and nothing says which this pipe is."
+    group = [s for s in dict.fromkeys(row.get("group_systems") or ()) if s]
+    if group:
+        return None, f"One of a row of pipes: {_and(group)}. The sheet does not say which circle is which."
+    return None, "The drawing does not say what it carries."
+
+
+def _and(xs: Sequence[str]) -> str:
+    xs = list(xs)
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def riser_size(row: Dict[str, Any], system: Optional[str]) -> Optional[str]:
+    """The size the note beside the riser's tag prints for this very pipe; None when it prints none, several, or one of another pipe."""
+    from lib import plan_sleeve_sizes as Z
+    if not system:
+        return None
+    said = {p["inches"] for p in Z.note_lines(row) if p.get("inches") and p.get("service") in (None, system)}
+    return Z.said(said.pop()) if len(said) == 1 else None
+
+
+def goes_down(row: Dict[str, Any]) -> Dict[Optional[str], bool]:
+    """{system that a line of the note beside the riser names, None where it names none: whether that pipe goes down from here}: 4" UP is False, 4" UP&DN is True."""
+    from lib import plan_sleeve_sizes as Z
+    out: Dict[Optional[str], bool] = {}
+    for p in Z.note_lines(row):
+        for s in (p.get("service"), *(p.get("also") or ())):
+            if p.get("ways"):
+                out[s] = out.get(s, False) or "down" in p["ways"]
+    return out
+
+
+def inches_of(size: Optional[str]) -> Optional[float]:
+    from lib import plan_sleeve_sizes as Z
+    return Z.inches(size) if size else None
+
+
+# ── drawing ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def tube(mesh, pts: Sequence[Tuple[float, float, float]], r: float, sides: int = 6) -> None:
+    """A pipe along a line of (x, y, z): one ring of points at each bend, shared by the two pieces that meet there. The ends are open."""
+    line = [pts[0]]
+    for p in pts[1:]:
+        if math.dist(p, line[-1]) > 1e-3:
+            line.append(p)
+    if len(line) < 2:
+        return
+    unit = lambda a, b: tuple((q - p) / math.dist(a, b) for p, q in zip(a, b))           # noqa: E731
+    ways = [unit(a, b) for a, b in zip(line, line[1:])]
+    mesh._begin()
+    base, last = len(mesh.pos), None
+    first = next(((w[2], 0.0, -w[0]) for w in ways if math.hypot(w[0], w[2]) > 1e-3), (1.0, 0.0, 0.0))
+    for i, p in enumerate(line):
+        a, b = ways[max(0, i - 1)], ways[min(i, len(ways) - 1)]
+        t = tuple(u + v for u, v in zip(a, b))
+        n = math.sqrt(sum(v * v for v in t))
+        t = tuple(v / n for v in t) if n > 0.3 else b                                    # (it turns back on itself: no bend can be drawn)
+        side = (t[2], 0.0, -t[0])                                                        # level, and square to the way
+        m = math.hypot(side[0], side[2])
+        side = last = (side[0] / m, 0.0, side[2] / m) if m > 1e-3 else last or tuple(v / math.hypot(first[0], first[2]) for v in first)       # straight up: as the piece beside it
+        up = (t[1] * side[2] - t[2] * side[1], t[2] * side[0] - t[0] * side[2], t[0] * side[1] - t[1] * side[0])
+        wide = 1.0 / max(0.5, sum(u * v for u, v in zip(t, b)))                          # the ring lies across the bend: the pipe keeps its width
+        wide, tall = (1.0, wide) if abs(a[1] - b[1]) > 0.5 else (wide, 1.0)              # a bend that goes up or down, or one that goes to the side
+        for k in range(sides):
+            c, s = math.cos(2 * math.pi * k / sides), math.sin(2 * math.pi * k / sides)
+            nrm = tuple(c * u + s * v for u, v in zip(side, up))
+            mesh.pos.append(tuple(q + r * (c * wide * u + s * tall * v) for q, u, v in zip(p, side, up)))
+            mesh.nrm.append(nrm)
+    for i in range(len(line) - 1):
+        for k in range(sides):
+            a, b = base + i * sides + k, base + i * sides + (k + 1) % sides
+            mesh.idx += [a, b, a + sides, b, b + sides, a + sides]
+
+
+def box_duct(mesh, pts: Sequence[Tuple[float, float, float]], half_wide: float, half_high: float) -> None:
+    """A square duct along a line that is level or goes down on a slant: the corners of a bend are cut on the slant."""
+    line = [pts[0]]
+    for p in pts[1:]:
+        if math.dist(p, line[-1]) > 1e-3:
+            line.append(p)
+    for e in (0, -1):                       # a hook at an end that is shorter than the duct is wide to one side lies in the duct already
+        if len(line) > 2 and math.dist(line[e], line[1 if e == 0 else -2]) < half_wide:
+            line.pop(e)
+    if len(line) < 2:
+        return
+    ways = [((b[0] - a[0]) / d, (b[2] - a[2]) / d) for a, b in zip(line, line[1:]) for d in (math.hypot(b[0] - a[0], b[2] - a[2]) or 1.0,)]
+    rings = []
+    for i, (x, y, z) in enumerate(line):
+        a, b = ways[max(0, i - 1)], ways[min(i, len(ways) - 1)]
+        t = (a[0] + b[0], a[1] + b[1])
+        n = math.hypot(*t)
+        t = (t[0] / n, t[1] / n) if n > 0.3 else b
+        w = half_wide / max(0.5, t[0] * b[0] + t[1] * b[1])
+        rings.append([(x + s * w * t[1], y + h * half_high, z - s * w * t[0]) for s, h in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+    for i, (p, q) in enumerate(zip(rings, rings[1:])):
+        wx, wz = ways[i]
+        for k, n in ((0, (0, 1, 0)), (1, (-wz, 0, wx)), (2, (0, -1, 0)), (3, (wz, 0, -wx))):
+            mesh.quad(p[k], p[(k + 1) % 4], q[(k + 1) % 4], q[k], n)
+    for ring, (wx, wz) in ((rings[0], (-ways[0][0], -ways[0][1])), (rings[-1], ways[-1])):
+        mesh.quad(*ring, (wx, 0, wz))
+
+
+def totals(elements: Iterable[dict], plain) -> List[Dict[str, Any]]:
+    """[{"kind", "system", "level", "count", "feet"}] of what is drawn of the trades, floor by floor. A riser has no feet: its length is not read."""
+    n: Counter = Counter()
+    ft: Counter = Counter()
+    for e in elements:
+        if e["kind"] not in KINDS and e["kind"] != "stack":
+            continue
+        k = (plain(e["kind"]), (e.get("extra") or {}).get("system"), e["level"])
+        n[k] += 1
+        ft[k] += (e.get("extra") or {}).get("feet") or 0.0
+    return [{"kind": k[0], "system": k[1], "level": k[2], "count": n[k], "feet": round(ft[k], 1) if k[0].endswith("run") else None}
+            for k in sorted(n, key=lambda k: (k[0], k[2], str(k[1])))]
+
+
+# ── from stored rows to parts ──────────────────────────────────────────────────────────────────────────────────────────────
+
+#: the kind of run of a trade's sheet
+TRADES = {"sprinkler": SPRINKLER, "mechanical": DUCT}
+WHAT = {PIPE: "Sideways pipes", SPRINKLER: "Sprinkler lines", DUCT: "Ducts", "sprinkler_riser": "Upright sprinkler pipes", "duct_riser": "Upright ducts"}
+
+
+def _size(text: Any, drawn_ft: Optional[float] = None) -> Tuple[Optional[str], Optional[float], Optional[float]]:
+    """(the size as printed, its width in feet, its height in feet): 4" is round, 12x8 is a duct twelve inches wide and eight high - or the other way round where
+    the plan draws it eight inches wide (`drawn_ft`: how wide the plan draws it)."""
+    t = str(text or "").strip()
+    if not t:
+        return None, None, None
+    m = re.fullmatch(r"\s*(\d{1,3}(?:\.\d+)?)\s*[\"”]?\s*[xX×/]\s*(\d{1,3}(?:\.\d+)?)\s*[\"”]?\s*", t)
+    if m and float(m.group(1)) >= 2 and float(m.group(2)) >= 2:
+        a, b = float(m.group(1)) / 12.0, float(m.group(2)) / 12.0
+        return (t, b, a) if drawn_ft and abs(b - drawn_ft) < 0.1 * b and abs(a - drawn_ft) > 0.1 * a else (t, a, b)
+    v = inches_of(t.rstrip("øØ"))
+    return t, (v / 12.0 if v else None), None
+
+
+def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tuple[str, str], List[dict]],
+               box: Tuple[float, float, float, float], ppf: float, rid_of, sheet_of, read_sheet_of, levels_of, note_of) -> Tuple[List[dict], List[dict], List[dict]]:
+    """(parts, balance, none) of every stored row of lines: a plumbing sheet's strokes ("pipe_segments") and a sprinkler or mechanical sheet's lines ("model3d_lines").
+
+    `place` is the rule every other part stands by; `problem` says why the registration stored on a row is not trusted; `risers`: {(sheet, level): the circles
+    of the risers drawn from that sheet, as they stand in the model}. `balance`: one row for each sheet, floor and system, feet drawn and feet left out for each
+    reason, so that what the sheet draws is what is in the model and what is refused by name. `none`: the floors whose sheet was read and gave no line, with the reason."""
+    parts: List[dict] = []
+    balance: List[dict] = []
+    none: List[dict] = []
+    seen = Drawn(ppf)
+    for row in sorted(rows, key=lambda r: (str(r.get("trade") or ""), str(r.get("plumbing_sheet") or r.get("sheet") or ""), str(r.get("arch_sheet") or ""))):
+        own = row.get("record_type") == "pipe_segments"
+        kind = PIPE if own else TRADES.get(str(row.get("trade")))
+        if kind is None:
+            continue
+        sheet, rid = str(read_sheet_of(row) or sheet_of(row)), rid_of(row)
+        many = levels_of(row)
+        if own and row.get("placement_refused"):
+            for lvl in many:
+                refused.add(kind, rid, sheet, lvl, "not placed on the architectural plan: " + str(row["placement_refused"]), KINDS[kind])
+            continue
+        if own and not (row.get("segments_p") or row.get("curves_p")) or not own and not row.get("lines"):
+            why = (NONE_READ.format(sheet=sheet) if own else str(row.get("why_none") or f"no line could be read on {sheet}"))
+            none += [{"kind": kind, "level": lvl, "why": why, "sheet": sheet} for lvl in many]
+            continue
+        if row.get("level") == "BELOW_SLAB":
+            refused.add(kind, rid, sheet, "BELOW_SLAB", "below the slab: no level elevation is printed for it", KINDS[kind])
+            continue
+        runs = None
+        for lvl in many:
+            got = place(row, kind, level=lvl)
+            if not got:
+                continue
+            bad = problem(row) if row.get("registration") or own else None
+            if bad:
+                refused.add(kind, rid, sheet, got[4], bad, KINDS[kind])
+                break
+            dx, dy, _ppf, li, level = got
+            if runs is None:
+                here = [{"x": c["x"] + dx, "y": c["y"] + dy, "r": c["r"]} for c in risers.get((sheet, level), ())]
+                runs = pipe_runs(row, here, ppf) if own else _given(row, ppf)
+            tally: Dict[Any, Dict[str, Any]] = {s: {"sheet": sheet, "level": level, "kind": KINDS[kind], "system": s, "feet": ft, "drawn": 0.0, "runs": 0, "left_out": Counter()}
+                                                for s, ft in runs["feet"].items()}
+            for x in runs["left_out"]:
+                refused.add(kind, rid, sheet, level, x["why"], KINDS[kind], drawn=True, n=x["n"])
+                if x["system"] in tally and x["why"] != FITTING:
+                    tally[x["system"]]["left_out"][x["why"]] += x["feet"]
+            note = note_of(row)
+            keep = []
+            for n, run in enumerate(runs["runs"]):
+                moved = [[(x - dx, y - dy) for x, y in p] for p in run["lines"]]
+                sysm = run["system"]
+                other = None if outside(moved, box, ppf) else seen.twice(level, sysm, sheet, moved)
+                if other is not None or outside(moved, box, ppf):
+                    why = f"the same line is drawn on {other}" if other else OUTSIDE
+                    refused.add(kind, rid, sheet, level, why, KINDS[kind], drawn=other is not None)
+                    tally[sysm]["left_out"][why] += run["feet"]
+                    continue
+                keep.append(moved)
+                size, wide, high = _size(run.get("size"), run.get("wide"))
+                said = bool(size and wide)
+                w = wide if said else run.get("wide") or STANDARD_FT[kind]
+                h = high or w
+                tally[sysm]["drawn"] += run["feet"]
+                tally[sysm]["runs"] += 1
+                name = sysm or "a system the drawing does not name"
+                extra = {"system": sysm, "size": size, "size_said": said, "height_said": None, "feet": round(run["feet"], 1)}
+                if size and not said:
+                    extra["size_note"] = f"The size {size} could not be turned into a width."
+                if not sysm:
+                    extra["system_note"] = UNNAMED
+                if note:
+                    extra["typical_note"] = note
+                parts.append({"row": row, "kind": kind, "shapes": [], "z0": li["bottom"], "z1": li["top"],
+                              "run": {"kind": kind, "system": sysm, "lines": [[(x / ppf, y / ppf) for x, y in p] for p in moved], "wide": w, "high": h, "square": high is not None,
+                                      "inches": round(wide * 12.0, 3) if said else None,
+                                      "joints": [((x - dx) / ppf, (y - dy) / ppf, r / ppf) for x, y, r in run.get("joints") or ()]},
+                              "level": level, "sheet": sheet_of(row), "status": "drawn", "height_status": "as high as it can go - height not confirmed", "label": f"{KINDS[kind]}, {name}",
+                              "size": size, "ppf": ppf, "rid": f"{rid}/{n}@{level}", "extra": extra, "light": True})
+            for (p, s) in ((p, parts[-len(keep) + i]["extra"]["system"]) for i, p in enumerate(keep)):
+                seen.add(level, s, sheet, p)
+            balance += list(tally.values())
+    return parts, balance, none
+
+
+def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dict], slab_ft: Dict[str, float], ppf: float, origin: Pt) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Give every run its height, floor by floor (lib.plan_model3d_heights). Gives back the ones that have no room to fall, [{"id", "kind", "system", "level",
+    "sheet", "feet", "why"}], and where a duct crosses a drain or another duct (`_ceiling`), the deepest first. `origin`: the plan point where the model's x and z are 0. `elements`: the parts that hang and stand already, of which the beams and joists of known depth over it and the risers on it count."""
+    found, places = [], []
+    by: Dict[str, List[dict]] = defaultdict(list)
+    for e in parts:
+        by[e["level"]].append(e)
+    for lvl, mine in by.items():
+        li, roof = levels[lvl], HIGH.is_roof(lvl)
+        joists = 0.0 if roof else joists_over(elements, levels, lvl)
+        blocks = [([(x / ppf, y / ppf) for x, y in sh[1]], e["z0"], li["top"]) for e in elements if e["kind"] in OVERHEAD and e["z1"] is not None and not roof
+                  and abs(levels[e["level"]]["bottom"] - li["top"]) < 1e-6 for sh in e["shapes"] if sh[0] == "prism"]
+        risers = [(e["shapes"][0][1] / ppf, e["shapes"][0][2] / ppf, e["shapes"][0][3] / ppf, e["extra"]["system"], goes_down(e["row"])) for e in elements if e["kind"] == "stack" and e["level"] == lvl]
+        asked, top = [e["run"] for e in mine], HIGH.underside(li, lvl, slab_ft.get(lvl)) - joists
+        got = HIGH.hang(asked, top=top, framed=joists > 0, bottom=li["bottom"], roof=roof, blocks=blocks, risers=risers, touch=1.5 * PS.END_PT / ppf)
+        if not roof:
+            places += [_ceiling(c, mine, asked, li, lvl, slab_ft.get(lvl), joists, ppf, origin, blocks, bool(got[c["b"]]["pitch"])) for c in HIGH.crossings(asked, got, top)]
+        for e, g in zip(mine, got):
+            run, x = e.pop("run"), e["extra"]
+            e["shapes"] = [("duct", p, run["wide"] / 2.0, run["high"] / 2.0) if run["square"] else ("tube", p, run["wide"] / 2.0) for p in ([(x * ppf, y * ppf, z) for x, y, z in q] for q in g["lines"])]
+            zs = [q[2] for p in g["lines"] for q in p]
+            e["z0"], e["z1"], x["height_said"] = min(zs) - run["high"] / 2.0, max(zs) + run["high"] / 2.0, g["said"]
+            if g["pitch"]:
+                x["pitch"] = g["pitch"]
+            if g["stopped"]:
+                x["too_long"] = g["stopped"]
+                found.append({"id": e["rid"], "kind": KINDS[e["kind"]], "system": x["system"], "level": lvl, "sheet": e["row"].get("plumbing_sheet") or e["sheet"], "feet": x["feet"], "why": g["stopped"]})
+    return found, sorted(places, key=lambda c: -c["drop_in"])
+
+
+def _ceiling(c: Dict[str, Any], parts: Sequence[dict], runs: Sequence[dict], li: Dict[str, Any], level: str, slab_ft: Optional[float], joists: float, ppf: float,
+             origin: Pt, beams: Sequence[Tuple[Sequence[Pt], float, float]] = (), falls: bool = False) -> Dict[str, Any]:
+    """One place where two lines cross and the ceiling has to go under both. All of it is an assumption; a size that no drawing prints is said to be none."""
+    names, sheets, open_ = [], [], []
+    for n in (c["a"], c["b"]):
+        e, r = parts[n], runs[n]
+        what = "duct" if e["kind"] == DUCT else "drain" if r["system"] == "drain" else f"{r['system']} drain"
+        said = e["size"] if e["extra"]["size_said"] else None
+        names.append(f"{what} {said}" if said else f"{what}, size not printed")
+        if not said:
+            open_.append(f"The {what}'s size is not printed: it is taken {round(r['high'] * 12.0):g} in high.")
+        sheets.append(str(e["row"].get("plumbing_sheet") or e["row"].get("sheet") or e["sheet"]))
+    deep = math.ceil((c["drop"] + joists) * 12.0 - 0.01)
+    clear = math.floor((li["top"] - slab_ft - li["bottom"]) * 12.0 - deep + 0.01) if slab_ft else None
+    x, y = c["at"]
+    wide = max(runs[n]["wide"] for n in (c["a"], c["b"])) / 2.0 + HIGH.DUCT_RAMP_FT
+    over = [hi - lo for poly, lo, hi in beams if HIGH._along([*poly, poly[0]], (x, y))[0] <= wide or _inside((x, y), poly)]
+    if falls and c["drop"] > sum(runs[n]["high"] for n in (c["a"], c["b"])) + 2 * HIGH.GAP_FT:
+        open_.append("The drain is that low because it falls toward its riser and goes under what is in its way.")
+    if over:                                            # the two hang under a beam there, and that is a part of the drop
+        names.insert(0, f"beam {round(max(over) * 12.0):g} in deep")
+    return {"level": level, "at": [round(x - origin[0] / ppf, 2), round(y - origin[1] / ppf, 2)], "drop_in": deep, "because": names, "sheets": list(dict.fromkeys(sheets)),
+            "clear_height_in": clear, "ids": [parts[c["a"]]["rid"], parts[c["b"]]["rid"]],
+            "said": f"Assumed: if everything hangs as high as it can, the ceiling comes down about {deep} in under the slab here." + "".join(" " + o for o in dict.fromkeys(open_))}
+
+
+def _inside(q: Pt, poly: Sequence[Pt]) -> bool:
+    turns = [(b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) for a, b in zip(poly, [*poly[1:], poly[0]])]
+    return all(t >= 0 for t in turns) or all(t <= 0 for t in turns)
+
+
+def joists_over(elements: Sequence[dict], levels: Dict[str, dict], level: str) -> float:
+    """How deep the joists under the slab over a floor are, in feet: the deepest whose size is printed as a maker's name; 0.0 where none is."""
+    from lib.plan_model3d_structure import member_depth
+    top = levels[level]["top"]
+    return max([got[0] / 12.0 for e in elements if e["kind"] == "joist_bay" and abs(levels[e["level"]]["bottom"] - top) < 1e-6
+                for got in (member_depth(e["row"].get("attrs")),) if got], default=0.0)
+
+
+def drops(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dict], slab_ft: Dict[str, float]) -> List[Dict[str, Any]]:
+    """[{"level", "in", "said"}]: how far under the slab the lowest line of each floor hangs. An assumption, never a measured height."""
+    low: Dict[str, float] = {}
+    for e in parts:
+        if e["kind"] in WHAT and not HIGH.is_roof(e["level"]):
+            low[e["level"]] = min(low.get(e["level"], math.inf), e["z0"])
+    out = []
+    for lvl in sorted(low, key=lambda k: levels[k]["bottom"]):
+        v = math.ceil((HIGH.underside(levels[lvl], lvl, slab_ft.get(lvl)) - low[lvl]) * 12.0 - 0.01)
+        out.append({"level": lvl, "in": v, "said": f"The lowest line is about {v} in under the slab{' (the joists are counted in)' if joists_over(elements, levels, lvl) else ''} if everything is as high as it can go. Not a measured height."})
+    return out
+
+
+#: what of the structure over a floor the lines have to go under, where its depth is known
+OVERHEAD = ("beam",)
+UNNAMED = "The sheet does not mark what this line carries."
+NONE_READ = "no pipe that runs sideways could be read on {sheet}"
+
+
+def _given(row: dict, ppf: float) -> Dict[str, Any]:
+    """The lines a sprinkler or mechanical reader stored, as runs: two of one system and size that end at one point, where nothing else ends, are one run."""
+    runs, feet = [], Counter()
+    for ln in row.get("lines") or ():
+        pts = [(float(q[0]), float(q[1])) for q in ln.get("pts") or ()]
+        ft = length(pts) / ppf
+        if len(pts) < 2 or ft <= 0:
+            continue
+        feet[ln.get("system")] += ft
+        w = ln.get("width_pt")
+        runs.append({"system": ln.get("system"), "lines": [_plain_line(pts, 0.15)], "feet": ft, "size": ln.get("size"),
+                     "wide": float(w) / ppf if row.get("trade") == "mechanical" and w and 0.25 <= float(w) / ppf <= 8 else None})
+    whole = [r for n, r in enumerate(runs) if not any(_within(r, o, ppf) and (o["feet"] > r["feet"] or m < n) for m, o in enumerate(runs) if m != n)]
+    out = [{"system": r["system"], "why": WITHIN, "feet": r["feet"], "n": 1} for r in runs if not any(r is w for w in whole)]
+    return {"runs": _chained(whole, JOIN_FT * ppf), "feet": dict(feet), "left_out": out}
+
+
+WITHIN = "it lies wholly inside another duct of this sheet, which is drawn"
+
+
+def _within(r: Dict[str, Any], o: Dict[str, Any], ppf: float) -> bool:
+    """Whether all of a duct, as wide as the plan draws it, lies in another one: a duct in a duct is the box round a size, or one duct read twice."""
+    if not r["wide"] or not o["wide"] or r["feet"] > o["feet"]:
+        return False
+    half, room, line = r["wide"] * ppf / 2.0, o["wide"] * ppf / 2.0 + 0.02 * ppf, o["lines"][0]
+    for a, b in zip(r["lines"][0], r["lines"][0][1:]):
+        d = math.dist(a, b)
+        if d < 1e-9:
+            continue
+        n = (-(b[1] - a[1]) / d * half, (b[0] - a[0]) / d * half)
+        if any(HIGH._along(line, (p[0] + s * n[0], p[1] + s * n[1]))[0] > room for p in (a, b) for s in (-1, 1)):
+            return False
+    return True
+
+
+#: two lines that end this near to one another end at one point (an inch: a reader's own rounding)
+JOIN_FT = 1.0 / 12.0
+
+
+def _chained(runs: List[Dict[str, Any]], near: float) -> List[Dict[str, Any]]:
+    """Runs of one line each, put end to end where exactly two ends of the same system, size and width meet and no third line is there."""
+    runs = [dict(r) for r in runs]
+    same = lambda a, b: a["system"] == b["system"] and a["size"] == b["size"] and abs((a["wide"] or 0) - (b["wide"] or 0)) < 0.05          # noqa: E731
+    ends = [(r["lines"][0][e], n, e) for n, r in enumerate(runs) for e in (0, -1)]
+    at: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+    for k, (p, _n, _e) in enumerate(ends):
+        at[(int(p[0] // near), int(p[1] // near))].append(k)
+    pairs = []
+    for k, (p, n, e) in enumerate(ends):
+        c = (int(p[0] // near), int(p[1] // near))
+        by = [j for u in (-1, 0, 1) for v in (-1, 0, 1) for j in at.get((c[0] + u, c[1] + v), ()) if j != k and math.dist(ends[j][0], p) <= near]
+        if len(by) == 1 and by[0] > k and ends[by[0]][1] != n and same(runs[n], runs[ends[by[0]][1]]):
+            m = ends[by[0]][1]
+            if not any(HIGH._along(r["lines"][0], p)[0] <= near for i, r in enumerate(runs) if i not in (n, m)):
+                pairs.append((n, m))
+    into = {n: n for n in range(len(runs))}
+    for n, m in pairs:
+        while into[n] != n:
+            n = into[n]
+        while into[m] != m:
+            m = into[m]
+        if n == m:
+            continue
+        a, b = runs[n]["lines"][0], runs[m]["lines"][0]
+        gap, a, b = min(((math.dist(p[-1], q[0]), p, q) for p in (a, a[::-1]) for q in (b, b[::-1])), key=lambda t: t[0])
+        if gap > near:
+            continue
+        runs[n]["lines"], runs[n]["feet"], into[m] = [a + b[1:]], runs[n]["feet"] + runs[m]["feet"], n
+    return [r for n, r in enumerate(runs) if into[n] == n]
+
+
+def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[dict], floors_said, risers: str = "", floors: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """What of the trades is not in the model, [{"kind", "kinds", "what", "why", "levels"}]: every floor of the building (`floors`) that has nothing of a trade the set
+    draws is in one of them, with the reason. The same reason for several floors and trades is one line that names them all. A set read before the app looked for
+    sprinkler lines and ducts says that. `items`: what was refused and the floors that gave no line. `risers`: why the ducts and sprinkler pipes that go up and down
+    are not drawn, when they are not."""
+    have: Dict[str, set] = defaultdict(set)
+    for e in parts:
+        have[e["kind"]].add(e["level"])
+    whys: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}                   # (kind, floor) -> (the reason, its sheet)
+    for late in (False, True):                                                    # a reason that is about the very same thing drawn elsewhere comes last
+        for i in items:
+            if bool(i.get("drawn")) == late and i["kind"] in WHAT and i.get("level") not in have[i["kind"]] and (i.get("level") or not late):
+                whys.setdefault((i["kind"], i.get("level") or f"?{i.get('sheet')}|{i['why']}"), (_NO_PLACE.sub(NO_PLACE, i["why"]), str(i.get("sheet") or "")))
+    for kind in (PIPE, SPRINKLER, DUCT):
+        if any(r.get("record_type") == "pipe_segments" if kind == PIPE else TRADES.get(str(r.get("trade"))) == kind for r in line_rows):
+            for lvl in floors:
+                if lvl not in have[kind]:
+                    whys.setdefault((kind, lvl), (NO_SHEET[kind], ""))
+    alike: Dict[str, Dict[str, set]] = defaultdict(lambda: defaultdict(set))      # reason with its own floor and sheets taken out -> {floor: kinds}
+    first: Dict[str, str] = {}
+    sheets: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+    for (kind, lvl), (why, sheet) in whys.items():
+        its = [sheet] if sheet and sheet in why else _SHEET.findall(why)
+        key = _NO_HEIGHT.sub("@", why)
+        for x in its:
+            key = key.replace(x, "#")
+        alike[key][lvl].add(kind)
+        first.setdefault(key, why)
+        sheets[(key, lvl)] += [x for x in its if x not in sheets[(key, lvl)]]
+    out = []
+    for key, at in alike.items():
+        sets: Dict[tuple, List[str]] = defaultdict(list)
+        for lvl, kinds in at.items():
+            sets[tuple(k for k in WHAT if k in kinds)].append(lvl)
+        for kinds, lvls in sets.items():
+            named, why = sorted((x for x in lvls if not x.startswith("?")), key=_height_of), first[key]
+            if len(named) > 1:
+                why = _NO_HEIGHT.sub("no height was read on the drawings for these floors and the levels above them", why)
+                own = list(dict.fromkeys(x for lvl in named for x in sheets[(key, lvl)]))
+                if "#" in key:
+                    why = key.replace("@", "").replace("#", _and(own), 1).replace("#", "").rstrip()
+                why = why.replace("names this floor", "names these floors")
+            if named:
+                why = why if len(named) > 1 else whys[(kinds[0], named[0])][0]
+                out.append({"kind": KINDS[kinds[0]], "kinds": [KINDS[k] for k in kinds], "what": _one([WHAT[k] for k in kinds]) + floors_said(named), "why": why, "levels": named})
+            for x in lvls:
+                if x.startswith("?"):                                             # a sheet of which nobody knows the floor
+                    sheet, own_why = x[1:].split("|", 1)
+                    out.append({"kind": KINDS[kinds[0]], "kinds": [KINDS[k] for k in kinds], "what": _one([WHAT[k] for k in kinds]) + (f" of {sheet}" if sheet else ""), "why": own_why, "levels": []})
+    for kind in (SPRINKLER, DUCT):                                                # floors whose sheet gave lines and held more that could not be told apart
+        some = [(r, [f for f in (r.get("levels") or [r.get("level")]) if f in have[kind]]) for r in line_rows if TRADES.get(str(r.get("trade"))) == kind and r.get("unread")]
+        some = [(r, fl) for r, fl in some if fl]
+        if some:
+            some.sort(key=lambda t: _height_of(t[1][0]))
+            fl = sorted({f for _r, x in some for f in x}, key=_height_of)
+            out.append({"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": "Some " + WHAT[kind].lower() + floors_said(fl), "levels": fl,
+                        "why": f"these lines could not be told apart from others: {_and([str(r['unread']) + ' on ' + str(r.get('sheet')) for r, _f in some])}"})
+    if not any(r.get("record_type") == "model3d_lines" for r in line_rows):
+        out.append({"kind": KINDS[SPRINKLER], "kinds": [KINDS[SPRINKLER], KINDS[DUCT]], "what": "Sprinkler lines and ducts", "levels": [],
+                    "why": "these drawings were read before the app looked for them; read the plans again to see them"})
+    out.append({"kind": "electric run", "kinds": ["electric run"], "what": "Electric lines and electric pipes that go up", "levels": [], "why": NO_ELECTRIC})
+    if risers:
+        out.append({"kind": KINDS["duct_riser"], "kinds": [KINDS["duct_riser"], KINDS["sprinkler_riser"]], "what": "Ducts and sprinkler pipes that go up and down", "levels": [], "why": risers})
+    return out
+
+
+_SHEET = re.compile(r"\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?(?![\d-])")
+_NO_HEIGHT = re.compile(r"no height was read on the drawings for the .+? and the level above it")
+_NO_PLACE = re.compile(r"^(?:the sheet does not register to the base plan|this sheet's plan does not line up with the base plan).*$", re.S)
+NO_PLACE = "the plan of this floor could not be lined up with the plans of the other floors"
+NO_SHEET = {PIPE: "no plumbing drawing that was read names this floor", SPRINKLER: "no sprinkler drawing that was read names this floor",
+            DUCT: "no mechanical drawing that was read names this floor"}
+
+
+def _height_of(level: str) -> Tuple[int, int, str]:
+    """Floors from the bottom up."""
+    n = re.fullmatch(r"FLOOR_(\d+)", level)
+    return (1, int(n.group(1)), "") if n else (0 if level in ("BELOW_SLAB", "CELLAR", "BASEMENT") else 2, 0, level)
+
+
+def _and(names: Sequence[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
+
+
+def _one(names: Sequence[str]) -> str:
+    """"Sideways pipes, sprinkler lines and ducts"."""
+    return _and([n if not i else n[0].lower() + n[1:] for i, n in enumerate(names)])
+
+
+# ── ducts and sprinkler pipes that go up and down: from the kept sleeve drawing ─────────────────────────────────────────────
+
+#: raised when `risers_of` gives something else: rows made by another are made again
+RISERS_VERSION = 1
+#: electric is only drawn from an electrical drawing
+NO_ELECTRIC = "no electrical drawing was read for these plans"
+#: why none is drawn
+RISERS_COMING = "the app is placing them now; open this page again in a minute"
+RISERS_FAILED = "the app could not place them from these drawings"
+RISERS_NONE = "these drawings have no sleeve drawing yet, and that is where the app reads them"
+#: within this (feet) the hole in the slab under a floor and the one over it are one duct or pipe
+SAME_RISER_FT = 0.5
+
+
+def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
+    """What the model needs of the floors of a sleeve drawing (lib.plan_sleeve_store.floors), kept small: for each slab the ducts, sprinkler and standpipes the
+    drawings prove to pass it, and what each plumbing pipe that passes it carries, with its size where one is printed."""
+    out = []
+    for d in docs:
+        fr = d.get("frame") or {}
+        if not fr.get("a_page_id"):
+            continue
+        ducts = [{"id": x["id"], "what": x["kind"], "service": x["service"], "tag": x.get("tag"), "at": x["at_pt"], "outline": x.get("outline_pt") if x.get("shape") != "round" else None,
+                  "in": (x.get("size") or {}).get("in") if (x.get("size") or {}).get("status") == "printed" else None,
+                  "size": (x.get("size") or {}).get("text") if (x.get("size") or {}).get("status") == "printed" else None, "sheet": (x.get("source") or {}).get("sheet")}
+                 for x in d.get("ducts") or () if x.get("at_pt")]
+        pipes = [{"at": x["at_pt"], "service": x["service"], "basis": x.get("service_basis"), "size": x["pipe_size"]["text"] if (x.get("pipe_size") or {}).get("status") == "printed" else None}
+                 for x in d.get("sleeves") or () if x.get("at_pt") and x.get("service") in SYSTEMS]
+        out.append({"floor": str(d["floor"]["key"]), "page_id": str(fr["a_page_id"]), "sheet": fr.get("a_sheet"), "ducts": ducts, "pipes": pipes})
+    return out
+
+
+def level_token(floor: str) -> str:
+    """The model's word for a floor of the sleeve drawing: 7 -> FLOOR_7, roof -> ROOF."""
+    return f"FLOOR_{int(floor)}" if floor.isdigit() else floor.strip().upper().replace(" ", "_").replace("-", "_")
+
+
+def settle_pipes(stacks: Sequence[dict], floors: Sequence[dict], offset_of, ppf: float) -> None:
+    """A plumbing riser takes the system and the size that the sleeve drawing proves for the very same circle, where the plan alone does not give them."""
+    by: Dict[str, List[Tuple[float, float, dict]]] = defaultdict(list)
+    for f in floors:
+        off = offset_of(f["page_id"])
+        if off:
+            by[level_token(f["floor"])] += [(p["at"][0] - off[0], p["at"][1] - off[1], p) for p in f["pipes"]]
+    for e in stacks:
+        x = e["extra"]
+        if x["system"] and x["size_said"]:
+            continue
+        _k, cx, cy, r = e["shapes"][0]
+        near = [p for px, py, p in by.get(e["level"], ()) if math.dist((px, py), (cx, cy)) <= 0.34 * r + 0.3]
+        if len(near) != 1 or x["system"] and near[0]["service"] != x["system"]:
+            continue
+        p = near[0]
+        if not x["system"]:
+            x["system"], x["system_note"] = p["service"], "Told from " + str(p["basis"]) + "."
+        if p["size"] and not x["size_said"]:
+            e["size"], x["size_said"] = p["size"], True
+
+
+def riser_parts(floors: Sequence[dict], *, levels: Dict[str, dict], offset_of, refused, slab_ft: Dict[str, float], ppf: float, sheets: Dict[str, str]) -> List[dict]:
+    """The ducts, sprinkler pipes and standpipes that pass the slabs. What passes the slab over a floor is drawn on that floor: from its own slab up where the same
+    thing passes that one too, else from the ceiling, for nothing says where on the floor it begins."""
+    at: Dict[str, List[Tuple[float, float, dict, dict]]] = defaultdict(list)
+    for f in floors:
+        lvl = level_token(f["floor"])
+        off = offset_of(f["page_id"])
+        if off is None:
+            for x in f["ducts"]:
+                refused.add("duct_riser" if x["what"] == "duct" else "sprinkler_riser", x["id"], str(x["sheet"] or ""), lvl, "this sheet's plan does not line up with the base plan", "riser")
+            continue
+        at[lvl] += [(x["at"][0] - off[0], x["at"][1] - off[1], x, dict(f, off=off)) for x in f["ducts"]]
+    order = sorted(levels, key=lambda k: levels[k]["bottom"])
+    out = []
+    for lvl, items in at.items():
+        under = next((k for k in order if lvl in levels and abs(levels[k]["top"] - levels[lvl]["bottom"]) < 1e-6), None) or \
+            next((k for k in order if lvl not in levels and lvl == "ROOF" and k == order[-1]), None)
+        for x, y, d, f in items:
+            kind = "duct_riser" if d["what"] == "duct" else "sprinkler_riser"
+            if under is None:
+                refused.add(kind, d["id"], str(d["sheet"] or ""), lvl, "it comes up from a floor whose height was not read", "riser")
+                continue
+            li = levels[under]
+            low = any(q[2]["what"] == d["what"] and math.dist((q[0], q[1]), (x, y)) <= SAME_RISER_FT * ppf for q in at.get(under, ()))
+            z0, z1 = li["bottom"] if low else max(li["bottom"], HIGH.underside(li, under, slab_ft.get(under)) - HIGH.RISER_TOP_FT), li["top"]
+            system = {"sprinkler": "sprinkler", "standpipe": "standpipe", "standpipe and sprinkler": "standpipe"}.get(d["service"])
+            size = d.get("in")
+            r = (float(size[0]) if isinstance(size, (list, tuple)) else float(size) if size else None)
+            if d.get("outline") and len(d["outline"]) >= 3:
+                shape = ("prism", [(px - f["off"][0], py - f["off"][1]) for px, py in d["outline"]])
+            else:
+                shape = ("circle", x, y, (r / 24.0 if r else STANDARD_FT[SPRINKLER if kind == "sprinkler_riser" else DUCT] / 2.0) * ppf)
+            extra = {"system": system, "size_said": bool(d.get("size")), "height_said": "It goes up through the slab over this floor. " + (
+                "It is drawn from the floor under it, which it passes too." if low else "Where on this floor it begins is not printed, so only its top is drawn.")}
+            if d["service"] == "standpipe and sprinkler":
+                extra["system_note"] = "One pipe for the standpipe and the sprinklers."
+            elif system is None:
+                extra["system_note"] = "What air this duct carries is not read."
+            out.append({"kind": kind, "shapes": [shape], "z0": z0, "z1": z1, "level": under, "sheet": sheets.get(f["page_id"]) or str(f["sheet"] or ""), "status": "drawn", "height_status":
+                        "through the slab over this floor - height not confirmed", "label": KINDS[kind] + (f" {d['tag']}" if d.get("tag") else ""), "tag": d.get("tag"), "size": d.get("size"),
+                        "ppf": ppf, "rid": f"plan_sleeve_drawings:{d['id']}@{under}", "light": True, "derived": True, "read_sheet": d.get("sheet"), "extra": extra})
+    return out
