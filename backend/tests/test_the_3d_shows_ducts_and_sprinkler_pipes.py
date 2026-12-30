@@ -78,6 +78,34 @@ def test_a_duct_drawn_as_one_line_is_taken_with_the_size_lettered_along_each_str
     assert all(q["system"] is None and q["kind"] == "run" for q in got["lines"])           # no print says which air it carries
 
 
+def test_a_damper_across_a_duct_is_no_duct():
+    p = one_line()
+    want = ducts(p)["lines"]
+    for a, b in (((688, 188), (688, 212)), ((688, 212), (683, 219)), ((683, 219), (693, 219)), ((693, 219), (688, 212))):
+        p.pen(a, b)
+    p.word("8X6", 702, 205)                                # the size of the damper stands beside its bar
+    assert ducts(p)["lines"] == want
+
+
+def test_the_slashes_of_two_risers_on_a_duct_are_no_ducts():
+    p = Page()
+    for x, y in ((200, 200), (400, 300)):
+        p.box(x, y, 14, 14, cross=2)
+    way = [(207, 200), (300, 200), (300, 252), (302, 255.5), (300, 259), (300, 300), (393, 300)]
+    for a, b in zip(way, way[1:]):
+        p.pen(a, b)
+    for x, y in ((250, 194), (308, 225), (308, 280), (350, 294)):
+        p.word("6Ø", x, y)
+    for x0, x1 in ((291, 298), (302, 311)):                # the outlines on both sides, joined by a short line
+        for a, b in (((x0, 252), (x1, 252)), ((x1, 252), (x1, 259)), ((x1, 259), (x0, 259)), ((x0, 259), (x0, 252))):
+            p.pen(a, b)
+    p.pen((298, 259), (291, 252))
+    p.pen((302, 259), (311, 252))
+    p.pen((298, 255.5), (302, 255.5))
+    got = ducts(p)["lines"]
+    assert [q["size"] for q in got] == ['6"Ø'] and long(got) == pytest.approx(93 + 100 + 93, abs=3)
+
+
 def test_a_size_that_could_be_the_short_branchs_is_not_given_to_the_main():
     p = Page()
     p.box(200, 200, 14, 14, cross=2)

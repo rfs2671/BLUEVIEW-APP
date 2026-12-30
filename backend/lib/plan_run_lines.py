@@ -1122,6 +1122,16 @@ def _single(ink: Ink, ends: _Ends) -> Tuple[List[Dict[str, Any]], List[Pt]]:
     return out, lost
 
 
+def _flags(net: Net, ks: Sequence[int]) -> set:
+    """The strokes of a connected line that close a small triangle."""
+    to: Dict[int, Dict[int, int]] = defaultdict(dict)
+    for k in ks:
+        m, n = net.edges[k]["n"]
+        if m != n and math.dist(net.nodes[m], net.nodes[n]) <= FLAG_PT:
+            to[m][n] = to[n][m] = k
+    return {k for m in to for n in to[m] if m < n for x in to[m].keys() & to[n].keys() for k in (to[m][n], to[m][x], to[n][x])}
+
+
 def _floors_noted(mark: dict) -> Optional[Tuple[int, ...]]:
     """The floors a riser's note speaks of, when each line of it names some."""
     says = mark.get("says") or ()
@@ -1137,7 +1147,18 @@ def _proven_single(net: Net, ks: Sequence[int], ends: _Ends) -> Tuple[List[int],
         for x, y in ((m, n), (n, m)):
             at[y] = at.get(y) or ends.at(net.nodes[y], _unit(net.nodes[x], net.nodes[y]))
     inside = lambda k: (lambda a, b: a and b and a[1] is b[1] and a[0] != "arrow")(*(at[n] for n in net.edges[k]["n"]))        # noqa: E731
+    ks, flags = list(ks), _flags(net, ks)
+    if flags:                                              # a damper: a bar across a duct with a flag at its end
+        ks = [k for k in ks if k not in flags]
+        if sum(math.dist(*(net.nodes[n] for n in net.edges[k]["n"])) for k in ks) < DAMPER_PT:
+            return [], [], {}
     left = {k for k in ks if not inside(k) and not ends.hatch(*(net.nodes[n] for n in net.edges[k]["n"]))}        # the hatch or the slash of an outline is no duct
+    def of_symbol(k: int) -> bool:                         # a short slanted last stroke is the slash of an outline, and a tiny one a corner of it
+        p, q = (net.nodes[n] for n in net.edges[k]["n"])
+        u, L = _unit(p, q), math.dist(p, q)
+        return L < 5.0 or L <= SLASH_PT and min(abs(u[0]), abs(u[1])) > 0.35
+    deg = Counter(n for k in left for n in net.edges[k]["n"])
+    left = {k for k in left if net.edges[k].get("sizes") or sum(deg[n] == 1 for n in net.edges[k]["n"]) != 1 or not of_symbol(k)}
     while True:                                            # an end that leads nowhere, and along no size, goes
         deg = Counter(n for k in left for n in net.edges[k]["n"])
         cut = [k for k in left if not net.edges[k].get("sizes") and not net.edges[k].get("beside") and any(deg[n] == 1 and not at[n] for n in net.edges[k]["n"])]
@@ -1163,6 +1184,10 @@ def _proven_single(net: Net, ks: Sequence[int], ends: _Ends) -> Tuple[List[int],
     return sorted(left), [q[3] for kind, q in hits.values() if kind == "mark"], only
 
 
+#: the flag of a damper is no larger than this, and its bar no longer (points)
+FLAG_PT, DAMPER_PT = 16.0, 45.0
+#: the slash of the outline of a riser is no longer than this
+SLASH_PT = 20.0
 #: a duct is this wide (inches), and is drawn at its printed size within this
 DUCT_WIDE_IN, DRAWN_IN = (2.6, 60.0), 1.0
 
