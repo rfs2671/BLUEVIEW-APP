@@ -58,7 +58,7 @@ const SYSTEMS = [
   ['outside air', 'ducts', 'Outside air', ['#3F9C5A', '#A6EDB9']],
 ];
 const NOT_READ = {
-  pipes: ['Pipes, system not read', ['#74406F', '#EBCBE5']], sprinkler: ['Sprinkler, system not read', ['#F0520F', '#FF7A3D']], ducts: ['Ducts, system not read', ['#98A1A8', '#B9C4CD']],
+  pipes: ['Pipes, system not read', ['#74406F', '#EBCBE5']], sprinkler: ['Sprinkler, system not read', ['#F0520F', '#FF7A3D']], ducts: ['Ducts, system not read', ['#33475A', '#F1F5F8']],
   electric: ['Electric', ['#C2188F', '#FF7AD9']],
 };
 
@@ -101,9 +101,14 @@ export function tradesMissing(all, here, on) {
   return `No ${gone.length < 2 ? gone[0] : `${gone.slice(0, -1).join(', ')} or ${gone[gone.length - 1]}`} are drawn on this floor.`;
 }
 
-/** Said on a floor whose pipes are only those that go up, in a building that has sideways ones elsewhere: the plain floor is not a floor without pipes. */
-export const onlyUp = (kindsHere, kindsAll, on) => (kindsAll.includes('pipe run') && kindsHere.includes('plumbing stack') && !kindsHere.includes('pipe run') && (!on || on.has('pipes'))
-  ? 'Only the pipes that go up through the floors are drawn here. The ones that run sideways could not be read on this floor.' : '');
+/** Said on a floor where a trade has only its lines that go up: without the words the sideways ones look as if there were none. */
+export function onlyUp(kindsHere, on) {
+  const has = (k) => kindsHere.includes(k);
+  const some = [['pipes', 'plumbing stack', 'pipe run'], ['sprinkler', 'sprinkler riser', 'sprinkler run'], ['ducts', 'duct riser', 'duct run'], ['electric', 'electric riser', 'conduit run']]
+    .filter(([k, up, run]) => has(up) && !has(run) && (!on || on.has(k))).map(([k]) => LINE[k]);
+  if (!some.length) return '';
+  return `Only the ${some.length < 2 ? some[0] : `${some.slice(0, -1).join(', ')} and ${some[some.length - 1]}`} that go up through the floors are drawn here, not the ones that run sideways.`;
+}
 
 const COMMON = { 'pipe run': 'pipe', 'plumbing stack': 'pipe', 'sprinkler run': 'sprinkler pipe', 'sprinkler riser': 'sprinkler pipe', 'duct run': 'duct', 'duct riser': 'duct', 'conduit run': 'electric pipe', 'electric riser': 'electric pipe', 'floor slab': 'floor slab', beam: 'beam', header: 'header' };
 const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);

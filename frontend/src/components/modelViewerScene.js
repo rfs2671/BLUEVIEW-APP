@@ -38,6 +38,7 @@ const NEAR = [5, 11].flatMap((d) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.co
 const MAX_PIXEL_RATIO = 1.5;         // a mid phone has 3x pixels it cannot afford to fill every frame
 const MORE_NAMES = 'Zoom in for more names.'; const NO_ROOM = 'Some names do not fit.'; const NO_FLOOR_ROOM = 'Some floor names do not fit.';
 const LOW_FT = 2.6;                  // how high the room walls stand while pipes, sprinkler or ducts are on: a ground for them, not a cover
+const SMALL_DUCT_FT = 1;             // a duct slimmer than this is drawn at least as wide as a pipe
 const FLAT_FT = 0.1;                 // the rooms put out: only their lines are left, on the floor
 const SLIM_GAP = 27;                 // how far apart short floor names stand
 const FONT = '700 16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
@@ -127,9 +128,10 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (!rich || !RUNS.has(pt.trade)) continue;
     pt.sys = systemOf(pt.legendKind, pt.extras.system).key;
     pt.rises = !/ run$/.test(pt.legendKind);
-    if (pt.trade !== 'ducts') {
+    const [w, h, d] = ['x', 'y', 'z'].map((k) => pt.box.max[k] - pt.box.min[k]);
+    // A duct is as wide as it is; a small round one (a bathroom's five inches) would be lost on a whole floor, so it is held as wide as a pipe is.
+    if (pt.trade !== 'ducts' || (pt.rises ? Math.min(w, d) : h) < SMALL_DUCT_FT) {
       // the line's own half thickness: up and down for one that lies, the slimmer side for one that stands
-      const [w, h, d] = ['x', 'y', 'z'].map((k) => pt.box.max[k] - pt.box.min[k]);
       pt.thin = Math.min(255, Math.max(1, Math.round((pt.rises ? Math.min(w, d) : Math.min(h, Math.max(w, d))) * 48)));
     }
   }

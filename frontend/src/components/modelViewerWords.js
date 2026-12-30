@@ -255,27 +255,23 @@ export function missingLevelRows(missing) {
  * What is left out floor by floor, of one trade and for one reason, is one line that names the floors and the drawings.
  */
 const SHEET = /\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?\b/g;
-/** "on the 2nd floor, the 3rd floor and the roof"; what lies under the building last. */
-const onFloors = (levels) => {
-  const up = [...new Set(levels)].filter((l) => l !== 'BELOW_SLAB').map((l) => `the ${/^\d/.test(floorName(l)) ? floorName(l) : floorName(l).toLowerCase()}`);
-  const low = levels.includes('BELOW_SLAB') ? ['under the lowest floor'] : [];
-  return up.length ? `on ${andWords([...up, ...low])}` : low.join('');
-};
+const PLACE = / ((?:on|in|under) (?:the|floors?) .+)$/;
+/** "on the 2nd floor, the 3rd floor and the roof": the same small word is said once. */
+const places = (list) => andWords([...new Set(list)].map((p, i, a) => (i && p.split(' ')[0] === a[i - 1].split(' ')[0] ? p.replace(/^\w+ /, '') : p)));
 export function notDrawnLines(notDrawn) {
   const rows = [];
   for (const n of (Array.isArray(notDrawn) ? notDrawn : []).filter((q) => q && q.what && q.why)) {
-    const what = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
-    const levels = Array.isArray(n.levels) && / run$/.test(String(n.kind || '')) ? n.levels.map(String) : [];
-    if (!levels.length) { rows.push({ what, why, levels }); continue; }
-    const head = what.replace(/ (?:on|in|under) (?:the|floors?) .*$/, ''); const like = `${head}|${why.replace(SHEET, '#')}`;
-    const same = (why.match(SHEET) || []).length === 1 && rows.find((r) => r.like === like);
-    if (same) { same.levels.push(...levels); same.sheets.push(...why.match(SHEET)); } else rows.push({ what: head, why, levels: [...levels], like, sheets: why.match(SHEET) || [] });
+    const said = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
+    const at = / run$/.test(String(n.kind || '')) ? PLACE.exec(said) : null;
+    if (!at) { rows.push({ what: said, why, at: [], sheets: [] }); continue; }
+    const what = said.slice(0, at.index); const sheets = why.match(SHEET) || []; const like = `${what}|${why.replace(SHEET, '#')}`;
+    const same = sheets.length === 1 && rows.find((r) => r.like === like);
+    if (same) { same.at.push(at[1]); same.sheets.push(...sheets); } else rows.push({ what, why, at: [at[1]], like, sheets });
   }
   return rows.map((r) => {
-    if (/^electric$/i.test(r.what)) return `Electric: ${r.why}.`;
-    const verb = /s$/i.test(r.what) ? 'are' : 'is';
-    const why = r.sheets && r.sheets.length > 1 && r.levels.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
-    return `${r.what} ${verb} not drawn${r.levels.length ? ` ${onFloors(r.levels)}` : ''}: ${why}.`;
+    if (/^electric\b/i.test(r.what)) return `Electric: ${r.why}.`;
+    const why = r.at.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
+    return `${r.what} ${/s$/i.test(r.what) ? 'are' : 'is'} not drawn${r.at.length ? ` ${places(r.at)}` : ''}: ${why}.`;
   });
 }
 

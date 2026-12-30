@@ -28,7 +28,7 @@ ok([...T.tradeStep(new Set(all), all, { type: 'only', key: 'pipes' })].join() ==
 ok([...T.tradeStep(new Set(['pipes']), all, { type: 'step', key: 'pipes' })].join() === 'pipes', 'the last trade on show is never put out: the picture is never empty');
 
 // ── the colours ──
-const PIPES = ['cold water', 'hot water', 'hot water return', 'sanitary', 'vent', 'storm', 'gas', null]; const AIR = ['supply air', 'return air', 'exhaust air', 'outside air'];
+const PIPES = ['cold water', 'hot water', 'hot water return', 'sanitary', 'vent', 'storm', 'gas', null]; const AIR = ['supply air', 'return air', 'exhaust air', 'outside air', null];
 const rgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
 const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 const contrast = (a, b) => { const [x, y] = [lum(rgb(a)), lum(rgb(b))].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
@@ -78,13 +78,13 @@ const drain = { ...pipe, system: 'sanitary', height_said: "Drawn as high as it c
 ok(/under the slab\. The drawings don't print its height\. Falls 1\/4 in per foot toward the riser\. /.test(say({ ...drain, pitch: 0.25 })) && !/Falls/.test(say(drain)), 'a drain says how it falls when the file gives its slope, and nothing when it does not');
 ok(['1/4 in per ft', 0.25, '0.25', { in_per_ft: 0.25, from: 'x' }].every((q) => T.fallWords(q) === 'Falls 1/4 in per foot toward the riser.') && T.fallWords(0.125) === 'Falls 1/8 in per foot toward the riser.' && [0, null, '', 'level'].every((q) => T.fallWords(q) === ''), 'a slope as a number or in words reads the same; level is not a slope');
 ok(/^Electric pipe, 3rd floor\./.test(say({ ...pipe, kind: 'conduit run', system: 'electric' })) && /^Electric pipe going up/.test(say({ ...pipe, kind: 'electric riser', system: 'electric' })), 'an electric pipe by its name');
-ok(W.notDrawnLines([{ kind: 'conduit run', what: 'Electric', why: 'no electrical drawing in this set', levels: [] }])[0] === 'Electric: no electrical drawing in this set.', 'a set with no electrical drawing says so');
+ok(W.notDrawnLines([{ kind: 'conduit run', what: 'Electric lines and electric pipes that go up', why: 'no electrical drawing in this set', levels: [] }])[0] === 'Electric: no electrical drawing in this set.', 'a set with no electrical drawing says so');
 ok(T.tradesMissing(['rooms', 'pipes', 'ducts'], new Set(['rooms', 'pipes']), new Set(['pipes', 'ducts'])) === 'No ducts are drawn on this floor.' && T.tradesMissing(['pipes', 'ducts'], new Set(['pipes']), new Set(['pipes'])) === '', 'a floor with none of a trade says so, and only of a trade that is on');
-ok(/Only the pipes that go up/.test(T.onlyUp(['plumbing stack'], ['pipe run', 'plumbing stack'])) && T.onlyUp(['plumbing stack', 'pipe run'], ['pipe run']) === '' && T.onlyUp(['plumbing stack'], ['plumbing stack']) === '', 'a floor whose sideways pipes could not be read says so');
+ok(T.onlyUp(['plumbing stack', 'duct riser']) === 'Only the pipes and ducts that go up through the floors are drawn here, not the ones that run sideways.' && T.onlyUp(['plumbing stack', 'pipe run']) === '' && !/ducts/.test(T.onlyUp(['plumbing stack', 'duct riser'], new Set(['pipes']))), 'a floor with only the lines that go up says so, for the trades that are on');
 ok(G.overheadLine(['ducts']) === "Ducts are drawn as high as they can go under the slab. The drawings don't print how high they are." && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
 const why = (s) => `no pipe that runs sideways could be read on ${s}; the rest is drawn`;
-const nd = W.notDrawnLines([{ kind: 'pipe run', what: 'Sideways pipes on the 2', why: why('P-302.00'), levels: ['FLOOR_2'] }, { kind: 'pipe run', what: 'Sideways pipes on floors 5 to 6', why: why('P-305.00'), levels: ['FLOOR_5', 'FLOOR_6'] }]);
-ok(nd.length === 1 && nd[0] === `Sideways pipes are not drawn on the 2nd floor, the 5th floor and the 6th floor: ${why('P-302.00 and P-305.00')}.`, `one reason on many floors is one line: ${nd[0]}`);
+const nd = W.notDrawnLines([{ kind: 'pipe run', what: 'Sideways pipes on the 2nd floor', why: why('P-302.00') }, { kind: 'pipe run', what: 'Sideways pipes on floors 5 to 6', why: why('P-305.00') }, { kind: 'pipe run', what: 'Sideways pipes in the cellar', why: 'no height was read' }]);
+ok(nd.length === 2 && nd[0] === `Sideways pipes are not drawn on the 2nd floor and floors 5 to 6: ${why('P-302.00 and P-305.00')}.` && nd[1] === 'Sideways pipes are not drawn in the cellar: no height was read.', `one reason on many floors is one line: ${nd[0]}`);
 
 // ── one draw for all the lines of a floor, and a finger that finds only what is on show ──
 const cube = (x0, x1, y0, y1, z0, z1) => {
