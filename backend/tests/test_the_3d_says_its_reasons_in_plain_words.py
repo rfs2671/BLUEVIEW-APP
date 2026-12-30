@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from lib import plan_model3d as M, plan_model3d_plain as PLAIN, plan_empty as E
+from lib import plan_model3d as M, plan_model3d_plain as PLAIN, plan_model3d_systems as LINES, plan_empty as E
 
 LIB = Path(M.__file__).parent
 RAW = "registration not confident: margin 1.05 under 1.30 over the second peak"
@@ -242,3 +242,21 @@ def test_the_set_kept_out_for_another_version_is_named():
         said = f"S-2: the structure of the 2nd floor is not used, because {words}"
         assert PLAIN.whole(said) == said
         assert "another version of this floor" in PLAIN.plain("not placed on the architectural plan: " + words)
+
+
+@pytest.mark.parametrize("levels, said", [
+    (["BULKHEAD_TOP"], " on the top of the bulkhead"), (["ELEVATOR_BULKHEAD"], " on the elevator bulkhead"), (["LEVEL_2"], " on level 2"),
+    (["CELLAR", "ROOF"], " in the cellar and on the roof"), (["BASEMENT"], " in the basement"), (["CELLAR", "BELOW_SLAB"], " in the cellar and under the lowest slab"),
+    (["CELLAR", "FLOOR_1"], " on the 1st floor and the cellar"), (["BELOW_SLAB"], " under the lowest slab"), ([], "")])
+def test_a_floor_is_said_by_its_name_and_never_by_its_token(levels, said):
+    assert M._on_floors(levels) == said
+
+
+def test_a_sheet_of_several_plans_is_counted_once():
+    assert LINES._on_sheets([(3, "M-301.00"), (1, "M-300.00"), (3, "M-301.00")]) == ["6 on M-301.00", "1 on M-300.00"]
+
+
+def test_two_sheets_name_and_one_names():
+    end = " some, and where they pass the slab over this floor could not be proven"
+    assert PLAIN.plain("SP-3 and SP-2 names" + end) == "SP-3 and SP-2 name" + end
+    assert PLAIN.plain("SP-3 names" + end) == "SP-3 names" + end

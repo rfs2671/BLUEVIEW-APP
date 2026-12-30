@@ -137,7 +137,7 @@ def test_a_floor_that_nothing_lines_up_stands_clear_of_the_building_and_says_so(
     js, _ = M.read_glb(m["glb"])
     marked = {n["extras"]["level"] for n in js["nodes"] if (n.get("extras") or {}).get("alone")}
     assert marked == {"FLOOR_2"}
-    assert M.summary({"filed": m}, "p")["tracks"][0]["alone"] == m["alone"]
+    assert M.summary({"filed": m}, "p")["tracks"][0]["alone"] == [dict(r, plain=True) for r in m["alone"]]
     assert "FLOOR_2" not in {p["level"] for p in M.floor_plans(m, "p")}                       # its drawing is not laid under the building
 
 

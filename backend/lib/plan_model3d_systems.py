@@ -893,7 +893,7 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
             some.sort(key=lambda t: _height_of(t[1][0]))
             fl = sorted({f for _r, x in some for f in x}, key=_height_of)
             out.append({"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": "Some " + WHAT[kind].lower() + floors_said(fl), "levels": fl,
-                        "why": f"these lines could not be told apart from others: {_and([str(r['unread']) + ' on ' + str(r.get('sheet')) for r, _f in some])}"})
+                        "why": f"these lines could not be told apart from others: {_and(_on_sheets((int(r['unread']), str(r.get('sheet'))) for r, _f in some))}"})
         out += _left_beside(kind, line_rows, floors_said)
     out += _never_read(line_rows)
     for kind in (SPRINKLER, DUCT):
@@ -924,7 +924,7 @@ def _left_beside(kind: str, line_rows: Sequence[dict], floors_said) -> List[Dict
     out, beside = [], sorted((r for r in of if int(r.get("beyond") or 0) > 0 and r.get("why_none") != _ALL_BESIDE), key=lambda r: _height_of(str(r.get("level"))))
     if beside:
         fl = sorted({str(f) for r in beside for f in (r.get("levels") or [r.get("level")]) if f}, key=_height_of)
-        out.append(row("Some " + WHAT[kind].lower() + floors_said(fl), fl, f"these lines stand outside the plan of the floor on their sheet: {_and([str(r['beyond']) + ' on ' + sheet(r) for r in beside])}"))
+        out.append(row("Some " + WHAT[kind].lower() + floors_said(fl), fl, f"these lines stand outside the plan of the floor on their sheet: {_and(_on_sheets((int(r['beyond']), sheet(r)) for r in beside))}"))
     noted: Dict[Tuple[str, ...], List[str]] = defaultdict(list)
     for r in of:
         for note in r.get("notes") or ():
@@ -1011,6 +1011,14 @@ def _height_of(level: str) -> Tuple[int, int, str]:
     """Floors from the bottom up."""
     n = re.fullmatch(r"FLOOR_(\d+)", level)
     return (1, int(n.group(1)), "") if n else (0 if level in ("BELOW_SLAB", "CELLAR", "BASEMENT") else 2, 0, level)
+
+
+def _on_sheets(counted) -> List[str]:
+    """["14 on SP-200.00", "2 on SP-201.00"]: a sheet that draws several plans is said once, with the sum."""
+    by: Dict[str, int] = {}
+    for n, sheet in counted:
+        by[sheet] = by.get(sheet, 0) + n
+    return [f"{n} on {sheet}" for sheet, n in by.items()]
 
 
 def _and(names: Sequence[str]) -> str:

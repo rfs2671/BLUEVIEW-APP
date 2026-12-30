@@ -281,9 +281,13 @@ def known(why: Any) -> Optional[str]:
     return None
 
 
+#: a sentence kept from an earlier reading: "SP-003.00 and SP-002.00 names some"
+_TWO_NAMES = re.compile(r"^(\S+(?:, \S+)* and \S+) names some\b")
+
+
 def plain(why: Any) -> str:
     """A reason of the 3D as it is shown."""
-    return known(why) or PLACE
+    return _TWO_NAMES.sub(r"\1 name some", known(why) or PLACE)
 
 
 def whole(reason: Any) -> str:

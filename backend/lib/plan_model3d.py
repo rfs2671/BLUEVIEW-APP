@@ -310,6 +310,7 @@ def verified_stair_scales(stair_rows: Sequence[dict], plan_of: Callable[[dict], 
 _UNDER = (("SUB_CELLAR", r"SUB[\s-]*CELLAR", "Sub-cellar"), ("SUB_BASEMENT", r"SUB[\s-]*BASEMENT", "Sub-basement"),
           ("CELLAR", r"(?<!SUB)(?<!SUB[\s-])CELLAR", "Cellar"), ("BASEMENT", r"(?<!SUB)(?<!SUB[\s-])BASEMENT", "Basement"))
 _UNDER_LABEL = {tok: label for tok, _rx, label in _UNDER}
+_TOP_LABEL = {"BULKHEAD_TOP": "Top of the bulkhead"}
 
 
 def _under_name(text: Any) -> Optional[str]:
@@ -328,7 +329,8 @@ def level_words(level: Any) -> str:
     from lib.plans.level_suggestion import LABELS
     if re.fullmatch(r"LEVEL_\d+", str(level)):
         return f"Level {str(level)[6:]}"
-    return _UNDER_LABEL.get(str(level)) or level_label(level) or LABELS.get(level, str(level))
+    said = _UNDER_LABEL.get(str(level)) or _TOP_LABEL.get(str(level)) or level_label(level) or LABELS.get(level) or str(level)
+    return said.replace("_", " ").capitalize() if said == str(level) else said
 
 
 def resolve_levels(level_record: Optional[dict]) -> Dict[str, Any]:
@@ -2097,8 +2099,12 @@ def _on_floors(levels: Sequence[str]) -> str:
     under = " under the lowest slab" if "BELOW_SLAB" in levels else ""
     numbered = sorted((x for x in levels if re.fullmatch(r"FLOOR_\d+", x)), key=lambda x: int(x[6:]))
     said = (["the " + level_words(numbered[0]).lower()] if len(numbered) == 1 else [floors_phrase([{"level_token": x} for x in numbered])] if numbered else []) \
-        + ["the " + level_words(x).lower() for x in sorted(levels, key=_level_key) if x not in numbered and x != "BELOW_SLAB"]
-    return (("" if said[0] == "the cellar" else " on") + (" in " if said[0] == "the cellar" else " ") + _names(said) if said else "") + (" and" if said and under else "") + under
+        + [("" if x.startswith("LEVEL_") else "the ") + level_words(x).lower() for x in sorted(levels, key=_level_key) if x not in numbered and x != "BELOW_SLAB"]
+    under_ground = [x.endswith(("cellar", "basement")) for x in said]
+    if said and under_ground[0] and False in under_ground:                         # "in the cellar and on the roof"
+        i = under_ground.index(False)
+        said = [*said[:i], "on " + said[i], *said[i + 1:]]
+    return ((" in " if under_ground[0] else " on ") + _names(said) if said else "") + (" and" if said and under else "") + under
 
 
 def _floor_words(level: str) -> str:
