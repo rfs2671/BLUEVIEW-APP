@@ -1858,7 +1858,7 @@ TWICE_IN = 3.0
 ELECTRIC_WHY = "the app does not read electrical plans yet"         # as lib.plan_electric_sheets.NOT_YET says it
 MAYBE_WHY = "it may show electric, and the app does not read electrical plans yet"
 LIGHTING_WHY = "this is a lighting plan: it shows lights and switches, not where the electric runs"
-NO_PLUMBING_WHY = "these lines are read together with the plumbing plans, and this set has none"
+NOT_READ_WHY = "its lines could not be read"
 
 
 def of_sheet(page: Any, pg: Any, mechanical: bool, marks: Sequence[dict], k: Optional[float]) -> Dict[str, Any]:
@@ -2119,7 +2119,7 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
 
 def unread(track: str, sheets: Sequence[dict]) -> List[Dict[str, Any]]:
     """The rows of sheets whose lines could not be kept this time."""
-    return [dict(_row(track, sh, sh["floors"], None, sh["trade"]), why_none="its lines could not be read", not_read=True) for sh in sheets]
+    return [dict(_row(track, sh, sh["floors"], None, sh["trade"]), why_none=NOT_READ_WHY, not_read=True) for sh in sheets]
 
 
 def proven(title: Any) -> bool:
@@ -2289,8 +2289,8 @@ def _once(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
 
 
 def other_rows(by_track: Sequence[Tuple[str, Sequence[dict]]], have: Sequence[dict]) -> List[Dict[str, Any]]:
-    """The rows of the sheets nothing is read from: each electrical and lighting plan, and the mechanical and sprinkler plans of a set without plumbing
-    plans."""
+    """The rows of the sheets nothing is read from: each electrical and lighting plan, and the mechanical and sprinkler plans of a set of which no row came back:
+    none is left out without a word, and what an earlier reading kept of them stays (`kept`)."""
     from lib import plan_sleeve_ducts as DU
     out = []
     read = {r["track"] for r in have}
@@ -2302,7 +2302,7 @@ def other_rows(by_track: Sequence[Tuple[str, Sequence[dict]]], have: Sequence[di
         if track not in read:
             for s in DU.trade_sheets(pages):
                 sh = {"sheet": s["sheet"], "title": s["title"], "file_name": s["ref"].get("file_name"), "page_id": s["page_id"]}
-                out.append(dict(_row(track, sh, s["floors"], None, s["trade"]), why_none=NO_PLUMBING_WHY))
+                out.append(dict(_row(track, sh, s["floors"], None, s["trade"]), why_none=NOT_READ_WHY, not_read=True))
     return out
 
 

@@ -37,6 +37,8 @@ class Plans:
 
     def __init__(self, held: Dict[str, Any], S: Any, pages: Sequence[dict], open_page: Callable[[dict], Any]):
         self.S, self.scales, self.open_page = S, held.get("scales") or {}, open_page
+        #: {page: why the scale it prints is not to be believed}: other sheets that lie on it line for line say otherwise
+        self.no_scale = {str(k): v["text"] for k, v in (held.get("scale_notes") or {}).items() if v.get("ok") is False}
         self.refs = {str(p.get("page_id")): p for p in pages}
         self._pages = pages
         self._whole: Optional[List[dict]] = None
@@ -139,17 +141,18 @@ class Plans:
                     sheet = _within(PL.with_lines(sheet, pg), page if box else None)
                 except PL.TooMuch as e:
                     return {"why": f"the architect's sheet of this floor: {e}"}
-            return {"sheet": sheet, "words": [tuple(w[:3]) for w in page.words], "box": box, "others": others, "title": title, "ppi": self._scale(pid, page), "printed": P._all_scales(page), "why": None}
+            return {"sheet": sheet, "words": [tuple(w[:3]) for w in page.words], "box": box, "others": others, "title": title, **self._scale(pid, page), "printed": P._all_scales(page), "why": None}
         finally:
             pg.close()
 
-    def _scale(self, pid: str, page: Any) -> Optional[float]:
-        """Points per real inch: what the reading holds for the page, else what the plan's own dimensions prove, else the one scale it prints."""
+    def _scale(self, pid: str, page: Any) -> Dict[str, Any]:
+        """{"ppi": points per real inch, "only_printed"}: what the reading holds for the page, else what the plan's own dimensions prove, else the one scale it
+        prints, which the sheet that is laid on it must not contradict (`_laid`)."""
         if self.scales.get(pid):
-            return float(self.scales[pid])
+            return {"ppi": float(self.scales[pid]), "only_printed": False}
         from lib import plan_align as AL, plan_sleeve_places as P
         got = AL.one_plan_scale(page)
-        return float(got[0]) if got else P._one_scale(page)
+        return {"ppi": float(got[0]), "only_printed": False} if got else {"ppi": P._one_scale(page), "only_printed": True}
 
 
 def of_sheet(row: Dict[str, Any], plans: Plans) -> Optional[Dict[str, Any]]:
@@ -244,6 +247,12 @@ def _laid(page: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans
             mine, words = load_sheet(page), [tuple(w[:3]) for w in page.words]
         reg = out["regs"][pid] = DU.line_up((a["sheet"], a["words"]), mine, words, page, lambda: plans.open(pid, a["box"], a["others"]), a["ppi"])
         ppi = a["ppi"]
+        if reg.get("usable") and a["only_printed"]:                      # as the sleeve pages hold a printed scale against what lies on the plan
+            own = P._one_scale(page)
+            if plans.no_scale.get(pid):
+                reg.update(usable=False, refused=plans.no_scale[pid])
+            elif ppi and own and abs(own * scale_of(reg) - ppi) > P.SCALE_OFF * ppi:
+                reg.update(usable=False, refused="the scale printed on this sheet and the one printed on the architect's plan contradict each other, and nothing on them proves which is right")
         if reg.get("usable") and not ppi:                                # the scale both plans print, as the sleeve pages take it
             found: Dict[str, float] = {}
             P._by_lineup(found, P._all_scales(page), [(pid, reg)], {pid: a["printed"]})

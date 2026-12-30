@@ -68,42 +68,77 @@ def unpack(b: bytes) -> Any:
 
 def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], structure: Sequence[dict], sleeve_read: Optional[dict]) -> Dict[str, Any]:
     """What the reading hands over: {"tracks": [{track, plumbing, structure, holes}], "pages"}. The rows of the job's own sleeve sheets go
-    into `holes` and nowhere else; not even a scale read beside them is handed on."""
+    into `holes` and nowhere else; not even a scale read beside them is handed on. `lines_only`: the sets without plumbing that have a mechanical or a
+    sprinkler plan. Nothing of them is drawn or asked on the sleeve screen: they are read for the 3D view's ducts and sprinkler pipes alone."""
     from lib.plan_sleeve_places import of_a_sleeve_sheet
     from lib import plan_floor_names as FN
     from lib.plan_floors_by_the_set import spelled_for
-    out, spelled = [], spelled_for(by_track)
+    from lib import plan_sheet_kind as K, plan_sleeve_ducts as DU
+    out, lines_only, spelled = [], [], spelled_for(by_track)
     for track, pages in by_track:
         plumbing = [r for r in stacks if (r.get("track") or "filed") == track and not of_a_sleeve_sheet(r)]
-        if not plumbing:
+        # the stack step writes one row of the whole job, or of its failure, whether or not there is a pipe (lib.plan_stacks.crosscheck_row, unavailable)
+        if all(r.get("record_type") in ("stack_crosscheck", "stack_pass") for r in plumbing) and not any(K.is_discipline(p, "P") for p in pages):
+            plumbing = []
+        if not plumbing and not DU.trade_sheets(spelled[track]):
             continue
         framing = [r for r in structure if (r.get("track") or "filed") == track]
         used = {str(p.get("page_id")) for p in pages} | {str(r.get("plumbing_page_id")) for r in plumbing} | {str((r.get("s_sheet") or {}).get("page_id")) for r in framing}
         # another set's sheet is titled as this set names its floors, and what each floor's sheets print goes along with it
-        out.append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": framing,
+        (out if plumbing else lines_only).append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": framing,
                     "titles": {str(p.get("page_id")): p.get("sheet_title") for p in spelled[track]}, "floor_names": FN.of_pages(p for p in spelled[track] if str(p.get("page_id")) in used),
                     "holes": [r for r in (sleeve_read or {}).get("sleeves") or () if (r.get("track") or "filed") == track]})
-    return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps]}
+    return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps], **({"lines_only": lines_only} if lines_only else {})}
+
+
+def _read_set(t: Dict[str, Any], job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -> Tuple[Dict[str, Any], List[dict]]:
+    """What is read of one set's sheets, and the set's own pages."""
+    from lib import plan_sleeve_ducts as DU, plan_sleeve_places as P
+    mine = set(t.get("page_ids") or (str(p.get("page_id")) for p in job["pages"]))            # another set's grid sheet or mechanical plan is not this set's
+    named = t.get("titles") or {}
+    pages = [dict(p, sheet_title=named[str(p.get("page_id"))]) if named.get(str(p.get("page_id")), p.get("sheet_title")) != p.get("sheet_title") else p for p in job["pages"]]
+    got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=pages, open_page=open_page, progress=progress, mine=mine)
+    got["shifts"] = [[a, b, v] for (a, b), v in got["shifts"].items()]
+    held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
+    if t.get("floor_names"):
+        held["floor_names"] = t["floor_names"]
+    own = [p for p in pages if str(p.get("page_id")) in mine]
+    held["trades"] = DU.read_sheets(held, own, open_page, progress)
+    return held, own
+
+
+def _nothing_read(t: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
+    """What `sideways` is given of a set of `lines_only` until it is read, and when it cannot be: each of its sheets says that it was not."""
+    from lib import plan_sleeve_ducts as DU
+    named, mine = t["titles"], set(t["page_ids"])
+    own = [dict(p, sheet_title=named.get(str(p.get("page_id")))) for p in job["pages"] if str(p.get("page_id")) in mine]
+    sheets = [{**{k: s[k] for k in ("page_id", "sheet", "title", "trade", "floors")}, "regs": {}, "marks": [], "lost": [], "boxes": [], "rings": [], "joined": [], "plans": [],
+               "why_not": "the sheet could not be read", "file_name": s["ref"].get("file_name"), "page_number": s["ref"].get("page_number")} for s in DU.trade_sheets(own)]
+    return {"track": t["track"], "held": {"plumbing": [], "structure": [], "scales": {}, "trades": {"sheets": sheets}}, "pages": own}
+
+
+def _without_plumbing(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> List[dict]:
+    """The sets of `lines_only`, for `sideways`: read as any set is, so a plan's scale and its place on the architect's plan are proven as they are beside the pipes."""
+    out = []
+    for t in job.get("lines_only") or ():
+        try:
+            held, own = _read_set(t, job, open_page)
+            out.append({"track": t["track"], "held": held, "pages": own})
+        except Exception as e:
+            logger.exception("the mechanical and sprinkler plans of %s were not read: %r", t["track"], e)
+            out.append(_nothing_read(t, job))
+    return out
 
 
 def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, after: Optional[List[dict]] = None) -> List[Dict[str, Any]]:
     """The documents of one reading: for each set an input, its underlays, and the job's own sleeve sheet when there is one.
 
     `after` is filled with what `sideways` reads the ducts and sprinkler pipes of the 3D view from, once these documents are made: [{"track", "held", "pages"}]."""
-    from lib import plan_electric_sheets as ES, plan_sleeve_added as AD, plan_sleeve_ducts as DU, plan_sleeve_places as P, plan_sleeve_under as U
+    from lib import plan_electric_sheets as ES, plan_sleeve_added as AD, plan_sleeve_under as U
     refs = {str(p.get("page_id")): p for p in job["pages"]}
     out: List[Dict[str, Any]] = []
     for t in job["tracks"]:
-        mine = set(t.get("page_ids") or refs)            # another set's grid sheet or mechanical plan is not this set's
-        named = t.get("titles") or {}
-        pages = [dict(p, sheet_title=named[str(p.get("page_id"))]) if named.get(str(p.get("page_id")), p.get("sheet_title")) != p.get("sheet_title") else p for p in job["pages"]]
-        got = P.read_sheets(plumbing=t["plumbing"], structure=t["structure"], scales={}, pages=pages, open_page=open_page, progress=progress, mine=mine)
-        got["shifts"] = [[a, b, v] for (a, b), v in got["shifts"].items()]
-        held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
-        if t.get("floor_names"):
-            held["floor_names"] = t["floor_names"]
-        own = [p for p in pages if str(p.get("page_id")) in mine]
-        held["trades"] = DU.read_sheets(held, own, open_page, progress)
+        held, own = _read_set(t, job, open_page, progress)
         if after is not None:
             after.append({"track": t["track"], "held": dict(held), "pages": own})
         docs = floors(held)
@@ -272,11 +307,24 @@ def _in_process(job_file: str) -> Dict[str, Any]:
     after: List[dict] = []
     docs = read(held["job"], open_page, after=after)
     try:
-        with open(_after_file(job_file), "wb") as fh:
-            pickle.dump(after, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        _lay_after(job_file, after + [_nothing_read(t, held["job"]) for t in held["job"].get("lines_only") or ()])
     except Exception as e:
         logger.warning("the ducts and sprinkler pipes will not be read: %r", e)
     return {"docs": docs, "opened": sorted(opened), "unfetched": sorted(unfetched)}
+
+
+def _lay_after(job_file: str, after: List[dict]) -> None:
+    with open(_after_file(job_file) + ".tmp", "wb") as fh:
+        pickle.dump(after, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(_after_file(job_file) + ".tmp", _after_file(job_file))
+
+
+def _without_plumbing_in_process(job_file: str) -> Dict[str, Any]:
+    """IN THE PROCESS, once the documents of the sleeve drawing are with the server: the sets of `lines_only` read, and laid beside the others."""
+    held, open_page, opened, unfetched = _opener(job_file)
+    more = _without_plumbing(held["job"], open_page)
+    _lay_after(job_file, _after(job_file)[:-len(more)] + more)
+    return {"opened": sorted(opened), "unfetched": sorted(unfetched)}
 
 
 def _after(job_file: str) -> List[dict]:
@@ -314,10 +362,25 @@ async def _heard(work, folder: str, saw: Optional[Callable[[dict], None]], told:
             work.cancel()
 
 
+async def _sets_without_plumbing(job_file: str, folder: str, pools: List[Any], new_pool: Callable, stop: Callable, saw) -> Dict[str, Any]:
+    """`_without_plumbing_in_process` for as long as LINES_S. Never raises: when it does not finish, the sheets of those sets say that they were not read."""
+    from lib import plan_clash_run as R
+    try:
+        told = len(await asyncio.to_thread(R._told, folder))
+        return await _heard(asyncio.get_running_loop().run_in_executor(pools[-1], _without_plumbing_in_process, job_file), folder, saw, told, LINES_S)
+    except Exception as e:
+        logger.warning("the plans of a set without plumbing were not read: %r", e)
+        try:
+            await stop(pools.pop())
+        finally:
+            pools.append(new_pool())
+        return {}
+
+
 async def _lines_after(job_file: str, folder: str, pools: List[Any], new_pool: Callable, stop: Callable, saw) -> Dict[str, Any]:
     """`_lines_in_process` for as long as LINES_S. A process that hangs at a sheet, or dies at one, is stopped; a new one goes on with the sheet after it.
     `pools`: the pool in use, the last of them. Never raises: rows that say they were not read stand for what was not."""
-    from lib import plan_clash_run as R, plan_run_lines as RL
+    from lib import plan_clash_run as R
     kept, end = _Kept(os.path.dirname(job_file)), time.monotonic() + LINES_S
     try:
         while True:
@@ -339,7 +402,7 @@ async def _lines_after(job_file: str, folder: str, pools: List[Any], new_pool: C
             after = await asyncio.to_thread(_after, job_file)
         except Exception:
             after = []
-        return {"lines": [r for s in after for r in RL.unread(s["track"], s["held"]["trades"]["sheets"])], "lines_failed": True}
+        return {"lines": _all_unread(after), "lines_failed": True}
 
 
 async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, look: Callable[[dict], Any],
@@ -352,10 +415,27 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
     drawing is read (the progress bar).
 
     The ducts and sprinkler pipes of the 3D view ("lines") are read after the documents are made and are here: no sheet, however dense, and no failure of theirs
-    costs the sleeve drawing anything. "lines_failed": they could not be read at all."""
-    from lib import plan_clash_run as R, plan_set_health as H, work_memory
-    if not job["tracks"]:
+    costs the sleeve drawing anything. "lines_failed": they could not be read at all.
+
+    A job with no plumbing in any set has no sleeve drawing, and so none that failed: whatever happens, only its lines are not read."""
+    if job["tracks"]:
+        return await _make(job, open_page, folder, look, make_pool, saw)
+    if not job.get("lines_only"):
         return {"docs": [], "lines": []}
+    try:
+        return await _make(job, open_page, folder, look, make_pool, saw)
+    except Exception as e:
+        logger.exception("the ducts and sprinkler pipes were not read: %r", e)
+        return {"docs": [], "lines": _all_unread([_nothing_read(t, job) for t in job["lines_only"]]), "lines_failed": True}
+
+
+def _all_unread(after: Sequence[dict]) -> List[dict]:
+    from lib import plan_run_lines as RL
+    return [r for s in after for r in RL.unread(s["track"], s["held"]["trades"]["sheets"])]
+
+
+async def _make(job, open_page, folder, look, make_pool, saw) -> Dict[str, Any]:
+    from lib import plan_clash_run as R, plan_set_health as H, work_memory
     job_file = None
     if H.room_for_a_reader():
         try:
@@ -366,6 +446,7 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
         after: List[dict] = []
         docs = await asyncio.to_thread(read, job, R.seen_by(open_page, saw), None, after)
         try:
+            after += await asyncio.to_thread(_without_plumbing, job, R.seen_by(open_page, saw)) if job.get("lines_only") else []
             return {"docs": docs, "lines": await asyncio.to_thread(sideways, after, R.seen_by(open_page, saw), LINES_S)}
         except Exception as e:
             logger.exception("the ducts and sprinkler pipes were not read: %r", e)
@@ -376,9 +457,11 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
         work_memory.promise("sleeves", H._WORKER_BUDGET_BYTES)
         pools.append(new_pool())
         out = await R.followed(asyncio.get_running_loop().run_in_executor(pools[-1], _in_process, job_file), CEILING_S, folder, saw)
-        more = await _lines_after(job_file, folder, pools, new_pool, lambda p: asyncio.to_thread(H._stop_pool, p, False), saw)
+        stop = lambda p: asyncio.to_thread(H._stop_pool, p, False)                                                # noqa: E731
+        also = await _sets_without_plumbing(job_file, folder, pools, new_pool, stop, saw) if job.get("lines_only") else {}
+        more = await _lines_after(job_file, folder, pools, new_pool, stop, saw)
         fine = not more.get("lines_failed")
-        return {**out, **more, **{k: sorted({*out.get(k, ()), *more.get(k, ())}) for k in ("opened", "unfetched")}}
+        return {**out, **more, **{k: sorted({*out.get(k, ()), *also.get(k, ()), *more.get(k, ())}) for k in ("opened", "unfetched")}}
     except asyncio.TimeoutError:
         raise RuntimeError("the sleeve drawing did not finish in the time it is given")
     finally:
