@@ -26,6 +26,34 @@ class _Refused:
         self.items.append(a)
 
 
+class AWallThatCanBeOneOrTwoStandsWhereItIsDrawn(unittest.TestCase):
+    """The wall reading holds the feet of a wall drawn as two pairs of lines when nothing says if it is one wall or two. Its feet are in no count, and
+    the wall is on the plan all the same: without it a floor has no outer wall there, and its slab ends short."""
+
+    def model(self, *places, thick="0'-10\""):
+        def mutate(W, S, K, A):
+            gone = next(r for r in W if r["payload"]["floor"] == "FLOOR_3" and r["payload"]["rect"][1] == 730)
+            W.remove(gone)
+            W.append({**gone, "status": "refused", "payload": {
+                "kind": "not_measured", "what": "one wall or two", "track": "filed", "floor": "FLOOR_3", "scale_text": T.SCALE, "lf": 60.0, "n": 1,
+                "places": [list(q) for q in places], "why": f"two pairs of lines side by side, 0'-3\" and 0'-7\" thick with 0'-0\" between them: one wall {thick} thick "
+                "drawn with its layers, or two walls against each other. No wall-type tag on it says which, so its feet are in no figure"}})
+        m = T.build(mutate=mutate)
+        return [e for e in m["elements"] if e["kind"] == "wall" and e["level"] == "FLOOR_3"], m
+
+    def test_it_is_drawn_once_for_each_place_and_says_what_is_open(self):
+        walls, _m = self.model((100, 730, 600, 745), (700, 730, 1180, 745))
+        self.assertEqual(len(walls), 4)
+        self.assertEqual(sum(e["wall_type"] is None for e in walls), 3)
+        self.assertEqual(len({e["id"] for e in walls}), 4)
+
+    def test_the_box_round_a_wall_at_an_angle_is_no_wall(self):
+        self.assertEqual(len(self.model((100, 500, 600, 745))[0]), 2)
+
+    def test_nothing_is_drawn_when_its_thickness_is_not_told(self):
+        self.assertEqual(len(self.model((100, 730, 600, 745), thick="as")[0]), 2)
+
+
 class ARiserStandsOnTheFloorUnderItsSlab(unittest.TestCase):
     """The roof is over the building's top floor, not over the highest floor whose height happens to be read."""
 

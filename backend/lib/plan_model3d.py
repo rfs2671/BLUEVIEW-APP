@@ -1190,7 +1190,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # proves keeps its own status ("unproven"): it is on the drawing, only its LENGTH is not confirmed, and it is
     # drawn in its own material and says so. A window band keeps "window". A wall drawn off the axes is drawn as
     # its own rotated shape (never the box round it). Nothing here is a quantity: no takeoff reads this file.
-    walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"]
+    walls = [r for r in wall_rows if (r.get("payload") or {}).get("kind") == "wall"] + one_or_two(wall_rows)
     # ITS TYPE IS WORKED OUT IN ONE PLACE (2026-12-24, lib.plan_wall_type): the model states what the takeoff states, and a
     # wall whose question is open says so
     from lib import plan_wall_type
@@ -1393,6 +1393,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             extra["read_text"] = extra["type_note"]
         elif said.by_answer:
             extra["type_note"] = extra["read_text"] = said.by_answer
+        elif p.get("one_or_two"):
+            extra["type_note"] = extra["read_text"] = "the plan does not say if this is one wall or two side by side, so its feet are not counted"
         if p.get("confirmed_by"):
             extra["read_text"] = f"wall confirmed by {p['confirmed_by']} from the drawing"
         if is_col:
@@ -3113,6 +3115,29 @@ def _clip(poly: Sequence[Tuple[float, float]], k: int, at: float, above: bool) -
 
 def _span(poly, k):
     return (min(q[k] for q in poly), max(q[k] for q in poly)) if poly else (0.0, 0.0)
+
+
+#: how the wall reading words the thickness of a wall it cannot tell from two (plan_walls.OneOrTwo)
+_ONE_WALL = re.compile(r"one wall (\d+)'-(\d+)\" thick")
+
+
+def one_or_two(wall_rows: Sequence[dict]) -> List[dict]:
+    """The walls whose feet are in no figure because the drawing does not say if each is one wall or two against each other, as walls to
+    draw: they stand where they are drawn all the same (as plan_structural.bodies_of takes them). A place that is not as thick as the
+    reading says the wall is (one drawn at an angle: only the box round it is stored) is not where the wall stands, and is left out."""
+    out = []
+    for r in wall_rows:
+        p = r.get("payload") or {}
+        m = _ONE_WALL.search(str(p.get("why") or "")) if p.get("kind") == "not_measured" and p.get("what") == "one wall or two" else None
+        ppf = points_per_foot(p.get("scale_text"))
+        if not m or not ppf:
+            continue
+        thick = (int(m.group(1)) + int(m.group(2)) / 12.0) * ppf
+        at = [q for q in p.get("places") or () if len(q) == 4 and abs(min(q[2] - q[0], q[3] - q[1]) - thick) <= ppf / 12.0]
+        for n, q in enumerate(at):
+            out.append(dict(r, _id=f"{r.get('_id')}:{n}", status="untyped", payload={**{k: v for k, v in p.items() if k not in ("places", "what", "lf", "n")},
+                            "kind": "wall", "rect": list(q), "pieces": [list(q)], "one_or_two": True}))
+    return out
 
 
 def _uncovered(poly: List[Tuple[float, float]], strong: Sequence[Tuple[float, float]], skin: float) -> Optional[List[List[Tuple[float, float]]]]:
