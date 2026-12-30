@@ -732,8 +732,9 @@ def _kinds(symbols: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
 
 
 def _crowded(ink: Ink, s: Dict[str, Any]) -> bool:
-    """Another round thing stands right beside it: a valve or a meter in a row of fittings, not a head."""
-    return any(c["r"] >= 0.5 * s["r"] and 0.6 * s["r"] < math.dist((s["x"], s["y"]), (c["x"], c["y"])) <= 3.3 * s["r"] for c in ink.pg.rings if not c.get("open"))
+    """Another round thing stands right beside it, or two larger ones near it: a valve or a meter in a row of fittings, not a head."""
+    near = [(math.dist((s["x"], s["y"]), (c["x"], c["y"])) / s["r"], c["r"] / s["r"]) for c in ink.pg.rings if not c.get("open") and abs(c["x"] - s["x"]) <= 6 * s["r"] and abs(c["y"] - s["y"]) <= 6 * s["r"]]
+    return any(r >= 0.5 and 0.6 < d <= 3.3 for d, r in near) or sum(r >= 1.2 and 0.6 < d <= 6.0 for d, r in near) > 1
 
 
 def _lettered(ink: Ink, s: Dict[str, Any]) -> bool:
@@ -1472,7 +1473,7 @@ def _ducts(page: Any, marks: Sequence[dict], k: Optional[float], ink: Optional[I
     got, lost, shown, order = _double(ink, ends, k, mains)
     one = _single(ink, ends) if shown < 2 else None
     if one and got:                                        # the two sides of a duct drawn with its width are no two ducts
-        side = _Grid([((a[0] - n[1] * o, a[1] + n[0] * o), (b[0] - n[1] * o, b[1] + n[0] * o)) for q in got if q["hits"] and q["width_pt"] for a, b in zip(q["pts"], q["pts"][1:])
+        side = _Grid([((a[0] - n[1] * o, a[1] + n[0] * o), (b[0] - n[1] * o, b[1] + n[0] * o)) for q in got if q["hits"] and q["size"] and q["width_pt"] for a, b in zip(q["pts"], q["pts"][1:])
                       for n in (_unit(a, b),) for o in (q["width_pt"] / 2, -q["width_pt"] / 2)])
         bad = {q["duct"] for q in one[0] if any(_lies_on(e, side, 1.0) for e in zip(q["pts"], q["pts"][1:]))}
         one = [q for q in one[0] if q["duct"] not in bad], one[1]

@@ -354,6 +354,27 @@ def test_a_sprinkler_pipe_runs_to_its_heads_and_carries_the_size_printed_along_i
     assert all(q["size"] is None for q in got["lines"] if abs(q["pts"][0][0] - 700) < 1 and abs(q["pts"][-1][0] - 700) < 1)       # none is printed there
 
 
+def test_a_valve_drawn_like_a_head_between_two_larger_ones_is_no_head():
+    p = sprinklers()
+    p.pen((800, 305), (800, 340), 2.0)
+    p.ring(800, 346, 4.0)
+    p.ring(800, 346, 2.0)
+    p.ring(780, 346, 6.0)
+    p.ring(820, 346, 6.0)
+    assert len(pipes(p)["heads"]) == 4
+
+
+def test_two_ducts_drawn_as_one_line_each_side_by_side_are_not_the_two_sides_of_one():
+    p = Page()
+    p.box(200, 220, 14, 60, cross=2)
+    p.box(700, 220, 16, 60, cross=2)
+    for y in (200, 240):
+        p.pen((207, y), (692, y))
+        p.word("6Ø", 450, y - 6)
+    got = ducts(p)["lines"]
+    assert sorted((q["size"], round(q["pts"][0][1])) for q in got) == [('6"Ø', 200), ('6"Ø', 240)]
+
+
 def test_a_branch_drawn_on_for_a_bit_along_its_main_is_not_there_twice():
     p = sprinklers()
     p.pen((330, 300.5), (321, 300.5), 2.0)
