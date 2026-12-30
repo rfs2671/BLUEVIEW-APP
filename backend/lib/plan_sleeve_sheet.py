@@ -1784,9 +1784,10 @@ def cover_page(docs: Sequence[dict], meta: Optional[dict] = None) -> Page:
         y += 8
     left = meta.get("unnamed_sheets") or next((d["unnamed_sheets"] for d in docs if d.get("unnamed_sheets")), None)
     if left:
+        from lib import plan_sleeve_ducts as DU
         page.text(x, y + 22, "PLUMBING PLANS THAT WERE NOT USED", 14, INK, bold=True)
         y += 34
-        for ln in wrap("The title of each names no floor that could be read, so no drawing was made from it: " + "; ".join(f"{u['sheet']}, {u['title']}" for u in left) + ".", 12, w):
+        for ln in wrap("No drawing was made from these. " + ". ".join(DU.unused_said(u) for u in left) + ".", 12, w):
             page.text(x, y + 12, ln, 12, INK)
             y += 16
     return page

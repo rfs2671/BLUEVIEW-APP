@@ -97,10 +97,10 @@ export function firstFloor(floors) {
   const f = good.reduce((a, b) => (a && share(a) >= share(b) ? a : b), null) || all[0];
   return f ? f.key : null;
 }
-/** The plumbing plans no floor could be made of, in words; '' when there are none. */
+/** The plumbing plans no floor could be made of, each with its own reason (the server's words); '' when there are none. */
 export function noFloorSheets(data) {
-  const s = (data && data.sheets_without_a_floor) || [];
-  return s.length ? `Not used: ${s.join('; ')}. ${s.length === 1 ? 'Its title names' : 'Their titles name'} no floor that could be read.` : '';
+  const s = (data && data.sheets_not_used) || [];
+  return s.length ? `Not used: ${s.join('. ')}.` : '';
 }
 /** The set this card shows: the one picked for the page when the sleeve drawing has it, else its own first. */
 export function wantedSet(data, picked) {

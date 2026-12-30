@@ -100,6 +100,8 @@ AS_IS = tuple(map(_shape, (
     "the sheet's title names this floor, and no plan titled for it was found on the sheet",
     "its title names no floor that could be read",
     "no title was read for this sheet",
+    "the drawings give this sheet two different titles, and the app used neither",
+    "the app takes it for a page of text, not a plan",
     "its lines are drawn on another sheet of the same floor, and are shown from there",
     "its lines are drawn on another plan of the same floor on this sheet, and are shown from there",
     "it is a sleeve plan, and the app reads sprinkler lines and ducts only from their own plans",
@@ -170,12 +172,12 @@ AS_IS = tuple(map(_shape, (
     # (lib.plan_sleeve_ducts.maybe_said)
     "<s> has a plan of the floor over it, and was not used for it: the app read that sheet for <w> only",
     *(f"<s> may be the <w> plan of the floor over it, and {used} not used: {why}" for used, whys in (
-        ("was", ("no title was read for this sheet", "its title names no floor that could be read", "the app could not tell for certain which floor its title names",
+        ("was", ("no title was read for this sheet", "the drawings give this sheet two different titles, and the app used neither", "its title names no floor that could be read", "the app could not tell for certain which floor its title names",
                  "its title names a floor that the sleeve drawing does not have", "the app read that sheet for <w> only",
                  "it is a sleeve plan, and the app reads sprinkler lines and ducts only from their own plans",
                  "it is numbered with the sheets of another trade, and the app reads sprinkler lines and ducts only from the sheets of their own",
                  "it is read as a sprinkler plan, and the app does not read the ducts of such a sheet")),
-        ("were", ("no title was read for these sheets", "their titles name no floor that could be read", "the app could not tell for certain which floors their titles name",
+        ("were", ("no title was read for these sheets", "the drawings give each of these sheets two different titles, and the app used neither", "their titles name no floor that could be read", "the app could not tell for certain which floors their titles name",
                   "their titles name floors that the sleeve drawing does not have", "the app read that sheet for <w> only",
                   "they are sleeve plans, and the app reads sprinkler lines and ducts only from their own plans",
                   "they are numbered with the sheets of another trade, and the app reads sprinkler lines and ducts only from the sheets of their own",

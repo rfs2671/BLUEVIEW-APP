@@ -20,6 +20,7 @@ import hashlib
 import math
 import re
 from collections import Counter, defaultdict
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -70,9 +71,13 @@ BOTH_WHY = "it is read as a sprinkler plan, and the app does not read the ducts 
 NO_FLOOR = "its title names no floor that could be read"
 UNSURE_FLOOR = "the app could not tell for certain which floor its title names"
 NO_TITLE = "no title was read for this sheet"
+TWO_TITLES = "the drawings give this sheet two different titles, and the app used neither"
+#: a sheet without a title that the index read as a page of notes: no plan of a floor is on it, and it is never said to be one
+TEXT_PAGE = "the app takes it for a page of text, not a plan"
+BELOW_ONLY = "the app read that sheet for what runs under the lowest slab only"
 OTHER_NAME = "its title names a floor that the sleeve drawing does not have"
 #: the same of several sheets
-_OF_SEVERAL = {NO_FLOOR: "their titles name no floor that could be read", UNSURE_FLOOR: "the app could not tell for certain which floors their titles name", NO_TITLE: "no title was read for these sheets", OTHER_NAME: OTHER_NAME.replace("its title names", "their titles name").replace("a floor", "floors"),
+_OF_SEVERAL = {NO_FLOOR: "their titles name no floor that could be read", UNSURE_FLOOR: "the app could not tell for certain which floors their titles name", NO_TITLE: "no title was read for these sheets", TWO_TITLES: "the drawings give each of these sheets two different titles, and the app used neither", BELOW_ONLY: BELOW_ONLY.replace("that sheet", "those sheets"), OTHER_NAME: OTHER_NAME.replace("its title names", "their titles name").replace("a floor", "floors"),
                SLEEVES_WHY: SLEEVES_WHY.replace("it is a sleeve plan", "they are sleeve plans"), OTHERS_WHY: OTHERS_WHY.replace("it is", "they are"),
                BOTH_WHY: BOTH_WHY.replace("it is read as a sprinkler plan", "they are read as sprinkler plans").replace("such a sheet", "such sheets")}
 #: a part of the building, and not what a mechanical plan draws: "ROOF AND MECHANICAL BULKHEAD PLAN"
@@ -123,9 +128,11 @@ def _sorted(pages: Sequence[dict]) -> List[Tuple[Dict[str, Any], Optional[str]]]
 _floors_said = N.floors_said
 
 
-def why_no_floor(title: Any) -> str:
-    """Why a sheet of which no floor is known has none, as it is true of its title."""
-    return NO_TITLE if not str(title or "").strip() else UNSURE_FLOOR if N.names_a_floor(title) else NO_FLOOR
+def why_no_floor(title: Any, page: Optional[dict] = None) -> str:
+    """Why a sheet of which no floor is known has none, as it is true of its title. `page`: what the index holds of the sheet, for one without a title."""
+    if not str(title or "").strip():
+        return TEXT_PAGE if (page or {}).get("is_spec_page") else TWO_TITLES if ((page or {}).get("title_read") or {}).get("status") == "conflict" else NO_TITLE
+    return UNSURE_FLOOR if N.names_a_floor(title) else NO_FLOOR
 
 
 def _may_be_a_plan(s: dict, why: str) -> bool:
@@ -192,7 +199,7 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
             if not row["floors"] and len(said) == 1:
                 row["floors"], row["title"] = said[0][1], said[0][0]
             elif not row["floors"] and not said:
-                row["why_not"] = why_no_floor(row["title"])
+                row["why_not"] = why_no_floor(row["title"], s["ref"])
             elif len(said) > 1 and not any(set(row["floors"]) == set(fs) for _t, fs, _p in said):
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
@@ -699,7 +706,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
                         "at_pt": [round(v, 2) for v in at], "answer": None})
             out(x.tag, what(x), x.sheet, x.sheet_at, at, says + rest)
             if m is x:
-                asked_here.append({"tag": x.tag, "size": size, "sheet": x.sheet, "at": at})
+                asked_here.append({"tag": x.tag, "size": size, "sheet": x.sheet, "at": at, "place": x.sheet_at})
     def one(m, q) -> Optional[bool]:
         """Whether two marks may be one duct: of one service, near; of two services, only where the two outlines cover one another by half, as two ducts cannot."""
         d = math.dist(m.at, down_to(q)) / ppi
@@ -977,6 +984,16 @@ class _Proof:
         self._shifts[(side, a, b)] = got
         return got
 
+    def one_place(self, x, y) -> bool:
+        """Whether a row of the floor below and one of this floor, neither of them drawn, are one mark, or stand at the same place among the others on their two sheets."""
+        if not x["place"] or not y["place"]:
+            return False
+        if x["sheet"] == y["sheet"] and math.dist(x["place"], y["place"]) < 0.5:        # one plan of both floors: the one mark on it
+            return True
+        reg = next((r for s in self.T.sheets if s["sheet"] == y["sheet"] and s["trade"] == self.trade for r in s["regs"].values() if r.get("usable")), None)
+        v = self.shift("m", x["sheet"], y["sheet"], reg) if reg and self.ppi else None
+        return v is not None and math.dist((x["place"][0] + v[0], x["place"][1] + v[1]), y["place"]) <= P.SAME_PIPE_IN * self.ppi / scale_of(reg)
+
     def by_place(self, x, g, side, rows) -> bool:
         """Whether a row stands where the hole's own plan draws it."""
         o = g[side]
@@ -1000,7 +1017,8 @@ class _Proof:
 def _same_things(some, own, go, trade, out, asked, proof: _Proof) -> None:
     """Risers whose place on this slab is not known, set against those that are drawn. Two plans tell of each riser twice, once from below and once from above. A
     riser is called drawn already where both plans print its tag, or where it stands at the same place among the others on both sheets. As many of one service and
-    size prove nothing: the one that is drawn may be another, and then a hole is missing."""
+    size prove nothing: the one that is drawn may be another, and then a hole is missing. The same holds of two that are not drawn: they are counted once with such a
+    proof only, and without it each is listed, and says which it may be."""
     ducts = "ducts" if trade == MECHANICAL else "risers"
 
     def like(x, tag, size):
@@ -1036,18 +1054,34 @@ def _same_things(some, own, go, trade, out, asked, proof: _Proof) -> None:
         """The reason of a row, with the holes of its size that it may be."""
         n = len(x["may"])
         return x["why"] + (f". {f'{n} {ducts}' if n > 1 else f'A {ducts[:-1]}'} of the same size {'are' if n > 1 else 'is'} drawn, {HOLES}, and neither a tag nor the place among the other {ducts} proves that {'one of them' if n > 1 else 'it'} is this one: a hole may be missing" if n else "")
+    # told of from both sides, and drawn from neither
+    here, low = own + list(asked), list(some)
+    alike = lambda x, y: x["size"] is not None and y["size"] is not None and _same_size(x["size"], y["size"], 0.1) and not _apart(x["tag"], y["tag"])
+    tagged = lambda x, y: _numbered(x["tag"]) == _numbered(y["tag"]) and proof.says_which(_numbered(x["tag"]))
+
+    def twin(x) -> Tuple[Optional[dict], str]:
+        """The one of this floor's own plan that a row of the floor below is, and what proves it."""
+        for same, text in ((tagged, f"both print the tag {_numbered(x['tag'])}"), (proof.one_place, f"it stands at the same place among the other {ducts}")):
+            got = [y for y in here if alike(x, y) and same(x, y)]
+            if len(got) == 1 and sum(1 for z in low if alike(z, got[0]) and same(z, got[0])) == 1:
+                return got[0], f"it is one mark on {x['sheet']}, which is the sheet of both floors" if same is not tagged and x["sheet"] == got[0]["sheet"] and x["place"] == got[0]["place"] else text
+        return None, ""
+    found = [(x, *twin(x)) for x in low]
+    left = [x for x, y, _t in found if y is None]
+    open_ = [y for y in here if not any(y is z for _x, z, _t in found)]
+
+    def or_these(x, rows, way) -> str:
+        """The rows of the other plan that a row may be."""
+        by: Dict[tuple, int] = Counter((y["sheet"], y["tag"] or "") for y in rows if alike(x, y))
+        each = [(f"the {_say(x['size'])} one" if n == 1 else f"one of the {n} {ducts} of {_say(x['size'])}") + (f" called {tag}" if tag else "") + f" that {sheet} {way}" for (sheet, tag), n in sorted(by.items(), key=str)]
+        return f". It may be the same {ducts[:-1]} as {', or '.join(each)}: that is not proven, so each is listed" if each else ""
     for x in own:
-        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], x["at"], named(x), False, 1, x["may"])
-    for x in list(some):                                 # told of from both sides, and drawn from neither: counted once
-        if x not in some:
-            continue
-        mine, those = [y for y in some if like(y, x["tag"], x["size"])], [y for y in own + list(asked) if like(y, x["tag"], x["size"])]
-        if mine and len(mine) == len(those):
-            for y in mine:
-                out(y["tag"], y["name"], y["sheet"], y["at_sheet"], None, y["says"] + f": counted with the {len(mine)} of that size that {those[0]['sheet']} draws coming up through it, which {'are' if len(mine) > 1 else 'is'} in this list", True)
-                some.remove(y)
-    for x in some:
-        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], None, named(x), False, 1, x["may"])
+        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], x["at"], named(x) + or_these(x, left if any(x is y for y in open_) else (), "sends up from the floor below"), False, 1, x["may"])
+    for x, y, text in found:
+        if y is not None:
+            out(x["tag"], x["name"], x["sheet"], x["at_sheet"], None, x["says"] + f": counted once, with the one that {y['sheet']} draws coming up through it, which is in this list: {text}", True)
+        else:
+            out(x["tag"], x["name"], x["sheet"], x["at_sheet"], None, named(x) + or_these(x, open_, "draws coming up through it"), False, 1, x["may"])
 
 
 def _traced(T, f) -> List[dict]:
@@ -1326,7 +1360,7 @@ def _maybe(T: _Trades, f: str, trade: str) -> List[dict]:
     named here: they are said by themselves."""
     its, may, blank = [], [], []
     for sh in T.sheets + list(T.aside):
-        if sh["trade"] != trade:
+        if sh["trade"] != trade or sh["why_not"] == TEXT_PAGE:
             continue
         title, fs = sh["title"], sh["floors"]
         own = next((p["title"] for p in sh.get("plans") or () if f in p["floors"]), None)
@@ -1339,9 +1373,20 @@ def _maybe(T: _Trades, f: str, trade: str) -> List[dict]:
             its.append(row)
         elif (part or not fs) and named is None:
             (may if N.names_a_floor(title) else blank).append(row)
-        elif any(_other_name(T, g, f) for g in fs):
+        elif any(_other_name(T, g, f) for g in fs or sorted(named or ())):
             may.append(dict(row, why=OTHER_NAME))
     return its + may + ([] if its else blank)
+
+
+def unused_said(u: dict) -> str:
+    """A plumbing sheet that no drawing was made from, and why, as the lists say it."""
+    return f"{', '.join(str(x) for x in (u['sheet'], u['title']) if x)}: {u.get('why') or why_no_floor(u['title'])}"
+
+
+def plumbing_maybe(S, f: str) -> List[str]:
+    """The plumbing sheets that may be the plan of a floor for which none was read, each with why it was not used, in sentences."""
+    rows = [dict(u, trade="plumbing", floors=[], why_not=u.get("why") or why_no_floor(u["title"])) for u in S.unused]
+    return maybe_said(_maybe(SimpleNamespace(S=S, sheets=rows, aside=()), f, "plumbing"), "plumbing", "this floor")
 
 
 def _and_floors(fs: Sequence[str]) -> str:
