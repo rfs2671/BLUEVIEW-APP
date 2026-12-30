@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -365,6 +365,23 @@ def _other_kind(a, b) -> bool:
     return bool(p and q and p != q)
 
 
+def _numbered(tag) -> str:
+    """The name of a tag that says which duct it is (KE 1), or nothing: a tag of letters alone names a service, and one that could not be read whole names none."""
+    n = _own_name(tag)
+    return n if re.search(r"\d", n) and "?" not in n else ""
+
+
+def _apart(a, b) -> bool:
+    """Whether two tags are of two ducts: of two services, or of one with two numbers (TE 1 and TE 2)."""
+    return _other_kind(a, b) or bool(_numbered(a) and _numbered(b) and _numbered(a) != _numbered(b))
+
+
+def _place_of(m: dict, drawn: bool) -> Optional[Sequence[float]]:
+    """Where on its sheet the outline of a note stands: known for a mark, and for a note that was not understood when its leader ends at one outline."""
+    ends = m.get("ends") or ()
+    return m["at"] if drawn else ends[0] if len(ends) == 1 else None
+
+
 def _through(says, way):
     """The size a note prints for the way it goes through a slab. A note that calls it a riser and names no way stands for both."""
     return says.get(way) or says.get(D.OPEN)
@@ -410,6 +427,7 @@ class _Trades:
         self.used: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
         self.unused: Dict[Tuple[str, str], List[Tuple[dict, str]]] = defaultdict(list)
         self.traced: Dict[str, List[dict]] = {}
+        self.shared: Dict[str, set] = {}                     # by trade: the tags that stand at more than one duct of a sheet
         for sh in sheets:
             for f in sh["floors"]:
                 self._floor(sh, f)
@@ -425,17 +443,17 @@ class _Trades:
         if why:
             self.unused[key].append((sh, why))
             on = _plan_of(sh)
-            for m in list(sh["marks"]) + list(sh["lost"]):
+            for i, m in enumerate(list(sh["marks"]) + list(sh["lost"])):
                 says = _said_of(m["says"], f)
                 if says and f in (on(m["at"]) or (f,)):
-                    self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
+                    self.lost[key].append({"place": _place_of(m, i < len(sh["marks"])), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
                                            "why": f"{sh['sheet']} was not used: {str(why).removeprefix(str(sh['sheet']) + ': ')}"})
             return
         self.used[key].append(sh)
         here = drawn_on(sh, pid, self.S.page_of)
-        away = [m for m in list(sh["marks"]) + list(sh["lost"]) if here(m["at"]) is None and _said_of(m["says"], f)]
-        for m in away:
-            self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
+        away = [(m, w) for w in ("marks", "lost") for m in sh[w] if here(m["at"]) is None and _said_of(m["says"], f)]
+        for m, w in away:
+            self.lost[key].append({"place": _place_of(m, w == "marks"), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
                                    "why": "it is drawn beside the part of the sheet that lies on the architect's plan of this floor"})
         k = scale_of(reg) / ppi
         put = lambda x, y: to_arch(x, y, reg)
@@ -461,7 +479,7 @@ class _Trades:
             if near and m["why"].startswith("its leader ends at no") and any(v and _same_size((v[0], v[1]), ("rect", (near["w"] * k, near["h"] * k))) for v in says.values()):
                 got.append(self._mark(sh, f, reg, k, dict(m, **{x: near[x] for x in ("at", "shape", "w", "h", "turn")}), near["off"] * k))
                 continue
-            self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": put(*m["at"]), "why": m["why"], "service": m.get("service"), "also": _named_too(m), "ends": [put(*p) for p in m.get("ends") or ()]})
+            self.lost[key].append({"place": _place_of(m, False), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": put(*m["at"]), "why": m["why"], "service": m.get("service"), "also": _named_too(m), "ends": [put(*p) for p in m.get("ends") or ()]})
         for m in got:
             if m is None or not m.says:
                 continue
@@ -732,12 +750,12 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
     if sh and ppi:                                      # the plan below ends a duct here and this plan begins one of its size a few feet away
         free = [j for j in range(len(lows)) if j not in taken]
         for g in [g for g in go if g["m"] is not None and g["q"] is None and g["m"].trade == trade]:
-            near = sorted((math.dist(g["m"].at, down_to(lows[j])) / ppi, j) for j in free if _through(lows[j].says, D.UP) and _through(lows[j].says, D.UP) == _through(g["m"].says, D.DOWN) and not _other_kind(lows[j].tag, g["m"].tag))
+            near = sorted((math.dist(g["m"].at, down_to(lows[j])) / ppi, j) for j in free if _through(lows[j].says, D.UP) and _through(lows[j].says, D.UP) == _through(g["m"].says, D.DOWN) and not _apart(lows[j].tag, g["m"].tag))
             if near and near[0][0] <= STEP_IN and (len(near) == 1 or near[1][0] > 2 * near[0][0]):
                 q = lows[near[0][1]]
                 size = _say(_through(q.says, D.UP))
                 g["doubt"].append(f"{q.sheet}, the floor below, draws a {size} {what(q)} going up {P.feet(near[0][0])} from here: if they are one, the two plans do not agree on its place")
-                if sum(1 for o in go if o["m"] is not None and o["q"] is None and _through(o["m"].says, D.DOWN) == _through(q.says, D.UP) and not _other_kind(o["m"].tag, q.tag) and math.dist(o["at"], down_to(q)) / ppi <= STEP_IN) == 1:
+                if sum(1 for o in go if o["m"] is not None and o["q"] is None and _through(o["m"].says, D.DOWN) == _through(q.says, D.UP) and not _apart(o["m"].tag, q.tag) and math.dist(o["at"], down_to(q)) / ppi <= STEP_IN) == 1:
                     # one riser that steps aside, with a tag or without: this floor's own plan says where it comes through, and the doubt stands at that hole
                     free.remove(near[0][1])
                     taken.add(near[0][1])
@@ -751,7 +769,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         if j in taken:
             continue
         if at is None:
-            some.append({"tag": q.tag, "size": _through(q.says, D.UP), "name": what(q), "sheet": q.sheet, "at_sheet": q.sheet_at, "at": None, "says": f"{q.sheet}, the floor below, says {_ways(q.says)}",
+            some.append({"place": q.sheet_at, "tag": q.tag, "size": _through(q.says, D.UP), "name": what(q), "sheet": q.sheet, "at_sheet": q.sheet_at, "at": None, "says": f"{q.sheet}, the floor below, says {_ways(q.says)}",
                          "why": f"{q.sheet}, the floor below, says {_ways(q.says)}, and " + ("its plan could not be laid under this one" if ppi else "no plan of this floor could be used") + ": its place on this slab is not known"})
             continue
         spot = None
@@ -789,11 +807,11 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
     lost_as = "duct" if trade == MECHANICAL else "sprinkler or standpipe riser"
     for x in T.lost.get((b, trade), ()) if b else ():
         if D.UP in x["says"] or D.OPEN in x["says"]:
-            some.append({"tag": x["tag"], "size": _through(x["says"], D.UP), "name": lost_as, "sheet": x["sheet"], "at_sheet": x["at_sheet"], "at": None, "says": f"\"{x['note']}\" on {x['sheet']}, the floor below, goes up through this slab",
+            some.append({"place": x["place"], "laid": x["at"] is not None, "tag": x["tag"], "size": _through(x["says"], D.UP), "name": lost_as, "sheet": x["sheet"], "at_sheet": x["at_sheet"], "at": None, "says": f"\"{x['note']}\" on {x['sheet']}, the floor below, goes up through this slab",
                          "why": f"\"{x['note']}\" on {x['sheet']}, the floor below, " + ("goes up through this slab" if D.UP in x["says"] else "calls it a riser") + f": {x['why']}"})
-    own = [{"tag": x["tag"], "size": _through(x["says"], D.DOWN), "name": lost_as, "sheet": x["sheet"], "at_sheet": x["at_sheet"], "at": x["at"], "says": f"\"{x['note']}\" on {x['sheet']} comes up through this slab", "why": f"\"{x['note']}\": {x['why']}"}
+    own = [{"place": x["place"], "laid": x["at"] is not None, "tag": x["tag"], "size": _through(x["says"], D.DOWN), "name": lost_as, "sheet": x["sheet"], "at_sheet": x["at_sheet"], "at": x["at"], "says": f"\"{x['note']}\" on {x['sheet']} comes up through this slab", "why": f"\"{x['note']}\": {x['why']}"}
            for x in T.lost.get((f, trade), ()) if D.DOWN in x["says"] or D.OPEN in x["says"]]
-    _same_things(some, own, go, trade, out, asked_here)
+    _same_things(some, own, go, trade, out, asked_here, _Proof(T, f, b, trade, sh, ppi))
     if sh and ppi and trade == MECHANICAL:
         _bare(doc, T, f, b, sh, go, ask, answers, out)
     if trade == MECHANICAL and here_used and b and ppi:
@@ -894,7 +912,7 @@ def _there(T, key, marks, at, ppi, sh) -> str:
 def _asked_aside(q, at, asked, lows, taken, down_to, ppi) -> Optional[dict]:
     """The question of this floor's own riser that is likely the one of the floor below, drawn a few feet aside: the only one of its size near, on both plans."""
     size = _through(q.says, D.UP)
-    alike = lambda tag, v: size is not None and v == size and not _other_kind(tag, q.tag)
+    alike = lambda tag, v: size is not None and v == size and not _apart(tag, q.tag)
     near = [x for x in asked if alike(x["tag"], x["size"]) and math.dist(x["at"], at) / ppi <= STEP_IN]
     same = [o for j, o in enumerate(lows) if j not in taken and alike(o.tag, _through(o.says, D.UP)) and near and math.dist(down_to(o), near[0]["at"]) / ppi <= STEP_IN]
     return near[0] if len(near) == 1 == len(same) else None
@@ -906,44 +924,130 @@ def _spot(T, key, at, ppi, sh, size):
     return near[0][1] if near and (len(near) == 1 or near[1][0] - near[0][0] > P.NEARER_IN or math.dist(near[0][1][0], near[1][1][0]) / ppi <= P.ONE_PIPE_IN) else None
 
 
-def _same_things(some, own, go, trade, out, asked=()) -> None:
-    """Risers whose place on this slab is not known, set against those that are drawn. Two plans tell of each riser twice, once from below and once from above:
-    where as many of one service and size are told of from the one side as from the other, they are the same ones, and are not listed again as missing."""
-    def like(x, tag, size, exact):
-        return size is not None and x["size"] is not None and _same_size(size, x["size"], 0.1) and (x["tag"] == tag and bool(tag) if exact else not (x["tag"] and tag) or _own_name(x["tag"]) == _own_name(tag))
+class _Proof:
+    """Whether a duct that one plan tells of is the one another plan draws: by the tag both print, else by its place among the other ducts of the two sheets."""
+
+    def __init__(self, T, f, b, trade, sh, ppi):
+        self.T, self.trade, self.sh, self.ppi, self.keys = T, trade, sh, ppi, {"m": (b, trade), "q": (f, trade)}       # the floor of a row, by the side its holes are known from
+        self._shifts: Dict[tuple, Optional[Tuple[float, float]]] = {}
+
+    def ducts(self, key, sheet, way) -> List[tuple]:
+        """(place on the sheet, size, tag) of all that a sheet tells of going through this slab."""
+        got = [(m.sheet_at, _through(m.says, way), m.tag) for m in self.T.marks.get(key, ()) if m.sheet == sheet]
+        got += [(x["place"], _through(x["says"], way), x["tag"]) for x in self.T.lost.get(key, ()) if x["sheet"] == sheet and x["place"]]
+        return [g for g in got if g[1] is not None]
+
+    def says_which(self, name) -> bool:
+        """Whether a tag is one duct's: a tag that stands at two ducts of any sheet of the set (KE 8 in two apartments) does not say which of them it is."""
+        T = self.T
+        if self.trade not in T.shared:
+            T.shared[self.trade] = {n for s in T.sheets if s["trade"] == self.trade for n, k in Counter(n for n, _x, _y in {(_numbered(m.get("tag")), round(m["at"][0]), round(m["at"][1])) for m in list(s["marks"]) + list(s["lost"])}).items() if k > 1}
+        return bool(name) and name not in T.shared[self.trade]
+
+    def outlines(self, sheet) -> np.ndarray:
+        s = next((s for s in self.T.sheets if s["sheet"] == sheet and s["trade"] == self.trade), None)
+        return np.asarray([b["at"] for b in s["boxes"]] + [r[:2] for r in s["rings"]] if s else [], float).reshape(-1, 2)
+
+    def shift(self, side, a, b, reg) -> Optional[Tuple[float, float]]:
+        """How far the plan on sheet b (the holes') stands from the plan on sheet a (the rows'), when the ducts of the two say so: three of them or more, each on one
+        of its own size, and no other shift that brings nearly as many together, or as many of all the outlines the sheets draw."""
+        if (side, a, b) in self._shifts:
+            return self._shifts[(side, a, b)]
+        from scipy.spatial import cKDTree
+        low, up = self.ducts(self.keys["m"], a if side == "m" else b, D.UP), self.ducts(self.keys["q"], b if side == "m" else a, D.DOWN)
+        A, B = (low, up) if side == "m" else (up, low)
+        tol = P.SAME_PIPE_IN * self.ppi / scale_of(reg)
+        got = None
+        fits = np.array([[_same_size(p[1], q[1], 0.1) and not _apart(p[2], q[2]) for q in B] for p in A], bool).reshape(len(A), len(B))
+        off = np.array([[(q[0][0] - p[0][0], q[0][1] - p[0][1]) for q in B] for p in A], float).reshape(len(A), len(B), 2)
+        may = off[fits]
+        may = may[np.hypot(*may.T) > tol] if a == b else may
+        if len(may):
+            n = np.array([((np.hypot(off[..., 0] - v[0], off[..., 1] - v[1]) <= tol) & fits).any(1).sum() for v in may])
+            best = may[n.argmax()]
+            other = np.hypot(*(may - best).T) > 2 * tol
+            if n.max() >= 3 and (n[other] <= n.max() - 2).all():
+                p, q = self.outlines(a), self.outlines(b)
+                if a == b or not len(p) or not len(q):
+                    got = tuple(best)
+                else:
+                    p, tree, vs = p[::len(p) // 300 + 1], cKDTree(q), np.unique(np.round(may[other] / tol), axis=0) * tol
+                    on = lambda v, r: (tree.query((p[None] + v[:, None]).reshape(-1, 2))[0].reshape(len(v), -1) <= r).sum(1)
+                    got = tuple(best) if not len(vs) or on(vs, 1.75 * tol).max() < on(best[None], tol)[0] else None
+        self._shifts[(side, a, b)] = got
+        return got
+
+    def by_place(self, x, g, side, rows) -> bool:
+        """Whether a row stands where the hole's own plan draws it."""
+        o = g[side]
+        if x["place"]:
+            v = self.shift(side, x["sheet"], o.sheet, o.reg)
+            return v is not None and math.dist((x["place"][0] + v[0], x["place"][1] + v[1]), o.sheet_at) <= P.SAME_PIPE_IN * self.ppi / scale_of(o.reg)
+        if not x.get("laid") or not self.sh:
+            return False
+        # a note whose outline is not known: its sheet draws one without a note where the hole is, and the tag, or that no other is left, says it is the note's
+        key, size, near = self.keys[side], x["size"], P.SAME_PIPE_IN + self.sh["err_in"]
+        at = (g["at"][0] + self.sh["dx"], g["at"][1] + self.sh["dy"]) if side == "m" else g["at"]
+        plain = [s for s in self.T.spots.get(key, ()) if not any(math.dist(m.at, s[0]) / self.ppi <= P.ONE_PIPE_IN for m in self.T.marks.get(key, ()))]
+        if sum(math.dist(s[0], at) / self.ppi <= near for s in plain) != 1:
+            return False
+        if _numbered(x["tag"]) and _numbered(x["tag"]) == _numbered(o.tag):
+            return True
+        fit = [s for s in plain if _same_size(("rect", s[1]) if len(s[1]) == 2 else ("round", s[1]), size)]
+        return len(fit) == 1 and math.dist(fit[0][0], at) / self.ppi <= near and sum(1 for y in rows if not y["place"] and y["size"] and _same_size(y["size"], size, 0.1)) == 1
+
+
+def _same_things(some, own, go, trade, out, asked, proof: _Proof) -> None:
+    """Risers whose place on this slab is not known, set against those that are drawn. Two plans tell of each riser twice, once from below and once from above. A
+    riser is called drawn already where both plans print its tag, or where it stands at the same place among the others on both sheets. As many of one service and
+    size prove nothing: the one that is drawn may be another, and then a hole is missing."""
+    ducts = "ducts" if trade == MECHANICAL else "risers"
+
+    def like(x, tag, size):
+        return size is not None and x["size"] is not None and _same_size(size, x["size"], 0.1) and (not (x["tag"] and tag) or _own_name(x["tag"]) == _own_name(tag))
 
     def settle(rows, holes, side):
-        """The rows that are the holes: of one name and size first, then of one service and size."""
+        """The rows that are none of the holes, as far as the plans prove it."""
         left, free = list(rows), list(holes)
-        for exact in (True, False):
-            for x in list(left):
-                if x not in left:
-                    continue
-                size = lambda g: _through(g[side].says, D.DOWN if side == "m" else D.UP)
-                mine = [y for y in left if like(y, x["tag"], x["size"], exact)]
-                those = [g for g in free if like(x, g[side].tag, size(g), exact)]
-                if mine and len(mine) == len(those) and len({y["tag"] for y in mine if y["tag"]}) <= (1 if exact else len(mine)):
-                    n = len(mine)
-                    text = f": {'they are' if n > 1 else 'it is'} drawn already, {HOLES}: {those[0][side].sheet} tells of {'as many' if n > 1 else 'the one'} of that service and size"
-                    for y in mine:
-                        out(y["tag"], y["name"], y["sheet"], y["at_sheet"], y["at"], y["says"] + text, True, 1, those)
-                        left.remove(y)
-                    free = [g for g in free if not any(g is t for t in those)]
-        return left, free
-    some, _f = settle(some, [g for g in go if g["m"] is not None and g["q"] is None and g["m"].trade == trade], "m")
-    own, _f = settle(own, [g for g in go if g["m"] is None and g["q"] is not None and g["q"].trade == trade], "q")
+        size = lambda g: _through(g[side].says, D.DOWN if side == "m" else D.UP)
+        fits = lambda x, g: x["size"] is not None and size(g) is not None and _same_size(size(g), x["size"], 0.1) and not _apart(x["tag"], g[side].tag)
+
+        def close(x, g, text):
+            out(x["tag"], x["name"], x["sheet"], x["at_sheet"], x["at"], x["says"] + f": it is drawn already, {HOLES}: {text}", True, 1, [g])
+            left[:] = [y for y in left if y is not x]
+            free[:] = [h for h in free if h is not g]
+        for x in rows:
+            name = _numbered(x["tag"])
+            those = [g for g in free if _numbered(g[side].tag) == name and fits(x, g)] if proof.says_which(name) else []
+            if len(those) == 1:
+                close(x, those[0], f"{those[0][side].sheet} prints the same tag, {name}, at it")
+        for x in list(left):
+            those = [g for g in free if fits(x, g) and proof.by_place(x, g, side, rows)]
+            if len(those) == 1:
+                close(x, those[0], f"{those[0][side].sheet} draws one of that size at the same place among the other {ducts}" if x["place"] else f"{x['sheet']} draws an outline there without a note, and {those[0][side].sheet} tells of the duct of that {'tag' if _numbered(x['tag']) else 'size'} at the same place")
+        for x in left:                                   # as many are left as are drawn: said, since they are likely the same, and nothing proves it
+            x["may"] = [g for g in free if fits(x, g)]
+            x["may"] = x["may"] if len(x["may"]) == sum(1 for y in left if like(y, x["tag"], x["size"])) else []
+        return left
+    some = settle(some, [g for g in go if g["m"] is not None and g["q"] is None and g["m"].trade == trade], "m")
+    own = settle(own, [g for g in go if g["m"] is None and g["q"] is not None and g["q"].trade == trade], "q")
+
+    def named(x) -> str:
+        """The reason of a row, with the holes of its size that it may be."""
+        n = len(x["may"])
+        return x["why"] + (f". {f'{n} {ducts}' if n > 1 else f'A {ducts[:-1]}'} of the same size {'are' if n > 1 else 'is'} drawn, {HOLES}, and neither a tag nor the place among the other {ducts} proves that {'one of them' if n > 1 else 'it'} is this one: a hole may be missing" if n else "")
     for x in own:
-        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], x["at"], x["why"])
+        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], x["at"], named(x), False, 1, x["may"])
     for x in list(some):                                 # told of from both sides, and drawn from neither: counted once
         if x not in some:
             continue
-        mine, those = [y for y in some if like(y, x["tag"], x["size"], False)], [y for y in own + list(asked) if like(y, x["tag"], x["size"], False)]
+        mine, those = [y for y in some if like(y, x["tag"], x["size"])], [y for y in own + list(asked) if like(y, x["tag"], x["size"])]
         if mine and len(mine) == len(those):
             for y in mine:
                 out(y["tag"], y["name"], y["sheet"], y["at_sheet"], None, y["says"] + f": counted with the {len(mine)} of that size that {those[0]['sheet']} draws coming up through it, which {'are' if len(mine) > 1 else 'is'} in this list", True)
                 some.remove(y)
     for x in some:
-        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], None, x["why"])
+        out(x["tag"], x["name"], x["sheet"], x["at_sheet"], None, named(x), False, 1, x["may"])
 
 
 def _traced(T, f) -> List[dict]:
