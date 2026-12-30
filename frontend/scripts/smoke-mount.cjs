@@ -2253,6 +2253,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
+        if (/pt=address/.test(route) && /Failed to load resource.*\b409\b/.test(t)) return;   // the refused save this run asks for
         if (/pt=(answers|hatching)/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
