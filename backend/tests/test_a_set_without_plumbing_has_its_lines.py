@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_each_plan_of_a_sheet_lies_on_its_own_floor import NOTE, ONE, UNDER, Page, arch, ref  # noqa: E402
-from lib import plan_page, plan_run_lines as RL, plan_set_health as H, plan_sleeve_places as P, plan_sleeve_store as SV  # noqa: E402
+from lib import plan_model3d_plain as PLAIN, plan_page, plan_run_lines as RL, plan_set_health as H, plan_sleeve_places as P, plan_sleeve_store as SV  # noqa: E402
 
 SPR = {"1": "1ST FLOOR SPRINKLER PLAN", "2": "2ND FLOOR SPRINKLER PLAN"}
 
@@ -177,13 +177,19 @@ def test_what_is_not_proven_is_not_drawn_and_says_why(monkeypatch, tmp_path, pag
     _got, rows, _looked = Reading(monkeypatch, tmp_path, dict({"A-111": lambda: arch("1")}, **pages)).run([("filed", refs)], (NO_STACK,))
     row, = rows
     assert not row["lines"] and row["why_none"] and re.search(why, row["why_none"]), row["why_none"]
+    assert PLAIN.known(row["why_none"]), row["why_none"]                                             # and the 3D says it in its own words
 
 
 def test_a_printed_scale_that_other_sheets_contradict_is_not_used_again_for_the_lines(monkeypatch, tmp_path):
-    said, real = "the scale of A-101 is not sure", P.read_sheets
+    said, real = "the grid dimensions of S-101 give A-101 more than one scale", P.read_sheets
     monkeypatch.setattr(P, "read_sheets", lambda **k: dict(real(**k), scales={}, scale_notes={"A-101": {"ok": False, "text": said}}))
     _got, (row,), _looked = Reading(monkeypatch, tmp_path).run([("filed", [A1, SP1])], (NO_STACK,))
     assert not row["lines"] and row["why_none"] == said
+    assert "do not agree on the scale" in PLAIN.known(said)
+    P_, refs = {}, {}
+    out = {"scales": {"a": 1.0}, "scale_notes": {}}
+    P._settle_scales(out, P_, {"a": [(2.0, "M-1")]}, refs)                                           # and the other sentence of that step
+    assert "do not agree on the scale" in PLAIN.known(out["scale_notes"]["a"]["text"])
 
 
 def no_scale():

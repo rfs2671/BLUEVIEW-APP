@@ -1985,7 +1985,7 @@ def work_of(title: Any) -> Optional[str]:
         if not any(noun(c) and not _REMARK & set(re.findall(r"[A-Z]+", c)) for c in re.split(r"[()\[\],;:]|\s-+\s", left)):
             return "mixed"
         odd = [w for w in _unknown(_NOT_BUILT.sub(" ", left)) if w not in _REMARK and w not in ("BE", "ITEMS", "REMAIN") and not re.search(rf"^(?:EXIST(?:ING)?|EXST)$|{_DEMO.pattern}|{_GONE.pattern}", w)]
-        return "maybe demolition" if odd or not _DEMO.search(left) and re.search(rf"\b(?:SMOKE|FUMES?)\b", left) else "demolition"
+        return "maybe demolition" if odd or not _DEMO.search(left) and re.search(f"\b(?:SMOKE|FUMES?)\b", left) else "demolition"
     if _ONE_OF_SOME.search(t):
         return "alternate"
     return "mixed" if _GONE.search(t) else other_work(t)
@@ -2138,11 +2138,11 @@ class _Said:
         # a word in the sheet's title is of every plan on it, unless one of them has it in its own, or this one says that it is new work
         if own and not self.kind and not self.new and not any(work_of(t) for t in others):
             self.kind = work_of(sheet)
-        self.odd, self.whose = _unknown(own or sheet) if not self.kind else [], "its title"
+        self.odd, self.of_the_sheet = _unknown(own or sheet) if not self.kind else [], False
         if own and not self.kind and not self.odd:
             told = {w for t in others for w in re.findall(r"[A-Z0-9]+", _clean(t))}
             self.odd = [w for w in _unknown(sheet) if w not in told] if not self.new and not work_of(sheet) else []
-            self.whose = "its sheet's title"
+            self.of_the_sheet = True
         self.area = _area_of(self.title)
         self.plain = not self.kind and not self.odd and proven(self.title)
         self.draws = {v for w, v in _DRAWS.items() if re.search(rf"\b{w}\b", self.title)}
@@ -2167,9 +2167,6 @@ class _Said:
         if self.smoke != o.smoke or self.draws and o.draws and not self.draws & o.draws and not {"ducts", "all"} & (self.draws | o.draws):
             return " and ".join(sorted(o.draws - {"all"})).replace("smoke", "smoke removal") or "the other ducts"
         return None
-
-    def why(self) -> str:
-        return f"it is titled as {IS[self.kind]}" if self.kind else f"{self.whose} also says \"{' '.join(self.odd[:5])}\"" if self.odd else "it shows only a part of the floor"
 
 
 def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
@@ -2203,6 +2200,8 @@ def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
     done: List[Tuple[Dict[str, Any], Dict[str, str], List[str]]] = []
     for i, r in enumerate(stand):
         me = say[id(r)]
+        because = lambda: (f"it is titled as {IS[me.kind]}" if me.kind else "it shows only a part of the floor" if not me.odd else                       # noqa: E731
+                           f"the sheet's title also says \"{' '.join(me.odd[:5])}\"" if me.of_the_sheet else f"its title also says \"{' '.join(me.odd[:5])}\"")
         if not drawn[id(r)]:
             continue
         why, more = {}, []
@@ -2211,15 +2210,17 @@ def _instead(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
             over = next((o for o in others if say[id(o)].beats(me) and (drawn[id(o)] or not me.plain)), None)
             ties = [o for o in others if o is not over and not me.beats(say[id(o)])]
             if over and not any(not say[id(o)].beats(say[id(over)]) and not say[id(over)].beats(say[id(o)]) and drawn[id(o)] and not alike(over, o) for o in rivals(over, lv)):
-                why[lv] = f"{me.why()}, and {name(over) if over['page_id'] == r['page_id'] else over['sheet'] or 'another sheet'} is the plan of this floor"
+                why[lv] = f"{because()}, and {name(over) if over['page_id'] == r['page_id'] else over['sheet'] or 'another sheet'} is the plan of this floor"
                 continue
             both = ([over] if over else []) + [o for o in ties if drawn[id(o)]]
             if both and not over and all(alike(r, o) for o in both):
                 if any(at[id(o)] < i for o in both):
                     why[lv] = TWICE_WHY
             elif both:
-                names = list(dict.fromkeys(name(o) for o in [r] + both))
-                why[lv] = (f"{len(names)} plans show this floor ({' and '.join(names)})" if len(names) > 1 else f"two sheets show this floor, both numbered {names[0]},") + " and the app cannot tell which one counts"
+                each = list(dict.fromkeys(name(o) for o in [r] + both))
+                n = len(each)
+                why[lv] = f"{n} plans show this floor ({' and '.join(each)}) and the app cannot tell which one counts" if n > 1 else \
+                    f"two sheets show this floor, both numbered {each[0]}, and the app cannot tell which one counts"
             elif ties:
                 more.append(f"{name(ties[0])} is titled for this floor too, nothing was drawn from it, and the app cannot tell which one counts.")
         for lv in r["levels"]:

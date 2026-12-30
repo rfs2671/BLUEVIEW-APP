@@ -421,6 +421,13 @@ def test_a_second_plan_nothing_could_be_drawn_from_is_said_on_the_lines_of_the_f
 
 # the fuzzer: any order, any extra word, any punctuation, plurals and abbreviations
 
+def in_plain_words(why):
+    """What the 3D shows of the reason: known to its table, and still about the plans of the floor."""
+    from lib import plan_model3d_plain as PLAIN
+    got = PLAIN.known(why)
+    return bool(got) and got != PLAIN.PLACE and re.search(r"plan|drawn", got)
+
+
 FLOOR_ = ["1ST FLOOR", "FIRST FLOOR", "1ST FL.", "FIRST FLR", "1ST FLOORS", "FLOOR 1", "LEVEL 1"]
 TRADE_ = ["HVAC", "MECHANICAL", "MECH.", "HVAC", "A/C", "HEATING & COOLING", "DUCTWORK", ""]
 PLAN_ = ["PLAN", "PLANS", "PLN", "LAYOUT", "PLAN"]
@@ -428,7 +435,7 @@ NEW_ = ["NEW WORK", "PROPOSED", "NEW", "CONSTRUCTION", "NEW HVAC"]
 GONE_ = ["DEMOLITION", "DEMO", "REMOVALS", "REMOVAL", "DEMO.", "DUCTS TO BE REMOVED", "DEMOLISHED WORK DASHED", "REMOVE EXISTING"]
 OTHER_ = ["ALT", "ALT.", "ALT-1", "ALT. 2", "ALTERNATE", "ALTERNATE NO. 1", "ADD-ALTERNATE", "OPTION B", "SUPERSEDED", "VOID", "NOT IN CONTRACT", "N.I.C.", "BASE BID", "REV 3", "PHASE 1", "PHASE II", "PRIOR", "TEMPORARY", "EXISTING",
           "AS-BUILT", "RECORD", "NOT FOR CONSTRUCTION", "FOR REFERENCE ONLY", "TENANT", "2", "\u25a1", "SCHEME A", "BULLETIN #4", "ALTERED", "REFLECTED CEILING", "TOWER", "COORDINATION", "ISSUED 3/4", "SMOKE EVACUATION", "AFTER DEMOLITION",
-          "SEE M-9 FOR NEW WORK", "ABANDONED"]
+          "SEE M-9 FOR NEW WORK", "ABANDONED", "OFFSET", "NOTE: 2; [A]"]
 FINE_ = ["ALTERATION", "TYPICAL", "SYSTEM", "OVERALL"]
 
 
@@ -465,7 +472,7 @@ def test_fuzz_no_second_plan_in_silence_and_no_false_reason(sheet):
         drawn = [r for r in rows if r["lines"]]
         assert len(drawn) <= 1 or any(r.get("work_said") and "this floor too" in r["work_said"] for r in drawn), (titles, [r["sheet"] for r in drawn])
         for r, (k, extra), t in zip(rows, kinds, titles):
-            assert r["lines"] or r["why_none"], t
+            assert r["lines"] or r["why_none"] and in_plain_words(r["why_none"]), (t, r["why_none"])
             why = re.sub(r'\("[^"]*"\)', "", r["why_none"] or "")                      # a reason may quote another plan's title
             if DEMO in why:
                 assert "gone" in k and not {"new", "junk"} & k, t
