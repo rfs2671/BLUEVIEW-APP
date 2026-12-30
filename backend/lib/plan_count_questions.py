@@ -192,6 +192,7 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                 state, q = S._qty_check(fam, [tag], n)
                 if not n or state not in ("disagrees", "twice"):
                     continue
+                short = (fam.short or {}).get(tag)
                 again = [r for r in fam.again if r.get("label") == tag]         # (sheets that show the same ones once more)
                 label = gb.labels.get(track) or S._FILED_LABEL if per_set else \
                     "; ".join(sorted({X._row_set(r, sources) for r in rows}))
@@ -214,7 +215,9 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                                     f"we found {n} on the plans and the schedule says {q}, but the app cannot tell that each floor is counted once, "
                                     "so no number is given",
                             "against": f"the schedule says {q}", "pages": list(pages.values()), "scope": "building",
-                            "proven": proven})
+                            "proven": proven, "short_floor": short["why"] if short and short["floor"] else ""})
+                if short and not proven:                 # (a printed tag of it is not in the number: said with it)
+                    out[-1]["base"] += f". {_cap(short['why'])}"
     return out
 
 
@@ -411,14 +414,15 @@ def _add(u: Dict[str, Any], m: Dict[str, Any], p: Dict[str, Any], asked: bool = 
         if m["mark"] not in q["asked"]:
             q["asked"].append(m["mark"])
             q["settles"] += len(at) * max(1, len(p["levels"]))
-        # the rings of the question this mark had by itself on this page, as an answer to it was kept
-        rounded, was = [[round(v) for v in b] for b in at], str(p.get("title_printed") or "")
-        old = q["old"].setdefault(m["mark"], {"boxes": at, "base": []})
-        old["base"].append(_sha([str(p["file_hash"]), int(p["page_number"] or 0), m["mark"], rounded, sorted(FO.floors_of(p) or map(str, p["levels"]))]))
-        # (stored while the set did not yet number the one floor its title names: "LEVEL 2 PLAN")
-        if was and was != str(p.get("sheet_title") or "") and len(p["levels"]) == 1 and not p.get("mixed"):
-            q["was"] = was
-            old["base"].append(_sha([str(p["file_hash"]), int(p["page_number"] or 0), m["mark"], rounded, [was]]))
+    # the rings of the question this mark had by itself on this page, as an answer to it was kept
+    rounded, was = [[round(v) for v in b] for b in at], str(p.get("title_printed") or "")
+    old = q["old"].setdefault(m["mark"], {"boxes": at, "base": []})
+    bases = [_sha([str(p["file_hash"]), int(p["page_number"] or 0), m["mark"], rounded, sorted(FO.floors_of(p) or map(str, p["levels"]))])]
+    # (stored while the set did not yet number the one floor its title names: "LEVEL 2 PLAN")
+    if was and was != str(p.get("sheet_title") or "") and len(p["levels"]) == 1 and not p.get("mixed"):
+        q["was"] = was if asked else q["was"]
+        bases.append(_sha([str(p["file_hash"]), int(p["page_number"] or 0), m["mark"], rounded, [was]]))
+    old["base"] += [b for b in bases if b not in old["base"]]
     return q
 
 
@@ -501,6 +505,11 @@ def _spot(p: Dict[str, Any], w: Dict[str, Any]) -> Tuple[float, float]:
     return _centre(w["box"]) if w["how"] == "print" else tuple(map(float, p.get("at") or (p["x"], p["y"])))
 
 
+def _by(a: Dict[str, Any]) -> Dict[str, Any]:
+    """who said it, and when: kept with a place, whoever settles the plan after"""
+    return {k: a.get(k) for k in ("answered_by", "answered_by_name", "answered_by_role", "answered_at")}
+
+
 def _said(got: Any) -> Dict[str, Any]:
     """what is kept of a closer look: the size, and where its tag stands. `got`: the size, or (size, x, y)"""
     mark, *at = (got,) if isinstance(got, str) else got
@@ -510,7 +519,8 @@ def _said(got: Any) -> Dict[str, Any]:
 def looks(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """{page key: what people said of the page: "points" and "off" (raw, as stored), "rings", "known": what they showed that was
     already counted, "hash", "state": yes | no | not_sure | None, "stale", "ok": {mark: yes}, "sure": the places a person showed
-    were confirmed, "who": the answer that settled it}}"""
+    were confirmed, "who": the answer that settled it}}. A ring a person put on or took off carries who that was (`who`), and whether it
+    was confirmed on the places the app counts of that size now (`sure`)."""
     doc = _doc(u, answers) or {}
     kept = {e.get("key"): e for e in doc.get("pages") or []}
     out: Dict[str, Dict[str, Any]] = {}
@@ -518,6 +528,8 @@ def looks(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Di
     for pg in u["pages"]:
         e = kept.get(pg["key"])
         v: Dict[str, Any] = {"entry": e, "ok": {}, "stale": False, "who": e, "sure": False, "old": []}
+        valid: List[bool] = []                            # of each point of an older answer: said on the places counted now
+        off_by: Dict[Tuple[float, float], Dict[str, Any]] = {}
         if e is not None:
             v["points"], v["off"] = [dict(p) for p in e.get("points") or []], [list(o) for o in e.get("off") or []]
         else:                                             # (from when each size had a question of its own)
@@ -526,29 +538,33 @@ def looks(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Di
                              and int(a.get("page_number") or 0) == pg["page_number"] and a.get("mark") in u["marks"]
                              and (not a.get("tracks") or set(a["tracks"]) & set(pg["tracks"]))), key=lambda a: str(a.get("mark"))):
                 v["old"].append(a)
-                v["points"] += [{"x": float(x), "y": float(y)} for x, y in a.get("added") or []]
                 old = pg["old"].get(a["mark"])
-                if old and a.get("base_hash") in old["base"]:
-                    v["off"] += [list(_centre(old["boxes"][int(i)])) for i in a.get("removed") or [] if 0 <= int(i) < len(old["boxes"])]
+                holds = bool(old) and a.get("base_hash") in old["base"]
+                v["points"] += [{"x": float(x), "y": float(y), "by": _by(a)} for x, y in a.get("added") or []]
+                valid += [holds and a.get("answer") == YES] * len(a.get("added") or [])
+                if holds:
+                    for i in a.get("removed") or []:
+                        if 0 <= int(i) < len(old["boxes"]):
+                            v["off"].append(list(_centre(old["boxes"][int(i)])))
+                            off_by[_centre(old["boxes"][int(i)])] = a
                     if a.get("answer") == YES:
                         v["ok"][a["mark"]] = a
                 elif a.get("answer") == YES:
                     v["stale"] = True
-                v["sure"] = v["sure"] or a.get("answer") == YES
                 v["who"] = a
-        v["is"] = [_what(u, pg, p, v["off"]) for p in v["points"]]
+        v["is"], v["valid"], v["off_by"] = [_what(u, pg, p, v["off"]) for p in v["points"]], valid, off_by
         reasons |= {w["why"] for w in v["is"] if w["how"] == "print"}
         out[pg["key"]] = v
     for pg in u["pages"]:
         v = out[pg["key"]]
         rs = [{"x": _centre(x["box"])[0], "y": _centre(x["box"])[1], "mark": x["mark"], "by": "off" if _is_off(x["box"], v["off"]) else "app"} for x in pg["places"]]
         shown: List[Dict[str, Any]] = []
-        for p, w in zip(v["points"], v["is"]):
+        for n, (p, w) in enumerate(zip(v["points"], v["is"])):
             if w["how"] == "counted":
                 continue
             x, y = _spot(p, w)
             if not any(math.dist((x, y), (o["x"], o["y"])) <= (3.0 if w["how"] == "print" else SAME_TAG if p.get("at") else 1.0) for o in shown):
-                shown.append({"x": x, "y": y, "mark": w["mark"], "by": "new" if p.get("same_place") else "person"})
+                shown.append({"x": x, "y": y, "mark": w["mark"], "by": "new" if p.get("same_place") else "person", "who": p.get("by"), "sure": v["entry"] is None and v["valid"][n]})
         for x in pg["left"]:
             c = _centre(x["box"])
             if (x["why"], x["line"]) in reasons and not any(math.dist(c, (o["x"], o["y"])) <= 3.0 for o in shown):
@@ -562,9 +578,16 @@ def looks(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Di
             v["state"] = next((s for s in ANSWERS if e.get("answer") == s and e.get("rings_hash") in hashes), None)
             v["stale"] = e.get("answer") == YES and v["state"] is None and e.get("base") not in pg["bases"]
             v["sure"] = v["state"] == YES
+            for r in v["rings"]:
+                r["sure"] = v["sure"]
         else:
+            for r in rs:
+                if r["by"] == "off":
+                    r.update({"who": next((a for at, a in v["off_by"].items() if math.dist(at, (r["x"], r["y"])) <= 3.0), None)})
+                    r["sure"] = bool(r["who"]) and r["who"].get("answer") == YES
+            v["sure"] = any(r.get("sure") for r in v["rings"])
             new = any(r["by"] == "new" for r in v["rings"])
-            olds = [a.get("answer") for a in v["old"] if not a.get("showed") and a.get("base_hash") in (pg["old"].get(a["mark"]) or {}).get("base", ())]
+            olds = [a.get("answer") for a in v["old"] if a["mark"] in pg["asked"] and not a.get("showed") and a.get("base_hash") in (pg["old"].get(a["mark"]) or {}).get("base", ())]
             v["state"] = (YES if pg["asked"] and set(pg["asked"]) <= set(v["ok"]) and not new else
                           NO if NO in olds else NOT_SURE if NOT_SURE in olds and YES not in olds else None)
             if new:                                       # (more was found since: that yes was not about these rings)
@@ -727,6 +750,8 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answers: Di
         if showed and k == here:
             e = {"key": k, **by}
             e["points"], e["off"] = tapped(u, answers, points, reach, k)
+            for p in e["points"]:
+                p.setdefault("by", by)
             for i, got in (reads or {}).items():
                 x, y = round(float(points[i][0]), 1), round(float(points[i][1]), 1)
                 for p in e["points"]:
@@ -926,7 +951,7 @@ def render(page: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, 
 
 #: how a number got here that the plans prove by themselves
 PRINTED = "counted: the tag is printed at each place"
-_OWN = re.compile(r"^\S+: the plans show \d+, but the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\b[Aa] person (?:counted|said)\b")
+_OWN = re.compile(r"^\S+: the plans show \d+, but the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b")
 
 
 def is_own(reason: Any) -> bool:
@@ -949,7 +974,7 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
     put: set = set()                                      # (mark, plan) with its number from here: _also_shown adds nothing to it
     for it in model["items"]:
         mine = lambda ln: (ln.trade, ln.item, ln.tag, ln.set_label) == (it["trade"], it["item"], it["mark"], it["set_label"])  # noqa: B023,E731
-        old = [ln for ln in refused if mine(ln) and (ln.scope == BUILDING or it["scope"] == "floor")]
+        old = [ln for ln in refused if mine(ln) and (ln.scope == BUILDING or it["scope"] == "floor") and not ln.counted]
         if old and it.get("why_not"):                     # said once, on the building's line, and not again on each of the sheets
             refused = [ln for ln in refused if not (mine(ln) and ln.scope == FLOOR and FO.NOT_ADDED in ln.reason)]
         if not old:
@@ -981,7 +1006,7 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
                 v = seen[u["id"]][q["key"]]
                 if q["key"] not in on_its and it["track"] in q["tracks"] and v["state"] == YES and counted(v, it["mark"]):
                     done.append((q, counted(v, it["mark"]), v["who"]))
-                    put.add((it["mark"], q["key"]))
+                    put.add((it["track"], it["mark"], q["key"]))
         new: List[Any] = []
         for p, n, a in done:
             by = f"counted by {_who(a)}: confirmed by a person from the drawing"
@@ -1003,7 +1028,9 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         if done and it["against"] and (whole or it["scope"] == "floor") and not (whole and it["says"] is not None and total == it["says"]):
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=(
                 f"{name}: a person counted {total} on {'the plans' if whole and it['scope'] == 'building' else on}, but {it['against']}. "
-                "Ask the engineer which one is right")))
+                + (f"{_cap(it['short_floor'])}. " if it.get("short_floor") else "") + "Ask the engineer which one is right")))
+        elif done and it.get("short_floor"):              # (confirmed on the plans there are, and a floor has none)
+            refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}, and that is the least there are. {_cap(it['short_floor'])}"))
         elif whole and not total:                         # (never gone without a word)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted none on {on}"))
         rest = [ln for ln in old if not any(ln is o for o in settled)]
@@ -1020,7 +1047,67 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         if bits and rest:
             tail = ". ".join(b[:1].upper() + b[1:] for b in bits)
             refused = [ln._replace(reason=f"{(it['base'] or ln.reason).rstrip('.')}. {tail}") if any(ln is o for o in rest) else ln for ln in refused]
-    return _also_shown(takeoff._replace(lines=lines, refused=refused), model, answers, seen, put)
+    return _set_aside(_also_shown(takeoff._replace(lines=lines, refused=refused), model, answers, seen, put), model, answers, seen)
+
+
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def _whose(rings: Sequence[Dict[str, Any]], v: Dict[str, Any]) -> str:
+    """who put these rings on or took them off; whoever settled the plan where that was not kept"""
+    return _and(list(dict.fromkeys(_who(r.get("who") or v["who"]) for r in rings)))
+
+
+def _by_print(m: Dict[str, Any], key: str) -> bool:
+    """every counted place of the mark on this plan is proven by the drawing's own print: that number stands"""
+    return is_proven(m) if "proven" in m else any(p.get("printed") is True and key.split(":")[:2] == ("%s:%d" % _sheet(p)).split(":") for p in m["pages"])
+
+
+def _set_aside(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]], seen: Dict[str, Dict[str, Any]]) -> Any:
+    """A PERSON'S WORD IS NEVER LOST. What someone said of a mark that no open question is about and no number holds (a ring taken off that
+    the print proves, a No, a place shown and never confirmed) is listed once as something to check, with their name."""
+    from lib.plan_takeoff_export import BUILDING, Line
+    if not answers:
+        return takeoff
+    refused = list(takeoff.refused)
+    for u in model.get("kinds") or ():
+        vs = seen.get(u["id"]) or looks(u, answers)
+        for pg in u["pages"]:
+            v = vs[pg["key"]]
+            if u.get("asked") and v["state"] != YES and pg["asked"]:
+                continue                                  # (its question is open, and shows what was said)
+            on, said = _and(pg["levels"]), []             # [(mark or None, what, who, how many)]
+            here = {m["mark"]: m for m in reversed(model.get("kin") or ()) if (m["source"], letters(m["mark"])) == (u["source"], u["kind"]) and m["track"] in pg["tracks"]}
+            for mark in u["marks"]:
+                if mark in pg["asked"] and v["state"] == YES:
+                    continue                              # (the number is what they said)
+                rs = [r for r in v["rings"] if r["mark"] == mark]
+                off = [r for r in rs if r["by"] == "off" and not r.get("learned") and (not r.get("sure") or mark in here and _by_print(here[mark], pg["key"]))]
+                put = [r for r in rs if r["by"] == "person" and not r.get("sure")]
+                said += [(mark, "off", _whose(off, v), len(off))] * bool(off) + [(mark, "put", _whose(put, v), len(put))] * bool(put)
+                for a in v["old"]:                        # an answer to the mark's own question, on places that are counted otherwise now
+                    if a["mark"] == mark and a.get("base_hash") not in (pg["old"].get(mark) or {}).get("base", ()) and a.get("removed"):
+                        said.append((mark, "off", _who(a), len(a["removed"])))
+                    if a["mark"] == mark and a.get("answer") == NO and not a.get("added") and not a.get("removed"):
+                        said.append((mark, "no", _who(a), 0))
+            e = v["entry"]
+            if e is not None and e.get("answer") == NO and not e.get("points") and not e.get("off"):
+                said.append((None, "no", _who(e), 0))
+            for mark, what, who, n in said:
+                m = here.get(mark) or next(iter(here.values()), None)
+                if m is None:
+                    continue
+                name, held = mark or u["kind"], next((len(p["boxes"]) for p in m["pages"] if mark and ("%s:%d" % _sheet(p)) == ":".join(pg["key"].split(":")[:2])), None)
+                now = f" The app counts {held} there now." if held is not None else ""
+                text = {"off": f"{name}: {who} took {n} off on {on}.{now} Look at it on the drawing",
+                        "put": f"{name}: {who} showed {n} more on {on}, and nobody has confirmed it.{now} Look at it on the drawing",
+                        "no": f"{name}: {who} said that not every one is counted on {on}, and did not show which.{now} Look at it on the drawing"}[what]
+                if not any(ln.reason == text for ln in refused):
+                    refused.append(Line(m["trade"], m["item"], name, BUILDING, "", None, "ea", m["set_label"] or next(
+                        (ln.set_label for ln in [*takeoff.lines, *takeoff.refused] if ln.item == m["item"]), ""), str(pg.get("sheet_number") or ""),
+                        f"{pg.get('sheet_number')}: {pg.get('file_name') or ''} p{pg['page_number']}", "", "", text, counted=True))
+    return takeoff._replace(refused=refused)
 
 
 def _also_shown(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]], seen: Dict[str, Dict[str, Any]], put: Any = ()) -> Any:
@@ -1036,15 +1123,21 @@ def _also_shown(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str
             flag: Dict[Any, List[Any]] = {}               # the schedule's other number, said once for all the floors
             for pg in u["pages"]:
                 v = vs[pg["key"]]
-                if mark is not None and (mark in pg["asked"] or not v["sure"]):
-                    continue                              # (what was asked about is settled in apply(); the rest waits for the yes on its picture)
-                more = sum(1 for r in v["rings"] if r["mark"] == mark and r["by"] in ("person", "new"))
-                less = sum(1 for r in v["rings"] if r["mark"] == mark and r["by"] == "off" and not r.get("learned"))
-                if not more - less or not v["who"]:
-                    continue
-                for m in [m for m in model.get("kin") or () if (m["source"], letters(m["mark"])) == (u["source"], u["kind"]) and m["track"] in pg["tracks"]
-                          and (mark is None or m["mark"] == mark)][:1]:
-                    who, sheet = _who(v["who"]), str(pg.get("sheet_number") or "")
+                if mark is not None and mark in pg["asked"]:
+                    continue                              # (what was asked about is settled in apply())
+                # (a place of a size waits for the yes on its picture, given on what is counted of that size now: _set_aside)
+                put_on = [r for r in v["rings"] if r["mark"] == mark and r["by"] in ("person", "new") and (mark is None or r.get("sure"))]
+                took = [r for r in v["rings"] if r["mark"] == mark and r["by"] == "off" and not r.get("learned") and r.get("sure")]
+                of_sets: Dict[Any, Dict[str, Any]] = {}   # the mark once in each drawing set that has this plan
+                for m in model.get("kin") or ():
+                    if (m["source"], letters(m["mark"])) == (u["source"], u["kind"]) and m["track"] in pg["tracks"] and (mark is None or m["mark"] == mark):
+                        of_sets.setdefault(m["track"], m)
+                for m in of_sets.values():
+                    gone = [] if mark is not None and _by_print(m, pg["key"]) else took
+                    more, less = len(put_on), len(gone)
+                    if not more - less or not v["who"]:
+                        continue
+                    who, sheet = _whose([*put_on, *gone], v), str(pg.get("sheet_number") or "")
                     src = f"{sheet}: {pg.get('file_name') or ''} p{pg['page_number']}"
                     of_set = lambda ln: not m["set_label"] or ln.set_label == m["set_label"]  # noqa: B023,E731
                     of_mark = [i for i, ln in enumerate(lines) if ln.item == m["item"] and of_set(ln) and (ln.tag == mark if mark else letters(ln.tag) == u["kind"])]
@@ -1060,13 +1153,13 @@ def _also_shown(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str
                                 lines[i] = ln._replace(minimum=True, check="; ".join(x for x in (ln.check, (
                                     f"at least this many: a person showed {more} more on {floors} whose size is not read")) if x))
                         continue
-                    if (mark, pg["key"]) in put or (mark, pg["key"]) in {(i["mark"], p.get("at")) for i in model["items"] for p in i["pages"]}:
+                    if (m["track"], mark, pg["key"]) in put or (m["track"], mark, pg["key"]) in {(i["track"], i["mark"], p.get("at")) for i in model["items"] for p in i["pages"]}:
                         continue
                     on_floors = [ln for ln in (lines[i] for i in of_mark) if ln.scope == FLOOR]
                     if not of_mark or on_floors and not any(_same_level(ln.level, lv) for ln in on_floors for lv in pg["levels"]):
                         lines += [Line(m["trade"], m["item"], mark, FLOOR, lv, float(more), "ea", label, sheet, src,
                                        f"counted by {who}: confirmed by a person from the drawing", "") for lv in pg["levels"] if more > 0]
-                    said = f"{more} more shown" if more > less else f"{less - more} taken off"
+                    said = " and ".join(x for x in (f"{more} more shown" if more else "", f"{less} taken off" if less else "") if x)
                     for i in of_mark:
                         ln = lines[i]
                         times = len(pg["levels"]) if ln.scope == BUILDING else sum(_same_level(ln.level, lv) for lv in pg["levels"])
@@ -1077,7 +1170,11 @@ def _also_shown(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str
                         f = flag.setdefault((m["item"], label), [m, 0, [], sheet, src])
                         f[1], f[2] = f[1] + (more - less) * len(pg["levels"]), f[2] + list(pg["levels"])
             for (_item, label), (m, net, on, sheet, src) in flag.items():
-                if net:
+                now = [i for i, ln in enumerate(lines) if (ln.item, ln.tag, ln.set_label, ln.scope) == (m["item"], mark, label, BUILDING) and ln.qty is not None]
+                if net and now and str(m["says"]) == f"{lines[now[0]].qty:g}":          # (with what they said it is the schedule's number)
+                    ln = lines[now[0]]
+                    lines[now[0]] = ln._replace(check="; ".join(x for x in (f"schedule QTY {m['says']} agrees", ln.check) if x))
+                elif net:
                     refused.append(Line(m["trade"], m["item"], mark, BUILDING, "", None, "ea", label, sheet, src, "", "", (
                         f"{mark}: a person counted {abs(net)} {'more' if net > 0 else 'fewer'} on {_and(on)} than the app, but the schedule says {m['says']}. "
                         "Ask the engineer which one is right"), counted=True))

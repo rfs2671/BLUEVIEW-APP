@@ -2068,6 +2068,8 @@ class GlyphFamily(NamedTuple):
     cut: Dict[str, Tuple[List[str], Dict[str, str]]] = {}
     #: tag -> (why another schedule's same mark leaves it without a number, the sheets): plan_count_blocks.shared_marks
     shared: Dict[str, Tuple[str, set]] = {}
+    #: tag -> {"why": what is printed of it and not counted, "floor": a floor is missing}: plan_printed_count._say_short
+    short: Dict[str, Dict[str, Any]] = {}
 
 
 class GlyphBook(NamedTuple):
@@ -2182,7 +2184,8 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         located, again = _each_floor_once(located)
         families[name] = GlyphFamily(name, tags, located, why,
                                      dict(c.get("qty") or {}), po, again,
-                                     _cut_short(tags, [r for r in located if id(r) not in settled], rows) if equipment else {}, shared)
+                                     _cut_short(tags, [r for r in located if id(r) not in settled], rows) if equipment else {}, shared,
+                                     dict(c.get("short") or {}))
 
     levels: Dict[str, set] = {}
     titles: Dict[str, str] = {}
@@ -2505,6 +2508,9 @@ def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
             continue                    # one per kind and family, as counted below
         c2 = {k: v for k, v in c.items() if k != "track"}
         c2["count"] = sum(1 for r in chosen if glyph_in_census(r, c2))
+        short = [x for o in censuses if (o.get("kind"), o.get("family")) == (c.get("kind"), c.get("family")) for x in (o.get("short") or {}).items()]
+        if short:
+            c2["short"] = {t: dict(x, why="; ".join(dict.fromkeys(y["why"] for u, y in short if u == t)), floor=any(y["floor"] for u, y in short if u == t)) for t, x in short}
         synth.append(c2)
     totals = glyph_book(chosen + synth)
     fams = {}

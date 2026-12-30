@@ -77694,29 +77694,47 @@ async def _whole_schedules(pid: str, sched: List[dict]) -> List[dict]:
         return sched
 
 
-async def _with_printed_tags(pid: str, page_ids: List[str], rows: List[dict], census: List[dict], left_too: bool = False) -> Tuple[List[dict], List[dict]]:
+#: project -> (what its counts were made of, the counts with the printed tags in them)
+_PRINTED_COUNTS: "OrderedDict[str, tuple]" = OrderedDict()
+
+
+async def _with_printed_tags(pid: str, page_ids: List[str], rows: List[dict], census: List[dict]) -> Tuple[List[dict], List[dict]]:
     """The located symbols with every tag the plans print and the reading left out (lib.plan_printed_count.complete), from what
-    is stored; nothing is written. `left_too`: the census of the first schedule also says which printed tags are not counted, and
-    why (lib.plan_count_questions). When this cannot be read the reading's own rows and counts stand."""
+    is stored; nothing is written. `rows`, `census`: of EVERY equipment schedule, also where only one is asked about, or a question
+    would get another number than the take-off gives. The first schedule's census also says which printed tags are not counted, and
+    why (lib.plan_count_questions). Made once for the same rows, sheets and print. When this cannot be read the reading's own rows
+    and counts stand."""
     from lib import plan_printed_count as _pc
     if not any(c.get("kind") == "family" and c.get("scope") is None and c.get("plan_only") is None and c.get("tags") for c in census):
         return rows, census
     try:
-        pages, places = await asyncio.gather(
-            db.document_page_index.find({"project_id": pid, "_id": {"$in": [to_query_id(p) for p in page_ids]}, "text_source": {"$in": [None, "vector"]}},
-                                        {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1,
-                                         "discipline": 1, "superseded_by": 1}).to_list(5000),
-            db[PLAN_RECORDS].find({"project_id": pid, "page_id": {"$in": page_ids}, "record_type": "glyph", "label": {"$nin": [None, ""]}},
-                                  {"_id": 0, "record_type": 1, "page_id": 1, "file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
-                                   "sheet_number": 1, "sheet_title": 1, "label": 1, "bbox": 1, "ordinal": 1, "payload": 1, "tier": 1,
-                                   "project_id": 1, "company_id": 1, "discipline": 1, "glyph_status": 1}).to_list(50000))
-        files = {str(r.get("file_id")) for r in places if (r.get("payload") or {}).get("kind") != "opening"}
-        pages = [p for p in pages if str(p.get("file_id")) in files]
-        texts = await _stored_print(pid, [str(p["_id"]) for p in pages], notes=True)
-        got, cs, left = await asyncio.to_thread(_pc.complete, rows, census, texts, pages, places)
-        if left and left_too:
-            next(c for c in cs if c.get("kind") == "family")["left"] = left
-        return got, cs
+        raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
+        now = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+        places = await db[PLAN_RECORDS].find(
+            {"project_id": pid, "page_id": {"$in": page_ids}, "record_type": "glyph", "label": {"$nin": [None, ""]}},
+            {"_id": 0, "record_type": 1, "page_id": 1, "file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1, "sheet_number": 1,
+             "sheet_title": 1, "label": 1, "bbox": 1, "ordinal": 1, "payload": 1, "tier": 1, "project_id": 1, "company_id": 1, "discipline": 1,
+             "glyph_status": 1}).to_list(50000)
+        # each drawing set's sheets as they stand today; a reading that names no set is the first one's
+        sets = {c.get("track"): next((ps for t, ps in now if t == c.get("track")), now[0][1] if c.get("track") is None and now else [])
+                for c in census if c.get("kind") == "family"}
+        on = _pc.sheets_to_read(sets, places)
+        read = await db.document_page_index.find({"project_id": pid, "_id": {"$in": [to_query_id(p) for p in on]}},
+                                                 {"text_source": 1, "indexed_at": 1}).to_list(5000)
+        read = sorted((str(p["_id"]), str(p.get("indexed_at"))) for p in read if p.get("text_source") in (None, "vector"))
+        on = [i for i, _at in read]
+        n = await db[PLAN_RECORDS].count_documents({"project_id": pid, "page_id": {"$in": on}, "record_type": {"$in": ["text", "note"]}, "source": "text_layer"})
+        look = ("sheet_number", "sheet_title", "discipline", "file_id", "file_hash", "file_name", "page_number", "floor")
+        key = hashlib.sha1(repr((read, n, rows, census, places, [(t, [[str(p["_id"]), *(p.get(k) for k in look)] for p in ps]) for t, ps in sets.items()]
+                                 )).encode("utf-8", "replace")).hexdigest()
+        held = _PRINTED_COUNTS.get(pid)
+        if held is None or held[0] != key:
+            got, cs, left = await asyncio.to_thread(_pc.complete, rows, census, await _stored_print(pid, on, notes=True), (), places, sets)
+            if left:
+                next(c for c in cs if c.get("kind") == "family")["left"] = left
+            held = (key, got, cs)
+            _lru_put(_PRINTED_COUNTS, pid, held, 4)
+        return [dict(r, payload=dict(r["payload"])) if isinstance(r.get("payload"), dict) else dict(r) for r in held[1]], [dict(c) for c in held[2]]
     except Exception as e:
         logger.exception("printed tags could not be looked at for %s", pid)
         _could_not_read("printed tags", e)
@@ -77775,8 +77793,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         # (lib.plan_tag_ends), and is then one of the PTHP-1
         asked = {str(t) for tags in want.values() for t in tags}
         for n, f in fams.items():
-            if n not in want and any(str(x) != t and (str(x).endswith(t) or t.endswith(str(x))) for x in f.get("tags") or [] for t in asked):
+            if n not in want and any(str(x).endswith(t) or t.endswith(str(x)) for x in f.get("tags") or [] for t in asked):
                 want[n] = f.get("tags") or []
+    # a mark no schedule lists, of the letters of marks one does ("HP-7" beside HP-1): the plans may print it (lib.plan_printed_count)
+    from lib import plan_printed_count as _printed
+    maybe = [] if everything else [n for n, f in fams.items() if n not in want and _printed.may_name_one(subject, f.get("tags") or [])]
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
     from lib import plan_openings as _openings
@@ -77843,7 +77864,7 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         except Exception as e:
             logger.warning("plan set questions unreadable for %s: %r", pid, e)
             _could_not_read("set questions", e)
-    if not want and not owant:
+    if not want and not owant and not maybe:
         unrec = plan_search.unreconciled_families_for(
             subject, [h["subject"] for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED])
         return [h for h in health if (h["kind"] == _health.FAMILY_NOT_RECONCILED
@@ -77862,6 +77883,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # M-106.00, read by the filed track alone). Unread here, no census says
     # it, and the gate refuses as before (plan_search._unread_by_other_tracks).
     reads: Dict[Optional[str], dict] = {}
+    # EVERY SCHEDULE IS COUNTED, WHATEVER IS ASKED: whose a printed tag is, and whether a sheet's print is what a person sees on it,
+    # is decided with all of them, so that a question and the take-off say one number. What was not asked is left out below.
+    asked_for = set(want)
+    if want or maybe:
+        want = {**{n: f.get("tags") or [] for n, f in fams.items()}, **want}
     if want and len(tracks) > 1:
         try:
             now = (await _glyph_pages(pid, opens=False))[0]
@@ -77952,7 +77978,20 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
             census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
     # THE TAGS THE PLANS PRINT AND THE READING LEFT OUT, from the stored print (lib.plan_printed_count)
-    rows, census = await _with_printed_tags(pid, page_ids, rows, census, left_too=everything)
+    ours = [c for c in census if c.get("scope") is None and c.get("plan_only") is None]
+    if want:
+        once: Dict[tuple, dict] = {}                # (a mark two schedules list comes with each)
+        for r in rows:
+            if any(plan_search.glyph_in_census(r, c) for c in ours):
+                once.setdefault((str(r.get("page_id")), r.get("ordinal"), str((r.get("payload") or {}).get("track"))), r)
+        own = {id(r) for r in once.values()}
+        rest = [r for r in rows if id(r) not in own and not any(plan_search.glyph_in_census(r, c) for c in ours)]
+        got, ours = await _with_printed_tags(pid, page_ids, list(once.values()), ours)
+        if not everything:
+            asked_for |= {str(c["family"]) for c in ours if c.get("family") in maybe and plan_search._named_tags(subject, c.get("tags") or [])}
+            ours = [{k: v for k, v in c.items() if k != "left"} for c in ours if c.get("kind") != "family" or c.get("family") in asked_for]
+            got = [r for r in got if any(plan_search.glyph_in_census(r, c) for c in ours)]
+        rows, census = got + rest, ours + [c for c in census if not (c.get("scope") is None and c.get("plan_only") is None)]
     from lib.plan_printed_count import health_now
     health = health_now(health, fams, rows)
     ends = plan_search.ends_of_others(rows)
@@ -96811,6 +96850,9 @@ async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_
             cur if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
     on = [p["key"] for p in nq.shown(u, answers)]
     # A YES IS ABOUT PICTURES THAT WERE UP: a look at several plans says which were, and a screen that knows of one plan only is refused
+    if len(on) > 1 and not body.plans and (body.answer == nq.YES or body.taps):     # (an installed app from before it: it says these words)
+        raise HTTPException(status_code=409, detail={"message": "This question shows several plans, and this version of the app shows only the first one. "
+                                                                "Your answer was not saved. Close the app and open it again to get the new version, then answer."})
     if len(on) > 1 and body.answer == nq.YES and set(body.plans or ()) != set(on) or body.taps and len(on) > 1 and body.plan not in on:
         raise HTTPException(status_code=409, detail="this question shows several plans. Look at each of them, then answer")
     points: List[Tuple[float, float]] = []

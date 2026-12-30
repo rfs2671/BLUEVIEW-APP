@@ -23,9 +23,10 @@ exactly what they were.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: the shape of an equipment tag: letters, a hyphen, a number ("PTAC-7", "ERV-1A")
 _MARK = re.compile(r"^[A-Z]{1,6}-\d{1,3}[A-Z]?$")
@@ -69,28 +70,54 @@ def _seen(page: Any, box: Box) -> bool:
     return sum(hist[:140]) >= INK * max(1, sum(hist))
 
 
+def _once(page: Any, what: Any, make: Callable[[], Any]) -> Any:
+    """what a sheet's print alone says, made once for a sheet that keeps it (lib.plan_printed_count.Stored)"""
+    kept = getattr(page, "kept", None)
+    if kept is None:
+        return make()
+    if what not in kept:
+        kept[what] = make()
+    return kept[what]
+
+
+def _rest(page: Any, words: Sequence[Sequence[Any]], right_edge: float, at: set) -> List[Tuple[str, float, Box]]:
+    """the sheet's lines of print, its tags left out"""
+    from lib.plan_tag_words import lines
+    return _once(page, ("rest", right_edge), lambda: lines(w for w in words if tuple(float(v) for v in w[1:5]) not in at))
+
+
 def printed(page: Any, right_edge: float) -> List[Tuple[str, Box]]:
     """[(tag, box)]: every tag-shaped word the file prints alone on its line, left of the title block."""
+    return [(t, b) for t, b in _once(page, "tags", lambda: _printed(page)) if (b[0] + b[2]) / 2 <= right_edge]
+
+
+def _printed(page: Any) -> List[Tuple[str, Box]]:
+    from lib.plan_tag_words import Near
     words = list(getattr(page, "directed_word_boxes", None) or [])
+    tags = [w for w in words if _MARK.match(str(w[0]).strip().upper())]
+    near = Near([[float(v) for v in w[1:5]] for w in words]) if tags else None
     out: List[Tuple[str, Box]] = []
-    for w in words:
-        t = str(w[0]).strip().upper()
-        if _MARK.match(t) and (float(w[1]) + float(w[3])) / 2 <= right_edge and _alone(w, words):
-            out.append((t, tuple(float(v) for v in w[1:5])))
+    for w in tags:
+        b = tuple(float(v) for v in w[1:5])
+        if _alone(w, [words[i] for i in near(b, BESIDE * max(b[2] - b[0], b[3] - b[1]) + 1.0)]):
+            out.append((str(w[0]).strip().upper(), b))
     return out
 
 
 def with_text(reads: Sequence[Tuple[str, float, float, Box]], page: Any, right_edge: float,
               known: Iterable[str] = ()) -> List[Tuple[str, float, float, Box]]:
     """The picture's reads, and after them each tag the file prints where the picture has no read of a tag. `known`: the tags
-    of the schedules."""
+    of the schedules. One that is no new thing on the plan, or that nobody can tell for one (aside()), is not among them."""
     out = list(reads)
     marks = [(str(r[0]).upper(), r[3]) for r in reads]
     good = printed(page, right_edge)
     real = _real(known, page)
+    not_one = aside(page, right_edge, good)
     for tag, b in good:
         if any(_over(b, o) and _holds(t, plain_tag(tag), real) for t, o in marks):
             continue                            # read there already, as this tag or as another
+        if b in not_one:
+            continue                            # (what is stored of the sheet says it: lib.plan_printed_count)
         if _seen(page, b):
             out.append((tag, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, b))
     return out
@@ -158,13 +185,19 @@ SAME_SIZE = 1.15
 LOOKS, CLEAN = 0.75, 0.30
 
 
+@functools.lru_cache(maxsize=20000)
+def _plain(t: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", t.upper())
+
+
 def plain_tag(t: Any) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(t).upper())
+    return _plain(str(t))
 
 
-def _tags_in(read: str) -> set:
+@functools.lru_cache(maxsize=20000)
+def _tags_in(read: str) -> frozenset:
     """the tags one read of the picture holds, a line of print's too, and one whose hyphen stands between spaces"""
-    return {plain_tag(t) for x in (read, re.sub(r"\s*-\s*", "-", read), read.replace(" ", "")) for t in _TOKEN.findall(x)}
+    return frozenset({plain_tag(t) for x in (read, re.sub(r"\s*-\s*", "-", read), read.replace(" ", "")) for t in _TOKEN.findall(x)})
 
 
 def _height(b: Sequence[float]) -> float:
@@ -214,15 +247,127 @@ def _in_pieces(words: Sequence[Sequence[Any]]) -> List[str]:
     out = []
     heads = [w for w in words if re.fullmatch(r"[A-Z]{1,6}-?", str(w[0]).upper())]
     tails = [w for w in words if re.fullmatch(r"-?\d{1,3}[A-Z]?", str(w[0]).upper())]
+    joined = [b for b in tails if str(b[0]).startswith("-")]
     for a in heads:
         h = _height([float(v) for v in a[1:5]])
-        for b in tails:
+        for b in tails if str(a[0]).endswith("-") else joined:
             if not (str(a[0]).endswith("-") or str(b[0]).startswith("-")):
                 continue
             dx = max(float(b[1]) - float(a[3]), float(a[1]) - float(b[3]))
             dy = max(float(b[2]) - float(a[4]), float(a[2]) - float(b[4]))
             if dx <= h and dy <= h:
                 out.append(plain_tag(str(a[0]) + str(b[0])))
+    return out
+
+
+#: a sheet's own words for a thing that is not put in: it is there already, comes out, or is another's
+_NOT_NEW = re.compile(r"\bEXIST|\(E\)|\bREMOVED?\b|\bRELOCATE|\bFUTURE\b|\bOTHERS\b", re.I)
+#: a head over rows that say what a sign means, or that list things
+_ROWS = re.compile(r"\b(?:LEGEND|SYMBOLS?|ABBREVIATIONS|SCHEDULES?)\b", re.I)
+#: ... each row this near the one over it (in letter heights), and what a row says of its tag this near to it
+ROW_GAP, ROW_SAYS = 3.0, 12.0
+#: "DETAIL 2/M-401": it stands beside the thing on the plan and sends the reader to another sheet
+_ELSEWHERE = re.compile(r"\d\s*/\s*[A-Z]{1,3}-?\d|\b[A-Z]{1,3}-\d{3}\b", re.I)
+#: a note of this many lines is about what it names, and its leader says what that is
+PARAGRAPH = 4
+#: another tag in a line of print
+_NAMED = re.compile(r"\b[A-Z]{1,6}-\d{1,3}[A-Z]?\b")
+#: a part's title is this near its tags, as a share of the sheet
+PART_REACH = 1 / 3
+
+
+def _gap(a: Box, b: Box) -> float:
+    return max(0.0, a[0] - b[2], b[0] - a[2]) + max(0.0, a[1] - b[3], b[1] - a[3])
+
+
+def _in_paragraph(i: int, rest: Sequence[Tuple[str, float, Box]], near: Callable[..., List[int]]) -> bool:
+    """the line is one of PARAGRAPH or more, one close under the other from one left edge"""
+    h, n = rest[i][1], 1
+    for down in (True, False):
+        at = i
+        while n < PARAGRAPH:
+            o = rest[at][2]
+            nxt = [j for j in near(o, 1.5 * h) if j != at and abs(rest[j][2][0] - o[0]) <= h
+                   and -0.5 * h <= (rest[j][2][1] - o[3] if down else o[1] - rest[j][2][3]) <= h]
+            if not nxt:
+                break
+            at, n = nxt[0], n + 1
+    return n >= PARAGRAPH
+
+
+def aside(page: Any, right_edge: float, tags: Sequence[Tuple[str, Box]]) -> Dict[Box, Tuple[str, bool]]:
+    """{box: (why, known)}: which of the printed `tags` are not one more thing on the plan. Known not to be: a row of a legend or a
+    list; one whose own print says that it is existing, removed, for later or by others. Not to be told from a second picture of one
+    that is on the plan, or for how many it stands (`known` False): one that stands nearer the title of a detail, an enlarged or a
+    key plan than the floor plan's; one with a word near it that may say something else ("TYP", "(2)", "ABOVE")."""
+    from lib import plan_tag_words as TW
+    words = list(getattr(page, "directed_word_boxes", None) or [])
+    if not tags or not words:
+        return {}
+    at, names = {b for _t, b in tags}, {t for t, _b in tags}
+    rest = _rest(page, words, right_edge, at)
+    near = TW.Near([o for _t, _h, o in rest])
+    out: Dict[Box, Tuple[str, bool]] = {}
+    said = {i for i, (t, _h, _o) in enumerate(rest) if _DRAWN_DOUBT.search(t) and not TW.harmless(t, names)}
+    if said:
+        others = TW.Near([b for _t, b in tags])
+        for tag, b in tags:
+            h = _height(b)
+            here = [rest[i] for i in near(b, 12 * h)]
+            own: Optional[List[Any]] = None
+            for i in near(b, NOTE_REACH * h):
+                if i not in said or max(TW._gaps(b, rest[i][2], True)) > NOTE_REACH * h:
+                    continue
+                own = TW.belongs(b, here) if own is None else own
+                mine = any(x is rest[i] for x in own)
+                if not mine and any(tags[j][1] != b and _gap(tags[j][1], rest[i][2]) < _gap(b, rest[i][2]) for j in others(rest[i][2], NOTE_REACH * h)):
+                    continue                    # (it is said of the tag it stands nearer to)
+                named = {plain_tag(t) for t in _NAMED.findall(rest[i][0].upper())}
+                if named and plain_tag(tag) not in named:
+                    continue                    # ("HP-2 EXISTING": it says itself which one it is about)
+                known = mine and bool(_NOT_NEW.search(rest[i][0]))
+                if _in_paragraph(i, rest, near):
+                    if not known:
+                        continue                # (the end of a long note about something else, "... SHOWN. TYPICAL FOR ALL PIPES")
+                    known = False               # (its word may be about another thing it names)
+                if known or b not in out:
+                    out[b] = (f"print beside it says: {rest[i][0][:40]}", known)
+                if known:
+                    break
+    tag_h = max(_height(b) for b in at)
+    left = [ln for ln in rest if (ln[2][0] + ln[2][2]) / 2 <= right_edge]
+    parts = [ln for ln in left if _PART.search(ln[0]) and not TW.floor_title(ln[0]) and not _ELSEWHERE.search(ln[0])
+             and (ln[1] >= HEAD * tag_h or len(ln[0].split()) <= HEAD_WORDS and not _POINTS.search(ln[0]))]
+    if not parts:
+        return out
+    every = sorted([*((t, o, False) for t, _h, o in rest), *((t, b, True) for t, b in tags)], key=lambda x: (x[1][1], x[1][0]))
+    around = TW.Near([x[1] for x in every])
+    for head, _h, o in parts:
+        if not _ROWS.search(head):
+            continue
+        block = list(o)
+        for _t, b, _is in every:                # the rows under it, one after the other
+            if b[1] > block[3] + ROW_GAP * tag_h:
+                break
+            if b[1] >= o[1] and b != o and block[0] - ROW_GAP * tag_h <= b[0] <= block[2]:
+                block = [min(block[0], b[0]), block[1], max(block[2], b[2]), max(block[3], b[3])]
+        says = lambda x: "SCHEDULE" in head.upper() or re.search(r"[A-Za-z]{3}", x) and not TW.harmless(x, names)  # noqa: B023,E731
+        for _t, b in tags:
+            h = _height(b)
+            if block[0] - h <= b[0] and b[2] <= block[2] + h and o[3] - h <= b[1] and b[3] <= block[3] + h:
+                known = any(not is_tag and abs(q[1] - b[1]) + abs(q[3] - b[3]) <= 2 * h and -h <= q[0] - b[2] <= ROW_SAYS * h and says(x)
+                            for x, q, is_tag in (every[i] for i in around(b, (ROW_SAYS + 1) * h)))
+                if known or b not in out:
+                    out[b] = (f"it {'is' if known else 'may be'} a row under: {head[:40]}", known)
+    parts = [p for p in parts if not _ROWS.search(p[0]) or re.search(r"\b(?:DETAILS?|PLAN|DIAGRAMS?|RISERS?)\b", p[0], re.I)]
+    if not parts:
+        return out
+    far = PART_REACH * max(max(w[3] for w in words) - min(w[1] for w in words), max(w[4] for w in words) - min(w[2] for w in words))
+    plans = [o for t, h, o in left if h >= HEAD * tag_h and TW.floor_title(t)]
+    for t, b in tags:
+        d, head = min(((_gap(b, o), x) for x, _h, o in parts), key=lambda x: x[0])
+        if b not in out and d <= far and d < min((_gap(b, o) for o in plans), default=float("inf")):
+            out[b] = (f"it may be part of: {head[:40]}", False)
     return out
 
 
@@ -279,15 +424,21 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
             every.append((plain_tag(t), b))
             if b not in at:
                 fail(t, "it is printed in a note, a list or the title block")
-    for t in _in_pieces(words):
+    for t in _once(page, "pieces", lambda: _in_pieces(words)):
         fail(t, "it is printed in pieces")
     alone: List[Tuple[str, Box]] = []
     tags = {t for t, _b in good}
-    rest = TW.lines(w for w in words if tuple(float(v) for v in w[1:5]) not in at)
+    rest = _rest(page, words, right_edge, at)
+    near_line, marked = TW.Near([o for _t, _h, o in rest]), [w for w in words if _MARK.match(str(w[0]).upper())]
+    near_mark = TW.Near([[float(v) for v in w[1:5]] for w in marked])
+    near_read, near_tag = TW.Near([o for _r, o in marks]), TW.Near([b for _k, b in every])
+    tall = max((_height(b) for _k, b in every), default=0.0)
+    doubts = [r for r in reads if _DRAWN_DOUBT.search(str(r[0]))]
+    says = [i for i, r in enumerate(rest) if _DRAWN_DOUBT.search(r[0])]
     for t, b in good:
         k, h = plain_tag(t), _height(b)
         across = b[2] - b[0] >= b[3] - b[1]
-        said = [_tags_in(r) for r, o in marks if _over(b, o) and not _misread(r, k, real)]
+        said = [_tags_in(r) for r, o in [marks[i] for i in near_read(b, 2 * h)] if _over(b, o) and not _misread(r, k, real)]
         if any(k in s for s in said):           # read there as itself: a scrap of it at the edge of a second look is no tag
             said = [s for s in said if k in s or s & real]
         if any(s and k not in s for s in said):
@@ -299,22 +450,22 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
             alone.append((k, b))
         if any(_same_box(b, o) for o in on.get(k, ())):
             fail(k, "it is printed twice in one place")
-        for w in words:
+        for w in [marked[i] for i in near_mark(b, (LISTED + 1) * h)] if across else ():
             o = tuple(float(v) for v in w[1:5])
             if o == b:
                 continue
             dy = max(o[1] - b[3], b[1] - o[3])
-            if across and _MARK.match(str(w[0]).upper()) and plain_tag(w[0]) != k and abs(o[0] - b[0]) <= 1.0 and 0 <= dy <= LISTED * h:
+            if plain_tag(w[0]) != k and abs(o[0] - b[0]) <= 1.0 and 0 <= dy <= LISTED * h:
                 fail(k, "it stands in a list")
-        for line, lh, _o in TW.belongs(b, rest):
+        for line, lh, _o in TW.belongs(b, [rest[i] for i in near_line(b, 12 * h)]):
             if not TW.harmless(line, tags, big=lh >= HEAD * h):
                 fail(k, f"print beside it may say something about it: {line[:40]}")
-        for line, _lh, o in rest:                # a little further off: only a word that says it
-            if _DRAWN_DOUBT.search(line) and max(TW._gaps(b, o, True)) <= NOTE_REACH * h and not TW.harmless(line, tags):
+        for line, _lh, o in [rest[i] for i in says]:      # a little further off: only a word that says it
+            if max(TW._gaps(b, o, True)) <= NOTE_REACH * h and not TW.harmless(line, tags):
                 fail(k, f"print near it may say something about it: {line[:40]}")
         near = (b[0] - 3 * h, b[1] - 1.5 * h, b[2] + 3 * h, b[3] + 1.5 * h)
-        for r in reads:
-            if _DRAWN_DOUBT.search(str(r[0])) and r[3][0] < near[2] and r[3][2] > near[0] and r[3][1] < near[3] and r[3][3] > near[1]:
+        for r in doubts:
+            if r[3][0] < near[2] and r[3][2] > near[0] and r[3][1] < near[3] and r[3][3] > near[1]:
                 fail(k, f"print beside it may say something about it: {str(r[0])[:40]}")
         if not no_ink and not _seen(page, b):
             fail(k, "it cannot be seen")
@@ -328,18 +479,19 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
             fail(k, "it could not be seen for certain")
     for r, o in marks:
         for t in _tags_in(r):
-            if not any((k == t or _misread(t, k, real)) and _over(b, o) for k, b in every):
+            if not any(_over(b, o) and (k == t or _misread(t, k, real)) for k, b in [every[i] for i in near_tag(o, tall + 1)]):
                 fail(t, "it is drawn and not printed as text")
     blind = ""
     if on:
         from lib.plan_plumbing_fixtures import drawing_titles
         tag_h = max(_height(b) for bs in on.values() for b in bs)
-        heads = _heads(words, tag_h, right_edge) + _heads([(r[0], *r[3]) for r in reads if not _tags_in(str(r[0]))], tag_h, right_edge)
-        blind = f"the sheet also shows: {heads[0][:60]}" if heads else _other_drawing(TW.lines(words), tag_h, right_edge, tags)
-        if not blind and len(drawing_titles(words, right_edge)) > 1:
+        heads = _once(page, ("heads", tag_h, right_edge), lambda: _heads(words, tag_h, right_edge)) + _heads([(r[0], *r[3]) for r in reads if not _tags_in(str(r[0]))], tag_h, right_edge)
+        blind = f"the sheet also shows: {heads[0][:60]}" if heads else _once(
+            page, ("other", tag_h, right_edge), lambda: _other_drawing(TW.lines(words), tag_h, right_edge, tags))
+        if not blind and _once(page, ("plans", right_edge), lambda: len(drawing_titles(words, right_edge))) > 1:
             blind = "the sheet shows several plans"
         if not blind:
-            note = TW.note_against(rest, tags)
+            note = _once(page, ("note", right_edge), lambda: TW.note_against(rest, tags))
             blind = f"a note on the sheet says of its equipment: {note[:80]}" if note else ""
     return {"blind": blind, "printed": on, "bad": bad}
 
