@@ -110,13 +110,13 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
 
     `runs` is filled, for the 3D view alone and never kept with the sleeves: {page_id: what the sheet draws sideways} (lib.plan_run_lines), read while the sheet is open."""
     from lib.plan_sheet import load_sheet
-    from lib.plan_stacks import _reg_view, register_pair
     sheets = trade_sheets(pages)
     if not sheets:
         return {"sheets": []}
     S = _set_of(held)
     refs = {str(p.get("page_id")): p for p in pages}
     arch: Dict[str, Any] = {}
+    plans: Any = None                                       # the architect's plans once more, for a sheet of several plans (lib.plan_run_plans)
 
     def plan(pid):
         if pid not in arch:
@@ -159,27 +159,14 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                     a = plan(a_pid)
                     if not a:
                         continue
-                    try:
-                        reg, ok, why = register_pair(a[0], mine)
-                        if not ok:                          # drawn at another scale than the architect's: the stack pass's own second look
-                            ap = open_page(refs.get(a_pid) or S.pages[a_pid])
-                            try:
-                                reg = _other_size(reg, ap, pg, a[0], mine)
-                            finally:
-                                ap.close()
-                            ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
-                    except Exception as e:
-                        row["regs"][a_pid] = {"usable": False, "refused": f"it could not be lined up ({type(e).__name__})"}
-                        continue
-                    v = dict(_reg_view(reg, ok, why), refused=reg.get("refused"), fitted=reg.get("fitted"), area=_area(a[0], mine, reg) if ok else None)
-                    ppi = held["scales"].get(a_pid)
-                    if ok and (reg.get("turned") or reg.get("rotation")):          # a duct's two sides would change places
-                        v.update(usable=False, refused="it is drawn turned")
-                    proof = P.words_agree(a[1], words, reg, ppi) if ok and ppi else None
-                    if proof and not proof["ok"]:
-                        v.update(usable=False, refused=proof["text"])
-                    row["regs"][a_pid] = v
-                if runs is not None:
+                    row["regs"][a_pid] = line_up(a, mine, words, pg, lambda: open_page(refs.get(a_pid) or S.pages[a_pid]), held["scales"].get(a_pid))
+            if runs is not None:
+                from lib import plan_run_plans as RP
+                plans = plans or RP.Plans(held, S, pages, open_page)
+                each = RP.read(pg, ink, row, got["marks"], plans)
+                if each is not None:
+                    runs[row["page_id"]] = {"plans": each}
+                elif row["why_not"] is None:
                     ks = [scale_of(v) / held["scales"][p] for p, v in row["regs"].items() if v.get("usable") and held["scales"].get(p)]
                     if ks:
                         from lib import plan_run_lines as RL
@@ -194,6 +181,30 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
         if progress:
             progress(i + 1, len(sheets), f"{s['sheet'] or 'sheet'} read")
     return {"sheets": out}
+
+
+def line_up(a, mine, words, pg, open_arch, ppi) -> Dict[str, Any]:
+    """One sheet laid on one architect's plan, as it is kept with the sheet: usable, or refused with the reason. `a`: the architect's plan (its corners, its
+    words); `mine`, `words`, `pg`: the sheet's; `open_arch()`: the architect's page once more, for a sheet drawn at another scale."""
+    from lib.plan_stacks import _reg_view, register_pair
+    try:
+        reg, ok, why = register_pair(a[0], mine)
+        if not ok:                          # drawn at another scale than the architect's: the stack pass's own second look
+            ap = open_arch()
+            try:
+                reg = _other_size(reg, ap, pg, a[0], mine)
+            finally:
+                ap.close()
+            ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
+    except Exception as e:
+        return {"usable": False, "refused": f"it could not be lined up ({type(e).__name__})"}
+    v = dict(_reg_view(reg, ok, why), refused=reg.get("refused"), fitted=reg.get("fitted"), area=_area(a[0], mine, reg) if ok else None)
+    if ok and (reg.get("turned") or reg.get("rotation")):          # a duct's two sides would change places
+        v.update(usable=False, refused="it is drawn turned")
+    proof = P.words_agree(a[1], words, reg, ppi) if ok and ppi else None
+    if proof and not proof["ok"]:
+        v.update(usable=False, refused=proof["text"])
+    return v
 
 
 def _area(A, B, reg) -> Optional[List[float]]:

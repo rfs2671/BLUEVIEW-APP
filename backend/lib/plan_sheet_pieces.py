@@ -1,0 +1,191 @@
+"""A SHEET THAT DRAWS SEVERAL PLANS, AS THE PLANS IT DRAWS: each with the title printed under it, its floors and its part of the sheet.
+
+Which bodies of ink stand on the sheet is lib.plan_scale's answer (read_sheet: the one splitter of the app), what a title names is lib.plan_sleeve_titles', and
+a page that shows one plan alone is lib.plan_sheet_roles.MaskedPage. What is added here is which title belongs to which plan where that is not in the text of
+the file (a title lettered in strokes) or where two plans run into each other in one body of ink.
+
+THE PROOF. Every plan-sized body of the sheet has one title of its own, all of them under their plans or all of them over them, never both ways at once. A
+title is a line that names floors and has its scale printed under it, or stands clear of every drawing and is a plan's title and nothing else. A title read
+from strokes counts when the sheet's own title names its floors too. A sheet that does not pass has no pieces, and says why."""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+import numpy as np
+
+Box = Tuple[float, float, float, float]
+
+#: a drawing at least this much of the largest one's width and height is a plan, not a detail, a table or a key plan (plan_sheet_roles._PLAN_SIZE)
+PLAN_SIZE = 0.5
+#: how far from its plan a title may stand, as a share of the plan's height, and how far left of it one may begin, as a share of its width
+AWAY, ASIDE = 0.6, 0.15
+#: how far a line of a title or a scale reaches into the body it is drawn against (points)
+INTO_PT = 12.0
+#: titles of plans that run into each other stand at least this far apart up the sheet (points)
+APART_PT = 100.0
+_SCALE = re.compile(r"\bSCALE\b")
+NOT_TOLD = "it draws several plans on one sheet, and the titles on it do not tell which is which floor's"
+_ONE = re.compile(r"\b[IL](?=ST\b)")
+
+
+class Title(NamedTuple):
+    text: str
+    floors: Tuple[str, ...]
+    box: Box
+    scaled: bool                 # its scale is printed under it
+
+
+class Piece(NamedTuple):
+    title: str
+    floors: Tuple[str, ...]
+    box: Box                     # the plan's part of the sheet
+    others: Tuple[Box, ...]      # the other drawings'
+
+
+def _floors(text: str) -> Tuple[str, ...]:
+    from lib import plan_sleeve_ducts as DU
+    if DU._NOT_A_PLAN.search(str(text).upper()):
+        return ()
+    return tuple(DU._floors_said(text))
+
+
+def _read_floors(text: str) -> Tuple[str, Tuple[str, ...]]:
+    """A lettered line as a title, with the floors it names: a sheet's bubble (its number, its letter) may stand before it on the line."""
+    words = _ONE.sub("1", text).split()
+    for i in range(min(len(words), 4)):
+        if all(len(w) <= 2 for w in words[:i]):
+            fs = _floors(" ".join(words[i:]))
+            if fs:
+                return " ".join(words[i:]), fs
+    return text, ()
+
+
+def _printed(page) -> List[Title]:
+    """The titles in the text of the file: every line over a scale, whatever it names, and every other line that is a plan's title."""
+    from lib import plan_scale as SC, plan_sleeve_ducts as DU
+    out = [Title(n.title, _floors(n.title), tuple(n.title_bbox), True) for n in SC.find_scale_notes(list(page.directed_word_boxes)) if n.title and n.title_bbox]
+    for ln in SC.text_lines(page.directed_word_boxes):
+        t, b = str(ln["text"]).strip(), tuple(ln["bbox"])
+        if len(t) <= 90 and re.search(r"\bPLANS?\b", t.upper()) and _floors(t) and not any(_meet(b, o.box) for o in out):
+            out.append(Title(t, _floors(t), b, False))
+    return out
+
+
+def _heaps(boxes: Sequence[Box]) -> List[List[int]]:
+    """Letters that stand together: within a wide letter's width across, and under one another as the lines of a title do."""
+    from scipy import ndimage
+    if not boxes:
+        return []
+    x0, y0 = min(b[0] for b in boxes) - 12.0, min(b[1] for b in boxes) - 12.0
+    grid = np.zeros((int((max(b[3] for b in boxes) - y0) / 3) + 5, int((max(b[2] for b in boxes) - x0) / 3) + 5), bool)
+    at = [(int((b[1] - y0) / 3), int((b[3] - y0) / 3) + 1, int((b[0] - x0) / 3), int((b[2] - x0) / 3) + 1) for b in boxes]
+    for r0, r1, c0, c1 in at:
+        grid[r0:r1, c0:c1] = True
+    lab, _n = ndimage.label(ndimage.binary_dilation(grid, np.ones((3, 7), bool)), np.ones((3, 3), bool))
+    by: Dict[int, List[int]] = {}
+    for i, (r0, _r1, c0, _c1) in enumerate(at):
+        by.setdefault(int(lab[r0, c0]), []).append(i)
+    return list(by.values())
+
+
+def _lettered(ink, windows: Sequence[Box]) -> List[Title]:
+    """The titles drawn as strokes inside the `windows`: a line that names floors with a line that says SCALE under it."""
+    from lib import plan_duct_marks as D, plan_stroke_text as T
+    out: List[Title] = []
+    for polys in ink.letters.values():
+        boxed = [(b, p) for p in polys for b in [T.box([p])] if max(b[2] - b[0], b[3] - b[1]) <= 40.0 and any(w[0] <= b[0] and b[2] <= w[2] and w[1] <= b[1] and b[3] <= w[3] for w in windows)]
+        for heap in _heaps([b for b, _p in boxed]):
+            if not 12 <= len(heap) <= 250:                               # (a title and its scale: more is a column of notes)
+                continue
+            lines = D._read_heap([boxed[i][1] for i in heap], "ltr", True)
+            for q in lines:
+                (text, fs), b = _read_floors(q["text"]), q["box"]
+                h = b[3] - b[1]
+                if fs and any(_SCALE.search(r["text"]) and 0 <= r["box"][1] - b[3] + 0.5 * h <= 3.0 * h and min(r["box"][2], b[2]) > max(r["box"][0], b[0]) for r in lines):
+                    out.append(Title(text, fs, tuple(b), True))
+    return out
+
+
+def _meet(a: Box, b: Box) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+
+
+def _large(boxes: Sequence[Box]) -> List[Box]:
+    if not boxes:
+        return []
+    w, h = max(((b[2] - b[0], b[3] - b[1]) for b in boxes), key=lambda s: s[0] * s[1])
+    return [b for b in boxes if b[2] - b[0] >= PLAN_SIZE * w and b[3] - b[1] >= PLAN_SIZE * h]
+
+
+def _cut(b: Box, titles: Sequence[Title], under: bool) -> Optional[List[Box]]:
+    """One body of ink cut at the titles with a scale that stand inside it, across the sheet; None when they stand beside each other."""
+    inside = sorted((t for t in titles if t.scaled and b[0] - ASIDE * (b[2] - b[0]) <= t.box[0] <= b[2] and b[1] + INTO_PT < t.box[1] and t.box[3] < b[3] + INTO_PT), key=lambda t: t.box[1])
+    if any(q.box[1] - p.box[1] < APART_PT for p, q in zip(inside, inside[1:])):
+        return None
+    ys = [b[1]] + [t.box[3] if under else t.box[1] for t in inside] + [b[3]]
+    return [(b[0], y0, b[2], y1) for y0, y1 in zip(ys, ys[1:]) if y1 - y0 > INTO_PT]
+
+
+def _matched(bodies: Sequence[Box], titles: Sequence[Title], under: bool) -> Tuple[Optional[List[Tuple[Box, Title]]], Sequence[Box]]:
+    """Each plan-sized body with the one title that stands under it (or over it), or None when one has none."""
+    cut: List[Box] = []
+    for b in bodies:
+        got = _cut(b, titles, under)
+        if got is None:
+            return None, ()
+        cut += got
+    large = _large(cut)
+    of: Dict[int, List[Tuple[float, Title]]] = {i: [] for i in range(len(large))}
+    for t in titles:
+        q, near = t.box, []
+        for i, b in enumerate(large):
+            gap = q[1] - b[3] if under else b[1] - q[3]
+            side = max(b[0] - q[0], q[0] - b[2], 0.0)                    # a title may begin left of its plan
+            if q[0] < b[2] and side <= ASIDE * (b[2] - b[0]) and -(q[3] - q[1]) - INTO_PT <= gap <= AWAY * (b[3] - b[1]):
+                near.append((abs(gap) + side, i))
+        if near:
+            off, i = min(near)
+            of[i].append((off, t))
+    out: List[Tuple[Box, Title]] = []
+    for i, b in enumerate(large):
+        mine = [x for x in of[i] if x[1].scaled] or of[i]
+        if not mine or len({t.floors for _o, t in mine if t.floors}) > 1:
+            return None, large
+        out.append((b, min(mine, key=lambda x: x[0])[1]))
+    return out, large
+
+
+def pieces(page, ink=None, sheet_floors: Sequence[str] = ()) -> Tuple[List[Piece], Optional[str]]:
+    """([each plan of the sheet], None), or ([], why) for a sheet with two or more plans whose titles do not tell them apart. ([], None): it draws one plan.
+    `ink`: the sheet's strokes (lib.plan_duct_marks._Page), for titles that are lettered; `sheet_floors`: what the sheet's own title names."""
+    from lib import plan_scale as SC, plan_sheet_roles as R
+    bodies = [tuple(map(float, v.drawing_bbox)) for v in SC.read_sheet(page).viewports if not str(v.refusal or "").startswith("no drawing found")]
+    titles = _printed(page)
+    got = _told(bodies, titles)
+    if got is None:
+        if len(_large(bodies)) < 2:
+            two = any(len({t.floors for t in titles if t.scaled and t.floors and _meet(t.box, b)}) > 1 for b in bodies)
+            return [], NOT_TOLD if two else None
+        if ink is not None and sheet_floors:
+            top = _large(bodies)
+            read = [t for t in _lettered(ink, [(b[0] - ASIDE * (b[2] - b[0]), b[1] - 0.4 * (b[3] - b[1]), b[2], b[3] + 0.4 * (b[3] - b[1])) for b in top]) if set(t.floors) <= set(sheet_floors)]
+            got = _told(bodies, titles + read) if read else None
+    if got is None:
+        return [], NOT_TOLD
+    found, large = got
+    if len(large) < 2:
+        return [], None
+    out = [Piece(t.text, t.floors, b, tuple(o for o in large if o is not b)) for b, t in found if t.floors]
+    if any(R.several_plans(p.title) for p in out):
+        return [], "one title on it stands for several plans"
+    return (out, None) if out else ([], "no plan on it has a title that names a floor")
+
+
+def _told(bodies, titles):
+    """The one way round in which every plan has its title: under the plans, or over them. None when neither holds, or both."""
+    ways = [(m, large) for under in (True, False) for m, large in [_matched(bodies, titles, under)] if m]
+    return ways[0] if len(ways) == 1 else None
+
+
+__all__ = ["Piece", "pieces"]

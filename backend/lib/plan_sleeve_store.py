@@ -129,7 +129,8 @@ def _sideways(track: str, held: Dict[str, Any], runs: Dict[str, dict], pages: Se
     """One set's rows for the 3D view. When they cannot be made each sheet says so, and the sleeve drawing goes on without them."""
     from lib import plan_run_lines as RL, plan_sleeve_ducts as DU
     try:
-        letters = {t for r in runs.values() for q in r["lines"] for t in q.get("letters") or ()}
+        each = [r for v in runs.values() for r in ([p["run"] for p in v["plans"] if p["run"]] if v.get("plans") else [v])]
+        letters = {t for r in each for q in r["lines"] for t in q.get("letters") or ()}
         legend: Dict[str, str] = {}
         for i, p in enumerate(RL.legend_pages(pages) if letters else ()):
             try:

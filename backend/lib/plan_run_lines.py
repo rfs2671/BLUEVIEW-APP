@@ -37,6 +37,10 @@ STRIP_PT, STRIP_LONG = (1.2, 6.0), 2.5
 MEET_PT = 0.7
 #: a break in a pipe where a valve or a letter stands in it; and where another pipe passes through the break
 BREAK_PT, CROSS_BREAK_PT = 18.0, 30.0
+#: half of the S that breaks a line off is no longer than this, and the line stops this near its middle
+CURL_PT, TO_CURL_PT = 8.0, 3.5
+#: a line that comes this near to another one joins it, when it is asked how far the pipes of a plan go
+JOIN_PT = 2.0
 #: a head's ring, and how far from it a pipe may stop
 HEAD_PT, HEAD_GAP_PT = (2.2, 9.0), 5.0
 #: a kind of symbol is a head's when it stands on the pipes this many times, and this share of its kind does
@@ -164,7 +168,7 @@ class Ink:
         self.read: Dict[Tuple, str] = {}                     # what each heap of strokes was read as, by its shape
         self.pens: Dict[Tuple, List[Tuple[Pt, Pt, float]]] = defaultdict(list)
         self.dots: List[Tuple[float, float, float]] = []
-        self.arcs: List[Tuple[Tuple, List[Pt]]] = []
+        self.bent: List[List[Pt]] = []                       # small open curves
         for d in page.drawings:
             if not d.get("items") or not D._own(d):
                 continue
@@ -176,9 +180,35 @@ class Ink:
             if D._arrow(d) or D._ring(d):
                 continue
             w = float(d.get("width") or 0.0)
+            if all(it[0] == "c" for it in d["items"]):
+                pts = [tuple(p) for it in d["items"] for p in it[1:]]
+                if 1.5 <= math.dist(pts[0], pts[-1]) <= CURL_PT:
+                    self.bent.append(pts)
             for it in d["items"]:
                 if it[0] == "l" and math.dist(it[1], it[2]) > 0.05:
                     self.pens[("line", layer, colour, round(w, 2))].append((tuple(it[1]), tuple(it[2]), w))
+
+
+    def curls(self) -> List[Pt]:
+        """The middles of the small S curves of the sheet: the mark that a line is broken off there."""
+        whole = [(q, ((q[0][0] + q[-1][0]) / 2, (q[0][1] + q[-1][1]) / 2)) for q in self.bent]
+        by = defaultdict(list)
+        for i, q in enumerate(self.bent):
+            for e in (0, -1):
+                by[(round(q[e][0] / 2), round(q[e][1] / 2))].append((i, e))
+        for i, q in enumerate(self.bent):                    # or in two halves, end to end
+            for e in (0, -1):
+                c = (round(q[e][0] / 2), round(q[e][1] / 2))
+                for j, g in ((j, g) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for j, g in by.get((c[0] + dx, c[1] + dy), ()) if j > i):
+                    if math.dist(self.bent[j][g], q[e]) <= 0.4:
+                        whole.append(((q if e == -1 else q[::-1]) + (self.bent[j] if g == 0 else self.bent[j][::-1]), q[e]))
+        out = []
+        for q, m in whole:
+            L = math.dist(q[0], q[-1])
+            off = [_foot(p, q[0], q[-1])[1] for p in q]
+            if 3.0 <= L <= 2 * CURL_PT and max(off) >= 0.08 * L and min(off) <= -0.08 * L:
+                out.append(m)
+        return out
 
 
 # ── lettering ──────────────────────────────────────────────────────────────
@@ -347,9 +377,10 @@ def merged(segs: Sequence[Tuple[Pt, Pt, float]], gap: float = 0.6) -> List[Tuple
 
 class Net:
     """Lines as a net of joints and stretches. `knots`: places a line runs to and stops short of (heads, risers, outlines): [(point, how far short, how far
-    off its middle, how far short with a valve between)]."""
+    off its middle, how far short with a valve between)]. `stops`: what a line that ends at a place, going a way, ends at (the middle of that outline), or None."""
 
-    def __init__(self, segs: Sequence[Tuple[Pt, Pt, float]], knots: Sequence[Tuple[Pt, float, float, float]] = (), breaks: float = 0.0):
+    def __init__(self, segs: Sequence[Tuple[Pt, Pt, float]], knots: Sequence[Tuple[Pt, float, float, float]] = (), breaks: float = 0.0, stops=None):
+        self.stops = stops
         self.segs = [[a, b, w] for a, b, w in segs]
         self.knots = list(knots)
         self.nodes: List[Pt] = []
@@ -497,6 +528,10 @@ class Net:
                     continue
                 if gap > most and not self._passes(p, q, (i, j)):
                     continue
+                if self.stops:                               # from one riser to the riser beside it: two lines, each at its own
+                    one, two = self.stops(p, u), self.stops(q, (-r[0], -r[1]))
+                    if one and two and math.dist(one, two) > 1.5:
+                        continue
                 can.append((cost, m, n, None))
             for k, (c, _reach, _aside, far) in enumerate(self.knots):
                 t, o = _foot(c, back, p)
@@ -969,6 +1004,13 @@ class _Ends:
         m, L = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), math.dist(a, b)
         return any(kind == "cross" and math.dist(q[:2], m) <= 0.4 and L <= 2.1 * q[2] for kind, q in self.grid.get((int(m[0] // 32), int(m[1] // 32)), ()))
 
+    def middle(self, p: Pt, u: Pt) -> Optional[Pt]:
+        """The middle of the crossed outline a line ends at."""
+        hit = self.at(p, u)
+        if not hit or hit[0] == "arrow" or hit[0].startswith("plain"):
+            return None
+        return (hit[1]["x"], hit[1]["y"]) if hit[0] == "rect" else tuple(hit[1][:2])
+
     def _put(self, it, x, y, r):
         for cx in range(int((x - r) // 32), int((x + r) // 32) + 1):
             for cy in range(int((y - r) // 32), int((y + r) // 32) + 1):
@@ -1127,6 +1169,54 @@ def _between_risers(ink: Ink, ends: _Ends) -> List[Dict[str, Any]]:
     return out
 
 
+def _broken_off(ink: Ink, ends: _Ends) -> List[Dict[str, Any]]:
+    """Ducts drawn as one straight line from the ring or the outline they rise at to an S that breaks them off, with the size beside that S: a fan of dryer
+    ducts, whose ends lie so close to the next line that their sizes cannot be told by the lines. The S and the size that stand nearest to each other belong
+    together; a line without both is left to `_single`."""
+    curls = ink.curls()
+    if not curls:
+        return []
+    pens: Dict[Tuple, List[Tuple[Pt, Pt, float]]] = defaultdict(list)
+    for (kind, _layer, colour, w), segs in ink.pens.items():
+        if kind == "line":
+            pens[(kind, colour, w)] += segs
+    found = []
+    for pen, raw in sorted(pens.items(), key=lambda kv: str(kv[0])):
+        for i, (a, b, _w) in enumerate(s for s in merged(raw) if math.dist(s[0], s[1]) >= 15.0):
+            for p, q in ((a, b), (b, a)):
+                near = [c for c in curls if math.dist(c, q) <= TO_CURL_PT]
+                if near and ends.at(p, _unit(q, p)) and not any(math.dist(c, p) <= TO_CURL_PT for c in curls):
+                    found.append((pen, i, p, q, min(near, key=lambda c: math.dist(c, q))))
+    labels = _labels(ink, _Grid([(p, q) for _pen, _i, p, q, _c in found]), True) if found else []
+    off = lambda c, b: math.hypot(max(b[0] - c[0], 0.0, c[0] - b[2]), max(b[1] - c[1], 0.0, c[1] - b[3]))            # noqa: E731
+    out = []
+    for pen, i, p, q, c in found:
+        if sum(g[4] == c for g in found) != 1:
+            continue
+        near = sorted((off(c, n["box"]), k) for k, n in enumerate(labels))
+        if not near:
+            continue
+        d, k = near[0]
+        n = labels[k]
+        tall = min(n["box"][2] - n["box"][0], n["box"][3] - n["box"][1])
+        if d <= 1.5 * tall and all(g is c or off(g, n["box"]) > d + 0.5 for g in curls):
+            hit = ends.at(p, _unit(q, p))
+            out.append({"pts": [p, q], "size": n["text"], "width_pt": None, "tags": [hit[1][3]] if hit[0] == "mark" else [], "duct": ("broken off", pen, i), "floors": None})
+    return out
+
+
+def _ring_to_ring(ink: Ink, ends: _Ends) -> List[Pt]:
+    """Where three or more like lines side by side run each from a plain ring to another: risers that move over. Neither a size nor a floor is said of them, and
+    a typical plan draws the move of one floor for all, so they are left out and counted."""
+    by: Dict[Tuple, List[Pt]] = defaultdict(list)
+    for (kind, _layer, colour, w), segs in ink.pens.items():
+        for a, b, _w in merged(segs) if kind == "line" else ():
+            L, (ux, uy) = math.dist(a, b), _unit(a, b)
+            if L >= 15.0 and all((h or ("",))[0] in ("plain ring", "ring") and h[1][2] <= 8.0 for h in (ends.at(a, (-ux, -uy)), ends.at(b, (ux, uy)))):
+                by[(colour, w, round(L / 2), round(math.degrees(math.atan2(uy, ux)) % 180.0 / 2))].append(_at(a, b, L / 2))
+    return [p for ps in by.values() if len(ps) >= 3 for p in ps]
+
+
 def _single(ink: Ink, ends: _Ends) -> Tuple[List[Dict[str, Any]], List[Pt]]:
     """Ducts drawn as one line."""
     sides = _Grid([(q["corners"][i], q["corners"][(i + 1) % 4]) for q in ink.pg.rects for i in range(4)])
@@ -1144,7 +1234,7 @@ def _single(ink: Ink, ends: _Ends) -> Tuple[List[Dict[str, Any]], List[Pt]]:
         labels = _labels(ink, _Grid([(a, b) for a, b, _w in segs]), True)
         if not labels:
             continue
-        net = Net(segs, (), breaks=BREAK_PT)
+        net = Net(segs, (), breaks=BREAK_PT, stops=ends.middle)
         net.label(labels, stubs=True)
         for ks in net.parts():
             if not any(net.edges[k].get("sizes") or net.edges[k].get("beside") for k in ks):
@@ -1488,6 +1578,10 @@ def _ducts(page: Any, marks: Sequence[dict], k: Optional[float], ink: Optional[I
     mains = _between_risers(ink, ends)
     got, lost, shown, order = _double(ink, ends, k, mains)
     one = _single(ink, ends) if shown < 2 else None
+    fan = _broken_off(ink, ends) if one else []
+    if fan:                                                # read by themselves, and not once more with the lines beside them
+        on = _Grid([tuple(q["pts"]) for q in fan])
+        one = [q for q in one[0] if not _lies_on(q["pts"], on, 1.5)] + fan, one[1]
     if one and got:                                        # the two sides of a duct drawn with its width are no two ducts
         side = _Grid([((a[0] - n[1] * o, a[1] + n[0] * o), (b[0] - n[1] * o, b[1] + n[0] * o)) for q in got if q["hits"] and q["size"] and q["width_pt"] for a, b in zip(q["pts"], q["pts"][1:])
                       for n in (_unit(a, b),) for o in (q["width_pt"] / 2, -q["width_pt"] / 2)])
@@ -1503,6 +1597,7 @@ def _ducts(page: Any, marks: Sequence[dict], k: Optional[float], ink: Optional[I
         got += [q for q in mains if not _lies_on(q["pts"], drawn, 1.5)]
     near = _Grid([(tuple(a), tuple(b)) for q in got for a, b in zip(q["pts"], q["pts"][1:])])
     lost = [p for p in lost if not near.near(p, 8.0)]      # the neck of a register whose duct is read
+    lost += [p for p in _ring_to_ring(ink, ends) if not near.near(p, 1.0)]
     for q in got:                                          # the same of a duct drawn with its width, where one floor's offset ends at its riser
         if "floors" not in q:
             q["floors"] = next((f for p, r, m in ends.marks for f in [_floors_noted(m)] if f and any(math.dist(p, q["pts"][e]) <= r + 6.0 for e in (0, -1))), None)
@@ -1717,12 +1812,35 @@ def _row(track: str, sh: Dict[str, Any], floors: Sequence[str], arch: Optional[s
 
 
 def placed(reg: Dict[str, Any]) -> Dict[str, Any]:
-    """The line-up a row's places were made with, so that who shows them can check it: the measures the shared floors (lib.plan_registration_confidence) are
+    """The line-up a row's places were made with, so that who shows them can check it: the measures the shared floors of every line-up are
     read from, its error in inches on the job, and as `matrix` [a, b, c, d, e, f] what it does to a point of the sheet: x' = a x + c y + e, y' = b x + d y + f."""
     from lib.plan_stacks import to_arch
     o, x, y = to_arch(0.0, 0.0, reg), to_arch(1.0, 0.0, reg), to_arch(0.0, 1.0, reg)
     m = [x[0] - o[0], x[1] - o[1], y[0] - o[0], y[1] - o[1], o[0], o[1]]
     return dict({k: v for k, v in reg.items() if k not in ("parts", "area")}, matrix=[round(v, 6) for v in m])
+
+
+def _with_what_joins(here, lines: Sequence[dict]):
+    """`here`, and True as well for the lines that join on to those it holds, as far as they go: the part of a sheet a line-up speaks of ends at the last wall
+    both sheets draw, and the pipes of an open garage go on beyond it. Never for a place that is on another plan (`here` says False, not None)."""
+    ends = [[tuple(p) for p in q["pts"]] for q in lines]
+    says = [[here(p) for p in pts] for pts in ends]
+    held = {i for i, v in enumerate(says) if all(v)}
+    left = {i for i, v in enumerate(says) if i not in held and not any(x is False for x in v)}
+    if not held or not left:
+        return here
+    more: List[Tuple[Pt, Pt]] = []
+    new = [e for i in held for e in zip(ends[i], ends[i][1:])]
+    while new and left:
+        near, tips = _Grid(new), {p for e in new for p in e}
+        got = {i for i in left if any(near.near(p, JOIN_PT) for p in (ends[i][0], ends[i][-1])) or any(_Grid([e]).near(p, JOIN_PT) for e in zip(ends[i], ends[i][1:]) for p in tips)}
+        left -= got
+        new = [e for i in got for e in zip(ends[i], ends[i][1:])]
+        more += new
+    if not more:
+        return here
+    on = _Grid(more)
+    return lambda p: here(p) or (here(p) is None and bool(on.near(tuple(p[:2]), JOIN_PT)))
 
 
 def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dict[str, str], scales: Dict[str, float], here, legend: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
@@ -1732,19 +1850,30 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
     from lib.plan_stacks import to_arch
     from lib.plan_lineup import scale_of
     out: List[Dict[str, Any]] = []
+    every = []
     for sh in sheets:
         got = runs.get(sh["page_id"])
+        if not (got or {}).get("plans"):
+            every.append((sh, got, page_of, scales, here, None))
+            continue
+        for q in got["plans"]:                                           # a sheet of several plans: each by itself, and nothing of it is another's
+            every.append((dict(sh, floors=q["floors"], regs=q["regs"], why_not=q["why_not"]), q["run"], q["page_of"], q["scales"], lambda _sh, _pid: lambda _p: True, q))
+    ppis = dict(scales)
+    for sh, got, page_of, scales, here, plan in every:
+        ppis.update(scales)
         by: Dict[Optional[str], List[str]] = defaultdict(list)
         for f in sh["floors"]:
             by[page_of.get(f)].append(f)
         for arch, floors in (by or {None: []}).items():
-            row = _row(track, sh, floors, arch, sh["trade"])
+            row = _row(track, sh, floors, None if str(arch).startswith("none:") else arch, sh["trade"])
+            if plan:                                                     # which plan of the sheet, and which of the architect's
+                row.update(plan_title=plan["title"], plan_box=plan["box"] and [round(v, 1) for v in plan["box"]], arch_box=plan["view"].get(arch))
             out.append(row)
             reg = sh["regs"].get(arch or "") or {}
             ppi = scales.get(arch or "")
             why = sh.get("why_not")
             if why:
-                row["not_read"] = got is None
+                row["not_read"] = plan["failed"] if plan else got is None
             elif not arch or not reg:
                 why = "no architect's plan of this floor could be used"
             elif not reg.get("usable"):
@@ -1756,19 +1885,22 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
             if why:
                 row["why_none"] = why
                 continue
-            on, s = here(sh, arch), scale_of(reg)
             done = with_legend(got, legend) if sh["trade"] == "mechanical" else got
+            on, s = _with_what_joins(here(sh, arch), done["lines"]), scale_of(reg)
             put = lambda p: [round(v, 2) for v in to_arch(p[0], p[1], reg)]                                         # noqa: E731
             row["registration"] = placed(reg)
             of: Dict[Tuple[str, ...], Dict[str, Any]] = {tuple(floors): row}
             for q in map(dict, done["lines"]):
                 if all(on(p) for p in q["pts"]):
                     said = q.pop("floors", None)
+                    if said and not {str(f) for f in said} <= set(sh["floors"]):                           # it names floors of the riser, not those of this plan
+                        said = None
                     mine = tuple(f for f in floors if not said or f.isdigit() and int(f) in said)          # an offset that a typical plan notes for one floor
                     if not mine:
                         continue
                     if mine not in of:
-                        of[mine] = dict(_row(track, sh, mine, arch, sh["trade"]), size_order=done.get("size_order"), registration=row["registration"])
+                        of[mine] = dict(_row(track, sh, mine, arch, sh["trade"]), size_order=done.get("size_order"), registration=row["registration"],
+                                        **{k: row[k] for k in ("plan_title", "plan_box", "arch_box") if k in row})
                         out.append(of[mine])
                     of[mine]["lines"].append(dict(q, pts=[put(p) for p in q["pts"]], width_pt=round(q["width_pt"] * s, 2) if q["width_pt"] else None))
             row["heads"] = [dict(zip("xy", put((h["x"], h["y"])))) for h in done.get("heads") or () if on((h["x"], h["y"]))]
@@ -1778,13 +1910,26 @@ def rows(track: str, sheets: Sequence[dict], runs: Dict[str, dict], page_of: Dic
                 row["unread_said"] = f"{row['unread']} line{'s' if row['unread'] > 1 else ''} on this sheet could not be told apart"
             if not row["lines"] and len(of) == 1:
                 row["why_none"] = done["why"] or "none of its lines is drawn on this floor's plan"
-    _once(out, scales)
+    _instead(out)
+    _once(out, ppis)
     return out
 
 
 def unread(track: str, sheets: Sequence[dict]) -> List[Dict[str, Any]]:
     """The rows of sheets whose lines could not be kept this time."""
     return [dict(_row(track, sh, sh["floors"], None, sh["trade"]), why_none="its lines could not be read", not_read=True) for sh in sheets]
+
+
+def _instead(out: List[Dict[str, Any]]) -> None:
+    """A sheet titled as an alternate plan of a floor shows its lines only where no other sheet of the trade draws that floor: both at once is a building with
+    its pipes twice."""
+    from lib.plan_clash_titles import other_work
+    for r in out:
+        if r["lines"] and other_work(r["sheet_title"]):
+            for o in out:
+                if o["lines"] and o["trade"] == r["trade"] and set(r["levels"]) <= set(o["levels"]) and not other_work(o["sheet_title"]):
+                    r.update(lines=[], heads=[], unread=0, unread_said=None, why_none=f"it is titled as an alternate plan, and {o['sheet'] or 'another sheet'} is the plan of this floor")
+                    break
 
 
 def _once(out: List[Dict[str, Any]], scales: Dict[str, float]) -> None:
@@ -1853,16 +1998,18 @@ def kept(new: Sequence[dict], old: Sequence[dict], pages: Iterable[str], failed:
     """What is stored of one reading: its rows, and in place of a sheet that could not be read this time (or of all, when the step `failed`) the rows that
     sheet had, as long as the sheet is still one of the set's pages."""
     here = {str(p) for p in pages}
-    key = lambda r: (r.get("track"), str(r.get("page_id")))                                                          # noqa: E731
+    sheet = lambda r: (r.get("track"), str(r.get("page_id")))                                                        # noqa: E731
     had: Dict[Tuple, List[dict]] = defaultdict(list)
     for r in old:
         if r.get("record_type") == RECORD and not r.get("not_read") and str(r.get("page_id")) in here:
-            had[key(r)].append({k: v for k, v in r.items() if k != "_id"})
-    have = {key(r) for r in new}
-    out = [r for r in new if not (r.get("not_read") and had.get(key(r)))]
+            had[sheet(r)].append({k: v for k, v in r.items() if k != "_id"})
+    # of a sheet that draws several plans, the plan that was not read; of any other, and where the plans were not even told apart, the sheet
+    mine = lambda r: [o for o in had.get(sheet(r), ()) if r.get("plan_title") in (None, o.get("plan_title"))]        # noqa: E731
+    out = [r for r in new if not (r.get("not_read") and mine(r))]
+    have = {sheet(r) for r in new}
     for k, rs in had.items():
-        if (failed and k not in have) or any(key(r) == k and r.get("not_read") for r in new):
-            out += rs
+        lost = [r for r in new if r.get("not_read") and sheet(r) == k]
+        out += rs if failed and k not in have else [o for o in rs if any(r.get("plan_title") in (None, o.get("plan_title")) for r in lost)]
     return out
 
 
