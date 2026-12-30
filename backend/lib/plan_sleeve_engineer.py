@@ -1,7 +1,7 @@
 """ONE LIST FOR THE ENGINEER: every hole of a floor held against the frame and against every other hole, whatever trade it is for.
 
-The pipes' sleeves (1, 2 ..), the outlets of fixtures (F-1 ..) and the holes of ducts and risers (D-1 ..) are laid out on one deck, so they are checked
-together and what must be decided stands in one list with one run of numbers. A row's "trouble" is the lines of that list it stands in.
+The pipes' sleeves (1, 2 ..), the outlets of fixtures (F-1 ..), the holes of ducts and risers (D-1 ..) and those a person placed (E-1 ..: lib.plan_sleeve_added)
+are laid out on one deck, so they are checked together and what must be decided stands in one list with one run of numbers. A row's "trouble" is the lines of that list it stands in.
 
     decided(doc) -> the document with "trouble" (the list) and each row's own line numbers, made anew each time
 
@@ -19,11 +19,11 @@ from lib import plan_clash_holes as H
 
 #: two holes with less than this between them are one opening, or one of them moves (inches)
 BETWEEN_IN = 1.0
-_RANK = {"column": 0, "beam": 1, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6}
+_RANK = {"column": 0, "beam": 1, "shaft": 1.4, "edge": 1.6, "wall": 2, "post": 3, "hold-down": 3, "stair": 4, "sleeve": 5, "near_column": 6}
 
 
 def order(no: Any) -> Tuple[int, str, int]:
-    """1, 2, 10, then D-1, D-2, D-10, then F-1: the order of the numbers of a floor."""
+    """1, 2, 10, then D-1, D-2, D-10, then E-1, then F-1: the order of the numbers of a floor."""
     m = re.fullmatch(r"([A-Z]+)-(\d+)", str(no))
     return (1, m.group(1), int(m.group(2))) if m else (0, "", int(no))
 
@@ -46,12 +46,17 @@ def _and(parts: Sequence[str]) -> str:
 def names(nos: Sequence[Any]) -> str:
     """Sleeves 1 to 3 and 7, outlet F-2 and hole D-1."""
     out = []
-    for mark, one in (("", "sleeve"), ("F-", "outlet"), ("D-", "hole")):
+    for mark, one in (("", "sleeve"), ("F-", "outlet"), ("D-", "hole"), *((t.mark, t.one) for t in _added().values())):
         mine = [n for n in nos if (str(n).startswith(mark) if mark else order(n)[0] == 0)]
         if mine:
             out.append(one + ("s " if len(set(mine)) > 1 else " ") + _and(runs(mine, mark)))
     said = ", ".join(out[:-1]) + (" and " if len(out) > 1 else "") + out[-1]
     return said[0].upper() + said[1:]
+
+
+def _added() -> Dict[str, Any]:
+    from lib.plan_sleeve_added import TRADES
+    return TRADES
 
 
 class _Hole:
@@ -73,6 +78,9 @@ def holes(doc: dict) -> List[_Hole]:
         out.append(_Hole(o["no"], o["at_pt"], (d or LEAST_HOLE_IN) / 2, bool(d), o["tolerance_in"], o))
     for r in doc.get("ducts") or ():
         out.append(_Hole(r["no"], r["at_pt"], 0.0, bool(r["size"].get("text")), r["tolerance_in"], r, np.array(r["outline_pt"], float), r["kind"] == "duct", r["kind"] != "duct"))
+    for r in doc.get("added") or ():                        # what a person placed is held as every other hole is; a row of pipes by its outline
+        d = r["hole"].get("d_in") or r["size"].get("in")
+        out.append(_Hole(r["no"], r["at_pt"], (d or LEAST_HOLE_IN) / 2, bool(d), r["tolerance_in"], r, np.array(r["outline_pt"], float) if len(r["each_pt"]) > 1 else None))
     return out
 
 
@@ -156,6 +164,21 @@ def _members(hs: List[_Hole], doc: dict, ppi: float) -> List[dict]:
                     found.append({"of": [x[0] for x in got], "kind": kind, "member": m.get("id"), "gap": g, "tol": max(x[2] for x in got), "certain": sure, "name": name if m.get("tag") else f"a {name}",
                                   "plain": name, "where": _where(m, doc.get("grids"), ppi), "sheet": m.get("sheet"), "tagged": bool(m.get("tag"))})
     return [_said_once(g) for g in _alike(found)]
+
+
+def _shafts(hs: List[_Hole], doc: dict) -> List[dict]:
+    """The holes where the floor has no slab: in an elevator shaft, a stair or an opening, or past the edge of the building (lib.plan_sleeve_shafts)."""
+    from lib import plan_sleeve_shafts as SF
+    by: Dict[tuple, List[Tuple[Any, dict]]] = {}
+    for h in hs:
+        for t in SF.holds(h, doc):
+            alone = h.no if t["of"] != "area" and h.row.get("basis") == "person" else None         # past the edge each stands at a distance of its own
+            by.setdefault((t["of"], (t["area"] or {}).get("id"), t["how"], alone), []).append((h.no, t))
+    out = []
+    for (of, _a, how, _alone), hits in by.items():
+        nos, t = [n for n, _t in hits], min((t for _n, t in hits), key=lambda t: t["gap"])
+        out.append(_line(nos, "shaft" if of == "area" else "edge", SF.said(t, names(nos), "is" if len(nos) == 1 else "are"), how != "at", t["gap"], t["tol"], (t["area"] or {}).get("id")))
+    return out
 
 
 def _said_once(g: List[dict]) -> dict:
@@ -279,7 +302,7 @@ def decided(doc: dict) -> dict:
     ppi = (doc.get("frame") or {}).get("ppi")
     if not hs or not ppi:
         return _said(doc, [])
-    found = _members(hs, doc, ppi) + _together(hs, ppi)
+    found = _members(hs, doc, ppi) + _shafts(hs, doc) + _together(hs, ppi)
     found.sort(key=lambda t: (not t["certain"], _RANK.get(t["kind"], 9), [order(n) for n in t["of"]]))
     by = {h.no: h.row for h in hs}
     for k, t in enumerate(found, 1):

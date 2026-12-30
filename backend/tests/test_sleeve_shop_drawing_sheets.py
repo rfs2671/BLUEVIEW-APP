@@ -119,7 +119,7 @@ def test_a_floor_with_no_room_leaves_dimensions_to_the_schedule_and_says_which()
     assert left and not [c for c in s["conflicts"] if c[1] >= T.TEXT] and len(s["notes"]["tags"]) == len(d["sleeves"]) == 64
     page = " ".join(" ".join(words_of(write(s["pages"]))).split())
     assert "There was no clear room on the plan for every dimension of sleeves " in page and "dimension of sleeves Sleeves" not in page and "in the schedule" in page
-    listed = [r for r in W.workbook([d], META)["Sleeves"].iter_rows(min_row=4, values_only=True) if r[1] in left]
+    listed = [r for r in W.workbook([d], META)["Plumbing sleeves"].iter_rows(min_row=4, values_only=True) if r[1] in left]
     assert len(listed) == len(left) and all(r[6] and r[7] and r[6] != "no dimension" for r in listed)
 
 
@@ -162,9 +162,9 @@ def test_without_proven_grid_lines_there_is_no_dimension_anywhere_and_the_sheet_
     assert d["sleeves"] and s["notes"]["dims"] == [] and len(s["notes"]["tags"]) == len(d["sleeves"])
     page = " ".join(words_of(write(s["pages"]))[0].split())
     assert "NO DIMENSIONS ON THIS FLOOR" in page and d["grids"]["why"][:20] in page
-    rows = list(W.workbook([d], META)["Sleeves"].iter_rows(min_row=4, values_only=True))
+    rows = list(W.workbook([d], META)["Plumbing sleeves"].iter_rows(min_row=4, values_only=True))
     assert {r[6] for r in rows} == {r[7] for r in rows} == {"no dimension"} and {r[10] for r in rows} == {None}
-    assert "SLEEVE-DIMENSIONS\r\n 10" not in X.dxf(d, META).decode()
+    assert "PLUMBING-DIMENSIONS\r\n 10" not in X.dxf(d, META).decode()
 
 
 def test_a_size_that_is_not_known_is_to_confirm_on_the_sheet_in_the_list_and_in_the_file():
@@ -221,8 +221,8 @@ def test_the_drawing_file_is_in_inches_with_the_sleeves_where_the_dimensions_say
     d = floor2([M.riser(f, t, sv, x, y, f'{n}" {w}') for t, sv, x, y, n in (("S-1", "sanitary", 60, 40, 4), ("V-1", "vent", 330, 210, 2), ("CW-1", "cold water", 455, 90, 1), ("S-2", "sanitary", 540, 200, 3))
                 for f, w in zip("123", ("UP", "UP&DN", "DN"))])
     ents, layers = entities(X.dxf(d, META))
-    assert {e[8] for e in ents if 8 in e} <= layers and {"GRID", "GRID-NAMES", "SLEEVE-TAGS", "SLEEVE-DIMENSIONS", "SLEEVE-SANITARY"} <= layers
-    at = sorted((round(float(e[10]), 1), round(float(e[20]), 1), round(2 * float(e[40]), 2)) for e in ents if e["type"] == "CIRCLE" and e[8].startswith("SLEEVE-"))
+    assert {e[8] for e in ents if 8 in e} <= layers and {"GRID", "GRID-NAMES", "PLUMBING-TAGS", "PLUMBING-DIMENSIONS", "PLUMBING-SLEEVE-SANITARY"} <= layers
+    at = sorted((round(float(e[10]), 1), round(float(e[20]), 1), round(2 * float(e[40]), 2)) for e in ents if e["type"] == "CIRCLE" and e[8].startswith("PLUMBING-SLEEVE-"))
     want = sorted((round(s["at_pt"][0] / M.PPI, 1), round(-s["at_pt"][1] / M.PPI, 1), round(s["hole"]["d_in"], 2)) for s in d["sleeves"] if s["hole"]["d_in"])     # the zero is where 1 and A cross
     assert len(at) == len(want) > 3 and all(math.dist(a, b) < 0.15 for a, b in zip(at, want))
     names = {e[1] for e in ents if e.get(8) == "GRID-NAMES" and e["type"] == "TEXT"}
@@ -237,7 +237,7 @@ def test_the_workbook_has_every_sleeve_with_the_sheets_own_words():
     buf = io.BytesIO()
     W.workbook([d], META).save(buf)
     from openpyxl import load_workbook
-    ws = load_workbook(io.BytesIO(buf.getvalue()))["Sleeves"]
+    ws = load_workbook(io.BytesIO(buf.getvalue()))["Plumbing sleeves"]
     rows = list(ws.iter_rows(min_row=4, values_only=True))
     assert [r[1] for r in rows] == [s["no"] for s in d["sleeves"]]
     for r, s in zip(rows, d["sleeves"]):
@@ -247,7 +247,7 @@ def test_the_workbook_has_every_sleeve_with_the_sheets_own_words():
 def test_words_of_a_drawing_never_become_a_formula():
     d = floor2()
     d["sleeves"][0]["tag"] = "=1+1"
-    assert W.workbook([d], META)["Sleeves"]["D4"].value == "'=1+1"
+    assert W.workbook([d], META)["Plumbing sleeves"]["D4"].value == "'=1+1"
 
 
 # ── what lies under ────────────────────────────────────────────────────────

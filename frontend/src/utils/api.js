@@ -2354,6 +2354,21 @@ export const planToolsAPI = {
     const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value, ...(value != null && shown ? { shown } : {}) }, { params: set ? { set } : {} });
     return response.data;
   },
+  // THE RISERS NO DRAWING SHOWS (backend lib/plan_sleeve_added.py): the plan to put one on, { image, width, height, corner_pt, pt_per_dot, ppi, page_pt, rulers, shown }
+  sleevePlaceMap: async (projectId, floor, set) => {
+    const response = await apiClient.get(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/place-map`, { params: set ? { set } : {}, timeout: 120000 });
+    return response.data;
+  },
+  // `id`: made by the screen, so that the same tap sent twice is one riser; `body`: utils/sleeveRisers riserBody
+  saveSleeveRiser: async (projectId, floor, id, body, set, isNew) => {
+    const url = `/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/risers/${encodeURIComponent(id)}`;
+    const how = { params: set ? { set } : {}, timeout: 120000 };
+    return (isNew ? await apiClient.post(url, body, how) : await apiClient.put(url, body, how)).data;
+  },
+  removeSleeveRiser: async (projectId, floor, id, set, seen) => {
+    const response = await apiClient.delete(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/risers/${encodeURIComponent(id)}`, { params: { ...(set ? { set } : {}), ...(seen ? { seen } : {}) }, timeout: 60000 });
+    return response.data;
+  },
   // { floor_to_floor_in, confirmed_by, confirmed_at, history }. 404 = not deployed yet.
   planSettings: async (projectId) => {
     const response = await apiClient.get(`/api/projects/${projectId}/plan-settings`);
