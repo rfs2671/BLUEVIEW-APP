@@ -65,9 +65,9 @@ def test_the_floor_says_it(said_as):
 def test_a_building_that_cannot_be_drawn_names_it_too():
     why = M3.unfit_framing([_row(BEHIND), _row(BEHIND, tag="SW2"), _row(PLACE, s_sheet={"sheet_number": "S-8.00"})])
     assert len(why) == 1 and why[0].startswith("S-9.00: the structure of roof is not used, because ")
-    got = M3.summary({"filed": {"status": "not_ready", "label": "Filed set", "reason": "no level marks", "unfit": why}}, "p")
-    assert got["status"] == "not_ready" and "no level marks" in got["reason"] and SAID in got["reason"]
-    assert M3.summary({"filed": {"status": "not_ready", "label": "Filed set", "reason": "no level marks"}}, "p")["reason"] == "Filed set: no level marks"
+    got = M3.summary({"filed": {"status": "not_ready", "label": "Filed set", "reason": "fewer than two level marks are printed", "unfit": why}}, "p")
+    assert got["status"] == "not_ready" and "fewer than two level marks are printed" in got["reason"] and SAID in got["reason"]
+    assert M3.summary({"filed": {"status": "not_ready", "label": "Filed set", "reason": "fewer than two level marks are printed"}}, "p")["reason"] == "Filed set: fewer than two level marks are printed"
 
 
 def test_drains_on_that_floor_are_not_told_that_no_concrete_was_read():
