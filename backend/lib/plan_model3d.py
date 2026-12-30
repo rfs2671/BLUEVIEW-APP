@@ -1227,6 +1227,11 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                          "of the glyph pass has not run (it registers each level's plan to the base plan)")
         return res
 
+    def not_confirmed(row) -> bool:
+        """The one thing that is wrong with a sheet's registration is that nothing else confirms it: its lines can be of an earlier plan."""
+        rg = row.get("registration") or {}
+        return rg.get("independently_confirmed") is False and floors_problem(rg) is not None and floors_problem(dict(rg, independently_confirmed=True)) is None
+
     def pair_problem(row) -> Optional[str]:
         """Why the S->A (or P->A) registration stored ON this row is not
         trusted, or None. The structure and stack steps already registered
@@ -1786,7 +1791,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in by_people]
     ground = (min(b[0] for b in all_of), min(b[1] for b in all_of), max(b[2] for b in all_of), max(b[3] for b in all_of))
     line_rows = [r for r in stack_rows if r.get("record_type") == "pipe_segments"] + [r for r in line_rows if r.get("record_type") == RECORD_LINES]
-    runs, run_feet, no_lines = LINES.line_parts(line_rows, place=place, problem=pair_problem, refused=refused, risers=circles, box=ground, ppf=base_ppf,
+    runs, run_feet, no_lines = LINES.line_parts(line_rows, place=place, problem=pair_problem, unsure=not_confirmed, refused=refused, risers=circles, box=ground, ppf=base_ppf,
                                       rid_of=_rid, sheet_of=lambda r: _sheet_of(r) or str((regs.get(_page_of(r)) or {}).get("sheet_number") or ""), read_sheet_of=_read_sheet_of, levels_of=_levels_of, note_of=_typical_note)
     no_room, ceiling = LINES.hang_parts(runs, elements, lv["levels"], slab_over, base_ppf, (x_min, y_max))
     elements += runs
@@ -1863,7 +1868,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                                                       "width_in", "gap_in", "size_w_in", "size_h_in", "size_from", "size_sheet", "size_other_w_in",
                                                       "size_other_h_in", "size_other_sheet", "door_type", "window_type", "swing", "swing_side", "hinge", "open_deg", "leaves",
                                                       "above_opening", "shape", "type_note", "wall_type", "system", "size", "size_said", "height_said",
-                                                      "system_note", "size_note", "feet", "openings", "pitch", "too_long", "placed_by") if k in e["extras"]})
+                                                      "system_note", "size_note", "feet", "openings", "pitch", "too_long", "placed_by", "place_note") if k in e["extras"]})
     gmeta = {"track": track, "track_label": label, "units": "feet (1 scene unit = 1 ft)",
              "axes": "glTF X=east, Y=up (printed elevation, ft), Z=south; origin at the base level's south-west corner",
              "tracks_never_summed": True, "model_version": MODEL_VERSION,

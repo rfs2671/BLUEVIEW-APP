@@ -96,6 +96,37 @@ class APlaceWhereTheCeilingComesDown(unittest.TestCase):
             self.assertEqual(self.places(self.A, dict(self.B, pts=[[200, 480], [x, 480]])), [])
 
 
+class ASheetThatMayBeOfAnEarlierPlan(unittest.TestCase):
+    LINE, ACROSS = {"pts": [[300, 300], [300, 660]], "system": "exhaust air", "width_pt": 13.5}, {"pts": [[200, 480], [400, 480]], "system": "exhaust air", "width_pt": 9.0}
+
+    def two(self, confirmed, **more):
+        rows = [lines("FLOOR_1", "mechanical", [self.LINE], sheet="M-1", rid="one"), lines("FLOOR_1", "mechanical", [self.ACROSS], sheet="M-2", rid="two")]
+        rows[1]["registration"] = dict(rows[1]["registration"], independently_confirmed=confirmed, **more)
+        return build(line_rows=rows)
+
+    def test_is_drawn_and_every_line_says_so_and_it_makes_no_place_of_the_ceiling(self):
+        sure, m = self.two(True), self.two(False, confirmation="only 36% of the parts agree")
+        self.assertEqual((len(sure["ceiling"]), len(m["ceiling"])), (1, 0))
+        by = {e["id"].split("/")[0]: e for e in of(m, "duct run")}
+        self.assertEqual(len(by), 2)
+        self.assertEqual(sorted(e.get("place_note", "") for e in by.values()), ["", "This sheet may be drawn over an earlier plan; its place is not confirmed."])
+        n, = [n for n in m["not_drawn"] if "earlier plan" in n["why"]]
+        self.assertEqual((n["what"], n["levels"]), ("Ducts at a confirmed place on the 1st floor", ["FLOOR_1"]))
+        self.assertTrue(n["why"].startswith("M-2 may be drawn over an earlier plan, and its place is not confirmed."))
+        self.assertFalse([n for n in sure["not_drawn"] if "earlier plan" in n["why"]])
+
+    def test_one_that_is_laid_badly_is_still_not_drawn(self):
+        m = self.two(False, usable=False, refused="no place")
+        self.assertEqual(len(of(m, "duct run")), 1)
+
+    def test_a_duct_without_a_printed_size_is_as_wide_as_the_sheet_draws_it_and_says_so(self):
+        m = self.two(True)
+        self.assertEqual({e["size_note"] for e in of(m, "duct run")}, {"No size printed; drawn as wide as on the sheet."})
+        c, = m["ceiling"]
+        self.assertIn("drawn as wide as on the sheet, 9 in", c["said"])
+        self.assertIn("drawn as wide as on the sheet, 6 in", c["said"])
+
+
 class TheLineOfANote(unittest.TestCase):
     def ducts(self, *some):
         m = build(line_rows=[lines("FLOOR_1", "mechanical", some)])

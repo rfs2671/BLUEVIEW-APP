@@ -157,6 +157,12 @@ ok(/^Electric riser E-1, 3rd floor\. Placed by A\. Person, not taken from a draw
 ok(!/A-3|print|No size/.test(tapped), 'and names no drawing, and no size that the drawings would print');
 ok(T.speaks({ kind: 'other riser', placed_by: 'x' }) && T.hangs('other riser') && T.tradeOf('other riser') === null && T.tradeOf('electric riser') === 'electric', 'one of no trade is always shown, and speaks');
 
+// ── a size from its risers, a width as drawn, a sheet that may be of an earlier plan ──
+const noted = (more) => W.tapSentence({ kind: 'duct run', system: 'exhaust air', level: 'FLOOR_3', sheet: 'M-3', size_said: false, ...more }, 'Part', (n) => `${n}`);
+ok(/No size printed; drawn as wide as on the sheet\./.test(noted({ size_note: 'No size printed; drawn as wide as on the sheet.' })) && !/No size was read|plain line/.test(noted({ size_note: 'No size printed; drawn as wide as on the sheet.' })), 'a duct drawn as wide as on its sheet says so once');
+ok(/Size 4 in, from its risers S-14 and S-16\./.test(noted({ size: '4"', size_said: true, size_note: 'Size 4 in, from its risers S-14 and S-16.' })) && !/as the drawings print it/.test(noted({ size: '4"', size_said: true, size_note: 'Size 4 in, from its risers S-14 and S-16.' })), 'a size from the risers is not said to be printed on the pipe');
+ok(/3rd floor\. This sheet may be drawn over an earlier plan; its place is not confirmed\./.test(noted({ place_note: 'This sheet may be drawn over an earlier plan; its place is not confirmed.' })), 'a line whose place is not confirmed says it first');
+
 // ── the screen ──
 const WEB = read('ModelViewer.web.jsx'); const SCENE = read('modelViewerScene.js');
 ok(!/Electric is not|noElectric/.test(WEB), 'the screen adds no words of its own on electric');

@@ -159,9 +159,11 @@ export function lineSentence(x, where = '') {
   const size = String(x.size == null ? '' : x.size).trim();
   const line = RUNS.has(tradeOf(kind));
   const tag = line && x.tag ? ` ${String(x.tag).trim()}` : '';
-  const said = kind === 'floor slab' && x.height_said ? '' : size && x.size_said !== false ? `Size ${size}, as the drawings print it.`
+  const said = kind === 'floor slab' && x.height_said ? '' : x.size_note ? end(x.size_note) : size && x.size_said !== false ? `Size ${size}, as the drawings print it.`
     : `No size was read for it here.${line ? ' It is drawn as a plain line.' : ''}`;
   const unread = !s && line && !['sprinkler', 'electric'].includes(tradeOf(kind)) ? ` ${end(x.system_note) || 'What runs in it was not read.'}` : '';
   const height = [heightSaid(x) || (up ? 'It goes up through the floor.' : ''), /\bfalls\b/i.test(String(x.height_said || '')) ? '' : fallWords(x.pitch)].filter(Boolean).join(' ');
-  return `${cap1(name)}${tag}${up ? ' going up' : ''}${where}.${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
+  // a sheet that no second look confirms: said with every line of it
+  const place = x.place_note ? ` ${end(x.place_note)}` : '';
+  return `${cap1(name)}${tag}${up ? ' going up' : ''}${where}.${place}${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
 }

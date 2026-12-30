@@ -453,11 +453,12 @@ def in_words(size: str) -> str:
     return size.replace('"', "").strip() + " in"
 
 
-def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tuple[str, str], List[dict]],
+def line_parts(rows: Sequence[dict], *, place, problem, unsure=lambda _row: False, refused, risers: Dict[Tuple[str, str], List[dict]],
                box: Tuple[float, float, float, float], ppf: float, rid_of, sheet_of, read_sheet_of, levels_of, note_of) -> Tuple[List[dict], List[dict], List[dict]]:
     """(parts, balance, none) of every stored row of lines: a plumbing sheet's strokes ("pipe_segments") and a sprinkler or mechanical sheet's lines ("model3d_lines").
 
-    `place` is the rule every other part stands by; `problem` says why the registration stored on a row is not trusted; `risers`: {(sheet, level): the circles
+    `place` is the rule every other part stands by; `problem` says why the registration stored on a row is not trusted; `unsure`: a sprinkler or mechanical
+    sheet that is wrong in nothing but that no second look confirms its place is drawn, and every line of it says so ("place_note"); `risers`: {(sheet, level): the circles
     of the risers drawn from that sheet, as they stand in the model}. `balance`: one row for each sheet, floor and system, feet drawn and feet left out for each
     reason, so that what the sheet draws is what is in the model and what is refused by name. `none`: the floors whose sheet was read and gave no line, with the reason."""
     parts: List[dict] = []
@@ -487,7 +488,8 @@ def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tu
             got = place(row, kind, level=lvl)
             if not got:
                 continue
-            bad = problem(row) if row.get("registration") or own else None
+            loose = not own and unsure(row)
+            bad = problem(row) if (row.get("registration") or own) and not loose else None
             if bad:
                 refused.add(kind, rid, sheet, got[4], bad, KINDS[kind])
                 break
@@ -525,6 +527,10 @@ def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tu
                     extra["size_note"] = run["size_note"]
                 if size and not said:
                     extra["size_note"] = f"The size {size} could not be turned into a width."
+                if not size and kind == DUCT and run.get("wide"):
+                    extra["size_note"] = AS_DRAWN
+                if loose:
+                    extra["place_note"] = MAYBE_EARLIER
                 if not sysm:
                     extra["system_note"] = UNNAMED
                 if note:
@@ -534,7 +540,7 @@ def line_parts(rows: Sequence[dict], *, place, problem, refused, risers: Dict[Tu
                                       "inches": round(wide * 12.0, 3) if said else None,
                                       "joints": [((x - dx) / ppf, (y - dy) / ppf, r / ppf) for x, y, r in run.get("joints") or ()]},
                               "level": level, "sheet": sheet_of(row), "status": "drawn", "height_status": "as high as it can go - height not confirmed", "label": f"{KINDS[kind]}, {name}",
-                              "size": size, "ppf": ppf, "rid": f"{rid}/{n}@{level}", "extra": extra, "light": True})
+                              "size": size, "ppf": ppf, "rid": f"{rid}/{n}@{level}", "sheet_from": sheet, "extra": extra, "light": True})
             for (p, s) in ((p, parts[-len(keep) + i]["extra"]["system"]) for i, p in enumerate(keep)):
                 seen.add(level, s, sheet, p)
             balance += list(tally.values())
@@ -557,7 +563,8 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
         asked, top = [e["run"] for e in mine], HIGH.underside(li, lvl, slab_ft.get(lvl)) - joists
         got = HIGH.hang(asked, top=top, framed=joists > 0, bottom=li["bottom"], roof=roof, blocks=blocks, risers=risers, touch=1.5 * PS.END_PT / ppf)
         if not roof:
-            places += [_ceiling(c, mine, asked, li, lvl, slab_ft.get(lvl), joists, ppf, origin, blocks, bool(got[c["b"]]["pitch"])) for c in HIGH.crossings(asked, got, top)]
+            places += [_ceiling(c, mine, asked, li, lvl, slab_ft.get(lvl), joists, ppf, origin, blocks, bool(got[c["b"]]["pitch"])) for c in HIGH.crossings(asked, got, top)
+                       if not any("place_note" in mine[n]["extra"] for n in (c["a"], c["b"]))]          # two lines that may be of two plans prove no crossing
         for e, g in zip(mine, got):
             run, x = e.pop("run"), e["extra"]
             e["shapes"] = [("duct", p, run["wide"] / 2.0, run["high"] / 2.0) if run["square"] else ("tube", p, run["wide"] / 2.0) for p in ([(x * ppf, y * ppf, z) for x, y, z in q] for q in g["lines"])]
@@ -591,7 +598,9 @@ def _ceiling(c: Dict[str, Any], parts: Sequence[dict], runs: Sequence[dict], li:
         said = e["size"] if e["extra"]["size_said"] else None
         names.append(f"{what} {said}" if said else f"{what}, size not printed")
         if not said:
-            open_.append(f"The {what}'s size is not printed: it is taken {round(r['high'] * 12.0):g} in high.")
+            as_drawn = e["extra"].get("size_note") == AS_DRAWN
+            open_.append(f"No size is printed for a {what}: it is drawn as wide as on the sheet, {round(r['wide'] * 12.0):g} in, and taken as high as it is wide." if as_drawn else
+                         f"The {what}'s size is not printed: it is taken {round(r['high'] * 12.0):g} in high.")
         sheets.append(str(e["row"].get("plumbing_sheet") or e["row"].get("sheet") or e["sheet"]))
     deep = math.ceil((c["drop"] + joists) * 12.0 - 0.01)
     clear = math.floor((li["top"] - slab_ft - li["bottom"]) * 12.0 - deep + 0.01) if slab_ft else None
@@ -624,7 +633,7 @@ def drops(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dic
     """[{"level", "in", "said"}]: how far under the slab the lowest line of each floor hangs. An assumption, never a measured height."""
     low: Dict[str, float] = {}
     for e in parts:
-        if e["kind"] in WHAT and not HIGH.is_roof(e["level"]):
+        if e["kind"] in WHAT and not HIGH.is_roof(e["level"]) and "place_note" not in e["extra"]:
             low[e["level"]] = min(low.get(e["level"], math.inf), e["z0"])
     out = []
     for lvl in sorted(low, key=lambda k: levels[k]["bottom"]):
@@ -635,6 +644,9 @@ def drops(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dic
 
 #: what of the structure over a floor the lines have to go under, where its depth is known
 OVERHEAD = ("beam",)
+#: a duct that has no printed size and is drawn with its two sides
+AS_DRAWN = "No size printed; drawn as wide as on the sheet."
+MAYBE_EARLIER = "This sheet may be drawn over an earlier plan; its place is not confirmed."
 UNNAMED = "The sheet does not mark what this line carries."
 NONE_READ = "no pipe that runs sideways could be read on {sheet}"
 ONLY_UPRIGHT = "only pipes that go up and down were read on {sheet}, no pipe that runs sideways"
@@ -795,6 +807,12 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
     if not any(r.get("record_type") == "model3d_lines" for r in line_rows):
         out.append({"kind": KINDS[SPRINKLER], "kinds": [KINDS[SPRINKLER], KINDS[DUCT]], "what": "Sprinkler lines and ducts", "levels": [],
                     "why": "these drawings were read before the app looked for them; read the plans again to see them"})
+    for kind in (SPRINKLER, DUCT):
+        loose = sorted({(e["level"], str(e["sheet_from"])) for e in parts if e["kind"] == kind and "place_note" in e["extra"]}, key=lambda t: _height_of(t[0]))
+        if loose:
+            fl, own = list(dict.fromkeys(x for x, _s in loose)), list(dict.fromkeys(s for _x, s in loose))
+            out.append({"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": WHAT[kind] + " at a confirmed place" + floors_said(fl), "levels": fl,
+                        "why": f"{_and(own)} may be drawn over an earlier plan, and {'their' if len(own) > 1 else 'its'} place is not confirmed. The lines are shown where {'these sheets draw' if len(own) > 1 else 'this sheet draws'} them"})
     by_hand = {str(e.get("tag")) for e in parts if e["kind"] == "electric_riser" and e["extra"]["system"] == "electric"}
     out.append({"kind": "electric run", "kinds": ["electric run"], "what": f"Electric lines and {'other ' if by_hand else ''}electric pipes that go up", "levels": [],
                 "why": NO_ELECTRIC + (f". Only the {len(by_hand)} electric risers that people placed are drawn" if len(by_hand) > 1 else ". Only the one electric riser that a person placed is drawn" if by_hand else "")})
