@@ -90,6 +90,7 @@ def settled(rows: Sequence[Dict[str, Any]], model: Optional[Dict[str, Any]], ans
         whose = f" ({it['set_label']})" if sum(i["mark"] == it["mark"] for i in items) > 1 else ""       # two sets or two schedules: each named
         head = X.Line(it["trade"], it["item"], it["mark"], X.BUILDING, "", None, "ea", it["set_label"], "", "", "", "", it["base"])
         done = nq.apply(X.Takeoff([], [head]), dict(model, items=[it]), answers) if model else X.Takeoff([], [head])
+        done = X.Takeoff([ln for ln in done.lines if ln.tag == it["mark"]], [ln for ln in done.refused if ln.tag == it["mark"]])
         if any(not ln.counted for ln in done.refused) and (it["item"], it["mark"]) not in held:
             continue                                                              # (the symbols of both sets together are the schedule's number)
         total = f"{sum(ln.qty for ln in done.lines):g}"

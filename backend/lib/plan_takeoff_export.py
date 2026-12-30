@@ -552,6 +552,10 @@ MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule prints no readable 
                            "cannot be checked")
 
 
+#: a mark of a schedule's letters that the schedule itself does not have
+NOT_LISTED = "no schedule lists it"
+
+
 def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
     """WHY a symbol count the schedule does not confirm is still said to be a minimum: nothing was recorded
     unread on it, so the reason is the missing number to check against, never "a tag could not be read"."""
@@ -788,11 +792,14 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                     and not S._building_refused(book, fam):
                 continue                # a schedule type nothing names: no line at all
             why = None if n else _building_why(book, fam, [tag], located)
+            # a mark the plans print and the schedule does not list (lib.plan_printed_count): its own row, and it says so
+            how = {(r.get("payload") or {}).get("unlisted") for r in rows_t}
+            unlisted = how.pop() if len(how) == 1 else None
             _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                  scope=BUILDING, level="", n=n, unit="ea", set_label=label_of(rows_t),
                  rows=rows_t,
                  check="; ".join(x for x in (
-                     _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
+                     (NOT_LISTED if unlisted is True else f"the schedule has it only as {unlisted}" if unlisted else _check_text(fam, [tag], located, ctx.readings.get(name))) if located else "",
                      _symbol_count_note(rows_t) if opening and n else "",
                      _mech_count_note(rows_t) if n else "",
                      _building_typical_note(rows_t), _person_note(rows_t)) if x),
@@ -800,6 +807,9 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                                     _is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
                  why=why, minimum=(bool(n) and (_is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n))),
                  minimum_check=_mech_minimum_check(fam, tag))
+            if n and unlisted is True:
+                ctx.refused.append(Line(trade, name, tag, BUILDING, "", None, "ea", label_of(rows_t), "", "", "", "", (
+                    f"{tag}: the plans show {n}, but no schedule lists it. Ask the engineer what it is"), counted=True))
 
 
 def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:

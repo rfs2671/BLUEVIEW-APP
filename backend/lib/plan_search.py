@@ -1843,7 +1843,7 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
             detail = f"{h.get('subject')}: {detail}"
         if kind == "family_not_reconciled":
             lines.append(f"- {detail} - state no count of these.")
-        elif kind == "plan_tag_not_in_schedule":
+        elif kind == "plan_tag_not_in_schedule" and not h.get("counted"):      # (one that has its own counted row: lib.plan_printed_count)
             lines.append(f"- {detail} - state no count of {h.get('subject')}.")
         elif kind == "missing_referenced_sheet":
             lines.append(f"- warning: {detail}.")

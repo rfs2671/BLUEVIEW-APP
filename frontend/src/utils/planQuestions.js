@@ -410,12 +410,20 @@ export const COLUMN_ANSWER_NOTES = {
 
 /** The same, for a question about rings. */
 export const COUNT_ANSWER_NOTES = {
-  yes: 'Yes: the rings are the number for this plan.',
-  no: 'No: no number is given for this plan. Count it by hand, or answer No again and tap what is wrong.',
-  not_sure: 'Not sure: no number is given for this plan. It is asked again later.',
+  yes: 'Yes: the rings are the number.',
+  no: 'No: no number is given. Count by hand, or answer No again and tap what is wrong.',
+  not_sure: 'Not sure: no number is given. It is asked again later.',
 };
 /** After the places were sent: the same plan is asked about once more. */
 export const RINGS_CHANGED = 'Saved. Look at the rings once more.';
+/** After a Yes to the first plan: the other plans, all in one last look. */
+export const OTHER_PLANS = 'Saved. Now one last look at the other plans.';
+/** The plan of a ring question that is on the screen (`plan_n`), as the server names it. */
+export const planKey = (q) => { const p = isCountQuestion(q) && q.plans && (q.plans[q.plan_n || 0] || q.plans[0]); return p ? p.key : undefined; };
+/** What an answer to a ring question is about: every plan it was asked with, and the plan the places were tapped on. */
+export const answerPlans = (q) => (isCountQuestion(q) && q.plans ? { plans: q.plans.map((p) => p.key), plan: planKey(q) } : undefined);
+/** The same ring question in a list read after an answer to it, when it still asks: its place in the list, else -1. */
+export const stillAsked = (list, q) => (list || []).findIndex((x) => isCountQuestion(x) && x.id === q.id && !x.answer);
 
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): a layer that draws paired faces and is not a wall layer by name ──
 // and the wall-legend questions asked the same way (backend lib/plan_wall_legend.py): two sheets that define one tag

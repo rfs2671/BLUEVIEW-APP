@@ -1,6 +1,6 @@
 import { planToolsAPI } from './api';
 import { onReading } from './readingWatch';
-import { imageKey, isColumnQuestion, isDeckQuestion, isGroupQuestion, isLayerQuestion, isWallQuestion, mergeLists, nextOpen, QUESTION_LISTS } from './planQuestions';
+import { imageKey, isColumnQuestion, isDeckQuestion, isGroupQuestion, isLayerQuestion, isWallQuestion, mergeLists, nextOpen, planKey, QUESTION_LISTS } from './planQuestions';
 
 /**
  * THE QUESTIONS, ASKED FOR BEFORE THEY ARE OPENED. Takeoff & Model asks for the tag questions as it opens, for the slab
@@ -22,7 +22,7 @@ const fresh = (who, projectId) => !!held && held.who === who && held.projectId =
 /** The one picture a question opens with. A slab question's is the note it was read from, never the wall drawing. */
 export function askPicture(projectId, q) {
   if (isWallQuestion(q)) return planToolsAPI.wallCrop(projectId, q.id, q.plan_n || 0);
-  if (isColumnQuestion(q)) return planToolsAPI.columnCrop(projectId, q.id);
+  if (isColumnQuestion(q)) return planToolsAPI.columnCrop(projectId, q.id, planKey(q));
   if (isLayerQuestion(q)) return planToolsAPI.layerCrop(projectId, q.id);
   if (isDeckQuestion(q)) {
     const p = q.pictures && q.pictures[0];

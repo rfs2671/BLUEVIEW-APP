@@ -102,12 +102,18 @@ def _real(known: Iterable[str], page: Any) -> set:
 
 
 def _misread(read: str, tag: str, real: set) -> bool:
-    """what the picture read on the printed `tag` is that tag misread: no tag there is, the same number, one letter off"""
+    """what the picture read on the printed `tag` is that tag misread: no tag there is, and the same number one letter off, or a
+    piece of it ("HP-4" of WSHP-4), or it with what is drawn behind it ("HREF48" of EF-8 on a room's name)"""
     from lib.plan_symbols import _edit
     got = _tags_in(read)
     cut = lambda t: re.match(r"([A-Z]+)(\d+)(.*)", t).groups()  # noqa: E731
     (a, n, z) = cut(tag)
-    return bool(got) and not got & real and all(g[1] == n and _edit(g[0], a) + (g[2] != z) <= 1 for g in map(cut, got))
+
+    def in_order(small: str, large: str) -> bool:
+        rest = iter(large)
+        return all(c in rest for c in small)
+    one_off = lambda g: g[1] == n and _edit(g[0], a) + (g[2] != z) <= 1  # noqa: E731
+    return bool(got) and not got & real and all(one_off(cut(g)) or len(g) >= 3 and g in tag or in_order(tag, g) for g in got)
 
 
 def _holds(read: str, tag: str, real: set) -> bool:
@@ -257,6 +263,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
     in a list; one lettered at two sizes; one with print of its own that is not known to say nothing (lib.plan_tag_words)."""
     from lib import plan_tag_words as TW
     words = list(getattr(page, "directed_word_boxes", None) or [])
+    no_ink = getattr(page, "no_ink", False)     # a sheet's stored print (lib.plan_printed_count), which asks for the picture's own reads instead
     if not words:
         return {"blind": "the sheet has no text", "printed": {}, "bad": {}}
     bad: Dict[str, str] = {}
@@ -309,7 +316,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
         for r in reads:
             if _DRAWN_DOUBT.search(str(r[0])) and r[3][0] < near[2] and r[3][2] > near[0] and r[3][1] < near[3] and r[3][3] > near[1]:
                 fail(k, f"print beside it may say something about it: {str(r[0])[:40]}")
-        if not _seen(page, b):
+        if not no_ink and not _seen(page, b):
             fail(k, "it cannot be seen")
         on.setdefault(k, []).append(b)
     for k, bs in on.items():
@@ -317,7 +324,7 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
         if max(hs) > SAME_SIZE * min(hs):
             fail(k, "it is lettered at two sizes")
     for k, b in alone:                          # only the text says it: it has to look like one that both say
-        if k not in bad and not _looks_like(page, b, [o for o in on[k] if (k, o) not in alone]):
+        if not no_ink and k not in bad and not _looks_like(page, b, [o for o in on[k] if (k, o) not in alone]):
             fail(k, "it could not be seen for certain")
     for r, o in marks:
         for t in _tags_in(r):
@@ -349,8 +356,12 @@ class Reads(list):
 
 def prove(rows: Iterable[Dict[str, Any]], sheets: Dict[Any, Any]) -> None:
     """payload["tag_printed"] = True on every located row of a mark whose count the text proves on each sheet of `sheets`
-    ({page: the sheet's Reads, or None for one that could not be read}). A mark that is not proven says nothing."""
-    seen = {k: getattr(v, "census", None) for k, v in sheets.items()}
+    ({page: the sheet's Reads, or None for one that could not be read}). A mark that is not proven says nothing, and that it was
+    looked at is said on every row (`text_checked`): what is stored of the sheets never proves it afterwards."""
+    rows, seen = list(rows), {k: getattr(v, "census", None) for k, v in sheets.items()}
+    for r in rows:
+        if r.get("label") and any(seen.values()) and (r.get("page_id") or (r.get("file_id"), r.get("page_number"))) in seen:
+            r["payload"]["text_checked"] = True
     if not seen or any(not c or c["blind"] == "the sheet has no text" for c in seen.values()):
         return
     of: Dict[Tuple[str, str], Dict[Any, List[Dict[str, Any]]]] = {}
