@@ -585,6 +585,25 @@ class WhatTheDrawingsSay(unittest.TestCase):
         self.assertEqual(got, {"drawings": "900 East 299th Street, Bronx", "project": "900 WEST 299 STREET, New York", "may_edit": True})
         self.assertEqual(w.project(), before)
 
+    def test_a_corner_building_has_two_addresses(self):
+        w = World()
+        pages = lambda a, n: [{"_id": f"{a}{i}", "project_id": w.pid, "superseded_by": None, "raw_text": self.TITLE.format(a=a)} for i in range(n)]      # noqa: E731
+        w.db["document_page_index"].docs += pages("900 EAST 299TH STREET", 20)
+        line = w.ask("GET", "/plan-address").json()
+        shown = {k: line[k] for k in ("drawings", "project")}
+        before = dict(w.project())
+        self.assertEqual(w.ask("PUT", "/plan-address/same", json={**shown, "drawings": "7 Other Street, Bronx"}).status_code, 409)
+        self.assertEqual(w.project(), before)
+        self.assertEqual(w.ask("PUT", "/plan-address/same", json=shown).status_code, 200)
+        self.assertEqual({k: v for k, v in w.project().items() if k != "drawings_address_same"}, before)       # the address and all that hangs on it stay
+        self.assertIsNone(w.ask("GET", "/plan-address").json()["drawings"])
+        self.assertEqual(w.ask("PUT", "/plan-address/same", json=shown).status_code, 200)                      # a second press is no error
+        w.project()["address"] = "902 WEST 299 STREET, New York, NY, USA"                                      # another project address: asked again
+        self.assertEqual(w.ask("GET", "/plan-address").json()["drawings"], "900 East 299th Street, Bronx")
+        w.project()["address"] = before["address"]
+        w.db["document_page_index"].docs[:] = pages("77 OAK STREET", 25)                                       # other drawings: asked again
+        self.assertIn("77 Oak Street", w.ask("GET", "/plan-address").json()["drawings"])
+
 
 if __name__ == "__main__":
     unittest.main()

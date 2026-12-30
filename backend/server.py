@@ -18038,7 +18038,7 @@ _PRINTED_ADDRESSES: Dict[str, tuple] = {}
 async def plan_address(project_id: str, current_user=Depends(get_project_admin_user)):
     """{drawings, project} when the drawings clearly print another address than the project's, else both null. Changes nothing."""
     pid = str(project_id)
-    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1}) or {}
+    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1, "drawings_address_same": 1}) or {}
     mine = project.get("address") or project.get("location") or ""
     marks = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"indexed_at": 1}).to_list(50000)
     mark = (len(marks), max((str(m.get("indexed_at") or "") for m in marks), default=""), hash(frozenset(str(m["_id"]) for m in marks)))
@@ -18050,7 +18050,31 @@ async def plan_address(project_id: str, current_user=Depends(get_project_admin_u
             _PRINTED_ADDRESSES.clear()
         _PRINTED_ADDRESSES[pid] = kept
     said = job_address.drawings_say(mine, *kept[1])
+    same = project.get("drawings_address_same") or {}
+    if said and same.get("drawings") == said and same.get("address") == mine:
+        said = None                 # a person said these two are one building; another address on either side is a new question
     return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user)}
+
+
+class SameBuildingBody(BaseModel):
+    #: what the line showed: {drawings, project}
+    drawings: str = Field(min_length=1, max_length=300)
+    project: str = Field(min_length=1, max_length=300)
+
+
+@api_router.put("/projects/{project_id}/plan-address/same", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def same_building_as_the_drawings(project_id: str, body: SameBuildingBody, admin=Depends(get_project_admin_user)):
+    """A person says the drawings' address and the project's are one building (a corner has two). Only the line goes; the address stays as it is."""
+    project = await _project_for_address(project_id, admin)
+    now = await plan_address(project_id, admin)
+    if not now["drawings"]:
+        return {"ok": True}
+    if (now["drawings"], now["project"]) != (body.drawings, body.project):
+        raise HTTPException(status_code=409, detail="The address changed since you opened this page. Open it again.")
+    mine = project.get("address") or project.get("location") or ""
+    await db.projects.update_one({"_id": project["_id"]}, {"$set": {"drawings_address_same": {
+        "drawings": now["drawings"], "address": mine, "by": str(admin.get("id") or admin.get("_id") or ""), "at": datetime.now(timezone.utc)}}})
+    return {"ok": True}
 
 
 @api_router.put("/projects/{project_id}", response_model=ProjectResponse, dependencies=[Depends(require_approved), Depends(require_project_admin_access)])

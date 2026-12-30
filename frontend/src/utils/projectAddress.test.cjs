@@ -33,6 +33,7 @@ ok(A.drawingsSay({ drawings: '9 East Oak St', project: '9 WEST OAK STREET' }) ==
 const edit = read('src/components/EditProjectAddress.jsx');
 ok(/saveAddress\(id, found\.typed, asTyped \? \{ address: found\.typed, nyc_bin: null, bbl: null \} : \{ address: found\.address, nyc_bin: found\.nyc_bin, bbl: found\.bbl \}, asTyped\)/.test(edit) && (edit.match(/saveAddress\(/g) || []).length === 1, 'saved only from what was shown');
 ok(!/saveAddress|\.update\(/.test(read('src/components/DrawingsAddressLine.jsx')), 'the quiet line changes nothing');
+ok(/projectsAPI\.sameBuilding\(id, got\)/.test(read('src/components/DrawingsAddressLine.jsx')) && /plan-address\/same`, \{ drawings, project \}/.test(read('src/utils/api.js')), 'one press says both addresses are one building, for exactly what was shown');
 const L = (run) => R.leftOutView(run);
 ok(L({ state: 'waiting', missing: ['a.pdf'] }).waits.join() === 'a.pdf' && L({ state: 'done', missing: ['a.pdf'], never_came: ['a.pdf', 'b.pdf'] }).waits.join() === 'a.pdf,b.pdf', 'each lost file once');
 ok(L({ state: 'working', sending: true, missing: ['a.pdf'] }).waits.length === 0 && L(null).out.length === 0, 'nothing is offered while files are sent');
