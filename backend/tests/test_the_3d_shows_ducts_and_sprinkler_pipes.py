@@ -106,6 +106,17 @@ def test_the_slashes_of_two_risers_on_a_duct_are_no_ducts():
     assert [q["size"] for q in got] == ['6"Ø'] and long(got) == pytest.approx(93 + 100 + 93, abs=3)
 
 
+def test_a_level_size_nearer_to_an_upright_duct_is_not_the_level_ducts():
+    p = one_line()
+    p.directed_word_boxes.append(("8X6", 588, 230, 594, 250, "ttb"))                       # some sizes of the sheet are lettered upright
+    p.pen((600, 200), (600, 293))
+    p.box(600, 300, 14, 14, cross=2)
+    p.directed_word_boxes = [w for w in p.directed_word_boxes if w[0] != "6Ø"]
+    p.box(380, 228, 8, 8, cross=2)
+    p.word("6Ø", 390, 211)                                 # beside the upright duct at 400, and under the level one
+    assert not any(q["size"] == '6"Ø' for q in ducts(p)["lines"])
+
+
 def test_a_size_that_could_be_the_short_branchs_is_not_given_to_the_main():
     p = Page()
     p.box(200, 200, 14, 14, cross=2)

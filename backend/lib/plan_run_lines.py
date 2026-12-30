@@ -584,7 +584,10 @@ class Net:
             if not hits:
                 continue
             same = [x for x in hits if x[0] == hits[0][0]]
-            if len(same) > 1 and same[1][1] - same[0][1] < 0.35 * tall and (same[0][1] > 0.2 * tall or not turns):
+            nearer = [x for x in hits if x[0] != hits[0][0] and x[1] < hits[0][1] - 0.2 * tall]                   # a stretch the lettering does not run along, but stands closer to
+            if nearer:
+                same = [hits[0]] + nearer
+            if nearer or len(same) > 1 and same[1][1] - same[0][1] < 0.35 * tall and (same[0][1] > 0.2 * tall or not turns):
                 for x in same:
                     loose[x[2]].add(q["text"])
                     if any(set(self.edges[x[2]]["n"]) & set(self.edges[y[2]]["n"]) for y in same if y is not x):       # not between two lines side by side
