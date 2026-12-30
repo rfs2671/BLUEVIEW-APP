@@ -384,10 +384,18 @@ class TheRisersAreTakenOutOnce(unittest.TestCase):
             self.assertEqual((await server._model3d_risers("p"))[0], [])                     # made of an earlier reading: it does not hold
             self.assertTrue(await server._model3d_make_risers("p"))
             self.assertFalse(await server._model3d_make_risers("p"))
-            self.assertEqual((await server._model3d_risers("p"))[1]["filed"], L.RISERS_FAILED)
+            self.assertEqual((await server._model3d_risers("p"))[1]["filed"], L.RISERS_AGAIN)          # (it may have been a full memory: tried again after a rest)
+            with patch.object(L, "RISERS_REST_S", 0):
+                self.assertTrue(await server._model3d_make_risers("p"))
+                self.assertEqual((await server._model3d_risers("p"))[1]["filed"], L.RISERS_AGAIN)
+                self.assertTrue(await server._model3d_make_risers("p"))
+                self.assertFalse(await server._model3d_make_risers("p"))
+                self.assertEqual((await server._model3d_risers("p"))[1]["filed"], L.RISERS_FAILED)
+                with patch.object(server, "_code_sha", lambda: "the next version of the app"):
+                    self.assertTrue(await server._model3d_make_risers("p"))
         with patch.object(server, "db", db), patch.object(S, "floors", floors), patch.object(S, "unpack", lambda d: d):
             asyncio.run(go())
-        self.assertEqual(calls, ["one", "bad"])
+        self.assertEqual(calls, ["one", "bad", "bad", "bad", "bad"])
 
 
 if __name__ == "__main__":

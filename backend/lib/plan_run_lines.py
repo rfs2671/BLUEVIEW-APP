@@ -1866,4 +1866,17 @@ def kept(new: Sequence[dict], old: Sequence[dict], pages: Iterable[str], failed:
     return out
 
 
-__all__ = ["Ink", "sprinkler", "ducts", "with_legend", "legend_pages", "legend_of", "of_sheet", "rows", "unread", "other_rows", "kept", "size_of", "air_of", "RECORD"]
+def looked(by_track: Sequence[Tuple[str, Sequence[dict]]], failed: bool = False) -> List[Dict[str, Any]]:
+    """One row for each set: that this reading looked for these lines ("read"), or could not ("failed"), and which sheets show electric. Without it nobody could tell
+    a set that has none from one that was read before the app looked."""
+    from lib import plan_electric_sheets as ES
+
+    def electric(pages):
+        try:
+            return ES.of_pages(pages)
+        except Exception:                           # a name less is said; no line is lost over it
+            return {}
+    return [dict(_row(track, {}, [], None, "looked"), looked="failed" if failed else "read", electric=electric(pages)) for track, pages in by_track]
+
+
+__all__ = ["looked", "Ink", "sprinkler", "ducts", "with_legend", "legend_pages", "legend_of", "of_sheet", "rows", "unread", "other_rows", "kept", "size_of", "air_of", "RECORD"]

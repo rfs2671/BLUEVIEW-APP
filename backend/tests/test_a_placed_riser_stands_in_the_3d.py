@@ -81,7 +81,7 @@ def test_what_the_sleeve_drawing_proves_is_the_same_with_and_without_it():
     doc = E.person(held, ("electric", 4, 2, "across", (420, 180), "1", "3"), ("other", None, 1, "across", (300, 300), "2", "2"))
     plain, with_ = L.risers_of(S.floors(held)), L.risers_of(S.floors(held, {"added": doc["added"]}))
     assert [{k: v for k, v in f.items() if k != "placed"} for f in with_] == plain
-    assert [[(x["no"], len(x["each"]), x["size"], x["by"]) for x in f["placed"]] for f in with_] == [[("E-1", 2, '2 x 4"', "Pat")], [("E-1", 2, '2 x 4"', "Pat"), ("X-1", 1, None, "Pat")], [("E-1", 2, '2 x 4"', "Pat")]]
+    assert [[(x["no"], len(x["each"]), x["size"], x["by"]) for x in f["placed"]] for f in with_ if f["page_id"]] == [[("E-1", 2, '2 x 4"', "Pat")], [("E-1", 2, '2 x 4"', "Pat"), ("X-1", 1, None, "Pat")], [("E-1", 2, '2 x 4"', "Pat")]]
     moved = L.risers_of(S.floors(E.moved_plan(held, (30.0, 0.0)), {"added": doc["added"]}))
     assert not any(f.get("placed") for f in moved if f["floor"] == "2") and any(f.get("placed_open") for f in moved)
 
