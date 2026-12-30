@@ -858,7 +858,7 @@ def person_question(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], numbe
                      f"Make the picture bigger and look over {'every plan' if several else 'the whole plan'}. If one has no ring, or a ring is round something else, answer No and tap it."
                      + (f" The same floor is also on sheet{'s' if len(also) > 1 else ''} {_and(also)}: it is counted once, from this sheet." if also else "")
                      + (f" {'One' if several else 'This one'} plan is for {len(typical[0]['levels'])} floors, and each floor counts the same." if typical else "")),
-            "finishes": ("" if len(marks) == 1 else "Every size is ringed, with its name on the ring. ") + f"A Yes makes this the number for {'these plans' if several else 'this plan'}"
+            "finishes": ("" if len(marks) == 1 else "All the sizes are asked about here together, and each ring has its size written on it. ") + f"A Yes makes this the number for {'these plans' if several else 'this plan'}"
                         + (f". For the engineer it stays listed: {u['against']}." if u["against"] and u["source"] == EQUIPMENT else ", with your name on it.")
                         + (f" Then one last look at the other plans together ({len(u['pages']) - 1}), and that is all for {things}." if more else ""),
             "tap_title": "Tap what is wrong",
