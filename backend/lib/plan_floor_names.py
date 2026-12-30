@@ -78,7 +78,7 @@ def now_of(floor: Any, printed: Optional[Sequence[str]], names: Optional[Dict[st
 
 # ---- a person's answers about the sleeves of one set
 
-_OF_FLOOR = ("ends", "hung", "under")
+_OF_FLOOR = ("ends", "hung", "under", "electric_room")
 
 
 def _qid(qid: str, old: str, new: str) -> str:

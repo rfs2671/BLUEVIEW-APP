@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_sleeve_added_sheet as AS
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
@@ -21,10 +22,12 @@ DRAFT = H.DRAFT
 #: AutoCAD's colour numbers, as near the sheet's as they come
 _COLOUR = {"sanitary": 34, "vent": 94, "storm": 204, "cold water": 5, "hot water": 30, "hot water return": 6, "gas": 52, "sprinkler": 134, "drain": 8, "duct": 62}
 RED = 1
+#: the trade of what shares the numbers D-..
+_TRADE_OF = {"duct": "MECHANICAL", "sprinkler": "SPRINKLER", "standpipe": "STANDPIPE"}
 
 
 def sleeve_layer(service: str) -> str:
-    return "SLEEVE-" + (service.upper().replace(" ", "-") if service in H.SERVICES else "SERVICE-NOT-KNOWN")
+    return "PLUMBING-SLEEVE-" + (service.upper().replace(" ", "-") if service in H.SERVICES else "SERVICE-NOT-KNOWN")
 
 
 _LETTERS = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00d8": "DIA", "\u00f8": "dia", "\u00bd": "1/2", "\u00bc": "1/4", "\u00be": "3/4", "\u00df": "ss",
@@ -162,7 +165,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     for s in doc["sleeves"]:
         name = f.layer(sleeve_layer(s["service"]) + (SUGGESTED if s.get("moved") else ""), _COLOUR.get(s["service"], 7))
         if s.get("moved"):                                 # where the plan draws the pipe, and the step from there
-            was = f.layer("PLAN-PLACE-OF-MOVED-SLEEVE", 9, "DASHED")
+            was = f.layer("PLUMBING-PLAN-PLACE-OF-MOVED-SLEEVE", 9, "DASHED")
             f.circle(was, on(s["plan_at_pt"]), s["hole"]["d_in"] / 2, None, "DASHED")
             f.line(was, on(s["plan_at_pt"]), on(s["at_pt"]))
         c = RED if H.is_red(s) else None
@@ -186,34 +189,36 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
         n = len(q)
         f.line(name, q[0], q[n // 2], RED if H.is_red(s) else None)
         f.line(name, q[n // 4], q[3 * n // 4], RED if H.is_red(s) else None)
+    AS.dxf(f, doc, on, k, H.is_red)                        # electric and what else a person placed
     for n in doc["not_placed"]:                            # the marks that could not be read: a "?" at each, as on the sheet
         if n.get("mark") and n.get("at_pt"):
-            name = f.layer("MARK-NOT-READ", 9)
+            name = f.layer("PLUMBING-MARK-NOT-READ", 9)
             x, y = on(n["at_pt"])
             f.circle(name, (x, y), 5.0 / k)
             f.text(name, (x, y - 2.4 / k), 5.6 / k, "?", side=1)
     O.dxf(f, doc, notes, on, at, k)
-    f.layer("SLEEVE-TAGS", 7)
-    f.layer("SLEEVE-DIMENSIONS", 7)
-    for s, x, foot, _w, p, e in notes["tags"]:
-        c = RED if H.is_red(s) else None
-        f.line("SLEEVE-TAGS", at(p), at(e), c)
-        f.text("SLEEVE-TAGS", at((x, foot)), 0.70 * H.S_TAG / k, f"{s['no']}  {H.tag_words(s)}" + (f"  [{', '.join(map(str, s['trouble']))}]" if s["trouble"] else "") + (f"  SUGGESTED, moved {s['moved']['text']}" if s.get("moved") else ""), colour=c)
+    trade = {s["no"]: _TRADE_OF.get(s["kind"]) or AS.LOOK[s["kind"]][2] if "rel" in s else "PLUMBING" for s in H._all(doc)}
+    for s, x, foot, _w, p, e in notes["tags"]:             # the writing of each trade on a layer of its own: a trade is put out of sight with all it says
+        c, name = RED if H.is_red(s) else None, f.layer(trade[s["no"]] + "-TAGS", 7)
+        f.line(name, at(p), at(e), c)
+        f.text(name, at((x, foot)), 0.70 * H.S_TAG / k, f"{s['no']}  {H.tag_words(s)}" + (f"  [{', '.join(map(str, s['trouble']))}]" if s["trouble"] else "") + (f"  SUGGESTED, moved {s['moved']['text']}" if s.get("moved") else ""), colour=c)
     for d in notes["dims"]:
+        name = f.layer(trade[d["of"][0]] + "-DIMENSIONS", 7)
         run = [d["a"], d["b"]] if d["kind"] == "line" else d["line"]
         for a, b in zip(run, run[1:]):
-            f.line("SLEEVE-DIMENSIONS", at(a), at(b))
+            f.line(name, at(a), at(b))
         if d["kind"] == "line":
-            f.line("SLEEVE-DIMENSIONS", at(d["ext"][0]), at(d["ext"][1]))
+            f.line(name, at(d["ext"][0]), at(d["ext"][1]))
             for e in (d["a"], d["b"]):
                 c, t = at(e), math.radians(d["angle"] + 45)
-                f.line("SLEEVE-DIMENSIONS", (c[0] - 2 * math.cos(t), c[1] - 2 * math.sin(t)), (c[0] + 2 * math.cos(t), c[1] + 2 * math.sin(t)))
-        f.text("SLEEVE-DIMENSIONS", at(d["foot"]), 0.70 * H.S_DIM / k, d["text"], angle=d["angle"], side=1 if d["kind"] == "line" else 2 if d["back"] else 0)
+                f.line(name, (c[0] - 2 * math.cos(t), c[1] - 2 * math.sin(t)), (c[0] + 2 * math.cos(t), c[1] + 2 * math.sin(t)))
+        f.text(name, at(d["foot"]), 0.70 * H.S_DIM / k, d["text"], angle=d["angle"], side=1 if d["kind"] == "line" else 2 if d["back"] else 0)
     x0, y0 = at((plan.on[0] - H.AROUND, plan.on[1] - H.AROUND))
     x1, y1 = at((plan.on[2] + H.AROUND, plan.on[3] + H.AROUND))
     high = 9.0 / k
     say = head + [H.clear_words(doc)[0], *H.not_held(doc), *(f"{x['sheet']} says of openings: \"{x['text']}\"" for x in doc.get("opening_notes") or ()), *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
                   *(f"TO CONFIRM, {DS.nos(nos)}: {t}." for nos, t in DS.confirms(doc)),
+                  *AS.text_lines(doc),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
         [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")] + [str(s["sheet"]) for s in (doc.get("duct_info") or {}).get("sheets") or () if s["used"]])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]
     f.text("DRAFT-NOTE", (x0, y0 + 2 * high), 2 * high, DRAFT + (f"   SUGGESTED SPREAD, {SP.MARK.split(', ')[1]}" if SP.done(doc) else ""))

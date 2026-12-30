@@ -104,9 +104,11 @@ def _titles_on(pg) -> List[Tuple[str, List[str], Tuple[float, float]]]:
 
 # ── the only step that opens pages ─────────────────────────────────────────
 
-def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress=None) -> Dict[str, Any]:
+def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress=None, runs: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
     """{"sheets": [{page_id, sheet, title, trade, floors, regs: {architect's page id: line-up}, marks, lost, boxes, rings, why_not}]}: what the mechanical and
-    sprinkler plans draw, kept with the reading. A sheet that cannot be used is in the list with the reason."""
+    sprinkler plans draw, kept with the reading. A sheet that cannot be used is in the list with the reason.
+
+    `runs` is filled, for the 3D view alone and never kept with the sleeves: {page_id: what the sheet draws sideways} (lib.plan_run_lines), read while the sheet is open."""
     from lib.plan_sheet import load_sheet
     from lib.plan_stacks import _reg_view, register_pair
     sheets = trade_sheets(pages)
@@ -147,7 +149,8 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
             elif len(said) > 1 and not any(set(row["floors"]) == set(fs) for _t, fs, _p in said):
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
-            got = D.read(pg, s["trade"] == MECHANICAL)
+            ink = D._Page(pg)
+            got = D.read(pg, s["trade"] == MECHANICAL, ink)
             row.update({k: got[k] for k in ("marks", "lost", "boxes", "rings")}, joined=got.get("joined") or [])
             if row["why_not"] is None:
                 mine = load_sheet(pg)
@@ -176,6 +179,11 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                     if proof and not proof["ok"]:
                         v.update(usable=False, refused=proof["text"])
                     row["regs"][a_pid] = v
+                if runs is not None:
+                    ks = [scale_of(v) / held["scales"][p] for p, v in row["regs"].items() if v.get("usable") and held["scales"].get(p)]
+                    if ks:
+                        from lib import plan_run_lines as RL
+                        runs[row["page_id"]] = RL.of_sheet(pg, ink, s["trade"] == MECHANICAL, got["marks"], ks[0])
         except Exception as e:
             row["why_not"] = f"the sheet could not be read ({type(e).__name__})"
         finally:
@@ -327,6 +335,21 @@ def _said_of(says: Sequence[dict], floor: str) -> Dict[str, Optional[Tuple[str, 
     return out
 
 
+def drawn_on(sh: dict, pid: str, page_of: Dict[str, str]) -> Callable[[Sequence[float]], Optional[bool]]:
+    """Whether a place of a sheet is on the plan that lies on this architect's page. True: drawn there. False: on the plan of another floor of this sheet.
+    None: on neither."""
+    areas = {p: r["area"] for p, r in sh["regs"].items() if r.get("usable") and r.get("area")}
+
+    def here(p) -> Optional[bool]:
+        if pid not in areas:
+            return True
+        own = _off_area(areas[pid], p)
+        if own > 0.02 and any(_off_area(v, p) < own - 0.02 for q, v in areas.items() if q != pid):
+            return False
+        return True if own <= AROUND else None if len(areas) == len({page_of.get(x) for x in sh["floors"]}) else False
+    return here
+
+
 class _Trades:
     """The marks of every floor on that floor's own plan."""
 
@@ -362,16 +385,7 @@ class _Trades:
                                            "why": f"{sh['sheet']} was not used: {str(why).removeprefix(str(sh['sheet']) + ': ')}"})
             return
         self.used[key].append(sh)
-        areas = {p: r["area"] for p, r in sh["regs"].items() if r.get("usable") and r.get("area")}
-
-        def here(p) -> Optional[bool]:
-            """True: drawn on this floor's plan. False: on the plan of another floor of this sheet. None: on neither."""
-            if pid not in areas:
-                return True
-            own = _off_area(areas[pid], p)
-            if own > 0.02 and any(_off_area(v, p) < own - 0.02 for q, v in areas.items() if q != pid):
-                return False
-            return True if own <= AROUND else None if len(areas) == len({self.S.page_of.get(x) for x in sh["floors"]}) else False
+        here = drawn_on(sh, pid, self.S.page_of)
         away = [m for m in list(sh["marks"]) + list(sh["lost"]) if here(m["at"]) is None and _said_of(m["says"], f)]
         for m in away:
             self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),

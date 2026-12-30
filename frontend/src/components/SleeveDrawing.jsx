@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Download, FileSpreadsheet, FileText, PencilRule
 import Text from './PlanText';
 import { PlanButton, StatusPill, Segmented, useWash } from './PlanUI';
 import ZoomPicture from './ZoomPicture';
+import SleeveRisers from './SleeveRisers';
 import { AnswerBox, AnswerProgress, SaidStrip, ToldLine } from './ProblemAnswers';
 import useProblemAnswers from '../hooks/useProblemAnswers';
 import useAnswersInTurn, { usePictureRoom } from '../hooks/useAnswersInTurn';
@@ -12,7 +13,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, spreadBox, stillAsked,
+  DRAFT_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, ductTables, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, spreadBox, stillAsked,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -249,7 +250,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const drawn = !!(at && at.drawn);
   const tall = Math.max(260, Math.min(720, Math.round(win.height * 0.72)));
   const asks = doc ? stillAsked(doc.questions, given) : [];
-  const saving = busy.some((k) => !k.startsWith('rule:') && k !== 'spread');
+  const saving = busy.some((k) => !k.startsWith('rule:') && !k.startsWith('riser:') && k !== 'spread');
   const ruleBusy = busy.find((k) => k.startsWith('rule:')) || null;
   const placed = asks.some((q) => q.kind !== 'ends' && q.n);
   const name = at ? cap(at.label) : '';
@@ -282,9 +283,11 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           ) : null}
         </View>
       ) : doc && doc.reason ? (
-        <Text style={[styles.body, text]}>{`No plan of this floor could be drawn. ${cap(doc.reason)}.`}</Text>
+        <Text style={[styles.body, text]}>{`No plan of this floor could be drawn. ${cap(doc.reason).replace(/\.+$/, '')}.`}</Text>
       ) : null}
-      {doc && drawn && doc.dims_why ? <Text style={[styles.body, text]}>{`No dimensions on this floor: ${doc.dims_why}. The sleeves are drawn, but cannot be measured from grid lines.`}</Text> : null}
+      {doc && drawn && doc.dims_why ? <Text style={[styles.body, text]}>{`No dimensions on this floor: ${doc.dims_why}. The holes are drawn, but cannot be measured from grid lines.`}</Text> : null}
+
+      {doc && at && doc.key === floor ? <SleeveRisers projectId={projectId} set={set} floors={floors} at={at} doc={doc} online={online} line={line} busy={busy} onShow={onShow} /> : null}
 
       {rule.needed || change ? <RuleBox rule={rule} busy={ruleBusy} onPick={pickRule} onCancel={change ? () => setChange(false) : null} />
         : ruleLine(rule) ? (
@@ -399,7 +402,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
             </Fold>
           ) : null}
           {doc.sleeves.length ? (
-            <Fold title={`The list of sleeves (${doc.sleeves.length})`}>
+            <Fold title={`Plumbing: the list of sleeves (${doc.sleeves.length})`}>
               {doc.spread ? <Text selectable style={[styles.small, text]}>{doc.spread}</Text> : null}
               {doc.tolerance ? <Text style={[styles.small, quiet]}>{doc.tolerance}</Text> : null}
               {doc.sleeves.map((s) => (
@@ -411,7 +414,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
             </Fold>
           ) : null}
           {doc.outlets && doc.outlets.length ? (
-            <Fold title={`Toilets, tubs and drains (${doc.outlets.length})`}>
+            <Fold title={`Plumbing: toilets, tubs and drains (${doc.outlets.length})`}>
               <Text style={[styles.small, quiet]}>{OUTLETS_LINE}</Text>
               {doc.outlet_groups.map((g) => <Text key={g.text} selectable style={[styles.small, text]}>{g.text}</Text>)}
               {doc.outlets.map((o) => (
@@ -512,14 +515,19 @@ function Ducts({ d }) {
   const text = { color: colors.text.primary };
   const quiet = { color: colors.text.secondary };
   return (
-    <Fold title={`Ducts and sprinkler risers (${ductLine(d.counts) || 'none'})`}>
+    <Fold title={`Mechanical ducts, sprinkler and standpipe risers (${ductLine(d.counts) || 'none'})`}>
       <Text style={[styles.small, quiet]}>They are numbered D-1, D-2 and are not counted with the sleeves.</Text>
       {d.sheets.map((s) => <Text key={s.text} selectable style={[styles.small, s.used ? text : { color: colors.status.error }]}>{`${s.text}.`}</Text>)}
-      {d.rows.map((r) => (
-        <Text key={r.no} selectable style={[styles.small, text]}>
-          <Text style={styles.strong}>{`${r.no}. ${r.riser ? `${r.riser}, ` : ''}${r.service}. `}</Text>
-          {[`Size ${r.size}`, `hole ${r.hole}`, r.x, r.y].filter(Boolean).join(', ')}{`. ${cap(r.how)}.`}
-        </Text>
+      {ductTables(d.rows).map((t) => (
+        <React.Fragment key={t.title}>
+          <Text style={[styles.label, text]}>{t.title}</Text>
+          {t.rows.map((r) => (
+            <Text key={r.no} selectable style={[styles.small, text]}>
+              <Text style={styles.strong}>{`${r.no}. ${r.riser ? `${r.riser}, ` : ''}${r.service}. `}</Text>
+              {[`Size ${r.size}`, `hole ${r.hole}`, r.x, r.y].filter(Boolean).join(', ')}{`. ${cap(r.how)}.`}
+            </Text>
+          ))}
+        </React.Fragment>
       ))}
       {d.confirm.length ? <Text style={[styles.label, text]}>To confirm</Text> : null}
       {d.confirm.map((c) => <Text key={c.rows + c.text} selectable style={[styles.small, text]}><Text style={styles.strong}>{`${c.rows}: `}</Text>{`${cap(c.text)}.`}</Text>)}

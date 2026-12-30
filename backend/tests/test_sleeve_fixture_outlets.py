@@ -429,7 +429,7 @@ def test_the_workbook_and_the_screen_keep_outlets_apart_from_the_pipes():
     f = io.BytesIO()
     W.workbook([H.in_plain_words(d)], META).save(f)
     book = openpyxl.load_workbook(io.BytesIO(f.getvalue()))
-    rows = [[c.value for c in r] for r in book["Outlets of fixtures"].iter_rows()]
+    rows = [[c.value for c in r] for r in book["Plumbing fixture outlets"].iter_rows()]
     assert sum(str(v).startswith("F-") for r in rows for v in r) == 3 and "Outlets not placed" in book.sheetnames
     one = S.list_payload([d], {}, sets=[{"track": "t", "label": "Set"}], track="t", made_at="2026-12-24T10:00:00Z", date=META["date"])["floors"][0]
     assert (one["placed"], one["outlets"], one["outlets_not_placed"]) == (1, 3, 1)

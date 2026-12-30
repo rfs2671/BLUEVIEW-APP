@@ -49,12 +49,17 @@ export function foundWords(got) {
       note: 'City records of the old address are kept, but are not shown on this job any more.' };
   }
   const also = got.also || [];
+  const other = got.differs && !also.length;             // one answer, and it is another place: never the first thing to press
+  const drawn = !got.drawings ? '' : got.job ? `The drawings carry DOB job ${got.job}. The city has that job at ${got.drawings}.` : `The drawings say ${got.drawings}.`;
+  const say = (words) => [words, drawn].filter(Boolean).join(' ');
   return {
-    title: also.length ? 'Which place is it?' : got.differs ? 'The city found another address' : 'Is this the right place?',
+    title: also.length ? 'Which place is it?' : other ? 'The city found a different place' : 'Is this the right place?',
+    mineFirst: other,
+    look: got.drawings && !got.as_drawings ? got.drawings : '',
     rows,
-    warn: also.length ? `You typed ${got.typed}. The city's list has ${got.address}, and also ${also.join(', and ')}. If it is not the first one, go back and write the borough.`
-      : got.differs ? `You typed ${got.typed}. The city's list has ${got.address} instead. If you keep yours, the job has no building number, and city records may be missing.`
-      : got.nyc_bin ? '' : 'The city has no building number for it yet.',
+    warn: say(also.length ? `You typed ${got.typed}. The city's list has ${got.address}, and also ${also.join(', and ')}. If it is not the first one, go back and write the borough.`
+      : got.differs ? `You typed ${got.typed}. The city's list does not have it. It has ${got.address}, which is a different place. If you keep yours, the job has no building number yet, and city records may be missing.`
+      : got.nyc_bin ? '' : 'The city has no building number for it yet.'),
     note: got.same_building ? 'It is the same building, so nothing else changes.'
       : 'Permits, violations and complaints are looked up again for this building. Those of the old one are kept, but are not shown on this job any more.',
     button: got.differs ? 'Use the address the city found' : 'Yes, save it',
@@ -64,5 +69,7 @@ export function foundWords(got) {
 
 /** The quiet line of the plan page, '' when there is nothing to say. */
 export function drawingsSay(d) {
-  return d && d.drawings && d.project ? `The drawings say ${d.drawings}. The project says ${d.project}.` : '';
+  if (!d || !d.drawings || !d.project) return '';
+  const drawn = d.job ? `The drawings carry DOB job ${d.job}. The city has that job at ${d.drawings}.` : `The drawings say ${d.drawings}.`;
+  return `${drawn} The project says ${d.project}.`;
 }

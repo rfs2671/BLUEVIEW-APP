@@ -55,7 +55,8 @@ function gone(kinds, told = []) {
  */
 export function notAll(kinds, notDrawn) {
   const none = gone(kinds).none;
-  for (const w of rowsOf(notDrawn).flatMap((t) => t.split(/,\s*| and /))) if (w && !none.includes(w) && w !== 'walls') none.push(w);
+  // (the server's own words, never taken apart: "Pipes, sprinkler lines and ducts on the roof" is one thing it says)
+  for (const w of rowsOf(notDrawn)) if (w && !none.includes(w) && w !== 'walls') none.push(w);
   return none.length ? `${cap1(andWords(none))} are not drawn.` : '';
 }
 
@@ -138,6 +139,12 @@ function skipped(kindsOf, floors, level) {
   const below = floors.slice(0, at).map(on); const above = floors.slice(at + 1).map(on);
   return ['walls', 'columns', 'posts', 'shear walls', 'load-bearing walls', 'pipes'].filter((w) => !here.has(w) && below.some((s) => s.has(w)) && above.some((s) => s.has(w)));
 }
+
+/** Where what runs overhead is drawn, said wherever some of it is on show whose height is not proven. */
+export const overheadLine = (words) => (words && words.length ? `${cap1(andWords(words))} are drawn as high as they can go under the slab: their height is assumed.` : '');
+
+/** Beams that hang under the floor they hold up: on that floor's own picture they are seen through it. */
+export const beamLine = (kinds, flat) => ((kinds || []).includes('beam') && !(flat || []).includes('beam') ? 'Beams are drawn under the floor they hold up.' : '');
 
 /** What is cut low, by name: only what stands on the floor on show. */
 export function cutLine(kinds) {

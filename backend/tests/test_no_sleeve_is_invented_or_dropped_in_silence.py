@@ -116,7 +116,7 @@ def test_a_tag_that_says_another_service_than_the_pipes_layer_is_said_on_the_she
     assert any("V-19" in c and "vent" in c for c in s["doubt"]) and "its tag" not in s["service_basis"].replace("its tag says", "")
     said = words(d)
     assert "TO CONFIRM" in said and "tag says vent" in said
-    assert any("vent" in str(c.value) and "tag says" in str(c.value) for row in cells(d)["Sleeves"].iter_rows() for c in row if c.value)
+    assert any("vent" in str(c.value) and "tag says" in str(c.value) for row in cells(d)["Plumbing sleeves"].iter_rows() for c in row if c.value)
 
 
 def test_a_drain_that_stands_outside_the_building_is_asked_not_drawn():

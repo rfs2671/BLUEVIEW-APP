@@ -1145,6 +1145,7 @@ function ModelPanel({ track, projectName, colors, active, onRetry, floor, onFloo
         scaleNote={track.scaleNote}
         typical={track.typical}
         doorMarks={track.doorMarks}
+        ceiling={track.ceiling}
         floorPlans={track.floorPlans}
         fileBytes={track.bytes}
         onRetry={onRetry}

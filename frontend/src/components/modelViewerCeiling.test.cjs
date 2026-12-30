@@ -1,0 +1,67 @@
+// Run: node src/components/modelViewerCeiling.test.cjs
+// Where the ceiling comes down: the list of places where a duct and a drain cross, its words and its order; and what is not drawn, in few words
+// with the rest behind "More".
+const fs = require('fs');
+const path = require('path');
+const { loadEsm } = require('../utils/esmHarness.cjs');
+const P = loadEsm('src/utils/planTools.js');
+const W = loadEsm('src/components/modelViewerWords.js');
+const G = loadEsm('src/components/modelViewerGuide.js');
+const N = loadEsm('src/components/modelViewerWalkWorld.js');
+const V = loadEsm('src/components/modelViewerMotion.js');
+let C = {}; try { C = loadEsm('src/components/modelViewerCeiling.js'); } catch (_e) { /* the old code has none */ }
+const read = (p) => fs.readFileSync(path.join(__dirname, p), 'utf8');
+let pass = 0; let fail = 0;
+const ok = (c, m) => { let r = false; try { r = typeof c === 'function' ? c() : c; } catch (_e) { r = false; } if (r) { pass += 1; console.log('  PASS ', m); } else { fail += 1; console.log('  FAIL ', m); } };
+
+const place = (level, drop, because, sheets, more) => ({ level, at: [1, -2], drop_in: drop, because, sheets, clear_height_in: null, ids: ['a@1', 'b@1'], said: 'x', ...more });
+const raw = [
+  place('FLOOR_3', 11, ['duct, size not printed', 'duct, size not printed'], ['M-103.00']),
+  place('FLOOR_2', 17, ['sanitary drain, size not printed', 'duct 8x6'], ['P-203.00', 'M-102.00']),
+  place('FLOOR_2', 22, ['duct, size not printed', 'sanitary drain, size not printed'], ['M-102.00', 'P-203.00']),
+  place('FLOOR_2', 8, ['beam 16 in deep', 'duct, size not printed', 'storm drain 4"'], ['M-102.00', 'P-203.00']),
+  place('FLOOR_5', 14, ['duct 5"Ø', 'duct 5"Ø'], ['M-304.00'], { clear_height_in: 102 }),
+  place('FLOOR_5', 14, ['duct 5"Ø', 'duct 5"Ø'], ['M-304.00'], { clear_height_in: 102 }),
+];
+const kinds = (kind, ks, what, why, levels) => ({ kind, kinds: ks, what, why, levels });
+const gone = [
+  kinds('pipe run', ['pipe run', 'sprinkler run', 'duct run'], 'Sideways pipes, sprinkler lines and ducts on the 1st floor and the cellar', 'no height was read', ['CELLAR', 'FLOOR_1']),
+  kinds('duct run', ['duct run'], 'Some ducts on floors 3 to 10', 'these lines could not be told apart from others: 19 on M-103.00 and 15 on M-104.00', ['FLOOR_3', 'FLOOR_4']),
+  kinds('electric run', ['electric run'], 'Electric lines and electric pipes that go up', 'no electrical drawing was read for these plans', []),
+];
+const track = P.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u', not_drawn: gone, ceiling: [...raw, { level: 'FLOOR_2', at: [1], drop_in: 5 }, { level: 'FLOOR_2', at: [1, 2], drop_in: 0 }, null] }] }).tracks[0];
+
+// ── the list ──
+ok(() => track.ceiling.length === 6 && track.ceiling[0].dropIn === 11 && track.ceiling[4].clearIn === 102, 'the places come through, one without a place or a drop does not');
+ok(() => P.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/u' }] }).tracks[0].ceiling.length === 0 && C.ceilingList(undefined).length === 0, 'an older answer has none');
+ok(() => C.ceilingButton(12) === 'Ceiling: 12 places to coordinate' && C.ceilingButton(1) === 'Ceiling: 1 place to coordinate', 'the button says how many');
+ok(() => { const l = C.ceilingList(track.ceiling); return l.map((f) => f.floor).join() === '2nd floor,5th floor,3rd floor' && l[0].rows.map((r) => r.place.dropIn).join() === '22,17,8'; }, 'by floor, the floor with the worst place first, and the worst place first on it');
+const line = (i) => C.ceilingLine(track.ceiling[i]);
+ok(() => line(2) === 'A duct (M-102) and a sanitary drain (P-203) cross. The ceiling comes down about 22 in. here. Their sizes were not read.', 'one plain line, with the drawings, and that no size was read');
+ok(() => line(1) === 'A duct 8x6 (M-102) and a sanitary drain (P-203) cross. The ceiling comes down about 17 in. here. The size of the sanitary drain was not read.', 'each line keeps its own drawing when the duct is said first');
+ok(() => line(0) === 'Two ducts (M-103) cross. The ceiling comes down about 11 in. here. The sizes of the ducts were not read.', 'two ducts of one drawing');
+ok(() => line(3) === 'A duct (M-102) and a storm drain 4" (P-203) cross under a beam 16 in. deep. The ceiling comes down about 8 in. here. The size of the duct was not read.', 'a beam over them is said');
+ok(() => /^Two ducts 5"Ø \(M-304\) cross\. The ceiling comes down about 14 in\. here\. That leaves about 8 ft 6 in\. of height\.$/.test(line(4)), 'what is left under it, where that is known');
+ok(() => { const r = C.ceilingList(track.ceiling)[1].rows; return r[0].text !== r[1].text && /1 of 2/.test(r[0].text) && r[0].key !== r[1].key && r[0].said !== r[1].said; }, 'two places in the same words are told apart');
+ok(() => track.ceiling.every((p) => !/printed|clash|undefined|null|\.\./i.test(C.ceilingLine(p)) && /about \d+ in\./.test(C.ceilingLine(p))), 'no line says what the drawings do not print, and every figure is "about"');
+ok(() => C.ceilingLine({ dropIn: 9, because: ['duct', 'drain 3"', 'duct 6x6'], sheets: ['M-1.00', 'P-1.00'] }) === 'A duct, a duct 6x6 and a drain 3" cross. Drawings M-1 and P-1. The ceiling comes down about 9 in. here.' && /^Two lines cross\. The ceiling/.test(C.ceilingLine({ dropIn: 9 })), 'drawings that cannot be put to their lines are named after them; no words, no guess');
+ok(() => C.CEILING_NOTE === 'If everything hangs as high as it can. Heights are assumed. For the engineer to coordinate.', 'the sentence over the list');
+ok(() => C.ceilingList(track.ceiling)[0].rows[0].said.startsWith('The ceiling comes down about 22 in. here. A duct (M-102)'), 'on the picture what matters comes first');
+
+// ── on the screen ──
+const web = read('ModelViewer.web.jsx'); const scene = read('modelViewerScene.js');
+ok(/ready && placeCount \?/.test(web) && /ceiling=\{track\.ceiling\}/.test(read('../../app/projects/[id]/plan-tools.jsx')), 'the button is there only when there are places');
+ok(() => { const s = V.viewReducer({ floor: 'A', split: true, above: true, kind: 'door' }, { type: 'place', level: 'B' }); return s.floor === 'B' && !s.split && !s.above && s.kind === null; }, 'a tap shows that floor from the side, with nothing else lit');
+ok(/PLACE_FT \/ Math\.max/.test(scene) && /to\.dim = PALE/.test(scene) && /const letGo = \(\) => \{ unpick\(\); dropPlace\(\);/.test(scene), 'the picture goes near it, the rest is pale, and it is let go of with any other tap');
+
+// ── what is not drawn ──
+ok(() => track.notDrawn[0].kinds.length === 3 && track.notDrawn[1].levels.join() === 'FLOOR_3,FLOOR_4' && track.notDrawn[2].kinds.length === 1, 'which kinds a row is about comes through');
+ok(() => { const s = C.notDrawnShort(track.notDrawn, null); return s.short === 'Some pipes, sprinkler lines and ducts are not drawn.' && s.more.length === 2 && s.always.length === 1; }, 'few words first, electric always in full');
+ok(() => C.notDrawnShort(track.notDrawn, 'FLOOR_3').short === 'Some ducts are not drawn on this floor.' && C.notDrawnShort(track.notDrawn, 'FLOOR_9').short === 'Some pipes, sprinkler lines and ducts are not drawn on other floors.', 'on a floor, what is said of that floor');
+ok(() => { const s = C.notDrawnShort([{ kind: 'wall', what: 'Walls', why: 'no layers' }], null); return s.short === '' && s.always.length === 1; }, 'walls that are not drawn are never folded away');
+ok(W.notDrawnLines(track.notDrawn).join('|') === gone.map((n) => `${n.what} are not drawn: ${n.why}.`).join('|'), `a joined row stands as the server wrote it: ${W.notDrawnLines(track.notDrawn)[1]}`);
+ok(G.notAll(['wall', 'door', 'window'], [gone[0]]) === 'Sideways pipes, sprinkler lines and ducts on the 1st floor and the cellar are not drawn.', 'and is never taken apart at a comma');
+ok(/'electric run'/.test(read('modelViewerWalkWorld.js')) && !!N, 'nothing electric stands in the way of a walk');
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
