@@ -565,12 +565,12 @@ def line_parts(rows: Sequence[dict], *, place, problem, unsure=lambda _row: Fals
     return parts, balance, none
 
 
-def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dict], slab_ft: Dict[str, float], ppf: float, origin: Pt
-               ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str, dict], slab_ft: Dict[str, float], ppf: float, origin: Pt, floors_said
+               ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Give every run its height, floor by floor (lib.plan_model3d_heights). Gives back the ones that have no room to fall, [{"id", "kind", "system", "level",
     "sheet", "feet", "why"}], where a duct crosses a drain or another duct (`_ceiling`), the deepest first, and where a line had to be drawn through
-    another part, [{"level", "at", "ids", "said"}]. `origin`: the plan point where the model's x and z are 0. `elements`: the parts that hang and stand already, of which the beams and joists of known depth over it and the risers on it count."""
-    found, places, passes = [], [], []
+    another part, [{"level", "at", "ids", "said"}]; and the floors where none of that was worked out, or not for all lines, [{"level", "said"}]. `origin`: the plan point where the model's x and z are 0. `elements`: the parts that hang and stand already, of which the beams and joists of known depth over it and the risers on it count."""
+    found, places, passes, unknown = [], [], [], []
     by: Dict[str, List[dict]] = defaultdict(list)
     for e in parts:
         by[e["level"]].append(e)
@@ -587,6 +587,12 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
                 raise ValueError("a height that is no number")
         except _BAD:                                    # one floor that cannot be worked out does not keep the building from being drawn
             got = HIGH.layers(asked, top=top, bottom=li["bottom"], roof=roof, why=HIGH.BROKEN)
+        lost = HIGH.not_crossed(got)
+        maybe = sorted({str(e["row"].get("sheet") or e["row"].get("plumbing_sheet") or e["sheet"]) for e in mine if "place_note" in e["extra"]})
+        if lost:
+            unknown.append({"level": lvl, "said": f"Crossings were not worked out{floors_said([lvl])}: {lost}."})
+        elif maybe:
+            unknown.append({"level": lvl, "said": f"Crossings with the lines of {_and(maybe)} were not worked out{floors_said([lvl])}: the place of {'that sheet' if len(maybe) == 1 else 'those sheets'} is not confirmed."})
         through: Dict[int, List[str]] = defaultdict(list)
         for n, g in enumerate(got):
             for m, (x, y) in g["through"]:
@@ -613,7 +619,7 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
             if g["stopped"]:
                 x["too_long"] = g["stopped"]
                 found.append({"id": e["rid"], "kind": KINDS[e["kind"]], "system": x["system"], "level": lvl, "sheet": e["row"].get("plumbing_sheet") or e["sheet"], "feet": x["feet"], "why": g["stopped"]})
-    return found, sorted(_once(places, lambda lvl: levels[lvl]["bottom"]), key=lambda c: -c["drop_in"]), passes
+    return found, sorted(_once(places, lambda lvl: levels[lvl]["bottom"]), key=lambda c: -c["drop_in"]), passes, sorted(unknown, key=lambda u: levels[u["level"]]["bottom"])
 
 
 #: what a stored row that is not as it should be raises
@@ -986,6 +992,8 @@ RISERS_AGAIN = "the app could not work them out the last time, and tries again b
 RISERS_FAILED = "the app tried several times and could not work them out from these drawings"
 #: how often one version of the app tries, and how long it leaves between two tries (seconds)
 RISERS_TRIES, RISERS_REST_S = 3, 300
+#: of so many versions of the app the tries are kept
+RISERS_VERSIONS = 6
 RISERS_NONE = "these drawings have no sleeve drawing yet, and that is where the app reads them"
 #: within this (feet) the hole in the slab under a floor and the one over it are one duct or pipe
 SAME_RISER_FT = 0.5
@@ -1035,7 +1043,8 @@ def none_passes(d: dict) -> Dict[str, str]:
         if not (d.get("frame") or {}).get("a_page_id"):
             out[kind] = "no architect's plan of the floor over it could be used"
         elif lost:
-            out[kind] = f"{_and(list(dict.fromkeys(str(n['sheet']) for n in lost if n.get('sheet')))) or 'the drawing'} names some, and where they pass the slab over this floor could not be proven"
+            names = list(dict.fromkeys(str(n["sheet"]) for n in lost if n.get("sheet")))
+            out[kind] = f"{_and(names) or 'the drawing'} name{'' if len(names) > 1 or ' and ' in _and(names) else 's'} some, and where they pass the slab over this floor could not be proven"
         elif used:
             out[kind] = f"{_and(used)} show{'' if len(used) > 1 else 's'} none that passes the slab over this floor"
         elif its:
@@ -1086,17 +1095,39 @@ def placed_mark(person: Optional[dict], track: str) -> Optional[str]:
                                r.get("by"), r.get("at")) for r in live]).encode()).hexdigest()[:16] if live else None
 
 
+def tries_of(row: Optional[Dict[str, Any]]) -> Dict[str, Tuple[int, Any]]:
+    """{version of the app: (how often it could not take the risers out, when it tried last)}. While a new version takes the place of an old one both run, and
+    each counts its own tries: one row holds them all."""
+    if not (row or {}).get("failed"):
+        return {}
+    if row.get("tries_of"):
+        return {str(r): (int(n), at) for r, n, at in row["tries_of"]}
+    return {str(row.get("release") or ""): (int(row.get("tries") or 1), row.get("created_at"))}
+
+
+def one_more(row: Optional[Dict[str, Any]], release: str, now) -> List[list]:
+    """`tries_of` as it is stored, with this version's try that has just failed; the versions that tried last."""
+    said = tries_of(row)
+    said[release] = (said.get(release, (0, None))[0] + 1, now)
+    return [[r, n, at] for r, (n, at) in sorted(said.items(), key=lambda q: str(q[1][1]))][-RISERS_VERSIONS:]
+
+
+def given_up(row: Optional[Dict[str, Any]], release: str) -> bool:
+    """Whether this version of the app has tried as often as it does."""
+    return tries_of(row).get(release, (0, None))[0] >= RISERS_TRIES
+
+
 def try_again(row: Dict[str, Any], release: str, now) -> bool:
     """Whether risers that could not be taken out are tried once more: a few times with a rest between them (it may have been a full memory), and again by every
     new version of the app."""
     if not row.get("failed"):
         return False
-    if row.get("release") != release:
+    n, at = tries_of(row).get(release, (0, None))
+    if not n:
         return True
-    at = row.get("created_at")
     if getattr(at, "tzinfo", None) is None and hasattr(at, "replace"):
         at = at.replace(tzinfo=now.tzinfo)
-    return int(row.get("tries") or 1) < RISERS_TRIES and (not hasattr(at, "timestamp") or (now - at).total_seconds() >= RISERS_REST_S)
+    return n < RISERS_TRIES and (not hasattr(at, "timestamp") or (now - at).total_seconds() >= RISERS_REST_S)
 
 
 def level_token(floor: str) -> str:

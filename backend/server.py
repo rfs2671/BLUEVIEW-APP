@@ -97710,7 +97710,7 @@ async def _model3d_inputs(pid: str) -> dict:
         return await db[PLAN_RECORDS].find(
             {**q, "record_type": "glyph", "payload.kind": "opening"},
             {"_id": 0, "page_id": 1, "label": 1, "glyph_status": 1, "payload.kind": 1, "payload.track": 1,
-             "payload.family": 1, "payload.label_at": 1, "payload.symbol_at": 1}).to_list(20000)
+             "payload.family": 1, "payload.label_at": 1, "payload.symbol_at": 1, "sheet_number": 1}).to_list(20000)
 
     async def opening_schedules(track) -> List[dict]:
         """The schedules those marks are rows of: a set's doors are sized by its own schedules only."""
@@ -97751,10 +97751,10 @@ async def _model3d_risers(pid: str, light: bool = False) -> Tuple[List[dict], Di
         if t not in newest or str(r.get("created_at") or "") > str(newest[t].get("created_at") or ""):
             newest[t] = r
     rows = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS},
-                                          {"track": 1, "of": 1, "made_by": 1, "placed": 1, "failed": 1, "tries": 1, "release": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
-    rows.sort(key=lambda r: str(r.get("created_at") or ""))
+                                          {"track": 1, "of": 1, "made_by": 1, "placed": 1, "failed": 1, "tries": 1, "tries_of": 1, "release": 1, "created_at": 1} if light else {"embedding": 0}).to_list(50)
+    rows = sorted((r for r in rows if r.get("made_by") == _lines.RISERS_VERSION), key=lambda r: str(r.get("created_at") or ""))      # (another version's are that one's)
     person = await db[_slv.ANSWERS].find_one({"project_id": pid}, {"added": 1})          # the risers people placed: rows made before they were are made again
-    hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id")) and r.get("made_by") == _lines.RISERS_VERSION
+    hold = [r for r in {str(r.get("track")): r for r in rows}.values() if str(r.get("of")) == str((newest.get(str(r.get("track"))) or {}).get("_id"))
             and r.get("placed") == _lines.placed_mark(person, str(r.get("track")))]
     have = {str(r.get("track")): r for r in hold}
     def state(t):
@@ -97762,7 +97762,7 @@ async def _model3d_risers(pid: str, light: bool = False) -> Tuple[List[dict], Di
             return _lines.RISERS_NONE
         if t not in have:
             return _lines.RISERS_COMING
-        return _lines.RISERS_AGAIN if have[t].get("release") != _code_sha() or int(have[t].get("tries") or 1) < _lines.RISERS_TRIES else _lines.RISERS_FAILED
+        return _lines.RISERS_FAILED if _lines.given_up(have[t], _code_sha()) else _lines.RISERS_AGAIN
     return hold, {t: state(t) for t in sorted({"filed", "post_co", *newest}) if t not in have or have[t].get("failed")}
 
 
@@ -97784,11 +97784,11 @@ async def _model3d_make_risers(pid: str) -> bool:
         except Exception as e:              # kept as failed, or every open would try again at once and promise them "in a minute"
             logger.warning("the risers of %s (%s) were not placed for the 3D: %r", pid, track, e)
             floors, failed = [], True
-        last = had.get(track) or {}
-        tries = (int(last.get("tries") or 1) + 1 if last.get("release") == _code_sha() else 1) if failed else 0
-        await db[_m3.COLLECTION].delete_many({"project_id": pid, "record_type": _m3.RECORD_RISERS, "track": track})
+        tried = _lines.one_more(had.get(track), _code_sha(), datetime.now(timezone.utc)) if failed else []
+        # (rows of another RISERS_VERSION stay: two versions of the app that run side by side would take them from each other at every opening)
+        await db[_m3.COLLECTION].delete_many({"project_id": pid, "record_type": _m3.RECORD_RISERS, "track": track, "made_by": _lines.RISERS_VERSION})
         await db[_m3.COLLECTION].insert_one({"project_id": pid, "company_id": row.get("company_id"), "record_type": _m3.RECORD_RISERS, "track": track, "of": str(row["_id"]),
-                                             "made_by": _lines.RISERS_VERSION, "placed": _lines.placed_mark(person, track), "floors": floors, "failed": failed, "tries": tries, "release": _code_sha(), "created_at": datetime.now(timezone.utc)})
+                                             "made_by": _lines.RISERS_VERSION, "placed": _lines.placed_mark(person, track), "floors": floors, "failed": failed, "tries_of": tried, "release": _code_sha(), "created_at": datetime.now(timezone.utc)})
         made = True
     return made
 
@@ -97952,11 +97952,12 @@ async def _model3d_fingerprint(project_id: str) -> str:
     stacks, areas and stairs (and the stairs' switch), the model's own registrations and doors, the printed level marks and
     wall-height notes and the marks beside doors (plan_records), the door and window schedules, which files and pages are
     current, the project's settings, the people's answers about walls (a wall's type, a wall left out) and about how
-    thick a floor's slab is, which sleeve drawing is kept (the ducts and pipes that pass the slabs), the risers people placed in it and the code. A
+    thick a floor's slab is, which sleeve drawing is kept (the ducts and pipes that pass the slabs), the risers people placed in it and the code. A try to
+    take the risers out that failed gives the building nothing but its words: that it failed, and that this version of the app has stopped trying. A
     legend read again or a count a person answers changes the takeoff and not the building, so the building does not wait for it.
     tests/test_plan_model3d_served_from_store.py and test_a_sync_builds_no_plans_again.py take the list from what the build
     really reads, in both directions."""
-    from lib import plan_model3d as _m3, plan_stairs as _ps, plan_takeoff_cache as _tc
+    from lib import plan_model3d as _m3, plan_model3d_systems as _lines, plan_stairs as _ps, plan_takeoff_cache as _tc
     from lib.plan_areas import COLLECTION as AREAS
     from lib.plan_openings import SCHEDULE_COLLECTION as OPENING_SCHEDULES
     from lib.plan_stacks import COLLECTION as STACKS
@@ -97970,18 +97971,19 @@ async def _model3d_fingerprint(project_id: str) -> str:
     from lib.plan_sleeve_store import COLLECTION as SLEEVES, R_INPUT
     from lib.plan_wall_confirm import COLLECTION as WALL_ANSWERS
     from lib.plan_sleeve_store import ANSWERS as SLEEVE_ANSWERS
-    drawings, project, settings, walls_said, layers_said, slabs_said, sleeves, placed, *found = await asyncio.gather(
+    drawings, project, settings, walls_said, layers_said, slabs_said, sleeves, placed, lost, *found = await asyncio.gather(
         _files_and_pages_mark(pid, _LIVE_FILE_FIELDS, _MODEL_PAGE_FIELDS),
         db.projects.find_one({"_id": to_query_id(pid)}, {"plan_settings": 1}),
         db["plan_settings"].find(by_project).to_list(100),
         db[WALL_ANSWERS].find(by_project).to_list(10000), db[LAYER_ANSWERS].find(by_project).to_list(10000),
         db[SLAB_ANSWERS].find({"project_id": pid, "kind": FLOORS_KIND}).to_list(100), _coll_mark(SLEEVES, {"project_id": pid, "record_type": R_INPUT}),
         db[SLEEVE_ANSWERS].find_one(by_project, {"added": 1}),
-        *(_coll_mark(c, by_project) for c in colls))
+        db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_RISERS, "failed": True}, {"track": 1, "failed": 1, "tries": 1, "tries_of": 1, "release": 1}).to_list(50),
+        *(_coll_mark(c, dict(by_project, failed={"$ne": True}) if c == _m3.COLLECTION else by_project) for c in colls))
     return _tc.digest(dict(zip(colls, found)), drawings, (project or {}).get("plan_settings"), settings, sorted(_tc.digest(a.get("floors")) for a in slabs_said), sleeves,
                       [_tc.digest(r) for r in (placed or {}).get("added") or () if not r.get("removed")],
                       sorted(_tc.digest(a) for a in walls_said), sorted(_tc.digest(a) for a in layers_said),
-                      _ps.enabled(), _code_sha())
+                      _ps.enabled(), _code_sha(), *([sorted({(str(r.get("track")), _lines.given_up(r, _code_sha())) for r in lost})] if lost else []))
 
 
 #: {project_id: (fingerprint, what the two model routes send)}. The file is kept packed, about 0.6 MB with all its pipes and ducts, and the server is small: a few

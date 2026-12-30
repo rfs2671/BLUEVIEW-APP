@@ -26,6 +26,34 @@ class _Refused:
         self.items.append(a)
 
 
+class AWallThatCanBeOneOrTwoStandsWhereItIsDrawn(unittest.TestCase):
+    """The wall reading holds the feet of a wall drawn as two pairs of lines when nothing says if it is one wall or two. Its feet are in no count, and
+    the wall is on the plan all the same: without it a floor has no outer wall there, and its slab ends short."""
+
+    def model(self, *places, thick="0'-10\""):
+        def mutate(W, S, K, A):
+            gone = next(r for r in W if r["payload"]["floor"] == "FLOOR_3" and r["payload"]["rect"][1] == 730)
+            W.remove(gone)
+            W.append({**gone, "status": "refused", "payload": {
+                "kind": "not_measured", "what": "one wall or two", "track": "filed", "floor": "FLOOR_3", "scale_text": T.SCALE, "lf": 60.0, "n": 1,
+                "places": [list(q) for q in places], "why": f"two pairs of lines side by side, 0'-3\" and 0'-7\" thick with 0'-0\" between them: one wall {thick} thick "
+                "drawn with its layers, or two walls against each other. No wall-type tag on it says which, so its feet are in no figure"}})
+        m = T.build(mutate=mutate)
+        return [e for e in m["elements"] if e["kind"] == "wall" and e["level"] == "FLOOR_3"], m
+
+    def test_it_is_drawn_once_for_each_place_and_says_what_is_open(self):
+        walls, _m = self.model((100, 730, 600, 745), (700, 730, 1180, 745))
+        self.assertEqual(len(walls), 4)
+        self.assertEqual(sum(e["wall_type"] is None for e in walls), 3)
+        self.assertEqual(len({e["id"] for e in walls}), 4)
+
+    def test_the_box_round_a_wall_at_an_angle_is_no_wall(self):
+        self.assertEqual(len(self.model((100, 500, 600, 745))[0]), 2)
+
+    def test_nothing_is_drawn_when_its_thickness_is_not_told(self):
+        self.assertEqual(len(self.model((100, 730, 600, 745), thick="as")[0]), 2)
+
+
 class ARiserStandsOnTheFloorUnderItsSlab(unittest.TestCase):
     """The roof is over the building's top floor, not over the highest floor whose height happens to be read."""
 
@@ -124,6 +152,18 @@ class AFloorWithoutRisersIsNamed(unittest.TestCase):
         self.assertTrue(any(x["why"] == "made up reason" and x["levels"] == ["FLOOR_1"] for x in duct), no)
         self.assertFalse(any("FLOOR_2" in (x.get("levels") or ()) for x in duct), duct)
         self.assertTrue(any("no sprinkler plan" in x["why"] and x["levels"] == ["FLOOR_1", "FLOOR_2"] for x in no if "sprinkler riser" in (x.get("kinds") or ())), no)
+
+    def test_also_in_a_set_whose_walls_could_not_be_read(self):
+        from test_model3d_says_where_crossings_are_unknown import lines
+        _w, _s, _k, areas = T.rows()
+        stands = [dict(r, independently_confirmed=True) for r in T.REGS]
+        none = {"duct_riser": "made up reason", "sprinkler_riser": "another made up reason"}
+        rows = [{"record_type": M.RECORD_RISERS, "track": "filed", "floors": [{"floor": f, "page_id": "", "sheet": None, "pipes": [], "ducts": [], "none": none} for f in ("2", "3")]}]
+        m = M.build_track("filed", wall_rows=[], structure_rows=[], stack_rows=[], area_rows=areas, level_record=T.LEVELS, registrations=[dict(r, proven_pt_per_in=1.5) for r in stands],
+                          line_rows=[lines("FLOOR_1", 3), lines("FLOOR_2", 3)], riser_rows=rows)
+        self.assertEqual(m["status"], "ready", m["reason"])
+        said_of = {k: x["levels"] for x in m["not_drawn"] for k in x.get("kinds") or () if x["why"] in none.values()}
+        self.assertEqual({k: v[:2] for k, v in said_of.items()}, {"duct riser": ["FLOOR_1", "FLOOR_2"], "sprinkler riser": ["FLOOR_1", "FLOOR_2"]}, m["not_drawn"])
 
 
 class ABadRowDoesNotStopTheBuilding(unittest.TestCase):

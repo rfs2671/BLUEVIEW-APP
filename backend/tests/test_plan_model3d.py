@@ -593,8 +593,8 @@ class Refusals(unittest.TestCase):
         s = M.summary(out, "p1")
         self.assertEqual(s["status"], "ready")
         self.assertEqual({t["track"] for t in s["tracks"]}, {"filed", "post_co"})
-        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical",
-                                                "bytes", "floor_plans", "door_marks", "systems", "drops", "no_room_to_fall", "ceiling", "passes_through"})
+        self.assertEqual(set(s["tracks"][0]), {"track", "label", "url", "elements", "refused", "heights_basis", "levels", "not_drawn", "scale", "typical", "alone",
+                                                "bytes", "floor_plans", "door_marks", "systems", "drops", "no_room_to_fall", "ceiling", "passes_through", "not_crossed"})
         self.assertEqual(s["tracks"][0]["bytes"], len(out[s["tracks"][0]["track"]]["glb"]))
         self.assertTrue(s["tracks"][0]["url"].split("?v=")[0].endswith("/plan-model3d/filed.glb"))
 
@@ -714,7 +714,7 @@ class PassStep(unittest.TestCase):
                 return p
             out = M.registration_rows(W + S + K, opener, project_id="proj", company_id="co")
         self.assertEqual({r["record_type"] for r in out}, {M.RECORD_REGISTRATION})   # only the A-to-A step is computed here
-        self.assertEqual(len(calls), 2)                                           # p1->p2, p1->p3: nothing is re-registered
+        self.assertEqual(calls, [("p1", "p2"), ("p1", "p3"), ("p2", "p3")])       # each on the base once; what the base refuses is asked of the floor under it
         by = {r["page_id"]: r for r in out}
         self.assertTrue(by["p1"]["is_base"] and by["p1"]["usable"] and by["p1"]["dx"] == 0.0)
         self.assertEqual((by["p2"]["dx"], by["p2"]["dy"], by["p2"]["usable"]), (5.0, -3.0, True))
@@ -985,7 +985,7 @@ class LayerlessScale(unittest.TestCase):
         m = M.build_track("filed", wall_rows=W, structure_rows=S, stack_rows=K, area_rows=A, level_record=LEVELS,
                           registrations=REGS)
         self.assertEqual([x for x in m["not_drawn"] if x["kind"] == "wall"], [])
-        self.assertEqual([x["kind"] for x in m["not_drawn"]], ["sprinkler run", "electric run"])     # no sheet of these was read
+        self.assertEqual([x["kind"] for x in m["not_drawn"]], ["stair", "sprinkler run", "electric run"])     # no sheet of these was read
 
     def test_strong_walls_alone_are_not_the_rooms_walls_and_doors_windows_and_pipes_are_owned_up_to(self):
         why = [self.refused_sheet("FLOOR_1")]
