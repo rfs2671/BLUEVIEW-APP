@@ -547,6 +547,8 @@ def line_parts(rows: Sequence[dict], *, place, problem, unsure=lambda _row: Fals
                     extra["size_note"] = AS_DRAWN
                 if loose:
                     extra["place_note"] = MAYBE_EARLIER
+                if not own and row.get("work_said"):        # an alternate plan, or one of the existing building
+                    extra["place_note"] = " ".join(filter(None, (str(row["work_said"]), extra.get("place_note"))))
                 if not sysm:
                     extra["system_note"] = UNNAMED
                 if note:

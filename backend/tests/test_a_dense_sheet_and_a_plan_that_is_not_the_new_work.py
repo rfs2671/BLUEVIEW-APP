@@ -1,0 +1,405 @@
+"""THE DUCTS AND SPRINKLER PIPES OF THE 3D, on made-up plans (no customer drawing): a sheet that is too dense costs the sleeve drawing nothing and every other sheet nothing;
+a wrong name for the air is worse than none; a plan that is not the new work is not drawn as if it were; and nothing is left out without a word."""
+from __future__ import annotations
+
+import asyncio
+import random
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_each_plan_of_a_sheet_lies_on_its_own_floor as E  # noqa: E402
+from test_each_plan_of_a_sheet_lies_on_its_own_floor import ONE, REFS, TWO, UNDER, Page, Picture, arch, ends, hvac, read, ref  # noqa: E402
+from lib import plan_duct_marks as D, plan_page, plan_picture_lines as PL, plan_run_lines as RL, plan_set_health as H, plan_sleeve_ducts as DU, plan_sleeve_store as SV  # noqa: E402
+
+K = 12.0 / 18.0
+ARCH = {"A-101": lambda: arch("1"), "A-102": lambda: arch("2")}
+
+
+def one_plan(title, floor="1", y=0):
+    p = Page()
+    p.walls(floor, *ONE)
+    p.run(320, 190 + y)
+    p.titled(title, ONE[0], ONE[1] + UNDER)
+    return p
+
+
+# ── a dense sheet ───────────────────────────────────────────────────────────
+
+class Job:
+    """A made-up job read by the real `make`: its pages are the made-up plans, its sleeve rows a stand-in."""
+
+    def __init__(self, monkeypatch, tmp_path, pages, refs, page_of=None):
+        self.pages, self.refs, self.folder = pages, refs, str(tmp_path)
+        self.pdf = tmp_path / "made-up.pdf"
+        self.pdf.write_bytes(b"x")
+        n = {r["page_id"]: i + 1 for i, r in enumerate(refs)}
+        self.refs = [dict(r, page_number=n[r["page_id"]], file_id="f") for r in refs]
+        by = {n[k]: p for k, p in pages.items()}
+        page_of = page_of or {"1": "A-101", "2": "A-102"}
+        from lib import plan_sleeve_added as AD, plan_sleeve_places as P
+        monkeypatch.setattr(P, "read_sheets", lambda **_k: {"shifts": {}, "scales": {p: E.PPI for p in page_of.values()}, "unnamed": ["one"], "titles": {}})
+        monkeypatch.setattr(DU, "_set_of", lambda _h: SimpleNamespace(page_of=dict(page_of), pages={r["page_id"]: r for r in self.refs}))
+        monkeypatch.setattr(SV, "floors", lambda _h: [])
+        monkeypatch.setattr(AD, "read_rooms", lambda *_a: [])
+        monkeypatch.setattr(plan_page, "PlanPage", lambda _path, number, cache_dir=None: by[number])
+        monkeypatch.setattr(H, "_memory_headroom_bytes", lambda *a: 64 << 30)
+        monkeypatch.setattr(H, "_stop_pool", lambda pool, _fine=False: pool.shutdown(wait=False))
+        for p in pages.values():
+            p.path = str(self.pdf)
+
+    def make(self):
+        job = {"tracks": [{"track": "filed", "page_ids": [r["page_id"] for r in self.refs], "plumbing": [], "structure": [], "titles": {}, "floor_names": {}, "holes": []}], "pages": self.refs}
+        look = lambda _p: SimpleNamespace(path=str(self.pdf), close=lambda: None)                                    # noqa: E731
+        return asyncio.run(SV.make(job, look, self.folder, look=look, make_pool=ThreadPoolExecutor))
+
+
+def two_sheets():
+    return {"A-101": arch("1"), "A-102": arch("2"), "M-101": one_plan("1ST FLOOR HVAC PLAN"), "M-102": one_plan("2ND FLOOR HVAC PLAN", "2")}
+
+
+TWO_REFS = REFS[:2] + [ref("M-101", "FIRST FLOOR HVAC PLAN", "ME"), ref("M-102", "SECOND FLOOR HVAC PLAN", "ME")]
+
+
+def test_lines_that_take_for_ever_do_not_cost_the_sleeve_drawing(monkeypatch, tmp_path):
+    from lib import plan_clash_run as R
+    real, slow, go_on = RL.of_sheet, [], threading.Event()
+
+    def of_sheet(*a):
+        slow.append(1)
+        if len(slow) == 1:
+            go_on.wait(40.0)                               # a step that looks at no clock
+        return real(*a)
+    monkeypatch.setattr(RL, "of_sheet", of_sheet)
+    monkeypatch.setattr(R, "LOOK_S", 0.05)
+    monkeypatch.setattr(SV, "CEILING_S", 15.0)
+    monkeypatch.setattr(SV, "SHEET_S", 3.0, raising=False)
+    monkeypatch.setattr(SV, "GRACE_S", 1.0, raising=False)
+    try:
+        out = Job(monkeypatch, tmp_path, two_sheets(), TWO_REFS).make()
+    finally:
+        go_on.set()
+    assert [d["record_type"] for d in out["docs"]] == [SV.R_INPUT]
+    rows = {r["sheet"]: r for r in out["lines"]}           # the sheet it hung at says so, and the one after it is read
+    assert not rows["M-101"]["lines"] and rows["M-101"]["why_none"] == "this sheet is too dense to read" and rows["M-101"]["not_read"]
+    assert len(rows["M-102"]["lines"]) == 1 and not out.get("lines_failed")
+
+
+def test_a_reader_that_dies_at_a_sheet_loses_that_sheet_alone(monkeypatch, tmp_path):
+    from concurrent.futures.process import BrokenProcessPool
+    from lib import plan_clash_run as R, plan_run_plans as RP
+    real = getattr(RP, "of_sheet", None)
+    monkeypatch.setattr(R, "LOOK_S", 0.05)
+
+    class Died(BaseException):
+        pass
+
+    def of_sheet(row, plans):
+        if row["sheet"] == "M-101":
+            raise Died
+        return real(row, plans)
+
+    class Pool(ThreadPoolExecutor):
+        def submit(self, f, *a, **k):
+            def run():
+                try:
+                    return f(*a, **k)
+                except Died:
+                    raise BrokenProcessPool("out of memory")
+            return super().submit(run)
+    monkeypatch.setattr(RP, "of_sheet", of_sheet)
+    job = Job(monkeypatch, tmp_path, two_sheets(), TWO_REFS)
+    monkeypatch.setitem(globals(), "ThreadPoolExecutor", Pool)
+    out = job.make()
+    rows = {r["sheet"]: r for r in out["lines"]}
+    assert out["docs"] and rows["M-101"]["not_read"] and "could not be read" in rows["M-101"]["why_none"] and len(rows["M-102"]["lines"]) == 1
+
+
+def test_when_the_lines_cannot_be_read_at_all_the_drawing_is_there_and_it_is_said(monkeypatch, tmp_path):
+    def broken(*_a, **_k):
+        raise MemoryError
+    monkeypatch.setattr(SV, "sideways", broken)
+    out = Job(monkeypatch, tmp_path, two_sheets(), TWO_REFS).make()
+    assert out["docs"] and out["lines_failed"] and {r["sheet"] for r in out["lines"]} == {"M-101", "M-102"} and all(r["not_read"] for r in out["lines"])
+
+
+def dense(n):
+    r, p = random.Random(1), Page(3000.0, 2000.0)
+    for _ in range(n):
+        x, y, long = r.uniform(0, 2900), r.uniform(0, 1900), r.uniform(8, 60)
+        p.pen((x, y), (x + long, y) if r.random() < 0.5 else (x, y + long))
+    for _ in range(200):
+        p.word("8X6", r.uniform(0, 2900), r.uniform(0, 1900))
+        p.register(r.uniform(0, 2900), r.uniform(0, 1900))
+    return p
+
+
+def test_the_time_of_a_sheet_ends_its_reading_wherever_it_is():
+    from lib.plan_run_clock import TooLong, within
+    p = dense(9000)
+    marks = D.read(p, True)["marks"]
+    t = time.monotonic()
+    with pytest.raises(TooLong):
+        with within(1.0):
+            RL.of_sheet(p, None, True, marks, K)
+    assert time.monotonic() - t < 2.0
+
+
+def test_the_sheets_after_the_time_is_used_up_say_so(monkeypatch):
+    pages = two_sheets()
+    held = {"plumbing": [], "structure": [], "scales": {"A-101": E.PPI, "A-102": E.PPI}}
+    monkeypatch.setattr(DU, "_set_of", lambda _h: SimpleNamespace(page_of={"1": "A-101", "2": "A-102"}, pages={r["page_id"]: r for r in TWO_REFS}))
+    held["trades"] = DU.read_sheets(held, TWO_REFS, lambda r: pages[r["page_id"]])
+    rows = SV.sideways([{"track": "filed", "held": held, "pages": TWO_REFS}], lambda r: pages[r["page_id"]], 0.0)
+    assert [(r["sheet"], r["not_read"]) for r in rows] == [("M-101", True), ("M-102", True)] and all("time" in r["why_none"] for r in rows)
+
+
+def test_two_thousand_ducts_are_held_against_each_other_with_one_grid(monkeypatch):
+    r, lines = random.Random(3), []
+    for i in range(300):
+        x, y = r.uniform(0, 1500), r.uniform(0, 900)
+        pts = [(x, y), (x + r.uniform(20, 200), y)]
+        pts.append((pts[1][0], y + r.uniform(20, 90)))
+        lines.append({"pts": pts})
+        if i % 3 == 0:                                     # and a shorter one that begins along it
+            lines.append({"pts": [(x + 2, y + 0.3), (pts[1][0], y + 0.3), (pts[1][0] + 40, y - 60)]})
+    made, real = [], RL._Grid
+
+    class Grid(real):
+        def __init__(self, *a, **k):
+            made.append(1)
+            super().__init__(*a, **k)
+
+    def slowly(lines, reach=1.0):
+        out = [dict(q) for q in lines]
+        for i in sorted(range(len(out)), key=lambda i: sum(RL.math.dist(a, b) for a, b in zip(out[i]["pts"], out[i]["pts"][1:]))):
+            rest, pts = real([(tuple(a), tuple(b)) for j, q in enumerate(out) if j != i for a, b in zip(q["pts"], q["pts"][1:])]), out[i]["pts"]
+            while len(pts) > 1 and RL._lies_on(pts[-2:], rest, reach):
+                pts = pts[:-1]
+            while len(pts) > 1 and RL._lies_on(pts[:2], rest, reach):
+                pts = pts[1:]
+            out[i]["pts"] = pts
+        return [q for q in out if len(q["pts"]) > 1]
+    want = slowly(lines)
+    monkeypatch.setattr(RL, "_Grid", Grid)
+    assert RL._apart(lines) == want and len(want) < len(lines) + 1 and any(len(a["pts"]) < 3 for a in want)
+    assert len(made) == 1
+
+
+def test_a_picture_on_a_very_large_sheet_is_not_held_whole(monkeypatch):
+    class Big:
+        width, height = 14400.0, 14400.0
+
+        def render(self, clip, dpi):
+            raise AssertionError("200 x 200 inches were begun")
+    with pytest.raises(ValueError, match="too large"):
+        PL.with_lines({}, Big())
+    # a large one that can still be read is traced with fewer picture elements, and its walls stand where they are
+    seen, page = [], Picture(arch("1"))
+    real = page.render
+    page.render = lambda clip, dpi: seen.append(dpi) or real(clip, dpi)
+    fine = PL.with_lines({}, page)
+    monkeypatch.setattr(PL, "MOST_PX", int(1200 * 900 * 4), raising=False)
+    coarse = PL.with_lines({}, page)
+    assert max(seen) == 216 and min(seen) == 144
+    near = [min(abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) + abs(a[3] - b[3]) for b in fine["segs"]) for a in coarse["segs"]]
+    assert len(near) > 20 and sorted(near)[int(0.9 * len(near))] <= 2.5
+
+
+# ── the air a duct carries ──────────────────────────────────────────────────
+
+def unit_and_register(tag="CD-1"):
+    """An air unit with a bathroom fan's tag written inside its outline, over the fan's own small box; its supply duct runs to a register."""
+    p = Page()
+    p.box(300, 300, 60, 60)
+    p.word("EF-1", 300, 290)
+    p.box(300, 310, 14, 14, cross=2)
+    p.register(600, 300)
+    if tag:
+        p.word(tag, 600, 286)
+    p.pen((330, 300), (596.5, 300))
+    p.word("24X6", 460, 294)
+    return p
+
+
+@pytest.mark.parametrize("tag, legend, air", [("CD-1", {"EF": "exhaust air"}, None), ("CD-1", {"EF": "exhaust air", "CD": "supply air"}, "supply air"), (None, {"EF": "exhaust air"}, None)])
+def test_a_fan_written_in_the_box_of_an_air_unit_does_not_name_the_ducts_of_the_unit(tag, legend, air):
+    p = unit_and_register(tag)
+    q, = RL.with_legend(RL.of_sheet(p, None, True, D.read(p, True)["marks"], K), legend)["lines"]
+    assert q["system"] == air
+
+
+def test_the_duct_of_the_small_fan_in_the_box_is_the_fans():
+    p = unit_and_register(None)
+    p.pen((300, 317), (300, 420))
+    p.register(300, 423.5)
+    p.word("6X6", 312, 380)
+    got = {q["size"]: q["system"] for q in RL.with_legend(RL.of_sheet(p, None, True, D.read(p, True)["marks"], K), {"EF": "exhaust air"})["lines"]}
+    assert got == {"24x6": None, "6x6": "exhaust air"}
+
+
+def test_a_duct_that_ends_or_passes_in_the_box_of_a_unit_is_not_the_units():
+    """The fan's duct ends at the fan, not at the unit it is drawn in; and one that only has a joint there goes on."""
+    corners = lambda x, y, r: tuple((x + a * r, y + b * r) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1)))         # noqa: E731
+    unit, fan, untagged = ((x, y, r, corners(x, y, r)) for x, y, r in ((100.0, 100.0, 40.0), (110.0, 100.0, 9.0), (75.0, 100.0, 9.0)))
+    named = [(unit, "AC"), (fan, "EF")]
+    at = lambda p, joint=False: RL._named_at(named, [fan, untagged], p, joint)                                    # noqa: E731
+    assert at((119.0, 100.0)) == {"EF"} and at((66.0, 100.0)) == set()
+    assert at((141.0, 100.0)) == {"AC"} and at((100.0, 130.0), joint=True) == set()
+
+
+def test_a_tag_nobody_explains_at_the_other_end_leaves_the_duct_unnamed():
+    q = {"pts": [(0, 0), (9, 0)], "size": "8x6", "width_pt": None}
+    air = lambda **k: RL.with_legend({"lines": [dict(q, **k)], "orders": [], "unread": [], "why": None}, {"EF": "exhaust air"})["lines"][0]["system"]      # noqa: E731
+    assert air(letters=["EF"], said=[], clear=[]) == "exhaust air"
+    assert air(letters=["CD", "EF"], said=[], clear=[]) is None
+    assert air(letters=["KX"], said=["exhaust air"], clear=["KX"]) == "exhaust air"      # its own note says what it is
+    assert air(letters=["KX", "CD"], said=["exhaust air"], clear=["KX"]) is None
+
+
+# ── plans that are not the new work ─────────────────────────────────────────
+
+NOT_NEW = ["1ST FLOOR ALTERNATE HVAC PLAN", "EXISTING 1ST FLOOR HVAC PLAN", "1ST FLOOR HVAC DEMOLITION PLAN", "1ST FLOOR HVAC REMOVALS PLAN"]
+WORDS = ["an alternate plan", "the plan of the existing building", "a demolition plan", "a demolition plan"]
+
+
+@pytest.mark.parametrize("title, words", zip(NOT_NEW, WORDS))
+@pytest.mark.parametrize("sheet", ["FIRST FLOOR HVAC PLANS", "HVAC PLANS"])
+def test_of_two_plans_of_a_floor_on_one_sheet_the_new_work_is_drawn(monkeypatch, title, words, sheet):
+    m = hvac(("1ST FLOOR HVAC PLAN", title), ("1", "1"))
+    _s, rows = read({"A-101": arch("1"), "M-101": m}, [REFS[0], ref("M-101", sheet, "ME")], page_of={"1": "A-101"}, monkeypatch=monkeypatch)
+    new, other = sorted(rows, key=lambda r: r["plan_title"] == title)
+    assert ends(new) == [[(324, 190), (636, 190)]] and new["plan_title"] == "1ST FLOOR HVAC PLAN"
+    assert other["plan_title"] == title and not other["lines"] and words in other["why_none"]
+
+
+@pytest.mark.parametrize("title, words", zip(NOT_NEW, WORDS))
+def test_such_a_plan_on_a_sheet_of_its_own(monkeypatch, title, words):
+    refs = [REFS[0], ref("M-101", title, "ME"), ref("M-102", "FIRST FLOOR HVAC PLAN", "ME")]
+    # beside the plan of the new work
+    _s, rows = read({"A-101": arch("1"), "M-101": one_plan(title), "M-102": one_plan("1ST FLOOR HVAC PLAN", y=40)}, refs, page_of={"1": "A-101"}, monkeypatch=monkeypatch)
+    other, new = rows
+    assert not other["lines"] and words in other["why_none"] and new["lines"]
+    # and alone: never without a word, and what is taken out never
+    _s, (row,) = read({"A-101": arch("1"), "M-101": one_plan(title)}, refs[:2], page_of={"1": "A-101"}, monkeypatch=monkeypatch)
+    if "demolition" in words:
+        assert not row["lines"] and "taken out" in row["why_none"]
+    else:
+        assert row["lines"] and words in row["work_said"]
+
+
+def test_two_alternates_and_no_plan_of_the_new_work_are_neither_of_them_drawn(monkeypatch):
+    refs = [REFS[0]] + [ref(f"M-10{i}", f"FIRST FLOOR HVAC PLAN - OPTION {c}", "ME") for i, c in ((1, "A"), (2, "B"))]
+    _s, rows = read({"A-101": arch("1"), "M-101": one_plan("1ST FLOOR HVAC PLAN - OPTION A"), "M-102": one_plan("1ST FLOOR HVAC PLAN - OPTION B", y=40)}, refs, page_of={"1": "A-101"}, monkeypatch=monkeypatch)
+    assert len(rows) == 2 and all(not r["lines"] and "nothing says which will be built" in r["why_none"] for r in rows)
+
+
+def sheet_rows(lines, floors, here=lambda _p: True, title="HVAC", **more):
+    run = {"lines": lines, "heads": [], "unread": [], "orders": [], "why": None, "failed": False}
+    sh = {"page_id": "m", "sheet": "M-5", "title": title, "trade": "mechanical", "floors": floors, "why_not": None, "file_name": "m.pdf",
+          "regs": {"a5": {"usable": True, "rms_in": 0.2, "scale": 1.0, "dx": 0.0, "dy": 0.0}}}
+    return RL.rows("filed", [sh] + more.get("sheets", []), dict({"m": run}, **more.get("runs", {})), {f: "a5" for f in floors}, {"a5": 1.5}, lambda _s, _a: here)
+
+
+def duct(*pts, floors=None):
+    return {"pts": [tuple(map(float, p)) for p in pts], "size": "6x6", "width_pt": None, "letters": [], "said": [], "floors": floors}
+
+
+def test_an_alternate_typical_plan_is_drawn_on_the_floors_that_have_no_other():
+    lines = [duct((0, 0), (0, 50))]
+    more = {"page_id": "n", "sheet": "M-6", "title": "4TH FLOOR HVAC PLAN", "trade": "mechanical", "floors": ["4"], "why_not": None, "file_name": "m.pdf", "regs": {"a5": {"usable": True, "rms_in": 0.2, "scale": 1.0, "dx": 0.0, "dy": 0.0}}}
+    run = {"lines": [duct((90, 0), (90, 50))], "heads": [], "unread": [], "orders": [], "why": None, "failed": False}
+    rows = sheet_rows(lines, ["3", "4"], title="ALTERNATE 3RD & 4TH FLOOR HVAC PLAN", sheets=[more], runs={"n": run})
+    got = sorted((r["sheet"], r["levels"], len(r["lines"])) for r in rows)
+    assert got == [("M-5", ["FLOOR_3"], 1), ("M-5", ["FLOOR_4"], 0), ("M-6", ["FLOOR_4"], 1)]
+
+
+def test_the_lines_of_such_a_plan_say_it_in_the_model():
+    import test_model3d_shows_the_trades_and_the_structure as V
+    said = "M-1 is titled as an alternate plan: it may not show what will be built."
+    row = lambda **k: V.lines("FLOOR_2", "mechanical", [{"pts": [[300, 300], [600, 300]], "size": "12x8", "width_pt": 12.0}], **k)                      # noqa: E731
+    (plain,), (told,) = (V.of(V.build(line_rows=[r]), "duct run") for r in (row(), row(work_said=said)))
+    assert "place_note" not in plain and told["place_note"] == said
+
+
+# ── nothing is left out without a word ──────────────────────────────────────
+
+def test_a_floor_the_sheets_title_names_and_no_plan_is_found_for_says_so(monkeypatch):
+    refs = REFS[:2] + [ref("M-101", "FIRST, SECOND AND THIRD FLOOR HVAC PLANS", "ME")]
+    _s, rows = read({"A-101": arch("1"), "A-102": arch("2"), "M-101": hvac()}, refs, monkeypatch=monkeypatch)
+    assert [(r["levels"], len(r["lines"])) for r in rows] == [(["FLOOR_1"], 1), (["FLOOR_2"], 1), (["FLOOR_3"], 0)]
+    assert "title names this floor" in rows[2]["why_none"] and not rows[2]["not_read"]
+
+
+def test_a_duct_that_begins_on_the_plan_and_ends_past_its_edge_is_drawn_and_one_beside_it_is_counted():
+    here = lambda p: True if p[0] < 50 else None                                                                    # noqa: E731
+    row, = sheet_rows([duct((0, 0), (0, 50)), duct((40, 90), (400, 90))] + [duct((100 + 20 * i, 0), (100 + 20 * i, 50)) for i in range(20)], ["5"], here)
+    assert len(row["lines"]) == 2 and row["beyond"] == 20 and any("20 lines" in t for t in row["notes"])
+
+
+def test_a_duct_of_one_plan_of_a_sheet_that_goes_past_its_edge(monkeypatch):
+    m = hvac()
+    for x in (300, 420, 540):                              # from the second plan down past its lower wall
+        m.register(x, TWO[1] + 190)
+        m.register(x, TWO[1] + 390)
+        m.pen((x, TWO[1] + 193.5), (x, TWO[1] + 386.5))
+        m.word("6X6", x + 10, TWO[1] + 260)
+    _s, rows = read({"A-101": arch("1"), "A-102": arch("2"), "M-101": m}, REFS, monkeypatch=monkeypatch)
+    assert [len(r["lines"]) for r in rows] == [1, 4]
+
+
+@pytest.mark.parametrize("noted, floors, notes", [((4, 5), {("FLOOR_3", "FLOOR_4"): 1, ("FLOOR_4",): 1}, 0), ((5,), {("FLOOR_3", "FLOOR_4"): 2}, 1), ((3, 4), {("FLOOR_3", "FLOOR_4"): 2}, 0)])
+def test_an_offset_noted_for_some_floors_is_on_those_of_them_the_plan_is_for(noted, floors, notes):
+    rows = sheet_rows([duct((0, 0), (0, 50)), duct((90, 0), (90, 50), floors=noted)], ["3", "4"])
+    assert {tuple(r["levels"]): len(r["lines"]) for r in rows} == floors
+    assert sum(len(r["notes"]) for r in rows) == notes and all("floor 5" in t for r in rows for t in r["notes"])
+
+
+def test_a_riser_that_goes_down_at_the_upper_floor_of_a_plan_is_on_the_lower_one_too():
+    """"3FL 8X8 DN": it comes from the 2nd floor, whose duct to it is the one the plan of both floors draws. An offset between two risers is on the floors of both."""
+    says = lambda *q: {"says": [{"floors": list(f), "way": w} for f, w in q]}                                       # noqa: E731
+    assert RL._floors_noted(says(((3,), "down"), ((3,), "up"), ((4,), "up"))) == (2, 3, 4)
+    assert RL._floors_noted(says(((7,), "up"))) == (7,)
+    assert RL._floors_noted({"says": [{"floors": [], "way": "down"}]}) is None
+
+
+def test_a_typical_plan_whose_every_line_is_noted_for_one_floor_says_so_of_the_other():
+    rows = sheet_rows([duct((90, 0), (90, 50), floors=(4,))], ["3", "4"])
+    assert sorted((r["levels"], len(r["lines"]), bool(r["why_none"])) for r in rows) == [(["FLOOR_3"], 0, True), (["FLOOR_4"], 1, False)]
+
+
+# ── the architect's plan of the existing building ───────────────────────────
+
+def test_an_architects_plan_of_the_existing_building_is_used_and_said(monkeypatch):
+    refs = [ref("A-101", "EXISTING FIRST FLOOR PLAN", "AR"), ref("M-101", "FIRST FLOOR HVAC PLAN", "ME")]
+    pages = lambda: {"A-101": arch("1", title="EXISTING FIRST FLOOR PLAN"), "M-101": one_plan("1ST FLOOR HVAC PLAN")}      # noqa: E731
+    for page_of in ({}, {"1": "A-101"}):
+        _s, (row,) = read(pages(), refs, page_of=page_of, monkeypatch=monkeypatch)
+        assert row["lines"] and "existing building" in row["work_said"] and "A-101" in row["work_said"]
+
+
+def both(titles):
+    p = Page()
+    for t, at in zip(titles, (ONE, TWO)):
+        p.walls("1" if at is ONE else "2", *at)            # the plan as it is and as it will be: other walls
+        if t:
+            p.titled(t, at[0], at[1] + UNDER)
+    return p
+
+
+def test_the_floor_as_it_is_and_as_it_will_be_on_one_architects_sheet(monkeypatch):
+    refs = [ref("A-101", "EXISTING AND PROPOSED FIRST FLOOR PLANS", "AR"), ref("M-101", "FIRST FLOOR HVAC PLAN", "ME")]
+    m = one_plan("1ST FLOOR HVAC PLAN", "2")
+    _s, (row,) = read({"A-101": both(("EXISTING FIRST FLOOR PLAN", "PROPOSED FIRST FLOOR PLAN")), "M-101": m}, refs, page_of={}, monkeypatch=monkeypatch)
+    assert ends(row) == [[(324, 600), (636, 600)]] and not row.get("work_said")
+    # and where the titles on it do not tell which is which, neither is used
+    _s, (row,) = read({"A-101": both((None, None)), "M-101": m}, refs, page_of={}, monkeypatch=monkeypatch)
+    assert not row["lines"] and row["why_none"]

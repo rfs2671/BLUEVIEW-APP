@@ -568,7 +568,7 @@ def test_an_electrical_and_a_lighting_plan_each_say_what_they_are():
 
 def test_no_clash_no_take_off_and_no_sleeve_reads_these_lines():
     """Only the pass step that stores them, the step that has the sheets open, the reader's own second file, and the 3D model may name the reader or its rows."""
-    may = {"plan_run_lines.py", "plan_run_plans.py", "plan_sleeve_store.py", "plan_sleeve_ducts.py"}
+    may = {"plan_run_lines.py", "plan_run_plans.py", "plan_run_clock.py", "plan_sleeve_store.py"}
     for f in sorted((BACKEND / "lib").glob("*.py")):
         if f.name in may or f.name.startswith("plan_model3d"):
             continue

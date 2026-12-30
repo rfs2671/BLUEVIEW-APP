@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import pickle
+import time
 import zlib
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -28,6 +30,13 @@ R_NUMBERS = "sleeve_numbers"
 VERSION = 1
 #: no measured set took a quarter of this
 CEILING_S = 1800.0
+#: the ducts and sprinkler pipes of the 3D view, read after it: the longest one sheet may take, all of them, and how long past that a process without news is
+#: waited for
+SHEET_S, LINES_S, GRACE_S = 120.0, 600.0, 60.0
+#: and one sheet of notes, for the legend
+LEGEND_S = 30.0
+TOO_DENSE = "this sheet is too dense to read"
+NO_TIME = "the time given to the ducts and sprinkler pipes was used up by the sheets before it"
 #: a document may hold 16 MB
 MOST_BYTES = 15_000_000
 #: how much larger than the pipe a hole may be asked to be (inches)
@@ -77,11 +86,10 @@ def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], s
     return {"tracks": out, "pages": [p for _t, ps in by_track for p in ps]}
 
 
-def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, lines: Optional[List[dict]] = None) -> List[Dict[str, Any]]:
+def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, after: Optional[List[dict]] = None) -> List[Dict[str, Any]]:
     """The documents of one reading: for each set an input, its underlays, and the job's own sleeve sheet when there is one.
 
-    `lines` is filled with the 3D view's own rows of the ducts and sprinkler pipes that run sideways (lib.plan_run_lines): they are read here because the
-    sheets are open here, and nothing of the sleeve drawing holds or reads them."""
+    `after` is filled with what `sideways` reads the ducts and sprinkler pipes of the 3D view from, once these documents are made: [{"track", "held", "pages"}]."""
     from lib import plan_electric_sheets as ES, plan_sleeve_added as AD, plan_sleeve_ducts as DU, plan_sleeve_places as P, plan_sleeve_under as U
     refs = {str(p.get("page_id")): p for p in job["pages"]}
     out: List[Dict[str, Any]] = []
@@ -95,10 +103,9 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, l
         if t.get("floor_names"):
             held["floor_names"] = t["floor_names"]
         own = [p for p in pages if str(p.get("page_id")) in mine]
-        runs: Optional[Dict[str, dict]] = None if lines is None else {}
-        held["trades"] = DU.read_sheets(held, own, open_page, progress, **({} if runs is None else {"runs": runs}))
-        if runs is not None:
-            lines += _sideways(t["track"], held, runs, own, open_page)
+        held["trades"] = DU.read_sheets(held, own, open_page, progress)
+        if after is not None:
+            after.append({"track": t["track"], "held": dict(held), "pages": own})
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
             continue
@@ -125,9 +132,91 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, l
     return [d for d in out if len(d["data"]) <= MOST_BYTES]
 
 
+class _Kept:
+    """What was read of each sheet, in the reading's own folder: a process that is stopped at one sheet loses that sheet alone."""
+
+    def __init__(self, folder: str):
+        self.at = lambda key: os.path.join(folder, f"line_{key[0]}_{key[1]}")
+
+    def start(self, key: Tuple[int, Any]) -> None:
+        open(self.at(key) + ".begun", "wb").close()
+
+    def begun(self, key) -> bool:
+        return os.path.exists(self.at(key) + ".begun")
+
+    def put(self, key, run: Optional[dict]) -> None:
+        with open(self.at(key) + ".tmp", "wb") as fh:
+            pickle.dump(run, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(self.at(key) + ".tmp", self.at(key) + ".pkl")
+
+    def done(self, key) -> bool:
+        return os.path.exists(self.at(key) + ".pkl")
+
+    def get(self, key) -> Optional[dict]:
+        with open(self.at(key) + ".pkl", "rb") as fh:
+            return pickle.load(fh)
+
+
+def _not_read(why: str) -> Dict[str, Any]:
+    return {"lines": [], "heads": [], "unread": [], "orders": [], "why": why, "failed": True}
+
+
+def _sheets_of(after: Sequence[dict]) -> List[Tuple[Tuple[int, int], dict]]:
+    return [((t, i), sh) for t, s in enumerate(after) for i, sh in enumerate(s["held"]["trades"]["sheets"])]
+
+
+def sideways(after: Sequence[dict], open_page: Callable[[dict], Any], seconds: float, kept: Optional[_Kept] = None) -> List[dict]:
+    """The 3D view's rows of the ducts and sprinkler pipes that run sideways (lib.plan_run_lines), of every set. A sheet that takes longer than SHEET_S, and
+    those left when `seconds` are over, have none and say so. `kept`: where what was read of each sheet is laid down, and found again."""
+    from lib import plan_run_lines as RL, plan_run_plans as RP, plan_sleeve_ducts as DU
+    from lib.plan_run_clock import TooLong, within
+    end, out = time.monotonic() + seconds, []
+    runs: List[Dict[str, dict]] = [{} for _s in after]
+    plans: Dict[int, Any] = {}
+    for (t, i), sh in _sheets_of(after):
+        if kept and kept.done((t, i)):
+            got = kept.get((t, i))
+        else:
+            if kept:
+                kept.start((t, i))
+            if t not in plans:
+                plans = {t: RP.Plans(after[t]["held"], DU._set_of(after[t]["held"]), after[t]["pages"], open_page)}
+            left = end - time.monotonic()
+            try:
+                if left <= 0:
+                    raise TooLong
+                with within(min(left, SHEET_S)):
+                    got = RP.of_sheet(sh, plans[t])
+            except TooLong:
+                got = _not_read(TOO_DENSE if left >= SHEET_S else NO_TIME)
+                logger.warning("the ducts or sprinkler pipes of %s were not read: %s", sh.get("sheet"), got["why"])
+            except Exception as e:
+                logger.exception("the ducts or sprinkler pipes of %s were not read: %r", sh.get("sheet"), e)
+                got = _not_read(f"its lines could not be read ({type(e).__name__})")
+            if kept:
+                kept.put((t, i), got)
+        if got is not None:
+            runs[t][sh["page_id"]] = got
+    plans.clear()
+    if kept:
+        kept.start(ROWS)
+    for s, r in zip(after, runs):
+        try:
+            with within(SHEET_S):
+                out += _sideways(s["track"], s["held"], r, s["pages"], open_page)
+        except TooLong:
+            out += RL.unread(s["track"], s["held"]["trades"]["sheets"])
+    return out
+
+
+#: the step after the last sheet: the rows are made of what was read
+ROWS = (0, "rows")
+
+
 def _sideways(track: str, held: Dict[str, Any], runs: Dict[str, dict], pages: Sequence[dict], open_page) -> List[dict]:
     """One set's rows for the 3D view. When they cannot be made each sheet says so, and the sleeve drawing goes on without them."""
     from lib import plan_run_lines as RL, plan_sleeve_ducts as DU
+    from lib.plan_run_clock import TooLong, within
     try:
         each = [r for v in runs.values() for r in ([p["run"] for p in v["plans"] if p["run"]] if v.get("plans") else [v])]
         letters = {t for r in each for q in r["lines"] for t in q.get("letters") or ()}
@@ -136,22 +225,24 @@ def _sideways(track: str, held: Dict[str, Any], runs: Dict[str, dict], pages: Se
             try:
                 pg = open_page(p)
                 try:
-                    legend = {**RL.legend_of(pg, letters, strokes=i == 0), **legend}
+                    with within(LEGEND_S):
+                        legend = {**RL.legend_of(pg, letters, strokes=i == 0), **legend}
                 finally:
                     pg.close()
-            except Exception as e:                       # the ducts stand without the air they carry
+            except (Exception, TooLong) as e:            # the ducts stand without the air they carry
                 logger.warning("the legend of the mechanical plans was not read: %r", e)
             if letters <= set(legend):
                 break
         page_of = DU._set_of(held).page_of
-        return RL.rows(track, held["trades"]["sheets"], runs, page_of, held["scales"], lambda sh, pid: DU.drawn_on(sh, pid, page_of), legend)
+        return RL.rows(track, held["trades"]["sheets"], runs, page_of, held["scales"], lambda sh, pid: DU.drawn_on(sh, pid, page_of), legend,
+                       {str(p.get("page_id")): p for p in pages})
     except Exception as e:
         logger.exception("the sideways ducts and sprinkler pipes were not kept: %r", e)
         return RL.unread(track, held["trades"]["sheets"])
 
 
-def _in_process(job_file: str) -> Dict[str, Any]:
-    """IN THE PROCESS: the job read back, its pages opened from the files on this disk. {"docs", "lines", "opened", "unfetched"}, as `make` gives them."""
+def _opener(job_file: str) -> Tuple[Dict[str, Any], Callable[[dict], Any], set, set]:
+    """IN THE PROCESS: the job read back, its pages opened from the files on this disk: (what was handed over, open_page, the pages opened, the files missing)."""
     from lib import plan_page as pp
     with open(job_file, "rb") as fh:
         held = pickle.load(fh)
@@ -168,9 +259,87 @@ def _in_process(job_file: str) -> Dict[str, Any]:
             unfetched.add(str(page.get("file_id")))
             raise FileNotFoundError(f"no file for {page.get('file_name')}")
         return pp.PlanPage(path, int(page["page_number"]), cache_dir=held["cache_dir"])
-    lines: List[dict] = []
-    docs = read(held["job"], open_page, lines=lines)
-    return {"docs": docs, "lines": lines, "opened": sorted(opened), "unfetched": sorted(unfetched)}
+    return held, open_page, opened, unfetched
+
+
+def _after_file(job_file: str) -> str:
+    return os.path.join(os.path.dirname(job_file), "lines_job.pkl")
+
+
+def _in_process(job_file: str) -> Dict[str, Any]:
+    """IN THE PROCESS: {"docs", "opened", "unfetched"}, as `make` gives them. What the ducts and sprinkler pipes are read from is laid beside the job."""
+    held, open_page, opened, unfetched = _opener(job_file)
+    after: List[dict] = []
+    docs = read(held["job"], open_page, after=after)
+    try:
+        with open(_after_file(job_file), "wb") as fh:
+            pickle.dump(after, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception as e:
+        logger.warning("the ducts and sprinkler pipes will not be read: %r", e)
+    return {"docs": docs, "opened": sorted(opened), "unfetched": sorted(unfetched)}
+
+
+def _after(job_file: str) -> List[dict]:
+    with open(_after_file(job_file), "rb") as fh:
+        return pickle.load(fh)
+
+
+def _lines_in_process(job_file: str, seconds: float) -> Dict[str, Any]:
+    """IN THE PROCESS, once the documents of the sleeve drawing are with the server: {"lines", "opened", "unfetched"}."""
+    _held, open_page, opened, unfetched = _opener(job_file)
+    rows = sideways(_after(job_file), open_page, seconds, _Kept(os.path.dirname(job_file)))
+    return {"lines": rows, "opened": sorted(opened), "unfetched": sorted(unfetched)}
+
+
+async def _heard(work, folder: str, saw: Optional[Callable[[dict], None]], told: int, quiet_s: float):
+    """The answer of `work`, asyncio.TimeoutError when no sheet was begun or finished for `quiet_s`. `saw` hears of each drawing opened after the first `told`."""
+    from lib import plan_clash_run as R
+    news = lambda: sum(n.startswith("line_") for n in os.listdir(folder))                                         # noqa: E731
+    clock = asyncio.get_running_loop().time
+    seen, last, done = -1, clock(), set()
+    try:
+        while not done:
+            done, _ = await asyncio.wait({work}, timeout=R.LOOK_S)
+            n = await asyncio.to_thread(news)
+            if n != seen:
+                seen, last = n, clock()
+            elif not done and clock() - last > quiet_s:
+                raise asyncio.TimeoutError
+            for pid in (await asyncio.to_thread(R._told, folder))[told:] if saw is not None else ():
+                saw({"page_id": pid})
+                told += 1
+        return work.result()
+    finally:
+        if not work.done():
+            work.cancel()
+
+
+async def _lines_after(job_file: str, folder: str, pools: List[Any], new_pool: Callable, stop: Callable, saw) -> Dict[str, Any]:
+    """`_lines_in_process` for as long as LINES_S. A process that hangs at a sheet, or dies at one, is stopped; a new one goes on with the sheet after it.
+    `pools`: the pool in use, the last of them. Never raises: rows that say they were not read stand for what was not."""
+    from lib import plan_clash_run as R, plan_run_lines as RL
+    kept, end = _Kept(os.path.dirname(job_file)), time.monotonic() + LINES_S
+    try:
+        while True:
+            told = len(await asyncio.to_thread(R._told, folder))
+            try:
+                return await _heard(asyncio.get_running_loop().run_in_executor(pools[-1], _lines_in_process, job_file, end - time.monotonic()), folder, saw, told, SHEET_S + GRACE_S)
+            except Exception as e:
+                after = await asyncio.to_thread(_after, job_file)
+                at = next((k for k, _sh in _sheets_of(after) if kept.begun(k) and not kept.done(k)), None)
+                logger.warning("the ducts and sprinkler pipes: the process was stopped at sheet %s: %r", at, e)
+                if at is None:
+                    raise
+                kept.put(at, _not_read(TOO_DENSE if isinstance(e, asyncio.TimeoutError) else "its lines could not be read"))
+                await stop(pools.pop())
+                pools.append(new_pool())
+    except Exception as e:
+        logger.exception("the ducts and sprinkler pipes were not read: %r", e)
+        try:
+            after = await asyncio.to_thread(_after, job_file)
+        except Exception:
+            after = []
+        return {"lines": [r for s in after for r in RL.unread(s["track"], s["held"]["trades"]["sheets"])], "lines_failed": True}
 
 
 async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str, *, look: Callable[[dict], Any],
@@ -180,7 +349,10 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
     {"docs", "lines"} (`read`) and WHICH PAGES IT USED, as the clash comparison says it (lib.plan_clash_run.run): a reading is judged only by those, so the process
     says which it opened ("opened", and "unfetched": the files it wanted and did not get). Handing the files over is no use of a page: `look`
     opens one without counting it. In a thread `open_page` counts them itself. `saw(page)` hears of each drawing as it is opened, wherever the
-    drawing is read (the progress bar)."""
+    drawing is read (the progress bar).
+
+    The ducts and sprinkler pipes of the 3D view ("lines") are read after the documents are made and are here: no sheet, however dense, and no failure of theirs
+    costs the sleeve drawing anything. "lines_failed": they could not be read at all."""
     from lib import plan_clash_run as R, plan_set_health as H, work_memory
     if not job["tracks"]:
         return {"docs": [], "lines": []}
@@ -191,19 +363,26 @@ async def make(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: st
         except Exception as e:
             logger.warning("sleeve drawing: read in the web process, the job could not be handed over: %r", e)
     if job_file is None:
-        lines: List[dict] = []
-        return {"docs": await asyncio.to_thread(read, job, R.seen_by(open_page, saw), None, lines), "lines": lines}
-    pool, fine = None, False
+        after: List[dict] = []
+        docs = await asyncio.to_thread(read, job, R.seen_by(open_page, saw), None, after)
+        try:
+            return {"docs": docs, "lines": await asyncio.to_thread(sideways, after, R.seen_by(open_page, saw), LINES_S)}
+        except Exception as e:
+            logger.exception("the ducts and sprinkler pipes were not read: %r", e)
+            return {"docs": docs, "lines": [], "lines_failed": True}
+    pools, fine = [], False
+    new_pool = lambda: (make_pool or H._make_pool)(1)                                                             # noqa: E731
     try:
         work_memory.promise("sleeves", H._WORKER_BUDGET_BYTES)
-        pool = (make_pool or H._make_pool)(1)
-        out = await R.followed(asyncio.get_running_loop().run_in_executor(pool, _in_process, job_file), CEILING_S, folder, saw)
-        fine = True
-        return out
+        pools.append(new_pool())
+        out = await R.followed(asyncio.get_running_loop().run_in_executor(pools[-1], _in_process, job_file), CEILING_S, folder, saw)
+        more = await _lines_after(job_file, folder, pools, new_pool, lambda p: asyncio.to_thread(H._stop_pool, p, False), saw)
+        fine = not more.get("lines_failed")
+        return {**out, **more, **{k: sorted({*out.get(k, ()), *more.get(k, ())}) for k in ("opened", "unfetched")}}
     except asyncio.TimeoutError:
         raise RuntimeError("the sleeve drawing did not finish in the time it is given")
     finally:
-        if pool is not None:
+        for pool in pools:
             await asyncio.to_thread(H._stop_pool, pool, fine)
         work_memory.give_back("sleeves")
 

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_the_3d_shows_ducts_and_sprinkler_pipes import Page as Drawn  # noqa: E402
 from lib import plan_run_lines as RL  # noqa: E402
 from lib import plan_sleeve_ducts as DU  # noqa: E402
+from lib import plan_sleeve_store as SV  # noqa: E402
 
 PPI = 0.75                      # points per inch at 1/8" = 1'-0", ... 9 points to the foot
 NOTE = 'SCALE: 1/8" = 1\'-0"'
@@ -96,15 +97,13 @@ def read(pages, refs, page_of=None, scales=None, monkeypatch=None):
         pass
     S.page_of, S.pages = dict(page_of), {r["page_id"]: r for r in refs}
     monkeypatch.setattr(DU, "_set_of", lambda _h: S)
-    runs = {}
 
     def open_page(r):
         if isinstance(pages[r["page_id"]], Exception):
             raise pages[r["page_id"]]
         return pages[r["page_id"]]
-    got = DU.read_sheets(held, refs, open_page, runs=runs)
-    rows = RL.rows("filed", got["sheets"], runs, S.page_of, held["scales"], lambda s, p: DU.drawn_on(s, p, S.page_of))
-    return got["sheets"], rows
+    held["trades"] = DU.read_sheets(held, refs, open_page)
+    return held["trades"]["sheets"], SV.sideways([{"track": "filed", "held": held, "pages": refs}], open_page, 60.0)
 
 
 SHEETS = {"A-101": lambda: arch("1"), "A-102": lambda: arch("2"), "M-101": hvac}

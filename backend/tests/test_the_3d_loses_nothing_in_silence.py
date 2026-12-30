@@ -92,7 +92,7 @@ class WhyATradeIsMissing(unittest.TestCase):
         import server
         with open(server.__file__, encoding="utf-8") as f:
             body = re.sub(r"\s+", " ", f.read())
-        self.assertIn("_run_lines.looked(by_track, failed=bool(sleeve_failure))", body)
+        self.assertIn("_run_lines.looked(by_track, failed=lines_failed)", body)
         self.assertIn("_run_lines.looked(by_track, failed=True)", body)
 
 

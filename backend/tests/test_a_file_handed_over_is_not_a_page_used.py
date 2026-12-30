@@ -36,7 +36,7 @@ def fetch(seen):
 
 
 def read(wanted):
-    def r(job, open_page, progress=None, lines=None):
+    def r(job, open_page, progress=None, after=None):
         for p in job["pages"]:
             if p["page_id"] in wanted:
                 try:
