@@ -18028,12 +18028,12 @@ async def look_up_project_address(project_id: str, body: ProjectAddressBody, adm
         return {**job_address.shown(project, typed, place), "drawings": None, "as_drawings": True, "job": place["job"]}
     got = job_address.shown(project, typed, await _look_up_address(typed))
     if place:
-        other = not drawings_job.same_place(got, place) and (project.get("drawings_address_same") or {}).get("drawings") != job_address.name_of(place["normalized_address"])
+        other = not drawings_job.same_place(got, place) and not job_address.said_same(project, job_address.name_of(place["normalized_address"]), got["address"])
         return {**got, "drawings": job_address.name_of(place["normalized_address"]) if other else None, "as_drawings": False, "job": place["job"] if other else None}
     try:                            # what the drawings print, where that is another place than the answer: said on the same screen, before it is saved
         drawings = job_address.drawings_say(got["address"], *(await _printed_on_drawings(project_id))[0])
-        if drawings and (project.get("drawings_address_same") or {}).get("drawings") == drawings:
-            drawings = None         # a person said that is the same building
+        if job_address.said_same(project, drawings, got["address"]):
+            drawings = None
     except Exception as e:
         logger.warning("the drawings' address could not be read for %s: %r", project_id, e)
         drawings = None
@@ -18064,9 +18064,8 @@ async def plan_address(project_id: str, current_user=Depends(get_project_admin_u
         said = None if drawings_job.same_place(project, place) else job_address.name_of(place["normalized_address"])
     else:
         said = job_address.drawings_say(mine, *(await _printed_on_drawings(pid))[0])
-    same = project.get("drawings_address_same") or {}
-    if said and same.get("drawings") == said and same.get("address") == mine:
-        said = None                 # a person said these two are one building; another address on either side is a new question
+    if job_address.said_same(project, said, mine):
+        said = None
     return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user), **({"job": place["job"]} if place and said else {})}
 
 
@@ -18096,7 +18095,8 @@ async def _drawings_place(project_id: str) -> Optional[dict]:
         if kept and (kept[1] or _monotonic() - kept[0] < 3600):
             return kept[1]
         rows = await _dob_job_filings(number)
-        if rows is None:
+        if rows is None:            # not reached: asked again in a minute, not at every opening
+            _JOB_PLACES[number] = (_monotonic() - 3540, None)
             return None
         if len(_JOB_PLACES) > 500:
             _JOB_PLACES.clear()
