@@ -36,7 +36,7 @@ def fetch(seen):
 
 
 def read(wanted):
-    def r(job, open_page, progress=None):
+    def r(job, open_page, progress=None, after=None):
         for p in job["pages"]:
             if p["page_id"] in wanted:
                 try:
@@ -55,6 +55,7 @@ def made(monkeypatch, tmp_path, wanted, memory=64 << 30):
     monkeypatch.setattr(SV, "read", read(wanted))
     out = asyncio.run(SV.make(JOB, fetch(counted), str(tmp_path), make_pool=ThreadPoolExecutor, look=fetch(looked)))
     assert out.pop("docs") == ["a document"]
+    assert out.pop("lines") == []                            # none was read: the stand-in reads no sheet
     return counted, looked, out
 
 

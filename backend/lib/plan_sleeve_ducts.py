@@ -108,7 +108,6 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
     """{"sheets": [{page_id, sheet, title, trade, floors, regs: {architect's page id: line-up}, marks, lost, boxes, rings, why_not}]}: what the mechanical and
     sprinkler plans draw, kept with the reading. A sheet that cannot be used is in the list with the reason."""
     from lib.plan_sheet import load_sheet
-    from lib.plan_stacks import _reg_view, register_pair
     sheets = trade_sheets(pages)
     if not sheets:
         return {"sheets": []}
@@ -147,7 +146,8 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
             elif len(said) > 1 and not any(set(row["floors"]) == set(fs) for _t, fs, _p in said):
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
-            got = D.read(pg, s["trade"] == MECHANICAL)
+            ink = D._Page(pg)
+            got = D.read(pg, s["trade"] == MECHANICAL, ink)
             row.update({k: got[k] for k in ("marks", "lost", "boxes", "rings")}, joined=got.get("joined") or [])
             if row["why_not"] is None:
                 mine = load_sheet(pg)
@@ -156,26 +156,7 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                     a = plan(a_pid)
                     if not a:
                         continue
-                    try:
-                        reg, ok, why = register_pair(a[0], mine)
-                        if not ok:                          # drawn at another scale than the architect's: the stack pass's own second look
-                            ap = open_page(refs.get(a_pid) or S.pages[a_pid])
-                            try:
-                                reg = _other_size(reg, ap, pg, a[0], mine)
-                            finally:
-                                ap.close()
-                            ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
-                    except Exception as e:
-                        row["regs"][a_pid] = {"usable": False, "refused": f"it could not be lined up ({type(e).__name__})"}
-                        continue
-                    v = dict(_reg_view(reg, ok, why), refused=reg.get("refused"), fitted=reg.get("fitted"), area=_area(a[0], mine, reg) if ok else None)
-                    ppi = held["scales"].get(a_pid)
-                    if ok and (reg.get("turned") or reg.get("rotation")):          # a duct's two sides would change places
-                        v.update(usable=False, refused="it is drawn turned")
-                    proof = P.words_agree(a[1], words, reg, ppi) if ok and ppi else None
-                    if proof and not proof["ok"]:
-                        v.update(usable=False, refused=proof["text"])
-                    row["regs"][a_pid] = v
+                    row["regs"][a_pid] = line_up(a, mine, words, pg, lambda: open_page(refs.get(a_pid) or S.pages[a_pid]), held["scales"].get(a_pid))
         except Exception as e:
             row["why_not"] = f"the sheet could not be read ({type(e).__name__})"
         finally:
@@ -186,6 +167,30 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
         if progress:
             progress(i + 1, len(sheets), f"{s['sheet'] or 'sheet'} read")
     return {"sheets": out}
+
+
+def line_up(a, mine, words, pg, open_arch, ppi) -> Dict[str, Any]:
+    """One sheet laid on one architect's plan, as it is kept with the sheet: usable, or refused with the reason. `a`: the architect's plan (its corners, its
+    words); `mine`, `words`, `pg`: the sheet's; `open_arch()`: the architect's page once more, for a sheet drawn at another scale."""
+    from lib.plan_stacks import _reg_view, register_pair
+    try:
+        reg, ok, why = register_pair(a[0], mine)
+        if not ok:                          # drawn at another scale than the architect's: the stack pass's own second look
+            ap = open_arch()
+            try:
+                reg = _other_size(reg, ap, pg, a[0], mine)
+            finally:
+                ap.close()
+            ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
+    except Exception as e:
+        return {"usable": False, "refused": f"it could not be lined up ({type(e).__name__})"}
+    v = dict(_reg_view(reg, ok, why), refused=reg.get("refused"), fitted=reg.get("fitted"), area=_area(a[0], mine, reg) if ok else None)
+    if ok and (reg.get("turned") or reg.get("rotation")):          # a duct's two sides would change places
+        v.update(usable=False, refused="it is drawn turned")
+    proof = P.words_agree(a[1], words, reg, ppi) if ok and ppi else None
+    if proof and not proof["ok"]:
+        v.update(usable=False, refused=proof["text"])
+    return v
 
 
 def _area(A, B, reg) -> Optional[List[float]]:
@@ -327,6 +332,21 @@ def _said_of(says: Sequence[dict], floor: str) -> Dict[str, Optional[Tuple[str, 
     return out
 
 
+def drawn_on(sh: dict, pid: str, page_of: Dict[str, str]) -> Callable[[Sequence[float]], Optional[bool]]:
+    """Whether a place of a sheet is on the plan that lies on this architect's page. True: drawn there. False: on the plan of another floor of this sheet.
+    None: on neither."""
+    areas = {p: r["area"] for p, r in sh["regs"].items() if r.get("usable") and r.get("area")}
+
+    def here(p) -> Optional[bool]:
+        if pid not in areas:
+            return True
+        own = _off_area(areas[pid], p)
+        if own > 0.02 and any(_off_area(v, p) < own - 0.02 for q, v in areas.items() if q != pid):
+            return False
+        return True if own <= AROUND else None if len(areas) == len({page_of.get(x) for x in sh["floors"]}) else False
+    return here
+
+
 class _Trades:
     """The marks of every floor on that floor's own plan."""
 
@@ -362,16 +382,7 @@ class _Trades:
                                            "why": f"{sh['sheet']} was not used: {str(why).removeprefix(str(sh['sheet']) + ': ')}"})
             return
         self.used[key].append(sh)
-        areas = {p: r["area"] for p, r in sh["regs"].items() if r.get("usable") and r.get("area")}
-
-        def here(p) -> Optional[bool]:
-            """True: drawn on this floor's plan. False: on the plan of another floor of this sheet. None: on neither."""
-            if pid not in areas:
-                return True
-            own = _off_area(areas[pid], p)
-            if own > 0.02 and any(_off_area(v, p) < own - 0.02 for q, v in areas.items() if q != pid):
-                return False
-            return True if own <= AROUND else None if len(areas) == len({self.S.page_of.get(x) for x in sh["floors"]}) else False
+        here = drawn_on(sh, pid, self.S.page_of)
         away = [m for m in list(sh["marks"]) + list(sh["lost"]) if here(m["at"]) is None and _said_of(m["says"], f)]
         for m in away:
             self.lost[key].append({"sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),

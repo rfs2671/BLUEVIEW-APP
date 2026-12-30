@@ -93,7 +93,11 @@ class EveryCollectionTheBuildReadsRebuildsIt(_Harness):
             one = {server.PLAN_READ_FILES: {"read_at": "2026-12-22T10:00:00", "sheets": [], "counted": []},
                    server.GLYPH_PASS_RUNS: {"result": "ok", "started_at": "2026-12-19T10:00:00"},
                    # what a reading keeps there; a sleeve screen that is opened writes other rows, which change no count
-                   "plan_sleeve_drawings": {"record_type": "sleeve_input"}}
+                   "plan_sleeve_drawings": {"record_type": "sleeve_input"},
+                   # a riser that a person placed; his other answers about the sleeves change no part of the building
+                   "plan_sleeve_answers": {"added": [{"id": "x", "set": "filed", "no": "E-1", "at": "2026-12-21"}]},
+                   # a person's answer about how thick a floor's slab is
+                   "plan_deck_height_answers": {"kind": "deck_floors", "floors": [{"key": "1ST FLOOR#1", "answer": "pick", "picked_slab_in": 8.0}]}}
             for coll in sorted(seen - {"projects"}):          # the project row: its settings, below
                 before = self.builds[which]
                 await ask()

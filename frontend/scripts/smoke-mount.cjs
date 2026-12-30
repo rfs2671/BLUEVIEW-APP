@@ -546,6 +546,7 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 // An INVENTED building through the real backend code (fixtures/make_sleeve_drawing.py): the floors before and after the hole size is picked.
 const SLEEVES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_drawing.json'), 'utf8'));
+const SLEEVE_PLACE = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_place.png')).toString('base64');
 const SLEEVE_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_plan.png')).toString('base64');
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
 // The newer shape of the model (windows, doors with an open leaf, openings, lighter walls, room names, a stair run): INVENTED, made by
@@ -1534,6 +1535,134 @@ async function placeAnswerChecks(page, errors, theme, phone, { tag, start, count
   await shot('answered');
 }
 
+// ELECTRIC: the screen says it is not in the drawing, and a person puts a riser in: tap, make it exact, the pipes, the floors; then finds it again, moves it, takes it out.
+async function sleeveRiserChecks(page, errors, { tag, shot, waits, tap, phone }) {
+  await waits('Electric risers are not in this drawing');
+  await waits(SLEEVES.ready.floors['2'].electric.text);
+  const top = await page.evaluate(() => {
+    const y = (w) => { const e = [...document.querySelectorAll('*')].find((x) => x.children.length === 0 && (x.textContent || '').includes(w)); return e ? e.getBoundingClientRect().top + window.scrollY : null; };
+    return { electric: y('Electric risers are not in this drawing'), list: y('An engineer must decide (') };
+  });
+  if (!(top.electric < top.list)) errors.push(`${tag}: what is said of electric stands under the lists`);
+  await tap(/^Add an electric riser$/);
+  await waits('Tap its place on the plan first.');
+  const plan = page.getByRole('button', { name: /^The plan of this floor\. Tap the place/ });
+  await plan.waitFor({ timeout: 10000 }).catch(() => errors.push(`${tag}: the plan to tap did not come`));
+  await shot('riser-start');
+  const off = await page.getByRole('button', { name: /^Put it on the drawing$/ }).first().isDisabled().catch(() => null);
+  if (off !== true) errors.push(`${tag}: a riser without a place can be saved`);
+  const box = await plan.boundingBox();
+  if (!box) { errors.push(`${tag}: no plan to tap`); return; }
+  // where 6'-10 3/4" right of 2 and 9'-9 1/4" below A is in the picture that shows all of the plan
+  const m = SLEEVES.map; const k = Math.min(box.width / m.width, box.height / m.height); const at = m.said[0].at;
+  const x = (box.width - m.width * k) / 2 + ((at[0] - m.corner_pt[0]) / m.pt_per_dot) * k; const y = (box.height - m.height * k) / 2 + ((at[1] - m.corner_pt[1]) / m.pt_per_dot) * k;
+  await plan.click({ position: { x, y } });
+  await waits('to the right of grid line 2');
+  await waits('below grid line A');
+  const near = page.getByRole('button', { name: /^The plan, close by\. Tap to move/ });
+  if (!(await near.count())) errors.push(`${tag}: the plan did not come closer after the tap`);
+  const feet = page.getByLabel(/^feet, to the right of grid line 2$/); const inches = page.getByLabel(/^inches, to the right of grid line 2$/);
+  await feet.fill('7'); await inches.fill('6 1/2');
+  await tap(/^Use 7 feet 6 1\/2 inches/);
+  await waits('7\'-6 1/2" to the right of grid line 2');
+  await tap(/^Move it 1 inch right$/);
+  await waits('7\'-7 1/2" to the right of grid line 2');
+  await near.scrollIntoViewIfNeeded().catch(() => null);
+  await page.waitForTimeout(400);
+  await shot('riser-near');
+  const marks = await near.evaluate((el) => ({ numbers: [...el.querySelectorAll('svg text')].map((t) => ({ no: t.textContent, high: parseFloat(getComputedStyle(t).fontSize), box: (({ left, top, right, bottom }) => [left, top, right, bottom])(t.getBoundingClientRect()) })),
+    dots: [...el.querySelectorAll('svg circle')].map((c) => c.getBoundingClientRect().width) }));
+  if (!marks.dots.length || !marks.numbers.length) errors.push(`${tag}: the holes that are drawn are not on the plan to tap (${marks.dots.length} marks, ${marks.numbers.length} numbers)`);
+  if (marks.dots.some((w) => w < 13.5) || marks.numbers.some((n) => n.high < 16)) errors.push(`${tag}: a mark or a number on the plan to tap is too small to read`);
+  if (marks.numbers.some((n, i) => marks.numbers.some((o, j) => j > i && n.box[0] < o.box[2] - 1 && o.box[0] < n.box[2] - 1 && n.box[1] < o.box[3] - 3 && o.box[1] < n.box[3] - 3))) errors.push(`${tag}: two numbers on the plan to tap stand on one another`);
+  // into the elevator: asked at once, not saved before the answer, kept when the person says so, and asked again after it was moved out and back
+  const put = page.getByRole('button', { name: /^Put it on the drawing$/ }).first();
+  const tapAt = async (to) => {                           // the whole plan first, then the place on it
+    const far = page.getByRole('button', { name: /^Further away$/ }).first();
+    while (await far.isEnabled().catch(() => false)) { await far.click(); await page.waitForTimeout(150); }
+    const b = await near.boundingBox(); const q = Math.min(b.width / m.width, b.height / m.height);
+    await near.click({ position: { x: (b.width - m.width * q) / 2 + ((to[0] - m.corner_pt[0]) / m.pt_per_dot) * q, y: (b.height - m.height * q) / 2 + ((to[1] - m.corner_pt[1]) / m.pt_per_dot) * q } });
+  };
+  const lift = m.near.areas.find((q) => q.kind === 'elevator').ring; const inLift = [0, 1].map((i) => (Math.min(...lift.map((q) => q[i])) + Math.max(...lift.map((q) => q[i]))) / 2);
+  await tapAt(inLift);
+  await waits('This is inside an elevator shaft. Is that right?');
+  if (!(await put.isDisabled())) errors.push(`${tag}: a riser in an elevator shaft is saved before the question is answered`);
+  // right under the plan, where the eyes are after a tap: no more than a few points below it
+  const gap = await page.evaluate(() => {
+    const plan_ = [...document.querySelectorAll('[aria-label^="The plan, close by"]')].pop(); const q = [...document.querySelectorAll('*')].find((x) => x.children.length === 0 && (x.textContent || '').includes('This is inside an elevator shaft'));
+    return plan_ && q ? q.getBoundingClientRect().top - plan_.getBoundingClientRect().bottom : null;
+  });
+  if (gap === null || gap < 0 || gap > 60) errors.push(`${tag}: the question about the place stands ${gap} from the plan`);
+  await page.getByText('This is inside an elevator shaft. Is that right?').first().scrollIntoViewIfNeeded().catch(() => null);
+  await shot('riser-in-elevator');
+  await tap(/^Yes, keep it here\. This is inside an elevator shaft/);
+  await waits('This is inside an elevator shaft. It stays here. An engineer must decide.');
+  if (await put.isDisabled()) errors.push(`${tag}: a riser the person keeps in a shaft cannot be saved`);
+  await shot('riser-kept');
+  await tapAt(at);
+  await page.waitForTimeout(300);
+  if (await page.getByText('This is inside an elevator shaft.').count()) errors.push(`${tag}: moved out of the shaft, and it is still said to be in it`);
+  await tapAt(inLift);
+  await waits('This is inside an elevator shaft. Is that right?');
+  await tapAt(at);
+  await waits('to the right of grid line 2');
+  await feet.fill('7'); await inches.fill('7 1/2');
+  await tap(/^Use 7 feet 7 1\/2 inches/);
+  await waits('7\'-7 1/2" to the right of grid line 2');
+  await page.getByText('Move it 1 inch', { exact: true }).first().scrollIntoViewIfNeeded().catch(() => null);
+  await shot('riser-distances');
+  await tap(/^4 inches$/);
+  await tap(/^One pipe more$/); await tap(/^One pipe more$/);
+  await tap(/^More floors$/);
+  await tap(/^To Roof$/);
+  await shot('riser-edit');
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (wide > 1) errors.push(`${tag}: adding a riser makes the page ${wide} wider than the screen`);
+  // the answer to the first save is lost on the way: the person is told what is not known, moves the hole, and saves again under the same name
+  seen.loseAnswer = true;
+  await tap(/^Move it 1 inch left$/);
+  await tap(/^Put it on the drawing$/);
+  await waits('No answer came back, so we do not know if it was saved.');
+  await shot('riser-no-answer');
+  seen.loseAnswer = false;
+  await tap(/^Move it 1 inch right$/);
+  await waits('7\'-7 1/2" to the right of grid line 2');
+  await tap(/^Put it on the drawing$/);
+  await waits('1 electric riser put in by a person, not from a drawing');
+  await waits('E-1. Electric riser.');
+  const saves = (seen.sleeveRisers || []).filter((v, i, all) => !all.slice(0, i).some((o) => JSON.stringify(o) === JSON.stringify(v)));
+  if (saves.length !== 2 || saves[0][1] !== saves[1][1] || saves[0][2].turn !== 1 || saves[1][2].turn !== 2 || Math.abs(saves[1][2].at[0] - saves[0][2].at[0] - m.ppi) > 0.05) errors.push(`${tag}: after a lost answer the riser was saved as ${JSON.stringify(saves.map((v) => [v[0], v[1], v[2].turn, v[2].at]))}`);
+  const [how, path_, body] = saves[1] || [];
+  const g = m.rulers.lines.find((l) => l.name === '2').p1[0];
+  if (how !== 'POST' || !/^\/2\/risers\/r-/.test(path_ || '')) errors.push(`${tag}: a new riser went as ${how} ${path_}`);
+  else if (Math.abs(body.at[0] - (g + 91.5 * m.ppi)) > 0.05 || Math.abs(body.at[1] - at[1]) > 6) errors.push(`${tag}: the riser was sent at ${body.at}`);
+  else if (JSON.stringify({ ...body, at: 0 }) !== JSON.stringify({ trade: 'electric', what: null, size_in: 4, count: 3, way: 'across', at: 0, shown: m.shown, first: '2', last: 'roof', only_here: false, turn: 2 })) errors.push(`${tag}: a new riser sent ${JSON.stringify(body)}`);
+  await page.waitForTimeout(900);
+  const seenAt = await page.evaluate(() => { const e = [...document.querySelectorAll('*')].find((x) => x.children.length === 0 && /^E-1\. ?Electric riser\./.test((x.textContent || '').replace(/[\u2060]/g, '').replace(/\u2011/g, '-').replace(/\u00a0/g, ' '))); return e ? e.getBoundingClientRect().top : null; });
+  if (seenAt === null || seenAt < 0 || seenAt > (page.viewportSize() || { height: 800 }).height) errors.push(`${tag}: after it is saved the riser is not on the screen (${seenAt})`);
+  await shot('riser-added');
+  await tap(/^3rd floor\./);
+  await waits('there is no plan of this floor to show its place on');
+  await tap(/^1st floor\./);
+  await waits('where is it on this floor?');
+  await shot('riser-again');
+  await tap(/^Show the place of E-1 on this floor$/);
+  await waits('E-1: show its place on this floor');
+  await tap(/^Cancel$/);
+  await tap(/^2nd floor\./);
+  await waits('E-1. Electric riser.');
+  await tap(/^Take E-1 out of the drawing$/);
+  await waits('It goes out of 4 floors.');
+  await tap(/^Yes, take E-1 out of every floor$/);
+  await waits('Electric risers are not in this drawing');
+  const last = (seen.sleeveRisers || []).slice(-1)[0] || [];
+  if (last[0] !== 'DELETE' || !/r-smoke-one$/.test(last[1])) errors.push(`${tag}: taking it out sent ${JSON.stringify(last)}`);
+  await tap(/^Add another hole that no drawing shows/);
+  await waits('What goes through the hole?');
+  await shot('riser-other');
+  await tap(/^Cancel$/);
+}
+
 async function sleeveChecks(page, errors, theme, phone) {
   const tag = 'the sleeve drawing';
   const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
@@ -1569,11 +1698,12 @@ async function sleeveChecks(page, errors, theme, phone) {
   await waits(`An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})`);
   await waits(SLEEVES.ready.floors['2'].decide[0].text);
   await shot('ready');
+  await sleeveRiserChecks(page, errors, { tag, shot, waits, tap, phone });
   await placeAnswerChecks(page, errors, theme, phone, { tag: 'what the engineer decides', start: /^Answer them one by one/, count: `An engineer must decide (${SLEEVES.ready.floors['2'].decide.length})` });
-  await tap(/^The list of sleeves/);
+  await tap(/^Plumbing: the list of sleeves/);
   await waits('(size from P-501, 1st to 2nd floor)');
   await shot('list');
-  await tap(/^The list of sleeves/);
+  await tap(/^Plumbing: the list of sleeves/);
   await tap(/^Make it bigger$/);
   await page.getByText('Close', { exact: true }).last().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: the big picture did not open`));
   // The big view slides sideways under a finger, and opens on the middle of the drawing, not on its corner.
@@ -1595,7 +1725,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await page.waitForTimeout(700);
   const ends = SLEEVES.ready.floors['2'].questions.find((q) => q.kind === 'ends');
   const sent = seen.sleevePuts[seen.sleevePuts.length - 1];
-  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: ends.id, value: [ends.choices[0].id, ends.choices[2].id] }])) errors.push(`${tag}: the picked numbers sent ${JSON.stringify(sent)}`);
+  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: ends.id, value: [ends.choices[0].id, ends.choices[2].id], shown: ends.shown }])) errors.push(`${tag}: the picked numbers sent ${JSON.stringify(sent)}`);
   seen.sleeveNames = [];
   page.on('download', (d) => seen.sleeveNames.push(d.suggestedFilename()));
   for (const [b, f] of [[/^PDF drawing$/, '/2/sheet.pdf'], [/^Excel list$/, '/2/schedule.xlsx'], [/^CAD file \(DXF\)$/, '/2/drawing.dxf'], [/^All floors, PDF$/, '/all/sheets.pdf']]) {
@@ -2016,7 +2146,18 @@ function apiHandler(req, res) {
   else if (/\/sleeve-drawings(\/|\?|$)/.test(url)) {
     const u = new URL(url, 'http://x');
     const rest = u.pathname.split('/sleeve-drawings')[1];
-    const has = seen.sleeveRule ? SLEEVES.ready : SLEEVES.no_rule;
+    const has = seen.sleeveRiser ? SLEEVES.added : seen.sleeveRule ? SLEEVES.ready : SLEEVES.no_rule;
+    if (/\/risers\//.test(rest) && req.method !== 'OPTIONS') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        (seen.sleeveRisers = seen.sleeveRisers || []).push([req.method, rest, JSON.parse(raw || '{}'), u.search]);
+        if (req.method === 'POST' && seen.loseAnswer) { res.destroy(); return; }      // it came through, and the answer to it is lost (a browser sends it once more by itself)
+        seen.sleeveRiser = req.method !== 'DELETE';
+        res.writeHead(200, cors); res.end(JSON.stringify({ ok: true, changed_at: 'x' }));
+      });
+      return undefined;
+    }
     if (req.method === 'PUT') {
       let raw = '';
       req.on('data', (c) => { raw += c; });
@@ -2029,7 +2170,8 @@ function apiHandler(req, res) {
       });
       return undefined;
     }
-    if (/\/picture$/.test(rest)) {
+    if (/\/place-map$/.test(rest)) body = { ...SLEEVES.map, image: SLEEVE_PLACE };
+    else if (/\/picture$/.test(rest)) {
       (seen.sleevePictures = seen.sleevePictures || []).push(u.search);
       body = { ...SLEEVES.picture, image: SLEEVE_PNG };
     } else if (/\.(pdf|xlsx|dxf)$/.test(rest)) {
@@ -2214,7 +2356,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
       current.me = me;
       seen.floorRefused = false;
       seen.listFails = false;
-      seen.sleeveRule = null; seen.sleeveAsked = false; seen.sleeveBuilt = false; seen.lists = []; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
+      seen.sleeveRule = null; seen.sleeveRiser = false; seen.sleeveRisers = []; seen.sleeveAsked = false; seen.sleeveBuilt = false; seen.lists = []; seen.sleevePuts = []; seen.sleevePictures = []; seen.sleeveFiles = [];
       seen.problemAnswers = { sent: [], kept: {}, taken: false };
       seen.placeAnswers = { sent: [], kept: {} };
       seen.hatch = { sent: [], kept: {}, taken: false, down: true };
@@ -2253,6 +2395,8 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
         if ((seen.stuck || seen.visit || seen.floors) && /Failed to load resource/.test(t)) return;   // the failures this route is about
         if (seen.floorRefused && /Failed to load resource.*\b(409|503)\b/.test(t)) return;
         if (seen.wallFail && /Failed to load resource.*\b(409|403)\b/.test(t)) return;   // the refusal this run asked the stub for
+        if (/pt=address/.test(route) && /Failed to load resource.*\b409\b/.test(t)) return;   // the refused save this run asks for
+        if (seen.loseAnswer && /Failed to load resource/.test(t)) return;   // the answer this run lost on purpose
         if (/pt=(answers|hatching)/.test(route) && /Failed to load resource/.test(t)) return;   // no connection and a refusal are what this route is about
         if (!ignored(t)) errors.push(`console: ${t.slice(0, 300)}`);
       });
@@ -3415,6 +3559,16 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `address-${name}-${PHONE ? 'phone-' : ''}${theme}.png`) }); };
           if (!await page.getByText('The drawings say 9 East Test Street, Bronx. The project says 1 Test St, Brooklyn.', { exact: true }).first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false)) errors.push('address: the line is not shown');
           await shot('line');
+          // a corner building has two addresses: one press says so. A save that fails is said, and the line stays.
+          const same = () => page.getByRole('button', { name: 'Same building. Keep the address.', exact: true }).first();
+          const answerSame = (status) => page.route('**/plan-address/same', async (r) => {
+            if (r.request().method() === 'OPTIONS') { await r.fallback(); return; }
+            await r.fulfill({ status, headers: { 'access-control-allow-origin': (await r.request().allHeaders()).origin || '*', 'access-control-allow-credentials': 'true' }, json: status === 200 ? { ok: true } : { detail: 'no' } });
+          });
+          await answerSame(409);
+          await same().click({ timeout: 15000 }).catch(() => errors.push('address: no "Same building"'));
+          if (!await page.getByText('That was not saved. Please try again.', { exact: true }).first().waitFor({ timeout: 8000 }).then(() => true).catch(() => false)) errors.push('address: a failed "Same building" is not said');
+          await page.unroute('**/plan-address/same');
           await page.getByRole('button', { name: 'Change the address', exact: true }).first().click({ timeout: 15000 }).catch(() => errors.push('address: the window did not open'));
           await page.waitForTimeout(500);
           await shot('type');
@@ -3432,18 +3586,23 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (r.request().method() === 'OPTIONS') { await r.fallback(); return; }
             // answered here: a request of this check never leaves the machine
             await r.fulfill({ status: 200, headers: { 'access-control-allow-origin': (await r.request().allHeaders()).origin || '*', 'access-control-allow-credentials': 'true' },
-              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false,
+              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false, drawings: '9 East Test Street, Bronx', as_drawings: false,
                 now: { address: PROJECT.address, nyc_bin: PROJECT.nyc_bin, bbl: '3000010002' } } });
           });
           await page.getByText('Go back', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no "Go back"'));
           await page.getByLabel('Address', { exact: true }).first().fill(mine).catch(() => errors.push('address: the field cannot be typed in again'));
           await page.getByText('Look it up', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no second "Look it up"'));
           await page.waitForTimeout(700);
-          for (const said of ['The city found another address', 'Use the address the city found', `Keep ${mine}`, 'Go back']) {
+          for (const said of ['The city found a different place', 'Use the address the city found', `Keep ${mine}`, 'Look up 9 East Test Street, Bronx', 'Go back']) {
             if (!await page.getByText(said, { exact: true }).last().isVisible().catch(() => false)) errors.push(`address: "${said}" is not shown when the city answers with another place`);
           }
           await shot('another');
           await page.unroute('**/address/look-up');
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await answerSame(200);
+          await same().click({ timeout: 20000 }).catch(() => errors.push('address: no "Same building" after a reload'));
+          if (!await page.getByText(/^The drawings say /).first().waitFor({ state: 'detached', timeout: 8000 }).then(() => true).catch(() => false)) errors.push('address: the line stays after "Same building"');
+          await page.unroute('**/plan-address/same');
         }
         if (route === '/projects/p1/plan-tools?pt=hatching') await hatchChecks(page, errors, theme, PHONE);
         if (route === '/projects/p1/plan-tools?pt=sleeves') { await pickChecks(page, errors, theme, PHONE); if (PHONE) await page.getByRole('button', { name: 'Back', exact: true }).first().click(); await sleeveChecks(page, errors, theme, PHONE); }

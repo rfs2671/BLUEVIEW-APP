@@ -136,6 +136,25 @@ def test_the_step_lays_only_the_floors_the_base_refuses_and_only_on_a_proven_one
     assert "position_not_proven" in by["3"] and "position_not_proven" not in by["4"]
 
 
+def test_where_no_floor_is_proven_on_the_base_one_goes_with_the_floor_it_is_proven_on_and_that_is_said_of_both():
+    below = reg(10.4, -3.2, proven=False, confirmation="nothing else agrees")
+    lay = lambda a, b: got          # noqa: E731
+    got = reg(-12.0, 0.5, proven=True, confirmation="the columns and the walls agree", proven_by="evidence")
+    out = M._on_a_drawn_floor(WEAK, {"page_id": "p3"}, [(SECOND, below)], lay)
+    assert out["usable"] and out["through"] == "A-3" and (out["dx"], out["dy"]) == pytest.approx((-1.6, -2.7))
+    assert AL.not_proven(out) == AL.not_proven(below)                          # the proof is of its place on that floor, not on the base plan
+    row = M._reg_row("filed", {"page_id": "p3", "sheet_number": "A-4", "level": "FLOOR_3"}, {"page_id": "p1", "sheet_number": "A-1"}, False, usable=True, dx=out["dx"], dy=out["dy"],
+                     reg=out, project_id="p", company_id="c")
+    said, = M.position_sentences([row])
+    assert "A-4 is set over A-3, and that one over A-1 by its own linework only" in said and "do not measure" in said
+
+
+@pytest.mark.parametrize("got, r", [(reg(-12.0, 0.5, proven=False), WEAK), (reg(-12.0, 0.5, usable=False), WEAK), (reg(-12.0, 0.5, turned="a quarter"), WEAK),
+                                    (reg(-12.0, 0.5), dict(WEAK, turned="turned half round"))])
+def test_a_floor_that_is_proven_on_no_other_stays_out(got, r):
+    assert M._on_a_drawn_floor(r, {"page_id": "p3"}, [(SECOND, reg(10.4, -3.2, proven=False))], lambda a, b: got) is r
+
+
 LV = {"levels": {"FLOOR_2": {"bottom": 33.21, "top": 43.54}, "FLOOR_3": {"bottom": 43.54, "top": 53.87}}}
 
 

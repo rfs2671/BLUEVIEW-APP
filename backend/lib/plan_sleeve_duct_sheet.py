@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib.plan_sleeve_engineer import order, runs
 
-LAYER = {"duct": ("DUCT-HOLE", 62), "sprinkler": ("SPRINKLER-HOLE", 134), "standpipe": ("STANDPIPE-HOLE", 134)}
+LAYER = {"duct": ("MECHANICAL-DUCT-HOLE", 62), "sprinkler": ("SPRINKLER-HOLE", 134), "standpipe": ("STANDPIPE-HOLE", 134)}
 KNOWN = {"both_floors": "both plans", "up_dn_note": "note on plan", "up_note": "plan below", "person": "a person"}
 WORD = {"duct": "duct", "sprinkler": "sprinkler riser", "standpipe": "standpipe"}
 #: the schedule's columns and their widths
@@ -62,9 +62,22 @@ def _sample(kind: str, sure: bool = True, trouble=()) -> dict:
     return {"kind": kind, "rel": rel, "r_pt": 5.0, "sure": sure, "trouble": list(trouble), "service": "duct" if kind == "duct" else "sprinkler"}
 
 
-def legend(doc: dict) -> List[Tuple[dict, str]]:
-    """[(a mark to draw, its words)] of the lines the legend gains."""
-    rows = doc.get("ducts") or ()
+#: the trades that share the numbers D-..: (the heading of the table, what it lists, the kinds, one, many)
+TABLES = (("MECHANICAL", "DUCT SCHEDULE", ("duct",), "duct", "ducts"), ("SPRINKLER AND STANDPIPE", "RISER SCHEDULE", ("sprinkler", "standpipe"), "riser", "risers"))
+
+
+def rows_of(doc: dict, kinds: Sequence[str]) -> List[dict]:
+    return [r for r in doc.get("ducts") or () if r["kind"] in kinds]
+
+
+def counted(doc: dict) -> List[Tuple[str, str]]:
+    """[(the trade's heading, its count in words)]"""
+    return [(head, f"{n} {one if n == 1 else many}") for head, _t, kinds, one, many in TABLES for n in [len(rows_of(doc, kinds))] if n]
+
+
+def legend(doc: dict, kinds: Sequence[str] = ("duct", "sprinkler", "standpipe")) -> List[Tuple[dict, str]]:
+    """[(a mark to draw, its words)] of the lines the legend gains for one trade."""
+    rows = rows_of(doc, kinds)
     n = lambda kind: sum(1 for r in rows if r["kind"] == kind)
     out = [(_sample(k), t + f"  ({n(k)})") for k, t in (("duct", "D-..   hole for a duct"), ("sprinkler", "D-..   hole for a sprinkler riser"), ("standpipe", "D-..   hole for a standpipe")) if n(k)]
     if any(not r["hole"].get("text") for r in rows):
@@ -103,10 +116,9 @@ def sources(doc: dict) -> List[Tuple[str, bool]]:
 # ── the blocks of writing ──────────────────────────────────────────────────
 
 def blocks(doc: dict, w: float, f: float) -> Dict[str, Any]:
-    """{"schedule", "open", "settled"}: the lists of the sheet, None for one that has nothing to say."""
+    """{"schedules", "open", "settled"}: a table for each trade and the lists of the sheet, None for a list that has nothing to say."""
     from lib import plan_sleeve_sheet as H
-    rows = doc.get("ducts") or ()
-    out: Dict[str, Any] = {"schedule": _schedule(doc, w, f) if rows else None, "open": None, "settled": None}
+    out: Dict[str, Any] = {"schedules": [_schedule(doc, t, w, f) for t in TABLES if rows_of(doc, t[2])], "open": None, "settled": None}
     for key, settled in (("open", False), ("settled", True)):
         g = unread(doc, settled)
         lines = [x for r in g for x in H._para(f"{', '.join(r['names'][:30])}{', ' + str(r['count']) + ' of them' if r['count'] > 1 else ''} ({r['sheet']}): {r['reason']}.", w, f, gap=3.5)]
@@ -115,7 +127,7 @@ def blocks(doc: dict, w: float, f: float) -> Dict[str, Any]:
     return out
 
 
-def _schedule(doc: dict, w: float, f: float):
+def _schedule(doc: dict, table: tuple, w: float, f: float):
     from lib import plan_sleeve_sheet as H
     from lib.plan_sleeve_pdf import wrap
     datum, total = doc["grids"].get("datum"), sum(c[1] for c in SCHEDULE)
@@ -128,7 +140,7 @@ def _schedule(doc: dict, w: float, f: float):
             page.text(x + 3, y + f, name, f, H.INK, bold=True)
             x += cw
     rows = []
-    for r in doc["ducts"]:
+    for r in rows_of(doc, table[2]):
         d = r.get("dims") or {}
         cells = [r["no"], r["service"], r.get("tag") or "-", size_words(r), hole_words(r), H.dim_words(d.get("x"), r["tolerance_in"], datum) or "-", H.dim_words(d.get("y"), r["tolerance_in"], datum) or "-",
                  KNOWN[r["basis"]] + (" (?)" if r["doubt"] else ""), ", ".join(map(str, r["trouble"]))]
@@ -144,9 +156,8 @@ def _schedule(doc: dict, w: float, f: float):
                 x += cw
             page.line([(x0, y + h), (x0 + w, y + h)], H.PALE, 0.4)
         rows.append((h, ink))
-    c = doc["duct_info"]["counts"]
-    said = " and ".join(t for t in (f"{c['ducts']} duct{'s' if c['ducts'] != 1 else ''}" if c["ducts"] else "", f"{c['risers']} sprinkler or standpipe riser{'s' if c['risers'] != 1 else ''}" if c["risers"] else "") if t)
-    return H._Block(f"DUCT AND RISER SCHEDULE   {said}, not counted with the sleeves", rows, (f + 5.5, head))
+    n = len(rows)
+    return H._Block(f"{table[0]}: {table[1]}   {n} {table[3] if n == 1 else table[4]}, not counted with the sleeves", rows, (f + 5.5, head))
 
 
 # ── the screen ─────────────────────────────────────────────────────────────
@@ -164,4 +175,4 @@ def payload(doc: dict) -> Optional[Dict[str, Any]]:
             "sheets": [{"text": t, "used": ok} for t, ok in sources(doc)], "notes": list(info["notes"])}
 
 
-__all__ = ["things", "mark", "legend", "blocks", "payload", "unread", "confirms", "sources", "order", "nos", "size_words", "hole_words", "KNOWN", "LAYER", "WORD"]
+__all__ = ["TABLES", "rows_of", "counted", "things", "mark", "legend", "blocks", "payload", "unread", "confirms", "sources", "order", "nos", "size_words", "hole_words", "KNOWN", "LAYER", "WORD"]

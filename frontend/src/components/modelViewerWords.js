@@ -7,6 +7,7 @@
  * become the words a person who has never opened a drawing would use.
  */
 import { LIGHTER_WALLS_LEGEND } from './modelViewerLook';
+import { lineSentence, speaks } from './modelViewerTrades';
 
 function ordinal(n) {
   const k = n % 100;
@@ -62,8 +63,16 @@ const LEGEND = [
   { key: 'beam', label: 'Beams' },
   { key: 'header', label: 'Headers (beams over doors and windows)' },
   { key: 'joist bay', label: 'Floor framing' },
+  { key: 'floor slab', label: 'Floor slabs' },
   { key: 'hold-down zone', label: 'Anchor spots (where walls are tied down)' },
   { key: 'plumbing stack', label: 'Pipes going up through floors' },
+  { key: 'pipe run', label: 'Pipes' },
+  { key: 'sprinkler run', label: 'Sprinkler' },
+  { key: 'sprinkler riser', label: 'Sprinkler' },
+  { key: 'duct run', label: 'Ducts' },
+  { key: 'duct riser', label: 'Ducts' },
+  { key: 'conduit run', label: 'Electric' },
+  { key: 'electric riser', label: 'Electric' },
   { key: 'stair', label: STAIR_LABEL },
   { key: 'stair treads', label: STAIR_LABEL },
 ];
@@ -105,7 +114,8 @@ export const KIND_WORDS = [
   [['wall', 'lighter wall'], 'walls'], [['door'], 'doors'], [['window'], 'windows'], [['column'], 'columns'],
   [['structural post', 'post'], 'posts'], [['stair', 'stair treads'], 'stairs'], [['shear wall'], 'shear walls'],
   [['bearing wall'], 'load-bearing walls'], [['braced frame'], 'steel braces'], [['opening'], 'openings'],
-  [['plumbing stack'], 'pipes'], [['beam'], 'beams'], [['header'], 'headers'], [['joist bay'], 'floor framing'],
+  [['plumbing stack', 'pipe run'], 'pipes'], [['sprinkler run', 'sprinkler riser'], 'sprinkler pipes'], [['duct run', 'duct riser'], 'ducts'], [['conduit run', 'electric riser'], 'electric pipes'],
+  [['beam'], 'beams'], [['header'], 'headers'], [['joist bay'], 'floor framing'], [['floor slab'], 'floor slabs'],
   [['hold-down zone'], 'anchor spots'],
 ];
 
@@ -158,7 +168,8 @@ export function partsText(what) {
 }
 
 /** The server's reason for leaving a part out, said plainly. */
-export function whyText(why, noun = '') {
+export function whyText(why, noun = '', plain = false) {
+  if (plain && why) return String(why).trim().replace(/\.$/, '');          // a server that says its reasons in plain words itself (`plain` on the row)
   const t = String(why == null ? '' : why).toLowerCase();
   // Walls and columns are drawn, from the architect's floor plans: these ones stand on an engineer's drawing.
   if (/no model of this kind/.test(t) && /^(wall|column)$/.test(noun)) return "they were read from an engineer's drawing, and we draw these only from the floor plans";
@@ -236,18 +247,43 @@ export function missingLevelsLine(missing) {
 /** The rows under "More detail" for the missing levels: [{ text, why }]. */
 export function missingLevelRows(missing) {
   return (Array.isArray(missing) ? missing : []).filter((m) => m && m.level)
-    .map((m) => ({ text: floorName(m.level), why: whyText(m.why) }));
+    .map((m) => ({ text: floorName(m.level), why: whyText(m.why, '', m.plain === true) }));
 }
 
 /**
  * What the model leaves out ON PURPOSE, said plainly: the server's [{ kind, what, why }] for the kinds of part it holds
  * none of. "Walls are not drawn: these drawings have no wall layers, so no wall is read from them."
+ * What is left out floor by floor, of one trade and for one reason, is one line that names the floors and the drawings.
  */
+const SHEET = /\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?\b/g;
+const PLACE = / ((?:on|in|under) (?:the|floors?) .+)$/;
+/** "on the 2nd floor, the 3rd floor and the roof": the same small word is said once. */
+const places = (list) => andWords([...new Set(list)].map((p, i, a) => (i && p.split(' ')[0] === a[i - 1].split(' ')[0] ? p.replace(/^\w+ /, '') : p)));
+/** The server's row about lines that are drawn on the sheet of an earlier plan: "Sprinkler lines at a confirmed place on the 2nd floor". */
+export const LOOSE = / at a confirmed place(?= |$)/;
 export function notDrawnLines(notDrawn) {
-  return (Array.isArray(notDrawn) ? notDrawn : []).filter((n) => n && n.what && n.why).map((n) => {
-    const why = String(n.why).trim().replace(/\.$/, '');
-    const verb = /s$/i.test(String(n.what).trim()) ? 'are' : 'is';
-    return `${String(n.what).trim()} ${verb} not drawn: ${why}.`;
+  const rows = [];
+  for (const n of (Array.isArray(notDrawn) ? notDrawn : []).filter((q) => q && q.what && q.why)) {
+    const said = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
+    if (LOOSE.test(said)) {
+      const own = why.replace(/,? and (?:its|their) place is not confirmed\.[^]*$/, '');
+      rows.push({ all: `${said.replace(LOOSE, '')} are drawn, but their place is not confirmed: ${own.replace(/(\d)\.00\b/g, '$1')}.` }); continue;
+    }
+    // an entry that names its `kinds` was joined by the server: its floors and drawings stand as they are
+    if (Array.isArray(n.kinds) && n.kinds.length) { rows.push({ what: said, why, joined: true }); continue; }
+    const at = / run$/.test(String(n.kind || '')) ? PLACE.exec(said) : null;
+    if (!at) { rows.push({ what: said, why, at: [], sheets: [] }); continue; }
+    const what = said.slice(0, at.index); const sheets = why.match(SHEET) || []; const like = `${what}|${why.replace(SHEET, '#')}`;
+    const same = sheets.length === 1 && rows.find((r) => r.like === like);
+    if (same) { same.at.push(at[1]); same.sheets.push(...sheets); } else rows.push({ what, why, at: [at[1]], like, sheets });
+  }
+  return rows.map((r) => {
+    if (r.all) return r.all;
+    if (/^electric$/i.test(r.what)) return `Electric: ${r.why}.`;
+    const head = r.what.replace(/ that .*$/, '');
+    if (r.joined) return `${r.what} are not drawn: ${r.why}.`;
+    const why = r.at.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
+    return `${r.what} ${/s$/i.test(head) || / and /.test(head) ? 'are' : 'is'} not drawn${r.at.length ? ` ${places(r.at)}` : ''}: ${why}.`;
   });
 }
 
@@ -266,7 +302,7 @@ export function notShownRows(refused) {
   const by = new Map();
   for (const r of leftOut(refused)) {
     const p = partsOf(r.what);
-    const why = whyText(r.why, p ? p.noun : '');
+    const why = whyText(r.why, p ? p.noun : '', r.plain === true);
     const on = p && p.m[3] ? p.m[3] : '';
     const key = [p ? p.noun : r.what, on, why].join('|');
     if (!by.has(key)) by.set(key, { n: 0, what: r.what, noun: p && p.noun, on, why });
@@ -413,6 +449,12 @@ export function tapSentence(ex, name, inches, { noWindows = false } = {}) {
       : said ? `Wall${where}. ${said}.` : `Wall${where}. Its type is not stated.`;
     return `${lead}${open}${unconfirmed}${tail}`;
   }
+  if (kind === 'beam' && !speaks(x) && x.z_top_ft != null && x.z_bottom_ft != null) {
+    const deep = /^\s*(\d+(?:[ .\/-]\d+)*)\s*in deep/.exec(String(x.height_status || ''));
+    const size = deep ? `${deep[1]} inches deep, as the beam list prints it.` : 'No size was read for it here.';
+    return `Beam${x.tag ? ` ${x.tag}` : ''}${where}. ${size} It hangs under the floor it holds up.${unconfirmed}${tail}`;
+  }
+  if (speaks(x)) return `${lineSentence(x, where)}${x.placed_by ? '' : tail}`;
   const own = TAP_NAMES[kind] ? `${TAP_NAMES[kind]}${x.tag ? ` ${String(x.tag)}` : ''}` : name || 'Part of the building';
   // An outline lying on the floor has no height at all to confirm; what stands up is drawn floor to floor.
   const height = x.z_top_ft == null && 'z_top_ft' in x ? ' Only its outline is drawn: the drawing does not say how high it is.' : unconfirmed;

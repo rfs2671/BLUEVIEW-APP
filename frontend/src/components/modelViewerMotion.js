@@ -47,6 +47,7 @@ export function initialView() {
  *   above    look straight down (only on one floor)
  *   side     look from the side again
  *   kind     { type:'kind', kind }  highlight one kind; the same kind again clears it
+ *   place    { type:'place', level }  one place on a floor, from the ceiling list: that floor, from the side, nothing lit by its colour
  *   reset    Start over ({ type:'reset', floor } also lands on a floor: the building opens one floor at a time)
  */
 export function viewReducer(state, action) {
@@ -70,6 +71,8 @@ export function viewReducer(state, action) {
       const k = action.kind == null ? null : action.kind;
       return { ...s, kind: s.kind === k ? null : k };
     }
+    case 'place':
+      return { ...s, floor: action.level, split: false, above: false, kind: null };
     case 'reset':
       return { ...initialView(), floor: action.floor == null ? null : action.floor };
     default:

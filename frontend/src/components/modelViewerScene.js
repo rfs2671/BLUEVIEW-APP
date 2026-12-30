@@ -11,10 +11,11 @@
  */
 import { floorName, legendRows, orderFloors } from './modelViewerWords';
 import { FADE_MS, MOVE_MS, explodeOffsets, progressOf, targetsFor, viewDirection } from './modelViewerMotion';
-import { apartmentName, boxCorners, fitAspect, fitDistance, fitFrame, nameTags, openingFloor, paintOf, partStyle, roomName } from './modelViewerLook';
+import { SLAB_SEEN, apartmentName, boxCorners, fitAspect, fitDistance, fitFrame, nameTags, openingFloor, paintOf, partStyle, roomName } from './modelViewerLook';
 import { arrivingStairs } from './modelViewerStairWords';
 import { boundsOf } from './modelViewerFile';
-import { mergeParts, pickPart } from './modelViewerMerge';
+import { mergeParts, pickPart, roundLine } from './modelViewerMerge';
+import { RUNS, TRADES, crowded, hangs, heightProven, offFloor, systemOf, tradeOf } from './modelViewerTrades';
 import { bestTags, keepTags, floorNames, namesRoom, namesSide, noteFree, namesTurn, stairPlaces, stairsTag } from './modelViewerLabels';
 import { shortFloor } from './modelViewerGuide';
 import { strayParts } from './modelViewerBulk';
@@ -36,6 +37,10 @@ const SLICE_MS = 9;                  // the longest the page is held at a time w
 const NEAR = [5, 11].flatMap((d) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.cos((k * Math.PI) / 4) * d, Math.sin((k * Math.PI) / 4) * d]));
 const MAX_PIXEL_RATIO = 1.5;         // a mid phone has 3x pixels it cannot afford to fill every frame
 const MORE_NAMES = 'Zoom in for more names.'; const NO_ROOM = 'Some names do not fit.'; const NO_FLOOR_ROOM = 'Some floor names do not fit.';
+const LOW_FT = 2.6;                  // how high the room walls stand while pipes, sprinkler or ducts are on: a ground for them, not a cover
+const CROWD_FT = 1;                  // and how high on a phone, with several of those on
+const SMALL_DUCT_FT = 1;             // a duct slimmer than this is drawn at least as wide as a pipe
+const FLAT_FT = 0.1;                 // the rooms put out: only their lines are left, on the floor
 const SLIM_GAP = 27;                 // how far apart short floor names stand
 const FONT = '700 16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
 
@@ -52,7 +57,7 @@ const NONE = new Float32Array(0);
 /**
  * makeScene({ THREE, OrbitControls, host, parts, plans, theme, touch, calm, tall, view, on, ... }) -> the building's controls.
  *   parts   from readModelFile (or the general loader): [{ extras, matName, color, pos, nrm, idx }]
- *   plans   planOrder rows          getPlan(url) -> Promise({ bmp, box, cut })       early (url) -> the same | null, already here
+ *   plans   planOrder rows          getPlan(url) -> Promise({ bmp, px, box, cut })       early (url) -> the same | null, already here
  *           `box` the feet that picture really covers when it was trimmed to its plan (else null), `cut` the sides where the plan runs off it
  *   theme   { look }                calm() true when motion is to be left out
  *   on      { tap({ ex | stairs: [ex] | name: { text, apartment, level, sheet }, y, y0, y1 } | null), openFloor(level), shape(aspect), lost(error),
@@ -64,7 +69,7 @@ const NONE = new Float32Array(0);
  *   renderer  a drawing surface made ready beforehand (modelViewerStage.js), or null; `rehearse` true for the stage itself
  *   stats   the suite's frame counter, or null; slow stretches every move for the suite's camera
  */
-export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPlan, early, theme, touch, calm, view: firstView, on, stats = null, slow = 1, renderer: ready = null, rehearse = false }) {
+export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPlan, early, theme, touch, calm, view: firstView, trades: firstTrades = null, on, stats = null, slow = 1, renderer: ready = null, rehearse = false }) {
   let disposed = false;
   let look = theme.look;
   let dark = theme.dark;
@@ -112,13 +117,30 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     return {
       raw: p, extras: x, lvl: x.level == null ? null : String(x.level), style: s.style, legendKind: s.legendKind, box: b, minY: b.min.y,
       color: p.color ? `#${new THREE.Color(p.color[0], p.color[1], p.color[2]).getHexString()}` : null,
+      trade: tradeOf(s.legendKind), hangs: false, rises: false, sys: null, thin: 0,
       flat: b.max.y - b.min.y < 0.2, cx: (b.min.x + b.max.x) / 2, cz: (b.min.z + b.max.z) / 2, slot: 0, high: false, paint: -1, mesh: null, from: 0, to: 0,
     };
   });
-  // Floors go bottom to top by where they sit in the model (median base height of their parts), not by name.
-  const bases = new Map();
+  // A FILE WITH ITS TRADES IN IT names what runs in its pipes, or has lines that run sideways. A file from before that keeps the look it had:
+  // its pipes are grey posts, cut low with the walls.
+  const rich = parts.some((pt) => RUNS.has(pt.trade) && (pt.legendKind !== 'plumbing stack' || pt.extras.system != null));
   for (const pt of parts) {
-    if (pt.lvl == null) continue;
+    pt.hangs = (rich || pt.legendKind !== 'plumbing stack') && hangs(pt.legendKind, pt.flat);
+    if (!rich || !RUNS.has(pt.trade)) continue;
+    pt.sys = systemOf(pt.legendKind, pt.extras.system).key;
+    pt.rises = !/ run$/.test(pt.legendKind);
+    const [w, h, d] = ['x', 'y', 'z'].map((k) => pt.box.max[k] - pt.box.min[k]);
+    // A duct is as wide as it is; a small round one (a bathroom's five inches) would be lost on a whole floor, so it is held as wide as a pipe is.
+    if (pt.trade !== 'ducts' || (pt.rises ? Math.min(w, d) : h) < SMALL_DUCT_FT) {
+      // the line's own half thickness: up and down for one that lies, the slimmer side for one that stands
+      pt.thin = Math.min(255, Math.max(1, Math.round((pt.rises ? Math.min(w, d) : Math.min(h, Math.max(w, d))) * 48)));
+    }
+  }
+  // Floors go bottom to top by where they sit in the model (median base height of the parts that stand on them), not by name.
+  const bases = new Map();
+  const stood = new Set(parts.filter((pt) => !offFloor(pt.legendKind)).map((pt) => pt.lvl));
+  for (const pt of parts) {
+    if (pt.lvl == null || (offFloor(pt.legendKind) && !pt.flat && stood.has(pt.lvl))) continue;
     if (!bases.has(pt.lvl)) bases.set(pt.lvl, []);
     bases.get(pt.lvl).push(pt.minY);
   }
@@ -133,33 +155,44 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   for (const pt of parts) {
     pt.slot = pt.lvl == null ? NF : slotOf.get(pt.lvl);
     // A piece that starts above the cut (the wall over a door) is not there at all while the walls are cut low.
-    pt.high = pt.slot < NF && !pt.flat && pt.minY > baseY[pt.slot] + CUT_FT - 0.05;
+    pt.high = pt.slot < NF && !pt.flat && !pt.hangs && pt.minY > baseY[pt.slot] + CUT_FT - 0.05;
     bySlot[pt.slot].push(pt);
   }
   const WALLS = new Set(['wall', 'lighter wall']);    // the walls that make rooms: strong walls of the structure alone leave a floor without any
   const noWalls = !parts.some((pt) => WALLS.has(pt.legendKind));
 
   // ── the paints: one for each kind of part; a stair has its own, so it can glow alone ─────────────────────────────────
-  const paints = [];                                // { style, kind, color, flat, stair }
+  const paints = [];                                // { style, kind, color, flat, stair, trade, ends, sys, system }
   const paintAt = new Map();
-  const slab = (pt) => pt.style === 'stair' || pt.style === 'window' || pt.style === 'opening' || (pt.style === 'other' && pt.flat);
+  const slab = (pt) => pt.style === 'stair' || pt.style === 'window' || pt.style === 'opening' || pt.legendKind === 'floor slab' || (pt.style === 'other' && pt.flat);
   for (const pt of parts) {
     if (!drawnStyle(pt)) continue;
     const no = (pt.style === 'stair' || pt.style === 'stair treads') && pt.extras.stair_no != null ? Number(pt.extras.stair_no) : null;
-    const key = `${pt.style}|${pt.legendKind}|${pt.style === 'other' ? pt.color : ''}|${pt.flat ? 1 : 0}|${no == null ? '' : no}`;
-    if (!paintAt.has(key)) { paintAt.set(key, paints.length); paints.push({ style: pt.style, kind: pt.legendKind, color: pt.color, flat: pt.flat && pt.style === 'other', stair: no }); }
+    const ends = pt.hangs ? 2 : pt.trade === 'rooms' ? 0 : 1;      // only what makes rooms goes down with them: an older file's pipes stay when Rooms is put out
+    const key = pt.sys || `${pt.style}|${pt.legendKind}|${pt.style === 'other' ? pt.color : ''}|${pt.flat ? 1 : 0}|${no == null ? '' : no}|${ends}`;
+    if (!paintAt.has(key)) { paintAt.set(key, paints.length); paints.push({ style: pt.style, kind: pt.legendKind, color: pt.color, flat: pt.flat && pt.style === 'other' && !pt.sys, stair: no, trade: pt.trade, ends, sys: pt.sys, system: pt.sys ? pt.extras.system || null : undefined }); }
     pt.paint = paintAt.get(key);
   }
   const hasStructure = paints.some((q) => q.style === 'other');
   let full = false;                                 // the structure in the drawings' own colours
   let glowNo = null;                                // the stairs that glow, by number, or null
   let litKinds = null;                              // the kinds a tapped legend row lights
+  let inWhole = false;                              // the whole building is on show, its floors on top of each other
+  let litSys = null;                                // the one system a tapped line of the small colour list shows
+  // The trades this building has, and which of them are on.
+  const trades = TRADES.map((q) => q.key).filter((k) => parts.some((pt) => pt.trade === k && drawnStyle(pt)));
+  let on2 = new Set(firstTrades || trades);
+  const isOn = (trade) => !trade || on2.has(trade) || !trades.includes(trade);
+  const runsOn = () => rich && [...RUNS].some((k) => trades.includes(k) && on2.has(k));
+  const isCrowded = (v) => rich && crowded(W.w, v.floor, on2, trades);
+  const gone = (q) => (q.trade === 'rooms' ? false : !isOn(q.trade)) || (litSys != null && q.sys != null && q.sys !== litSys);
   const studio = makeStudio(THREE, renderer, scene, NF + 1, paints.length);
   for (let i = 0; i < NF; i++) studio.uni[i].uBase.value = baseY[i];
   studio.uni[NF].uBase.value = NF ? baseY[0] : 0;
   const repaint = () => {
     studio.setPaints(paints.map((q) => {
-      const p = paintOf(q.style, q.kind, q.color, { flat: q.flat, dark, full, alone: noWalls });
+      const p = { ...paintOf(q.style, q.kind, q.color, { flat: q.flat, dark, full, alone: noWalls, system: q.system, faint: runsOn() || !isOn('rooms'), slab: SLAB_SEEN[runsOn() ? (inWhole ? 'whole' : 'floor') : isOn('rooms') ? (inWhole ? 'whole' : 'floor') : inWhole ? 'bareWhole' : 'bare'] }), ends: gone(q) ? 3 : q.ends };
+      if (litSys != null && q.sys === litSys) return { ...p, lit: true };
       if (glowNo != null && q.stair != null && glowNo.includes(q.stair)) return q.style === 'stair' ? { ...p, side: '#FFB020', top: '#FFB020', opacity: 0.62, lit: true } : { ...p, side: '#FFF0B0', top: '#FFF0B0', lit: true };
       const lit = !!litKinds && litKinds.has(q.kind);
       // An anchor spot lies flat under its post: when it is asked for by its colour it is drawn over what hides it.
@@ -167,7 +200,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       return lit && p.opacity < 0.6 ? { ...p, opacity: 0.75, lit } : { ...p, lit };
     }));
   };
-  const swatchOf = (pt) => { const p = paintOf(pt.style, pt.legendKind, pt.color, { flat: pt.flat && pt.style === 'other', dark, full, alone: noWalls }); return { side: p.side, top: p.top }; };
+  const swatchOf = (pt) => { const p = paintOf(pt.style, pt.legendKind, pt.color, { flat: pt.flat && pt.style === 'other', dark, full, alone: noWalls, system: pt.sys ? pt.extras.system || null : undefined }); return { side: p.side, top: p.top }; };
 
   // ── the floors' places and sizes, known before any of them is made ───────────────────────────────────────────────────
   const groups = [];
@@ -193,9 +226,14 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   // The model proves no outline for a floor, so what a floor stands on is a card board, one size for the whole building, never
   // drawn as the building's own slab. Where the floor's plan drawing is proven to line up, the drawing is printed on it.
   const planAt = floors.map((f) => { const p = planOf(plans, f); return p ? { ...p, box: p.searched ? null : p.box } : null; });      // a picture still to be trimmed has no size yet
+  // A floor nothing proves to lie over the others stands beside the building (`alone`): it has a board of its own size, and does not make theirs bigger.
+  const besideIt = floors.map((_, i) => bySlot[i].some((pt) => pt.extras.alone === true));
+  if (besideIt.every(Boolean)) besideIt.fill(false);
   const foot = new THREE.Box3();
-  for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) foot.union(floorBox[i]);
+  for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty() && !besideIt[i]) foot.union(floorBox[i]);
   const rect = { x0: foot.min.x - BOARD_MARGIN, z0: foot.min.z - BOARD_MARGIN, x1: foot.max.x + BOARD_MARGIN, z1: foot.max.z + BOARD_MARGIN };
+  const own = floors.map((_, i) => { const b = floorBox[i]; return !besideIt[i] || b.isEmpty() ? null : { x0: b.min.x - BOARD_MARGIN, z0: b.min.z - BOARD_MARGIN, x1: b.max.x + BOARD_MARGIN, z1: b.max.z + BOARD_MARGIN }; });
+  const rectOf = (i) => own[i] || rect;
   const holds = (b) => {                             // the ground made as big as a plan drawing; true when it had to grow
     const was = [rect.x0, rect.z0, rect.x1, rect.z1];
     rect.x0 = Math.min(rect.x0, b.x0); rect.z0 = Math.min(rect.z0, b.z0); rect.x1 = Math.max(rect.x1, b.x1); rect.z1 = Math.max(rect.z1, b.z1 + BAR_Z * 1.4);
@@ -214,7 +252,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     whole.makeEmpty();
     for (let i = 0; i < NF; i++) {
       if (floorBox[i].isEmpty()) continue;
-      floorBox[i].min.x = rect.x0; floorBox[i].max.x = rect.x1; floorBox[i].min.z = rect.z0; floorBox[i].max.z = rect.z1;
+      const q = rectOf(i);
+      floorBox[i].min.x = q.x0; floorBox[i].max.x = q.x1; floorBox[i].min.z = q.z0; floorBox[i].max.z = q.z1;
       floorBox[i].min.y = baseY[i] - BOARD_T;
     }
     for (const b of floorBox) if (!b.isEmpty()) whole.union(b);
@@ -232,7 +271,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let triangles = 0;
   const shape = (slot, list, solid) => {
     if (!list.length) return;
-    const m = mergeParts(list.map((pt) => ({ pos: pt.raw.pos, nrm: pt.raw.nrm, idx: pt.raw.idx, paint: pt.paint, high: pt.high })));
+    const m = mergeParts(list.map((pt) => ({ pos: pt.raw.pos, nrm: pt.thin ? roundLine(pt.raw.pos, pt.raw.nrm) : pt.raw.nrm, idx: pt.raw.idx, paint: pt.paint, high: pt.high, hangs: pt.hangs, rises: pt.rises, thin: pt.thin })));
     list.forEach((pt, i) => { pt.mesh = m; pt.from = m.starts[i]; pt.to = i + 1 < m.starts.length ? m.starts[i + 1] : m.index.length / 3; });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.position, 3));
@@ -258,9 +297,10 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const list = bySlot[slot].filter(drawnStyle);
     // What is see-through is drawn after what is solid; an outline on the floor before the glass that stands on it.
     shape(slot, list.filter((pt) => !slab(pt)), true);
-    shape(slot, list.filter(slab).sort((a, b) => (a.flat ? 0 : 1) - (b.flat ? 0 : 1)), false);
+    const under = (pt) => (pt.legendKind === 'floor slab' ? 0 : pt.flat ? 1 : 2);
+    shape(slot, list.filter(slab).sort((a, b) => under(a) - under(b)), false);
     if (slot < NF && !floorBox[slot].isEmpty()) {
-      const b = studio.makeBoard(slot, rect, baseY[slot] - 0.04);
+      const b = studio.makeBoard(slot, rectOf(slot), baseY[slot] - 0.04);
       groups[slot].add(b.mesh);
       mats.push({ mt: b.mt, slot, solid: true, board: true });
       casters.push({ mesh: b.mesh, slot, board: true });
@@ -291,6 +331,16 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (pt.lvl != null) noteKind(pt.lvl, kind, pt);
     // A lighter wall is still a wall: the walls on a floor are counted once, lighter or not.
     if (kind === 'lighter wall') { bump('', 'wall'); if (pt.lvl != null) bump(pt.lvl, 'wall'); }
+  }
+  // Which trades and which systems are on each floor ('' = the building): the buttons and the small colour list.
+  const tradesAt = new Map([['', new Set()]]); const systemsAt = new Map([['', new Set()]]);
+  for (const pt of parts) {
+    if (!drawnStyle(pt)) continue;
+    for (const l of pt.lvl == null ? [''] : ['', pt.lvl]) {
+      if (!tradesAt.has(l)) { tradesAt.set(l, new Set()); systemsAt.set(l, new Set()); }
+      if (pt.trade) tradesAt.get(l).add(pt.trade);
+      if (pt.sys) systemsAt.get(l).add(pt.sys);
+    }
   }
   // The proven stairs the model carries (a shaft from one floor's mark to the next), by number.
   const stairList = [];
@@ -378,7 +428,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const here = stairList.filter((q) => q.slot === i);
     stairPlaces(here).forEach((p, k) => stairTags.push({ key: `s${i}.${k}`, make: () => newTag(stairsTag(p.nos), 'stair-tag'), tag: null, x: p.x, y: p.y + 3, z: p.z, slot: i, nos: p.nos, tier: -1 }));
   }
-  const allTags = [...stairTags, ...roomTags];
+  // What a person placed is a thin line among many: it carries its own name (E-1), as long as its trade is on show.
+  const handTags = parts.filter((pt) => pt.slot < NF && pt.extras.placed_by && pt.extras.tag)
+    .map((pt, k) => ({ key: `h${k}`, make: () => newTag(String(pt.extras.tag), 'placed-tag'), tag: null, x: pt.cx, y: pt.box.max.y, z: pt.cz, slot: pt.slot, part: pt, tier: -1 }));
+  const allTags = [...stairTags, ...handTags, ...roomTags];
+  for (const g of handTags) g.must = handTags.filter((q) => q.slot === g.slot).length < 7;
   for (const g of stairTags) g.must = true;
   const namesNote = newEl(`position:absolute;left:8px;bottom:${noWalls ? 44 : 8}px;display:none;pointer-events:none;font:${FONT.replace('700', '600')};line-height:20px;padding:4px 10px;box-sizing:border-box;border-radius:10px;border:1.5px solid;z-index:3;`, 'names-note');
   dress(namesNote);
@@ -405,7 +459,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   const cOff = new Float32Array(N1); const fOff = new Float32Array(N1); const tOff = new Float32Array(N1);
   // cut 0 = walls cut low, 1 = full height; board = the boards between the floors (gone when the floors are joined, or they would
   // read as balconies); sun = the lamp's shadows (off for the stack, where a floor would darken the one below); lab = floor names
-  const cur = { cut: 1, board: 1, sun: 1, dim: 0, lab: 0, table: 0 };
+  // low = how high the walls stand while they are cut, in feet; frame 1 = the columns and strong walls at full height
+  const cur = { cut: 1, low: CUT_FT, frame: 1, board: 1, sun: 1, dim: 0, lab: 0, table: 0 };
   const was = { ...cur }; const to = { ...cur };
   let lowWanted = true;
   let printOn = true;
@@ -448,6 +503,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     W.w = w; W.h = h;
     blocks = standing();
     renderer.setSize(w, h, false);
+    dots();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     refitNow();
@@ -488,13 +544,18 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   const footOf = (side) => (side === 'some' ? noteTall() + (noWalls ? 44 : 8) + 15 : noWalls ? 58 : 0);
   const goLeft = () => { const b = blocks.find((q) => q.t < 30 && q.r > W.w - 20 && q.l > 40); return b ? b.l : W.w - (W.w < 312 ? 104 : 174); };
   const namesOnSide = () => namesSide(NF, W.h, { foot: footOf(''), widest: Math.max(...labels.slice(-3).map((L) => L.short)), free: goLeft() - 8 });
+  // The highest thing on show on a floor. With its trades in it a floor is always looked at with room for its ceiling: a button that puts the ducts
+  // out must not move the picture.
+  const topOf = (i) => (to.cut === 0 && i < NF && !rich ? Math.min(floorBox[i].max.y, baseY[i] + CUT_FT) : floorBox[i].max.y);
+  /** Where a part ends on the picture: its height, the height it is cut at, or -Infinity when it is not on show. */
+  const endOf = (pt, i) => { const q = paints[pt.paint]; return gone(q) ? -Infinity : q.ends === 2 || i >= NF ? Infinity : q.ends === 1 ? (to.frame ? Infinity : baseY[i] + CUT_FT) : to.cut ? Infinity : baseY[i] + to.low; };
   // The camera pose that frames what the view shows, looking the way the view asks, clear of what stands on the picture.
   const measure = (v) => {
     box.makeEmpty();
     for (let i = 0; i <= NF; i++) {
       if (tAlpha[i] <= 0 || floorBox[i].isEmpty() || (i === NF && NF > 0)) continue;
       tb.copy(floorBox[i]);
-      if (to.cut === 0 && i < NF) tb.max.y = Math.min(tb.max.y, baseY[i] + CUT_FT);
+      tb.max.y = topOf(i);
       tb.min.y += tOff[i]; tb.max.y += tOff[i];
       box.union(tb);
     }
@@ -608,7 +669,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       groups[i].position.y = cOff[i];
       groups[i].visible = cAlpha[i] > 0.004;
       const fullH = (heights[i] || 10) + 1;
-      studio.uni[i].uCut.value = i < NF ? baseY[i] + CUT_FT + (fullH - CUT_FT) * cur.cut : 1e6;
+      studio.uni[i].uCut.value = i < NF ? baseY[i] + cur.low + (fullH - cur.low) * cur.cut : 1e6;
+      studio.uni[i].uCutS.value = i < NF ? baseY[i] + CUT_FT + (fullH - CUT_FT) * cur.frame : 1e6;
       studio.uni[i].uHighOn.value = cur.cut > 0.02 ? 1 : 0;
     }
     studio.light(cur.sun);
@@ -628,8 +690,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     let lowest = 1e9;
     for (let i = 0; i < NF; i++) {
       if (tAlpha[i] <= 0 || floorBox[i].isEmpty()) continue;
-      tb.copy(floorBox[i]); tb.min.y += tOff[i]; tb.max.y += tOff[i];
-      if (to.cut === 0) tb.max.y = Math.min(tb.max.y, baseY[i] + CUT_FT + tOff[i]);
+      tb.copy(floorBox[i]); tb.min.y += tOff[i]; tb.max.y = topOf(i) + tOff[i];
       lit.union(tb);
       lowest = Math.min(lowest, tb.min.y);
     }
@@ -639,7 +700,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   };
   const settle = (p, pf) => {
     for (let i = 0; i <= NF; i++) { cAlpha[i] = lerp(fAlpha[i], tAlpha[i], p); cOff[i] = lerp(fOff[i], tOff[i], p); }
-    for (const k of ['cut', 'board', 'sun', 'table']) cur[k] = lerp(was[k], to[k], p);
+    for (const k of ['cut', 'low', 'frame', 'board', 'sun', 'table']) cur[k] = lerp(was[k], to[k], p);
     for (const k of ['dim', 'lab']) cur[k] = lerp(was[k], to[k], pf);
     moveTable();
     studio.shadows();
@@ -663,7 +724,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       camera.position.set(controls.target.x + d * Math.sin(q) * Math.sin(a), controls.target.y + d * Math.cos(q), controls.target.z + d * Math.sin(q) * Math.cos(a));
       controls.update();
     }
-    if (el >= anim.dur) { if (anim.cam) { setD = fitD; eased = zoomK === 1 && !mv.lengthSq(); } anim.on = false; anim.cam = false; }
+    if (el >= anim.dur) { if (anim.cam) { setD = placed ? camera.position.distanceTo(controls.target) : fitD; eased = !!placed || (zoomK === 1 && !mv.lengthSq()); } anim.on = false; anim.cam = false; }
     return anim.on;
   };
 
@@ -776,9 +837,15 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (one >= 0 && cAlpha[one] >= 0.9) {
       if (labels[one].on) OBSTACLES.push({ l: 0, t: 0, r: CORNER.x + labels[one].w + 4, b: CORNER.y + 38 });
       for (const b of blocks) OBSTACLES.push(b);
+      if (placed && placed.slot === one) {             // no name on the crossing itself
+        proj.set(placed.at[0], placed.y + cOff[one], placed.at[1]).project(camera);
+        const x = (proj.x * 0.5 + 0.5) * W.w; const y = (-proj.y * 0.5 + 0.5) * W.h;
+        OBSTACLES.push({ l: x - 44, t: y - 44, r: x + 44, b: y + 44 });
+      }
       for (const g of allTags) {
         if (g.slot !== one) continue;
         if (g.tier >= 0 && !namesOn) continue;
+        if (g.part && !isOn(g.part.trade)) continue;
         if (g.tier === 2 && !zoomedIn()) continue;      // a room name printed over and over shows only when the picture is zoomed in
         proj.set(g.x, g.y + cOff[g.slot], g.z).project(camera);
         if (proj.z > 1) continue;
@@ -819,9 +886,9 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     let bar = one >= 0 && cAlpha[one] >= 0.9;
     if (bar) {
       // off the board's edge, under the middle of the bar: outside the floor whichever way it is turned
-      proj.set(rect.x0 + 1 + BAR_FT / 2, baseY[one], rect.z1).project(camera);
+      proj.set(rectOf(one).x0 + 1 + BAR_FT / 2, baseY[one], rectOf(one).z1).project(camera);
       const px = proj.x; const py = proj.y;
-      proj.set(rect.x0 + 1 + BAR_FT / 2, baseY[one], rect.z1 + 4).project(camera);
+      proj.set(rectOf(one).x0 + 1 + BAR_FT / 2, baseY[one], rectOf(one).z1 + 4).project(camera);
       const n = Math.hypot((proj.x - px) * W.w, (proj.y - py) * W.h) || 1;
       const x = (px * 0.5 + 0.5) * W.w + (((proj.x - px) * W.w) / n) * (barW / 2 + 4) - barW / 2; const y = (-py * 0.5 + 0.5) * W.h - (((proj.y - py) * W.h) / n) * 14 - 10;
       bar = x > 2 && x + barW < W.w - 2 && y > 2 && y < W.h - 22 && !OBSTACLES.some((b) => (!b.note || said) && x < b.r && x + barW > b.l && y < b.b && y + 20 > b.t);
@@ -833,6 +900,38 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   let litTag = null;                               // the name of what was tapped
   barTag.style.color = look.ink;
   roomTags.forEach((g, k) => { g.order = k; });
+
+  // ── the slab over a floor ──
+  // Looked at from low down, a floor alone gives no hint of what its ducts hang from. The edge of the slab over it is drawn then, and only then: from
+  // above it would lie over everything. The file's own slab of the next floor; no slab there, no line.
+  const ceilMat = new THREE.MeshBasicMaterial({ color: 0x5d6871, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false });
+  let ceil = null;
+  const dropCeil = () => { if (!ceil) return; if (ceil.obj) { scene.remove(ceil.obj); ceil.obj.children.forEach((q) => q.geometry.dispose()); } ceil = null; };
+  const makeCeil = (slot) => {
+    dropCeil(); ceil = { slot, obj: null };
+    const pt = rich && parts.find((q) => q.slot === slot + 1 && slot + 1 < NF && q.legendKind === 'floor slab'); const from = pt && (pt.raw || pt.mesh);
+    if (!from) return;
+    const P = from.pos || from.position; const I = from.idx || from.index; const tri = []; const line = [];
+    for (let k = (pt.raw ? 0 : pt.from) * 3; k < (pt.raw ? I.length : pt.to * 3); k += 3) {
+      const v = [0, 1, 2].map((q) => [P[I[k + q] * 3], P[I[k + q] * 3 + 1], P[I[k + q] * 3 + 2]]); const lo = Math.min(v[0][1], v[1][1], v[2][1]);
+      if (Math.max(v[0][1], v[1][1], v[2][1]) - lo < 0.02) continue;                  // its flat faces: only the edge all round is drawn
+      for (const q of v) tri.push(...q);
+      const low = v.filter((q) => q[1] - lo < 0.01); if (low.length === 2) line.push(...low[0], ...low[1]);
+    }
+    const geo = (a) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); return g; };
+    ceil.obj = new THREE.Group(); ceil.obj.add(new THREE.Mesh(geo(tri), ceilMat), new THREE.LineSegments(geo(line), ceilMat));
+    for (const q of ceil.obj.children) { q.renderOrder = 5; q.frustumCulled = false; }
+    scene.add(ceil.obj);
+  };
+  const stepCeil = () => {
+    const slot = view.floor == null ? -1 : slotOf.get(view.floor); const d = camera.position.distanceTo(controls.target) || 1;
+    const rise = Math.asin(Math.min(1, Math.max(-1, (camera.position.y - controls.target.y) / d)));
+    const k = slot == null || slot < 0 || !isOn('structure') || cAlpha[slot] < 0.9 ? 0 : Math.min(1, Math.max(0, (0.38 - rise) / 0.14));      // from 22 degrees up, all there at 14
+    if (k > 0 && (!ceil || ceil.slot !== slot)) makeCeil(slot);
+    if (!ceil || !ceil.obj) return;
+    ceil.obj.visible = k > 0 && ceil.slot === slot; ceil.obj.position.y = cOff[ceil.slot] || 0;
+    ceilMat.opacity = k * 0.8; ceilMat.color.set(paintOf('other', 'beam', null, { dark }).side);
+  };
 
   // ── the one frame loop ───────────────────────────────────────────────────────────────────────────────────────────────
   let lastNow = 0; let frameAt = 0;
@@ -847,6 +946,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (keepFit(Math.min(Math.max(now - frameAt, 8), 120))) more = true;
     frameAt = now;
     if (stepGlow(now)) more = true;
+    stepCeil();
     // Projecting needs the camera's CURRENT matrix. Three refreshes it only inside render(), which comes after the names are placed, so
     // without this every name was placed with the previous frame's camera and a move that ends in a jump left them wrong.
     // (The suite's stale switch turns this off, to measure what the bug did.)
@@ -864,7 +964,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   const ray = { o: new THREE.Vector3(), d: new THREE.Vector3() };
   const o1 = { x: 0, y: 0, z: 0 };
   /** The nearest part on show under a spot on the picture (-1..1 both ways), or null. */
-  const partUnder = (nx, ny) => {
+  const partUnder = (nx, ny, may = tapParts) => {
     ray.o.setFromMatrixPosition(camera.matrixWorld);
     ray.d.set(nx, ny, 0.5).unproject(camera).sub(ray.o).normalize();
     let best = null;
@@ -872,13 +972,15 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       if (tAlpha[i] <= 0.5 || !made[i]) continue;
       o1.x = ray.o.x; o1.y = ray.o.y - cOff[i]; o1.z = ray.o.z;
       // What a tap can hit is what is on show: cut low, a wall ends at the cut and the piece over a door is not there.
-      const hit = pickPart(o1, ray.d, tapParts(i), to.cut === 0 && i < NF ? baseY[i] + CUT_FT : Infinity);
+      const hit = pickPart(o1, ray.d, may(i), (pt) => endOf(pt, i));
       if (hit && (!best || hit.t < best.t)) best = { ...hit, slot: i };
     }
     return best;
   };
   const tapList = new Map();
   const tapParts = (i) => { if (!tapList.has(i)) tapList.set(i, bySlot[i].filter(drawnStyle)); return tapList.get(i); };
+  const lineList = new Map();
+  const tapLines = (i) => { if (!lineList.has(i)) lineList.set(i, tapParts(i).filter((pt) => pt.thin)); return lineList.get(i); };
   /** The floor whose board is under a spot on the picture, or -1. */
   const boardUnder = (nx, ny) => {
     ray.o.setFromMatrixPosition(camera.matrixWorld);
@@ -888,22 +990,86 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       if (tAlpha[i] <= 0.5 || floorBox[i].isEmpty()) continue;
       const t = (baseY[i] + cOff[i] - ray.o.y) / ray.d.y;
       const x = ray.o.x + ray.d.x * t; const z = ray.o.z + ray.d.z * t;
-      if (t > 0 && t < bt && x >= rect.x0 && x <= rect.x1 && z >= rect.z0 && z <= rect.z1) { bt = t; at = i; }
+      if (t > 0 && t < bt && x >= rectOf(i).x0 && x <= rectOf(i).x1 && z >= rectOf(i).z0 && z <= rectOf(i).z1) { bt = t; at = i; }
     }
     return at;
   };
   const hiMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(look.hi), depthTest: false, transparent: true, opacity: 0.86 });
+  // A line that was tapped keeps its own colour (a blue light on a blue pipe says nothing): it is drawn thicker, with an edge round it.
+  const lineMat = (more) => {
+    const m = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, toneMapped: false });
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uMore = { value: more }; sh.uniforms.uDot = studio.uDot;
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uMore; uniform vec2 uDot;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += normal * -(modelViewMatrix * vec4(transformed, 1.0)).z * uDot.y * uMore;');
+    };
+    m.customProgramCacheKey = () => 'mv-line';
+    return m;
+  };
+  const edgeMat = lineMat(3.4); const coreMat = lineMat(1.5);
   let picked = null;
+  // THE CEILING LIST: one place where lines cross is on show. Those lines wear their own colours, drawn over everything with an edge round them, a
+  // ring says where they cross, and all the rest is pale (`dim`). It stays while walls are cut or a trade is put on, until something else is asked for.
+  let placed = null;                               // { slot, ids, at, y, meshes, mats, ring }
+  const pale = () => (dark ? 1.17 : 1.1);              // a little paler than what a lit colour leaves behind; by night the colours shine through more
+  const PLACE_FT = 24;                             // about how much of the floor is in the picture then
+  const dropPlace = () => {
+    if (!placed) return;
+    for (const m of placed.meshes) { if (m.parent) m.parent.remove(m); m.geometry.dispose(); }
+    for (const m of placed.mats) { if (m.map) m.map.dispose(); m.dispose(); }
+    placed = null; to.dim = targetsFor(view, floors, offsets).dim; cur.dim = to.dim; applyLook();
+  };
+  const lightPlace = () => {
+    const { slot, ids, at } = placed;
+    let y = 0; let n = 0;
+    for (const pt of bySlot[slot]) {
+      if (!pt.mesh || !ids.includes(String(pt.extras.id))) continue;
+      const g = cutOut(pt, Infinity, true);
+      const edge = lineMat(4.2); const core = lineMat(pt.thin ? 2.2 : 0);
+      edge.color.set(look.tagInk); core.color.set(swatchOf(pt).side);
+      const a = new THREE.Mesh(g, edge); const b = new THREE.Mesh(g, core);
+      a.renderOrder = 996; b.renderOrder = 997;
+      for (const m of [a, b]) { m.frustumCulled = false; groups[slot].add(m); placed.meshes.push(m); }
+      placed.mats.push(edge, core);
+      y += (pt.box.min.y + pt.box.max.y) / 2; n++;
+    }
+    if (!n) return;
+    placed.y = y / n;
+    const cv = document.createElement('canvas'); cv.width = cv.height = 96;
+    const q = cv.getContext('2d');
+    for (const [w, ink] of [[13, look.tag], [7, look.hi]]) { q.beginPath(); q.arc(48, 48, 38, 0, Math.PI * 2); q.lineWidth = w; q.strokeStyle = ink; q.stroke(); }
+    const map = new THREE.CanvasTexture(cv); map.colorSpace = THREE.SRGBColorSpace;
+    if (!placed.ring) { map.dispose(); return; }
+    const mat = new THREE.PointsMaterial({ map, size: 58 * renderer.getPixelRatio(), sizeAttenuation: false, depthTest: false, transparent: true, toneMapped: false });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([at[0], placed.y, at[1]], 3));
+    const ring = new THREE.Points(g, mat);
+    ring.frustumCulled = false; ring.renderOrder = 998;
+    groups[slot].add(ring); placed.meshes.push(ring); placed.mats.push(mat);
+  };
   const unpick = () => { if (!picked) return; if (picked.parent) picked.parent.remove(picked); picked.geometry.dispose(); picked = null; };
   // The tapped part is lit by a copy of its own triangles, as it looks now, drawn over everything (made on a tap, never while moving).
-  const lightPart = (pt, slot) => {
+  const cutOut = (pt, cut, line) => {
     const { position: P, index: I } = pt.mesh;
-    const cut = to.cut === 0 && slot < NF ? baseY[slot] + CUT_FT : Infinity;
     const arr = new Float32Array((pt.to - pt.from) * 9);
     for (let k = pt.from * 3, w = 0; k < pt.to * 3; k++, w += 3) { const v = I[k] * 3; arr[w] = P[v]; arr[w + 1] = Math.min(P[v + 1], cut); arr[w + 2] = P[v + 2]; }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-    picked = new THREE.Mesh(g, hiMat);
+    if (line) {
+      const N = pt.mesh.normal; const n = new Float32Array(arr.length);
+      for (let k = pt.from * 3, w = 0; k < pt.to * 3; k++, w += 3) { const v = I[k] * 4; n[w] = N[v] / 127; n[w + 1] = N[v + 1] / 127; n[w + 2] = N[v + 2] / 127; }
+      g.setAttribute('normal', new THREE.BufferAttribute(pt.thin ? n : roundLine(arr, n), 3));
+    }
+    return g;
+  };
+  const lightPart = (pt, slot) => {
+    const g = cutOut(pt, endOf(pt, slot), pt.thin > 0);
+    hiMat.opacity = pt.legendKind === 'floor slab' ? 0.3 : 0.86;
+    if (pt.thin) {
+      edgeMat.color.set(look.tagInk); coreMat.color.set(swatchOf(pt).side);
+      const core = new THREE.Mesh(g, coreMat); core.renderOrder = 1000; core.frustumCulled = false;
+      picked = new THREE.Mesh(g, edgeMat); picked.add(core); picked.frustumCulled = false;
+    } else picked = new THREE.Mesh(g, hiMat);
     picked.renderOrder = 999;
     groups[slot].add(picked);
   };
@@ -950,16 +1116,16 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   };
   const labelUnder = (x, y) => labels.findIndex((L) => L.on && x >= L.x - 3 && x <= L.x + L.w + 3 && y >= L.y && y <= L.y + L.h);
   /** From where to where a box lies on the picture, up and down, in dots. */
-  const spanOf = (b, slot) => {
+  const spanOf = (b, slot, end = Infinity) => {
     let y0 = 1e9; let y1 = -1e9;
     for (const q of boxCorners(b)) {
-      proj.set(q.x, Math.min(q.y, to.cut === 0 && slot < NF ? baseY[slot] + CUT_FT : 1e9) + cOff[slot], q.z).project(camera);
+      proj.set(q.x, Math.min(q.y, end) + cOff[slot], q.z).project(camera);
       const y = (-proj.y * 0.5 + 0.5) * W.h;
       y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     }
     return { y0, y1 };
   };
-  const letGo = () => { unpick(); lightTag(null); aim = null; };
+  const letGo = () => { unpick(); dropPlace(); lightTag(null); aim = null; };
   // ONE FINGER TURNS THE BUILDING SIDEWAYS AND NEVER TIPS IT. The browser takes a finger that goes up or down for the page, but only after
   // a few dots: until it is clear which way a finger is going the building does not hear of it, and then it hears of sideways only.
   // TWO FINGERS zoom and move at once: the place between them stays between them. When one of them is lifted the other does nothing more, or
@@ -1043,14 +1209,20 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       lightTag(g);
       aim = { x: g.x, y: g.y, z: g.z };
       glowStair(g.nos || null);
+      if (g.part) lightPart(g.part, g.slot);
       wake();
+      if (g.part) { on.tap({ ex: { ...g.part.extras }, ...at }); return; }
       if (g.nos) on.tap({ stairs: g.nos.map((no) => parts.find((pt) => pt.style === 'stair' && pt.slot === g.slot && Number(pt.extras.stair_no) === no)).filter(Boolean).map((pt) => ({ ...pt.extras })), ...at });
       else on.tap({ name: { text: g.text, apartment: g.tier === 0, level: floors[g.slot], sheet: g.sheet }, ...at });
       return;
     }
     let hit = partUnder(nx(e.clientX), ny(e.clientY));
     // A finger is wider than a wall seen from above: a tap that just misses takes the nearest part around it.
-    for (let k = 0; !hit && k < NEAR.length; k++) hit = partUnder(nx(e.clientX + NEAR[k][0]), ny(e.clientY + NEAR[k][1]));
+    // A thin line beside the finger is what was meant, before the wall or the slab under it.
+    const about = (may, r = 99) => { for (const [x, y] of NEAR) { if (Math.hypot(x, y) > r) continue; const h = partUnder(nx(e.clientX + x), ny(e.clientY + y), may); if (h) return h; } return null; };
+    const ground = hit && hit.part.legendKind === 'floor slab' ? hit : null;
+    if (rich && (!hit || (!hit.part.thin && hit.part.trade !== 'ducts'))) hit = about(tapLines, touch ? 99 : 6) || hit;
+    if (!hit || hit === ground) hit = about((i) => tapParts(i).filter((pt) => pt.legendKind !== 'floor slab')) || ground;
     letGo();
     glowStair(null);
     if (apart) {
@@ -1064,7 +1236,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     const ex = { ...hit.part.extras };
     aim = { x: hit.part.cx, y: hit.part.minY, z: hit.part.cz };
     // The WHOLE stair lights, on every floor it connects, not just the part that was touched.
-    const span = { y: py, ...spanOf(hit.part.box, hit.slot) };
+    const span = { y: py, ...spanOf(hit.part.box, hit.slot, endOf(hit.part, hit.slot)) };
     if ((hit.part.style === 'stair' || hit.part.style === 'stair treads') && ex.stair_no != null) {
       const no = Number(ex.stair_no);
       const own = stairTags.find((q) => q.slot === hit.slot && q.nos.includes(no));
@@ -1095,6 +1267,16 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
 
   // ── a new view: set the targets, and ease there ──────────────────────────────────────────────────────────────────────
   let lastFloor = null;
+  const NO_KINDS = new Set();
+  // The thinnest line of the picture: over two dots on one floor, less where many floors are on show, or they would run into one block.
+  function dots(v = view) { const k = (2 * Math.tan((camera.fov * Math.PI) / 360)) / W.h; const w = v.floor != null ? (isCrowded(v) ? [0.9, 0.9] : [1.25, 1.25]) : v.split ? [0.7, 0.8] : [0.5, 1.3]; studio.thinnest(k * w[0], k * w[1]); }
+  // How high walls and structure stand. True when that is another height than before.
+  function heightsOf(v) {
+    const inside = v.floor != null || v.split; const was = `${to.low}|${to.frame}`; const small = isCrowded(v);
+    to.low = !isOn('rooms') ? FLAT_FT : small ? CROWD_FT : runsOn() ? (inside ? LOW_FT : FLAT_FT) : CUT_FT;
+    to.frame = (rich && !small) || !(lowWanted && inside) ? 1 : 0;
+    return was !== `${to.low}|${to.frame}`;
+  }
   const setView = (v, o = {}) => {
     view = v;
     if (v.floor !== lastFloor) { sides = new Map(); lastFloor = v.floor; }
@@ -1110,16 +1292,24 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     tAlpha[NF] = NF === 1 ? 1 : t.ghost;                // parts that name no floor: with the whole building, which one floor is
     if (tAlpha[NF]) ensureFloor(NF);
     tOff[NF] = 0;
-    to.dim = t.dim; to.lab = t.labels;
-    to.cut = lowWanted && (v.floor != null || v.split) ? 0 : 1;
+    to.dim = placed && !o.place ? pale() : t.dim; to.lab = t.labels;
+    const inside = v.floor != null || v.split;
+    // The rooms make way for what runs over them: low walls on one floor, only their lines where every floor is on show at once.
+    to.cut = isOn('rooms') && !(runsOn() && !inside) && !(lowWanted && inside) ? 1 : 0;
+    heightsOf(v);
+    dots(v);
+    if (inWhole !== !inside) { inWhole = !inside; repaint(); }
+    studio.lie(inWhole && runsOn() ? 0.6 : 0);
     to.sun = v.floor != null ? 1 : v.split ? 0 : 0.5;     // the joined building stands tall: a full shadow would be the biggest thing in the picture
     to.board = v.floor == null && !v.split ? 0 : 1;
     for (const q of casters) q.mesh.castShadow = to.sun > 0 && tAlpha[q.slot] > 0.5 && (!q.board || q.slot === 0 || to.board === 1);
     for (let i = 0; i < NF; i++) if (tAlpha[i] > 0.5) studio.makeSoft(i, groups[i]);
     aimLamp();
     studio.mood(v.above && v.floor != null, noWalls ? 0.62 : 1);
-    const set = v.kind != null ? kindSets.get(v.kind) || new Set() : null;
-    if (set !== litKinds) { litKinds = set; repaint(); glowT0 = set ? performance.now() : 0; studio.glow(set || glowNo != null ? 0.3 : 0); }
+    const sys = /^sys:/.test(v.kind || '') ? v.kind.slice(4) : null;
+    const set = v.kind != null ? (sys ? NO_KINDS : kindSets.get(v.kind) || new Set()) : null;
+    if (set !== litKinds || sys !== litSys) {
+      litSys = sys; litKinds = set; repaint(); glowT0 = set ? performance.now() : 0; studio.glow(set || glowNo != null ? 0.3 : 0); }
     mark(v.floor != null);
     if (o.resetAzimuth) { az = AZIMUTH0; wasAbove = false; pickAz = true; }
     const short = slimStack;
@@ -1128,12 +1318,25 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (o.keepCamera && !anim.cam) { measure(v); dirty(); }              // the walls grow or shrink: what is on show still fits, looked at the same way
     turnLeft = framed ? 0 : turnLeft;
     if (framed) letGo(); else unpick();
+    if (framed && o.place && at >= 0) {
+      // a place that names no spot is where its parts are
+      const own = new THREE.Box3(); if (!o.place.at) for (const pt of parts) if (pt.slot === at && o.place.ids.includes(String(pt.extras.id))) own.union(pt.box);
+      if (own.isEmpty()) own.copy(floorBox[at]);
+      placed = { slot: at, ids: o.place.ids.map(String), at: o.place.at || [(own.min.x + own.max.x) / 2, (own.min.z + own.max.z) / 2], ring: !!o.place.at || Math.max(own.max.x - own.min.x, own.max.z - own.min.z) < 8, wide: o.place.at ? PLACE_FT : Math.max(PLACE_FT, 1.3 * Math.max(own.max.x - own.min.x, own.max.z - own.min.z)), y: baseY[at], meshes: [], mats: [] };
+      lightPlace();
+      to.dim = pale();
+      // the camera goes straight there, looking the way the floor is looked at
+      shown.box.getSize(half); zoomK = Math.min(Math.max(placed.wide / Math.max(half.x, half.z, 1), ZOOM_IN), 1);
+      mv.set(placed.at[0] - c.x, placed.y - c.y, placed.at[1] - c.z); c.add(within());
+      toTarget.copy(c); toPos.copy(c).addScaledVector(dir, fitD * zoomK);
+      aim = { x: placed.at[0], y: placed.y, z: placed.at[1] };
+    }
     fAlpha.set(cAlpha); fOff.set(cOff);
     Object.assign(was, cur);
     if (framed) plot(true);
     if (instant) {
       settle(1, 1);
-      if (framed) { camera.position.copy(toPos); controls.target.copy(toTarget); controls.update(); setD = fitD; eased = true; }
+      if (framed) { camera.position.copy(toPos); controls.target.copy(toTarget); controls.update(); setD = fitD * (o.place ? zoomK : 1); eased = true; }
       anim.on = false; anim.cam = false;
     } else {
       anim.on = true; anim.cam = framed; anim.t0 = performance.now(); anim.dur = o.dur > 0 ? o.dur : MOVE_MS;
@@ -1143,6 +1346,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     wake();
   };
   refitNow = () => {
+    if (heightsOf(view)) { cur.low = to.low; cur.frame = to.frame; applyLook(); }      // (a phone turned on its side has room for the full height)
     // The picture changed shape: what is on show fits the new one, at once. A camera move already under way is simply given its new end.
     if (!fitD) return;
     if (anim.cam) { framePose(view); chooseNames(); plot(false); return; }
@@ -1161,20 +1365,20 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   // One that does not come is asked for again on its own: after a few seconds, then less and less often, and at once when its floor is chosen,
   // the internet comes back or the building is opened again. One that hangs does not hold up the others (modelViewerQueue.js).
   const planTex = new Map();
-  const print = (url, { bmp, box: own }, fade) => {
-    const tex = studio.planTexture(bmp);
+  const print = (url, { bmp, px, box: own }, fade) => {
+    const tex = studio.planTexture(bmp, px);
+    if (bmp.close) bmp.close();                    // on the card: the unpacked picture (31 MB) goes back before anything else is made
     if (own) {
       // The plan was found in a picture that reaches past it: its floors' ground is as big as the plan, and what is on show still fits.
       for (const p of planAt) if (p && p.url === url) p.box = own;
       if (holds(own)) {
         lay();
-        for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) { footU.union(floorBox[i]); studio.growBoard(i, rect); if (tAlpha[i] > 0.5) studio.makeSoft(i, groups[i]); }
+        for (let i = 0; i < NF; i++) if (!floorBox[i].isEmpty()) { footU.union(floorBox[i]); studio.growBoard(i, rectOf(i)); if (tAlpha[i] > 0.5) studio.makeSoft(i, groups[i]); }
         aimLamp();
         if (anim.cam) { framePose(view); plot(false); } else { measure(view); dirty(); }
       }
     }
     planTex.set(url, tex);
-    if (bmp.close) bmp.close();
     for (let i = 0; i < NF; i++) {
       if (!planAt[i] || planAt[i].url !== url || !studio.boards[i]) continue;
       studio.setPlan(i, tex, planAt[i].box);
@@ -1211,7 +1415,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     // shape (not taller than the floor needs), so the floor fills the picture and the buttons stay where they are on every floor.
     const u = new THREE.Box3();
     let hMax = 0;
-    for (let i = 0; i < NF; i++) { if (floorBox[i].isEmpty()) continue; u.union(floorBox[i]); hMax = Math.max(hMax, Math.min(floorBox[i].max.y, baseY[i] + CUT_FT) - floorBox[i].min.y); }
+    for (let i = 0; i < NF; i++) { if (floorBox[i].isEmpty() || besideIt[i]) continue; u.union(floorBox[i]); hMax = Math.max(hMax, Math.min(floorBox[i].max.y, rich ? Infinity : baseY[i] + CUT_FT) - floorBox[i].min.y); }
     if (!u.isEmpty()) {
       u.min.y = 0; u.max.y = hMax;
       const uc = new THREE.Vector3(); u.getCenter(uc);
@@ -1240,7 +1444,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   }
   if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
   // Every paint program is asked for before any is used: the graphics card makes them side by side instead of one at a time.
-  studio.prepare(scene, camera, [hiMat]);
+  studio.prepare(scene, camera, [hiMat, edgeMat, ceilMat]);
   if (!rehearse) frameCb(performance.now());        // drawn now, not a frame later
   const firstFrame = performance.now();
   const buildMs = Math.round(firstFrame - buildT0);
@@ -1271,8 +1475,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     kinds: hexKinds, swatches: topKinds,
     arrive: arrivingStairs(stairList),
     strays: [...farAway].filter((pt, i, all) => all.findIndex((q) => String(q.extras.id).replace(/@[^@+]*$/, '') === String(pt.extras.id).replace(/@[^@+]*$/, '')) === i).map((pt) => ({ kind: pt.legendKind, level: pt.lvl })),
+    /** The kinds of line whose height is assumed, as 'floor|kind', and '|kind' for the whole building. */
+    assumed: new Set(parts.filter((pt) => RUNS.has(pt.trade) && !heightProven(pt.extras)).flatMap((pt) => [`${pt.lvl}|${pt.legendKind}`, `|${pt.legendKind}`])),
     heightsOpen: parts.some((pt) => pt.extras.height_confirmed === false && pt.extras.z_top_ft != null && drawnStyle(pt)),
     flat: [...new Set(parts.filter((pt) => pt.style === 'other' && pt.flat).map((pt) => pt.legendKind))],
+    rich, trades, tradesAt, systemsAt,
     stairs: stairList.map(({ no, level, to: up, outline, readText, runFrom, runTo, runSheets }) => ({ no, level, to: up, outline, readText, runFrom, runTo, runSheets })),
     setView,
     glowStair,
@@ -1293,6 +1500,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     /** The zoomed picture moved by a part of its width and height. */
     move: (sx, sy) => { atOnce = false; slideTo(zoomK, sx, sy, 0, 0); },
     clearTap: () => { letGo(); glowStair(null); wake(); },
+    /** The trades the parts with these ids belong to. */
+    tradesOf: (ids) => [...new Set(parts.filter((pt) => ids.includes(String(pt.extras.id)) && pt.trade).map((pt) => pt.trade))],
     /** The page is looked at again, or the building is: what did not download is asked for now. */
     wakeUp: () => { askNow(); },
     /**
@@ -1301,9 +1510,21 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
      */
     lend: (into) => {
       if (away || disposed) return null;
+      // Overhead on the walk: what runs through the building and the beams that hang, of the trades that are on, each with its number in a short colour list.
+      const tints = []; const tintAt = new Map();
+      const tintOf = (pt) => {
+        if (!rich || !pt.hangs || pt.legendKind === 'floor slab' || !isOn(pt.trade)) return null;
+        const key = pt.sys || 'beam';
+        if (!tintAt.has(key)) {
+          if (tints.length >= 32) return 31;
+          const two = (d) => { const q = pt.sys ? systemOf(pt.legendKind, pt.extras.system, d) : paintOf(pt.style, pt.legendKind, pt.color, { dark: d }); return [q.side, pt.sys && q.banded ? q.top : q.side]; };
+          tintAt.set(key, tints.length); tints.push({ light: two(false), dark: two(true) });
+        }
+        return tintAt.get(key);
+      };
       const wares = {
-        levels: floors.map((level, i) => ({ level, base: baseY[i] })),
-        parts: parts.map((pt) => ({ style: pt.style, legendKind: pt.legendKind, lvl: pt.lvl, box: pt.box, extras: pt.extras, pos: pt.raw ? pt.raw.pos : pt.mesh ? pt.mesh.position : NONE, idx: pt.raw ? pt.raw.idx : pt.mesh ? pt.mesh.index : NONE, from: pt.raw ? 0 : pt.from, to: pt.raw ? pt.raw.idx.length / 3 : pt.to })),
+        tints, levels: floors.map((level, i) => ({ level, base: baseY[i] })),
+        parts: parts.map((pt) => ({ style: pt.style, legendKind: pt.legendKind, tint: tintOf(pt), lvl: pt.lvl, box: pt.box, extras: pt.extras, pos: pt.raw ? pt.raw.pos : pt.mesh ? pt.mesh.position : NONE, idx: pt.raw ? pt.raw.idx : pt.mesh ? pt.mesh.index : NONE, from: pt.raw ? 0 : pt.from, to: pt.raw ? pt.raw.idx.length / 3 : pt.to })),
         names: printed.map((t) => ({ level: floors[t.slot], x: t.x, z: t.z, text: t.text })),
       };
       if (!into) return { ...wares, from: { level: view.floor == null ? 0 : slotOf.get(view.floor) || 0 } };
@@ -1326,13 +1547,16 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       };
     },
     setNames: (f) => { namesOn = !!f; wake(); },
+    /** The trades on show, by key. The picture stays where it is; what is put on or out is there at once and the walls slide. */
+    setTrades: (list) => { const next = new Set(list); if (next.size === on2.size && [...next].every((k) => on2.has(k))) return; on2 = next; repaint(); setView(view, { keepCamera: true }); },
     setLow: (f) => { if (lowWanted === !!f) return; lowWanted = !!f; setView(view, { keepCamera: true }); },
     setPrinted: (f) => { if (printOn === !!f) return; printOn = !!f; for (const b of studio.boards) if (b && b.hasPlan) b.u.uInkOn.value = printOn ? 1 : 0; wake(); },
     setTheme: (t) => {
       look = t.look; dark = t.dark;
       studio.setTheme(look);
       repaint();
-      hiMat.color.set(look.hi);
+      hiMat.color.set(look.hi); edgeMat.color.set(look.tagInk);
+      if (placed) { const was2 = placed; dropPlace(); placed = { ...was2, meshes: [], mats: [] }; lightPlace(); to.dim = pale(); cur.dim = pale(); }
       for (const L of labels) { dress(L.el); L.lead.style.background = look.tagInk; }
       for (const g of allTags) if (g.tag && g.tag.on) paintTag(g.tag);
       dress(namesNote); barTag.style.color = look.ink;
@@ -1346,12 +1570,12 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       return true;
     },
     /** The stage only: off the surface, leaving it and its programs to the next building. Returns what frees the rest. */
-    leave: () => { clear(); return () => { studio.dispose(); for (const m of mats) m.mt.dispose(); hiMat.dispose(); }; },
+    leave: () => { clear(); studio.dropShadow(); return () => { studio.dispose(); for (const m of mats) m.mt.dispose(); hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); dropCeil(); ceilMat.dispose(); }; },
     dispose: () => {
       clear();
       for (const m of mats) m.mt.dispose();
       studio.dispose();
-      hiMat.dispose();
+      hiMat.dispose(); edgeMat.dispose(); coreMat.dispose(); dropCeil(); ceilMat.dispose();
       renderer.dispose();
       renderer.forceContextLoss();                 // hand the GPU memory back now, not when the page is collected
     },
@@ -1398,7 +1622,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
         if (pt.legendKind !== kind || pt.slot >= NF || cAlpha[pt.slot] < 0.5 || !pt.mesh) continue;
         let x0 = 1e9; let x1 = -1e9; let y0 = 1e9; let y1 = -1e9;
         for (const q of boxCorners(pt.box)) {
-          proj.set(q.x, Math.min(q.y, to.cut === 0 ? baseY[pt.slot] + CUT_FT : 1e9) + cOff[pt.slot], q.z).project(camera);
+          proj.set(q.x, Math.min(q.y, endOf(pt, pt.slot)) + cOff[pt.slot], q.z).project(camera);
           x0 = Math.min(x0, proj.x); x1 = Math.max(x1, proj.x); y0 = Math.min(y0, proj.y); y1 = Math.max(y1, proj.y);
         }
         for (let a = 0; a <= 8; a++) for (let b = 0; b <= 8; b++) {
@@ -1437,7 +1661,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
         for (let i = 0; i < NF; i++) {
           if (cAlpha[i] < 0.5 || floorBox[i].isEmpty()) continue;
           for (const p of boxCorners(floorBox[i])) {
-            proj.set(p.x, Math.min(p.y, to.cut === 0 ? baseY[i] + CUT_FT : 1e9) + cOff[i], p.z).project(camera);
+            proj.set(p.x, Math.min(p.y, topOf(i)) + cOff[i], p.z).project(camera);
             x0 = Math.min(x0, proj.x); x1 = Math.max(x1, proj.x); y0 = Math.min(y0, proj.y); y1 = Math.max(y1, proj.y);
           }
         }

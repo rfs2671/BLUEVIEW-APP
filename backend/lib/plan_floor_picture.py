@@ -69,6 +69,7 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     out = result.get("plan_ft") or result.get("outline_ft") or {}
     if not o.get("pt_per_ft") or not all(k in out for k in ("x0", "x1", "z0", "z1")):
         return []
+    from lib.plan_model3d_views import view_of
     ppf = float(o["pt_per_ft"])
     parts: Dict[str, Counter] = {}
     for e in result.get("elements") or []:
@@ -84,7 +85,8 @@ def placements(result: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = []
     for level, sheets in parts.items():
         sheet = sheets.most_common(1)[0][0]
-        got = [r for r in regs.get(sheet, []) if r.get("usable") and r.get("page_id")]
+        got = [r for r in regs.get(sheet) or [r for r in result.get("registrations") or [] if r.get("level") == level and view_of(r.get("sheet_number"))]
+               if r.get("usable") and r.get("page_id") and not r.get("alone")]
         if len(got) != 1 or got[0].get("dx") is None or got[0].get("dy") is None:
             continue                      # not proven to line up, or two pages carry the number: no picture
         dx, dy = float(got[0]["dx"]), float(got[0]["dy"])

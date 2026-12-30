@@ -622,7 +622,7 @@ def test_the_sheet_draws_them_with_their_own_schedule_legend_and_lists():
     import pypdfium2 as pdfium
     f = pdfium.PdfDocument(write(s["pages"], "x", H.DRAFT))
     text = " ".join(f[i].get_textpage().get_text_range() for i in range(len(f)))
-    for t in ("DUCT AND RISER SCHEDULE", "not counted with the sleeves", "D-1", "D-3", "12 x 8 in", "hole for a duct", "hole for a standpipe", "DUCTS AND RISERS NOT PLACED", "FSP-1", "M-102, mechanical plan"):
+    for t in ("MECHANICAL: DUCT SCHEDULE", "SPRINKLER AND STANDPIPE: RISER SCHEDULE", "not counted with the sleeves", "D-1", "D-3", "12 x 8 in", "hole for a duct", "hole for a standpipe", "DUCTS AND RISERS NOT PLACED", "FSP-1", "M-102, mechanical plan"):
         assert t in text, t
     assert "SLEEVE SCHEDULE   1 sleeve" in text.replace("\r\n", " ") or "1 sleeve" in text
     assert {t[0]["no"] for t in s["notes"]["tags"]} == {1, "D-1", "D-2", "D-3"}
@@ -634,11 +634,12 @@ def test_the_cad_file_and_the_workbook_carry_them_apart():
     from lib.plan_sleeve_xlsx import workbook
     d = floors(SHEETS)["2"]
     t = dxf(d).decode("ascii")
-    assert "DUCT-HOLE-SIZE-TO-CONFIRM" in t and "STANDPIPE-HOLE" in t
+    assert "MECHANICAL-DUCT-HOLE-SIZE-TO-CONFIRM" in t and "STANDPIPE-HOLE" in t
     b = io.BytesIO()
     wb = workbook([d])
     wb.save(b)
-    assert wb["Sleeves"].max_row == 4 and [wb["Ducts and risers"].cell(r, 2).value for r in range(4, 7)] == ["D-1", "D-2", "D-3"]
+    ducts, pipes = ([r[1].value for r in wb[k].iter_rows(min_row=4) if str(r[1].value).startswith("D-")] for k in ("Mechanical ducts", "Sprinkler and standpipe"))
+    assert wb["Plumbing sleeves"].max_row == 4 and ducts == ["D-1", "D-3"] and pipes == ["D-2"]
     assert any("draws nothing there" in str(wb["Ducts, risers not placed"].cell(r, 6).value) for r in range(4, 8))
 
 
@@ -667,4 +668,12 @@ def test_a_document_of_a_reading_before_this_one_is_kept_as_it_was():
     h = {k: v for k, v in held([]).items() if k != "trades"}
     a = S.floors(h)
     b = [dict(d, ducts=[], duct_info=None) for d in P.build_floors(plumbing=h["plumbing"], structure=h["structure"], scales=h["scales"], titles={}, grids=h["grids"], rules=[], page_sizes={}, proofs={})]
-    assert copy.deepcopy(a) == b
+    new = ("added", "added_open", "electric", "not_read", "shafts")     # what is said of electric, the risers of a person and the shafts: none here
+    for d, was in zip(a, b):                                            # it did not look for shafts or the edge of the slab: that is said, and no more
+        c = d["checked"]
+        more = c["not_held"][len(was["checked"]["not_held"]):]
+        want = ["elevator shafts, stairs and openings in the slab: this reading did not look", "the edge of the slab"] if d["frame"]["ppi"] else ["elevator shafts, stairs, openings in the slab and the edge of the slab: this floor has no plan whose scale is known"]
+        assert len(more) == len(want) and all(t.startswith(w) for t, w in zip(more, want)) and c.pop("shafts") is None
+        c["not_held"] = c["not_held"][:-len(want)]
+    assert [{k: v for k, v in d.items() if k not in new} for d in copy.deepcopy(a)] == [{k: v for k, v in d.items() if k not in new} for d in b]
+    assert not any(d["added"] or d["added_open"] for d in a)

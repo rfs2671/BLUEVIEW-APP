@@ -3,8 +3,10 @@
 Pure: floor documents in, a workbook out."""
 from __future__ import annotations
 
+import re
 from typing import Any, List, Optional, Sequence, Tuple
 
+from lib import plan_sleeve_added_sheet as AS
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
@@ -72,22 +74,25 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
                 p = (s.get("plan_dims") or {}) if s.get("moved") else dims
                 rows[-1] += [f"{s['moved']['text']}, {SP.MARK}" if s.get("moved") else "as on the plan", s["moved"]["in"] if s.get("moved") else None,
                              *(H.dim_words(p.get(k), s["tolerance_in"], datum) or "no dimension" for k in "xy")]
-    sheet("Sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26),
+    sheet("Plumbing sleeves", [("Floor", 14), ("No.", 7), ("Service", 20), ("Riser", 12), ("Pipe", 12), ("Hole", 12), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26),
                       ("Pipe, inches", 10), ("Hole, inches", 10), ("Across, inches", 13), ("Up, inches", 13), ("Read to within, inches", 13), ("Known from", 13), ("Engineer must decide, line", 16), ("To confirm", 70), ("Pipe size from", 60)] + ([("Moved from the plan", 34), ("Moved, inches", 10), ("On the plan: across, to the centre", 26), ("On the plan: up, to the centre", 26)] if moved else []),
           rows, lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[14]), (15, r[14])) if v] + ([18] if moved and r[18] is not None else []))
-    if any(d.get("duct_info") for d in docs):
-        sheet("Ducts and risers", [("Floor", 14), ("No.", 7), ("What", 22), ("Riser", 12), ("Its size", 14), ("Hole", 16), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Across, inches", 13), ("Up, inches", 13),
+    trades = any(d.get("duct_info") for d in docs)
+    for name, (_h, _t, kinds, _one, _many) in zip(("Mechanical ducts", "Sprinkler and standpipe"), DS.TABLES) if trades else ():
+        sheet(name, [("Floor", 14), ("No.", 7), ("What", 22), ("Riser", 12), ("Its size", 14), ("Hole", 16), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Across, inches", 13), ("Up, inches", 13),
                                    ("Read to within, inches", 13), ("Known from", 13), ("How its place is known", 60), ("Engineer must decide, line", 16), ("To confirm", 90)],
               [[d["floor"]["label"], r["no"], r["service"], r.get("tag") or "", DS.size_words(r), DS.hole_words(r), H.dim_words((r.get("dims") or {}).get("x"), r["tolerance_in"], d["grids"].get("datum")) or "no dimension",
                 H.dim_words((r.get("dims") or {}).get("y"), r["tolerance_in"], d["grids"].get("datum")) or "no dimension", _in((r.get("dims") or {}).get("x"), r), _in((r.get("dims") or {}).get("y"), r), round(r["tolerance_in"], 2), DS.KNOWN[r["basis"]],
-                r["place_basis"], ", ".join(map(str, r["trouble"])), "; ".join(list(r["doubt"]) + list(r["confirm"]))] for d in docs for r in d.get("ducts") or ()], lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[13]), (14, r[13])) if v])
+                r["place_basis"], ", ".join(map(str, r["trouble"])), "; ".join(list(r["doubt"]) + list(r["confirm"]))] for d in docs for r in DS.rows_of(d, kinds)], lambda r: [k for k, v in ((5, r[4] == "to confirm"), (6, r[5] == "to confirm"), (2, r[13]), (14, r[13])) if v])
+    AS.sheets_xlsx(sheet, docs, _in)
+    if trades:
         sheet("Ducts, risers not placed", [("Floor", 14), ("How many", 10), ("Which", 30), ("Sheet", 14), ("Goes through this slab?", 20), ("Why it has no hole here", 100)],
               [[d["floor"]["label"], g["count"], ", ".join(g["names"]), g["sheet"], "no" if no else "not known", g["reason"]] for d in docs for no in (False, True) for g in DS.unread(d, no)])
     from lib.plan_place_answers import columns as said_columns
     more, said = said_columns(docs)                          # what people said stands beside a line, never in its place
     sheet("Engineer must decide", [("Floor", 14), ("Line", 7), ("Holes", 26), ("What stands in the way", 90)] + more,
           [[d["floor"]["label"], t["no"], ", ".join(map(str, t["of"])), t["text"]] + said(t) for d in docs for t in d["trouble"]], lambda r: (2,))
-    sheet("Not placed", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why it has no sleeve here", 90)],
+    sheet("Pipes not placed", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why it has no sleeve here", 90)],
           [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d)])
     if any(H.not_placed_groups(d, True) for d in docs):
         sheet("Not through this slab", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why this slab has no hole for it", 90)],
@@ -112,9 +117,16 @@ def _in(d: Optional[dict], s: dict) -> Optional[float]:
     return round(round(d["distance_in"] / step) * step, 2)
 
 
+#: what the file of a workbook cannot hold: control marks, half letters, and two that are none
+_MARKS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
 def _safe(v: Any) -> Any:
-    """Words from a drawing are words, never a formula."""
-    return "'" + v if isinstance(v, str) and v.startswith(("=", "+", "@")) else v
+    """Words from a drawing or from a person are words, never a formula; a control mark, which no workbook can hold, is left out."""
+    if not isinstance(v, str):
+        return v
+    v = _MARKS.sub("", v)
+    return "'" + v if v.startswith(("=", "+", "@")) else v
 
 
 __all__ = ["workbook"]

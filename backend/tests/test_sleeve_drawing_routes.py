@@ -118,7 +118,7 @@ def test_a_floor_its_picture_and_its_files():
     from openpyxl import load_workbook
     from pypdf import PdfReader
     assert "DRAFT FOR ENGINEER REVIEW" in PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text() and len(PdfReader(io.BytesIO(allpdf.content)).pages) >= 3
-    assert load_workbook(io.BytesIO(xlsx.content)).sheetnames[0] == "Sleeves" and dxf.content.startswith(b"999\r\nDRAFT FOR ENGINEER REVIEW") and dxf.content.endswith(b"  0\r\nEOF\r\n")
+    assert load_workbook(io.BytesIO(xlsx.content)).sheetnames[0] == "Plumbing sleeves" and dxf.content.startswith(b"999\r\nDRAFT FOR ENGINEER REVIEW") and dxf.content.endswith(b"  0\r\nEOF\r\n")
     for r, ext in ((pdf, "pdf"), (xlsx, "xlsx"), (dxf, "dxf")):
         assert "DRAFT" in r.headers["content-disposition"] and r.headers["content-disposition"].endswith(f'.{ext}"')
     assert none.status_code == bad.status_code == 404

@@ -119,7 +119,7 @@ def look_at(doc: dict, made: Dict[str, Any], line: dict) -> Optional[Tuple[float
     row = next((t for t in doc.get("trouble") or () if t.get("no") == line.get("no")), None)
     of = {str(n) for n in (row or {}).get("of") or ()}
     dx, dy = made["moved"]
-    at = [(s["at_pt"][0] + dx, s["at_pt"][1] + dy) for k in ("sleeves", "outlets", "ducts") for s in doc.get(k) or () if str(s.get("no")) in of and s.get("at_pt")]
+    at = [(s["at_pt"][0] + dx, s["at_pt"][1] + dy) for k in ("sleeves", "outlets", "ducts", "added") for s in doc.get(k) or () if str(s.get("no")) in of and s.get("at_pt")]
     if not at:
         return None
     out = []

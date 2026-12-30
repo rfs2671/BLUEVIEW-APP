@@ -239,6 +239,12 @@ def shown(project: dict, typed: str, found: dict) -> dict:
                     "bbl": project.get("bbl") or project.get("nyc_bbl")}}
 
 
+def said_same(project: dict, drawings: Any, address: Any) -> bool:
+    """A person said that these two addresses are one building. It holds for this pair only: a third address is a new question."""
+    same = project.get("drawings_address_same") or {}
+    return bool(drawings and same.get("address") and address) and same.get("drawings") == drawings and not elsewhere(same["address"], {"normalized_address": address})
+
+
 def _where(address: Any) -> Any:
     b = borough_said(address)
     return tuple(_split(address)[1]) if b == "?" else b

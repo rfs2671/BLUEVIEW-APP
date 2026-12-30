@@ -117,6 +117,34 @@ export function partShapes(world, i) {
   return out;
 }
 
+/** Whether a part hangs from the ceiling of this floor. A beam that carries this floor hangs under it, seen from the floor below: it stays where it is. */
+const letsDown = (p, st) => / run$|^beam$|^header$/.test(p.legendKind) && p.box.min.y > st.base;
+/** How far what hangs over a floor is let down (feet, never up): the walk's ceiling is a slab thick, and what the file draws inside it would not be seen. */
+export function letDown(world, i) {
+  const st = world.storeys[i]; const under = st.top - SLAB_FT - 0.04;
+  let top = -Infinity;
+  for (const p of world.over[i]) if (letsDown(p, st)) top = Math.max(top, p.box.max.y);
+  return Math.min(1.5, Math.max(0, top - under));
+}
+
+/** What hangs over a floor, all of it in one list: { pos, nrm, tint }, a colour number for every corner. A line that goes up through the floor keeps its place. */
+export function overShapes(world, i) {
+  const by = letDown(world, i); const o = { pos: [], nrm: [], tint: [] };
+  for (const p of world.over[i]) {
+    const { pos, idx } = p; const d = letsDown(p, world.storeys[i]) ? by : 0;
+    const from = (p.from || 0) * 3; const to = p.to == null ? idx.length : p.to * 3;
+    for (let k = from; k < to; k += 3) {
+      const a = idx[k] * 3; const b = idx[k + 1] * 3; const c = idx[k + 2] * 3;
+      const ux = pos[b] - pos[a]; const uy = pos[b + 1] - pos[a + 1]; const uz = pos[b + 2] - pos[a + 2]; const vx = pos[c] - pos[a]; const vy = pos[c + 1] - pos[a + 1]; const vz = pos[c + 2] - pos[a + 2];
+      const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]; const l = Math.hypot(n[0], n[1], n[2]);
+      if (l < 1e-9) continue;
+      tri(o, [pos[a], pos[a + 1] - d, pos[a + 2]], [pos[b], pos[b + 1] - d, pos[b + 2]], [pos[c], pos[c + 1] - d, pos[c + 2]], [n[0] / l, n[1] / l, n[2] / l]);
+      o.tint.push(p.tint, p.tint, p.tint);
+    }
+  }
+  return o;
+}
+
 /** Everything of one floor. `cut` (outer ring, hole rings) -> triangles as rows of three corner numbers. */
 export const floorShapes = (world, i, cut) => drain(shapeSteps(world, i, cut));
 export const shapeSteps = (world, i, cut) => once(world.jobs, `shapes ${i}`, () => shapes(world, i, cut));
@@ -129,7 +157,8 @@ function* shapes(world, i, cut) {
   let lid = null;
   if (!(st.joined && next)) { const over = piecesOf(g, yield* roofSteps(world, i)); yield; lid = slabShapes(over, st.top - SLAB_FT, st.top, cut); yield; }
   const parts = partShapes(world, i); yield;
-  return { parts, slab, lid, stairs: world.stairs.filter((s) => s.lo === i).map(stairShapes) };
+  const over = overShapes(world, i); yield;
+  return { parts, over, slab, lid, stairs: world.stairs.filter((s) => s.lo === i).map(stairShapes) };
 }
 
 /** How a floor is lit, a dot for every square of its grid: how near a wall is, and how much daylight comes there. */
