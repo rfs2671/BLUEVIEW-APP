@@ -550,6 +550,13 @@ def test_a_plan_of_a_floor_is_read_whatever_else_is_on_its_sheet(title, floors):
     assert [s["floors"] for s in DU.trade_sheets([page])] == [floors]
 
 
+def test_the_reading_says_of_a_floor_it_cannot_tell_that_it_cannot_tell(monkeypatch):
+    refs = REFS[:1] + [ref("M-101", "FIRST FLOOR HVAC PLAN FROM GRID A TO F", "ME"), ref("M-102", "HVAC PLANS", "ME")]
+    _s, rows = read({"A-101": arch("1"), "M-101": hvac((None, None)), "M-102": hvac((None, None))}, refs, monkeypatch=monkeypatch)
+    why = {r["sheet"]: r["why_none"] for r in rows if not r["lines"]}
+    assert why == {"M-101": DU.UNSURE_FLOOR, "M-102": DU.NO_FLOOR}
+
+
 def test_notes_and_diagrams_are_no_plans_and_the_3d_does_not_say_that_the_set_has_no_mechanical_sheet():
     from lib import plan_model3d_plain as PLAIN, plan_model3d_systems as SYS
     rows, looked = the_set(("M-1", "HVAC NOTES AND SCHEDULES"), ("M-2", "FIRST FLOOR MECHANICAL RISER DIAGRAM"))
