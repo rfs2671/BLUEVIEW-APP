@@ -732,9 +732,13 @@ def _kinds(symbols: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
 
 
 def _crowded(ink: Ink, s: Dict[str, Any]) -> bool:
-    """Another round thing stands right beside it, or two larger ones near it: a valve or a meter in a row of fittings, not a head."""
-    near = [(math.dist((s["x"], s["y"]), (c["x"], c["y"])) / s["r"], c["r"] / s["r"]) for c in ink.pg.rings if not c.get("open") and abs(c["x"] - s["x"]) <= 6 * s["r"] and abs(c["y"] - s["y"]) <= 6 * s["r"]]
-    return any(r >= 0.5 and 0.6 < d <= 3.3 for d, r in near) or sum(r >= 1.2 and 0.6 < d <= 6.0 for d, r in near) > 1
+    """Another round thing stands right beside it, or a larger one on either side of it in one line: a valve or a meter in a row of fittings, not a head."""
+    r = s["r"]
+    near = [((c["x"] - s["x"]) / r, (c["y"] - s["y"]) / r, c["r"] / r) for c in ink.pg.rings if not c.get("open") and abs(c["x"] - s["x"]) <= 6 * r and abs(c["y"] - s["y"]) <= 6 * r]
+    if any(big >= 0.5 and 0.6 < math.hypot(x, y) <= 3.3 for x, y, big in near):
+        return True
+    ways = [_unit((0.0, 0.0), (x, y)) for x, y, big in near if big >= 1.2 and 0.6 < math.hypot(x, y) <= 6.0]
+    return any(a[0] * b[0] + a[1] * b[1] < -0.98 for n, a in enumerate(ways) for b in ways[n + 1:])
 
 
 def _lettered(ink: Ink, s: Dict[str, Any]) -> bool:

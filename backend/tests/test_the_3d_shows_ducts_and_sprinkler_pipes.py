@@ -362,6 +362,10 @@ def test_a_valve_drawn_like_a_head_between_two_larger_ones_is_no_head():
     p.ring(780, 346, 6.0)
     p.ring(820, 346, 6.0)
     assert len(pipes(p)["heads"]) == 4
+    p = sprinklers()                                       # the same two beyond a real head
+    p.ring(680, 200, 6.0)
+    p.ring(720, 200, 6.0)
+    assert len(pipes(p)["heads"]) == 4
 
 
 def test_two_ducts_drawn_as_one_line_each_side_by_side_are_not_the_two_sides_of_one():
