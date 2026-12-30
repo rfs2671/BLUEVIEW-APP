@@ -119,27 +119,27 @@ class WhyATradeIsMissing(unittest.TestCase):
         electric, other = self.why(self.A)
         self.assertIn("in this set", electric)
         self.assertIn("no sprinkler or mechanical plan was found in this set", other)
-        self.assertNotIn("before the app looked", electric + other)
+        self.assertNotIn("before the app looked", "".join(electric + other))
 
     def test_a_set_never_looked_at_and_a_step_that_failed_are_told_apart(self):
         self.assertIn("read before the app looked for them", self.why(self.A, read=False)[1])
         other = self.why(self.A, failed=True)[1]
         self.assertIn("could not", other)
-        self.assertNotIn("before the app looked", other)
+        self.assertNotIn("before the app looked", "".join(other))
 
     def test_an_electrical_sheet_of_the_set_is_named_with_its_reason(self):
         for failed in (False, True):
             electric = self.why(self.A, self.E, failed=failed)[0]
             self.assertIn("E-101", electric)
             self.assertIn("does not read electrical plans yet", electric)
-            self.assertNotIn("No electrical", electric)
+            self.assertNotIn("No electrical", "".join(electric))
 
     def test_a_sheet_that_is_not_sure_is_said_as_such(self):
         for title, more in (("EXISTING SITE PLAN", ()), ("EXISTING RISER DIAGRAM", ()), ("ELEVATOR PLANS", (self.E,))):
             for failed in (False, True):
                 electric = self.why(self.A, {"sheet_number": "ES-101", "sheet_title": title, "page_id": "x"}, *more, failed=failed)[0]
                 self.assertIn("ES-101 may show electric: the app does not read electrical plans yet", electric)
-                self.assertNotIn("in this set", electric)
+                self.assertNotIn("in this set", "".join(electric))
                 self.assertEqual("E-101: the app does not read" in electric, bool(more))
 
     def test_sheets_that_are_surely_none_leave_that_there_is_none(self):

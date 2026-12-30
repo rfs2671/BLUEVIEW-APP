@@ -349,13 +349,13 @@ class AFailedReadIsNeverKept(_Whole):
             return first, (await server._model3d_served(PID))["summary"]
         first, then = asyncio.run(go())
         for t in first["summary"]["tracks"]:
-            self.assertNotIn("No sheet prints a wall height", t["heights_basis"])
+            self.assertNotIn("No sheet prints a wall height", "".join(t["heights_basis"]))
             self.assertIn("could not be read just now", t["heights_basis"])
             self.assertIn("could not read all of the drawings just now", str(t["not_drawn"]))
         self.assertFalse(first["whole"])
         for t in then["tracks"]:
             self.assertIn("as printed (A-300)", t["heights_basis"])
-            self.assertNotIn("just now", str(t))
+            self.assertNotIn("just now", "".join(str(t)))
 
     def test_every_place_that_swallows_a_failed_read_says_so(self):
         """Read off the source, for the branches the made-up project does not reach: from each build, every function it
