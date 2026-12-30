@@ -1818,7 +1818,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     by_people, people_no = LINES.placed_parts(passing, _on_floors, levels=lv["levels"], offset_of=offset_of, slab_ft=slab_over, ppf=base_ppf, sheets=sheet_names, known=known)
     elements += [dict(p, row=row_of.get(p["level"]) or elements[0]["row"]) for p in by_people]
     all_of += [_el_box(e) for e in elements if e["level"] in alone and e["kind"] != "floor_slab"]
-    ground = (min(b[0] for b in all_of), min(b[1] for b in all_of), max(b[2] for b in all_of), max(b[3] for b in all_of))
+    # without a wall or a frame nothing says where the building ends: room labels and a stair do not, and no line is left out for lying beyond them
+    ground = (min(b[0] for b in all_of), min(b[1] for b in all_of), max(b[2] for b in all_of), max(b[3] for b in all_of)) if any(
+        e["kind"] in FRAME.OUTLINE_KINDS for e in elements) else (-math.inf, -math.inf, math.inf, math.inf)
     line_rows = [r for r in stack_rows if r.get("record_type") == "pipe_segments"] + [r for r in line_rows if r.get("record_type") == RECORD_LINES]
     runs, run_feet, no_lines = LINES.line_parts(line_rows, place=place, problem=pair_problem, unsure=not_confirmed, refused=refused, risers=circles, box=ground, ppf=base_ppf,
                                       rid_of=_rid, sheet_of=lambda r: _sheet_of(r) or places.number(_page_of(r)), read_sheet_of=_read_sheet_of, levels_of=_levels_of, note_of=_typical_note)
@@ -1887,7 +1889,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         e["name"], e["extras"] = name, ex
         outs.append(e)
 
-    floors_drawn = sorted({e["level"] for e in outs if e["kind"] in FRAME.OUTLINE_KINDS}, key=_level_key)
+    # (a set whose walls cannot be read still has its floors: whatever stands on one makes it a floor, but a unit on the roof makes no storey of the roof)
+    floors_drawn = sorted({e["level"] for e in outs if e["kind"] in FRAME.OUTLINE_KINDS or not LINES.HIGH.is_roof(e["level"])}, key=_level_key)
     slabs = LINES.slabs_over(passing, floors_drawn, levels=lv["levels"], known=known)
     counts: Dict[str, int] = defaultdict(int)
     for e in outs:

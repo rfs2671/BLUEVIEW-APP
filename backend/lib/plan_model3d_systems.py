@@ -1029,7 +1029,8 @@ def none_passes(d: dict) -> Dict[str, str]:
         if not (d.get("frame") or {}).get("a_page_id"):
             out[kind] = "no architect's plan of the floor over it could be used"
         elif lost:
-            out[kind] = f"{_and(list(dict.fromkeys(str(n['sheet']) for n in lost if n.get('sheet')))) or 'the drawing'} names some, and where they pass the slab over this floor could not be proven"
+            names = list(dict.fromkeys(str(n["sheet"]) for n in lost if n.get("sheet")))
+            out[kind] = f"{_and(names) or 'the drawing'} name{'' if len(names) > 1 else 's'} some, and where they pass the slab over this floor could not be proven"
         elif used:
             out[kind] = f"{_and(used)} show{'' if len(used) > 1 else 's'} none that passes the slab over this floor"
         elif its:

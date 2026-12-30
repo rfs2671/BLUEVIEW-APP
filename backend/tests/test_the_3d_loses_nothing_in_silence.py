@@ -108,6 +108,18 @@ class AFloorWithoutRisersIsNamed(unittest.TestCase):
         self.assertFalse(any("FLOOR_2" in (x.get("levels") or ()) for x in duct), duct)
         self.assertTrue(any("no sprinkler plan" in x["why"] and x["levels"] == ["FLOOR_1", "FLOOR_2"] for x in no if "sprinkler riser" in (x.get("kinds") or ())), no)
 
+    def test_also_in_a_set_whose_walls_could_not_be_read(self):
+        from test_model3d_says_where_crossings_are_unknown import lines
+        _w, _s, _k, areas = T.rows()
+        stands = [dict(r, independently_confirmed=True) for r in T.REGS]
+        none = {"duct_riser": "made up reason", "sprinkler_riser": "another made up reason"}
+        rows = [{"record_type": M.RECORD_RISERS, "track": "filed", "floors": [{"floor": f, "page_id": "", "sheet": None, "pipes": [], "ducts": [], "none": none} for f in ("2", "3")]}]
+        m = M.build_track("filed", wall_rows=[], structure_rows=[], stack_rows=[], area_rows=areas, level_record=T.LEVELS, registrations=[dict(r, proven_pt_per_in=1.5) for r in stands],
+                          line_rows=[lines("FLOOR_1", 3), lines("FLOOR_2", 3)], riser_rows=rows)
+        self.assertEqual(m["status"], "ready", m["reason"])
+        said_of = {k: x["levels"] for x in m["not_drawn"] for k in x.get("kinds") or () if x["why"] in none.values()}
+        self.assertEqual({k: v[:2] for k, v in said_of.items()}, {"duct riser": ["FLOOR_1", "FLOOR_2"], "sprinkler riser": ["FLOOR_1", "FLOOR_2"]}, m["not_drawn"])
+
 
 class ABadRowDoesNotStopTheBuilding(unittest.TestCase):
     def test_a_line_or_a_riser_without_a_place_is_left_out_and_said(self):
