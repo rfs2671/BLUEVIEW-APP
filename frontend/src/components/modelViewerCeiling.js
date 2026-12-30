@@ -9,7 +9,16 @@ import { LOOSE, andWords, floorName } from './modelViewerWords';
 import { lengthWords } from '../utils/planTools';
 
 export const CEILING_NOTE = 'If everything hangs as high as it can. Heights are assumed. For the engineer to coordinate.';
-export const ceilingButton = (n) => `Ceiling: ${n} ${n === 1 ? 'place' : 'places'} to coordinate`;
+/** `open` how many floors nobody worked out: they are named beside the places, and "0 places" is never said of them. */
+export const ceilingButton = (n, open = 0) => `Ceiling: ${[n ? `${n} ${n === 1 ? 'place' : 'places'} to coordinate` : '', open ? `${open} ${open === 1 ? 'floor' : 'floors'} not worked out` : ''].filter(Boolean).join(', ')}`;
+/** A sentence that does not name its floor gets the floor's name before it. */
+export const saidOn = (levels, said) => (levels.some((l) => said.toLowerCase().includes(floorName(l).toLowerCase())) ? dot(said) : `${floorsName(levels)}: ${dot(said)}`);
+/** Those floors, one line for each sentence: "3rd and 4th floor: ..." */
+export function notLookedLines(rows) {
+  const by = new Map();
+  for (const r of Array.isArray(rows) ? rows : []) by.set(r.said, [...(by.get(r.said) || []), r.level]);
+  return [...by].map(([said, levels]) => saidOn(levels, said));
+}
 
 const cap1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 const shortSheet = (s) => String(s).trim().replace(/\.00$/, '');

@@ -34,6 +34,8 @@ const src = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
   let threw = false; if (planPicture) try { await planPicture({}, plan, { breath, decode, canvas: () => { throw new Error('no room'); } }); } catch (_e) { threw = true; }
   ok(() => threw && open === 0, 'and one that cannot be read is let go of');
 
+  ok(/leave: \(\) => \{ clear\(\); studio\.dropShadow\(\);/.test(src('modelViewerScene.js')), 'the rehearsal gives its shadow picture back before the building makes its own: never two of them on the card');
+
   // ── a thin line's directions: the same numbers, without a heap of small things ─────────
   const M = load('src/components/modelViewerMerge.js');
   const slow = (pos, nrm) => {

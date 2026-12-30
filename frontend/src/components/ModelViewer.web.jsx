@@ -23,7 +23,7 @@ import { lighterNote } from './modelViewerLook';
 import { stairsSay } from './modelViewerStairWords';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine, overheadLine, beamLine } from './modelViewerGuide';
 import { RUNS, TRADES, crowded, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
-import { CEILING_NOTE, ceilingButton, ceilingList, floorsName, notDrawnShort, placeOnFloor } from './modelViewerCeiling';
+import { CEILING_NOTE, ceilingButton, ceilingList, floorsName, notDrawnShort, notLookedLines, saidOn, placeOnFloor } from './modelViewerCeiling';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { sayWalking } from '../utils/buildingInApp';
@@ -218,7 +218,7 @@ function startView(url, level) {
 }
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, noFall, drops, fileBytes, onRetry, onWalking, active = true }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, noFall, notLooked, alone, drops, fileBytes, onRetry, onWalking, active = true }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
@@ -318,7 +318,8 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   // What is not drawn: a few words, and all of it in the server's own words behind "More".
   const notDrawnNow = notDrawnShort(notDrawn, view.floor);
-  const notDrawnList = notDrawnLines(notDrawnNow.always);
+  const besideHere = (alone || []).filter((a) => view.floor == null || a.level === view.floor).map((a) => a.why);      // floors that stand beside the building, and why
+  const notDrawnList = [...notDrawnLines(notDrawnNow.always), ...new Set(besideHere)];
   const notDrawnMore = notDrawnLines(notDrawnNow.more);
   const places = useMemo(() => ceilingList(ceiling, noFall), [ceiling, noFall]);
   const placeCount = places.reduce((n, f) => n + f.rows.length, 0);
@@ -922,11 +923,15 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
   const lowest = lvl == null ? null : (drops || []).find((d) => d.level === lvl);
-  const ceilingView = ready && placeCount ? (
+  const openFloors = notLooked || [];                                       // nobody worked out what crosses there
+  const openHere = openFloors.find((f) => f.level === lvl);
+  const ceilingView = ready && (placeCount || openFloors.length) ? (
     <View style={styles.gapS}>
-      <PlanButton variant="plain" title={ceilingButton(placeCount)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
+      <PlanButton variant="plain" title={ceilingButton(placeCount, openFloors.length)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
                   icon={(c) => (ceilOpen ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
-      {ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {openHere && !ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{saidOn([lvl], openHere.said)}</Text> : null}
+      {ceilOpen && placeCount ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {ceilOpen ? notLookedLines(openFloors).map((line) => <Text key={line} style={[styles.small, { color: colors.text.primary }]}>{line}</Text>) : null}
       {ceilOpen && lowest ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`${floorName(lvl)}: ${lowest.said}`}</Text> : null}
       {ceilOpen ? <View style={wide ? styles.placesBox : styles.gapS}>{places.map((f) => (
         <View key={f.level} style={styles.places}>
