@@ -741,6 +741,10 @@ def _exact_why(lns) -> str:
 _ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 
 
+#: printed tags that are in no number: which sheet has them, and why not (lib.plan_printed_count)
+_PRINTED_TOO = re.compile(r"at least this many: (sheet \S+ prints \d+ (?:more )?\S+ tags?\b.*)")
+
+
 def _at_least_why(lns) -> str:
     """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
     rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
@@ -750,6 +754,10 @@ def _at_least_why(lns) -> str:
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}"
+    # the building's line, which is last, names every sheet; a floor's its own
+    printed = [m.group(1) for c in checks[::-1] for m in [_PRINTED_TOO.search(c)] if m]
+    if printed:
+        return f"At least this many - {printed[0]}"
     several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")
     blind = next((m.group(1) for c in (checks[::-1] if several else checks) for m in [re.search(r"at least this many: (the app could not check for tags it missed on [^;(]+)", c)] if m), "")
     if blind:
@@ -1578,6 +1586,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             # (a floor that counts none of it and left some out has no number, and is not an empty box)
             none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
+            short = tuple(f for f in floors if any(floor_key(ln.level) == f and _PRINTED_TOO.search(str(getattr(ln, "check", "") or "")) for ln in lns
+                                                   if getattr(ln, "minimum", False) and ln.scope == "Floor"))
+            if short:
+                more["least_floors"] = short
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
                              tuple((f, _r(v)) for f, v in floors.items() if f not in none), minimum=mn, caveat=cav, not_counted=none,
                              minimum_why=_at_least_why(lns) if mn else "", **by, **more))

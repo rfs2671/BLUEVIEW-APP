@@ -3,7 +3,7 @@
 Made-up drawings and rows only: a mechanical sheet with a few WH-1 tags, a plumbing plan with sink tags.
 
   a tag the picture reader missed is taken from the file's own text, once, only where it stands alone and can be seen
-  "does every one have a ring?" is asked for each plan of a mark whose number is not the schedule's
+  "does every one have a ring?" is asked once for a kind of thing whose number is not the schedule's: one plan, then the others together
   yes = that plan's number, beside the schedule's, which stays listed; no = places put on or taken off, and asked again
   through the real app: who may, what is stale, what is refused, two drawing sets, another project
 Run alone: python -m pytest tests/test_count_questions.py
@@ -97,13 +97,28 @@ def world(qty="7", tracks=("filed",), spots=SPOTS, owner_file=None):
 
 
 def model(recs, plumbing=()):
-    return nq.questions(nq.equipment_items(recs, {}) + nq.plumbing_items(plumbing, {}), PID)
+    return nq.questions(nq.equipment_items(recs, {}) + nq.plumbing_items(plumbing, {}), PID, nq.equipment_kin(recs) + nq.plumbing_kin(plumbing))
 
 
-def said(m, answers, unit, answer, points=(), name="Dana"):
+def said(m, answers, unit, answer, points=(), name="Dana", **kw):
     """`answers` with one more answer in it, as the route stores it"""
-    a = nq.make_answer(PID, CO, unit, answers, answer, points=points, user_id="u1", name=name, role="admin", now=NOW)
+    a = nq.make_answer(PID, CO, unit, answers, answer, points=points, user_id="u1", name=name, role="admin", now=NOW, **kw)
     return {**answers, unit["id"]: {**a, "rev": nq.rev_of(unit, answers) + 1}}
+
+
+def all_yes(m, answers=None):
+    """a Yes to each look of every question: one plan, then the others together"""
+    a = dict(answers or {})
+    for u in m["units"]:
+        for _look in range(2):
+            if nq.state(u, a)[0] != "yes":
+                a = said(m, a, u, "yes")
+        assert nq.state(u, a) == ("yes", False)
+    return a
+
+
+def plans(m):
+    return [p for u in m["units"] for p in u["pages"]]
 
 
 def plain(tk):
@@ -370,8 +385,8 @@ class AProvenCountIsNotAsked(unittest.TestCase):
     def test_one_place_that_is_not_proven_and_a_reading_from_before_are_asked_as_now(self):
         recs = printed_world()
         next(r for r in recs if r.get("label") == "WH-1")["payload"].pop("tag_printed")
-        self.assertEqual(len(self.out(recs)[0]["units"]), 2)
-        self.assertEqual(len(self.out(world())[0]["units"]), 2)
+        for m in (self.out(recs)[0], self.out(world())[0]):
+            self.assertEqual((len(m["units"]), len(plans(m))), (1, 2))
 
     def _with(self, **change):
         recs = printed_world()
@@ -420,9 +435,9 @@ class AProvenCountIsNotAsked(unittest.TestCase):
 
 
 class WhatIsAsked(unittest.TestCase):
-    def test_a_mark_whose_number_is_not_the_schedules_is_asked_plan_by_plan_and_an_agreeing_one_is_not(self):
+    def test_a_mark_whose_number_is_not_the_schedules_is_one_question_and_an_agreeing_one_is_none(self):
         m = model(world("7"))
-        self.assertEqual([(u["sheet_number"], len(u["boxes"]), u["mark"]) for u in m["units"]], [("M-100.00", 3, "WH-1"), ("M-105.00", 2, "WH-1")])
+        self.assertEqual(([u["marks"] for u in m["units"]], [(p["sheet_number"], len(p["places"])) for p in plans(m)]), ([["WH-1"]], [("M-100.00", 3), ("M-105.00", 2)]))
         q = nq.person_question(m["units"][0], {}, 1, 2)
         self.assertEqual(q["question"], "Does every WH-1 on this plan have a ring?")
         self.assertEqual(list(q["buttons"]), ["yes", "no", "not_sure"])
@@ -431,9 +446,10 @@ class WhatIsAsked(unittest.TestCase):
 
     def test_the_same_page_in_two_sets_is_one_look_and_another_file_is_another(self):
         shared = model(world("7", ("filed", "post_co")))
-        self.assertEqual([sorted(u["tracks"]) for u in shared["units"]], [["filed", "post_co"]] * 2)
+        self.assertEqual([sorted(p["tracks"]) for p in plans(shared)], [["filed", "post_co"]] * 2)
         apart = model(world("7", ("filed", "post_co"), owner_file="f-new"))
-        self.assertEqual(sorted((u["tracks"][0], u["sheet_number"]) for u in apart["units"]),
+        self.assertEqual(len(apart["units"]), 1)
+        self.assertEqual(sorted((p["tracks"][0], p["sheet_number"]) for p in plans(apart)),
                          [("filed", "M-100.00"), ("filed", "M-105.00"), ("post_co", "M-100.00"), ("post_co", "M-105.00")])
 
     def _items(self, sizes):
@@ -442,20 +458,19 @@ class WhatIsAsked(unittest.TestCase):
                  "pages": [{"file_id": "f", "file_hash": "h", "page_number": i + 1, "sheet_number": f"M-{i}", "levels": [f"Floor {i + 1}"],
                             "boxes": [[10 * k, 5, 10 * k + 4, 9] for k in range(n)]} for i, n in enumerate(ns)]} for mark, ns in sizes.items()]
 
-    def test_at_most_six_a_set_the_largest_marks_first_whole_marks_only(self):
-        m = nq.questions(self._items({"A-1": [9, 9, 9, 9], "B-1": [5, 5, 5], "C-1": [2, 2], "D-1": [1]}), PID)
-        got = {}
-        for u in m["units"]:
-            got[u["mark"]] = got.get(u["mark"], 0) + 1
-        self.assertEqual(got, {"A-1": 4, "C-1": 2})
+    def test_at_most_six_kinds_the_largest_first_and_two_sizes_are_one_kind(self):
+        m = nq.questions(self._items({"A-1": [9, 9, 9, 9], "A-2": [1], "B-1": [5, 5, 5], "C-1": [4, 4], "D-1": [7], "E-1": [6], "F-1": [5], "G-1": [1], "H-1": [2]}), PID)
+        self.assertEqual([u["kind"] for u in m["units"]], ["A", "B", "C", "D", "E", "F"])
         why = {i["mark"]: i.get("why_not") for i in m["items"]}
-        self.assertIn("6 plans at most", why["B-1"])
-        self.assertIn("6 plans at most", why["D-1"])
-        self.assertIsNone(why["A-1"])
+        self.assertIn("6 kinds of things at most", why["G-1"])
+        self.assertIn("6 kinds of things at most", why["H-1"])
+        self.assertEqual((why["A-1"], why["A-2"]), (None, None))
+        self.assertTrue(nq.is_own(why["G-1"]))
 
-    def test_a_mark_on_more_plans_than_that_is_asked_on_its_fullest_ones(self):
-        m = nq.questions(self._items({"A-1": [1, 2, 3, 4, 5, 6, 7, 8]}), PID)
-        self.assertEqual(sorted(len(u["boxes"]) for u in m["units"]), [3, 4, 5, 6, 7, 8])
+    def test_a_kind_on_very_many_plans_is_asked_on_its_fullest_ones(self):
+        m = nq.questions(self._items({"A-1": list(range(1, 16))}), PID)
+        self.assertEqual(sorted(len(p["places"]) for p in plans(m)), list(range(4, 16)))
+        self.assertIn("12 plans of one kind at most", m["items"][0]["why_not"])
 
     def test_marks_whose_own_tags_are_in_doubt_come_first_then_the_schedules_then_the_unconfirmed(self):
         page = lambda i: {"file_id": "f", "file_hash": "h", "page_number": i, "sheet_number": str(i), "boxes": [[0, 0, 1, 1]], "levels": [f"Floor {i}"]}  # noqa: E731
@@ -463,7 +478,7 @@ class WhatIsAsked(unittest.TestCase):
                                                      "says": None, "against": against, "pages": [page(i) for i in at]}
         got = nq.questions([one("BIG", nq.PLUMBING, "", 90, [1]), one("EQ", nq.EQUIPMENT, "the schedule says 9", 80, [2]),
                             one("KS", nq.PLUMBING, "18 kitchens", 5, range(3, 7)), one("AD", nq.PLUMBING, "", 2, [9])], PID)
-        self.assertEqual([u["mark"] for u in got["units"]], ["KS"] * 4 + ["EQ", "BIG"])
+        self.assertEqual([(u["kind"], len(u["pages"])) for u in got["units"]], [("KS", 4), ("EQ", 1), ("BIG", 1), ("AD", 1)])
 
     def test_a_page_that_is_not_a_current_drawing_is_not_asked_about(self):
         items = nq.equipment_items(world("7"), {})
@@ -480,9 +495,8 @@ class EachFloorOnce(unittest.TestCase):
     def go(self, titles, spots, qty="3", say=("yes", "yes")):
         with patch.dict(TITLES, {"100": titles[0], "105": titles[1]}):
             recs = world(qty, spots={"100": spots[0], "105": spots[1]})
-        m, a = model(recs), {}
-        for u, s in zip(m["units"], say):
-            a = said(m, a, u, s)
+        m = model(recs)
+        a = all_yes(m) if say else {}
         return m, nq.apply(X.build(copy.deepcopy(recs), [], {}), m, a), a
 
     def lines(self, tk):
@@ -492,7 +506,7 @@ class EachFloorOnce(unittest.TestCase):
         three = SPOTS["100"]
         for other in (three, [(x + 90, y + 30) for x, y in three]):                              # the plan stands elsewhere on its sheet
             m, tk, _a = self.go((self.DUCT, self.PIPE), (three, other), qty="4")
-            self.assertEqual([u["sheet_number"] for u in m["units"]], ["M-100.00"])
+            self.assertEqual([p["sheet_number"] for p in plans(m)], ["M-100.00"])
             self.assertIn("The same floor is also on sheet M-105.00: it is counted once, from this sheet.", nq.person_question(m["units"][0], {})["help"])
             self.assertEqual([q for _l, q in self.lines(tk)], [3.0])
             self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"],
@@ -506,10 +520,11 @@ class EachFloorOnce(unittest.TestCase):
         for qty in ("9", str(len(two["105"]))):
             recs = world(qty, spots=two)
             m, a = model(recs), {}
-            first, second = m["units"]
-            a = said(m, a, first, "no", points=[nq._centre(b) for b in first["boxes"]])
-            self.assertEqual(nq.ring_count(first, a), 0)
-            a = said(m, said(m, a, first, "yes"), second, "yes")
+            (u,) = m["units"]
+            first, second = u["pages"]
+            a = said(m, a, u, "no", points=[nq._centre(x["box"]) for x in first["places"]])
+            self.assertEqual(nq.ring_count(u, a), 0)
+            a = all_yes(m, a)
             tk = X.build(copy.deepcopy(recs), [], {})
             head = next(ln for ln in tk.refused if ln.tag == "WH-1" and ln.scope == "Building")
             old = X.Line(head.trade, head.item, "WH-1", X.FLOOR, first["levels"][0], 3.0, "ea", head.set_label, "M-100.00", "", "", "")
@@ -589,7 +604,7 @@ class EachFloorOnce(unittest.TestCase):
 
     def refused(self, titles, spots, said_in):
         m, tk, _a = self.go(titles, spots, qty="9")
-        self.assertEqual([u["sheet_number"] for u in m["units"] if "FIRST" in str(u["sheet_title"])], [])
+        self.assertEqual([p["sheet_number"] for p in plans(m) if "FIRST" in str(p["sheet_title"])], [])
         self.assertEqual([ln for ln in tk.lines if ln.tag == "WH-1" and "a person" in ln.check], [])
         (why,) = [ln.reason for ln in tk.refused if ln.tag == "WH-1"]
         self.assertIn(said_in, why)
@@ -613,22 +628,20 @@ class EachFloorOnce(unittest.TestCase):
         it = {"source": nq.EQUIPMENT, "track": "filed", "set_label": "S", "trade": "Equipment", "item": FAM, "mark": "WH-1", "noun": "WH-1", "found": 2, "says": 2,
               "base": "b", "against": "the schedule says 2", "scope": "building", "pages": [p(1, ["Floor 1"]), p(2, ["MECHANICAL PLAN"], sure=False)]}
         m = nq.questions([it], PID)
-        self.assertEqual([u["sheet_number"] for u in m["units"]], ["M-1"])
+        self.assertEqual([p["sheet_number"] for p in plans(m)], ["M-1"])
         old = X.Line("Equipment", FAM, "WH-1", "Building", "", None, "ea", "S", "", "", "", "", "they disagree")
         tk = nq.apply(X.build([], [], {})._replace(lines=[], refused=[old]), m, said(m, {}, m["units"][0], "yes"))
         self.assertEqual([(ln.level, ln.qty) for ln in tk.lines], [("Floor 1", 1.0)])
         self.assertTrue(any("cannot tell which floor sheet M-2 shows" in ln.reason and not ln.counted for ln in tk.refused), tk.refused)
         typical = nq.questions([{**it, "pages": [p(1, ["Floor 5", "Floor 6"], sheet_title="5TH, 6TH FLOOR DUCT PLAN"), p(2, ["Floor 6", "Floor 7"], sheet_title="6TH, 7TH FLOOR PIPING PLAN")]}], PID)
-        self.assertEqual([u["levels"] for u in typical["units"]], [["Floor 5", "Floor 6"], ["Floor 7"]], "the floor both stand for is counted once")
+        self.assertEqual([p["levels"] for p in plans(typical)], [["Floor 5", "Floor 6"], ["Floor 7"]], "the floor both stand for is counted once")
 
     def test_an_answer_given_before_a_second_sheet_of_the_floor_came_is_not_added_to_it(self):
         three = SPOTS["100"]
         with patch.dict(TITLES, {"100": self.DUCT, "105": "SECOND FLOOR HVAC PLAN"}):
             before = model(world("9", spots={"100": three, "105": three}))
-        a = {}
-        for u in before["units"]:
-            a = said(before, a, u, "yes")
-        self.assertEqual(len(a), 2)
+        a = all_yes(before)
+        self.assertEqual(len(next(iter(a.values()))["pages"]), 2)
         for spots, want in ((three, [3.0]), (three[:2], [])):                                       # the second sheet is read again as the first floor's piping
             with patch.dict(TITLES, {"100": self.DUCT, "105": self.PIPE}):
                 recs = world("9", spots={"100": three, "105": spots})
@@ -653,7 +666,8 @@ class WhatAnAnswerDoes(unittest.TestCase):
     def setUp(self):
         self.recs = world("7")
         self.m = model(self.recs)
-        self.one, self.roof = self.m["units"]
+        (self.u,) = self.m["units"]
+        self.one, self.roof = self.u["pages"]
 
     def tk(self, answers, recs=None, m=None):
         return nq.apply(X.build(recs or self.recs), m or self.m, answers)
@@ -662,13 +676,16 @@ class WhatAnAnswerDoes(unittest.TestCase):
         tk = self.tk({})
         self.assertEqual([l for l in tk.lines if l.tag == "WH-1" and l.scope == X.BUILDING], [])
         what = [n.what for n in plain(tk).not_checked if "WH-1" in n.what]
-        self.assertEqual(what, ["WH-1: we found 5 on the plans but the schedule says 7, so no number is given. Questions about it are open (2 plans)"])
+        self.assertEqual(what, ["WH-1: we found 5 on the plans but the schedule says 7, so no number is given. A question about it is open (2 plans)"])
 
     def test_a_yes_on_every_plan_is_the_number_and_the_schedule_stays_listed(self):
-        a = said(self.m, {}, self.one, "yes")
+        q = nq.person_question(self.u, {})
+        self.assertEqual((q["question"], [p["sheet"] for p in q["plans"]]), ("Does every WH-1 on this plan have a ring?", ["M-100.00"]))
+        a = said(self.m, {}, self.u, "yes")
+        self.assertEqual([p["sheet"] for p in nq.person_question(self.u, a)["plans"]], ["M-105.00"], "then the plans nobody has looked at")
         part = self.tk(a)
         self.assertTrue(any("A person counted 3 on" in l.reason and "A question about it is open" in l.reason for l in part.refused), part.refused)
-        tk = self.tk(said(self.m, a, self.roof, "yes"))
+        tk = self.tk(said(self.m, a, self.u, "yes"))
         p = plain(tk)
         row = next(r for r in p.rows if "WH-1" in r.what)
         self.assertEqual(row.qty, 5)
@@ -680,28 +697,28 @@ class WhatAnAnswerDoes(unittest.TestCase):
         self.assertTrue(any("the schedule says 7" in x["what"] for x in PL.summary(p)["to_check"]), PL.summary(p)["to_check"])
 
     def test_a_no_with_places_moves_the_rings_and_only_a_yes_on_the_new_picture_counts(self):
-        before = nq.geometry_hash(self.one, {})
-        a = said(self.m, {}, self.one, "no", [(700, 400), (212, 204)])                  # one missing, one ring that is not one
-        self.assertEqual(nq.state(self.one, a), (None, False))
-        self.assertNotEqual(nq.geometry_hash(self.one, a), before)
-        self.assertEqual(sorted(r["by"] for r in nq.rings(self.one, a)), ["app", "app", "off", "person"])
-        self.assertEqual(nq.ring_count(self.one, a), 3)
+        before = nq.geometry_hash(self.u, {})
+        a = said(self.m, {}, self.u, "no", [(700, 400), (212, 204)])                    # one missing, one ring that is not one
+        self.assertEqual(nq.state(self.u, a), (None, False))
+        self.assertNotEqual(nq.geometry_hash(self.u, a), before)
+        self.assertEqual(sorted(r["by"] for r in nq.rings(self.u, a)), ["app", "app", "off", "person"])
+        self.assertEqual(nq.ring_count(self.u, a), 3)
         self.assertEqual([l for l in self.tk(a).lines if l.tag == "WH-1" and "a person" in l.check], [])
-        a = said(self.m, a, self.one, "no", [(212, 204)])                                 # tapped again: it goes back on
-        self.assertEqual(nq.ring_count(self.one, a), 4)
-        a = said(self.m, a, self.one, "yes")
-        a = said(self.m, a, self.roof, "yes")
+        a = said(self.m, a, self.u, "no", [(212, 204)])                                   # tapped again: it goes back on
+        self.assertEqual(nq.ring_count(self.u, a), 4)
+        a = all_yes(self.m, a)
         self.assertEqual(sum(l.qty for l in self.tk(a).lines if l.tag == "WH-1" and l.scope == X.FLOOR), 6)
 
     def test_a_number_that_becomes_the_schedules_is_no_disagreement_any_more(self):
-        a = said(self.m, {}, self.one, "no", [(700, 400), (700, 600)])
-        a = said(self.m, said(self.m, a, self.one, "yes"), self.roof, "yes")
+        a = all_yes(self.m, said(self.m, {}, self.u, "no", [(700, 400), (700, 600)]))
         tk = self.tk(a)
         self.assertEqual([l for l in tk.refused if l.tag == "WH-1"], [])
         self.assertEqual(next(r for r in plain(tk).rows if "WH-1" in r.what).qty, 7)
 
     def test_a_no_with_no_place_and_a_not_sure_give_no_number(self):
-        a = said(self.m, said(self.m, {}, self.one, "no"), self.roof, "not_sure")
+        a = said(self.m, {}, self.u, "no")
+        self.assertEqual(nq.state(self.u, a)[0], "no")
+        self.assertEqual(nq.state(self.u, said(self.m, {}, self.u, "not_sure"))[0], "not_sure")
         tk = self.tk(a)
         (l,) = [l for l in tk.refused if l.tag == "WH-1"]
         self.assertIn("A person said that not every one is counted on 1 plan", l.reason)
@@ -709,21 +726,20 @@ class WhatAnAnswerDoes(unittest.TestCase):
         self.assertEqual([x for x in tk.lines if x.tag == "WH-1" and x.scope == X.BUILDING], [])
 
     def test_an_answer_about_places_that_changed_is_asked_again_and_not_used(self):
-        a = said(self.m, said(self.m, {}, self.one, "yes"), self.roof, "yes")
+        a = all_yes(self.m)
         moved = world("7", spots={"100": SPOTS["100"][:2] + [(260, 520)], "105": SPOTS["105"]})
         m = model(moved)
         self.assertEqual([u["id"] for u in m["units"]], [u["id"] for u in self.m["units"]])
-        self.assertEqual([nq.state(u, a) for u in m["units"]], [(None, True), ("yes", False)])
-        self.assertIn("The drawings changed since this was answered", nq.person_question(m["units"][0], a)["help"])
+        (u,) = m["units"]
+        self.assertEqual((nq.state(u, a), [p["sheet_number"] for p in nq.shown(u, a)]), ((None, True), ["M-100.00"]), "only the plan that changed")
+        self.assertIn("The drawings changed since this was answered", nq.person_question(u, a)["help"])
         self.assertTrue(any("A question about it is open" in l.reason for l in self.tk(a, moved, m).refused))
 
     def test_a_yes_for_one_file_says_nothing_about_the_other_sets_file(self):
         recs = world("7", ("filed", "post_co"), owner_file="f-new")
-        m = model(recs)
-        a = {}
-        for u in m["units"]:
-            if u["tracks"] == ["filed"]:
-                a = said(m, a, u, "yes")
+        only = model([r for r in recs if (r.get("payload") or {}).get("track", r.get("track")) == "filed"])
+        a, m = all_yes(only), model(recs)
+        self.assertEqual({t for p in nq.shown(m["units"][0], a) for t in p["tracks"]}, {"post_co"})
         tk = self.tk(a, recs, m)
         self.assertEqual({l.set_label for l in tk.lines if "a person" in l.check}, {"the filed set"})
         self.assertTrue(any(l.set_label == T.LABEL and not l.counted and "open" in l.reason for l in tk.refused))
@@ -734,8 +750,8 @@ class WhatAnAnswerDoes(unittest.TestCase):
     def test_the_picture_numbers_every_ring_and_shows_the_whole_plan(self):
         page = open_made(1)
         try:
-            a = said(self.m, {}, self.one, "no", [(700, 400), (212, 204)])
-            png, w, h, clip = nq.render(page, self.one, a, width_px=1200)
+            a = said(self.m, {}, self.u, "no", [(700, 400), (212, 204)])
+            png, w, h, clip = nq.render(page, self.u, a, width_px=1200)
         finally:
             page.close()
         self.assertTrue(png.startswith(b"\x89PNG") and w >= 1100)
@@ -760,14 +776,12 @@ class Plumbing(unittest.TestCase):
     def test_a_mark_nothing_confirms_is_asked_and_a_yes_counts_each_floor_of_a_typical_plan(self):
         rows = self.rows()
         m = nq.questions(nq.plumbing_items(rows, {}), PID)
-        self.assertEqual([(u["mark"], u["sheet_number"], len(u["boxes"]), u["levels"]) for u in m["units"]],
-                         [("KS", "P-301.00", 3, ["1st floor"]), ("KS", "P-302.00", 4, ["2nd floor", "3rd floor"])])
-        q = nq.person_question(m["units"][1], {})
+        self.assertEqual([(u["kind"], p["sheet_number"], len(p["places"]), p["levels"]) for u in m["units"] for p in u["pages"]],
+                         [("KS", "P-302.00", 4, ["2nd floor", "3rd floor"]), ("KS", "P-301.00", 3, ["1st floor"])])
+        q = nq.person_question(m["units"][0], {})
         self.assertEqual(q["question"], "Does every kitchen sink on this plan have a ring?")
         self.assertIn("The drawing writes KS beside them", q["help"])
-        a = {}
-        for u in m["units"]:
-            a = said(m, a, u, "yes")
+        a = all_yes(m)
         tk = nq.apply(X.build([], plumbing_rows=rows), m, a)
         self.assertEqual({(l.level, l.qty) for l in tk.lines if l.tag == "KS"}, {("1st floor", 3.0), ("2nd floor", 4.0), ("3rd floor", 4.0)})
         row = next(r for r in plain(tk).rows if "KS" in r.what)
@@ -853,6 +867,8 @@ ROLES = {"admin": {"role": "admin"}, "pm_assigned": {"role": "pm", "pm_access": 
 
 
 class Harness:
+    read = staticmethod(lambda *_a, **_k: None)              # the closer look at a place: no picture is read here
+
     def __init__(self, recs=None):
         self.db, self.recs = AsyncFakeDB(), recs or world("7")
         for pid, co in ((PROJ, CO), (OTHER, "co-other")):
@@ -889,7 +905,8 @@ class Harness:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://t") as c:
                 return await c.request(method, f"/api/projects/{project}/{path}", headers={"Authorization": f"Bearer {tok}"}, **kw)
         with patch.object(server, "db", self.db), patch.object(server, "_glyph_evidence", glyphs), patch.object(server, "_spot_pdf", pdf), \
-                patch.object(server, "_takeoff_summary_fingerprint", key), patch.object(server, "_spot_current_items", items):
+                patch.object(server, "_takeoff_summary_fingerprint", key), patch.object(server, "_spot_current_items", items), \
+                patch.object(nq, "read_tag", self.read):
             return asyncio.run(go())
 
     def questions(self, who="admin"):
@@ -898,7 +915,8 @@ class Harness:
         return r.json()["questions"]
 
     def answer(self, q, answer, who="admin", **more):
-        body = {"answer": answer, "geometry_hash": q["geometry_hash"], "rev": q["rev"], "evidence_hash": q["evidence_hash"], **more}
+        body = {"answer": answer, "geometry_hash": q["geometry_hash"], "rev": q["rev"], "evidence_hash": q["evidence_hash"],
+                "plans": [p["key"] for p in q["plans"]], **more}
         return self.send(who, "POST", f"column-questions/{q['id']}/answer", json=body)
 
     @property
@@ -911,13 +929,37 @@ class ThroughTheApp(unittest.TestCase):
         for who in ("admin", "pm_assigned", "pm_full"):
             h = Harness()
             qs = h.questions(who)
-            self.assertEqual([(q["kind"], q["number"], q["of"], q["answer"]) for q in qs], [("count_ringed", 1, 2, None), ("count_ringed", 2, 2, None)])
+            self.assertEqual([(q["kind"], q["number"], q["of"], q["answer"]) for q in qs], [("count_ringed", 1, 1, None)])
             pic = h.send(who, "GET", f"column-questions/{qs[0]['id']}/crop")
             self.assertEqual((pic.status_code, pic.json()["geometry_hash"]), (200, qs[0]["geometry_hash"]))
             r = h.answer(qs[0], "yes", who)
             self.assertEqual(r.status_code, 200, r.text[:300])
             self.assertIn(f"answered by {who.title()}", r.json()["provenance"])
-            self.assertEqual([q["answer"] for q in h.questions(who)], ["yes", None])
+            self.assertTrue(r.json()["again"], "the other plans are next")
+            (last,) = h.questions(who)
+            self.assertEqual((last["answer"], [p["sheet"] for p in last["plans"]]), (None, ["M-105.00"]))
+            r = h.answer(last, "yes", who)
+            self.assertEqual((r.status_code, r.json()["again"], [q["answer"] for q in h.questions(who)]), (200, False, ["yes"]))
+
+    def test_a_place_nothing_names_is_read_and_looked_for_on_the_other_plans(self):
+        h = Harness()
+        (q,) = h.questions()
+        seen = []
+
+        def read(page, x, y, marks, near=nq.BESIDE):
+            seen.append((round(x), round(y)))
+            return "WH-1", x, y
+        h.read = read
+        with patch.object(nq, "is_counted", lambda *_a: False):
+            r = h.answer(q, "no", taps=[{"x": 0.9, "y": 0.9}], plan=q["plans"][0]["key"])
+            self.assertEqual((r.status_code, r.json()["again"]), (200, True), r.text[:300])
+            (q,) = h.questions()
+            r = h.answer(q, "yes")
+            self.assertEqual((r.status_code, r.json()["again"]), (200, True), r.text[:300])
+        self.assertEqual(len(set(seen)), 1, "the same place on the other plan")
+        (q,) = h.questions()
+        self.assertEqual([(p["sheet"], p["new"]) for p in q["plans"]], [("M-105.00", 1)])
+        self.assertIn("We found the same miss", q["question"] + q["help"])
 
     def test_a_superintendent_a_cp_a_pending_account_and_another_company_are_refused_everywhere(self):
         h = Harness()
@@ -962,7 +1004,7 @@ class ThroughTheApp(unittest.TestCase):
         self.addCleanup(server._COUNT_MODELS.clear)
         a, b, c = asyncio.run(go())
         self.assertEqual([(x["questions"], x.get("coming")) for x in (a, b)], [([], True)] * 2)
-        self.assertEqual((len(c["questions"]), "coming" in c, len(begun)), (2, False, 1), "built once, for everybody who asked")
+        self.assertEqual((len(c["questions"]), "coming" in c, len(begun)), (1, False, 1), "built once, for everybody who asked")
 
     def test_when_they_cannot_be_built_the_column_questions_come_and_it_says_so(self):
         h = Harness()
@@ -993,10 +1035,11 @@ class ThroughTheApp(unittest.TestCase):
         self.assertEqual(seen, [PID, PID])
 
     def test_the_picture_says_how_wide_its_smallest_ring_is_and_a_finger_beside_a_small_ring_hits_it(self):
-        u = {"id": "cnt_x", "boxes": [[100, 100, 104, 104], [118, 100, 122, 104]], "base_hash": "b"}
+        (u,) = nq.questions([{**WhatIsAsked()._items({"A-1": [2]})[0], "pages": [{"file_id": "f", "file_hash": "h", "page_number": 1, "sheet_number": "M-1", "levels": ["Floor 1"],
+                                                                                  "boxes": [[100, 100, 104, 104], [118, 100, 122, 104]]}]}], PID)["units"]
         self.assertEqual(nq.ring_share(u, {}, 1800.0), 0.01)
-        self.assertEqual(nq.tapped(u, {}, [(102, 113)]), ([[102.0, 113.0]], []))
-        self.assertEqual(nq.tapped(u, {}, [(102, 113)], reach=nq.REACH * 2400), ([], [0]))
+        self.assertEqual(nq.tapped(u, {}, [(102, 113)]), ([{"x": 102.0, "y": 113.0}], []))
+        self.assertEqual(nq.tapped(u, {}, [(102, 113)], reach=nq.REACH * 2400), ([], [[102.0, 102.0]]))
         r = Harness()
         q = r.questions()[0]
         self.assertGreater(r.send("admin", "GET", f"column-questions/{q['id']}/crop").json()["ring"], 0)
@@ -1011,7 +1054,7 @@ class ThroughTheApp(unittest.TestCase):
         self.assertNotEqual(now["geometry_hash"], q["geometry_hash"])
         self.assertEqual(h.answer(q, "yes", "pm_full").status_code, 409)                  # it saw three rings
         self.assertEqual(h.answer(now, "yes").status_code, 200)
-        self.assertEqual((len(h.stored), h.stored[0]["answer"], len(h.stored[0]["added"])), (1, "yes", 1))
+        self.assertEqual((len(h.stored), h.stored[0]["answer"], len(h.stored[0]["pages"][0]["points"])), (1, "yes", 1))
 
     def test_an_answer_can_be_changed_and_taken_back(self):
         h = Harness()
@@ -1041,10 +1084,19 @@ class ThroughTheApp(unittest.TestCase):
 
     def test_two_sets_with_their_own_files_are_answered_apart(self):
         h = Harness(world("7", ("filed", "post_co"), owner_file="f-new"))
-        qs = h.questions()
-        self.assertEqual(len(qs), 4)
-        h.answer(qs[0], "yes")
-        self.assertEqual([q["answer"] for q in h.questions()], ["yes", None, None, None])
+        (q,) = h.questions()
+        h.answer(q, "yes")
+        (q,) = h.questions()
+        self.assertEqual((q["answer"], len(q["plans"])), (None, 3))
+        self.assertTrue(any(T.LABEL in p["name"] for p in q["plans"]), "each plan says whose set it is of")
+        self.assertEqual(h.answer(q, "yes", plans=[p["key"] for p in q["plans"]][:2]).status_code, 409, "one of the plans was not up")
+        old = h.answer(q, "yes", plans=None)
+        self.assertEqual(old.status_code, 409, "an old screen")
+        self.assertIn("Your answer was not saved. Close the app and open it again", old.json()["detail"]["message"], "words an installed app shows as they are")
+        self.assertEqual(h.send("admin", "GET", f"column-questions/{q['id']}/crop", params={"plan": q["plans"][2]["key"]}).status_code, 200)
+        self.assertEqual(h.send("admin", "GET", f"column-questions/{q['id']}/crop", params={"plan": "x"}).status_code, 404)
+        self.assertEqual(h.answer(q, "yes").status_code, 200)
+        self.assertEqual([q["answer"] for q in h.questions()], ["yes"])
 
     def test_a_bad_answer_is_refused(self):
         h = Harness()

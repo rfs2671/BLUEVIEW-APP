@@ -556,9 +556,16 @@ MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule prints no readable 
                            "cannot be checked")
 
 
+#: a mark of a schedule's letters that the schedule itself does not have
+NOT_LISTED = "no schedule lists it"
+
+
 def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
     """WHY a symbol count the schedule does not confirm is still said to be a minimum: nothing was recorded
     unread on it, so the reason is the missing number to check against, never "a tag could not be read"."""
+    short = (getattr(fam, "short", None) or {}).get(tag)
+    if short:                                   # a tag of it is printed and is not in the count (lib.plan_printed_count)
+        return f"at least this many: {short['why']}"
     if S._qty_check(fam, [tag], 0)[0] != "unreadable":
         return MECH_MINIMUM_CHECK
     cell = str((fam.qty or {}).get(tag) or "")
@@ -566,7 +573,21 @@ def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
 
 
 def _mech_minimum(rows: Sequence[Dict[str, Any]], fam: S.GlyphFamily, tag: str, n: int) -> bool:
-    return bool(n) and bool(_mech_count_note(rows)) and S._qty_check(fam, [tag], n)[0] != "agrees"
+    short = (getattr(fam, "short", None) or {}).get(tag)
+    if n and short and short["floor"]:          # a floor's own sheet is not in the set: the schedule's number is no proof of this one
+        return True
+    return bool(n) and (bool(_mech_count_note(rows)) or bool(short)) and S._qty_check(fam, [tag], n)[0] != "agrees"
+
+
+def short_on(fam: S.GlyphFamily, tag: str, rows: Sequence[Dict[str, Any]]) -> str:
+    """which printed tags of the mark are not in the number of the floor these rows are on, "" for none: its own sheet's, those of
+    another sheet of that floor, and those of a sheet whose floor nobody knows"""
+    from lib import plan_floor_once as FO
+    short = (getattr(fam, "short", None) or {}).get(tag)
+    if not short or not short["floor"] and S._qty_check(fam, [tag], S._resolved_n(fam, [tag]))[0] == "agrees":
+        return ""
+    pages, levels = {str(r.get("page_id")) for r in rows}, {str(x) for r in rows for x in FO._row_levels(r) or ()}
+    return " and ".join(dict.fromkeys(x["why"] for x in short["parts"] if x["everywhere"] or x["page"] in pages or levels & set(x["levels"])))
 
 
 def _mech_count_note(rows: Sequence[Dict[str, Any]]) -> str:
@@ -746,6 +767,9 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 on_k = [r for r in rows_t if S._row_floor(r) == k]
                 n = S._floor_count(book, fam, [tag], k)
                 typ = _typical_of(on_k)
+                # A FLOOR WHOSE OWN TAG WAS LEFT OUT says so on its own line, and no other floor does (lib.plan_printed_count)
+                left_out = short_on(fam, tag, on_k) if n and mech else ""
+                least = dict(minimum=True, minimum_check=f"at least this many: {left_out}") if left_out else {}
                 if typ:
                     # ONE SHEET, EACH OF ITS FLOORS: the same figure on a line per
                     # floor, each sentence about its own floor and bound by the gate
@@ -759,7 +783,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                              check=_join_check(typical_check(typ), _symbol_count_note(on_k) if opening else "",
                                                _person_note(on_k)),
                              sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
-                                                _is_minimum(on_k)) if n else "", why=why)
+                                                bool(least) or _is_minimum(on_k)) if n else "", why=why, **least)
                     continue
                 subject = _floor_subject(book, k)
                 why = None if n and subject else (
@@ -770,7 +794,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                      check=_placement_note(on_k) if mech else _join_check(
                          _symbol_count_note(on_k) if opening else "", _person_note(on_k)),
                      sentence=_sentence(subject, n, _thing(fam, tag, n, opening), phrase,
-                                        _is_minimum(on_k)) if n else "", why=why)
+                                        bool(least) or _is_minimum(on_k)) if n else "", why=why, **least)
             # A PAGE WHOSE SHEET NUMBER GIVES NO FLOOR (a page a person said to count): its tags are in the building's
             # number, so they are on a floor line too, under the floor its own title names
             nowhere: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
@@ -788,15 +812,21 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                                         "", said, f"{len(on)} on {level}", minimum=_is_minimum(on)))
             n = S._building_count(book, fam, [tag])
             located = S._resolved_n(fam, [tag])
+            also = (getattr(fam, "short", None) or {}).get(tag) if mech else None
             if not n and not located and not fam.qty.get(tag) and not fam.why \
                     and not S._building_refused(book, fam):
+                if also:
+                    ctx.refused.append(_printed_too(fam, name, tag, trade, set_label, also))
                 continue                # a schedule type nothing names: no line at all
-            why = None if n else _building_why(book, fam, [tag], located)
+            why = None if n else _building_why(book, fam, [tag], located) + (f". {_first_up(also['why'])}" if also else "")
+            # a mark the plans print and the schedule does not list (lib.plan_printed_count): its own row, and it says so
+            how = {(r.get("payload") or {}).get("unlisted") for r in rows_t}
+            unlisted = how.pop() if len(how) == 1 else None
             _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                  scope=BUILDING, level="", n=n, unit="ea", set_label=label_of(rows_t),
                  rows=rows_t,
                  check="; ".join(x for x in (
-                     _check_text(fam, [tag], located, ctx.readings.get(name)) if located else "",
+                     (NOT_LISTED if unlisted is True else f"the schedule has it only as {unlisted}" if unlisted else _check_text(fam, [tag], located, ctx.readings.get(name))) if located else "",
                      _symbol_count_note(rows_t) if opening and n else "",
                      _mech_count_note(rows_t) if n else "",
                      _building_typical_note(rows_t), _person_note(rows_t)) if x),
@@ -804,6 +834,27 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                                     _is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n)) if n else "",
                  why=why, minimum=(bool(n) and (_is_minimum(rows_t, True) or _mech_minimum(rows_t, fam, tag, n))),
                  minimum_check=_mech_minimum_check(fam, tag))
+            if n and also and not _mech_minimum(rows_t, fam, tag, n):
+                # the schedule says the same number, which stands, and more tags are printed than are in it
+                ctx.refused.append(_printed_too(fam, name, tag, trade, label_of(rows_t), also))
+            if n and unlisted is True:
+                ctx.refused.append(Line(trade, name, tag, BUILDING, "", None, "ea", label_of(rows_t), "", "", "", "", (
+                    f"{tag}: the plans show {n}, but no schedule lists it. Ask the engineer what it is"), counted=True))
+        for tag, also in sorted((getattr(fam, "short", None) or {}).items()) if mech else ():
+            if tag not in fam.tags:             # printed, listed in no schedule, and nowhere counted
+                ctx.refused.append(_printed_too(fam, name, tag, trade, set_label, also))
+
+
+def _first_up(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def _printed_too(fam: S.GlyphFamily, item: str, tag: str, trade: str, set_label: str, also: Dict[str, Any]) -> Line:
+    """one short line that names the printed tags of a mark that are not counted, where no number of it says so; `counted`: whether the
+    others of it are in a number"""
+    here = bool(S._resolved_n(fam, [tag]))
+    return Line(trade, item, tag, BUILDING, "", None, "ea", set_label, "", "", "", "",
+                f"{f'{tag}: ' if here else ''}{also['why']}{'' if tag in fam.tags else '. ' + _first_up(NOT_LISTED)}", counted=here)
 
 
 def _building_typical_note(rows: Sequence[Dict[str, Any]]) -> str:
