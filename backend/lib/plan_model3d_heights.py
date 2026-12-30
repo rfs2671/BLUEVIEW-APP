@@ -755,7 +755,7 @@ def layers(runs: Sequence[Dict[str, Any]], *, top: float, bottom: float, roof: b
         down = at[group(r["kind"], r["system"])] + r["high"] / 2.0
         z = bottom + down if roof else top - down
         low = not roof and z - r["high"] / 2.0 < bottom + HEADROOM_FT - 1e-6
-        out.append({"lines": [[(x, y, z) for x, y in p] for p in r["lines"]], "said": (HEIGHT_ROOF if roof else HEIGHT) + why + (LOW if low else ""), "pitch": None, "stopped": None, "through": [], "layers": True})
+        out.append({"lines": [[(x, y, z) for x, y in p] for p in r["lines"]], "said": (HEIGHT_ROOF if roof else HEIGHT) + why + (LOW if low else ""), "pitch": None, "stopped": None, "through": [], "layers": why})
     return out
 
 
@@ -845,7 +845,8 @@ def _boxes_meet(a, b, near: float) -> bool:
 
 def crossings(runs: Sequence[Dict[str, Any]], hung: Sequence[Dict[str, Any]], top: float, touch: float = 0.12) -> List[Dict[str, Any]]:
     """The places where a duct and a drain, or two ducts, cover the same ground, as wide as they are, and are not one there: [{"a", "b": numbers of the two runs, the
-    lower one last, "at": (x, y), "drop": feet from `top` down to the lowest edge of the two there}], the deepest first; none on a floor whose lines are drawn in layers. Two that run into one another at one place
+    lower one last, "at": (x, y), "drop": feet from `top` down to the lowest edge of the two there}], the deepest first; none on a floor whose lines are drawn in layers, for they
+    were not worked out there (`not_crossed` says so). Two that run into one another at one place
     and cross at another have that other place in the list."""
     if any(g.get("layers") for g in hung):
         return []
@@ -865,6 +866,12 @@ def crossings(runs: Sequence[Dict[str, Any]], hung: Sequence[Dict[str, Any]], to
         for p in hung[n]["lines"]:
             way.line(p, runs[n]["wide"] / 2.0, runs[n]["high"] / 2.0)
     return sorted(out, key=lambda c: -c["drop"])
+
+
+def not_crossed(hung: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """Why the crossings of a floor were not worked out, or None where they were: an empty list of them must never read as "nothing crosses"."""
+    why = next((g["layers"] for g in hung if g.get("layers")), None)
+    return None if why is None else "the app could not work out the heights of its lines" if why == BROKEN else "too many lines"
 
 
 class _Joints:

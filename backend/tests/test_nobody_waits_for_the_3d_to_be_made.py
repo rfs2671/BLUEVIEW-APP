@@ -334,6 +334,50 @@ class TheRisersOfTheSleeveDrawing(_Fresh):
             self.assertEqual(order[:2], ["risers", "building"])
         asyncio.run(go())
 
+    def _two_versions(self, rest_s, openings):
+        """Two versions of the app side by side, opened by turns, while the risers cannot be taken out: (rows written, {version: the marks its building was kept against, in order})."""
+        from lib import plan_model3d as M3, plan_model3d_systems as SY, plan_sleeve_store as SL
+        wrote, marks = [], {"one": [], "two": []}
+
+        async def go():
+            await self.seed()
+            await self.db[SL.COLLECTION].insert_one({"project_id": PID, "record_type": SL.R_INPUT, "track": "filed", "data": b"broken", "created_at": "2026-12-20T10:00:00"})
+            for _ in range(openings):
+                for sha in marks:
+                    with patch.object(server, "_code_sha", lambda sha=sha: sha), patch.object(SY, "RISERS_REST_S", rest_s):
+                        wrote.append(await server._model3d_make_risers(PID))
+                        of = await server._model3d_fingerprint(PID)
+                        if marks[sha][-1:] != [of]:
+                            marks[sha].append(of)
+            rows = await self.db[M3.COLLECTION].find({"project_id": PID, "record_type": M3.RECORD_RISERS}).to_list(9)
+            self.assertEqual(len(rows), 1)
+            for sha in marks:
+                with patch.object(server, "_code_sha", lambda sha=sha: sha):
+                    self.why = (await server._model3d_risers(PID))[1]["filed"]
+        asyncio.run(go())
+        return sum(wrote), marks
+
+    def test_that_fail_are_not_tried_without_end_by_two_versions_of_the_app(self):
+        n, marks = self._two_versions(300, 12)                      # nobody's rest is over: one try each
+        self.assertEqual(n, 2)
+        self.assertEqual({k: len(v) for k, v in marks.items()}, {"one": 1, "two": 1})
+
+    def test_that_fail_every_time_are_given_up_by_each_version_for_itself(self):
+        from lib import plan_model3d_systems as SY
+        n, marks = self._two_versions(0, 12)
+        self.assertEqual(n, 2 * SY.RISERS_TRIES)
+        self.assertEqual({k: len(v) for k, v in marks.items()}, {"one": 2, "two": 2})        # "tries again by itself", then "tried several times"
+        self.assertEqual(self.why, SY.RISERS_FAILED)
+
+    def test_a_row_of_an_earlier_version_still_says_how_often_it_tried(self):
+        from datetime import datetime, timezone
+        from lib import plan_model3d_systems as SY
+        now = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        old = {"failed": True, "tries": 3, "release": "one", "created_at": datetime(2026, 12, 29)}
+        self.assertFalse(SY.try_again(old, "one", now))
+        self.assertTrue(SY.try_again(old, "two", now))
+        self.assertEqual(SY.one_more(old, "two", now), [["one", 3, old["created_at"]], ["two", 1, now]])
+
 
 class TheFile(TheFileOnTheWire):
     def test_a_screen_told_of_the_one_from_before_gets_that_very_file(self):
