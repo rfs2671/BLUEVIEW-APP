@@ -604,6 +604,21 @@ class WhatTheDrawingsSay(unittest.TestCase):
         w.db["document_page_index"].docs[:] = pages("77 OAK STREET", 25)                                       # other drawings: asked again
         self.assertIn("77 Oak Street", w.ask("GET", "/plan-address").json()["drawings"])
 
+    def test_the_look_up_says_what_the_drawings_say(self):
+        """The city's list lacks a new building and answers with the one across: the drawings print the address that was typed, and the same screen says so."""
+        w = World()
+        w.db["document_page_index"].docs += [{"_id": f"p{i}", "project_id": w.pid, "superseded_by": None, "raw_text": self.TITLE.format(a="900 EAST 299TH STREET")} for i in range(20)]
+        w.found = {**EAST, "normalized_address": "900 WEST 299 STREET, New York, NY, USA", "nyc_bin": "1000001", "bbl": "1000010001"}
+        got = w.ask("POST", "/address/look-up", json={"address": "900 East 299th Street, Bronx"}).json()
+        self.assertEqual((got["differs"], got["drawings"], got["as_drawings"]), (True, "900 East 299th Street, Bronx", True))
+        got = w.ask("POST", "/address/look-up", json={"address": "900 West 299th Street"}).json()              # the wrong one typed and found: said as well
+        self.assertEqual((got["differs"], got["drawings"], got["as_drawings"]), (False, "900 East 299th Street, Bronx", False))
+        w.found = dict(EAST)
+        self.assertIsNone(w.ask("POST", "/address/look-up", json={"address": "900 East 299 St"}).json()["drawings"])
+        w.project()["drawings_address_same"] = {"drawings": "900 East 299th Street, Bronx"}                    # one building with two addresses
+        w.found = {**EAST, "normalized_address": "900 WEST 299 STREET, New York, NY, USA", "nyc_bin": "1000001", "bbl": "1000010001"}
+        self.assertIsNone(w.ask("POST", "/address/look-up", json={"address": "900 West 299th Street"}).json()["drawings"])
+
 
 if __name__ == "__main__":
     unittest.main()

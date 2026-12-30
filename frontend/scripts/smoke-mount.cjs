@@ -3443,14 +3443,14 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             if (r.request().method() === 'OPTIONS') { await r.fallback(); return; }
             // answered here: a request of this check never leaves the machine
             await r.fulfill({ status: 200, headers: { 'access-control-allow-origin': (await r.request().allHeaders()).origin || '*', 'access-control-allow-credentials': 'true' },
-              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false,
+              json: { typed: mine, address: '9 EAST TEST STREET, Bronx, NY, USA', nyc_bin: '2000001', bbl: '2000010002', known: true, differs: true, same_building: false, drawings: '9 East Test Street, Bronx', as_drawings: false,
                 now: { address: PROJECT.address, nyc_bin: PROJECT.nyc_bin, bbl: '3000010002' } } });
           });
           await page.getByText('Go back', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no "Go back"'));
           await page.getByLabel('Address', { exact: true }).first().fill(mine).catch(() => errors.push('address: the field cannot be typed in again'));
           await page.getByText('Look it up', { exact: true }).last().click({ timeout: 5000 }).catch(() => errors.push('address: no second "Look it up"'));
           await page.waitForTimeout(700);
-          for (const said of ['The city found another address', 'Use the address the city found', `Keep ${mine}`, 'Go back']) {
+          for (const said of ['The city found a different place', 'Use the address the city found', `Keep ${mine}`, 'Look up 9 East Test Street, Bronx', 'Go back']) {
             if (!await page.getByText(said, { exact: true }).last().isVisible().catch(() => false)) errors.push(`address: "${said}" is not shown when the city answers with another place`);
           }
           await shot('another');

@@ -14,6 +14,10 @@ ok(w.rows[1].join() === 'Building number,1000001,2000002' && w.rows[2].join() ==
 ok(/looked up again/.test(w.note) && /kept/.test(w.note) && !w.warn, 'what happens to city records is said');
 const d = A.foundWords({ typed: '9 East Oak', address: '9 WEST OAK STREET', nyc_bin: '1', known: true, differs: true, now });
 ok(/You typed 9 East Oak/.test(d.warn) && !/^Yes/.test(d.button), 'another place than the typed one is a warning');
+const e = A.foundWords({ typed: '9 East Oak', address: '9 WEST OAK STREET', nyc_bin: '1', known: true, differs: true, drawings: '9 East Oak Street, Bronx', as_drawings: true, now });
+ok(d.mineFirst && e.mineFirst && !e.look && /which is a different place/.test(d.warn) && /The drawings say 9 East Oak Street, Bronx\.$/.test(e.warn), 'another place is never the first thing to press, and the drawings are heard');
+const f = A.foundWords({ typed: '9 West Oak', address: '9 WEST OAK STREET', nyc_bin: '1', known: true, differs: false, drawings: '9 East Oak Street, Bronx', as_drawings: false, now });
+ok(!f.mineFirst && f.look === '9 East Oak Street, Bronx' && f.warn === 'The drawings say 9 East Oak Street, Bronx.' && !w.look && !w.mineFirst, 'the drawings are looked up with one press');
 const two = A.foundWords({ typed: '9 Oak St', address: '9 OAK STREET, Bronx', also: ['9 OAK STREET, Queens'], nyc_bin: '2', known: true, differs: true, now });
 ok(two.title === 'Which place is it?' && /also 9 OAK STREET, Queens\. If it is not the first one, go back and write the borough/.test(two.warn), 'two places that fit are both named');
 ok(A.toCheck({ address_unmatched: 'unseen' }) && !A.toCheck({ address_unmatched: 'kept' }) && !A.toCheck({}) && !A.toCheck(null), 'only an address nobody has looked at yet is to be checked');

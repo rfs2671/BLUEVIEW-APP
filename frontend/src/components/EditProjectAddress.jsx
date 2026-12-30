@@ -31,12 +31,14 @@ export default function EditProjectAddress({ project, start, onChanged, children
   const view = foundWords(found);
   const why = (e, other) => (e && e.response && typeof e.response.data?.detail === 'string' && e.response.data.detail) || other;
 
-  const lookUp = async () => {
-    if (!next || busy) return;
+  const lookUp = async (other) => {
+    const what = typeof other === 'string' ? other : next;
+    if (!what || busy) return;
     setBusy(true);
     setWrong('');
     try {
-      setFound(await projectsAPI.lookUpAddress(id, next));
+      setFound(await projectsAPI.lookUpAddress(id, what));
+      setTyped(what);
     } catch (e) {
       setWrong(why(e, 'The address could not be looked up. Check the connection and try again.'));
     } finally {
@@ -70,8 +72,10 @@ export default function EditProjectAddress({ project, start, onChanged, children
       <FormSheet visible={open} title="Change the address" onClose={() => setOpen(false)} initialFocusRef={field}
                  footer={view ? (
                    <View style={styles.buttons}>
-                     <PlanButton variant={view.keep ? undefined : 'primary'} title={view.button} onPress={() => save(false)} busy={busy} />
-                     {view.keep ? <PlanButton title={view.keep} onPress={() => save(true)} disabled={busy} /> : null}
+                     {view.look ? <PlanButton variant="primary" title={`Look up ${view.look}`} onPress={() => lookUp(view.look)} disabled={busy} /> : null}
+                     {view.mineFirst ? <PlanButton variant={view.look ? undefined : 'primary'} title={view.keep} onPress={() => save(true)} busy={busy} /> : null}
+                     <PlanButton variant={view.keep || view.look ? undefined : 'primary'} title={view.button} onPress={() => save(false)} busy={busy && !view.mineFirst} disabled={busy} />
+                     {view.keep && !view.mineFirst ? <PlanButton title={view.keep} onPress={() => save(true)} disabled={busy} /> : null}
                      <PlanButton title="Go back" onPress={() => { setFound(null); setWrong(''); }} disabled={busy} />
                    </View>
                  ) : <PlanButton variant="primary" title="Look it up" onPress={lookUp} busy={busy} disabled={!next} />}>

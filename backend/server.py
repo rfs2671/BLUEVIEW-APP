@@ -18018,7 +18018,15 @@ async def _change_project_address(project_id: str, typed: str, admin: dict, seen
 async def look_up_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
     """What a new address would bring: the address as the city writes it, its building number and lot. Nothing is saved."""
     project, typed = await _project_for_address(project_id, admin), " ".join(body.address.split())
-    return job_address.shown(project, typed, await _look_up_address(typed))
+    got = job_address.shown(project, typed, await _look_up_address(typed))
+    try:                            # what the drawings print, where that is another place than the answer: said on the same screen, before it is saved
+        drawings = job_address.drawings_say(got["address"], *await _printed_address(project_id))
+        if drawings and (project.get("drawings_address_same") or {}).get("drawings") == drawings:
+            drawings = None         # a person said that is the same building
+    except Exception as e:
+        logger.warning("the drawings' address could not be read for %s: %r", project_id, e)
+        drawings = None
+    return {**got, "drawings": drawings, "as_drawings": bool(drawings) and job_address.key_of(typed.split(",")[0]) == job_address.key_of(drawings)}
 
 
 @api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_access)])
@@ -18040,6 +18048,15 @@ async def plan_address(project_id: str, current_user=Depends(get_project_admin_u
     pid = str(project_id)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1, "drawings_address_same": 1}) or {}
     mine = project.get("address") or project.get("location") or ""
+    said = job_address.drawings_say(mine, *await _printed_address(pid))
+    same = project.get("drawings_address_same") or {}
+    if said and same.get("drawings") == said and same.get("address") == mine:
+        said = None                 # a person said these two are one building; another address on either side is a new question
+    return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user)}
+
+
+async def _printed_address(pid: str) -> tuple:
+    """What the pages of a project print as its address (lib/project_address.printed), kept until its pages change."""
     marks = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"indexed_at": 1}).to_list(50000)
     mark = (len(marks), max((str(m.get("indexed_at") or "") for m in marks), default=""), hash(frozenset(str(m["_id"]) for m in marks)))
     kept = _PRINTED_ADDRESSES.get(pid)
@@ -18049,11 +18066,7 @@ async def plan_address(project_id: str, current_user=Depends(get_project_admin_u
         if len(_PRINTED_ADDRESSES) > 200:
             _PRINTED_ADDRESSES.clear()
         _PRINTED_ADDRESSES[pid] = kept
-    said = job_address.drawings_say(mine, *kept[1])
-    same = project.get("drawings_address_same") or {}
-    if said and same.get("drawings") == said and same.get("address") == mine:
-        said = None                 # a person said these two are one building; another address on either side is a new question
-    return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user)}
+    return kept[1]
 
 
 class SameBuildingBody(BaseModel):
