@@ -70406,7 +70406,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> T
     raw = await db.document_page_index.find(
         {"project_id": pid},
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
-         "sheet_number": 1, "sheet_title": 1, "discipline": 1,
+         "sheet_number": 1, "sheet_number_sure": 1, "sheet_title": 1, "discipline": 1,
          "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1, "floor": 1,
          "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
          # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
@@ -71965,7 +71965,7 @@ def _glyph_set_health(tracks: List[Tuple[str, List[dict]]], rows: List[dict],
     items += H.not_located(reconciled, located)
     current: Dict[str, dict] = {}
     for track, pages in tracks:
-        items += H.duplicates(track, pages)
+        items += H.duplicates(track, pages) + H.not_sure_numbers(track, pages)
         items += H.unpaired_mechanical(track, _derive.pair_plan_sheets(pages).get("unpaired_mech") or [])
         for p in pages:
             current.setdefault(str(p["_id"]), p)
@@ -72626,6 +72626,24 @@ def _names_kept(stored: Optional[dict], sheet_read: Optional[dict], file_hash: O
             "sheet_title": titled.get("sheet_title"), "title_read": titled.get("title_read")}
 
 
+async def _name_may_change(project_id: str, before: Optional[dict], file_hash: str) -> bool:
+    """Whether a page may take another sheet number than the one it was read under. A page read for the first time, or of new
+    content, takes the number its title block is proven to print. The same page read AGAIN keeps the name it had as soon as a
+    person has answered anything on the job: their answers are found by the sheet's name (lib.plan_answers.FOUND_BY_SHEET),
+    and a corrected name would lose them. What cannot be looked up counts as answered."""
+    if not (before or {}).get("index_version") or before.get("file_hash") != file_hash:
+        return True
+    from lib import plan_answers as _pans
+    try:
+        for name in _pans.FOUND_BY_SHEET:
+            if any(_pans.answered(name, d) for d in await db[name].find({"project_id": project_id}).to_list(20000)):
+                return False
+        return True
+    except Exception as e:
+        logger.warning(f"answers of {project_id} not looked up, a sheet keeps its name: {e!r}")
+        return False
+
+
 async def _index_single_page(
     *,
     project_id: str,
@@ -72704,6 +72722,11 @@ async def _index_single_page(
     before = await db.document_page_index.find_one(
         key, {"file_hash": 1, "tries_hash": 1, "read_tries": 1, "index_version": 1,
               "sheet_number": 1, "sheet_title": 1, "title_read": 1})
+    # the number proven to be the sheet's own (plan_text.own_numbers), unless a person's answers hold the page's old name
+    printed = (sheet_read or {}).get("printed")
+    if printed and printed != (before or {}).get("sheet_number") and not await _name_may_change(paid_project, before, file_hash):
+        logger.info(f"plan index: {file_name} p{page_number} prints {printed}; it keeps its name, there are answers under it")
+        printed, sheet_read = None, {k: v for k, v in sheet_read.items() if k != "printed"}
     # a page that stepped back goes on where it was: with a call paid for, it is the same try
     had = _KEPT_PAGES.pop(_try_key(file_id, page_number, file_hash), None) or {}
     holds_try = bool(had.get("tries"))
@@ -72765,12 +72788,13 @@ async def _index_single_page(
             spec_fields = dict(plan_extract.EMPTY_FIELDS)
             spec_fields.update(plan_text.fields_from_layout(
                 layout, boilerplate, tag_vocab or plan_text.SEED_TAGS))
-            _spec_title = plan_text.title_region(layout)
+            _spec_title = plan_text.title_region(layout, own=printed)
             spec_fields["sheet_number"], _ = plan_text.validate_sheet_number_checked(
                 None, plan_text.sheet_ids(_spec_title),
                 plan_text.sheet_ids(layout.get("text") or ""),
                 drawing_index, plan_text.sheet_position(_spec_title), _spec_title,
                 strict=bool(layout.get("origin")))
+            spec_fields["sheet_number"] = printed or spec_fields["sheet_number"]
             # A title block drawn as shapes (lib.plan_outlined_sheet). No model
             # call is made for a spec page, so only the drawing list can back
             # the OCR reading here.
@@ -73200,6 +73224,7 @@ async def _index_single_page(
                 drawing_index=drawing_index,
                 outlined=outlined,
                 drawing_titles=drawing_titles,
+                printed=printed,
             )
         else:
             result = await plan_extract.extract_page(
@@ -73239,6 +73264,10 @@ async def _index_single_page(
         kept = await _stored_page(file_id, page_number) or {}
         for name in ("sheet_number", "sheet_title"):
             fields[name] = fields.get(name) or kept.get(name)
+    misread = fields.get("sheet_number_misread")           # what a scan was read as that is no sheet number
+    if misread and not fields.get("sheet_number") and misread == (before or {}).get("sheet_number") \
+            and not await _name_may_change(paid_project, before, file_hash):
+        fields["sheet_number"] = misread
     named = _sheet_names(sheet_read, fields.get("sheet_number"), fields.get("sheet_title"))
     fields.update(sheet_number=named["sheet_number"], sheet_title=named["sheet_title"])
 
@@ -73297,6 +73326,10 @@ async def _index_single_page(
         # is stored exactly as before.
         **({"sheet_number_proof": fields["sheet_number_proof"]}
            if fields.get("sheet_number_proof") else {}),
+        # One of several numbers printed on the page, none proven its own:
+        # said in the set's health (lib.plan_set_health.not_sure_numbers).
+        "sheet_number_sure":  False if "sheet_number_ambiguous" in (result["flags"].get("title_block") or ())
+                              and legacy["sheet_number"] != (sheet_read or {}).get("number") else None,
         # '16 OF 31' — corroborates two numbers being one sheet. See
         # _supersede_plan_pages.
         "sheet_position":     fields.get("sheet_position"),
@@ -73304,8 +73337,11 @@ async def _index_single_page(
         # the project's files and are not drawings. Their text stays
         # searchable; they are kept out of sheet lookup and out of the sheet
         # index the agent is given, where they read as sheets that exist.
-        "is_document":        bool(legacy["sheet_number"]) and not
-                              plan_text.looks_like_a_sheet_number(legacy["sheet_number"]),
+        "is_document":        bool(legacy["sheet_number"] or misread) and not
+                              plan_text.looks_like_a_sheet_number(legacy["sheet_number"])
+                              # "A101" where this set prints its numbers
+                              and not (legacy["sheet_number"] and legacy["sheet_number"] == (sheet_read or {}).get("number")),
+        **({"sheet_number_misread": misread} if misread else {}),
         "sheet_title":        legacy["sheet_title"],
         "title_read":         named["title_read"],
         # ── THE SHEET DECIDES ITS DISCIPLINE, NOT THE FILE NAME ────────────
@@ -73729,8 +73765,8 @@ async def _discipline_sets(project_id: str, file_id: str) -> Tuple[Dict[str, Lis
         if not numbers:
             pending = True
             continue
-        ids = [str(n).upper() for n in numbers
-               if n and plan_text.SHEET_ID_RE.fullmatch(str(n).upper())]
+        ids = [n for n in (plan_text.one_trade(n).upper() for n in numbers)
+               if plan_text.SHEET_ID_RE.fullmatch(n)]
         if ids and len(ids) >= 0.5 * len(numbers):
             sets[name] = sorted({i.split("-")[0] for i in ids})
     return sets, pending
@@ -75899,7 +75935,7 @@ def _supersession_winners_in_one_track(rows: List[dict], files: List[dict],
     name_date = {str(f["_id"]): _parse_sheet_date(f.get("name")) for f in files}
 
     def _norm(sn):
-        return re.sub(r"\s+", "", str(sn or "")).upper()
+        return plan_text.one_trade(re.sub(r"\s+", "", str(sn or "")).upper())     # SP/SD-002 reissues SD-002
 
     # ── A .01 IS THE SAME SHEET, REVISED ───────────────────────────────────
     #
@@ -76427,11 +76463,11 @@ async def _find_named_sheet(project_id: str, sheet_q: str, *, owner_set: bool = 
     the one returned, unless `owner_set` (the question is about the owner's
     set, plan_sources.asks_owner_set), which returns the owner's. A number
     only the other track prints is returned from that track."""
-    q_upper = re.sub(r"\s+", "", (sheet_q or "")).upper()
+    q_upper = plan_text.one_trade(re.sub(r"\s+", "", (sheet_q or "")).upper())
     m = re.match(r"^([A-Z]{1,4})-?(\d{1,4}[A-Z]?)(\.\d+)?$", q_upper)
     if not m:
         return []
-    base = rf"{re.escape(m.group(1))}-?{re.escape(m.group(2))}"
+    base = plan_text.sheet_pattern(f"{m.group(1)}-{m.group(2)}", "-?")
     pattern = (rf"^{base}{re.escape(m.group(3))}$" if m.group(3) else rf"^{base}(\.\d+)?$")
     live_ids = await _live_plan_file_ids(project_id)
     q = {"project_id": project_id,
@@ -77483,7 +77519,7 @@ async def _current_record_page_ids(project_id: str, *, discipline: str = "",
     live_ids = await _live_plan_file_ids(str(project_id), **how)
     q = {"project_id": str(project_id), **_current_page_filter(live_ids)}
     if sheet_number:
-        q["sheet_number"] = {"$regex": f"^{re.escape(sheet_number)}",
+        q["sheet_number"] = {"$regex": f"^{plan_text.sheet_pattern(sheet_number)}",
                              "$options": "i"}
     if discipline:
         q["discipline"] = {"$regex": f"^{re.escape(discipline)}$", "$options": "i"}
@@ -78059,7 +78095,7 @@ def _on_sheet(record: dict, sheet_number: str) -> bool:
     `_current_record_page_ids` applies to pages)?"""
     if not sheet_number:
         return True
-    return str(record.get("sheet_number") or "").upper().startswith(sheet_number.upper())
+    return bool(re.match(plan_text.sheet_pattern(sheet_number), str(record.get("sheet_number") or ""), re.I))
 
 
 async def _interpret_query(project_id: str, subject: str, floor: str, attribute: str,
@@ -91789,7 +91825,7 @@ async def debug_test_plan_image_send(
 
     page = await db.document_page_index.find_one({
         "project_id": project_id,
-        "sheet_number": {"$regex": f"^{re.escape(sheet)}(\\.\\d+)?$", "$options": "i"},
+        "sheet_number": {"$regex": f"^{plan_text.sheet_pattern(sheet)}(\\.\\d+)?$", "$options": "i"},
     })
     if not page:
         raise HTTPException(status_code=404, detail=f"No indexed page for sheet {sheet}")
@@ -97227,7 +97263,7 @@ _MODEL_PAGE_FIELDS = ("file_id", "sheet_number", "superseded_by")
 #: `indexed_at` stands for the page's words (_PAGE_WORDS), which every reading writes with it: too much to fetch on every open
 _PAGE_WORDS = ("raw_text", "spaces", "notes", "summary")
 _TAKEOFF_PAGE_FIELDS = _MODEL_PAGE_FIELDS + (
-    "company_id", "discipline", "file_hash", "file_name", "page_number", "page_complete", "revision_date",
+    "company_id", "discipline", "file_hash", "file_name", "page_number", "page_complete", "revision_date", "sheet_number_sure",
     "sheet_position", "sheet_title", "text_source", "indexed_at", "floor",
     # which sheet a page is, and what the ledger of sheets says of it (lib.plan_sheet_ledger)
     "title_read", "index_state", "kept_reading", "is_spec_page", "sheet_type")

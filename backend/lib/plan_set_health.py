@@ -27,6 +27,10 @@ only the claims that depend on what it names:
                           paint colour OC-152) count for nothing, and there is
                           no stoplist of codes.
   duplicate_sheet_number  two current pages of one track print one number.
+  sheet_number_not_sure   several sheet numbers stand where a title block
+                          would be and none is proven to be the sheet's own
+                          (lib.plan_text.own_numbers): the one it is shown
+                          under may be another sheet's.
   mechanical_without_architectural  a mechanical plan with no architectural
                           partner: its per-apartment placement is refused
                           (sheet-scope floor and building totals still bind -
@@ -69,6 +73,8 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from lib.plan_text import one_trade
+
 COLLECTION = "plan_set_health"
 
 FAMILY_NOT_RECONCILED = "family_not_reconciled"
@@ -77,6 +83,7 @@ SCHEDULE_TAG_NOT_LOCATED = "schedule_tag_not_located"
 MENTIONED_UNLOCATED = "mentioned_unlocated"
 MISSING_REFERENCED_SHEET = "missing_referenced_sheet"
 DUPLICATE_SHEET_NUMBER = "duplicate_sheet_number"
+SHEET_NUMBER_NOT_SURE = "sheet_number_not_sure"
 MECHANICAL_WITHOUT_ARCHITECTURAL = "mechanical_without_architectural"
 DRAWN_ON_REMOVAL_LAYER = "drawn_on_removal_layer"
 REMOVAL_LAYER_INK = "removal_layer_ink"
@@ -119,7 +126,7 @@ _TOKEN = re.compile(r"^" + _X + r"$")
 
 def sheet_stem(sheet_number: Any) -> Optional[str]:
     """'S-101.00' -> 'S-101'; None for a page with no plan-shaped number."""
-    m = re.match(r"^\s*([A-Z]{1,3})-(\d{3})", str(sheet_number or "").upper())
+    m = re.match(r"^\s*([A-Z]{1,3})-(\d{3})", one_trade(sheet_number).upper())
     return f"{m.group(1)}-{m.group(2)}" if m else None
 
 
@@ -555,6 +562,13 @@ def duplicates(track: str, pages: Sequence[dict]) -> List[dict]:
     return [{"kind": DUPLICATE_SHEET_NUMBER, "sheet": sn, "subject": sn, "track": track,
              "detail": f"{sn} is current twice on the {track} track: {', '.join(v)}"}
             for sn, v in sorted(seen.items()) if len(v) > 1]
+
+
+def not_sure_numbers(track: str, pages: Sequence[dict]) -> List[dict]:
+    return [{"kind": SHEET_NUMBER_NOT_SURE, "sheet": p["sheet_number"], "subject": f"{p.get('file_name')} p{p.get('page_number')}", "track": track,
+             "detail": f"{p.get('file_name')} p{p.get('page_number')} is shown as {p['sheet_number']}, and that is not sure: the page prints "
+                       f"several sheet numbers and none of them is clearly its own"}
+            for p in pages if p.get("sheet_number_sure") is False and p.get("sheet_number")]
 
 
 def unpaired_mechanical(track: str, unpaired: Sequence[dict]) -> List[dict]:
