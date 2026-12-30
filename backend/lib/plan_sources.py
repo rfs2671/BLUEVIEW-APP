@@ -34,6 +34,8 @@ import io
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_text import one_trade
+
 FILED = "filed"
 #: How a set is named in an answer (project_files.drawing_track).
 SET_NAMES = {FILED: "filed set", "post_co": "owner's set"}
@@ -83,7 +85,7 @@ def asks_owner_set(*texts: Any) -> bool:
 def track_sheet_key(sheet_number: Any) -> str:
     """A sheet number as the two tracks compare it: upper case, no spaces,
     a reissue suffix ('.00', '.01') dropped. '' when the page prints none."""
-    sn = re.sub(r"\s+", "", str(sheet_number or "")).upper()
+    sn = one_trade(re.sub(r"\s+", "", str(sheet_number or ""))).upper()
     return _SHEET_STEM.sub("", sn)
 
 
@@ -327,7 +329,7 @@ _DATE_OR_REV = re.compile(r"^\s*(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|rev\.?\s*\w+|
 def sheet_key(sheet: Any) -> str:
     """One form of a sheet id: "EN 001" / "EN001" / "EN-001.00" -> "EN-001";
     "A-101.01" keeps its ".01". "" when it is not shaped like one."""
-    m = _SHEET.match(str(sheet or "").upper())
+    m = _SHEET.match(one_trade(sheet).upper())
     if not m:
         return ""
     sub = m.group(3)

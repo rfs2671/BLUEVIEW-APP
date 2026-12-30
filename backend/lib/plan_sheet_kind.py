@@ -36,6 +36,7 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_sheet_roles as R
+from lib.plan_text import one_trade, sheet_letters
 
 _PLAN_WORD = re.compile(r"\bPLANS?\b", re.I)
 #: sheets that are no plan of a level whatever else the title says: plan_sheet_roles' FULL list (one list, imported), without SITE
@@ -193,7 +194,7 @@ def is_discipline(page: Dict[str, Any], code: str) -> bool:
 def plan_number(sheet_number: Optional[str]) -> Optional[Tuple[str, int]]:
     """(series digit, sequence) of a plan sheet number in any lettering: "S-104.00" -> ("1", 4), "ST-204" -> ("2", 4); None when the
     number is not letters + a type digit + a two-digit sequence."""
-    m = PLAN_NUMBER.match(str(sheet_number or "").strip().upper())
+    m = PLAN_NUMBER.match(one_trade(sheet_number).strip().upper())
     return (m.group(2), int(m.group(3))) if m else None
 
 
@@ -972,13 +973,8 @@ def saved_sheets(plans: Iterable[dict], code: str = "A") -> Dict[Tuple[str, str]
         if st != "named" or len(lv) < 2 or len(_numbered(lv)) != len(lv) or tuple(lv) in seen:
             continue
         seen.add(tuple(lv))
-        out[(_letters(num), at[0])].append((at[1], len(lv) - 1))
+        out[(sheet_letters(num), at[0])].append((at[1], len(lv) - 1))
     return out
-
-
-def _letters(sheet_number: Optional[str]) -> str:
-    m = re.match(r"\s*([A-Za-z]*)", str(sheet_number or ""))
-    return m.group(1).upper()
 
 
 def series_offsets(rows: Sequence[Tuple[Any, Any, Any, Any, str]], saved: Dict[Tuple[str, str], List[Tuple[int, int]]],
@@ -993,7 +989,7 @@ def series_offsets(rows: Sequence[Tuple[Any, Any, Any, Any, str]], saved: Dict[T
     def place(num, title, level, before):
         at, mine = plan_number(num), floors_of(title)
         up = mine.index(level) if level in mine else 0
-        return at[1] + up, sum(n for seq, n in before.get((_letters(num), at[0]), ()) if seq < at[1])
+        return at[1] + up, sum(n for seq, n in before.get((sheet_letters(num), at[0]), ()) if seq < at[1])
     plain: List[Optional[int]] = []
     by_floor: List[Optional[int]] = []
     straight: List[Optional[int]] = []
@@ -1062,7 +1058,7 @@ _OF_ITS_OWN = frozenset({"ELEVATOR", "STAIR", "MECHANICAL"})
 def _run_key(num: Any, title: Any) -> Tuple[str, str, str]:
     """The run of sheets a sheet belongs to: its letters, its series digit, what it draws whatever the floor."""
     at = plan_number(num)
-    return _letters(num), at[0] if at else "", " ".join(sorted(re.findall(r"[A-Z]+", _LEVEL_NOUNS_RX.sub(" ", subject(BELOW_SLAB_WORDS.sub(" ", str(title or "")))))))
+    return sheet_letters(num), at[0] if at else "", " ".join(sorted(re.findall(r"[A-Z]+", _LEVEL_NOUNS_RX.sub(" ", subject(BELOW_SLAB_WORDS.sub(" ", str(title or "")))))))
 
 
 def digit_is_floor(numbers: Iterable[Tuple[str, int]]) -> bool:
@@ -1535,7 +1531,7 @@ def crossed_pairs(rows: Sequence[Tuple[Any, Any, Any, Any, Sequence[str]]]) -> L
         al = floors_of(a_title)
         if i and j and on and not _skips(al) and not _skips(floors_of(title)) and (not is_typical_levels(al) or al[0] in on):
             key = _run_key(num, title)
-            by[(key[0], key[2], _letters(a_num))].append((i, j, k))
+            by[(key[0], key[2], sheet_letters(a_num))].append((i, j, k))
     runs: Dict[Any, List[Tuple[int, int, int]]] = defaultdict(list)
     for key, got in by.items():
         mine, theirs = (digit_is_floor(g[x] for g in got) for x in (0, 1))           # (then the series are one, floor after floor)

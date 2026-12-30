@@ -1377,6 +1377,17 @@ def one_trade(number: Any) -> str:
     return re.sub(r"^\s*" + _TWO_TRADES + r"/(?=" + _TWO_TRADES + r"-\d)", "", str(number or ""), flags=re.I)
 
 
+#: Put before the letters in a pattern that looks for a sheet's number in a sentence, it takes in the first trade of a sheet
+#: of two ("SP/" of "SP/SD-004.00"): without it the number is found from "SD" on and the "SP/" is left behind.
+SHEET_LEAD = r"(?:" + _TWO_TRADES + r"/(?=" + _TWO_TRADES + r"-?\d))?"
+
+
+def sheet_letters(number: Any) -> str:
+    """The letters a sheet's number starts with, which say whose sheet it is; of two trades those that stand at the number:
+    "SP/SD-004.00" is "SD", as the same sheet stored as "SD-004.00" is."""
+    return re.match(r"[A-Z]*", one_trade(number).strip().upper()).group(0)
+
+
 def sheet_pattern(number: Any, dash: str = "-") -> str:
     """A regular expression for the stored numbers a person means by `number`: "SD-002", "SP-002" and "SP/SD-002" are one
     sheet; any other number is itself."""

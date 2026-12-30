@@ -21,6 +21,7 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_model3d_heights as HIGH, plan_pipe_strokes as PS
+from lib.plan_text import SHEET_LEAD
 
 Pt = Tuple[float, float]
 
@@ -999,7 +1000,7 @@ def _no_electric(line_rows: Sequence[dict]) -> str:
     return NONE_ELECTRIC if any(r.get("looked") == "read" for r in line_rows) else NO_ELECTRIC
 
 
-_SHEET = re.compile(r"\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?(?![\d-])")
+_SHEET = re.compile(r"\b" + SHEET_LEAD + r"[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?(?![\d-])")
 _NO_HEIGHT = re.compile(r"no height was read on the drawings for the .+? and the level above it")
 _NO_PLACE = re.compile(r"^(?:the sheet does not register to the base plan|this sheet's plan does not line up with the base plan|not placed on the architectural plan).*$", re.S)
 NO_PLACE = "the plan of this floor could not be lined up with the plans of the other floors"

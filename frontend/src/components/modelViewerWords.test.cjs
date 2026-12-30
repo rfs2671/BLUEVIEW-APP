@@ -102,5 +102,13 @@ ok(/MAX_PIXEL_RATIO = 1\.5/.test(scene), 'pixel ratio is capped for a mid phone'
 const native = read('src/components/ModelViewer.jsx');
 ok(/The 3D building did not open/.test(native) && /title="Try again"/.test(native) && /title="Open in the browser"/.test(native) && !/fontSize: 1[0-5]\b/.test(native), 'the phone app opens the building itself, and when it cannot it says so with two ways on');
 
+// ── a sheet of two trades, "SP/SD-004.00", is named whole ──────────────────
+for (const n of ['SD-00', 'SP/SD-00']) {
+  const row = (k, on) => ({ kind: 'sprinkler run', what: `Sprinkler lines on the ${on} floor`, why: `${n}${k}.00 was not lined up` });
+  const said = W.notDrawnLines([row(4, '2nd'), row(5, '3rd')]);
+  ok(said.length === 1 && said[0].endsWith(`: ${n}4.00 and ${n}5.00 was not lined up.`), `two floors are one line that names both drawings: ${said}`);
+  ok(W.sheetWords({ sheet: 'A-101.00', label: `${n}4.00 pipe`, kind: 'sprinkler run' }) === `Read from drawing ${n}4.00 and placed on the floor plan, drawing A-101.00.`, `${n}4.00 pipe was read from ${n}4.00`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

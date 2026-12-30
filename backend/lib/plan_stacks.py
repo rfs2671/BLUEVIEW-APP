@@ -83,6 +83,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from lib import plan_parts as PARTS
 from lib import plan_sheet_kind as _KIND
 from lib.plan_lineup import scale_of
+from lib.plan_text import sheet_letters
 
 logger = logging.getLogger(__name__)
 
@@ -2072,8 +2073,7 @@ def _series(num: str) -> Optional[Tuple[str, str, int]]:
     """(letters, series digit, sequence) of a plan sheet number, read by lib.plan_sheet_kind.plan_number for every discipline."""
     from lib import plan_sheet_kind as K
     pn = K.plan_number(num)
-    m = re.match(r"^\s*([A-Za-z]{1,3})", str(num or ""))
-    return (m.group(1).upper(), pn[0], pn[1]) if pn and m else None
+    return (sheet_letters(num), pn[0], pn[1]) if pn else None
 
 
 def is_plan(page: dict) -> bool:

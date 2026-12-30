@@ -14,6 +14,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 from lib import plan_clash_holes as H
 from lib import plan_sheet_kind as K
+from lib.plan_text import SHEET_LEAD
 
 _TENS = {"TWENTIETH": 20, "THIRTIETH": 30, "FORTIETH": 40, "FIFTIETH": 50, "SIXTEENTH": 16, "SEVENTEENTH": 17, "EIGHTEENTH": 18, "NINETEENTH": 19}
 _TEN = {"TWENTY": 20, "THIRTY": 30, "FORTY": 40, "FIFTY": 50}
@@ -126,7 +127,7 @@ def said(f: Any) -> str:
 
 
 #: the refusal of a sheet for its title as lib.plan_sheet_kind.not_plain_floor words it
-_REFUSED = re.compile(r"(?:[A-Z]{1,3}-?\d+(?:\.\d+)?: )?the title of (?:an unnumbered sheet|\S+) \((['\"])((?:(?!\1\)).)*)\1\) does not say plainly which floor it is \(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
+_REFUSED = re.compile(r"(?:" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?: )?the title of (?:an unnumbered sheet|\S+) \((['\"])((?:(?!\1\)).)*)\1\) does not say plainly which floor it is \(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
 
 
 def title_refused(why: Any) -> str:

@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_align
 from lib.plan_parts import whose_words
+from lib.plan_text import SHEET_LEAD
 from lib import plan_clash as C
 from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
@@ -209,7 +210,7 @@ def _gaps(covs: Sequence[dict], areas: int, hatched: int) -> List[str]:
             continue
         short = next((w for k, w in _GAPS if k in line), None)
         if short is None:
-            short = re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", line).replace(", not checked", " not checked")
+            short = re.sub("^" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", line).replace(", not checked", " not checked")
             if hatched and short.endswith("was not checked as concrete") or areas and "could not be read" in short:
                 continue                                  # already counted on the line
         out.append(short)

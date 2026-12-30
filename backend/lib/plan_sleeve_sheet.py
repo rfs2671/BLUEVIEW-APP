@@ -28,6 +28,7 @@ from lib import plan_sleeve_titles as N
 from lib import plan_sleeve_under as U
 from lib.plan_sleeve_pdf import Page, width, wrap, write
 from lib.plan_sleeve_sizes import said
+from lib.plan_text import SHEET_LEAD
 
 DRAFT = "DRAFT FOR ENGINEER REVIEW"
 #: sheets a print shop has (points, wide first); the smallest that holds the plan at its own scale is used
@@ -155,7 +156,7 @@ def in_plain_words(doc: dict) -> dict:
     from lib.plan_clash_pages import is_program, plain_reason
 
     def program(t):
-        return is_program(re.sub(r"\b[A-Z]{1,3}-?\d+(?:\.\d+)?", "", t)) or "pipe circle" in t
+        return is_program(re.sub(r"\b" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?", "", t)) or "pipe circle" in t
 
     def say(t):
         titled = N.title_refused(t) if t else t                      # a sheet refused for its title is said with the title, whatever else its sentence holds
@@ -170,7 +171,7 @@ def in_plain_words(doc: dict) -> dict:
     def reason(t):
         t = str(t)
         if t.startswith(lead):
-            return "its plan could not be used: " + re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", say(t[len(lead):]))
+            return "its plan could not be used: " + re.sub("^" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", say(t[len(lead):]))
         return say(t)
     out = dict(doc)
     out["not_placed"] = [dict(n, reason=reason(n["reason"])) for n in doc["not_placed"]]
@@ -186,7 +187,7 @@ def in_plain_words(doc: dict) -> dict:
     for x in doc["sheets_used"]:
         raw = x["lineup"].get("why_not")
         if why and raw and raw in why:
-            why = why.replace(raw, re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", say(raw)))
+            why = why.replace(raw, re.sub("^" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", say(raw)))
     out["reason"] = say(why) if why else why
     return out
 

@@ -61,6 +61,14 @@ def test_what_was_compared_is_said_to_be_and_what_was_not_is_named():
     assert "mechanical" in other and "sprinkler" in other and "plumbing details" in other
 
 
+def test_a_cover_sheet_is_no_drawing_of_low_voltage():
+    pages = T.PAGES + [{"page_id": f"t{i}", "sheet_number": f"T-10{i}.00", "sheet_title": t, "discipline": "GN"}
+                       for i, t in enumerate(("COVER SHEET", "TITLE SHEET & PLOT PLAN", "TELEPHONE AND DATA RISER DIAGRAM"))]
+    _res, pay = run(pages, T.FAR, T.group(240, 240), [])
+    (other,) = [w for w in words(pay) if w.startswith("Other drawings")]
+    assert "cover (2 sheets)" in other and "low voltage (1 sheet)" in other
+
+
 def test_a_page_named_by_another_line_is_not_said_twice():
     pages = [p for p in T.PAGES if p["page_id"] != "a4"] + [{"page_id": "s9", "sheet_number": "S-209", "sheet_title": "BULKHEAD FRAMING PLAN"}]
     ref = [{"track": "t", "sheet": "S-209", "reason": "no architectural plan in this track is titled BULKHEAD (S-209 'BULKHEAD FRAMING PLAN')"}]

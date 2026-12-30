@@ -35,6 +35,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_text import _TWO_TRADES
+
 ROLE_MECHANICAL, ROLE_ARCHITECTURAL = "mechanical", "architectural"
 
 # ── discipline ─────────────────────────────────────────────────────────────
@@ -47,7 +49,7 @@ _NUMBER_PREFIX = (("SP", "SP"), ("SD", "SP"), ("FA", "FA"), ("EN", "GN"), ("EL",
                   ("G", "G"), ("Z", "Z"), ("T", "G"), ("H", "M"), ("F", "FA"),
                   ("L", "L"), ("C", "C"))
 #: two trades on one sheet, by their two-letter codes: "SP/SD-002" is sprinkler. Only these: "A/S-101" is a detail bubble.
-TWO_TRADES = r"(?:SP|SD|FP|FA|PL|ME|MH|EL|ST|AR)"
+TWO_TRADES = _TWO_TRADES
 _NUM = re.compile(rf"^(?=[A-Z]{{1,3}}\s*[-.]?\s*\d|{TWO_TRADES}\s*/)([A-Z]{{1,3}})(?:\s*/\s*{TWO_TRADES})?\s*[-.]?\s*\d", re.I)
 #: the index's discipline codes -> ours
 _INDEX_DISC = {"AR": "A", "A": "A", "ME": "M", "M": "M", "MECH": "M", "MECHANICAL": "M",
