@@ -927,6 +927,9 @@ PLACED = {"electric": ("electric_riser", "electric"), "fire_alarm": ("electric_r
           "refrigerant": ("pipe_riser", "refrigerant or condensate")}
 
 
+NO_FLOOR_UNDER = "the height of the floor under it was not read"
+
+
 def _under(lvl: str, levels: Dict[str, dict], order: Sequence[str]) -> Optional[str]:
     """The floor whose ceiling is the slab of `lvl`."""
     return next((k for k in order if lvl in levels and abs(levels[k]["top"] - levels[lvl]["bottom"]) < 1e-6), None) or \
@@ -944,7 +947,7 @@ def placed_parts(floors: Sequence[dict], floors_said, *, levels: Dict[str, dict]
             no[(x["no"], x["service"], x["trade"], f"{x['why']}. Show its place again in the sleeve drawing")].append((lvl, under))
         for x in f.get("placed") or ():
             if off is None or under is None:
-                no[(x["no"], x["service"], x["trade"], NO_PLACE if off is None else "the height of the floor it comes up from was not read")].append((lvl, under))
+                no[(x["no"], x["service"], x["trade"], NO_PLACE if off is None else NO_FLOOR_UNDER)].append((lvl, under))
                 continue
             li, kind, system = levels[under], *PLACED.get(x["trade"], ("other_riser", None))
             low = any(q["id"] == x["id"] for q in (at.get(under) or {}).get("placed") or ())
@@ -959,7 +962,8 @@ def placed_parts(floors: Sequence[dict], floors_said, *, levels: Dict[str, dict]
     said = []
     for (name, service, trade, why), where in no.items():
         kind = PLACED.get(trade, ("other_riser", None))[0]
-        said.append({"kind": KINDS[kind], "what": f"{service[:1].upper()}{service[1:]} {name} that a person placed" + floors_said([lvl for lvl, _u in where]), "levels": [u for _l, u in where if u], "why": why})
+        what = f"The part of {service} {name} that comes up through the slab" if why == NO_FLOOR_UNDER else f"{service[:1].upper()}{service[1:]} {name} that a person placed"
+        said.append({"kind": KINDS[kind], "what": what + floors_said([lvl for lvl, _u in where]), "levels": [u for _l, u in where if u], "why": why})
     return out, said
 
 

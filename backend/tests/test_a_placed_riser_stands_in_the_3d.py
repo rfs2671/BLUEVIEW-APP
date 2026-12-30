@@ -71,6 +71,9 @@ def test_one_whose_place_is_asked_again_is_not_drawn_and_that_is_said():
     assert n["what"].startswith("Electric riser E-1 that a person placed on the 3rd") and n["why"] == "grid line 3 is not where it was. Show its place again in the sleeve drawing"
     lost = build(riser_rows=rows(dict(one("3", "p3"), page_id="nowhere")))                            # a floor whose plan is laid on no other
     assert not of(lost, "electric riser") and [n for n in lost["not_drawn"] if n["kind"] == "electric riser"]
+    low = build(riser_rows=rows(one("1", "p1", at=((500, 500),))))                                    # nothing is known of what is under the lowest floor
+    n, = [n for n in low["not_drawn"] if n["kind"] == "electric riser"]
+    assert not of(low, "electric riser") and n["what"].startswith("The part of electric riser E-1 that comes up through the slab on the 1st floor") and "under it was not read" in n["why"]
 
 
 def test_what_the_sleeve_drawing_proves_is_the_same_with_and_without_it():
