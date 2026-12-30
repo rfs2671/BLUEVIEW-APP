@@ -551,10 +551,10 @@ def test_a_plan_of_a_floor_is_read_whatever_else_is_on_its_sheet(title, floors):
 
 
 def test_the_reading_says_of_a_floor_it_cannot_tell_that_it_cannot_tell(monkeypatch):
-    refs = REFS[:1] + [ref("M-101", "FIRST FLOOR HVAC PLAN FROM GRID A TO F", "ME"), ref("M-102", "HVAC PLANS", "ME")]
-    _s, rows = read({"A-101": arch("1"), "M-101": hvac((None, None)), "M-102": hvac((None, None))}, refs, monkeypatch=monkeypatch)
+    refs = REFS[:1] + [ref("M-101", "FIRST FLOOR HVAC PLAN FROM GRID A TO F", "ME"), ref("M-102", "HVAC PLANS", "ME"), ref("M-103", "MECHANICAL CELLAR AND 1ST FLOOR", "ME")]
+    _s, rows = read({"A-101": arch("1"), "M-101": hvac((None, None)), "M-102": hvac((None, None)), "M-103": hvac((None, None))}, refs, monkeypatch=monkeypatch)
     why = {r["sheet"]: r["why_none"] for r in rows if not r["lines"]}
-    assert why == {"M-101": DU.UNSURE_FLOOR, "M-102": DU.NO_FLOOR}
+    assert why == {"M-101": DU.UNSURE_FLOOR, "M-102": DU.NO_FLOOR, "M-103": DU.NO_FLOOR}        # the last does not say plan: the sleeve drawing's words for it stay
 
 
 def test_notes_and_diagrams_are_no_plans_and_the_3d_does_not_say_that_the_set_has_no_mechanical_sheet():
