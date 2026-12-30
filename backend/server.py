@@ -70498,7 +70498,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> T
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_title": 1, "discipline": 1,
          "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1, "floor": 1,
-         "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
+         "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1, "text_source": 1,
          # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
          **({"raw_text": 1, "sheet_type": 1, "spaces": 1, "notes": 1, "summary": 1} if text else {})},
     ).to_list(5000)
@@ -77628,7 +77628,7 @@ def _symbols_written_after(raw: List[dict], tracks, files: Dict[str, dict], read
                for _t, ps in tracks for p in ps)
 
 
-async def _read_after_counts(pid: str) -> bool:
+async def _read_after_counts(pid: str, here: Optional[dict] = None) -> bool:
     """The counts are no longer the building's: today's sheets (_symbol_sheets)
     hold one the reading did not use, or symbols it found on a page whose
     content is still in use are no longer counted.
@@ -77653,6 +77653,8 @@ async def _read_after_counts(pid: str) -> bool:
                 return False
         raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
         tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+        if here is not None:
+            here["sheets"] = tracks                 # (for the caller, who would read them again)
         if kept.get("sheets") is not None and (
                 await asyncio.to_thread(_symbol_sheets, tracks) - {tuple(s) for s in kept["sheets"]}):
             return True
@@ -77698,38 +77700,36 @@ async def _whole_schedules(pid: str, sched: List[dict]) -> List[dict]:
 _PRINTED_COUNTS: "OrderedDict[str, tuple]" = OrderedDict()
 
 
-async def _with_printed_tags(pid: str, page_ids: List[str], rows: List[dict], census: List[dict]) -> Tuple[List[dict], List[dict]]:
+async def _with_printed_tags(pid: str, rows: List[dict], census: List[dict], places: List[dict], schedules: List[dict],
+                             now: Optional[List[Tuple[str, List[dict]]]] = None) -> Tuple[List[dict], List[dict]]:
     """The located symbols with every tag the plans print and the reading left out (lib.plan_printed_count.complete), from what
     is stored; nothing is written. `rows`, `census`: of EVERY equipment schedule, also where only one is asked about, or a question
-    would get another number than the take-off gives. The first schedule's census also says which printed tags are not counted, and
+    would get another number than the take-off gives. `places`: every located symbol of the project's sheets; `schedules`: every stored
+    schedule of theirs, all trades; `now`: the drawing sets' sheets as they stand (_glyph_track_pages), where they are already read. The first schedule's census also says which printed tags are not counted, and
     why (lib.plan_count_questions). Made once for the same rows, sheets and print. When this cannot be read the reading's own rows
     and counts stand."""
     from lib import plan_printed_count as _pc
     if not any(c.get("kind") == "family" and c.get("scope") is None and c.get("plan_only") is None and c.get("tags") for c in census):
         return rows, census
     try:
-        raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
-        now = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
-        places = await db[PLAN_RECORDS].find(
-            {"project_id": pid, "page_id": {"$in": page_ids}, "record_type": "glyph", "label": {"$nin": [None, ""]}},
-            {"_id": 0, "record_type": 1, "page_id": 1, "file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1, "sheet_number": 1,
-             "sheet_title": 1, "label": 1, "bbox": 1, "ordinal": 1, "payload": 1, "tier": 1, "project_id": 1, "company_id": 1, "discipline": 1,
-             "glyph_status": 1}).to_list(50000)
+        if now is None:
+            raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
+            now = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+        places = [r for r in places if r.get("label") not in (None, "")]
         # each drawing set's sheets as they stand today; a reading that names no set is the first one's
         sets = {c.get("track"): next((ps for t, ps in now if t == c.get("track")), now[0][1] if c.get("track") is None and now else [])
                 for c in census if c.get("kind") == "family"}
         on = _pc.sheets_to_read(sets, places)
-        read = await db.document_page_index.find({"project_id": pid, "_id": {"$in": [to_query_id(p) for p in on]}},
-                                                 {"text_source": 1, "indexed_at": 1}).to_list(5000)
-        read = sorted((str(p["_id"]), str(p.get("indexed_at"))) for p in read if p.get("text_source") in (None, "vector"))
+        read = {str(p["_id"]): str(p.get("indexed_at")) for ps in sets.values() for p in ps if p.get("text_source") in (None, "vector")}
+        read = sorted((i, read[i]) for i in set(on) & set(read))
         on = [i for i, _at in read]
         n = await db[PLAN_RECORDS].count_documents({"project_id": pid, "page_id": {"$in": on}, "record_type": {"$in": ["text", "note"]}, "source": "text_layer"})
-        look = ("sheet_number", "sheet_title", "discipline", "file_id", "file_hash", "file_name", "page_number", "floor")
-        key = hashlib.sha1(repr((read, n, rows, census, places, [(t, [[str(p["_id"]), *(p.get(k) for k in look)] for p in ps]) for t, ps in sets.items()]
+        look = ("sheet_number", "sheet_title", "title_read", "discipline", "file_id", "file_hash", "file_name", "page_number", "floor")
+        key = hashlib.sha1(repr((read, n, rows, census, places, schedules, [(t, [[str(p["_id"]), *(p.get(k) for k in look)] for p in ps]) for t, ps in sets.items()]
                                  )).encode("utf-8", "replace")).hexdigest()
         held = _PRINTED_COUNTS.get(pid)
         if held is None or held[0] != key:
-            got, cs, left = await asyncio.to_thread(_pc.complete, rows, census, await _stored_print(pid, on, notes=True), (), places, sets)
+            got, cs, left = await asyncio.to_thread(_pc.complete, rows, census, await _stored_print(pid, on, notes=True), (), places, sets, schedules)
             if left:
                 next(c for c in cs if c.get("kind") == "family")["left"] = left
             held = (key, got, cs)
@@ -77750,7 +77750,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     the rows in hand that satisfy the filter number exactly the census, so a
     fetch cut short here - or rows dropped by any caller downstream - is a
     refusal, never a smaller number. Neither read is cached or carried from
-    the pass.
+    the pass. The filter is the job's located symbols; each schedule's are
+    picked out of them, and one the database counted and the fetch did not
+    bring is missing from every schedule's census.
 
     WHOLE PROJECT, NOT THE SEARCH'S NARROWED SCOPE: a floor or discipline
     filter on the question must not shrink the evidence a building total is
@@ -77765,13 +77767,13 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     page_ids = await _glyph_page_ids(pid)
     if not page_ids:
         return []
-    sched = await db[PLAN_RECORDS].find(
-        {"project_id": pid, "record_type": "schedule",
-         "page_id": {"$in": page_ids}, "sheet_number": {"$regex": EQUIPMENT_SCHEDULE_SHEET}},
+    # EVERY TRADE'S: a mark on another trade's sheet is that trade's own item where its schedule has it (lib.plan_printed_count)
+    all_sched = await db[PLAN_RECORDS].find(
+        {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids}},
         {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
          "payload.rows": 1, "payload.contested_cells": 1, "payload.bbox": 1, "page_id": 1},
-    ).to_list(2000)
-    sched = await _whole_schedules(pid, sched)
+    ).to_list(5000)
+    sched = await _whole_schedules(pid, [s for s in all_sched if re.search(EQUIPMENT_SCHEDULE_SHEET, str(s.get("sheet_number") or ""))])
     fams = _families([{"name": (s.get("payload") or {}).get("name"),
                        "columns": (s.get("payload") or {}).get("columns"),
                        "rows": (s.get("payload") or {}).get("rows"),
@@ -77828,7 +77830,8 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     from lib import plan_set_health as _health
     health = [dict(h, record_type="set_health") for h in
               _health.unreconciled(fams) + _health.unreconciled(ofams_all)]
-    if await _read_after_counts(pid):
+    here: Dict[str, Any] = {}
+    if await _read_after_counts(pid, here):
         health.append({"kind": plan_search.READ_AFTER_COUNTS, "subject": "the drawings", "sheet": "",
                        "record_type": "set_health",
                        "detail": "the drawings changed after these counts were made, so they are not a "
@@ -77870,14 +77873,17 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         return [h for h in health if (h["kind"] == _health.FAMILY_NOT_RECONCILED
                                       and h["subject"] in unrec)
                 or h["kind"] == "opening_schedules_unread"]
-    proj = {"_id": 0, "embedding": 0}
+    # ONE TRIP FOR THEM ALL, and one more that counts them: a trip for each schedule and each set of drawings was forty on a job with
+    # two sets (2026-12-30). What a schedule's filter would have brought is picked out below (plan_search.glyphs_of).
+    await _let_people_go_first()
+    glyphs, n_glyphs = await asyncio.gather(
+        db[PLAN_RECORDS].find(plan_search.glyph_filter(pid), {"_id": 0, "embedding": 0}).to_list(GLYPH_EVIDENCE_MAX),
+        db[PLAN_RECORDS].count_documents(plan_search.glyph_filter(pid)))
     # A CENSUS PER DRAWING TRACK (ruling 2026-10-24): each track's rows are
     # checked against the database on their own. Rows written before
     # EMIT_VERSION 7 carry no track: one census over all of them, as before.
-    tracks = sorted({(r.get("payload") or {}).get("track") for r in
-                     await db[PLAN_RECORDS].find(
-                         {"project_id": pid, "record_type": "glyph"},
-                         {"payload.track": 1}).to_list(GLYPH_EVIDENCE_MAX)} - {None}) or [None]
+    tracks = sorted({(r.get("payload") or {}).get("track") for r in glyphs} - {None}) or [None]
+    glyphs, not_fetched = plan_search.glyphs_on(glyphs, page_ids), abs(n_glyphs - len(glyphs))
     # WHAT EACH TRACK READS (item 18, 2026-10-28): a track whose pass does
     # not read a sheet does not veto that sheet's family total (SAF-1 on
     # M-106.00, read by the filed track alone). Unread here, no census says
@@ -77906,17 +77912,12 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     checks = []
     for track in tracks:
         if want:
-            checks += [(plan_search.glyph_family_filter(pid, page_ids, name, tags, track=track, also_named=also.get(name, ())),
-                        ("family", name, tags, track, None)) for name, tags in sorted(want.items())]
-            checks.append((plan_search.glyph_refusal_filter(pid, page_ids, track=track),
-                           ("refusals", None, [], track, None)))
+            checks += [("family", name, tags, track, None) for name, tags in sorted(want.items())]
+            checks.append(("refusals", None, [], track, None))
         if owant:
             op = plan_search.OPENING
-            checks += [(plan_search.glyph_family_filter(pid, page_ids, name, tags, track=track,
-                                                        scope=op),
-                        ("family", name, tags, track, op)) for name, tags in sorted(owant.items())]
-            checks.append((plan_search.glyph_refusal_filter(pid, page_ids, track=track, scope=op),
-                           ("refusals", None, [], track, op)))
+            checks += [("family", name, tags, track, op) for name, tags in sorted(owant.items())]
+            checks.append(("refusals", None, [], track, op))
     # THE SCHEDULE'S QTY, per tag, from the same best-tier reading the
     # families come from - so a building total can be checked against what
     # the schedule prints (plan_search._qty_check).
@@ -77943,11 +77944,12 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                 obest[nm] = r
     rows: List[dict] = []
     census: List[dict] = []
-    for flt, (kind, name, tags, track, scope) in checks:
-        await _let_people_go_first()
-        # the rows and their number asked together: one trip to the database a family, not two
-        got, n = await asyncio.gather(db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX),
-                                      db[PLAN_RECORDS].count_documents(flt))
+    picked = await asyncio.to_thread(lambda: [plan_search.glyphs_of(
+        glyphs, kind, name, tags, track=track, scope=scope, also_named=also.get(name, ()) if kind == "family" and scope is None else ())
+        for kind, name, tags, track, scope in checks])
+    for (kind, name, tags, track, scope), got in zip(checks, picked):
+        # what the database counted and the fetch did not bring may be any schedule's: no census of it is met, and nothing binds
+        n = len(got) + not_fetched
         rows += got
         # A door/window schedule's QTY (none on A-400.00) is a cross-check
         # only: a located total that disagrees refuses (_building_count), and
@@ -77986,9 +77988,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                 once.setdefault((str(r.get("page_id")), r.get("ordinal"), str((r.get("payload") or {}).get("track"))), r)
         own = {id(r) for r in once.values()}
         rest = [r for r in rows if id(r) not in own and not any(plan_search.glyph_in_census(r, c) for c in ours)]
-        got, ours = await _with_printed_tags(pid, page_ids, list(once.values()), ours)
+        got, ours = await _with_printed_tags(pid, list(once.values()), ours, glyphs, all_sched, here.get("sheets"))
         if not everything:
-            asked_for |= {str(c["family"]) for c in ours if c.get("family") in maybe and plan_search._named_tags(subject, c.get("tags") or [])}
+            asked_for |= {str(c["family"]) for c in ours if c.get("family") in maybe and plan_search._named_tags(subject, [*(c.get("tags") or []), *(c.get("short") or {})])}
             ours = [{k: v for k, v in c.items() if k != "left"} for c in ours if c.get("kind") != "family" or c.get("family") in asked_for]
             got = [r for r in got if any(plan_search.glyph_in_census(r, c) for c in ours)]
         rows, census = got + rest, ours + [c for c in census if not (c.get("scope") is None and c.get("plan_only") is None)]
@@ -78031,9 +78033,9 @@ async def _pages_added_since_the_pass(pid: str, tracks: List[Tuple[str, List[dic
     return out
 
 
-#: Rows fetched per filter. NOT a silent cap: a family with more rows than
-#: this reads short against its census and binds nothing.
-GLYPH_EVIDENCE_MAX = 5000
+#: Located symbols fetched of a job, in one trip (_glyph_evidence). NOT a
+#: silent cap: a job with more reads short against its census and binds nothing.
+GLYPH_EVIDENCE_MAX = 50000
 
 
 async def _ranked_for_subject(project_id: str, page_ids: list, subject: str,
@@ -78490,7 +78492,7 @@ async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> L
         if await asyncio.to_thread(cc.in_doubt, located, subject):
             model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
             out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)) if model else {}, subject)
-        return out
+        return out + await asyncio.to_thread(cc.also_printed, located, subject, {r["mark"] for r in out})
     except Exception as e:                       # (then the marks are answered as before: no number)
         logger.warning(f"take-off counts unavailable for {subject!r}: {e!r}")
         return []

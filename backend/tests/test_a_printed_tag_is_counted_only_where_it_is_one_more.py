@@ -260,7 +260,9 @@ class APersonsWordIsNeverLost(unittest.TestCase):
         a = say(u, {}, "no", [mid(box(700, 300)), (700 + 36, 703)])                       # one HP-2 is none, and one more is in the note
         a = say(u, a, "yes")
         tk = s.takeoff(a, m)
-        self.assertEqual((building(tk, "HP-2")[0], flags(tk, "HP-2")), (2, []))
+        n, said = building(tk, "HP-2")[0], flags(tk, "HP-2")
+        self.assertEqual((n, len(said)), (2, 1), said)                               # (the schedule agrees: only the tag in the line is named)
+        self.assertIn("1 more HP-2 tag, not counted (it stands in a line of print)", said[0])
         s2 = Set({1: THREE}, {1: {0, 1, 2, 3}}, tags=("HP-1", "HP-2"), qty={"HP-1": 99, "HP-2": 1}, notes=[(1, NOTE, 700, 600), (1, "PROVIDE HP-2 HERE", 700, 700)])
         m = s2.model()
         for k in m["kin"]:
@@ -268,7 +270,8 @@ class APersonsWordIsNeverLost(unittest.TestCase):
                 k["says"] = "2"
         a = say(m["units"][0], say(m["units"][0], {}, "no", [(700 + 36, 703)]), "yes")
         tk = s2.takeoff(a, m)
-        self.assertEqual((building(tk, "HP-2")[0], flags(tk, "HP-2")), (2, []), "the schedule has 2, and with the one shown there are 2")
+        self.assertEqual(building(tk, "HP-2")[0], 2, "the schedule has 2, and with the one shown there are 2")
+        self.assertFalse([x for x in flags(tk, "HP-2") if "the schedule" in x])
         self.assertIn("schedule QTY 2 agrees", building(tk, "HP-2")[2])
 
     def test_what_is_said_of_a_plan_two_sets_share_counts_in_both(self):

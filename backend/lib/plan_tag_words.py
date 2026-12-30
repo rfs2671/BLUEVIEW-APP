@@ -41,6 +41,77 @@ def floor_title(title: Any) -> List[str]:
     return levels
 
 
+#: a sheet, or a part of one, that lists things, explains signs or shows how something is made: a tag there is no more units
+_LISTS = frozenset("""SCHEDULE SCHEDULES LEGEND LEGENDS SYMBOL SYMBOLS ABBREVIATION ABBREVIATIONS""".split())
+_NO_PLAN = _LISTS | frozenset("""RISER RISERS DIAGRAM DIAGRAMS SCHEMATIC SCHEMATICS DETAIL DETAILS NOTE NOTES SPECIFICATION SPECIFICATIONS INDEX
+COVER TITLE""".split())
+#: ... and what else such a title may say. A word that is not here may name a part of the building ("MECHANICAL ROOM", "PART B")
+_BESIDE = frozenset("""MECHANICAL MECH HVAC PLUMBING SPRINKLER STANDPIPE ELECTRICAL FIRE ALARM PROTECTION VENTILATION HEATING COOLING AND GENERAL
+STANDARD TYPICAL TYP DRAWING DRAWINGS SHEET SHEETS LIST LISTS NO NUMBER OF CONT CONTINUED EQUIPMENT DUCT DUCTS DUCTWORK PIPE PIPES PIPING DOMESTIC
+WATER SANITARY STORM GAS REFRIGERANT CONDENSATE CONTROL CONTROLS WIRING AIR SYSTEM SYSTEMS UNIT UNITS FAN FANS EXHAUST SUPPLY ELECTRIC HEAT HEATER
+HEATERS PUMP PUMPS PTAC FIXTURE FIXTURES INSTALLATION HANGER HANGERS SUPPORT SUPPORTS SEISMIC ENERGY SPLIT GRILLE GRILLES REGISTER REGISTERS
+DIFFUSER DIFFUSERS LOUVER LOUVERS TAG TAGS THE FOR VRF VRV VAV RTU ERV DOAS AHU""".split())
+_TAKEN_OUT = frozenset("DEMOLITION DEMO REMOVAL REMOVALS".split())
+
+
+def _all_known(title: Any, kind: frozenset, beside: Iterable[str] = ()) -> bool:
+    ws = re.findall(r"[A-Z]+", re.sub(r"\bDRAWINGS? LISTS?\b|\bSHEETS? LISTS?\b|\bLISTS? OF (?:DRAWINGS|SHEETS)\b", "INDEX", str(title or "").upper()))
+    beside = _BESIDE | set(beside)
+    return any(w in kind for w in ws) and all(w in kind or w in beside or len(w) == 1 for w in ws)
+
+
+def no_plan(title: Any) -> bool:
+    """The sheet's title says that it is no plan: schedules, riser diagrams, details, a legend, notes, a list of drawings, or a floor as
+    it is before things are taken out. Every word of it is known, so a title with any other word may be a plan's."""
+    ws = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    if ws & _TAKEN_OUT:
+        return not ws & {"NEW", "PROPOSED"} and _all_known(re.sub(r"\b\d{1,2}(?:ST|ND|RD|TH)\b", " ", str(title).upper()), _TAKEN_OUT, _TITLE_WORDS)
+    return _all_known(title, _NO_PLAN)
+
+
+def list_head(line: Any, tags: Iterable[str] = ()) -> bool:
+    """a legend's or a schedule's head, of the things these tags are ("FAN SCHEDULE", and not "DOOR SCHEDULE")"""
+    return _all_known(line, _LISTS, {m.group(0) for t in tags for m in [re.match(r"[A-Z]+", str(t).upper())] if m})
+
+
+#: what a thing is, by the words schedules use for it: two marks with no such word in common are two things
+_WHAT = {w: k for k, ws in {
+    "drain": "DRAIN DRAINS", "grille": "GRILLE GRILLES", "register": "REGISTER REGISTERS", "diffuser": "DIFFUSER DIFFUSERS", "louver": "LOUVER LOUVERS",
+    "fan": "FAN FANS BLOWER BLOWERS VENTILATOR VENTILATORS EXHAUSTER EXHAUSTERS", "pump": "PUMP PUMPS", "heater": "HEATER HEATERS BOILER BOILERS FURNACE FURNACES",
+    "conditioner": "CONDITIONER CONDITIONERS CONDITIONING AIRCONDITIONING PTAC PTACS PTHP CONDENSER CONDENSERS CONDENSING EVAPORATOR EVAPORATORS",
+    "damper": "DAMPER DAMPERS", "tank": "TANK TANKS", "valve": "VALVE VALVES", "sprinkler": "SPRINKLER SPRINKLERS", "receptacle": "RECEPTACLE RECEPTACLES",
+    "luminaire": "LUMINAIRE LUMINAIRES LIGHTING", "detector": "DETECTOR DETECTORS", "lavatory": "LAVATORY LAVATORIES", "sink": "SINK SINKS", "closet": "CLOSET CLOSETS",
+    "tub": "TUB TUBS BATHTUB BATHTUBS", "shower": "SHOWER SHOWERS"}.items() for w in ws.split()}
+#: these blow, take or let through air, and stand on no plan of pipes
+_OF_AIR = {"grille", "register", "diffuser"}
+
+
+def what_it_is(*said: Any) -> frozenset:
+    got = {_WHAT[w] for t in said for w in re.findall(r"[A-Z]+", str(t or "").upper()) if w in _WHAT}
+    return frozenset(got | ({"pump", "conditioner"} if "pump" in got and any(re.search(r"\bHEAT PUMP", str(t or ""), re.I) for t in said) else set()))
+
+
+def scheduled_as(name: Any, row: Any) -> frozenset:
+    """What a schedule says the item of a row is: what the schedule is of ("ROOF DRAIN SCHEDULE"), or else the row's own description, its
+    first cell with words. A schedule of connections, motors or loads lists other trades' items and says of none what it is."""
+    if re.search(r"\b(?:EQUIP|CONNECT|DISCONNECT|MOTOR|LOAD|POWER|PANEL|CIRCUIT|WIRING|FEEDER|CONTROL)", str(name or ""), re.I):
+        return frozenset()
+    said = next((c for c in map(str, row[1:]) if re.search(r"[A-Za-z]{3}", c)), "")
+    own, there = what_it_is(name), what_it_is(*row[1:])
+    return own | there if own else what_it_is(said) and there
+
+
+#: said of the thing itself, and all that is said: it is there already, comes out, or is another's
+_OF_ITSELF = re.compile(r"(?:E\.?T\.?R|EXIST(?:'G|G|ING)?\.?|NOT NEW)(?: TO REMAIN| TO BE REMOVED)?|(?:TO BE )?REMOVED?(?: BY OTHERS)?|BY OTHERS")
+
+
+def not_a_new_one(line: Any, tag: str) -> bool:
+    """The whole line, with the tag's own name taken out of it, says of the thing that it is existing, removed or by others. A line
+    with any other word is about something else, or may be ("CONNECT TO EXISTING DUCT", "POWER BY OTHERS")."""
+    t = re.sub(rf"(?<![A-Z0-9-]){re.escape(tag.upper())}(?![A-Z0-9-])", " ", re.sub(r"\(E\)", " EXISTING ", str(line or "").upper()))
+    return bool(_OF_ITSELF.fullmatch(re.sub(r"[()\s]+", " ", t).strip(" .,:;-*")))
+
+
 _SYSTEMS = {"DUCT": "duct", "DUCTS": "duct", "DUCTWORK": "duct", "PIPING": "piping"}
 
 

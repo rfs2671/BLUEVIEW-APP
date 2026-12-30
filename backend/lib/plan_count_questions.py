@@ -215,7 +215,7 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                                     f"we found {n} on the plans and the schedule says {q}, but the app cannot tell that each floor is counted once, "
                                     "so no number is given",
                             "against": f"the schedule says {q}", "pages": list(pages.values()), "scope": "building",
-                            "proven": proven, "short_floor": short["why"] if short and short["floor"] else ""})
+                            "proven": proven, "short_floor": short["why"] if short and short["floor"] else "", "away": short["away"] if short else ""})
                 if short and not proven:                 # (a printed tag of it is not in the number: said with it)
                     out[-1]["base"] += f". {_cap(short['why'])}"
     return out
@@ -951,7 +951,8 @@ def render(page: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, 
 
 #: how a number got here that the plans prove by themselves
 PRINTED = "counted: the tag is printed at each place"
-_OWN = re.compile(r"^\S+: the plans show \d+, but the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b")
+_OWN = re.compile(r"^\S+: the plans show \d+, but the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
+                  r"^(?:\S+: )?sheet \S+ prints \d+ (?:more )?\S+ tags?(?:, not counted| for the )")
 
 
 def is_own(reason: Any) -> bool:
@@ -1028,9 +1029,11 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         if done and it["against"] and (whole or it["scope"] == "floor") and not (whole and it["says"] is not None and total == it["says"]):
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=(
                 f"{name}: a person counted {total} on {'the plans' if whole and it['scope'] == 'building' else on}, but {it['against']}. "
-                + (f"{_cap(it['short_floor'])}. " if it.get("short_floor") else "") + "Ask the engineer which one is right")))
+                + (f"{_cap(it.get('short_floor') or it['away'])}. " if it.get("short_floor") or it.get("away") else "") + "Ask the engineer which one is right")))
         elif done and it.get("short_floor"):              # (confirmed on the plans there are, and a floor has none)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}, and that is the least there are. {_cap(it['short_floor'])}"))
+        elif done and it.get("away"):                     # (the plans that were shown are settled, and another sheet prints more)
+            refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}. {_cap(it['away'])}"))
         elif whole and not total:                         # (never gone without a word)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted none on {on}"))
         rest = [ln for ln in old if not any(ln is o for o in settled)]
