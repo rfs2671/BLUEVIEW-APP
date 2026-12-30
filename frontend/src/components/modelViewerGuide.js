@@ -55,7 +55,8 @@ function gone(kinds, told = []) {
  */
 export function notAll(kinds, notDrawn) {
   const none = gone(kinds).none;
-  for (const w of rowsOf(notDrawn).flatMap((t) => t.split(/,\s*| and /))) if (w && !none.includes(w) && w !== 'walls') none.push(w);
+  // (the server's own words, never taken apart: "Pipes, sprinkler lines and ducts on the roof" is one thing it says)
+  for (const w of rowsOf(notDrawn)) if (w && !none.includes(w) && w !== 'walls') none.push(w);
   return none.length ? `${cap1(andWords(none))} are not drawn.` : '';
 }
 

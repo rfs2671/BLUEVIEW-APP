@@ -23,6 +23,7 @@ import { lighterNote } from './modelViewerLook';
 import { stairsSay } from './modelViewerStairWords';
 import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine, overheadLine, beamLine } from './modelViewerGuide';
 import { RUNS, TRADES, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
+import { CEILING_NOTE, ceilingButton, ceilingList, notDrawnShort } from './modelViewerCeiling';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { sayWalking } from '../utils/buildingInApp';
@@ -67,6 +68,7 @@ import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag 
  *                 model; said beside the building
  *   notDrawn      the server's [{ kind, what, why }] for the kinds of part the model holds none of ("Walls are not drawn: these
  *                 drawings have no wall layers"); said on the picture and beside the building
+ *   ceiling       the places where a duct and a drain, or two ducts, cross [{ level, at, dropIn, because, sheets, ids }] (planTools): a list, one tap goes there
  *   doorMarks     the server's [{ level, marked, drawn }]: how many doors the drawings mark on a floor, and how many are drawn here
  *   typical       plain sentences for floors that share one typical plan ("Floors 5, 6, 7 share one plan...")
  *   scaleNote     one sentence on what the sizes rest on, under "More detail"
@@ -244,7 +246,7 @@ function startView(url, level) {
 }
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, fileBytes, onRetry, active = true }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, fileBytes, onRetry, active = true }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
@@ -298,6 +300,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [on, setOn] = useState(null);                // the trades on show; null = all this building has
   const onRef = useRef(on);
   onRef.current = on;
+  const [ceilOpen, setCeilOpen] = useState(false);   // the list of places where the ceiling comes down
+  const [atPlace, setAtPlace] = useState(null);      // the one of them the picture went to
+  const [whyOpen, setWhyOpen] = useState(false);     // all that is not drawn, and why
   const [names, setNames] = useState(true);          // the room names on the picture
   const [low, setLow] = useState(true);              // the walls cut low, so every room can be looked into
   const [printed, setPrinted] = useState(true);      // the floor's own plan drawing, printed under the parts
@@ -340,7 +345,12 @@ const ModelViewer = forwardRef(function ModelViewer(
     if ((level == null ? null : level) !== viewRef.current.floor) act({ type: 'floor', level }, { silent: true });
   }, [level, act]);
 
-  const notDrawnList = notDrawnLines(notDrawn);      // the server's own words and nothing added: it knows which drawings there are
+  // What is not drawn: a few words, and all of it in the server's own words behind "More".
+  const notDrawnNow = notDrawnShort(notDrawn, view.floor);
+  const notDrawnList = notDrawnLines(notDrawnNow.always);
+  const notDrawnMore = notDrawnLines(notDrawnNow.more);
+  const places = useMemo(() => ceilingList(ceiling), [ceiling]);
+  const placeCount = places.reduce((n, f) => n + f.rows.length, 0);
   const allKinds = useMemo(() => [...(info.counts.get('') || new Map()).keys()], [info.counts]);
   const notWhole = notAll(allKinds, notDrawn);
 
@@ -673,6 +683,19 @@ const ModelViewer = forwardRef(function ModelViewer(
     if (trade && info.trades.includes(trade) && !show.has(trade)) setOn(new Set([...show, trade]));
     act({ type: 'kind', kind });
   };
+  // One place of the ceiling list: that floor comes up, the picture goes there, its lines are strong and all the rest is pale.
+  const goToPlace = (row) => {
+    const c = ctlRef.current;
+    if (!c) return;
+    const need = c.tradesOf(row.place.ids).filter((k) => !show.has(k));
+    if (need.length) setOn(new Set([...show, ...need]));
+    c.clearTap();
+    act({ type: 'place', level: row.place.level }, { force: true, place: row.place });
+    setTapAt(null);
+    setTapped(row.said);
+    setAtPlace(row.key);
+    if (wide && hostRef.current) hostRef.current.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  };
   const countsHere = info.counts.get(lvl == null ? '' : lvl) || new Map();
   const noteRow = view.kind ? legend.find((r) => r.label === view.kind) : null;
   const note = sysOn ? `Only this is shown: ${sysOn.label}. Close this to see the rest again.` : view.kind
@@ -713,6 +736,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   const hasFloors = info.floors.length > 1;
   const planShown = !!underNow && !noPlan.includes(underNow.url) && !badPlan.includes(underNow.url);
   const said = tapped || note;
+  const placeOn = tapped && atPlace && places.some((f) => f.rows.some((r) => r.key === atPlace && r.said === tapped)) ? atPlace : null;
   const tag = lvl == null ? '' : printed || !planShown ? planTag(plans, lvl, noPlan, badPlan, herePlan) : '';
 
   const ink = look.tagInk;
@@ -722,7 +746,11 @@ const ModelViewer = forwardRef(function ModelViewer(
   const tryAgain = () => { if (askAgain.current && onRetry) onRetry(); askAgain.current = false; loadThreeAgain(); setAttempt((a) => a + 1); };
   const doTurn = (d) => () => ctlRef.current && ctlRef.current.turn(d);
   const doZoom = (k) => () => ctlRef.current && ctlRef.current.zoom(k);
-  const closeTap = () => { closedAt.current = performance.now(); setTapped(null); setAllSaid(false); if (ctlRef.current) ctlRef.current.clearTap(); if (view.kind) act({ type: 'kind', kind: null }); };
+  const closeTap = () => {
+    closedAt.current = performance.now(); setTapped(null); setAllSaid(false);
+    if (placeOn && ctlRef.current) { ctlRef.current.setView(viewRef.current); return; }      // back to the whole floor, all of it in its colours
+    if (ctlRef.current) ctlRef.current.clearTap(); if (view.kind) act({ type: 'kind', kind: null });
+  };
 
   // The keys, for somebody at a laptop: the same things the buttons do.
   const onKey = (e) => {
@@ -907,6 +935,26 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
+  const ceilingView = ready && placeCount ? (
+    <View style={styles.gapS}>
+      <PlanButton variant="plain" title={ceilingButton(placeCount)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
+                  icon={(c) => (ceilOpen ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
+      {ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {ceilOpen ? <View style={wide ? styles.placesBox : styles.gapS}>{places.map((f) => (
+        <View key={f.level} style={styles.places}>
+          <Text style={[styles.label, { color: colors.text.primary }]}>{f.floor}</Text>
+          {f.rows.map((r) => (
+            <Pressable key={r.key} onPress={() => goToPlace(r)} accessibilityRole="button" accessibilityState={{ selected: placeOn === r.key }} accessibilityLabel={`Show this place. ${r.said}`}
+                       style={({ pressed }) => [styles.place, { backgroundColor: placeOn === r.key ? withAlpha(colors.primary, isDark ? 0.3 : 0.18) : wash }, pressed ? styles.pressed : null]}>
+              <Text style={[styles.placeDrop, { color: colors.text.primary }]}>{`${r.place.dropIn} in.`}</Text>
+              <Text style={[styles.small, styles.grow, { color: colors.text.primary }]}>{r.text}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ))}</View> : null}
+    </View>
+  ) : null;
+
   const systemView = ready && systems.length ? (
     <View accessibilityLabel="What the pipe and duct colours mean" style={styles.systems}>
       {systems.map((r) => {
@@ -987,11 +1035,23 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   const typicalRows = Array.isArray(typical) ? typical : [];
-  const missingView = ready && (missingLine || notDrawnList.length || gaps || arriving || skipped || typicalRows.length) ? (
+  const missingView = ready && (missingLine || notDrawnList.length || notDrawnNow.short || gaps || arriving || skipped || typicalRows.length) ? (
     <View style={[styles.wordsCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
       <View style={[styles.bar, { backgroundColor: colors.primary }]} />
       <View style={styles.grow}>
-        {missingLine || notDrawnList.length || gaps || arriving || skipped ? <Text style={[styles.label, { color: colors.text.primary }]}>{missingLine || notWhole ? 'This is not the whole building' : 'What may be missing'}</Text> : null}
+        {missingLine || notDrawnList.length || notDrawnNow.short || gaps || arriving || skipped ? <Text style={[styles.label, { color: colors.text.primary }]}>{missingLine || notWhole ? 'This is not the whole building' : 'What may be missing'}</Text> : null}
+        {notDrawnNow.short ? (
+          <View style={styles.shortRow}>
+            <Text style={[styles.small, styles.grow, { color: colors.text.primary }]}>{notDrawnNow.short}</Text>
+            <Pressable onPress={() => setWhyOpen((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: whyOpen }}
+                       accessibilityLabel={whyOpen ? 'Hide what is not drawn, floor by floor' : 'Show what is not drawn, floor by floor, and why'} style={styles.moreBtn}>
+              <Text style={[styles.moreText, { color: colors.text.primary }]}>{whyOpen ? 'Less' : 'More'}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {whyOpen ? notDrawnMore.map((t) => (
+          <Text key={t} style={[styles.small, { color: colors.text.secondary }]}>{t}</Text>
+        )) : null}
         {notDrawnList.map((t) => (
           <Text key={t} style={[styles.small, { color: colors.text.primary }]}>{t}</Text>
         ))}
@@ -1036,6 +1096,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : restView}</View>
         {beside ? null : tradeView}
         {beside ? null : floorPicker}
+        {beside ? null : ceilingView}
         {beside ? null : noneView}
         {beside && !wide ? null : systemView}
         {beside ? null : tools}
@@ -1052,6 +1113,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           {restView}
           {tradeView}
           {floorPicker}
+          {ceilingView}
           {noneView}
           {wide ? null : systemView}
           {tools}
@@ -1124,6 +1186,11 @@ const styles = StyleSheet.create({
   tradeText: { fontSize: 16, lineHeight: 21, fontWeight: '800', letterSpacing: -0.2, ...LONGEST_WORD },
   tradeOnly: { width: 48, alignItems: 'center', justifyContent: 'center', borderLeftWidth: 1 },
   tradeOnlyText: { fontSize: 16, lineHeight: 21, fontWeight: '600', letterSpacing: -0.2 },
+  placesBox: { maxHeight: 330, overflowY: 'auto', gap: spacing.sm },      // beside a wide picture the list scrolls by itself: the picture it moves stays in sight
+  places: { gap: 6 },
+  place: { flexDirection: 'row', gap: 10, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12 },
+  placeDrop: { fontSize: 17, lineHeight: 22, fontWeight: '800', minWidth: 50 },
+  shortRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   systems: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   system: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 10, borderRadius: 12, flexGrow: 1 },
   systemText: { fontSize: 16, lineHeight: 21, ...LONGEST_WORD },

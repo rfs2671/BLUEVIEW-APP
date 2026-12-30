@@ -43,10 +43,10 @@ const SYSTEMS = [
   ['cold water', 'pipes', 'Cold water', ['#1B66D6', '#5AA2FF']],
   ['hot water', 'pipes', 'Hot water', ['#C4123A', '#FF5C7A']],
   ['hot water return', 'pipes', 'Hot water return', ['#D97408', '#FFB15C'], ['#FFE2BD', '#7A3E05']],
-  ['sanitary', 'pipes', 'Sanitary (waste)', ['#6E4321', '#B98350']],
-  ['sanitary and vent', 'pipes', 'Sanitary and vent', ['#6E4321', '#B98350'], ['#B4C7A6', '#E4F0D8']],
+  ['sanitary', 'pipes', 'Sanitary (waste)', ['#5A3512', '#AB7642']],
+  ['sanitary and vent', 'pipes', 'Sanitary and vent', ['#5A3512', '#AB7642'], ['#B4C7A6', '#E4F0D8']],
   ['vent', 'pipes', 'Vent', ['#7F9A72', '#CFE3BF'], ['#DCE8D2', '#7E9670']],
-  ['storm', 'pipes', 'Storm (rain water)', ['#0B8F8B', '#2FBDB6']],
+  ['storm', 'pipes', 'Storm (rain water)', ['#00939E', '#19A9B8']],
   ['drain', 'pipes', 'Drain', ['#5B5F12', '#C3C95A']],
   ['gas', 'pipes', 'Gas', ['#D9A400', '#FFD84A']],
   ['sprinkler', 'sprinkler', 'Sprinkler', ['#F0520F', '#FF7A3D']],
@@ -54,7 +54,7 @@ const SYSTEMS = [
   ['electric', 'electric', 'Electric', ['#C2188F', '#FF7AD9'], ['#FFD9F1', '#7A0E58']],
   ['supply air', 'ducts', 'Supply air', ['#5F87AE', '#93B9DC']],
   ['return air', 'ducts', 'Return air', ['#8B6BB1', '#C3A6E6'], ['#E3D6F2', '#5B3F7C']],
-  ['exhaust air', 'ducts', 'Exhaust air', ['#8F5F22', '#D9A25F']],
+  ['exhaust air', 'ducts', 'Exhaust air', ['#A9762F', '#EDC084']],
   ['outside air', 'ducts', 'Outside air', ['#3F9C5A', '#A6EDB9']],
 ];
 const NOT_READ = {
@@ -140,7 +140,7 @@ function heightSaid(x) {
   return rest.map((t) => t.replace(/^The drawings don't print where it starts and ends\.$/i, 'Where it starts and ends was not read.').replace(/^(Where .*) is not printed\b/, '$1 was not read')).join(' ');
 }
 /** Whether a part speaks for itself: a line or a slab of the new model, or a beam drawn at its real depth. */
-export const speaks = (x) => !!x && (['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'conduit run', 'electric riser', 'floor slab'].includes(norm(x.kind)) || (norm(x.kind) in COMMON && (x.height_said != null || x.system != null)));
+export const speaks = (x) => !!x && (['pipe run', 'sprinkler run', 'sprinkler riser', 'duct run', 'duct riser', 'conduit run', 'electric riser', 'floor slab'].includes(norm(x.kind)) || (norm(x.kind) in COMMON && (x.height_said != null || x.system != null || !!x.system_note)));
 
 /**
  * What a tap on a pipe, a duct, a sprinkler line, a beam or a slab says, before the drawing it is from:
@@ -156,9 +156,10 @@ export function lineSentence(x, where = '') {
   const name = s === 'standpipe' ? 'standpipe' : s === 'sprinkler' || s === 'electric' || !s ? thing : `${row ? s : s} ${/sprinkler/.test(thing) ? 'pipe' : thing}`;
   const size = String(x.size == null ? '' : x.size).trim();
   const line = RUNS.has(tradeOf(kind));
-  const said = size && x.size_said !== false ? `Size ${size}, as the drawings print it.` : kind === 'floor slab' && x.height_said ? ''
+  const tag = line && x.tag ? ` ${String(x.tag).trim()}` : '';
+  const said = kind === 'floor slab' && x.height_said ? '' : size && x.size_said !== false ? `Size ${size}, as the drawings print it.`
     : `No size was read for it here.${line ? ' It is drawn as a plain line.' : ''}`;
   const unread = !s && line && !['sprinkler', 'electric'].includes(tradeOf(kind)) ? ` ${end(x.system_note) || 'What runs in it was not read.'}` : '';
   const height = [heightSaid(x) || (up ? 'It goes up through the floor.' : ''), /\bfalls\b/i.test(String(x.height_said || '')) ? '' : fallWords(x.pitch)].filter(Boolean).join(' ');
-  return `${cap1(name)}${up ? ' going up' : ''}${where}.${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
+  return `${cap1(name)}${tag}${up ? ' going up' : ''}${where}.${unread}${said ? ` ${said}` : ''}${height ? ` ${height}` : ''}`;
 }

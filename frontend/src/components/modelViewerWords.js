@@ -262,6 +262,8 @@ export function notDrawnLines(notDrawn) {
   const rows = [];
   for (const n of (Array.isArray(notDrawn) ? notDrawn : []).filter((q) => q && q.what && q.why)) {
     const said = String(n.what).trim(); const why = String(n.why).trim().replace(/\.$/, '');
+    // an entry that names its `kinds` was joined by the server: its floors and drawings stand as they are
+    if (Array.isArray(n.kinds) && n.kinds.length) { rows.push({ what: said, why, joined: true }); continue; }
     const at = / run$/.test(String(n.kind || '')) ? PLACE.exec(said) : null;
     if (!at) { rows.push({ what: said, why, at: [], sheets: [] }); continue; }
     const what = said.slice(0, at.index); const sheets = why.match(SHEET) || []; const like = `${what}|${why.replace(SHEET, '#')}`;
@@ -271,6 +273,7 @@ export function notDrawnLines(notDrawn) {
   return rows.map((r) => {
     if (/^electric$/i.test(r.what)) return `Electric: ${r.why}.`;
     const head = r.what.replace(/ that .*$/, '');
+    if (r.joined) return `${r.what} are not drawn: ${r.why}.`;
     const why = r.at.length > 1 ? r.why.replace(SHEET, andWords([...new Set(r.sheets)])) : r.why;
     return `${r.what} ${/s$/i.test(head) || / and /.test(head) ? 'are' : 'is'} not drawn${r.at.length ? ` ${places(r.at)}` : ''}: ${why}.`;
   });

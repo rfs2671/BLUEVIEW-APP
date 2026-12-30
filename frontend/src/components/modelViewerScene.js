@@ -712,7 +712,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       camera.position.set(controls.target.x + d * Math.sin(q) * Math.sin(a), controls.target.y + d * Math.cos(q), controls.target.z + d * Math.sin(q) * Math.cos(a));
       controls.update();
     }
-    if (el >= anim.dur) { if (anim.cam) { setD = fitD; eased = zoomK === 1 && !mv.lengthSq(); } anim.on = false; anim.cam = false; }
+    if (el >= anim.dur) { if (anim.cam) { setD = placed ? camera.position.distanceTo(controls.target) : fitD; eased = !!placed || (zoomK === 1 && !mv.lengthSq()); } anim.on = false; anim.cam = false; }
     return anim.on;
   };
 
@@ -825,6 +825,11 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (one >= 0 && cAlpha[one] >= 0.9) {
       if (labels[one].on) OBSTACLES.push({ l: 0, t: 0, r: CORNER.x + labels[one].w + 4, b: CORNER.y + 38 });
       for (const b of blocks) OBSTACLES.push(b);
+      if (placed && placed.slot === one) {             // no name on the crossing itself
+        proj.set(placed.at[0], placed.y + cOff[one], placed.at[1]).project(camera);
+        const x = (proj.x * 0.5 + 0.5) * W.w; const y = (-proj.y * 0.5 + 0.5) * W.h;
+        OBSTACLES.push({ l: x - 44, t: y - 44, r: x + 44, b: y + 44 });
+      }
       for (const g of allTags) {
         if (g.slot !== one) continue;
         if (g.tier >= 0 && !namesOn) continue;
@@ -990,20 +995,63 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
   };
   const edgeMat = lineMat(3.4); const coreMat = lineMat(1.5);
   let picked = null;
+  // THE CEILING LIST: one place where lines cross is on show. Those lines wear their own colours, drawn over everything with an edge round them, a
+  // ring says where they cross, and all the rest is pale (`dim`). It stays while walls are cut or a trade is put on, until something else is asked for.
+  let placed = null;                               // { slot, ids, at, y, meshes, mats, ring }
+  const PALE = 1.1;                                // a little paler than what a lit colour leaves behind
+  const PLACE_FT = 24;                             // about how much of the floor is in the picture then
+  const dropPlace = () => {
+    if (!placed) return;
+    for (const m of placed.meshes) { if (m.parent) m.parent.remove(m); m.geometry.dispose(); }
+    for (const m of placed.mats) { if (m.map) m.map.dispose(); m.dispose(); }
+    placed = null; to.dim = targetsFor(view, floors, offsets).dim; cur.dim = to.dim; applyLook();
+  };
+  const lightPlace = () => {
+    const { slot, ids, at } = placed;
+    let y = 0; let n = 0;
+    for (const pt of bySlot[slot]) {
+      if (!pt.mesh || !ids.includes(String(pt.extras.id))) continue;
+      const g = cutOut(pt, Infinity, true);
+      const edge = lineMat(4.2); const core = lineMat(pt.thin ? 2.2 : 0);
+      edge.color.set(look.tagInk); core.color.set(swatchOf(pt).side);
+      const a = new THREE.Mesh(g, edge); const b = new THREE.Mesh(g, core);
+      a.renderOrder = 996; b.renderOrder = 997;
+      for (const m of [a, b]) { m.frustumCulled = false; groups[slot].add(m); placed.meshes.push(m); }
+      placed.mats.push(edge, core);
+      y += (pt.box.min.y + pt.box.max.y) / 2; n++;
+    }
+    if (!n) return;
+    placed.y = y / n;
+    const cv = document.createElement('canvas'); cv.width = cv.height = 96;
+    const q = cv.getContext('2d');
+    for (const [w, ink] of [[13, look.tag], [7, look.hi]]) { q.beginPath(); q.arc(48, 48, 38, 0, Math.PI * 2); q.lineWidth = w; q.strokeStyle = ink; q.stroke(); }
+    const map = new THREE.CanvasTexture(cv); map.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.PointsMaterial({ map, size: 58 * renderer.getPixelRatio(), sizeAttenuation: false, depthTest: false, transparent: true, toneMapped: false });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([at[0], placed.y, at[1]], 3));
+    const ring = new THREE.Points(g, mat);
+    ring.frustumCulled = false; ring.renderOrder = 998;
+    groups[slot].add(ring); placed.meshes.push(ring); placed.mats.push(mat);
+  };
   const unpick = () => { if (!picked) return; if (picked.parent) picked.parent.remove(picked); picked.geometry.dispose(); picked = null; };
   // The tapped part is lit by a copy of its own triangles, as it looks now, drawn over everything (made on a tap, never while moving).
-  const lightPart = (pt, slot) => {
+  const cutOut = (pt, cut, line) => {
     const { position: P, index: I } = pt.mesh;
-    const cut = endOf(pt, slot);
     const arr = new Float32Array((pt.to - pt.from) * 9);
     for (let k = pt.from * 3, w = 0; k < pt.to * 3; k++, w += 3) { const v = I[k] * 3; arr[w] = P[v]; arr[w + 1] = Math.min(P[v + 1], cut); arr[w + 2] = P[v + 2]; }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-    hiMat.opacity = pt.legendKind === 'floor slab' ? 0.3 : 0.86;
-    if (pt.thin) {
+    if (line) {
       const N = pt.mesh.normal; const n = new Float32Array(arr.length);
       for (let k = pt.from * 3, w = 0; k < pt.to * 3; k++, w += 3) { const v = I[k] * 4; n[w] = N[v] / 127; n[w + 1] = N[v + 1] / 127; n[w + 2] = N[v + 2] / 127; }
-      g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(pt.thin ? n : roundLine(arr, n), 3));
+    }
+    return g;
+  };
+  const lightPart = (pt, slot) => {
+    const g = cutOut(pt, endOf(pt, slot), pt.thin > 0);
+    hiMat.opacity = pt.legendKind === 'floor slab' ? 0.3 : 0.86;
+    if (pt.thin) {
       edgeMat.color.set(look.tagInk); coreMat.color.set(swatchOf(pt).side);
       const core = new THREE.Mesh(g, coreMat); core.renderOrder = 1000; core.frustumCulled = false;
       picked = new THREE.Mesh(g, edgeMat); picked.add(core); picked.frustumCulled = false;
@@ -1063,7 +1111,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     }
     return { y0, y1 };
   };
-  const letGo = () => { unpick(); lightTag(null); aim = null; };
+  const letGo = () => { unpick(); dropPlace(); lightTag(null); aim = null; };
   // ONE FINGER TURNS THE BUILDING SIDEWAYS AND NEVER TIPS IT. The browser takes a finger that goes up or down for the page, but only after
   // a few dots: until it is clear which way a finger is going the building does not hear of it, and then it hears of sideways only.
   // TWO FINGERS zoom and move at once: the place between them stays between them. When one of them is lifted the other does nothing more, or
@@ -1221,7 +1269,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     tAlpha[NF] = NF === 1 ? 1 : t.ghost;                // parts that name no floor: with the whole building, which one floor is
     if (tAlpha[NF]) ensureFloor(NF);
     tOff[NF] = 0;
-    to.dim = t.dim; to.lab = t.labels;
+    to.dim = placed && !o.place ? PALE : t.dim; to.lab = t.labels;
     const inside = v.floor != null || v.split;
     // The rooms make way for what runs over them: low walls on one floor, only their lines where every floor is on show at once.
     to.cut = isOn('rooms') && !(runsOn() && !inside) && !(lowWanted && inside) ? 1 : 0;
@@ -1248,12 +1296,22 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     if (o.keepCamera && !anim.cam) { measure(v); dirty(); }              // the walls grow or shrink: what is on show still fits, looked at the same way
     turnLeft = framed ? 0 : turnLeft;
     if (framed) letGo(); else unpick();
+    if (framed && o.place && at >= 0) {
+      placed = { slot: at, ids: o.place.ids.map(String), at: o.place.at, y: baseY[at], meshes: [], mats: [] };
+      lightPlace();
+      to.dim = PALE;
+      // the camera goes straight there, looking the way the floor is looked at
+      shown.box.getSize(half); zoomK = Math.min(Math.max(PLACE_FT / Math.max(half.x, half.z, 1), ZOOM_IN), 1);
+      mv.set(placed.at[0] - c.x, placed.y - c.y, placed.at[1] - c.z); c.add(within());
+      toTarget.copy(c); toPos.copy(c).addScaledVector(dir, fitD * zoomK);
+      aim = { x: placed.at[0], y: placed.y, z: placed.at[1] };
+    }
     fAlpha.set(cAlpha); fOff.set(cOff);
     Object.assign(was, cur);
     if (framed) plot(true);
     if (instant) {
       settle(1, 1);
-      if (framed) { camera.position.copy(toPos); controls.target.copy(toTarget); controls.update(); setD = fitD; eased = true; }
+      if (framed) { camera.position.copy(toPos); controls.target.copy(toTarget); controls.update(); setD = fitD * (o.place ? zoomK : 1); eased = true; }
       anim.on = false; anim.cam = false;
     } else {
       anim.on = true; anim.cam = framed; anim.t0 = performance.now(); anim.dur = o.dur > 0 ? o.dur : MOVE_MS;
@@ -1416,6 +1474,8 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
     /** The zoomed picture moved by a part of its width and height. */
     move: (sx, sy) => { atOnce = false; slideTo(zoomK, sx, sy, 0, 0); },
     clearTap: () => { letGo(); glowStair(null); wake(); },
+    /** The trades the parts with these ids belong to. */
+    tradesOf: (ids) => [...new Set(parts.filter((pt) => ids.includes(String(pt.extras.id)) && pt.trade).map((pt) => pt.trade))],
     /** The page is looked at again, or the building is: what did not download is asked for now. */
     wakeUp: () => { askNow(); },
     /**
@@ -1470,6 +1530,7 @@ export function makeScene({ THREE, OrbitControls, host, parts: raw, plans, getPl
       studio.setTheme(look);
       repaint();
       hiMat.color.set(look.hi); edgeMat.color.set(look.tagInk);
+      if (placed) { const was2 = placed; dropPlace(); placed = { ...was2, meshes: [], mats: [] }; lightPlace(); to.dim = PALE; cur.dim = PALE; }
       for (const L of labels) { dress(L.el); L.lead.style.background = look.tagInk; }
       for (const g of allTags) if (g.tag && g.tag.on) paintTag(g.tag);
       dress(namesNote); barTag.style.color = look.ink;

@@ -55,6 +55,13 @@ for (const dark of [false, true]) {
   const el = T.systemOf('conduit run', 'electric', dark).side;
   const near = ['cold water', 'hot water', 'gas', 'storm', null].map((q) => T.systemOf('pipe run', q, dark)).concat(T.systemOf('sprinkler run', 'sprinkler', dark)).filter((q) => !q.banded === !T.systemOf('conduit run', 'electric', dark).banded && ['every', 'no red', 'no green'].some((eye) => apart(el, q.side, eye) < 12));
   ok(contrast(el, board) >= 3 && !near.length, `${when}: electric is its own colour, or banded where a plain line is near it, for all eyes (${near.map((q) => q.label).join() || 'nothing near it'})`);
+  // a beam hangs beside the storm pipe: its sides, its top, and a waste pipe beside an exhaust duct, for all eyes
+  const beam = L.paintOf('other', 'beam', null, { dark }); const storm = T.systemOf('pipe run', 'storm', dark).side;
+  const thin = L.paintOf('other', 'beam', null, { dark, flat: true, full: true }).side;
+  ok(['storm', 'cold water', 'sanitary'].every((q) => ['every', 'no red', 'no green'].every((eye) => apart(T.systemOf('pipe run', q, dark).side, thin, eye) > 12)), `${when}: nor is a beam drawn flat taken for a pipe`);
+  const least = (a, b) => Math.min(...['every', 'no red', 'no green'].map((eye) => apart(a, b, eye)));
+  ok(least(storm, beam.side) > 18 && least(storm, beam.top) > 18, `${when}: a storm pipe is not taken for a beam, by any eyes (${least(storm, beam.side).toFixed(0)}, ${least(storm, beam.top).toFixed(0)})`);
+  ok(least(T.systemOf('pipe run', 'sanitary', dark).side, T.systemOf('duct run', 'exhaust air', dark).side) > 24, `${when}: a waste pipe is not taken for an exhaust duct (${least(T.systemOf('pipe run', 'sanitary', dark).side, T.systemOf('duct run', 'exhaust air', dark).side).toFixed(0)})`);
   const grey = L.paintOf('other', 'post', null, { dark }).side;
   ok(apart(T.systemOf('plumbing stack', null, dark).side, grey, 'every') > 15, `${when}: a pipe whose system was not read is not the grey of a column`);
 }
@@ -83,9 +90,11 @@ const falling = say({ ...drain, height_said: `${drain.height_said} It falls 1/4 
 ok(/Its height is assumed: as high as it can go under the slab\. It falls 1\/4 in per foot toward its riser\. Read/.test(falling) && !/don't print/.test(falling), 'what the file says of the fall stays, once');
 ok(/Drawn at 9 ft, as the drawing prints it\./.test(say({ ...pipe, height_status: 'printed on the drawing', height_said: 'Drawn at 9 ft, as the drawing prints it.' })) && !/assumed/.test(say({ ...pipe, height_status: 'printed on the drawing', height_said: 'Drawn at 9 ft, as the drawing prints it.' })), 'a height that is proven is never called assumed');
 ok(/Where it starts and ends was not read\./.test(say({ kind: 'plumbing stack', system: 'vent', level: 'FLOOR_3', height_status: 'x - height not confirmed', height_said: "Drawn from this floor to the next one. The drawings don't print where it starts and ends." })), 'nor does a pipe that goes up blame the drawings');
+ok(/^Pipe P-11 going up, 1st floor\. One of a row of pipes: cold water and vent\. The sheet does not say which circle is which\./.test(say({ kind: 'plumbing stack', system: null, tag: 'P-11', level: 'FLOOR_1', z_top_ft: 9, size_said: false, system_note: 'One of a row of pipes: cold water and vent. The sheet does not say which circle is which.' })), 'a pipe whose system is not settled says why, with its tag');
+ok(/^Floor slab, 2nd floor\. 8 in thick, as a person confirmed\./.test(say({ kind: 'floor slab', level: 'FLOOR_2', size: '8"', size_said: true, height_said: '8 in thick, as a person confirmed.' })), 'a slab says its thickness once, and who settled it');
 ok(T.tradesMissing(['rooms', 'pipes', 'ducts'], new Set(['rooms', 'pipes']), new Set(['pipes', 'ducts'])) === 'No ducts are drawn on this floor.' && T.tradesMissing(['pipes', 'ducts'], new Set(['pipes']), new Set(['pipes'])) === '', 'a floor with none of a trade says so, and only of a trade that is on');
 const page = require('fs').readFileSync(require('path').join(__dirname, 'ModelViewer.web.jsx'), 'utf8');
-ok((page.match(/floorPicker\}\s*\{(?:beside \? null : )?noneView\}/g) || []).length === 2 && !/noneHere \?/.test(page.split('const tradeView')[1].split('const noneView')[0]), 'the words about a floor stand under the floor buttons, never over them (they would move as one is pressed)');
+ok((page.match(/floorPicker\}\s*\{(?:beside \? null : )?ceilingView\}\s*\{(?:beside \? null : )?noneView\}/g) || []).length === 2 && !/noneHere \?/.test(page.split('const tradeView')[1].split('const noneView')[0]), 'the words about a floor stand under the floor buttons, never over them (they would move as one is pressed)');
 ok(T.onlyUp(['plumbing stack', 'duct riser']) === 'Only the pipes and ducts that go up through the floors are drawn here, not the ones that run sideways.' && T.onlyUp(['plumbing stack', 'pipe run']) === '' && !/ducts/.test(T.onlyUp(['plumbing stack', 'duct riser'], new Set(['pipes']))), 'a floor with only the lines that go up says so, for the trades that are on');
 ok(G.overheadLine(['ducts']) === 'Ducts are drawn as high as they can go under the slab: their height is assumed.' && G.overheadLine([]) === '', 'the height nobody printed is owned up to under the picture');
 const why = (s) => `no pipe that runs sideways could be read on ${s}; the rest is drawn`;

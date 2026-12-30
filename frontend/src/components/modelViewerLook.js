@@ -53,13 +53,14 @@ const STRUCTURE = {
   'structural post': [['#4F7390', '#1C3A54'], ['#5C97C4', '#C4E4FB']],
   'plumbing stack': [['#B4BABF', '#7F878E'], ['#667886', '#A3B3C0']],
   // drawn at their real depth, under the floor they carry
-  beam: [['#8F989F', '#5D6871'], ['#7C8D9B', '#B9C7D2']],
-  header: [['#8F989F', '#5D6871'], ['#7C8D9B', '#B9C7D2']],
+  // (a warm grey: a cold one is the colour of a storm pipe to eyes that lack the red or the green)
+  beam: [['#948874', '#6B604E'], ['#A3947F', '#D9CCB8']],
+  header: [['#948874', '#6B604E'], ['#A3947F', '#D9CCB8']],
   // concrete: seen through, so the drawing printed under it and what runs under it can still be read, and its openings are clear holes
   'floor slab': [['#8E979E', '#A9B1B6'], ['#8296A6', '#5F7587']],
 };
 const OUTLINE = {
-  beam: [['#2F6C9E', 0.5], ['#74B7E8', 0.5]],
+  beam: [['#6B5B3E', 0.55], ['#D9CCB8', 0.5]],
   header: [['#A8457E', 0.5], ['#EE9CC8', 0.5]],
   'joist bay': [['#6E8291', 0.08], ['#9DB6C8', 0.08]],
 };
