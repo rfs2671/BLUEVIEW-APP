@@ -123,6 +123,16 @@ def test_a_set_with_plumbing_and_one_without_each_have_their_lines(monkeypatch, 
     assert not any(d.get("track") == "post_co" for d in got["docs"])
 
 
+@pytest.mark.parametrize("stacks", [(), ("filed",), ("filed", "post_co")])
+def test_a_sheet_that_two_sets_share_is_said_once_in_each(monkeypatch, tmp_path, stacks):
+    shared, other = ref("M-201", "FIRST FLOOR HVAC PLAN", "ME"), dict(ref("O-101", "FIRST FLOOR PLAN", "AR"), sheet_number="A-101")
+    r = Reading(monkeypatch, tmp_path, {"P-101": lambda: arch("1", title="1ST FLOOR PLUMBING PLAN")})
+    pipes = [ref("P-101", "FIRST FLOOR PLUMBING PLAN", "PL")] if stacks else []
+    _got, rows, _looked = r.run([("filed", [A1, shared] + pipes), ("post_co", [other, shared] + pipes)], [pipes_of(t) for t in stacks])
+    assert [(x["track"], x["sheet"], x["arch_page_id"], bool(x["lines"]), x["why_none"]) for x in sorted(rows, key=lambda x: x["track"])] == [
+        ("filed", "M-201", "A-101", True, None), ("post_co", "M-201", "O-101", True, None)]
+
+
 def test_the_job_of_a_set_with_plumbing_is_what_it_was(monkeypatch, tmp_path):
     _by, job = Reading(monkeypatch, tmp_path).job([("filed", [A1, SP1])], [pipes_of("filed")])
     assert set(job) == {"tracks", "pages"}
