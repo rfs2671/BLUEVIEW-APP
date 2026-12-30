@@ -2,6 +2,7 @@
 without a plan, risers of another set of drawings, and figures that are none. Made-up buildings."""
 from __future__ import annotations
 
+import asyncio
 import itertools
 import math
 import random
@@ -315,6 +316,21 @@ def test_a_sheet_that_is_not_sure_is_found_and_said_as_such(number, title, text)
     db.document_page_index.docs.append({"_id": "e1", "project_id": str(R.PROJ), "file_id": "f1", "sheet_number": number, "sheet_title": title, "raw_text": text, "superseded_by": None, "page_number": 1})
     said = R.ask(db, "admin", ("GET", "/2", None))[0].json()["electric"]["text"]
     assert f"{number or title} may show electric: the app does not read electrical plans yet." in said and "No electrical drawing" not in said and "This set has electrical" not in said
+
+
+def test_the_electric_sheets_are_chosen_among_todays_pages_and_their_words_come_in_one_trip(monkeypatch):
+    db, pid = R.db_with(R.held()), str(R.PROJ)
+    db.project_files.docs += [{"_id": f, "project_id": pid, "name": f"{f}.pdf", "is_deleted": False, "page_count": 7 if f == "f1" else 1} for f in ("f1", "f2")]
+    rows = [("e-301", "RISER", None, "f1", None, "PANEL SCHEDULE"), ("EN-100", "NOTES", None, "f1", None, "ELECTRICAL RISER"), ("E-302", "RISER DIAGRAMS", None, "f1", "f2", ""), ("E-303", "RISER DIAGRAMS", None, "f1", "gone", "PANEL SCHEDULE"),
+            ("E-304", "RISER DIAGRAMS", None, "gone", None, ""), ("A-101", "1ST FLOOR PLAN", None, "f1", None, "ELECTRICAL RISER"), ("", "RISER DIAGRAMS", None, "f1", None, "ELECTRICAL RISER"), (None, None, None, "f1", None, "PANEL A"), ("A-9", "low voltage plan", None, "f2", None, "")]
+    for i, (number, title, trade, f, by, text) in enumerate(rows):
+        db.document_page_index.docs.append({"_id": f"p{i}", "project_id": pid, "file_id": f, "page_number": i + 1, "sheet_number": number, "sheet_title": title, "discipline": trade, "raw_text": text, "superseded_by": by})
+    trips, real = [], type(db.document_page_index).find
+    monkeypatch.setattr(type(db.document_page_index), "find", lambda self, *a, **k: (trips.append(a[0]) if self is db.document_page_index else None, real(self, *a, **k))[1])
+    monkeypatch.setattr(R.server, "db", db)
+    got = asyncio.run(R.server._sleeve_electric(pid))
+    assert got == {"sheets": ["E-303", "e-301"], "lighting": [], "maybe": ["A-9", "RISER DIAGRAMS"], "not_read": ["page 8 of f1.pdf"]}
+    assert len(trips) == 2 and not any({"sheet_title", "discipline", "$or"} & set(t) for t in trips)
 
 
 def test_a_sheet_that_an_older_reading_took_for_electric_is_not_said_to_be_one_today():

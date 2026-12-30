@@ -99035,25 +99035,31 @@ async def _sleeve_arch_rows(pid: str) -> tuple:
 _ELECTRIC_TITLES = r"ELEC|LIGHTING|LIGHT FIXTURE|POWER|PANEL|FEEDER|SWITCHGEAR|SWITCHBOARD|CONDUIT|GROUNDING|LOW[- ]+VOLTAGE|SERVICE +ENTRANCE|(?:ONE|SINGLE)[- ]+LINE|LINE DIAGRAM|\bM\.?/?E\.?/?P"
 
 
+def _may_show_electric(page: dict) -> bool:
+    """Whether a page's own words are worth reading for electric (lib.plan_electric_sheets says what it is): its number is of the engineer's, is not known, or its title speaks of it."""
+    number, title = page.get("sheet_number"), page.get("sheet_title")
+    return (number in (None, "") or page.get("discipline") == "EL" or isinstance(number, str) and bool(re.search(r"^\s*(?:E(?!N)|MEP)", number, re.I | re.A))
+            or isinstance(title, str) and bool(re.search(_ELECTRIC_TITLES, title, re.I | re.A)))
+
+
 async def _sleeve_electric(pid: str) -> Optional[dict]:
     """What the job's sheets of today show of electric (lib.plan_electric_sheets): electrical sheets, lighting plans, and those that are not sure, by number; and in "not_read" the files
     and pages whose sheets are not known. None when they could not be looked at: then it is not said that there are none."""
     from lib import plan_electric_sheets as _es
     try:
         live = await _live_plan_file_ids(pid, strict=True)
-        mine = {"project_id": pid, **_current_page_filter(live)}
-        rows = await db.document_page_index.find({**mine, "$or": [{"sheet_number": {"$regex": r"^\s*(?:E(?!N)|MEP)", "$options": "i"}}, {"discipline": "EL"}, {"sheet_number": {"$in": [None, ""]}}, {"sheet_title": {"$regex": _ELECTRIC_TITLES, "$options": "i"}}]},
-                                                 {"sheet_number": 1, "sheet_title": 1, "discipline": 1, "raw_text": 1}).to_list(5000)
         # a page that stands in another file now is known there: every page the index has of the files in use is asked for
         pages = await db.document_page_index.find({"project_id": pid, "file_id": {"$in": live}}, {"file_id": 1, "page_number": 1, "sheet_number": 1, "sheet_title": 1, "discipline": 1, "superseded_by": 1}).to_list(50000)
         gone = set(live)
-        bare = [p["_id"] for p in pages if not p.get("sheet_title") and str(p.get("superseded_by")) not in gone]
-        words = {r["_id"]: r.get("raw_text") for r in await db.document_page_index.find({"project_id": pid, "_id": {"$in": bare}}, {"raw_text": 1}).to_list(5000)} if bare else {}
+        bare = {p["_id"] for p in pages if not p.get("sheet_title") and str(p.get("superseded_by")) not in gone}
+        asked = [p for p in pages if p.get("superseded_by") not in live and _may_show_electric(p)]      # of today's pages (_current_page_filter)
+        ids = list(bare.union(a["_id"] for a in asked))
+        words = {r["_id"]: r.get("raw_text") for r in await db.document_page_index.find({"project_id": pid, "_id": {"$in": ids}}, {"raw_text": 1}).to_list(len(ids))} if ids else {}
         files = [f for f in await _drawing_rows(pid) if str(f["_id"]) in gone]
 
         def _look():                                     # a set's sheets have many pages of words: not between other people's requests
-            known = [dict(p, raw_text=words.get(p["_id"]), superseded_by=p.get("superseded_by") if str(p.get("superseded_by")) in gone else None) for p in pages]
-            return {**_es.of_pages(rows), "not_read": _es.not_read(files, known)}
+            known = [dict(p, raw_text=words.get(p["_id"]) if p["_id"] in bare else None, superseded_by=p.get("superseded_by") if str(p.get("superseded_by")) in gone else None) for p in pages]
+            return {**_es.of_pages([dict(p, raw_text=words.get(p["_id"])) for p in asked]), "not_read": _es.not_read(files, known)}
         return await asyncio.to_thread(_look)
     except Exception:
         logger.exception("the electrical sheets of %s could not be looked up; the sleeve drawing says that none was read", pid)

@@ -1024,7 +1024,7 @@ def _same_things(some, own, go, trade, out, asked, proof: _Proof) -> None:
         for x in list(left):
             those = [g for g in free if fits(x, g) and proof.by_place(x, g, side, rows)]
             if len(those) == 1:
-                close(x, those[0], f"{those[0][side].sheet} draws one of that size at the same place among the other {ducts}" if x["place"] else f"{x['sheet']} draws an outline there without a note, and {those[0][side].sheet} tells of the duct of that {'tag' if _numbered(x['tag']) else 'size'} at the same place")
+                close(x, those[0], f"{those[0][side].sheet} draws one of that size at the same place among the other {ducts}" if x["place"] else f"{x['sheet']} draws one there too, and {those[0][side].sheet} tells of the duct of that {'tag' if _numbered(x['tag']) else 'size'} at the same place")
         for x in left:                                   # as many are left as are drawn: said, since they are likely the same, and nothing proves it
             x["may"] = [g for g in free if fits(x, g)]
             x["may"] = x["may"] if len(x["may"]) == sum(1 for y in left if like(y, x["tag"], x["size"])) else []
