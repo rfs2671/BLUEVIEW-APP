@@ -558,7 +558,7 @@ def line_parts(rows: Sequence[dict], *, place, problem, unsure=lambda _row: Fals
                                       "inches": round(wide * 12.0, 3) if said else None,
                                       "joints": [((x - dx) / ppf, (y - dy) / ppf, r / ppf) for x, y, r in run.get("joints") or ()]},
                               "level": level, "sheet": sheet_of(row), "status": "drawn", "height_status": "as high as it can go - height not confirmed", "label": f"{KINDS[kind]}, {name}",
-                              "size": size, "ppf": ppf, "rid": f"{rid}/{n}@{level}", "sheet_from": sheet, "extra": extra, "light": True})
+                              "size": size, "ppf": ppf, "rid": f"{rid}/{n}@{level}", "sheet_from": sheet, "extra": extra, "light": True, "earlier": loose, "work_said": None if own else row.get("work_said")})
             for (p, s) in ((p, parts[-len(keep) + i]["extra"]["system"]) for i, p in enumerate(keep)):
                 seen.add(level, s, sheet, p)
             balance += list(tally.values())
@@ -588,11 +588,14 @@ def hang_parts(parts: Sequence[dict], elements: Sequence[dict], levels: Dict[str
         except _BAD:                                    # one floor that cannot be worked out does not keep the building from being drawn
             got = HIGH.layers(asked, top=top, bottom=li["bottom"], roof=roof, why=HIGH.BROKEN)
         lost = HIGH.not_crossed(got)
-        maybe = sorted({str(e["row"].get("sheet") or e["row"].get("plumbing_sheet") or e["sheet"]) for e in mine if "place_note" in e["extra"]})
+        maybe, other_work = [sorted({str(e["row"].get("sheet") or e["row"].get("plumbing_sheet") or e["sheet"]) for e in mine if e.get(k)}) for k in ("earlier", "work_said")]
         if lost:
             unknown.append({"level": lvl, "said": f"Crossings were not worked out{floors_said([lvl])}: {lost}."})
-        elif maybe:
-            unknown.append({"level": lvl, "said": f"Crossings with the lines of {_and(maybe)} were not worked out{floors_said([lvl])}: the place of {'that sheet' if len(maybe) == 1 else 'those sheets'} is not confirmed."})
+        elif maybe or other_work:
+            why = [f"Crossings with the lines of {_and(own)} were not worked out{floors_said([lvl])}: {said}" for own, said in (
+                (maybe, f"the place of {'that sheet' if len(maybe) == 1 else 'those sheets'} is not confirmed."),
+                ([s for s in other_work if s not in maybe], "what is drawn there may not be what will be built.")) if own]
+            unknown.append({"level": lvl, "said": " ".join(why)})
         through: Dict[int, List[str]] = defaultdict(list)
         for n, g in enumerate(got):
             for m, (x, y) in g["through"]:
@@ -891,9 +894,10 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
             fl = sorted({f for _r, x in some for f in x}, key=_height_of)
             out.append({"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": "Some " + WHAT[kind].lower() + floors_said(fl), "levels": fl,
                         "why": f"these lines could not be told apart from others: {_and([str(r['unread']) + ' on ' + str(r.get('sheet')) for r, _f in some])}"})
+        out += _left_beside(kind, line_rows, floors_said)
     out += _never_read(line_rows)
     for kind in (SPRINKLER, DUCT):
-        loose = sorted({(e["level"], str(e["sheet_from"])) for e in parts if e["kind"] == kind and "place_note" in e["extra"]}, key=lambda t: _height_of(t[0]))
+        loose = sorted({(e["level"], str(e["sheet_from"])) for e in parts if e["kind"] == kind and e.get("earlier")}, key=lambda t: _height_of(t[0]))
         if loose:
             fl, own = list(dict.fromkeys(x for x, _s in loose)), list(dict.fromkeys(s for _x, s in loose))
             out.append({"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": WHAT[kind] + " at a confirmed place" + floors_said(fl), "levels": fl,
@@ -904,6 +908,45 @@ def not_drawn(items: Sequence[dict], parts: Sequence[dict], line_rows: Sequence[
     if risers:
         out.append({"kind": KINDS["duct_riser"], "kinds": [KINDS["duct_riser"], KINDS["sprinkler_riser"]], "what": "Ducts and sprinkler pipes that go up and down", "levels": [], "why": risers})
     return out
+
+
+#: what a row of lines says of the ducts whose note names a floor that their plan does not (lib.plan_run_lines.rows)
+_NOTED_FOR = re.compile(r"with a note for floors? ([\d, ]+), which this plan does not name")
+#: why a row has no line, when it says already that its lines are not on this plan
+_ALL_BESIDE = "none of its lines is drawn on this floor's plan"
+
+
+def _left_beside(kind: str, line_rows: Sequence[dict], floors_said) -> List[Dict[str, Any]]:
+    """What a sheet of ducts or sprinkler lines draws beside the plan of the floor, and the ducts that are noted for a floor their plan does not name."""
+    of = [r for r in line_rows if r.get("record_type") == "model3d_lines" and TRADES.get(str(r.get("trade"))) == kind]
+    row = lambda what, levels, why: {"kind": KINDS[kind], "kinds": [KINDS[kind]], "what": what, "levels": levels, "why": why}          # noqa: E731
+    sheet = lambda r: str(r.get("sheet") or "a sheet without a number")                                                                # noqa: E731
+    out, beside = [], sorted((r for r in of if int(r.get("beyond") or 0) > 0 and r.get("why_none") != _ALL_BESIDE), key=lambda r: _height_of(str(r.get("level"))))
+    if beside:
+        fl = sorted({str(f) for r in beside for f in (r.get("levels") or [r.get("level")]) if f}, key=_height_of)
+        out.append(row("Some " + WHAT[kind].lower() + floors_said(fl), fl, f"these lines stand outside the plan of the floor on their sheet: {_and([str(r['beyond']) + ' on ' + sheet(r) for r in beside])}"))
+    noted: Dict[Tuple[str, ...], List[str]] = defaultdict(list)
+    for r in of:
+        for note in r.get("notes") or ():
+            m = _NOTED_FOR.search(str(note))
+            if m:
+                noted[tuple(f"FLOOR_{n}" for n in re.findall(r"\d+", m[1]))].append(sheet(r))
+            elif "outside this plan" not in str(note):                             # one that is not known here is not left out in silence
+                out.append(row("Some " + WHAT[kind].lower() + " of " + sheet(r), [], str(note)))
+    for fl, sheets in sorted(noted.items(), key=lambda t: [_height_of(f) for f in t[0]]):
+        own = sorted(dict.fromkeys(sheets))
+        out.append(row(f"{WHAT[kind]}{floors_said(list(fl))} that a note on {_and(own)} speaks of", list(fl),
+                       "the plan they are drawn on does not name that floor, so they are shown on the floor of that plan"))
+    return out
+
+
+def work_sentences(parts: Sequence[dict], floors_said) -> List[str]:
+    """What a person has to know of lines that come from a plan that is not titled as the new work, or are laid on the plan of the existing building."""
+    by: Dict[Tuple[str, str, str], set] = defaultdict(set)
+    for e in parts:
+        if e.get("work_said"):
+            by[(e["kind"], str(e.get("sheet_from")), str(e["work_said"]))].add(e["level"])
+    return [f"{WHAT[kind]}{floors_said(sorted(fl, key=_height_of))} are drawn from {sheet}. {said}" for (kind, sheet, said), fl in sorted(by.items(), key=lambda t: t[0])]
 
 
 def _never_read(line_rows: Sequence[dict]) -> List[Dict[str, Any]]:

@@ -1088,6 +1088,22 @@ ok(empty.tone !== 'ready' && !/none found/i.test(empty.badge) && !empty.canOpen,
     const c = card({ status: 'not_ready', reason, tracks: [], ...(sheets.length ? { not_read: sheets } : {}) }, finished);
     if (!want.test(c.badge) || c.badge.includes(M.FALLBACK_REASON) || c.canOpen) ok(false, `"${reason.slice(0, 80)}" ${finished}: ${c.badge}`);
   }
+  // the same reasons as lib/plan_model3d_plain.py says them today
+  const TABLE = require('fs').readFileSync(require('path').join(__dirname, '../../../backend/lib/plan_model3d_plain.py'), 'utf8');
+  const TODAY = [
+    ['the drawings are not read yet', /could be read from them|Waiting for the drawings/],
+    ['the printed level marks do not agree with each other', /do not match each other/],
+    ['the confirmed floor-to-floor height does not match the level marks printed on the drawings', /does not match the floor levels/],
+    ['the floors are not lined up with each other yet; read the drawings again', /not been lined up yet/],
+    ['the app could not prove the scale of the lowest floor plan, so no length can be stated', /clear scale could not be found/],
+    ['nothing that was read could be placed in the 3D building', /Nothing could be placed/],
+  ];
+  for (const [raw, want] of TODAY) for (const label of ['', 'Filed: ']) {
+    const c = card({ status: 'not_ready', reason: label + raw, tracks: [] }, true);
+    ok(TABLE.includes(raw) && want.test(c.badge) && !c.badge.includes(M.FALLBACK_REASON), `${label}${raw}: ${c.badge}`);
+  }
+  const kept = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/x', refused: [{ what: '1 wall', why: 'y', plain: true }], levels: { missing: [{ level: 'ROOF', why: 'z', plain: true }] } }] }).tracks[0];
+  ok(kept.refused[0].plain === true && kept.levels.missing[0].plain === true, 'a row that says it is plain is still marked so on the screen');
   ok(true, 'each reason, alone or with its set\'s name, with or without sheets that were not read, is said as what it is');
   const both = card({ status: 'ready', reason: "Owner's: fewer than two level marks are printed", tracks: one }, true);
   ok(both.badge === 'Ready' && /^(?:Updated .*?\. ?)?One set of drawings could not be built\. The floor levels/.test(both.note.replace(/^Updated \w+ \d+ /, '')), `one set of two: ${both.note}`);

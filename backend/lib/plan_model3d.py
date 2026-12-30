@@ -1922,7 +1922,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 + LINES.not_drawn([i for i in refused.items if i["kind"] not in ("duct_riser", "sprinkler_riser") or i["level"] not in slabs] + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""), floors_drawn)
                 + LINES.riser_gaps(passing, outs, floors_drawn, _on_floors, levels=lv["levels"], known=known),
                 "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling, "passes_through": passes, "not_crossed": not_crossed,
-                "typical": typical_sentences(outs) + position_sentences(regs.values()),
+                "typical": typical_sentences(outs) + position_sentences(regs.values()) + LINES.work_sentences(outs, _on_floors),
                 "door_marks": door_marks(marks_on, outs, list(regs.values()), list(door_rows) + list(walls) + list(areas), same_floor),
                 "rows": _row_counts(walls, structure, stacks, areas, outs, refused.items, stair_rs),
                 "stairs": {"candidates": len(cands), "shafts": len(stair_made), "refused": len(stair_no),
