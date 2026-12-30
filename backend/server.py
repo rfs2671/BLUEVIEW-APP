@@ -94415,6 +94415,24 @@ async def _spot_within_cap(pid: str, questions: List[dict], ledger_ids: Dict[str
     return kept, left_over
 
 
+async def _spot_looks_worth_asking(pid: str, questions: List[dict], docs: List[dict], blockers: dict) -> Tuple[List[dict], set]:
+    """(the questions without the looks at a floor whose answer the app knows, or that would settle nothing; the sheets it knows
+    the answer of) - lib.plan_sheet_check.looks_worth_asking, from the door and window rows as they are counted now. What was
+    counted cannot be read: every look stays."""
+    from lib import plan_sheet_check as sc
+    if not any(q.get("kind") in sc._FLOOR_KINDS and q.get("answer") not in ("yes", "no") for q in questions) and not any(
+            d.get("unlearned") and sc.open_places(d) for d in docs):
+        return questions, set()
+    try:
+        # (what the takeoff counts from, whole: an answer joins a count only beside the census that is read with the rows)
+        counted = await _glyph_evidence(pid, "", everything=True)
+        return (sc.looks_worth_asking(questions, {str(d["_id"]): d for d in docs}, counted, blockers or await _spot_blockers(pid)),
+                sc.known_short(counted))
+    except Exception as e:
+        logger.warning("spot questions: the counted doors are unreadable for %s: %r", pid, e)
+        return questions, set()
+
+
 @api_router.get("/projects/{project_id}/spot-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def list_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -94507,7 +94525,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     with_group = {(str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
                   if g.get("status") == psq.READY and psq.needs_completeness(g)
                   and (g.get("completeness") or {}).get("answer") != psq.YES}
-    questions = sc.questions(checks) + questions + sc.floor_questions(checks, with_group)
+    questions, known_short = await _spot_looks_worth_asking(pid, sc.questions(checks) + questions + sc.floor_questions(checks, with_group),
+                                                            live + checks, blockers)
     # the doors whose width only the drawing gives, one question a width (lib.plan_width_questions), and the types the schedule and
     # the plan give two widths (lib.plan_size_questions). They are door questions like the others: at most three of ALL of them a
     # drawing set (_spot_within_cap)
@@ -94545,9 +94564,10 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     whole = not (preparing or pending or unbuilt)
     place_of = {(str(d["_id"]), str(p_["id"])): (d, p_) for d in list(by_id.values()) for p_ in d.get("spots") or []}
     place_of.update({(str(d["_id"]), str(p_["id"])): (d, p_) for d in checks for p_ in d.get("places") or []})
+    looked = lambda d_: (str(d_.get("track") or "filed"), str(d_.get("sheet_number"))) not in known_short       # noqa: E731
     later = {track_by[str(g["_id"])] for g in live if g.get("status") == psq.READY and psq.state(g) != "complete"
-             and not g.get("outlines_reconciled")} | {track_by[str(d["_id"])] for d in checks
-                                                      if d.get("unlearned") and d.get("reads") and sc.open_places(d)}
+             and not g.get("outlines_reconciled") and looked(g)} | {track_by[str(d["_id"])] for d in checks
+                                                      if d.get("unlearned") and d.get("reads") and sc.open_places(d) and looked(d)}
     waits = {track_by[str(g["_id"])] for g in live if g.get("status") == psq.READY and any(
         s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])} | {t_ for t_, _s in held}
     questions, left_over = await _spot_within_cap(pid, questions, ledger_ids, track_of, lambda g_, s_: place_of[(str(g_), str(s_))],

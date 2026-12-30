@@ -455,6 +455,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the app could not read the marks of the (.+), so it is not counted$", raw)
     if m:
         return f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, but the app could not read the marks of the {m.group(2).lower()}, so it is not counted"
+    m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets ([^)]*)\), and a row of the (.+) on sheet (\S+) that was not read may list it, so it is not counted$", raw)
+    if m:
+        return (f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans (sheets {m.group(2)}), but a row of the {m.group(3).lower()} on sheet "
+                f"{m.group(4)} that was not read may list it, so it is not counted")
     m = re.match(r'((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the (.+) lists it only together with others \("(.+)"\), so it is not counted$', raw)
     if m:
         return (f'{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, and the {m.group(2).lower()} lists it only together with '
@@ -1811,6 +1815,16 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             names = [w for w, _k in who]
             nc[(sk, tn, f"{', '.join(names[:-1])} and {names[-1]} are in the {noun} schedule, but no {noun} tag of any of them was "
                         f"found on {floors_}")] = sum(nc.pop(k) for _w, k in who)
+    # and so is a reason that is the same on several sheets: the tags on them are part of a picture
+    pictures: Dict[Tuple[str, str, str], List[Tuple[str, Tuple[str, str, str]]]] = OrderedDict()
+    for key in list(nc):
+        if m := re.match(r"(.*: the (?:door )?tags on )this sheet( are part of a picture.*) on the plan \(sheet ([^()]+)\)$", key[2]):
+            pictures.setdefault((key[0], key[1], f"{m.group(1)}{{}}{m.group(2)} on the plans"), []).append((m.group(3), key))
+    for (sk, tn, why), on in pictures.items():
+        if len(on) > 1:
+            names = sorted(w for w, _k in on)
+            key = (sk, tn, why.format(f"sheets {', '.join(names[:-1])} and {names[-1]}").replace("Count this sheet's", "Count these sheets'"))
+            nc[key] = sum(nc.pop(k) for _w, k in on)
     full = {str(tag) for t in (getattr(takeoff, "deck", None) or {}).get("types") or [] for tag in t.get("tags") or []}
     for sk in sf_types:
         why_ = _no_area_why(sf_types[sk], full)
