@@ -38,6 +38,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_areas as _areas
+from lib import plan_count_blocks
 from lib import plan_words as _W
 from lib import plan_schedule_marks as _psm
 from lib import plan_search as S
@@ -486,8 +487,8 @@ def _no_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks
 def _floor_why(book: S.GlyphBook, fam: S.GlyphFamily, k: str, tag: str = "", tagged: int = 0) -> str:
     if _own_why(book, fam):
         return fam.why
-    if k in book.invariant:
-        return book.invariant[k]
+    if k in (against := plan_count_blocks.against(book, fam.name)):
+        return against[k]
     ref = [r for r in S._blocking_refusals(book) if S._row_floor(r) == k]
     if ref:
         return "a sheet on this floor could not be read: " + _refusal_text(ref, book.opening)
@@ -506,8 +507,8 @@ def _building_why(book: S.GlyphBook, fam: S.GlyphFamily, tags: Sequence[str],
         return "sheets that could carry these symbols could not be read: " + _refusal_text(ref, book.opening)
     if not book.refusals_complete:
         return "the refused sheets in hand do not match their census"
-    if book.invariant:
-        return "; ".join(dict.fromkeys(book.invariant.values()))
+    if against := plan_count_blocks.against(book, fam.name):
+        return "; ".join(dict.fromkeys(against.values()))
     if book.questions and book.reading is None:
         return ("a drawing-set question is open (which plans belong to the set): "
                 + ", ".join(sorted(book.questions.values())))
@@ -701,10 +702,10 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
     every line is per that set and says so, as a door or window line is.
     `skip(fam)`: a family this set gives no line for."""
     opening = book.opening
-    refused_k = S._refused_floors(book)
     for name, fam in sorted(book.families.items()):
         if skip is not None and skip(fam):
             continue
+        refused_k = S._refused_floors(book, fam)
         trade = trade_of(fam)
         phrase = _set_phrase(set_label, sets) if (opening or per_set) else ""
         # WHERE A MECHANICAL SYMBOL WAS PLACED is said on its floor line
@@ -784,7 +785,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
             n = S._building_count(book, fam, [tag])
             located = S._resolved_n(fam, [tag])
             if not n and not located and not fam.qty.get(tag) and not fam.why \
-                    and not S._building_refused(book):
+                    and not S._building_refused(book, fam):
                 continue                # a schedule type nothing names: no line at all
             why = None if n else _building_why(book, fam, [tag], located)
             _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
@@ -1089,15 +1090,19 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
 
 
 def _level_words(levels) -> str:
-    """"floors 2 to 4", "floor 1 and cellar", ... : every floor named, in order."""
+    """"floors 2 to 4", "the cellar, floor 1 and the roof", ... : every floor named, in the order of the building from the
+    ground up. The levels come out of sets, so the order they arrive in says nothing and differs from run to run."""
+    from lib import plan_floor_order as _fo
+    rank = lambda x: 950.0 if "penthouse" in x.lower() else _fo.rank(x)      # noqa: E731  (under the roof)
     nums = sorted({int(x) for x in levels if str(x).isdigit()})
-    named = list(dict.fromkeys(str(x) for x in levels if not str(x).isdigit()))
-    parts = []
+    named = sorted({str(x) for x in levels if not str(x).isdigit()}, key=lambda x: (rank(x), x))
+    say = lambda x: x if len(x) > 20 else f"the {x.lower()}"                 # noqa: E731
+    parts = [say(x) for x in named if rank(x) < 1]
     if nums:
         run = len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1))
         parts.append(f"floors {nums[0]} to {nums[-1]}" if run else
                      ("floor " if len(nums) == 1 else "floors ") + ", ".join(str(n) for n in nums))
-    parts += [x if len(x) > 20 else f"the {x.lower()}" for x in named]
+    parts += [say(x) for x in named if rank(x) >= 1]
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
@@ -1108,6 +1113,7 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
     from lib import plan_spot_questions as _Q
     from lib import plan_schedule_exact as _pse
     from lib import plan_door_ledger as _pdl
+    from lib import plan_picture_tags as _ppic
     for t, book in ob.tracks.items():
         label = ob.labels.get(t) or S._FILED_LABEL
         mine = [h for h in records if h.get("record_type") == "set_health"
@@ -1172,7 +1178,8 @@ def _not_found_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBo
                 shown = S._type_name(tag)
                 pictured = any(h.get("kind") == "schedule_read_from_picture" and str(h.get("family")) == name
                                for h in records)
-                words = _not_found_words(shown, noun, _level_words(missing), pictured)
+                words = _not_found_words(shown, noun, _level_words(missing) + _ppic.floors_note(
+                    missing, {lv: sh for lvs, sh in floors.values() for lv in lvs}, mine, _level_words), pictured)
                 if seen:
                     words += f" A person checked the places where it is printed on {_level_words(seen)}: none is a tag."
                 counted = [i for i, ln in enumerate(ctx.out) if ln.trade == DOORS_WINDOWS and ln.item == name
@@ -1404,7 +1411,9 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
     `tags_counted_from_plans`, lib.plan_plan_tags): tags holding a WIDTH, and marks on a set with no readable
     schedule of their kind. A line per tag per plan sheet. No building figure: a sheet may serve several floors.
     A count that is not settled is a refused line saying how many tags and why."""
-    mine = [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
+    from lib import plan_drawn_widths as pdw
+    mine = [dict(h, detail=pdw.told(h)) if h.get("class") in pdw.CLASSES else h
+            for h in records if h.get("record_type") == "set_health" and h.get("kind") == "tags_counted_from_plans"]
     # a bare number the schedule lists is told door by door there: the pass's own word that it cannot be told is dropped
     told = {(ob.labels.get(str(h.get("track") or S._FILED)) or S._FILED_LABEL, str(h.get("family")), S._type_name(str(h.get("subject"))))
             for h in mine if h.get("class") == "number"}
@@ -1560,7 +1569,7 @@ def _area_lines(ctx: _Ctx, rows: Sequence[Dict[str, Any]]) -> None:
              intent="attribute")
         if stated is not None:
             ctx.refused[-1] = ctx.refused[-1]._replace(
-                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread", "not_room") else None)
+                stated=stated["kind"], stated_sf=stated["figure"] if stated["kind"] not in ("refused", "unread", "not_room", "no_area") else None)
         if typ and not unit:
             # A ROOM OF A TYPICAL FLOOR belongs to no apartment, so its one printed figure
             # is each named floor's: the line is written once per floor (an apartment of

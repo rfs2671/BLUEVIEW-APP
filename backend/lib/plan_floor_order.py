@@ -60,6 +60,11 @@ def words(floors: Sequence[Any]) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1] if parts else ""
 
 
+def listed(floors: Sequence[Any]) -> str:
+    """'floors 5, 6, 7' of a plan drawn once for several; a set that counts in levels: 'level 5, level 6 and level 7'."""
+    return "floors " + ", ".join(map(str, floors)) if all(str(f).isdigit() for f in floors) else words(floors)
+
+
 def one(floor: Any) -> str:
     """'floor 2', 'the roof', 'level 2'."""
     return words([floor])

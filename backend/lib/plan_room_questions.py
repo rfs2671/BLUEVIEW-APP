@@ -193,9 +193,13 @@ def _seal(u: Dict[str, Any]) -> Dict[str, Any]:
     """The question with its id (the set, the sheet and the place) and its geometry_hash: every file, place and figure its answer is for."""
     first = u["places"][0]
     u["id"] = _qid(u["track"], u["kind"], first["sheet"], [round(v) for v in first["box"][:2]], u["name"], u["printed"])
-    u["geometry_hash"] = hashlib.sha1(repr([u["kind"], u["track"], u["name"], u["printed"], u.get("table"), [
-        (str(p["file_hash"] or p["file_id"]), p["page_number"], p["box"], p["floors"], p.get("units"), p.get("table_box"), p.get("boxes"))
-        for p in u["places"]]]).encode()).hexdigest()[:16]
+    def seal(floors) -> str:
+        return hashlib.sha1(repr([u["kind"], u["track"], u["name"], u["printed"], u.get("table"), [
+            (str(p["file_hash"] or p["file_id"]), p["page_number"], p["box"], floors(p), p.get("units"), p.get("table_box"), p.get("boxes"))
+            for p in u["places"]]]).encode()).hexdigest()[:16]
+    u["geometry_hash"] = seal(lambda p: p["floors"])
+    # the same place on the same page, stored while the one floor its title names ("LEVEL 2 PLAN") had no number yet
+    u["geometry_was"] = seal(lambda p: [] if p["times"] == 1 else p["floors"]) if any(len(p["floors"]) == 1 and p["times"] == 1 for p in u["places"]) else None
     u["rooms"] = sum(p["times"] * len(p.get("boxes") or [0]) for p in u["places"])
     u["sf"] = round(u["rooms"] * u["printed"], 1)
     return u
@@ -364,7 +368,7 @@ def state(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str, An
     said of another file, place or figure, so it settles nothing now."""
     from lib import plan_layer_questions as lq
     evs = lq.events_of((answers or {}).get(u["id"]))
-    now = [e for e in evs if e.get("geometry_hash") == u["geometry_hash"]]
+    now = [e for e in evs if e.get("geometry_hash") and e["geometry_hash"] in (u["geometry_hash"], u.get("geometry_was"))]
     words = dict(options(u), **{"": "said they are two different rooms" if u["kind"] == AREA_Q else "said it is not a room"})
     return dict(lq.standing(now, words), stale=bool(evs) and not now, before=lq.standing(evs, words)["said"] if evs and not now else "")
 

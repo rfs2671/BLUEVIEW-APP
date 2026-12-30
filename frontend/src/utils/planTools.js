@@ -30,6 +30,7 @@
  */
 
 import { normalizeSaid, toCheckWords } from './problemSaid';
+import { normalizeUsual } from './usuallyFine';
 import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
 import { LABELS } from './planWords';
@@ -275,6 +276,8 @@ export function normalizeClash(body) {
         action: typeof i.action === 'string' ? i.action : '', ...forAnswer(i) })),
     // what people said of these lines, beside them (src/utils/problemAnswers.js)
     answers: normalizeSaid(b),
+    // the places it does not ask for one by one (src/utils/usuallyFine.js)
+    usual: normalizeUsual(b),
     neverChecked: typeof b.never_checked === 'string' ? b.never_checked : '',
     floorSummary: (Array.isArray(b.floor_summary) ? b.floor_summary : []).filter((f) => f && f.line)
       .map((f) => ({ track: typeof f.track === 'string' ? f.track : null, line: String(f.line) })),

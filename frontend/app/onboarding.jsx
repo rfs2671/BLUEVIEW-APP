@@ -281,9 +281,9 @@ export default function OnboardingScreen() {
   };
 
   const submitStep2 = async () => {
-    const name = (projectForm.name || '').trim();
+    const name = (projectForm.address || '').trim();          // a project is called by its address
     if (!name) {
-      toast.error('Required', 'Please enter the project name.');
+      toast.error('Required', 'Please enter the project address.');
       return;
     }
     // Both dates are optional; a date that is there must be a real one. The
@@ -299,7 +299,7 @@ export default function OnboardingScreen() {
     try {
       const resp = await apiClient.post('/api/onboarding/project', {
         name,
-        address: (projectForm.address || '').trim() || null,
+        address: name,
         expected_start_date: toStoredDate(projectForm.expected_start_date) || null,
         expected_completion_date: toStoredDate(projectForm.expected_completion_date) || null,
       });
@@ -450,14 +450,6 @@ export default function OnboardingScreen() {
 
   const renderStep2 = () => (
     <View style={styles.form}>
-      <View style={styles.field}>
-        <Text style={styles.fieldLabel}>PROJECT NAME</Text>
-        <GlassInput
-          value={projectForm.name}
-          onChangeText={(t) => setProjectForm((s) => ({ ...s, name: t }))}
-          placeholder="e.g. 123 Front Street Renovation"
-        />
-      </View>
       <View style={styles.field}>
         <Text style={styles.fieldLabel}>PROJECT ADDRESS</Text>
         <GlassInput

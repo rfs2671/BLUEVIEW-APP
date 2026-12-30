@@ -80,6 +80,8 @@ class TheReadsAreCached(unittest.TestCase):
 
     def tearDown(self):
         self._mod.stop()
+        while not T._engines.empty():                          # the stand-in reads nothing: no later test may be handed one
+            T._engines.get_nowait()
         PS._ocr_engines = self._ps_engines
         if C is not None:
             C.flush()

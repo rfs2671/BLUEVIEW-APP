@@ -248,8 +248,8 @@ class TestOnboardingProject(unittest.TestCase):
             with patch.object(server, "db", db), \
                  patch.object(server, "fetch_nyc_bin_from_address",
                               new=AsyncMock(return_value={
-                                  "nyc_bin": "1000001",
-                                  "bbl": "1000010001",
+                                  "nyc_bin": "3000001",      # 3: Brooklyn, as the address says
+                                  "bbl": "3000010001",
                                   "track_dob_status": True,
                                   "normalized_address": "123 Front St, Brooklyn, NY 11201",
                               })):
@@ -272,7 +272,7 @@ class TestOnboardingProject(unittest.TestCase):
                 self.assertTrue(inserted["track_dob_status"])
                 self.assertEqual(inserted["expected_start_date"], "2026-06-01")
                 self.assertEqual(inserted["expected_completion_date"], "2027-06-01")
-                self.assertEqual(inserted["nyc_bin"], "1000001")
+                self.assertEqual(inserted["nyc_bin"], "3000001")
         finally:
             restore()
 

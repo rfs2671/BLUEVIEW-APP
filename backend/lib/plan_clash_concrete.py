@@ -61,9 +61,12 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_clash as C
+from lib import plan_clash_hung
 from lib import plan_clash_match
 from lib import plan_fill_styles
 from lib import plan_member_marks
+from lib import plan_clash_beam_floor
+from lib import plan_scheduled_beams
 from lib import plan_clash_more
 from lib.plan_align import position_basis
 from lib.plan_parts import whose_words
@@ -813,16 +816,20 @@ def _floor_order(floors) -> List[str]:
 
 def _ink_over(items: List[dict]) -> List[dict]:
     """At most INK_MOST places one by one on one structural sheet, the ones with the most pipes; the rest are one line for the sheet, with
-    the true count and one picture. Nothing is left out without being counted."""
+    the true count and one picture. Nothing is left out without being counted. The rest in one hatching is a line of its own, which keeps the
+    hatching's name: where one question asks what that hatching is (lib.plan_hatch_meaning), those places are asked there and not a second time."""
     by: Dict[Tuple, List[dict]] = defaultdict(list)
     for it in items:
         if it.get("ink_shape"):
             by[(it.get("track"), it.get("structural_sheet"))].append(it)
-    gone, more = set(), []
+    gone, more, over = set(), [], []
     for (track, sheet), its in by.items():
-        if len(its) <= INK_MOST:
-            continue
-        rest = sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[INK_MOST:]
+        if len(its) > INK_MOST:
+            left: Dict[Any, List[dict]] = defaultdict(list)
+            for it in sorted(its, key=lambda it: (-it["ink_place"], str(it["id"])))[INK_MOST:]:
+                left[it["fill_style"] if "hatching" in str(it.get("fill_style") or "") else None].append(it)
+            over += [(track, sheet, its, style, rest, sum(map(len, left.values())) - len(rest)) for style, rest in left.items()]
+    for track, sheet, its, style, rest, beside in over:
         gone |= {id(it) for it in rest}
         page = max(sorted({it["crop"]["page_id"] for it in rest}), key=lambda v: sum(it["crop"]["page_id"] == v for it in rest))
         shown = [it for it in rest if it["crop"]["page_id"] == page]
@@ -839,11 +846,11 @@ def _ink_over(items: List[dict]) -> List[dict]:
         floors = _floor_order({f for it in rest for f in it["floors"]})
         n, k = len(rest), len(shown)
         why = (f"Pipes or sleeves go through {len(its)} shapes on {sheet} that look solid. {INK_MOST} are listed on their own, {n} more {'is' if n == 1 else 'are'} "
-               f"counted here. {'It is' if n == 1 else f'All {n} are' if k == n else f'{k} of them are'} marked on the picture. "
+               f"counted here{f' and {beside} on another line' if beside else ''}. {'It is' if n == 1 else f'All {n} are' if k == n else f'{k} of them are'} marked on the picture. "
                f"The app does not know their drawing style: look at them on the structural plan, {sheet}.")
         more.append(dict(first, reason=why, floors=floors, floors_text=C.floors_words(floors), level=level_name(floors[0]),
                          place=f"plan {first['crop']['sheet']}", crosses=sorted({c for it in rest for c in it["crosses"]}), crop=crop,
-                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet), fill_style=None))
+                         places=n, ink_place=sum(it["ink_place"] for it in rest), id=C._flag_id("unread more", track, sheet, *([style] if style else [])), fill_style=style))
     return [it for it in items if id(it) not in gone] + more
 
 
@@ -1598,6 +1605,10 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
     unread_by, unread_sheets = unread_areas(skips)
     found: Dict[Tuple, dict] = {}
     keys = sorted(set(els) | set(prow_by) | set(sl_by) | set(unread_by), key=lambda k: (str(k[0]), str(k[1])))
+    title_of = lambda k: next((C._sheet(q["a_sheet"]).get("sheet_title") for q in (els.get(k) or []) + (prow_by.get(k) or []) if q.get("a_sheet")), None) or (idx.get(str(k[1])) or {}).get("sheet_title")      # noqa: E731
+    by_slab = plan_clash_beam_floor.Floors([(k[0], k[1], floors_of(title_of(k)), _ppi(scales, k[1])) for k in keys],
+                                           lambda t_, a_, f_: _risers(prow_by.get((t_, a_), []), _ppi(scales, a_), level_name(f_)),
+                                           lambda t_, a_, f_: [e for e in els.get((t_, a_)) or [] if e.get("level") is None or str(e.get("level")) in (level_name(f_), f_)])
     for key in keys:
         track, a_pid = key
         a_ref = None
@@ -1690,8 +1701,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 nc.append("no sleeve sheet is placed for this floor: sleeves are not checked, and no riser is compared with a sleeve")
             sideways = [r_ for r_ in pipe_rows if r_.get("segments") or r_.get("curves") or r_.get("runs")]
             here_ = lambda el_: any(e["element"] == el_ and (e.get("attrs") or {}).get("drawn_as") != "below" for e in elements)
-            cnt["sideways_against"] = [w_ for w_, el_ in (("columns", "column"), ("walls", "shear_wall"), ("beams", "beam")) if sideways and here_(el_)
-                                       and (el_ != "beam" or any(not (r_.get("runs") or r_.get("ceiling")) for r_ in sideways))]
+            cnt["sideways_against"] = [w_ for w_, el_ in (("columns", "column"), ("walls", "shear_wall")) if sideways and here_(el_)]
             if sideways:
                 ck.append("horizontal pipe runs against the columns and shear walls drawn at this level")
             elif pipe_rows:
@@ -1700,14 +1710,15 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             else:
                 nc.append("no horizontal pipe is placed on this plan" + (f" for {C._K.level_words((level_name(fl),))}" if all_pipes else "")
                           + ": runs are not checked")
-            nc.append("beam depth and pipe height are not drawn: a run across a beam is flagged by its plan position only"
-                      if sideways and cnt["beams"] else "pipe heights are not drawn: every flag is a plan-view flag")
+            nc.append("pipe heights are not drawn: every flag is a plan-view flag")
             if any(r_.get("runs") for r_ in pipe_rows):
                 nc.append("ceiling pipes hang under the slab above: the beams of the floor above, and how deep they are, are not checked against them")
             nc.append("ducts and sprinklers are not checked: they are on their own drawings, which are not read here")
             nc.append("rebar is not read")
             # ── the structure, drawn at or below ────────────────────────
             reach: Dict[int, float] = {}                       # of the risers and holes of this floor
+            over_beams: set = set()
+            in_beams = by_slab.for_beams(track, a_pid, fl, risers + loose, ppi) if cnt["beams"] else []      # (a beam hangs under the slab: what passes it)
             if elements:
                 for e in sorted(elements, key=lambda r: (str(r.get("element")), _centre(r["polygon_a"])[1], _centre(r["polygon_a"])[0])):
                     elem = e["element"]
@@ -1721,7 +1732,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     s_view = e.get("registration")
                     e_box = [f_(q[a_] for q in e["polygon_a"]) for f_ in (min, max) for a_ in (0, 1)]
                     # vertical: risers, then sleeves
-                    for source, things in (("riser", risers + loose), ("sleeve", my_sleeves)):
+                    for source, things in (("riser", in_beams if elem == "beam" else risers + loose), ("sleeve", my_sleeves)):
                         keep, within = [], []
                         for t in things:
                             if id(t) not in reach:
@@ -1734,6 +1745,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                 continue
                             ent = dict(ent, **_thing_label(t), plumbing_sheet=t.get("plumbing_sheet") or t.get("sheet"),
                                        residual=res)
+                            if t.get("site_why"):
+                                ent.update(within_tolerance=True, site_why=t["site_why"], tolerance_basis=t["site_why"].rstrip("."))
                             ent["_thing"] = t
                             # only a pipe drawn in or on the concrete is told there; one that merely stands near it still needs its hole
                             if source == "riser" and not (ent.get("size_unread") and not ent.get("symbol_overlap_in") and not ent.get("centre_inside")):
@@ -1766,8 +1779,10 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     if drawn_as == "below" or not pipe_rows:
                         continue
                     for prow in pipe_rows:
-                        if elem == "beam" and (prow.get("runs") or prow.get("ceiling")):
-                            continue            # a ceiling pipe hangs under the slab above: the beams there are NOT checked
+                        if elem == "beam":       # it passes no slab, so it is in no beam of this floor: said, and the beams above it are NOT checked
+                            if plan_clash_beam_floor.crosses(prow, e["polygon_a"]):
+                                over_beams.add(_plain_sheet_no({"sheet_number": prow.get("plumbing_sheet")}))
+                            continue
                         pieces = []
                         for kind_, i, ptsl, system in C._pieces(prow):
                             if not C.path_near_poly(ptsl, e["polygon_a"]) or C.path_poly_dist(ptsl, e["polygon_a"]) > 0:
@@ -1793,6 +1808,10 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                         for system, ps in sorted(bysys.items()):
                             keep = [p_ for p_ in ps if not C.within_tolerance(p_["overlap_in"], res)]
                             tolp = [p_ for p_ in ps if C.within_tolerance(p_["overlap_in"], res)]
+                            deep_ = None
+                            if keep:                       # only just deeper than the line-up error: the plumbing plan itself says it (lib.plan_clash_hung)
+                                sure, deep_ = plan_clash_hung.stands(keep, res, prow, e["polygon_a"], ppi, facts.get("own_sheet"))
+                                keep, tolp = (keep, tolp) if sure else ([], ps)
                             # ALL the pieces of the run at this member are ONE item, and its deepest true overlap says what it is: a dash of it that
                             # only just reaches the concrete is not a second place, and never a milder one
                             for part, out_list, tl in ((keep + tolp, flags, False),) if keep else ((tolp, tol_items, True),):
@@ -1805,6 +1824,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                                 res, ppi, str(prow.get("plumbing_sheet")), note, drawn_as, tl,
                                                 C.basis_of(g["basis"], track, a_pid, level_name(fl)))
                                 it["system"] = system
+                                if deep_ and not tl:
+                                    it.update(own_sheet_in=round(deep_, 1), own_sheet=_sheet_plain(prow.get("plumbing_sheet")))
                                 it["flag_id"] = C._flag_id(*(["tolerance"] if tl else []), "H", track, a_pid, fl, e.get("tag"),
                                                            round(_centre(e["polygon_a"])[0], 1), round(_centre(e["polygon_a"])[1], 1),
                                                            prow.get("plumbing_sheet"), system)
@@ -1813,6 +1834,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                 it["counts"] = {"pieces": len(ents), "runs": len(C.components([dict(x, points=x["points"]) for x in ents])),
                                                 "risers": 0, "entries": len(ents)}
                                 out_list.append(it)
+            if over_beams:
+                nc.append(plan_clash_beam_floor.over_words(over_beams))
             # ── design risers against sleeves: differences, never clashes ──
             if risers and my_sleeves:
                 rd = riser_sleeve_differences(risers, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct, book=book)
@@ -1846,6 +1869,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                 if sk_.get("marks_checked") is False and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
                         and level_name(fl) in (sk_.get("levels") or []):
                     nc.append(f"{_plain_sheet_no(sk_.get('s_sheet'))}: {plan_member_marks.NOT_CROSS_CHECKED}")
+                if sk_.get("beams_refused") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid and level_name(fl) in (sk_.get("levels") or []):
+                    nc += plan_scheduled_beams.lines(sk_["beams_refused"], _plain_sheet_no(sk_.get("s_sheet")))
                 if sk_.get("untied_marks") and sk_.get("track") == track and _pid(sk_.get("a_sheet")) == a_pid \
                         and level_name(fl) in (sk_.get("levels") or []):
                     for m_ in sk_["untied_marks"]:
@@ -2407,7 +2432,8 @@ def describe_concrete(flag: dict) -> Dict[str, Any]:
         a = f"{n} {what}{'s' if n != 1 else ''} ({_thing_systems(ents)})"
     where = f"{(flag.get('a_sheet') or {}).get('sheet_number')} ({flag.get('track')})"   # the floor is its own field
     if flag.get("typical_floors"):
-        where += ", typical floor: drawn once, counted for floors " + ", ".join(flag["typical_floors"])
+        from lib import plan_floor_order as FO
+        where += ", typical floor: drawn once, counted for " + FO.listed(flag["typical_floors"])
     elif flag.get("typical_plan"):
         where += ", " + flag["typical_plan"]
     if kind == KIND_H:
@@ -2497,11 +2523,11 @@ def _geo_of(it: dict) -> dict:
     src = "run" if any(e.get("points") for e in ents) and not any("x" in e for e in ents) else \
         ("sleeve" if it.get("source") == "sleeve" else "riser")
     return {"source": src, "element": fr.get("element"), "whats": what, "c": it.get("centre_pt"), "n": len(ents),
-            "kinds": kinds, "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
+            "kinds": kinds, "systems": plan_clash_hung.systems(ents), "run_pts": [p_ for e in ents for p_ in (e.get("points") or [])[:1] + (e.get("points") or [])[-1:]],
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"), "laid": it.get("laid"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in")}
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in", "site_why")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
@@ -2667,23 +2693,6 @@ def engineers_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
             continue
         found.setdefault((str(s["page_id"]), repr(sorted(lay.items()))), {"page_id": str(s["page_id"]), "sheet": _sheet_plain(s.get("sheet_number")), **lay})
     return next(iter(found.values())) if len(found) == 1 else None
-
-
-def pipes_sheet(crop: dict, rows: Sequence[dict]) -> Optional[dict]:
-    """Where the plumbing plan of a picture's pipes lies, as `engineers_sheet`, from the stored pipes (lib.plan_stacks) of that architect's page: the
-    one sheet whose own pipes stand at every ring of the picture. None for a pipe drawn sideways, or when two sheets draw them all."""
-    marks = [m for m in crop.get("marks") or [] if len(m) >= 2]
-    at: Dict[tuple, dict] = {}
-    for r in rows:
-        a, s, on = r.get("at_arch"), r.get("stack_at"), r.get("registration") or {}
-        if str(r.get("arch_page_id")) != str(crop.get("page_id")) or not r.get("plumbing_page_id") or not a or not s or on.get("usable") is not True:
-            continue
-        lay = {k: on[k] for k in LAY if on.get(k) is not None}
-        if "dx" in lay and "dy" in lay and _lands([a], [s], lay):
-            k = (str(r["plumbing_page_id"]), repr(sorted(lay.items())))
-            at.setdefault(k, {"on": {"page_id": k[0], "sheet": _sheet_plain(r.get("plumbing_sheet")), **lay}, "pts": []})["pts"].append(a)
-    good = [v["on"] for v in at.values() if marks and all(any(math.dist(m[:2], p[:2]) <= LANDS_PT for p in v["pts"]) for m in marks)]
-    return good[0] if len(good) == 1 else None
 
 
 def size_against(on: dict) -> float:
@@ -2866,7 +2875,7 @@ def picture_key(it: dict) -> Optional[str]:
         if crop.get("holes"):
             out.append("Green: the holes of the sleeve drawing")
         if crop.get("runs"):
-            out.append("Blue line: the clear width that is left" if kind == "exit_width" else "Blue: the pipes drawn sideways")
+            out.append("Blue line: the clear width that is left" if kind == "exit_width" else f"Blue: {it.get('runs_are') or 'the pipes drawn sideways'}")
     said = ". ".join(out) + "." if out else ""
     return " ".join(x for x in (said, ring) if x) or None
 
@@ -2963,12 +2972,18 @@ def site_sentence(members: Sequence[dict]) -> str:
     the concrete it is drawn when it does not reach it. A wording that says "less than an inch" while the overlap is 1.8 in is the defect
     this prevents: the number in the sentence IS the number on the entry, to one decimal."""
     ents = [e for m in members for e in (m.get("entries") or (m.get("_geo") or {}).get("measures") or []) if isinstance(e, dict)]
+    told = list(dict.fromkeys(e["site_why"] for e in ents if e.get("site_why")))
+    if told:                                                 # nobody knows whether these pass the slab: no number is said of them, only of the others
+        rest = [e for e in ents if not e.get("site_why")]
+        return " ".join(told + [site_sentence([{"entries": rest, "residual_in": line_up_error(members)}]) if rest else SITE_TAIL])
     ov = max((float(e.get("overlap_in") or 0) for e in ents), default=0.0)
     dp = max((float(e.get("centre_depth_in") or 0) for e in ents if e.get("what") == "riser"), default=0.0)
     deep = max(ov, dp)
     if deep >= 0.05:
         what = "overlapping the concrete" if ov >= dp else "with the middle of the circle inside the concrete"
         err = line_up_error(members)
+        if err is not None and ov >= dp and round(deep, 1) > round(err, 1):
+            return f"Drawn {what} by up to {deep:.1f} in, which is {plan_clash_hung.NOT_CLEAR.format(err)}. {SITE_TAIL}"
         return (f"Drawn {what} by up to {deep:.1f} in, which is within the drawing's own placement error{f' ({err:.1f} in)' if err is not None else ''}. {SITE_TAIL}")
     touching, away, sym = gap_summary(ents)
     line = max((float(e["line_in"]) for e in ents if e.get("line_in") is not None), default=None)
@@ -3365,6 +3380,7 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     story: List[str] = []            # the first level: at most two short sentences
     detail: List[dict] = []          # behind "More detail"
     detail.append({"label": "Floors", "value": ft[:1].upper() + ft[1:] + "."})
+    hung_: Optional[Tuple[str, bool]] = None           # the pipe hung under the ceiling that the title names, and whether its kind is told
     if g["source"] == "riser":
         # a tag serving several kinds marks several circles and the drawing does not say which is which: with fewer circles
         # here than kinds, what is at this spot is not all of them
@@ -3455,7 +3471,8 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         if less:
             detail.append({"label": "Less certain", "value": f"On {floors_words(less)} it only touches as drawn."})
     else:     # a ceiling run on its own
-        title = f"A pipe hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
+        hung_ = plan_clash_hung.who(flag_m or base)
+        title = f"{hung_[0]} hung under the ceiling drawn {'across' if inside else 'right at'} {thing}"
         story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."] if inside \
             else [site_sentence(cl)]
     for says in dict.fromkeys(x for m in cl for x in m.get("riser_says") or ()):
@@ -3463,13 +3480,19 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     for says in dict.fromkeys(x for m in cl for x in m.get("part_says") or ()):
         detail.append({"label": "This part of the sheet", "value": says[:1].upper() + says[1:] + "."})
     if status == "flag" and not inside:                    # the pipe that goes up is within the error, the ceiling pipe at the same place is not
-        title = f"A pipe hung under the ceiling drawn across {thing}"
+        hung_ = plan_clash_hung.who([m for m in runs if m["status"] != "within_tolerance"])
+        title = f"{hung_[0]} hung under the ceiling drawn across {thing}"
         story = ["A pipe cannot pass through concrete without a hole made through it (a sleeve) or a different route. Ask the engineer."]
         detail.append({"label": "Also here", "value": site_sentence(base)})
     if status == "flag":
         said = engineer_numbers(base + runs, noun)
         if said:
             story = [f"{story[0]} {said}".strip()] + story[1:]
+    if hung_ and not hung_[1]:
+        story = [f"{plan_clash_hung.NOT_READ} {story[0]}"] + story[1:]
+    own_ = plan_clash_hung.own_words(base + runs, noun)
+    if own_:
+        detail.append({"label": "On the plumbing plan", "value": own_})
     for w, f_ in _differ_floors(base + runs).items():
         detail.append({"label": "The two plans", "value": on_floors(w, f_, floors, floors_words)})
     ap = rep.get("approval")
@@ -3504,7 +3527,10 @@ def _one_place(cl: List[dict], floors_words) -> dict:
     flagged = _typical_first(flag_m) + [m for m in runs if m["status"] != "within_tolerance"]
     crop = next((m.get("crop") for m in (flagged if status == "flag" else []) if m.get("crop")), None) \
         or next((m.get("crop") for m in first if m.get("crop")), None)
+    shows = next((m for m in cl if crop is not None and m.get("crop") is crop), None)
     it = dict(rep)
+    if shows and crop.get("runs"):
+        it["runs_are"] = plan_clash_hung.under_picture([shows])
     # an overlap that is small beside the line-up error of the two drawings is most likely no overlap at all: it comes last
     err = line_up_error(base) or 0.0
     slight = status != "flag" and _deepest([e for m in base for e in (m["_geo"].get("measures") or [])]) <= err / 2
@@ -4033,7 +4059,7 @@ def _level_plain(level: Any) -> str:
     if s.upper() == "ROOF":
         return "the roof"
     m = re.search(r"(\d+)", s)
-    return f"floor {m.group(1)}" if m else "one floor"
+    return f"{'level' if s.lower().startswith('level') else 'floor'} {m.group(1)}" if m else "one floor"
 
 
 #: what a pair is refused for when its two drawings are of one floor and only their place on each other is not proven

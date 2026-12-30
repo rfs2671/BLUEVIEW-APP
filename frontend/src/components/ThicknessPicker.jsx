@@ -18,7 +18,10 @@ export default function ThicknessPicker({ visible, floor, floorToFloorIn, height
     const start = prefillParts(prefill);
     setWhole(start.whole);
     setFrac(start.frac);
-  }, [visible, prefill]);
+    // `prefill` is a new object each time the list is asked for, and the list is asked for while a person is choosing: only
+    // an opening, or another floor, starts it again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, floor]);
   const text = { color: colors.text.primary };
   const sub = { color: colors.text.secondary };
   const wall = whole === null ? null : wallWords(floorToFloorIn, heights, whole, frac);

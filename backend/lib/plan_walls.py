@@ -6245,9 +6245,10 @@ def floor_of(sheet_title: Optional[str], beside: Iterable[Optional[str]] = ()) -
         return None
     toks = {f"FLOOR_{lv}" if lv.isdigit() else _LEVEL_TOKEN.get(lv) for lv in levels}
     if not toks and all(re.match(r"level \d+$|ground floor$", x) for x in said.names):
-        # names the one reader has no number for: the level table's own (GROUND, FOUNDATION, LEVEL 5, 5 FLOOR PLAN)
-        toks = {x for x in tokens_in(sheet_title or "")[0] if x in ("GROUND", "FOUNDATION") or f"level {x[6:]}" in said.names
-                or re.search(rf"(?<![\w./-])0?{x[6:]} FLOOR\b(?! PLANS)", str(sheet_title or ""), re.I)}
+        # names the one reader has no number for: the level table's own (GROUND, FOUNDATION, 5 FLOOR PLAN). Never LEVEL 5: only the whole set
+        # can show that it is the 5th floor (lib.plan_floors_by_the_set), and then the title says so
+        toks = {x for x in tokens_in(sheet_title or "")[0] if x in ("GROUND", "FOUNDATION") or f"level {x[6:]}" not in said.names
+                and re.search(rf"(?<![\w./-])0?{x[6:]} FLOOR\b(?! PLANS)", str(sheet_title or ""), re.I)}
     if toks == {"ROOF", "BULKHEAD"}:
         return "ROOF"                       # the walls of a bulkhead drawn on the roof plan stand on the roof
     return toks.pop() if len(toks) == 1 else None
@@ -6708,7 +6709,9 @@ def wall_rows(result: Dict[str, Any], page: Dict[str, Any], *,
             in_refused[k].append(u["text"])
             continue
         out.append(row(UNATTACHED_TAG, UNATTACHED, tag=u["text"], at=[u["x"], u["y"]], why=u["why"],
-                       **({"candidates": u["candidates"], "box": u.get("box")} if u.get("candidates") else {})))
+                       **({"candidates": u["candidates"], "box": u.get("box")} if u.get("candidates") else {}),
+                       # where its leader runs: is the wall it ends in of its type already (lib.plan_tag_said)?
+                       **({"leaders": u["leaders"]} if u.get("leaders") and "crosses one wall and ends" in str(u["why"]) else {})))
     # the plan itself (the sheet's largest drawing, never a detail beside it) is a picture: said on its row (lib.plan_empty.pictures)
     def size(v):
         return (v["bbox"][2] - v["bbox"][0]) * (v["bbox"][3] - v["bbox"][1])

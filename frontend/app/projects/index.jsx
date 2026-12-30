@@ -35,6 +35,7 @@ import FloatingNav from '../../src/components/FloatingNav';
 import { useToast } from '../../src/components/Toast';
 import { useAuth } from '../../src/context/AuthContext';
 import { projectsAPI } from '../../src/utils/api';
+import { sameAddress } from '../../src/utils/projectAddress';
 import { cacheProjectList, readCachedProjectList, peekCachedProjectList } from '../../src/utils/projectCache';
 import { useCover, coverOfJobs } from '../../src/hooks/useCover';
 import OfflineNotice from '../../src/components/OfflineNotice';
@@ -364,6 +365,7 @@ export default function ProjectsScreen() {
                       </Text>
                     </View>
 
+                    {sameAddress(project.name, project.address || project.location) ? null : (
                     <View style={s.projectLocation}>
                       <MapPin size={13} strokeWidth={1.5} color={colors.text.muted} />
                       {/* Address first, location fallback. Single-line
@@ -375,6 +377,7 @@ export default function ProjectsScreen() {
                         {project.address || project.location || 'No location'}
                       </Text>
                     </View>
+                    )}
 
                     {/* Badge strip below the text — frees the address
                         column's width (was the starvation root cause). */}

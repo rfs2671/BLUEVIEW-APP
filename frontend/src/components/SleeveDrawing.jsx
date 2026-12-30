@@ -1,9 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { ChevronDown, ChevronUp, Download, FileSpreadsheet, FileText, PencilRuler } from 'lucide-react-native';
 import Text from './PlanText';
 import { PlanButton, StatusPill, Segmented, useWash } from './PlanUI';
 import ZoomPicture from './ZoomPicture';
+import { AnswerBox, AnswerProgress, SaidStrip, ToldLine } from './ProblemAnswers';
+import useProblemAnswers from '../hooks/useProblemAnswers';
+import useAnswersInTurn, { usePictureRoom } from '../hooks/useAnswersInTurn';
+import { isAnswered, normalizeSaid, saidLine, toldTogether } from '../utils/problemAnswers';
 import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
@@ -36,7 +40,7 @@ function Fold({ title, children, start = false, opened = 0 }) {
 }
 
 // One picture of the floor. The sharp one is fetched only when somebody opens it.
-function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, onPages, maxHeight }) {
+function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, onPages, maxHeight, line, small }) {
   const { colors } = useTheme();
   const [img, setImg] = useState(EMPTY);
   const [sharp, setSharp] = useState('');
@@ -46,21 +50,21 @@ function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, 
     const mine = (live.current += 1);
     setImg(EMPTY);
     setSharp('');
-    planToolsAPI.sleevePicture(projectId, floor, { set, view, page })
+    planToolsAPI.sleevePicture(projectId, floor, { set, view, page, line })
       .then((r) => { if (mine === live.current) { setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height, title: r.title }); if (onPages) onPages(r.pages || 1); } })
       .catch(() => { if (mine === live.current) setImg({ ...EMPTY, state: 'failed' }); });
     return () => { live.current += 1; };
-  }, [projectId, floor, set, view, page, rev, tries, onPages]);
+  }, [projectId, floor, set, view, page, rev, tries, onPages, line]);
   const wanted = useRef('');
   const getSharp = () => {
     const mine = live.current;
     if (sharp || wanted.current === img.uri) return;
     wanted.current = img.uri;
-    planToolsAPI.sleevePicture(projectId, floor, { set, view, page, large: true })
+    planToolsAPI.sleevePicture(projectId, floor, { set, view, page, large: true, line })
       .then((r) => { if (mine === live.current) setSharp(r.image); }).catch(() => { wanted.current = ''; });
   };
   if (img.state === 'failed') {
-    return (
+    return small ? <ZoomPicture state="failed" failWords="No picture of this place." onRetry={() => setTries((t) => t + 1)} label="" /> : (
       <View style={styles.gap}>
         <Text style={[styles.body, { color: colors.text.primary }]}>The picture did not come.</Text>
         <PlanButton title="Try again" onPress={() => setTries((t) => t + 1)} style={styles.left} />
@@ -68,7 +72,7 @@ function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, 
     );
   }
   return (
-    <ZoomPicture uri={img.uri} bigUri={sharp} onOpen={getSharp} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} startZoom={2} startMiddle
+    <ZoomPicture uri={img.uri} bigUri={sharp} onOpen={getSharp} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} startZoom={small ? 1 : 2} startMiddle noBigButton={small}
                  label={label} bigName={bigName} waiting="Drawing the sheet..." title={label} />
   );
 }
@@ -185,7 +189,7 @@ export function SleeveAsk({ projectId, data, online, onAsked }) {
 
 /** `data`: the floors (list_payload); `set`: which drawings, or null for the server's first; `deliver(path)`: saves or shares a file;
  *  `onChanged()`: a rule or an answer was saved, the floors are to be fetched again. */
-export default function SleeveDrawing({ projectId, data, set, from, online, deliver, onChanged }) {
+export default function SleeveDrawing({ projectId, data, set, from, online, deliver, onChanged, who = '', onShow }) {
   const { colors } = useTheme();
   const win = useWindowDimensions();
   const wash = useWash();
@@ -248,7 +252,6 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const saving = busy.some((k) => !k.startsWith('rule:') && k !== 'spread');
   const ruleBusy = busy.find((k) => k.startsWith('rule:')) || null;
   const placed = asks.some((q) => q.kind !== 'ends' && q.n);
-  const shown = doc ? (all ? doc.decide : doc.decide.slice(0, FEW)) : [];
   const name = at ? cap(at.label) : '';
 
   return (
@@ -325,17 +328,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
       {doc ? (
         <>
           {doc.decide.length ? (
-            <View style={styles.gap}>
-              <Text style={[styles.askTitle, text]}>{`An engineer must decide (${doc.decide.length})`}</Text>
-              <Text style={[styles.small, quiet]}>The numbers are the red triangles on the drawing.</Text>
-              {shown.map((t) => (
-                <View key={t.no} style={styles.decide}>
-                  <View style={[styles.no, { borderColor: colors.status.error }]}><Text style={[styles.noText, { color: colors.status.error }]}>{t.no}</Text></View>
-                  <Text selectable style={[styles.body, styles.grow, text]}>{t.text}</Text>
-                </View>
-              ))}
-              {doc.decide.length > FEW ? <PlanButton title={all ? 'Show fewer' : `Show all ${doc.decide.length}`} onPress={() => setAll((a) => !a)} style={styles.left} /> : null}
-            </View>
+            <Decide key={`${set || ''}:${floor}`} projectId={projectId} floor={floor} set={set || data.set || null} doc={doc} name={name} drawn={drawn} rev={one.rev} who={who} online={online}
+                    all={all} onAll={() => setAll((x) => !x)} onShow={onShow} onSettled={() => setTries((t) => t + 1)} />
           ) : null}
           {drawn && doc.checked ? (
             doc.checked.framing ? <Text style={[styles.body, text]}>{`${doc.checked.text} The engineer still has to check the whole drawing.`}</Text>
@@ -451,6 +445,67 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   );
 }
 
+/** What an engineer must decide, line by line: each with its place on the drawing and the three answers once it is tapped. An answer stands beside its line:
+ *  the line, its number and the count stay, here and in the files. */
+function Decide({ projectId, floor, set, doc, name, drawn, rev, who, online, all, onAll, onShow, onSettled }) {
+  const { colors } = useTheme();
+  const wash = useWash();
+  const text = { color: colors.text.primary };
+  const given = useMemo(() => ({ answers: normalizeSaid(doc) }), [doc]);
+  const answers = useProblemAnswers({ who, projectId, list: given, online, scope: `decide:${set || ''}:${floor}`, onSettled,
+    send: (p) => planToolsAPI.placeAnswer(projectId, `sleeve-drawings/${encodeURIComponent(floor)}/decide-answers`, p, set ? { set } : {}) });
+  const { said } = answers;
+  const turn = useAnswersInTurn({ lines: doc.decide, answers, onShow });
+  const [room, onWords] = usePictureRoom(1);
+  const wide = useWindowDimensions().width >= 1000;
+  const lost = !!turn.last && turn.last.items.every((i) => answers.told.some((t) => t.id === i.id));
+  const told = toldTogether(answers.told).map((t) => <ToldLine key={t.id} told={t} onHeard={() => t.ids.forEach(answers.hear)}
+    onLook={() => { t.ids.forEach(answers.hear); if (turn.at !== t.id) turn.flip(t.id); }} />);
+  const strip = (turn.last && !lost) || told.length ? (
+    <View>
+      {told}
+      {turn.last && !lost ? <SaidStrip last={turn.last} trouble={answers.trouble} onUndo={turn.undo} /> : null}
+    </View>
+  ) : null;
+  const next = doc.decide.find((t) => t.shown && !isAnswered(said, t));
+  const few = doc.decide.slice(0, FEW);
+  const far = turn.at && !few.some((t) => t.id === turn.at);                // the next one to answer is further down: the whole list is shown
+  const shown = all || far ? doc.decide : few;
+  return (
+    <View style={styles.gap}>
+      <Text style={[styles.askTitle, text]}>{`An engineer must decide (${doc.decide.length})`}</Text>
+      <Text style={[styles.small, { color: colors.text.secondary }]}>The numbers are the red triangles on the drawing.</Text>
+      {turn.tally.total ? (
+        <AnswerProgress tally={turn.tally} waiting={answers.waiting} trouble={answers.trouble} unread={answers.unread} onNext={!turn.at && next ? () => turn.flip(next.id) : null} />
+      ) : null}
+      {turn.at ? null : strip}
+      <View style={styles.gap} pointerEvents={turn.still ? 'none' : 'auto'}>
+        {shown.map((t) => {
+          const a = said[t.id];
+          const open = !!t.id && turn.at === t.id;
+          const pic = open && drawn ? <FloorPicture projectId={projectId} floor={floor} set={set} view="decide" line={t.id} page={1} rev={rev} small maxHeight={wide ? 380 : room} label={`${name}, number ${t.no}: ${t.text}`} /> : null;
+          const box = open ? <AnswerBox a={a} about={t.text} onSay={(k) => turn.say({ ...t, title: t.text, engineer: true }, k)} onNote={(w) => turn.note(t, w)} onBack={() => turn.back(t)} /> : null;
+          return (
+            <View key={t.id || t.no} ref={open ? turn.boxRef : null} style={[styles.decideBox, { backgroundColor: wash }]}>
+              <View onLayout={open ? onWords : undefined} style={styles.gap}>
+                {open ? strip : null}
+                <View style={styles.decide}>
+                  <View style={[styles.no, { borderColor: colors.status.error }]}><Text style={[styles.noText, { color: colors.status.error }]}>{t.no}</Text></View>
+                  <Text selectable style={[styles.body, styles.grow, text]}>{t.text}</Text>
+                </View>
+              </View>
+              {a && a.answer && !open ? <Text style={[styles.small, styles.strong, text]}>{`${saidLine(a)}${a.waiting ? ' (being saved)' : ''}`}</Text> : null}
+              {wide && pic ? <View style={styles.cols}><View style={styles.colPic}>{pic}</View><View style={styles.colWords}>{box}</View></View> : <>{pic}{box}</>}
+              {t.shown ? <PlanButton title={open ? 'Close' : a && a.answer ? 'Look at it again' : 'Say what it is'} hint={`${open ? 'Close' : 'Say what it is'}. Number ${t.no}: ${t.text}`} onPress={() => turn.flip(t.id)} style={styles.left} /> : null}
+            </View>
+          );
+        })}
+      </View>
+      {doc.decide.length > FEW && !far ? <PlanButton title={all ? 'Show fewer' : `Show all ${doc.decide.length}`} onPress={onAll} style={styles.left} /> : null}
+    </View>
+  );
+}
+
 /** The holes of ducts, sprinkler and standpipe risers: their own list and count, and what is not placed with its reason. */
 function Ducts({ d }) {
   const { colors } = useTheme();
@@ -500,6 +555,10 @@ const styles = StyleSheet.create({
   chip: { minWidth: 56, paddingHorizontal: 8 },
   yes: { minWidth: 120 },
   file: { gap: 4, flexGrow: 1, flexBasis: 200, maxWidth: 340 },
+  decideBox: { borderRadius: 14, padding: spacing.md, gap: spacing.sm },
+  cols: { flexDirection: 'row', gap: spacing.lg, alignItems: 'flex-start' },
+  colPic: { flex: 3, minWidth: 0 },
+  colWords: { flex: 2, minWidth: 0 },
   decide: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
   no: { minWidth: 36, height: 36, borderRadius: 18, borderWidth: 2, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   noText: { fontSize: 17, fontWeight: '800' },

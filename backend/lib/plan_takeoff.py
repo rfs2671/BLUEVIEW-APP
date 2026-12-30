@@ -38,6 +38,7 @@ from lib import plan_ocr
 from lib import plan_parts as PARTS
 from lib import plan_symbols as psym
 from lib import plan_tally as ptal
+from lib import plan_twin_tags
 from lib.plan_sheet import (PT_PER_INCH, _pts, load_sheet, plan_unit_tags,
                             register_offset, symbol_objects)
 from lib.plan_space import build_space
@@ -596,6 +597,13 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
         objects = psym.prepared([o for o in objects if not o.get("colour")
                                  or sum(o["colour"][:3]) / 3.0 < ink_below])
     labels = located_labels(reads, tags, corr, exact_only)
+
+    def symbol(at, boxes):                  # a second tag close to one of its type: a unit of its own, or not (lib.plan_twin_tags)
+        got: dict = {}
+        return got.get("bbox") if psym.symbol_at_label(at, objects, _pts(LABEL_SEARCH_IN), _pts(SYMBOL_SPAN_IN), label_boxes=boxes,
+                                                       same_pass=True, report=got)[0] is not None else None
+    twins = plan_twin_tags.extra(labels, kept_boxed, symbol, _pts(LABEL_MERGE_IN))
+    labels = labels + twins
     recs = []
     for tag, lx, ly in sorted(labels, key=lambda l: (l[2], l[1])):
         # ONE CONNECTED OBJECT IN ONE DRAWING PASS, NEVER THE LABEL'S OWN
@@ -604,9 +612,11 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
         # THE LABEL AS PRINTED: the reads that make it, left to right. This is
         # the record's quote; `tag` is what it snapped to in the closed set.
         m_ = _pts(LABEL_MERGE_IN)
+        own = plan_twin_tags.nearest((lx, ly), twins, labels, tag)
         printed = " ".join(r[0] for r in sorted(
-            (r for r in kept_boxed if abs(r[1] - lx) <= m_ and abs(r[2] - ly) <= m_),
+            (r for r in kept_boxed if abs(r[1] - lx) <= m_ and abs(r[2] - ly) <= m_ and own(r)),
             key=lambda r: r[1]))
+        mine = [r[3] for r in kept_boxed if abs(r[1] - lx) <= m_ and abs(r[2] - ly) <= m_ and own(r)] if twins else boxes
         rep = {}
         pos, n = psym.symbol_at_label(
             (lx, ly), objects, _pts(LABEL_SEARCH_IN), _pts(SYMBOL_SPAN_IN),
@@ -615,7 +625,7 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
             recs.append({"tag": None, "unit": None, "glyph_status": ptal.UNREAD,
                          "placement": None, "how": f"no geometry ({n} pts)",
                          "reason": f"no symbol beside the label ({n} pts)",
-                         "label_at": (lx, ly), "label_box": _union(boxes),
+                         "label_at": (lx, ly), "label_box": _union(mine),
                          "label_text": printed,
                          "symbol_at": None, "symbol_bbox": None,
                          "at_arch": None})
@@ -631,7 +641,7 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                                    else PLACED),
                      "how": how,
                      "reason": None if unit else how,
-                     "label_at": (lx, ly), "label_box": _union(boxes),
+                     "label_at": (lx, ly), "label_box": _union(mine),
                      "label_text": printed,
                      "symbol_at": tuple(pos),
                      "symbol_bbox": tuple(rep["bbox"]) if rep.get("bbox") else None,
@@ -666,4 +676,5 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                                                 and len(r_) > 1 else [])}
                                     | set(space.get("incomplete") or {}))
                                    - {"UNKNOWN"}),
+            "twins": len(twins),
             "labels_by_tag": dict(Counter(t_ for t_, _x, _y in labels))}

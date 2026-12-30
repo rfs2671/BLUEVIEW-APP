@@ -49,6 +49,7 @@ import {
 import { listsAhead, pictureAhead, askPicture, forgetAhead, sendAnswer } from '../../../src/utils/questionsAhead';
 import { lastKey, readLast, keepLast, dropLast } from '../../../src/utils/lastKnown';
 import { readingSeen } from '../../../src/utils/readingWatch';
+import { lookEvery } from '../../../src/utils/lookEvery';
 import { afterPaint } from '../../../src/utils/afterPaint';
 import { useReadingWatch } from '../../../src/hooks/useReadingWatch';
 import { backOr } from '../../../src/utils/goBack';
@@ -500,8 +501,7 @@ export default function PlanQuestionsScreen() {
   // The app is finding the places on the drawings: ask again every few seconds, say what is happening.
   useEffect(() => {
     if (!data || data.state !== 'preparing') return undefined;
-    const t = setInterval(() => load(aside ? { quiet: true, turn: -1 } : {}), POLL_MS);   // aside: the question on the screen stays
-    return () => clearInterval(t);
+    return lookEvery(() => load(aside ? { quiet: true, turn: -1 } : {}), POLL_MS);   // aside: the question on the screen stays
   }, [data, load, aside]);
 
   // The count questions of drawings nobody opened since they were read are still being put together: the others are here, and
@@ -1421,7 +1421,8 @@ export default function PlanQuestionsScreen() {
   const deck = isDeckQuestion(q);
   const wall = isWallQuestion(q);
   const sameAs = deck ? (sameAsFor(questions, index) || q.same_as) : null;
-  const side = (wall || sizeQ || isPickQuestion(q)) && isDesktop;   // on a laptop the picture stands beside the question, both on the first screen
+  const outline = (isColumnQuestion(q) && !isCountQuestion(q)) || isLayerQuestion(q);
+  const side = (wall || sizeQ || outline || isPickQuestion(q)) && isDesktop;   // on a laptop the picture stands beside the question, both on the first screen
   const group = isGroupQuestion(q);
   const following = !!follow && image.state === 'ok' && follow.name === nameOf(q);
   // ONE number for every question of the flow (tags, floors, heights and walls): how many are still to be shown. Never also
@@ -1478,7 +1479,7 @@ export default function PlanQuestionsScreen() {
   const phoneH = typeQ ? Math.round(Math.max(win.height * 0.3, avail - pagerH - 6)) : deck ? Math.round(win.height * Math.max(0.24, (q.one_figure || q.slab_ask ? 0.43 : 0.36) - extraLines - (q.slab_ask && q.options.length > 1 ? 0.08 : 0))) : Math.round(Math.max(win.height * (wall && q.callout ? 0.52 : myNote ? 0.2 : 0.28), avail));
   const fitW = low ? (picW || Math.round(win.width / 2)) - PAD : win.width - 2 * PAD;
   // (a slab picture on a laptop leaves room for the first answer under it)
-  const picHeight = low ? Math.max(120, (vp || win.height - 70) - PAD - (plans.length > 1 ? 78 : 0)) : phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall || thick ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || (isColumnQuestion(q) && !isCountQuestion(q)) || isLayerQuestion(q) ? Math.round(win.height * 0.4) : undefined;
+  const picHeight = low ? Math.max(120, (vp || win.height - 70) - PAD - (plans.length > 1 ? 78 : 0)) : phone ? phoneH : sizeQ ? Math.round(win.height * (side ? 0.62 : 0.5)) : wall || thick ? Math.round(win.height * (side ? 0.66 : 0.5)) : slabQ || outline ? Math.round(win.height * (side ? 0.62 : 0.4)) : undefined;
   const answeredNote = q.answer && yesNo ? (wall ? `${typeQ ? typeAnswerNote(q) : q.unit === 'floors' && q.answer !== 'not_sure' ? `Saved: counted for ${q.buttons[q.answer]}.` : WALL_ANSWER_NOTES[q.answer]}${q.provenance ? ` (${q.provenance})` : ''}` : isColumnQuestion(q) || isLayerQuestion(q) ? versionedNote(q) : withArchitect(q) ? '' : sizeQ ? savedNote(q) : `You answered: ${WORD[q.answer] || q.answer}.`) : '';
   const prevThere = index > 0;
   const savingWords = saySaving ? 'Saving your answer...' : '';

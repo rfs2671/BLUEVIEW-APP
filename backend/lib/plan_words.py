@@ -127,6 +127,19 @@ _PLAIN = [(re.compile(p, re.I), r) for p, r in (
 )]
 
 
+#: a floor by the program's own name for it ("FLOOR_1", "FLOORS_5_TO_7", "ELEVATOR_BULKHEAD"), alone or inside a sentence
+_FLOOR_NAME = re.compile(r"\b(FLOORS?)((?:_\d+|_AND|_TO)*_\d+)\b|\b(SUB_CELLAR|(?:STAIR|ELEVATOR)_BULKHEAD)\b")
+
+
+def floor_names(value: str) -> str:
+    """Every floor in `value` by the name a person has for it: "floor 1", "floors 5 to 7", "elevator bulkhead"."""
+    def said(m: "re.Match[str]") -> str:
+        if m.group(3):
+            return "sub-cellar" if m.group(3) == "SUB_CELLAR" else m.group(3).replace("_", " ").lower()
+        return f"{m.group(1).lower()} " + re.sub(r"(?<=\d) (?=\d)", ", ", m.group(2)[1:].replace("_", " ").lower())
+    return _FLOOR_NAME.sub(said, value)
+
+
 def plain_text(value: Any) -> Any:
     """A cell or a sentence with the program's words swapped for plain ones; anything not text is returned as it is."""
     if not isinstance(value, str):
@@ -138,6 +151,7 @@ def plain_text(value: Any) -> Any:
     out = value
     for pattern, repl in _PLAIN:
         out = pattern.sub(repl, out)
+    out = floor_names(out)
     if out != value:
         out = re.sub(r"  +", " ", out).strip()
         if value[:1].isupper():

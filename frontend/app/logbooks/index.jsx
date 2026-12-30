@@ -58,7 +58,7 @@ import {
 // `todayLogs[type]`, which is a by-DATE question, and 588 Thomas filed 33
 // toolbox talks in 35 working days because of it.
 import {
-  logbookPeriods, cadenceStatus, cadenceLabel, periodSatisfied,
+  logbookPeriods, cadenceStatus, stillOwed, cadenceLabel, periodSatisfied,
 } from '../../src/utils/logbookCadence';
 import { useT } from '../../src/i18n';
 import { spacing, borderRadius, typography } from '../../src/styles/theme';
@@ -931,6 +931,13 @@ export default function LogBooksScreen() {
         </View>
       );
     }
+    if (status === 'due') {        // one was filed today, and another worker still waits for his
+      return (
+        <View style={[styles.badge, styles.badgeDraft]}>
+          <Text style={[styles.badgeText, styles.badgeTextDraft]}>Due</Text>
+        </View>
+      );
+    }
     if (status === 'draft') {
       return (
         <View style={[styles.badge, styles.badgeDraft]}>
@@ -1500,7 +1507,7 @@ export default function LogBooksScreen() {
                         </Text>
                       </View>
                       <View style={styles.logRight}>
-                        <StatusBadge status={status} />
+                        <StatusBadge status={status === 'submitted' && !readOnly && stillOwed(periods, logType.key) ? 'due' : status} />
                         {openable ? (
                           <ChevronRight size={16} strokeWidth={1.5} color={colors.text.muted} />
                         ) : (

@@ -75,11 +75,19 @@ def _one_numbering(job: Dict[str, Any], *more):
 
 
 def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
-    """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read."""
+    """The pipes, holes and openings against the frame; `skips`: the shapes of the frame that could not be read. A set that counts in levels
+    is told in levels."""
+    from lib import plan_sheet_kind as K
+    counted, skips = _one_numbering(job, skips)
+    res = _gated(counted, skips)
+    return res if counted is job else K.as_printed(res)
+
+
+def _gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
+    """`gated` for a job whose floors are counted one way already."""
     from lib import plan_clash as C
     from lib import plan_hatch_meaning as HM
     from lib import plan_parts as P
-    job, skips = _one_numbering(job, skips)
     # the hatched bands the drawings or a person name are concrete like any other; the others stay on the list, with one question a style
     named = HM.settle(job["structure"], skips, job.get("hatch_legend"), job.get("hatch_answers"))
     skips = named["skips"]
@@ -93,6 +101,12 @@ def gated(job: Dict[str, Any], skips: Sequence[dict]) -> dict:
         res["summary"]["hatch_questions"] = asked
         HM.cover(res.get("not_checked") or (), named)
     return res
+
+
+def looked(known: Optional[Dict[str, Any]]):
+    """The looks a comparison took at the plumbing plans, for the same comparison made again with no drawing open."""
+    from lib.plan_clash_hung import OwnSheet
+    return OwnSheet(known=known)
 
 
 def _scales(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, float]:
@@ -133,7 +147,12 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     except Exception as e:
         logger.exception("plan hatch legend failed: %r", e)
         trouble.append(("hatch legend", repr(e)))
-    res = gated(job, job["skips"])
+    # a pipe only just deeper in the concrete than the line-up error is looked at on the plumbing plan itself (lib.plan_clash_hung)
+    from lib.plan_clash_hung import OwnSheet
+    looks = OwnSheet(job["pages"], open_page)
+    job = dict(job, facts=dict(job.get("facts") or {}, own_sheet=looks))
+    res = _gated(job, job["skips"])
+    res["own_sheet"] = looks.known                       # for the same comparison made again (server, clash_again)
     if job.get("hatch_legend"):                          # for the same comparison made again (server, clash_again)
         res["hatch_legend"] = job["hatch_legend"]
     if differ is not None:
@@ -154,7 +173,13 @@ def compare(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> Dict[str, 
     res["more"] = list(res["more"]) + plan_clash_titles.lines(job)
     if in_levels:
         from lib import plan_sheet_kind as K
-        res = K.as_printed(res)                          # no sentence carries the internal mark of a set that counts in levels
+        res = K.as_printed(res)                          # LEVEL 2 was counted as floor 2 to be compared: it is told as level 2
+    try:                                                 # what the sheets print for each floor, so that an answer outlives another spelling of it (lib.plan_floor_names)
+        from lib.plan_floor_names import of_tracks
+        res["floor_names"] = of_tracks(given["by_track"])
+    except Exception as e:
+        logger.exception("plan clash floor names failed: %r", e)
+        trouble.append(("floor names", repr(e)))
     return {"result": res, "trouble": trouble}
 
 

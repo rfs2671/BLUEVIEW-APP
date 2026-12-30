@@ -22,6 +22,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 BELOW, HERE, NOT, NOT_SURE = "below", "here", "not", "not_sure"
 ANSWERS = (BELOW, HERE, NOT, NOT_SURE)
+#: not an answer: the one that was given is taken back, and the question stands as if nobody had answered it (kept with who and when)
+UNDO = "undo"
 BUTTONS = {BELOW: "Concrete wall below", HERE: "Concrete wall on this floor", NOT: "Not concrete", NOT_SURE: "Not sure"}
 QUESTION = "What does this hatching mean on the structural drawings?"
 COLLECTION = "plan_hatch_answers"
@@ -568,7 +570,7 @@ def evidence_hash(q: dict, answers: Dict[str, dict]) -> str:
 
 
 def make_answer(project_id: Any, company_id: Any, q: dict, answer: str, *, user_id: str, name: str, role: str, now: Any) -> dict:
-    return {"project_id": str(project_id), "company_id": company_id, "question_id": q["id"], "answer": answer, "track": q["track"],
+    return {"project_id": str(project_id), "company_id": company_id, "question_id": q["id"], "answer": None if answer == UNDO else answer, "track": q["track"],
             "style": q["style"], "sheets": q["sheets"], "geometry_hash": q["geometry_hash"], "answered_by": user_id, "answered_by_name": name,
             "answered_by_role": role, "answered_at": now}
 
@@ -576,7 +578,8 @@ def make_answer(project_id: Any, company_id: Any, q: dict, answer: str, *, user_
 def person_question(q: dict, answers: Dict[str, dict]) -> dict:
     """The question as the screen gets it: what was answered, by whom, and what a stale screen is told apart by."""
     from lib import plan_column_questions as cq
-    a = (answers or {}).get(q["id"])
+    a = (answers or {}).get(q["id"]) or {}
+    a = a if a.get("answer") else None               # (never answered, or taken back)
     return {**q, "answer": (a or {}).get("answer"), "provenance": cq.provenance(a) if a else None, "rev": rev_of(q, answers),
             "evidence_hash": evidence_hash(q, answers), **({"applies": "at the next reading of the drawings"} if a and a.get("answer") != NOT_SURE else {})}
 

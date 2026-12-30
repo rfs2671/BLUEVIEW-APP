@@ -139,6 +139,7 @@ from lib import dot_embargo  # noqa: E402
 from lib import dot_permits  # noqa: E402
 from lib import dot_summons  # noqa: E402
 from lib import dob_site_bins  # noqa: E402
+from lib import project_address as job_address  # noqa: E402
 from lib import dob_alert_gate  # noqa: E402
 from lib import source_sync  # noqa: E402
 from lib import bis_complaints, bis_violations, complaint_watch  # noqa: E402
@@ -3242,6 +3243,8 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
         "bbl": None,
         "track_dob_status": False,
         "normalized_address": None,
+        "reached": False,           # did the city's list answer at all (an empty answer is an answer)
+        "also": [],                 # other lots the typed words fit as well: the first is then no answer without a person
     }
     if not address or len(address.strip()) < 5:
         return result
@@ -3256,7 +3259,7 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
             async with ServerHttpClient(timeout=10.0) as http_client:
                 resp = await http_client.get(
                     endpoint,
-                    params={"text": address.strip(), "size": "1"},
+                    params={"text": address.strip(), "size": "10"},
                 )
                 if resp.status_code != 200:
                     logger.warning(
@@ -3266,6 +3269,7 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
 
                 data = resp.json()
                 features = data.get("features", [])
+                result["reached"] = True
                 if not features:
                     logger.info(f"GeoSearch: no features for '{address}' via {endpoint}")
                     continue
@@ -3300,6 +3304,13 @@ async def fetch_nyc_bin_from_address(address: str) -> dict:
 
                 if pad_bbl:
                     result["bbl"] = str(pad_bbl)
+                others = [
+                    {"normalized_address": (q.get("label") or "").strip() or None,
+                     "nyc_bin": str(q.get("pad_bin") or ((q.get("addendum") or {}).get("pad") or {}).get("bin") or ""),
+                     "bbl": str(q.get("pad_bbl") or ((q.get("addendum") or {}).get("pad") or {}).get("bbl") or "") or None}
+                    for q in (f.get("properties") or {} for f in features[1:])]
+                result["normalized_address"] = job_address.as_typed_of(address, {**result, "nyc_bin": str(pad_bin or "")}, others)
+                result["also"] = job_address.also_fit(address, result, others)
 
                 # BBL->BIN recovery: GeoSearch handed back a borough
                 # placeholder (or no) BIN but a real BBL. Resolve the
@@ -3767,6 +3778,8 @@ class ProjectResponse(BaseModel):
     dropbox_sync: Optional[Dict] = None
     created_at: Optional[datetime] = None
     nyc_bin: Optional[str] = None
+    # "unseen": the city's list answered with another place and nobody looked yet (lib/project_address)
+    address_unmatched: Optional[str] = None
     # BBL field — 10-digit Borough-Block-Lot. Renamed from nyc_bbl
     # 2026-04-27 (step 9.1) per the §12 BIN-matcher spec. The
     # `nyc_` prefix was redundant (BBL is by definition NYC) and
@@ -11141,12 +11154,14 @@ async def onboarding_create_project(
     nyc_bin = None
     bbl = None
     normalized_address = address
+    unmatched = None
     track_dob_status = True
     if address:
         try:
-            bin_result = await fetch_nyc_bin_from_address(address)
+            bin_result = job_address.taken(address, await fetch_nyc_bin_from_address(address))
             nyc_bin = bin_result.get("nyc_bin")
             bbl = bin_result.get("bbl")
+            unmatched = bin_result.get("address_unmatched")
             if bin_result.get("normalized_address"):
                 normalized_address = bin_result["normalized_address"]
             if bin_result.get("track_dob_status") is False:
@@ -11156,6 +11171,9 @@ async def onboarding_create_project(
                 f"BIN auto-resolve failed during onboarding for "
                 f"{address!r}: {_e}"
             )
+
+    if address and name == address:
+        name = job_address.name_of(normalized_address)          # a project is called by its address
 
     now = datetime.now(timezone.utc)
     project_doc = {
@@ -11169,6 +11187,7 @@ async def onboarding_create_project(
         "is_deleted": False,
         "nyc_bin": nyc_bin,
         "bbl": bbl,
+        **({"address_unmatched": unmatched} if unmatched else {}),
         "track_dob_status": track_dob_status,
         "expected_start_date": (body.expected_start_date or None),
         "expected_completion_date": (body.expected_completion_date or None),
@@ -17696,8 +17715,11 @@ async def create_project(project_data: ProjectCreate, admin = Depends(get_admin_
 
     address_for_bin = project_dict.get("address") or project_dict.get("location") or ""
     if address_for_bin:
-        bin_result = await fetch_nyc_bin_from_address(address_for_bin)
+        # another building's number is never taken for this one's
+        bin_result = job_address.taken(address_for_bin, await fetch_nyc_bin_from_address(address_for_bin))
         project_dict["nyc_bin"] = bin_result["nyc_bin"]
+        if bin_result.get("address_unmatched"):
+            project_dict["address_unmatched"] = bin_result["address_unmatched"]      # the project's page asks a person to look
         if bin_result.get("bbl"):
             project_dict["bbl"] = bin_result["bbl"]
             project_dict["bbl_source"] = "address_lookup_at_creation"
@@ -17724,7 +17746,11 @@ async def create_project(project_data: ProjectCreate, admin = Depends(get_admin_
                 f"Normalized address '{project_dict.get('address')}' → "
                 f"'{normalized}'"
             )
+            if project_dict.get("name") == project_dict.get("address"):
+                project_dict["name"] = normalized
             project_dict["address"] = normalized
+        if project_dict.get("name") == project_dict.get("address"):
+            project_dict["name"] = job_address.name_of(project_dict["address"])      # a project is called by its address
 
         if bin_result["nyc_bin"]:
             logger.info(
@@ -17933,6 +17959,100 @@ async def get_project(project_id: str, current_user = Depends(get_current_user))
 
     return ProjectResponse(**serialize_id(project))
 
+class ProjectAddressBody(BaseModel):
+    address: str = Field(min_length=5, max_length=200)
+    #: what the look-up showed and the person said yes to: {address, nyc_bin, bbl}
+    seen: Optional[Dict[str, Any]] = None
+    #: the city's list answered with another place and the person keeps their own words: saved with no building number and no lot
+    as_typed: bool = False
+
+
+async def _project_for_address(project_id: str, admin: dict) -> dict:
+    if not is_company_admin(admin):
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    project = await db.projects.find_one({"_id": to_query_id(project_id), "is_deleted": {"$ne": True}})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+async def _look_up_address(typed: str) -> dict:
+    """The city's answer, or a refusal: a list that cannot be reached is no answer, and never empties a building number."""
+    found = await fetch_nyc_bin_from_address(typed)
+    if found.get("reached") is False:
+        raise HTTPException(status_code=503, detail="The city's address list cannot be reached right now. Nothing was changed. Try again in a few minutes.")
+    return found
+
+
+async def _change_project_address(project_id: str, typed: str, admin: dict, seen: Optional[dict] = None, as_typed: bool = False) -> dict:
+    """The address, and the building number and lot looked up for it, in one write; what was kept for another building is put away."""
+    project, typed = await _project_for_address(project_id, admin), " ".join(str(typed).split())
+    if seen is None and job_address.as_it_stands(project, typed):
+        return project                  # a save of the whole project sends the address along: nothing was corrected
+    found = dict(job_address.AS_TYPED, address_unmatched=job_address.KEPT) if as_typed else await _look_up_address(typed)
+    if seen is None:
+        found = job_address.taken(typed, found)
+        if job_address.only_respelled(project, typed, found):
+            return project
+    elif not found.get("normalized_address") and not found.get("nyc_bin"):
+        found["address_unmatched"] = job_address.KEPT        # the city does not know it, and a person saved it anyway
+    now_shown = job_address.shown(project, typed, found)
+    if seen is not None and any((seen.get(k) or None) != (now_shown[k] or None) for k in ("address", "nyc_bin", "bbl")):
+        raise HTTPException(status_code=409, detail="The city's list gives another answer now. Look at it once more.")
+    if now_shown["address"] == project.get("address") and now_shown["same_building"] and project.get("name") == job_address.name_of(now_shown["address"]) \
+            and (project.get("address_unmatched") or None) == (found.get("address_unmatched") or None):
+        return project
+    change = job_address.change(project, now_shown["address"], found, actor_id(admin), datetime.now(timezone.utc))
+    moved = {} if change["same"] else await job_address.move_records(
+        db, project_id, project.get("company_id"), change, SOURCE_SYNC_STATE)
+    await db.projects.update_one({"_id": project["_id"]}, change["update"])
+    await audit_log("project_address_change", actor_id(admin), "project", project_id, {
+        "from": now_shown["now"], "to": {k: now_shown[k] for k in ("address", "nyc_bin", "bbl")}, "records_put_away": moved})
+    updated = await db.projects.find_one({"_id": project["_id"]})
+    if not change["same"] and updated.get("track_dob_status"):
+        asyncio.create_task(run_dob_sync_for_project(updated))
+    return updated
+
+
+@api_router.post("/projects/{project_id}/address/look-up", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def look_up_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
+    """What a new address would bring: the address as the city writes it, its building number and lot. Nothing is saved."""
+    project, typed = await _project_for_address(project_id, admin), " ".join(body.address.split())
+    return job_address.shown(project, typed, await _look_up_address(typed))
+
+
+@api_router.put("/projects/{project_id}/address", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def save_project_address(project_id: str, body: ProjectAddressBody, admin=Depends(get_project_admin_user)):
+    """The address a person looked up and said yes to. `seen` is what the screen showed: another answer now is shown first."""
+    if body.seen is None:
+        raise HTTPException(status_code=400, detail="Look the address up first")
+    p = await _change_project_address(project_id, body.address, admin, body.seen, body.as_typed)
+    return {"id": project_id, **{k: p.get(k) for k in ("name", "address", "location", "nyc_bin", "bbl")}}
+
+
+#: project id -> (how many pages and when the newest was read, what is printed on them)
+_PRINTED_ADDRESSES: Dict[str, tuple] = {}
+
+
+@api_router.get("/projects/{project_id}/plan-address", dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def plan_address(project_id: str, current_user=Depends(get_project_admin_user)):
+    """{drawings, project} when the drawings clearly print another address than the project's, else both null. Changes nothing."""
+    pid = str(project_id)
+    project = await db.projects.find_one({"_id": to_query_id(pid)}, {"address": 1, "location": 1}) or {}
+    mine = project.get("address") or project.get("location") or ""
+    marks = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"indexed_at": 1}).to_list(50000)
+    mark = (len(marks), max((str(m.get("indexed_at") or "") for m in marks), default=""), hash(frozenset(str(m["_id"]) for m in marks)))
+    kept = _PRINTED_ADDRESSES.get(pid)
+    if not kept or kept[0] != mark:
+        rows = await db.document_page_index.find({"project_id": pid, "superseded_by": None}, {"raw_text": 1}).to_list(50000)
+        kept = (mark, await asyncio.to_thread(job_address.printed, [r.get("raw_text") for r in rows]))
+        if len(_PRINTED_ADDRESSES) > 200:
+            _PRINTED_ADDRESSES.clear()
+        _PRINTED_ADDRESSES[pid] = kept
+    said = job_address.drawings_say(mine, *kept[1])
+    return {"drawings": said, "project": job_address.in_short(mine) if said else None, "may_edit": is_company_admin(current_user)}
+
+
 @api_router.put("/projects/{project_id}", response_model=ProjectResponse, dependencies=[Depends(require_approved), Depends(require_project_admin_access)])
 async def update_project(project_id: str, project_data: ProjectUpdate,
                          admin = Depends(get_project_admin_user)):
@@ -17943,6 +18063,14 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
     if not is_company_admin(admin) and set(update_data) - {"trade_assignments"}:
         raise HTTPException(status_code=403, detail=(
             "Admin access required. A PM on assigned jobs can change the job's subs only."))
+    new_address = None
+    if (update_data.get("address") or "").strip():
+        # never a new address beside the old one's building number (lib/project_address)
+        new_address = update_data.pop("address")
+        before = await _project_for_address(project_id, admin)
+        update_data.pop("location", None)
+        if not job_address.as_it_stands(before, new_address):
+            update_data.pop("name", None)           # the project is called by its address
     update_data["updated_at"] = datetime.now(timezone.utc)
 
     # ── COMPLETION AND LEGAL HOLD ───────────────────────────────────────────
@@ -18148,6 +18276,11 @@ async def update_project(project_id: str, project_data: ProjectUpdate,
             {"_id": to_query_id(project_id)}, {"report_email_list": 1}) or {}
         update_data["report_email_list"] = _checked_report_emails(
             update_data["report_email_list"], _stored.get("report_email_list"))
+
+    # After everything that can refuse this save, and before anything it writes:
+    # a refused save leaves the address, its building number and its records.
+    if new_address:
+        await _change_project_address(project_id, new_address, admin)
 
     # Roster rows carry a STABLE, SERVER-MINTED id. The $set below replaces
     # the whole array, so the ids cannot come from the client — they are
@@ -18902,6 +19035,8 @@ _PROJECT_OWNED_COLLECTIONS = [
     "plan_sleeve_drawings", "plan_sleeve_answers",
     # What a person said of a line of the problems list (lib/plan_clash_answers.py).
     "plan_clash_answers",
+    # The same of "Drawings that disagree" and of what an engineer must decide (lib/plan_place_answers.py).
+    "plan_place_answers",
 ]
 
 
@@ -19271,6 +19406,11 @@ async def hard_delete_project(
                 report[coll] = n
         except Exception as e:
             logger.error(f"[hard_delete] {coll} delete failed: {e!r}")
+    try:        # what was put away for a building the project stood on before its address was corrected
+        for coll in job_address.OF_THE_BUILDING:
+            await db[coll].delete_many({"project_id": {"$regex": job_address.former_ids(project_id)}})
+    except Exception as e:
+        logger.error(f"[hard_delete] records of a former address not deleted: {e!r}")
 
     # The project's messages are gone: a sender with none left anywhere in
     # the company loses the number kept for them (evidence follows delete).
@@ -44567,6 +44707,8 @@ async def _ingest_311_for_project(project: dict, client: "httpx.AsyncClient") ->
         )
         doc["is_seed_transition"] = is_seed_transition_311
 
+        if await _left_this_building(project):
+            return {"new": new_count, "actions": action_count, "skipped": True}
         try:
             await db.dob_logs.insert_one(doc)
             new_count += 1
@@ -45941,6 +46083,40 @@ async def _with_site_bins(project_id: str, nyc_bin: str, records: list,
         return records
 
 
+async def _left_this_building(project: dict) -> bool:
+    """The project's address was changed to another building's after `project` was read (lib/project_address.left_behind). Asked by everything that looks city
+    records up, right before it saves what it found. A read that fails is no change of address."""
+    try:
+        now = await db.projects.find_one({"_id": to_query_id(str(project["_id"]))}, {"address": 1, "address_history": 1})
+        left = job_address.left_behind(project, now)
+    except Exception as e:
+        logger.warning(f"[address] could not be read again: {type(e).__name__}")
+        return False
+    if left:
+        logger.info(f"[address] project {project['_id']}: the address was changed during a look at city records; what it found is not saved")
+    return left
+
+
+async def _give_building_number(project: dict, was: Any, number: str) -> bool:
+    """A building number that was looked up from the project's address, saved while the project still has that address and no other number. False: it
+    has not, and what was looked up is another building's."""
+    pid = to_query_id(str(project["_id"]))
+    try:
+        put = await db.projects.update_one(
+            {"_id": pid, "nyc_bin": was, **({"address": project["address"]} if project.get("address") else {})},
+            {"$set": {"nyc_bin": number, "track_dob_status": True, "updated_at": datetime.now(timezone.utc)}})
+        if put.matched_count:
+            return True
+        now = await db.projects.find_one({"_id": pid}, {"address": 1, "nyc_bin": 1}) or {}
+    except Exception as e:
+        logger.warning(f"BIN backfill write failed: {type(e).__name__}")
+        return not await _left_this_building(project)
+    if now.get("nyc_bin") == number and (now.get("address") or "") == (project.get("address") or ""):
+        return True                     # another look at the records was first with the same number
+    logger.info(f"[address] project {project['_id']}: the address or the building number was changed during a look at city records; what it found is not saved")
+    return False
+
+
 async def run_dob_sync_for_project(project: dict) -> list:
     """Core sync logic: fetch, dedupe, extract fields, save, alert. Used by cron + manual.
 
@@ -45983,17 +46159,8 @@ async def run_dob_sync_for_project(project: dict) -> list:
                     f"DOB BBL->BIN pre-heal for project {project_id}: "
                     f"stored={nyc_bin!r} bbl={stored_bbl} -> {bbl_bin}"
                 )
-                try:
-                    await db.projects.update_one(
-                        {"_id": to_query_id(project_id)},
-                        {"$set": {
-                            "nyc_bin": bbl_bin,
-                            "track_dob_status": True,
-                            "updated_at": datetime.now(timezone.utc),
-                        }},
-                    )
-                except Exception as e:
-                    logger.warning(f"BBL->BIN pre-heal write failed: {e}")
+                if not await _give_building_number(project, project.get("nyc_bin"), bbl_bin):
+                    return []
                 nyc_bin = bbl_bin
 
     # Which record types answered in full (lib/source_sync). Both passes —
@@ -46010,6 +46177,10 @@ async def run_dob_sync_for_project(project: dict) -> list:
                                     source_sync.answered_datasets(answered))
 
     raw_records = await _query_dob_apis(nyc_bin, project_address, answered)
+    should_heal = (not nyc_bin) or _is_placeholder_bin(nyc_bin)
+    if should_heal:
+        # found by house number and street alone: another borough's building may have both
+        raw_records = job_address.of_this_place(project, raw_records)
     site_bins: list = []
     raw_records = await _with_site_bins(project_id, nyc_bin, raw_records, answered, site_bins)
 
@@ -46019,8 +46190,9 @@ async def run_dob_sync_for_project(project: dict) -> list:
     # the most-common real BIN from returned records and re-query with
     # that so BIN-only endpoints (inspections, BIS legacy permits) also
     # surface records.
-    should_heal = (not nyc_bin) or _is_placeholder_bin(nyc_bin)
-    if should_heal and raw_records:
+    # Never for an address the city's list answered with another place
+    # (`address_unmatched`): there a person gives the number, or keeps none.
+    if should_heal and raw_records and not project.get("address_unmatched"):
         bin_votes: Dict[str, int] = {}
         for rec in raw_records:
             # DOB datasets use various field names for BIN: bin, bin__
@@ -46039,17 +46211,8 @@ async def run_dob_sync_for_project(project: dict) -> list:
             )
             # Backfill on the project document so future syncs skip
             # the address fallback entirely and hit BIN-only endpoints.
-            try:
-                await db.projects.update_one(
-                    {"_id": to_query_id(project_id)},
-                    {"$set": {
-                        "nyc_bin": healed_bin,
-                        "track_dob_status": True,
-                        "updated_at": datetime.now(timezone.utc),
-                    }},
-                )
-            except Exception as e:
-                logger.warning(f"BIN backfill write failed: {e}")
+            if not await _give_building_number(project, project.get("nyc_bin"), healed_bin):
+                return []
             # Re-query with the real BIN and merge (dedup by record id).
             nyc_bin = healed_bin
             heal_records = await _query_dob_apis(healed_bin, project_address,
@@ -46072,6 +46235,9 @@ async def run_dob_sync_for_project(project: dict) -> list:
                     f"DOB BIN auto-heal merged {len(heal_records)} "
                     f"BIN-query records (total after dedup: {len(raw_records)})"
                 )
+
+    if await _left_this_building(project):      # before the marks too: nobody has looked at the new building yet
+        return []
 
     if not raw_records:
         await _mark_synced()      # every source answered with nothing
@@ -46452,6 +46618,8 @@ async def run_dob_sync_for_project(project: dict) -> list:
                     lifted = dob_alert_gate.update_lifts_order(existing, dob_log)
                     if lifted:
                         dob_log["order_lifted"] = {"kind": lifted, "at": now}
+                if await _left_this_building(project):
+                    return inserted_logs
                 result = await db.dob_logs.insert_one(dob_log)
                 dob_log["id"] = str(result.inserted_id)
                 inserted_logs.append(dob_log)
@@ -47337,6 +47505,8 @@ async def run_bis_complaint_watch_for_project(project: dict, client, *, mode: st
                 first_seen_at=(ex or {}).get("detected_at"))
             if ex is not None and decision["event"] == "new_complaint" and decision["alert"]:
                 decision.update(alert=False, reason="already stored: status change only")
+            if await _left_this_building(project):
+                return summary
             key = f"{_cw_prefix(mode)}:{pid}:{cn}:{decision['event']}"
             if decision["alert"] and (
                     await db.system_config.find_one(
@@ -47489,6 +47659,8 @@ async def _bis_ecb_pass(project: dict, client, pbins: set, *, mode: str, now: da
                         except Exception:
                             pass
                 continue
+            if await _left_this_building(project):
+                return
             key = f"{_cw_prefix(mode)}:{pid}:ecb:{num}:new"
             seen = await db[COMPLAINT_WATCH_LEDGER].find_one({"_id": key})
             if seen:
@@ -48193,7 +48365,8 @@ async def update_dob_config(project_id: str, config: DOBConfigUpdate, admin=Depe
     if config.gc_legal_name is not None:
         update_fields["gc_legal_name"] = config.gc_legal_name.strip() or None
 
-    await db.projects.update_one({"_id": to_query_id(project_id)}, {"$set": update_fields})
+    _by_hand = {"$unset": {"address_unmatched": ""}} if update_fields.get("nyc_bin") else {}
+    await db.projects.update_one({"_id": to_query_id(project_id)}, {"$set": update_fields, **_by_hand})
 
     await audit_log("dob_config_update", actor_id(admin), "project", project_id, {
         k: v for k, v in update_fields.items() if k != "updated_at"
@@ -51728,9 +51901,13 @@ async def _dot_sync_tick(now: Optional[datetime] = None, fetch=None,
         failed_types = set()
         permits_seen: set = set()
         tickets_seen: set = set()
+        left = False
         for q in reqs:
             report["requests"] += 1
             recs = await fetch(q["dataset"], q["params"])
+            left = bool(recs) and await _left_this_building(p)
+            if left:
+                break
             answered[q["kind"]] = answered.get(q["kind"], True) and recs is not None
             if recs is None:
                 report["failed"] += 1
@@ -51806,6 +51983,8 @@ async def _dot_sync_tick(now: Optional[datetime] = None, fetch=None,
                         # known before the next 07:00 alert run.
                         report["stipulations_read"] += await _dot_stipulations_for_new(
                             project_id, log["raw_id"], fetch, now)
+        if left:
+            continue
         if answered.get("dot_permit") and "dot_permit" not in failed_types:
             try:
                 await _dot_complete_chains(project_id, fetch, report)
@@ -65930,7 +66109,7 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
         return int((_time.monotonic() - t) * 1000)
     sources = [system] + [m["content"] for m in messages if isinstance(m.get("content"), str)]
     retries, deflects, calls, last_text, missing = 0, 0, 0, "", []
-    cuts, claimed, yous, file_denied = 0, 0, 0, 0
+    cuts, claimed, yous, file_denied, surer = 0, 0, 0, 0, 0
     done_sends: set = set()
     budget = dm_brain.MAX_TOKENS
     usage: Dict[str, Any] = {"input": 0, "output": 0, "calls": 0, "seconds": 0.0, "models": []}
@@ -66059,6 +66238,15 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
         if missing:
             return done(reply=dm_brain.UNVERIFIED_TEXT, rounds=rounds, unverified=missing,
                         stop="unverified", draft=last_text)
+        from lib import plan_chat_counts
+        instead = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence"), ctx.get("text") or "", trace)
+        if instead:
+            # A count said more surely than the take-off says it: asked once more, then the take-off's own words go.
+            if surer < 1:
+                surer += 1
+                fix(plan_chat_counts.note(instead), "certainty")
+                continue
+            return done(reply=instead, rounds=rounds, unverified=[], stop="count_certainty", draft=last_text)
         unsupported = [c for c in dm_brain.action_claims(last_text) if c not in acted()]
         if unsupported:
             # "Sent" / "saved" / "cancelled" / "done" only when a tool did it.
@@ -66096,6 +66284,8 @@ async def _dm_brain_run(ctx: dict, messages: list, system: str, model: Optional[
         return done(reply=last_text, rounds=rounds, unverified=[], stop=choice.finish_reason,
                     cant_answer=dm_brain.cant_answer(last_text), cut_retries=cuts,
                     claim_retries=claimed, you_retries=yous)
+    from lib import plan_chat_counts
+    last_text = plan_chat_counts.not_as_said(last_text, ctx.get("plan_evidence"), ctx.get("text") or "", trace) or last_text
     return done(reply=last_text or dm_brain.FAILED_TEXT, rounds=dm_brain.MAX_ROUNDS,
                 unverified=missing, stop="max_rounds")
 
@@ -70201,7 +70391,8 @@ def _glyph_track_pages(raw: List[dict], files: Dict[str, dict],
         seqs = {plan(p, "A") for p in current[t]} - {None}
         mech = _filed_mech_for(current[t], current.get("filed", []), lambda p: plan(p, "M") in seqs)
         out.append((t, current[t] + mech))
-    return out
+    from lib.plan_floors_by_the_set import numbered
+    return numbered(out)                 # "GROUND FLOOR", "LEVEL 2": the floor's number, where the set's own titles say it
 
 
 async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> Tuple[List[dict], Dict[str, dict], set]:
@@ -71029,6 +71220,7 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 clash_res = clash_run["result"]
                 clash_job["told_openings"] = clash_res.pop("told_openings", None)      # what a second comparison (clash_again) is told as well
                 clash_job["hatch_legend"] = clash_res.pop("hatch_legend", None)
+                clash_job["facts"] = dict(clash_job["facts"] or {}, own_sheet=_clash_run.looked(clash_res.pop("own_sheet", None)))
                 opened.update(clash_run.get("opened") or ())        # what its own process opened (_pages_used)
                 unfetched.update(clash_run.get("unfetched") or ())
                 for what, err in clash_run["trouble"]:
@@ -71165,6 +71357,7 @@ async def _plan_mark_cross_check(pid: str, company_id: Any, clash_skips: List[di
     again = await asyncio.to_thread(clash_again, checked)
     again["plan_differences"] = clash_res.get("plan_differences")
     again["more"] = clash_res.get("more")
+    again["floor_names"] = clash_res.get("floor_names")
     # never over a newer pass's list, or over its word that it failed
     current = await db[_clash.COLLECTION].find_one({"project_id": str(pid), "record_type": "clash_summary"})
     if (current or {}).get("computed_at") != stored_at or await db[_clash.COLLECTION].find_one(
@@ -72028,7 +72221,7 @@ async def _sheet_not_read_items(project_id: str) -> List[dict]:
         _could_not_read("drawing-set answers", e)
         included = set()
     try:
-        late = _health.later_items(pages, await _pages_added_since_the_pass(pid, tracks))
+        late = await asyncio.to_thread(_health.later_items, pages, await _pages_added_since_the_pass(pid, tracks))
     except Exception as e:                                   # noqa: BLE001 - the ledger's own lines still stand
         logger.warning("sheets added since the last reading could not be told (%r)", e)
         _could_not_read("sheets added since the reading", e)
@@ -77370,7 +77563,7 @@ async def _read_after_counts(pid: str) -> bool:
         raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
         tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
         if kept.get("sheets") is not None and (
-                _symbol_sheets(tracks) - {tuple(s) for s in kept["sheets"]}):
+                await asyncio.to_thread(_symbol_sheets, tracks) - {tuple(s) for s in kept["sheets"]}):
             return True
         if read_at and _symbols_written_after(raw, tracks, files, read_at):
             return True
@@ -77436,10 +77629,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
             for said in [n] + also.get(n, []):
                 for tags in plan_search.glyph_families_for(subject, {said: f.get("tags") or []}).values():
                     want[n] = tags
-        # and the schedules with a tag that ends in one of these: "HP-1" may be "PTHP-1" cut short (plan_search._cut_short)
+        # and the schedules with a tag that ends in one of these, or that one of these ends in: "HP-1" may be "PTHP-1" cut short
+        # (lib.plan_tag_ends), and is then one of the PTHP-1
         asked = {str(t) for tags in want.values() for t in tags}
         for n, f in fams.items():
-            if n not in want and any(str(x) != t and str(x).endswith(t) for x in f.get("tags") or [] for t in asked):
+            if n not in want and any(str(x) != t and (str(x).endswith(t) or t.endswith(str(x))) for x in f.get("tags") or [] for t in asked):
                 want[n] = f.get("tags") or []
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
@@ -77583,8 +77777,10 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     census: List[dict] = []
     for flt, (kind, name, tags, track, scope) in checks:
         await _let_people_go_first()
-        rows += await db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX)
-        n = await db[PLAN_RECORDS].count_documents(flt)
+        # the rows and their number asked together: one trip to the database a family, not two
+        got, n = await asyncio.gather(db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX),
+                                      db[PLAN_RECORDS].count_documents(flt))
+        rows += got
         # A door/window schedule's QTY (none on A-400.00) is a cross-check
         # only: a located total that disagrees refuses (_building_count), and
         # it lends no figure to a door or window claim (opening_values never
@@ -78057,12 +78253,14 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
     by_page: Dict[str, List[dict]] = {}
     for r in sorted(rows, key=lambda r: (str(r.get("page_id")), r.get("ordinal") or 0)):
         by_page.setdefault(str(r.get("page_id")), []).append(r)
-    pages: Dict[str, dict] = {}
-    for k, prs in by_page.items():
-        ms = plan_floor_to_floor.page_marks(prs)
-        if ms:
-            pages[k] = dict(prs[0], marks=ms, gaps=plan_floor_to_floor.page_gaps(prs))
-    section = plan_floor_to_floor.choose_section(list(pages.values()))
+    def marked() -> Tuple[Dict[str, dict], Optional[dict]]:
+        pages: Dict[str, dict] = {}
+        for k, prs in by_page.items():
+            ms = plan_floor_to_floor.page_marks(prs)
+            if ms:
+                pages[k] = dict(prs[0], marks=ms, gaps=plan_floor_to_floor.page_gaps(prs))
+        return pages, plan_floor_to_floor.choose_section(list(pages.values()))
+    pages, section = await asyncio.to_thread(marked)
     named = None
     if not section:             # no mark that proves itself: a floor's name beside its elevation, proven over the set's sheets
         named = plan_named_levels.levels(await _named_level_rows(scope, **how) or {})
@@ -78093,6 +78291,24 @@ async def _level_evidence(project_id: str, ceiling_asked: bool,
             logger.warning(f"ceiling-height warrant cap reached for {pid}; not counted")
     return [plan_floor_to_floor.level_record(section, derived, conflicting, sorted(agreeing),
                                              ceiling_asked, printed, asked_levels, named=bool(named))]
+
+
+#: how long a question waits for the take-off's counts when they are not built yet; then it is answered without them
+CHAT_COUNT_WAIT_S = 12.0
+
+
+async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> List[dict]:
+    """The take-off's own words for the marks asked about, where they say more than the located symbols do (lib.plan_chat_counts)."""
+    from lib import plan_chat_counts as cc
+    try:
+        out = await asyncio.to_thread(cc.at_least, located, subject)
+        if await asyncio.to_thread(cc.in_doubt, located, subject):
+            model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
+            out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)) if model else {}, subject)
+        return out
+    except Exception as e:                       # (then the marks are answered as before: no number)
+        logger.warning(f"take-off counts unavailable for {subject!r}: {e!r}")
+        return []
 
 
 async def search_plans(project_id: str, subject: str, *, intent: str = "",
@@ -78214,7 +78430,8 @@ async def search_plans(project_id: str, subject: str, *, intent: str = "",
         out += plan_search.value_records(out, chosen[n:], subject, attribute)
     if (intent or "").strip().lower() == "count":
         try:
-            out += await _glyph_evidence(project_id, subject)
+            located = await _glyph_evidence(project_id, subject)
+            out += located + await _takeoff_says(project_id, subject, located)
         except Exception as e:
             # Without the census nothing about a located symbol binds, so a
             # failure here costs those figures and nothing else.
@@ -78317,7 +78534,7 @@ def _render_records_for_model(records: List[dict], subject: str,
     for r in records:
         # Located symbols are shown as their scoped counts, below - one line
         # per row would be 84 lines of OCR'd labels to count by hand.
-        if plan_search.is_glyph_evidence(r):
+        if plan_search.is_glyph_evidence(r) or r.get("record_type") == "takeoff_count":
             continue
         # An area row is shown through its check, below: its quote is a
         # printed figure the check may withhold.
@@ -78375,6 +78592,9 @@ def _render_records_for_model(records: List[dict], subject: str,
     located = plan_search.render_glyph_evidence(records)
     if located:
         lines.append(named(located))
+    from lib import plan_chat_counts
+    if plan_chat_counts.lines(records):
+        lines.append(plan_chat_counts.render(records))
     openings = plan_search.render_opening_evidence(records)
     if openings:
         lines.append(named(openings))
@@ -78748,6 +78968,8 @@ def gate_plan_answer(text: str, records: List[dict], subject: str = "",
     grounded, unsupported = plan_search.answer_is_grounded(
         text, records, intent=intent, aliases=aliases, sources=sources, families=families,
         families_unread=families_unread)
+    from lib import plan_chat_counts
+    grounded = grounded and not plan_chat_counts.overstated(text, records, intent, subject)
     leaked = plan_search.contains_label(text, records)
     if grounded and not leaked:
         return text, "grounded"
@@ -92640,6 +92862,45 @@ async def plan_set_sending(project_id: str, body: PlanSetSending, current_user=D
     return {"run_id": run["run_id"]}
 
 
+class PlanFileLeftOut(BaseModel):
+    name: str = Field(min_length=1, max_length=400)
+    undo: bool = False
+
+
+@api_router.post("/projects/{project_id}/plan-set-run/left-out",
+                 dependencies=[Depends(require_approved), Depends(require_project_access)])
+async def leave_out_a_plan_file(project_id: str, body: PlanFileLeftOut, current_user=Depends(get_project_admin_user)):
+    """A drawing file that was sent and never arrived is not needed (lib/plan_file_left_out), or is after all (`undo`). A set that waits
+    only for it goes on by itself, as it was asked to; a finished one says its last word again without it."""
+    from lib import plan_file_left_out as _lo
+    if not (is_company_admin(current_user) or pm_has_full_access(current_user)):
+        raise HTTPException(status_code=403, detail="Only a company admin or a project manager with full access can do this")
+    pid = str(project_id)
+    before = await db[plan_set_run.RUNS].find_one({"_id": pid}) or {}
+    lost = [*plan_set_run.never_came(before).values(), *((before.get("view") or {}).get("missing") or [])]
+    if body.undo:
+        if _lo.key(body.name) not in _lo.of(before):
+            raise HTTPException(status_code=404, detail="This file is not left out")
+        await _lo.put_back(db, plan_set_run.RUNS, pid, body.name)
+    elif body.name not in lost or _lo.key(body.name) in _lo.of(before):
+        raise HTTPException(status_code=404, detail="This file is not missing")
+    else:
+        await _lo.leave_out(db, plan_set_run.RUNS, pid, body.name, actor_id(current_user), current_user.get("full_name") or current_user.get("name") or "")
+    run = await db[plan_set_run.RUNS].find_one({"_id": pid}) or {}
+    view = run.get("view") or {}
+    if run.get("state") != plan_set_run.OPEN and view:
+        if view.get("state") == "done":
+            later = await _later_than_the_numbers(pid) if re.match(r"Read,|Every sheet", str(view.get("words") or "")) else None
+            old, new = [await _not_in_the_numbers(pid, missing=tuple(plan_set_run.never_came(r).values()), later=later) for r in (before, run)]
+            view = _lo.said_again(view, old, new)
+        elif view.get("words") == "Some files were not sent" and not plan_set_run.never_came(run):
+            view = {**view, "words": "The floor plans are not read yet", "detail": "Read the drawings that are here in Takeoff & Model."}
+        await db[plan_set_run.RUNS].update_one({"_id": pid, "run_id": run.get("run_id"), "asks": run.get("asks")},
+                                               {"$set": {"view.words": view["words"], "view.detail": view["detail"], "view.gaps": bool(view.get("gaps"))}})
+    await audit_log("plan_file_put_back" if body.undo else "plan_file_left_out", actor_id(current_user), "project", pid, {"name": body.name})
+    return {"run": plan_set_run.served(await db[plan_set_run.RUNS].find_one({"_id": pid}), datetime.now(timezone.utc))}
+
+
 @api_router.get("/projects/{project_id}/plan-set-run",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def plan_set_progress(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -93163,8 +93424,11 @@ async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict])
         if not groups and not sc.items_of(records):
             return sc.mark_open(records)
         pages = await _spot_pages_now(str(pid), page_ids)
-        out = psq.apply_to_records(records, groups, pages)[0] if groups else records
-        return sc.mark_open(sc.apply(out, checks, pages, groups))
+
+        def applied():
+            out = psq.apply_to_records(records, groups, pages)[0] if groups else records
+            return sc.mark_open(sc.apply(out, checks, pages, groups))
+        return await asyncio.to_thread(applied)
     except Exception as e:
         logger.warning("person-confirmed counts unreadable for %s: %r", pid, e)
         _could_not_read("counted places", e)
@@ -94034,13 +94298,13 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
                     if g["_id"] in clash_of])
     blockers = {**blockers}
     for n_ in not_asked:
-        blockers.setdefault((str(n_.get("track") or "filed"), str(n_["tag"])), []).append(str(n_["why"] or "not asked")[:200])
+        blockers.setdefault((str(n_.get("track") or "filed"), str(n_["tag"])), []).append(str(n_["why"] or "not asked"))
     # what answering EVERYTHING would finish: a tag with a refusal nobody can put to a person,
     # or a sheet nobody read, never reaches a whole-building total
     finish = psq.would_finish(live, blockers, raw)
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
-    copies, of_every_set = set(sc.twins(checks)), checks
+    copies, of_every_set = set(await asyncio.to_thread(sc.twins, checks)), checks
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
@@ -94323,6 +94587,16 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
     `not_read` (no reading yet), `unread` (the check itself failed), `found` (disagreements) or
     `none` (compared, and nothing disagreed). `compared` says what was compared. `slab_unread`: the slab thickness
     comparison or the wall one could not be made just now (the words say which); the other findings are still listed."""
+    from lib import plan_place_answers as _pa
+    out, found = await _drawing_disagreements(str(project_id))
+    lines = {i["id"]: i for i in _pa.disagree_lines(found)}
+    for f in out["findings"]:
+        f.update({k: lines[f["key"]][k] for k in ("shown", "engineer")} if f["key"] in lines else {})
+    return dict(out, **await _place_said(str(project_id), _pa.DISAGREE, list(lines.values()), current_user))
+
+
+async def _drawing_disagreements(project_id: str) -> Tuple[dict, List[dict]]:
+    """(what the list shows, the findings behind it)"""
     from lib import plan_disagree as pd
     docs = await _spot_health_docs(str(project_id), strict=True)
     found = [d for d in docs if d.get("kind") in _finding_kinds(pd)]
@@ -94361,7 +94635,19 @@ async def list_drawing_disagreements(project_id: str, current_user=Depends(get_p
                                       "role": pl.get("role"), "what": pl.get("what"), "box": pl.get("box"),
                                       "page_number": pl.get("page_number")}
                                      for i, pl in enumerate(d.get("places") or [])]}
-                         for d in found]}
+                         for d in found]}, found
+
+
+async def _place_said(pid: str, name: str, lines: List[dict], user, lists: Optional[List[str]] = None, as_now=lambda docs: docs) -> dict:
+    """{"answers"} of one list of lib.plan_place_answers; when they cannot be read the list is shown without them, and says so."""
+    from lib import plan_place_answers as _pa
+    try:
+        docs = as_now(await db[_pa.COLLECTION].find({"project_id": pid, "list": {"$in": lists} if lists else name}).to_list(20000))
+    except Exception as e:
+        logger.exception("the answers to a list could not be read for %s", pid)
+        _could_not_read("place answers", e)
+        return {"answers": {}, "answers_unread": True}
+    return {"answers": _pa.said(docs, lines, _user_key(user), datetime.now(timezone.utc))}
 
 
 WALL_DIFF_UNREAD = "The app could not check the walls for differences just now. Try again in a few minutes."
@@ -95213,7 +95499,8 @@ async def _deck_fingerprint(pid: str) -> str:
     pages = await _whole_read(db.document_page_index, by_project, {"superseded_by": 1, "page_complete": 1}, 50000)
     # the live files too: which pages are current is read from them (_current_record_page_ids)
     files = await _whole_read(db.project_files, by_project, dict.fromkeys(_LIVE_FILE_FIELDS, 1), 5000)
-    return _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _tc.fields_of(files, _LIVE_FILE_FIELDS), _code_sha())
+    # off the event loop, like every other sum over a whole set's pages: a quarter of a second in which nobody was answered
+    return await asyncio.to_thread(lambda: _tc.digest(mark, sorted(_tc.digest(p) for p in pages), _tc.fields_of(files, _LIVE_FILE_FIELDS), _code_sha()))
 
 
 async def _deck_inputs(pid: str) -> dict:
@@ -95371,7 +95658,7 @@ async def _deck_build(pid: str):
     storeys = [iv.get("to_token") for iv in dh.storey_intervals(levels)] if levels else []
     cur_ids = {str(i) for i in page_ids}
     titles = [dict(p, page_id=str(p["_id"])) for p in page_docs if str(p["_id"]) in cur_ids and p.get("sheet_title")]
-    facts, unscoped = dh.slab_facts_safe(rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
+    facts, unscoped = await asyncio.to_thread(dh.slab_facts_safe, rows, storeys=storeys, titles=titles or None, neighbour_pages=neighbour_pages)      # a bad note can never fail the build
     # the floor the section draws: the architect's figure, shown beside the structural one and never settling anything
     if levels is not None and lv:
         section_rows = await _deck_get(_section_mark_rows({"project_id": pid, "page_id": str(lv[0].get("page_id"))}),
@@ -95393,8 +95680,8 @@ async def _deck_build(pid: str):
             # these records only show words under a floor that has no question: say they were not checked
             unchecked = True
             _could_not_read("slab notes", e)
-    built = dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
-                               mentions=dh.slab_mentions(said), notes_unchecked=unchecked)
+    built = await asyncio.to_thread(lambda: dh.build_questions(pid, levels, facts, types, unread=unread, texts=dh.slab_texts(rows, neighbour_pages),
+                                                               mentions=dh.slab_mentions(said), notes_unchecked=unchecked))
     # the slab the structural plans print against the architect's is computed at request time from these
     # (lib.plan_disagree.slab_findings): never stored, and worded from the answers as they are then
     built["levels"], built["facts"] = levels, facts
@@ -95848,7 +96135,7 @@ def _answered_since(cur: Optional[dict], what: str, me: str = "") -> dict:
     ans = (cur or {}).get("answer")
     if cur and me and str(cur.get("answered_by") or "") == me:
         who = "You have"
-    msg = (f"{who} answered this {what} since your screen loaded" + (f" ({_ANSWER_WORDS.get(str(ans), ans)})" if ans else "") +
+    msg = (f"{who} {'answered' if ans else 'took back the answer to'} this {what} since your screen loaded" + (f" ({_ANSWER_WORDS.get(str(ans), ans)})" if ans else "") +
            ". Look at the question again, then answer.") if cur else \
         f"this {what}'s answers changed since your screen loaded: look at the question again, then answer."
     return {"message": msg, "answered_by_name": (cur or {}).get("answered_by_name"), "answer": ans}
@@ -95866,7 +96153,7 @@ async def _wall_inputs(pid: str, *, strict: bool = False) -> dict:
     answers, layer_answers = await _wall_answers(pid, **how), await _layer_answers(pid)
     structure = await _wall_structure(pid, **how)
     return {"rows": rows, "answers": answers, "structure": structure, "layer_answers": layer_answers,
-            "built": wc.questions(rows, answers, layer_answers)}
+            "built": await asyncio.to_thread(wc.questions, rows, answers, layer_answers)}
 
 
 async def _wall_structure(pid: str, *, strict: bool = False) -> list:
@@ -95912,7 +96199,7 @@ async def list_wall_questions(project_id: str, current_user=Depends(get_project_
     qs = inp["built"]["questions"]
     # an id made from the drawing's words goes out as a name that is safe in a link (lib.question_links)
     out = question_links.linked(wc.person_question(u, i, len(qs)) for i, u in enumerate(qs, 1))
-    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+    t = await asyncio.to_thread(wc.takeoff, inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     return {"state": "ready" if out else "none", "questions": out,
             # (a set is asked eight wall questions at most: the others, by name and feet)
             "not_asked": question_links.linked(inp["built"]["not_asked"]), "summary": {
@@ -96074,7 +96361,7 @@ async def wall_takeoff(project_id: str, current_user=Depends(get_project_admin_u
     apartment and core is proven or confirmed; full-height wall SF from the existing deck-height answers."""
     from lib import plan_wall_confirm as wc
     inp = await _wall_inputs(str(project_id))
-    t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+    t = await asyncio.to_thread(wc.takeoff, inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     return {**{k: v for k, v in t.items()}, "headline": wc.headline(t),
             "lines": wc.takeoff_text(t, await _deck_height_for_takeoff(str(project_id)))}
 
@@ -96099,7 +96386,7 @@ async def _wall_confirm_progress(project_id: str) -> Optional[dict]:
     from lib import plan_wall_confirm as wc
     try:
         inp = await _wall_inputs(str(project_id))
-        t = wc.takeoff(inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
+        t = await asyncio.to_thread(wc.takeoff, inp["rows"], inp["answers"], inp["structure"], inp["layer_answers"])
     except Exception as e:
         logger.exception("wall confirmation progress failed for %s", project_id)
         _could_not_read("wall confirmations", e)
@@ -96150,6 +96437,7 @@ async def _count_answers(pid: str) -> Dict[str, dict]:
 def _count_model_of(pid: str, records, plumbing, sources, pages) -> dict:
     from lib import plan_count_questions as nq
     items = nq.equipment_items(records, sources) + nq.plumbing_items(plumbing, sources)
+    nq.printed_titles(items, pages)
     nq.drop_gone(items, [(p.get("file_id"), p.get("page_number"), p.get("file_hash")) for p in pages])
     return nq.questions(items, pid)
 
@@ -96232,7 +96520,7 @@ async def _count_model(pid: str, key: str) -> dict:
         records, plumbing, pages = await asyncio.gather(
             _glyph_evidence(pid, "", everything=True), _plumbing_evidence(pid),
             db.document_page_index.find({"project_id": pid, "superseded_by": None},
-                                        {"_id": 0, "file_id": 1, "page_number": 1, "file_hash": 1}).to_list(5000))
+                                        {"_id": 0, "file_id": 1, "page_number": 1, "file_hash": 1, "sheet_title": 1}).to_list(5000))
         sources = await _plan_file_sources(pid, {r.get("file_id") for r in records} | {
             pl.get("file_id") for r in plumbing for pl in (r.get("places") or []) if isinstance(pl, dict)})
         model = await asyncio.to_thread(_count_model_of, pid, records, plumbing, sources, pages)
@@ -96295,7 +96583,7 @@ async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_
                 "question": question_links.linked([nq.person_question(u, now)])[0]}
     if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev or body.geometry_hash != nq.geometry_hash(u, answers) \
             or body.evidence_hash != nq.evidence_hash(u, answers):
-        if cur and cur.get("base_hash") == u["base_hash"] and _same_save_again(cur, body.rev, who, answer=body.answer,
+        if nq.of_this_picture(cur, u) and _same_save_again(cur, body.rev, who, answer=body.answer,
                                                                                geometry_hash=body.geometry_hash, showed=bool(body.taps)):
             return saved(cur)
         raise HTTPException(status_code=409, detail=_answered_since(
@@ -96468,7 +96756,7 @@ async def answer_column_question(project_id: str, question_id: str, body: Column
 # ══════════════════════════════════════════════════════════════════════════
 
 class HatchAnswer(BaseModel):
-    answer: Literal["below", "here", "not", "not_sure"]
+    answer: Literal["below", "here", "not", "not_sure", "undo"]     # undo: the answer is taken back
     evidence_hash: str          # what the screen showed: a stale one is refused (409)
     rev: Optional[int] = None
 
@@ -96552,7 +96840,7 @@ async def answer_hatch_question(project_id: str, question_id: str, body: HatchAn
     if q is None:
         raise HTTPException(status_code=409, detail="that question is no longer open")
     who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
-    same = {"answer": body.answer, "geometry_hash": q["geometry_hash"]}
+    same = {"answer": None if body.answer == hm.UNDO else body.answer, "geometry_hash": q["geometry_hash"]}
     cur_rev = hm.rev_of(q, answers)
     if body.rev is None or int(body.rev) != cur_rev or body.evidence_hash != hm.evidence_hash(q, answers):
         if _same_save_again(answers.get(q["id"]), body.rev, who, **same):
@@ -96611,7 +96899,7 @@ async def _layer_inputs(pid: str) -> dict:
     # at most lq.MAX_PER_SET questions per set, most feet first; the rest are named with their feet, never asked
     answers = await _layer_answers(pid)
     # (an answered question stays listed and changeable while its answer decides any wall)
-    got = lq.asked(walls, answers)
+    got = await asyncio.to_thread(lq.asked, walls, answers)
     return {"answers": answers, "units": got["units"], "not_asked": got["not_asked"]}
 
 
@@ -96882,6 +97170,10 @@ async def _takeoff_for(project_id: str, queue: bool = True):
                                       not_read=not_read, title_only=title_only, design=_pds.sheets(set_pages),
                                       risers=risers or None)
     takeoff = await _takeoff_with_counts(pid, takeoff, records, plumbing, sources, set_pages)
+    from lib import plan_light_said as _pls
+    ceilings = _pls.ceiling_plans(set_pages)
+    if ceilings:
+        takeoff = _pls.add(takeoff, ceilings, await _plan_file_sources(pid, {p.get("file_id") for p in ceilings}), lights)
     project = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "company_id": 1})
     if not queue:
         return takeoff, str((project or {}).get("name") or "project"), datetime.now(timezone.utc)
@@ -96947,12 +97239,12 @@ async def _files_and_pages_mark(pid: str, file_fields: Tuple[str, ...], page_fie
     files, pages = await asyncio.gather(
         db.project_files.find(by_project, dict.fromkeys(file_fields, 1)).to_list(5000),
         db.document_page_index.find(by_project, dict.fromkeys(page_fields, 1)).to_list(50000))
-    return [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)]
+    return await asyncio.to_thread(lambda: [_tc.fields_of(files, file_fields), _tc.fields_of(pages, page_fields)])
 
 
 #: what the plan screens and downloads are built with: these pull in the drawing libraries, seconds of loading
 _PLAN_LIBRARIES = ("lib.plan_takeoff_export", "lib.plan_takeoff_plain", "lib.plan_takeoff_trades", "lib.plan_takeoff_cache",
-                   "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
+                   "lib.plan_takeoff_pick", "lib.plan_disagree", "lib.plan_areas", "lib.plan_legend_symbols", "lib.plan_light_fixtures", "lib.plan_plumbing_fixtures",
                    "lib.plan_set_health", "lib.plan_stacks", "lib.plan_takeoff_pipes", "lib.plan_sleeve_store", "lib.plan_sleeve_places", "lib.plan_structural", "lib.plan_walls", "lib.plan_openings",
                    "lib.plan_set_questions", "lib.plan_answers", "lib.plan_wall_confirm", "lib.plan_column_questions", "lib.plan_count_questions",
                    "lib.plan_layer_questions", "lib.plan_deck_height", "lib.plan_spot_questions", "lib.plan_room_questions", "lib.plan_model3d", "lib.plan_clash")
@@ -97043,14 +97335,14 @@ async def _takeoff_summary_fingerprint(project_id: str, with_answers: bool = Tru
     drawings, reading, questions, project, sleeves = asked[:5]
     marks = {**dict(zip(colls, asked[5:5 + len(colls)])), SLEEVES: sleeves}
     spots = [d for got in asked[5 + len(colls):] for d in got]
-    return _tc.digest(
+    return await asyncio.to_thread(lambda: _tc.digest(
         marks,
         drawings,
         reading,
         sorted(_tc.digest(q) for q in questions),
         sorted(_tc.digest(q) for q in spots),
         (project or {}).get("plan_settings"),
-        _code_sha())
+        _code_sha()))
 
 
 async def _plan_sheet_index(pid: str) -> "tuple[list, list, bool]":
@@ -97191,7 +97483,7 @@ async def get_project_takeoff_xlsx(project_id: str, set: Optional[str] = None, j
                                       generated=eastern_date(now), code_sha=_code_sha(), only=only,
                                       not_counted=sc.left_out(sc.with_twins(checks), sc.items_of(health),
                                                               await _spot_groups_now(str(project_id))))
-    content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
+    content = await asyncio.to_thread(drawing_files.stamp_workbook, content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
@@ -97213,7 +97505,7 @@ async def get_project_takeoff_pdf(project_id: str, set: Optional[str] = None, jo
     takeoff, name, now = await _takeoff_for(project_id)
     picked = _takeoff_picked(await asyncio.to_thread(_pick.source, takeoff, only), jobs, floors, only) if jobs or floors else None
     walls = _pl.wall_floors(takeoff, only, picked.floors if picked else ()) if not picked or picked.walls else ()
-    page = _pl.html(picked.plain if picked else _pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
+    page = await asyncio.to_thread(_pl.html, picked.plain if picked else _pl.plain(_pl.only_set(takeoff, only), takeoff.height), project_name=name,
                     generated=eastern_date(now), only=only, walls=walls, code_sha=_code_sha(), picked=picked)
     page = drawing_files.stamp_page(page, await _drawings_changed_sentence(project_id))
     from weasyprint import HTML  # type: ignore
@@ -97860,6 +98152,33 @@ async def _clash_payload(project_id: str) -> dict:
                                                               "payload.kind": 1, "payload.picture": 1}).to_list(2000))
 
 
+async def _clash_usual(pid: str, lines: List[dict], docs: List[dict], answers: dict) -> List[dict]:
+    """The places not asked for one by one, because people of THIS company always said such places are fine (lib/plan_clash_learn.py). Never another
+    company's answers. When it cannot be told, every place is asked."""
+    from lib import plan_clash_learn as _learn, plan_clash_answers as _said
+    try:
+        if not any(_learn.can_be_usual(i) and not (answers.get(str(i["id"])) or {}).get("answer") for i in lines):
+            return []
+        company = await _project_company_id(pid, strict=True)
+        if not company:
+            return []
+        theirs: Dict[str, List[dict]] = {}
+        for d in await db[_said.COLLECTION].find({"company_id": company, "project_id": {"$ne": pid}}, {"history": 0, "previous": 0}).to_list(20000):
+            theirs.setdefault(str(d["project_id"]), []).append(d)
+        here = await asyncio.to_thread(_learn.tally, [d for d in docs if str(d.get("company_id")) == company], lines)
+        others = []
+        for n, p in enumerate(sorted(theirs, key=lambda p: max(str(d.get("answered_at") or "") for d in theirs[p]), reverse=True)):
+            listed = None
+            if n < _learn.MOST_JOBS and await _project_company_id(p) == company:
+                stored = await _clash_stored(p)
+                listed = stored["lines"] if stored["payload"].get("status") == "ready" else None
+            others.append(await asyncio.to_thread(_learn.tally, theirs[p], listed))
+        return _learn.usual(lines, answers, here, others)
+    except Exception as e:                                   # noqa: BLE001 - the list itself is whole, and everything on it is asked
+        logger.warning("what is usually fine could not be told for %s (%r)", pid, e)
+        return []
+
+
 async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     """The list with what people said of its lines beside it, never in them: `answers` by the line's id, `answers_kept` (their place is not in the list any
     more). A copy: the list itself is shared between requests. When the answers cannot be read the list is shown without them, and says so."""
@@ -97880,7 +98199,8 @@ async def _clash_answered(project_id: str, payload: dict, user) -> dict:
     asked = payload.get("hatch_asked")
     hatch = _said.hatch_said(asked, await _hatch_answers(pid), me, now) if asked else {}
     line = _said.answered_line(payload, {**answers, **hatch})
-    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
+    usual = await _clash_usual(pid, lines, docs, answers)
+    return dict(payload, answers=answers, answers_kept=_said.kept(gone, me, now), **({"usual": usual} if usual else {}), **({"hatch_said": hatch} if asked else {}), **({"summary": dict(payload.get("summary") or {}, answered_line=line)} if line else {}))
 
 
 def _clash_body(payload: dict) -> bytes:
@@ -97921,12 +98241,21 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
     no line leaves the list. The same press twice is one answer. 409 when somebody else answered first, or the place changed or left the list; of
     several places the others are saved, and `conflicts` names those that were not."""
     from lib import plan_clash_answers as _said
-    pid, me, who = str(project_id), _user_key(current_user), _signed_name(current_user)
-    lines = (await _clash_stored(pid))["lines"]
+    pid = str(project_id)
+    return await _say_of_lines(pid, body, current_user, (await _clash_stored(pid))["lines"], _said.COLLECTION)
+
+
+async def _say_of_lines(pid: str, body: ClashAnswer, current_user, lines: List[dict], collection: str, name: Optional[str] = None,
+                        lists: Optional[List[str]] = None, as_now=lambda docs: docs, beside: Optional[dict] = None) -> dict:
+    """One press stored for the lines of one list. `name`: the list, where a collection holds several (lib.plan_place_answers); `lists`: also those it was kept
+    under before, `as_now` their answers as they stand for today's lines; `beside` is stored with the answer."""
+    from lib import plan_clash_answers as _said, plan_place_answers as _pa
+    me, who = _user_key(current_user), _signed_name(current_user)
     by = {str(i["id"]): i for i in lines}
-    coll, now = db[_said.COLLECTION], datetime.now(timezone.utc)
-    docs = await coll.find({"project_id": pid}).to_list(20000)
-    bound, _gone = _said.bind(docs, lines)
+    coll, now = db[collection], datetime.now(timezone.utc)
+    gone, changed = (_pa.GONE, _pa.CHANGED) if name else (_said.GONE, _said.CHANGED)
+    docs = await coll.find({"project_id": pid, **({"list": {"$in": lists} if lists else name} if name else {})}).to_list(20000)
+    bound, _gone = _said.bind(as_now(docs), lines)
     company = await _project_company_id(pid)
     answers: Dict[str, dict] = {}
     conflicts: Dict[str, str] = {}
@@ -97937,9 +98266,9 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
         i = by.get(sent.id)
         doc = bound.get(sent.id)
         if i is None or i["shown"] != sent.shown:
-            conflicts[sent.id] = _said.GONE if i is None else _said.CHANGED
+            conflicts[sent.id] = gone if i is None else changed
         else:
-            doc_id = str(doc["_id"]) if doc else _said.new_id(pid, sent.id, docs)
+            doc_id = str(doc["_id"]) if doc else _said.new_id(pid, f"{name}|{sent.id}" if name else sent.id, docs)
             for _n in range(4):
                 do = _said.check(doc, i, sent.rev, me, body.answer, note, body.undo)
                 if do == "taken":
@@ -97948,7 +98277,9 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
                     break
                 new = _said.make(doc, i, project_id=pid, company_id=company, answer=body.answer, note=note, undo=body.undo, over=sent.rev,
                                  user_id=me, name=who, role=str((current_user or {}).get("role") or ""), at=now.isoformat())
+                new.update({"list": name, **(beside or {})} if name else {})
                 ok, doc = await _store_answer(coll, doc_id, int((doc or {}).get("rev") or 0), new)
+                doc = next(iter(as_now([doc])), doc) if doc else doc
                 if ok:
                     wrote.append(sent.id)
                     break
@@ -97959,11 +98290,20 @@ async def answer_plan_clash(project_id: str, body: ClashAnswer, current_user=Dep
     for k in range(0, len(body.items), 20):
         await asyncio.gather(*(one(x) for x in {x.id: x for x in body.items[k:k + 20]}.values()))
     if wrote:
-        await audit_log("plan_problem_answered", me, _said.COLLECTION, pid,
-                        {"project_id": pid, "answer": body.answer, "undo": body.undo, "places": wrote[:50], "count": len(wrote)})
+        await audit_log("plan_problem_answered", me, collection, pid,
+                        {"project_id": pid, **({"list": name} if name else {}), "answer": body.answer, "undo": body.undo, "places": wrote[:50], "count": len(wrote)})
     if conflicts and len(conflicts) == len({x.id for x in body.items}):
         raise HTTPException(status_code=409, detail={"message": next(iter(conflicts.values())), "conflicts": conflicts, "answers": answers})
     return {"answers": answers, "conflicts": conflicts}
+
+
+@api_router.post("/projects/{project_id}/drawing-disagreements/answers",
+                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def answer_drawing_disagreement(project_id: str, body: ClashAnswer, current_user=Depends(get_project_admin_user)):
+    """What a person says of one place where the drawings disagree: kept beside it as in the problems list. The place stays on the list."""
+    from lib import plan_place_answers as _pa
+    _out, found = await _drawing_disagreements(str(project_id))
+    return await _say_of_lines(str(project_id), body, current_user, _pa.disagree_lines(found), _pa.COLLECTION, _pa.DISAGREE)
 
 
 _CLASH_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -97975,52 +98315,42 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
     """The picture of one concrete clash item: the real architectural plan cut round the place, the concrete tinted, the member
     outlined and the pipes or holes ringed. Same access rule as the list and the drawing questions' crops (admin and PM/SM only);
     base64 in JSON like theirs. 404 when the item has no plan to cut (the screen then draws its own sketch)."""
-    from lib import plan_clash_concrete as _X
+    from lib import plan_clash_concrete as _X, plan_clash_two_plans as _two
     from lib.plan_page import open_page as _open_page
+    from lib.plan_stacks import COLLECTION as _STACKS
+    from lib.plan_structural import COLLECTION as _STRUCT
     pid = str(project_id)
-    crop = ((await _clash_stored(pid))["by_id"].get(item_id) or {}).get("crop")
+    item = (await _clash_stored(pid))["by_id"].get(item_id) or {}
+    crop = item.get("crop")
     if not crop:
         raise HTTPException(status_code=404, detail="no drawing to show for this item")
-    if not crop.get("drawn_on"):                  # a place the two plans are compared at is shown on both of them
-        from lib.plan_structural import COLLECTION as _STRUCT
-        on = _X.engineers_sheet(crop, await db[_STRUCT].find(
+    # a place two plans are compared at is shown on both of them, each only where it is proven to be (lib.plan_clash_two_plans)
+    pipes = structure = ()
+    if not crop.get("drawn_on"):
+        structure = await db[_STRUCT].find(
             {"project_id": pid, "a_sheet.page_id": crop.get("page_id")},
             {"_id": 0, "a_sheet.page_id": 1, "s_sheet.page_id": 1, "s_sheet.sheet_number": 1, "registration": 1,
-             "polygon_a": 1, "polygon_s": 1}).to_list(5000))
-        if on:
-            crop = dict(crop, drawn_on=on)
-            if crop.get("marks"):                 # a pipe against concrete: the plumbing plan is the other one
-                from lib.plan_stacks import COLLECTION as _STACKS
-                pipes = _X.pipes_sheet(crop, await db[_STACKS].find(
-                    {"project_id": pid, "record_type": "stack", "arch_page_id": crop.get("page_id")},
-                    {"_id": 0, "arch_page_id": 1, "plumbing_page_id": 1, "plumbing_sheet": 1, "at_arch": 1, "stack_at": 1, "registration": 1}).to_list(5000))
-                if pipes:
-                    crop["pipes_on"] = pipes
+             "polygon_a": 1, "polygon_s": 1}).to_list(5000)
+    if crop.get("marks") or crop.get("runs"):
+        pipes = await db[_STACKS].find(
+            {"project_id": pid, "record_type": {"$in": list(_two.RECORDS)}, "arch_page_id": crop.get("page_id")}, _two.FIELDS).to_list(5000)
+    crop = await asyncio.to_thread(_two.lay_out, item, structure, pipes)
     ck = _X.crop_key(pid, item_id, crop)          # the whole crop, not its box: a rerun can move an outline inside the same box
     if ck in _CLASH_CROPS:
         _CLASH_CROPS.move_to_end(ck)
         return _CLASH_CROPS[ck]
     tracks, files = await _glyph_pages(pid)
     page_of = lambda c: next((p for _t, ps in tracks for p in ps if str(p.get("_id") or p.get("page_id")) == str(c["page_id"])), None)      # noqa: E731
-    page = page_of(crop)
-    if page is None:
+    if page_of(crop) is None:
         raise HTTPException(status_code=404, detail="the drawing page is not part of this project's current set")
-    # what is drawn on the engineer's sheet only (a hatching, a fill) is shown there first, the architect's plan of the place under it
-    first = _X.drawn_on(crop)
-    first_page = page_of(first) if first else None
-    # the pipes of a place against concrete are shown on the plumbing plan, which is drawn over the architect's
-    cut, whose, size = crop, "architect's", 1.0
-    pipes = _X.drawn_on(dict(crop, drawn_on=crop["pipes_on"])) if crop.get("pipes_on") else None
-    if pipes and first_page and page_of(pipes):
-        page, cut, whose, size = page_of(pipes), pipes, "plumbing", _X.size_against(crop["pipes_on"])
+    shown = _two.plans(crop, page_of)
     try:
-        path = await _spot_pdf(files, page["file_id"], page.get("file_hash"))
-        first_path = await _spot_pdf(files, first_page["file_id"], first_page.get("file_hash")) if first_page else None
+        paths = [await _spot_pdf(files, page_of(c)["file_id"], page_of(c).get("file_hash")) for c, *_name in shown]
     except Exception:
         raise HTTPException(status_code=503, detail="the drawing is not available right now")
     # a wide cut (the whole parking row) is rendered at fewer dots so the picture stays about 1400 px across
     # (two plans compared are read closely: more dots, so that the print stays sharp when the picture is made bigger)
-    dpi = max(40, min(150 if first_path else 110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
+    dpi = max(40, min(150 if len(shown) > 1 else 110, int(1400 * 72 / max(float(crop["box"][2]) - float(crop["box"][0]), 1.0))))
     plans, big = 1, None
 
     def _png(img):
@@ -98031,33 +98361,31 @@ async def get_plan_clash_crop(project_id: str, item_id: str, current_user=Depend
 
     def _render():
         nonlocal plans, big
-        pg = _open_page(path, int(page["page_number"]))
-        try:
-            out = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))       # the box clamped to the page, the overlay drawn in that same box
-            here = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height))) if first_path else None
-        finally:
-            pg.close()
-        if out is None:
-            return None, (0, 0)
-        if first_path:
-            pg = _open_page(first_path, int(first_page["page_number"]))
+        cuts = []
+        for path, (cut, short, name, size) in zip(paths, shown):
+            pg = _open_page(path, int(page_of(cut)["page_number"]))
             try:
-                # (both at one real size: a sheet drawn at a smaller scale is rendered at more dots)
-                on = _X.render_crop(pg, first, max(40, min(220, dpi * _X.size_against(crop["drawn_on"]))))
-                there = _X.what_it_is_about(dict(first, box=_X.clamp_box(first["box"], pg.width, pg.height)))
+                # (all at one real size: a sheet drawn at a smaller scale is rendered at more dots; the box clamped to the page, the overlay in it)
+                img = _X.render_crop(pg, cut, max(40, min(220, dpi * size)))
+                at = _X.what_it_is_about(dict(cut, box=_X.clamp_box(cut["box"], pg.width, pg.height))) if len(shown) > 1 else None
             finally:
                 pg.close()
-            if on is not None:
-                close = _X.pair_picture([(on, f"{first['sheet']}, structural"), (out, f"{cut.get('sheet')}, {whose.split(chr(39))[0]}")], [there, here])
-                out, plans = _X.one_picture([(on, f"{first['sheet']}, the structural plan"), (out, f"{cut.get('sheet')}, the {whose} plan")]), 2
-                if close is not None:             # a phone shows the two close round the place; the whole of both when it is tapped
-                    big, out = (_png(out), out.size), close
+            if img is not None:
+                cuts.append((img, f"{cut.get('sheet')}, {short}", f"{cut.get('sheet')}, {name}", at))
+            elif cut is shown[-1][0]:
+                return None, (0, 0)
+        out = cuts[-1][0]
+        if len(cuts) == 2:
+            close = _X.pair_picture([c[:2] for c in cuts], [c[3] for c in cuts])
+            out, plans = _X.one_picture([(c[0], c[2]) for c in cuts]), 2
+            if close is not None:                 # a phone shows the two close round the place; the whole of both when it is tapped
+                big, out = (_png(out), out.size), close
         return _png(out), out.size
     png, (w, h) = await asyncio.to_thread(_render)
     if png is None:
         raise HTTPException(status_code=404, detail="the place is off the drawing page")
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
-           "sheet": cut.get("sheet"), "plans": plans}
+           "sheet": shown[-1][0].get("sheet"), "plans": plans}
     if big:
         out["big"] = {"image": "data:image/png;base64," + base64.b64encode(big[0]).decode("ascii"), "width": big[1][0], "height": big[1][1]}
     _lru_put(_CLASH_CROPS, ck, out, 64)
@@ -98140,7 +98468,7 @@ async def get_plan_clash_xlsx(project_id: str, current_user=Depends(get_project_
     name = str((project or {}).get("name") or "project")
     content = await asyncio.to_thread(_clash.xlsx_bytes, payload, project_name=name,
                                       generated=eastern_date(now), code_sha=_code_sha())
-    content = drawing_files.stamp_workbook(content, await _drawings_changed_sentence(project_id))
+    content = await asyncio.to_thread(drawing_files.stamp_workbook, content, await _drawings_changed_sentence(project_id))
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "project"
     return Response(
         content=content,
@@ -98197,12 +98525,34 @@ class SleeveAnswerBody(BaseModel):
     shown: Optional[str] = Field(None, max_length=40)      # what the question showed when it was answered (lib.plan_sleeve_said.shown)
 
 
+async def _sleeve_arch_read(pid: str) -> str:
+    """When the architect's walls and doors were read last: a drawing kept in memory is made again after that."""
+    from lib import plan_model3d as _m3
+    out = []
+    for name in ("plan_walls", _m3.COLLECTION):
+        row = await db[name].find_one({"project_id": pid}, {"created_at": 1}, sort=[("created_at", -1)])
+        out.append(str((row or {}).get("created_at") or ""))
+    return "|".join(out)
+
+
+async def _sleeve_arch_rows(pid: str) -> tuple:
+    """(walls, doors) as the architect's plans were read, for the suggested spread (lib.plan_sleeve_walls). Without them its notes say that it was not held against them."""
+    from lib import plan_model3d as _m3
+    try:
+        walls = await db["plan_walls"].find({"project_id": pid, "payload.kind": "wall"}, {"page_id": 1, "payload.kind": 1, "payload.rect": 1, "payload.pieces": 1, "payload.quads": 1}).to_list(20000)
+        doors = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_DOORS}, {"page_id": 1, "pt_per_ft": 1, "doors": 1, "openings": 1, "windows": 1}).to_list(500)
+        return walls, doors
+    except Exception:
+        logger.exception("the architect's walls could not be read for %s; a suggested spread says it was not held against them", pid)
+        return (), ()
+
+
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     pid = str(project_id)
     rows = await db[_slv.COLLECTION].find({"project_id": pid, "record_type": {"$in": [_slv.R_INPUT, _slv.R_FAILED]}},
-                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1}).to_list(50)
+                                          {"record_type": 1, "track": 1, "run": 1, "created_at": 1, "floor_names": 1}).to_list(50)
     held = sorted((r for r in rows if r.get("record_type") == _slv.R_INPUT), key=lambda r: str(r.get("created_at") or ""), reverse=True)
     held = [r for r in held if r.get("run") == held[0].get("run")]
     if not held:
@@ -98212,13 +98562,15 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
         raise HTTPException(status_code=404, detail="That set of drawings has no sleeve drawing")
     track = track or names[0]
     run, made = held[0].get("run"), held[0].get("created_at")
-    person = _slv.of_set(await db[_slv.ANSWERS].find_one({"project_id": pid}), track)      # an answer is about the set it was given on
+    from lib import plan_floor_names as _fn
+    named = next((r.get("floor_names") for r in held if str(r.get("track") or "filed") == track), None)      # what the set calls its floors today
+    person = _slv.of_set(_fn.person_now(await db[_slv.ANSWERS].find_one({"project_id": pid}), track, named), track)      # an answer is about the set it was given on
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
-    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"])
+    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid))
     choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
-    out = {"status": "ready", "person": person, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
+    out = {"status": "ready", "person": person, "floor_names": named, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
     async with _sleeve_turn(pid, lambda: key in _SLEEVE_FLOORS):
         if key not in _SLEEVE_FLOORS:
@@ -98227,26 +98579,29 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
             beside = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_BESIDE, "track": track, "run": run})
             numbers = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_NUMBERS, "track": track})
+            arch_rows = await _sleeve_arch_rows(pid)
 
             def _build():
+                from lib import plan_sleeve_walls as _aw
+                arch = _aw.of_pages(*arch_rows)
                 held = _slv.unpack(row["data"])
                 docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
-                shown = [_spread.spread(d, choice["gap_in"]) for d in plain] if choice else plain
-                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person)), "unnamed": list(held.get("unnamed") or ())}
+                shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
+                return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
             made_ = await asyncio.to_thread(_build)
-            await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"))
+            await _sleeve_keep_numbers(pid, track, numbers, made_["raw"], row.get("company_id"), named)
             _lru_put(_SLEEVE_FLOORS, key, made_, 6)
         _SLEEVE_FLOORS.move_to_end(key)
         out.update(_SLEEVE_FLOORS[key])
     return out
 
 
-async def _sleeve_keep_numbers(pid: str, track: str, had: Optional[dict], docs: List[dict], company_id: Any) -> None:
+async def _sleeve_keep_numbers(pid: str, track: str, had: Optional[dict], docs: List[dict], company_id: Any, names: Optional[dict] = None) -> None:
     """A number that is about to be shown is remembered first, so that no later answer or reading gives it to another hole (lib.plan_sleeve_numbers)."""
     from lib import plan_sleeve_numbers as _no, plan_sleeve_store as _slv
     from pymongo.errors import DuplicateKeyError
-    new = _no.given_by(docs, (had or {}).get("given"))
+    new = _no.given_by(docs, (had or {}).get("given"), names)
     if not new:
         return
     if had is None:
@@ -98264,6 +98619,10 @@ async def _sleeve_floor(project_id: str, floor: str, track: Optional[str]) -> Tu
     if got["status"] != "ready":
         raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
     doc = next((d for d in got["docs"] if str(d["floor"]["key"]) == floor), None)
+    if doc is None and got.get("floor_names"):      # a screen or a link from before the set gave this floor its number
+        from lib.plan_floor_names import now_of
+        now = now_of(floor, None, got["floor_names"])
+        doc = next((d for d in got["docs"] if str(d["floor"]["key"]) == now), None)
     if doc is None:
         raise HTTPException(status_code=404, detail="That floor is not in the plumbing drawings")
     return got, doc
@@ -98391,8 +98750,11 @@ async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody,
         now = held(d)
         if now != seen and body.value is not None and not (now and me and now.get("by_id") == me):
             raise _slv.TakenError(_slv.first_words(now))
-        return _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, floor, {"by_id": me, "shown": body.shown})
-    return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a])
+        new = _slv.with_answer_of_set(d, got["track"], q, body.id, body.value, by, at, str(doc["floor"]["key"]), {"by_id": me, "shown": body.shown})
+        return _fn.stamped(new, got["track"], got["floor_names"])
+    from lib import plan_floor_names as _fn         # what was said under an older key of a floor is stored under today's with this answer
+    return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a],
+                                as_now=lambda d: _fn.person_now(d, got["track"], got["floor_names"]))
 
 
 def _user_key(user: Any) -> str:
@@ -98403,7 +98765,7 @@ _SLEEVE_TRIES = 6
 _NOT_SEEN = object()
 
 
-async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_SEEN) -> dict:
+async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_SEEN, as_now=lambda d: d) -> dict:
     """A person's rule or answer stored with who and when. `part(document)`: the one thing that is changed, the rule or an answer. What is already as this
     person wants it is done. Another change that landed in between is no reason to refuse this one, which is made again on top of it, unless it changed
     the same thing: then the second person is told, and nothing is lost."""
@@ -98412,7 +98774,7 @@ async def _sleeve_person(project_id: str, change, user, part, want: Any = _NOT_S
     pid, who, before = str(project_id), _signed_name(user), _NOT_SEEN
     for n in range(_SLEEVE_TRIES):
         old = await db[_slv.ANSWERS].find_one({"project_id": pid})
-        held = {k: v for k, v in (old or {}).items() if k != "_id"}
+        held = as_now({k: v for k, v in (old or {}).items() if k != "_id"})
         is_now = part(held)
         if n and want is not _NOT_SEEN and is_now == want:                  # the same tap, sent twice
             return {"ok": True, "changed_at": held.get("changed_at")}
@@ -98461,7 +98823,7 @@ async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, cu
     got = await _sleeve_floors(project_id, set)
     if got["status"] != "ready":
         raise HTTPException(status_code=404, detail="There is no sleeve drawing yet. Read the drawings first.")
-    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, got["docs"], got["meta"]), _XLSX, got, "all_floors", "xlsx")
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, await _sleeve_with_said(got, got["docs"]), got["meta"]), _XLSX, got, "all_floors", "xlsx")
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}",
@@ -98469,22 +98831,48 @@ async def get_sleeve_schedule_all(project_id: str, set: Optional[str] = None, cu
 async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """One floor in words: what the engineer must decide, what is not placed and why, the questions, the schedule."""
     from lib import plan_sleeve_store as _slv
+    from lib import plan_place_answers as _pa
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return _slv.floor_payload(doc, got["person"])
+    out, lines = _slv.floor_payload(doc, got["person"]), _pa.decide_lines(doc, got["track"])
+    key, names = doc["floor"]["key"], got["floor_names"]
+    beside = await _place_said(str(project_id), _pa.floor_list(got["track"], key), lines, current_user, _pa.lists_of_floor(got["track"], key) if names else None,
+                               lambda ds: _pa.of_today(ds, doc, got["track"], names))
+    return dict(out, decide=_pa.beside(out["decide"], lines, beside["answers"]), **beside)
+
+
+@api_router.post("/projects/{project_id}/sleeve-drawings/{floor}/decide-answers",
+                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def answer_sleeve_decide(project_id: str, floor: str, body: ClashAnswer, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """What a person says of one thing the engineer must decide: kept beside it. It stays on the list, on the sheet and in every file."""
+    from lib import plan_place_answers as _pa
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    key, names = str(doc["floor"]["key"]), got["floor_names"]
+    printed = ((names or {}).get("printed") or {}).get(key)
+    return await _say_of_lines(str(project_id), body, current_user, _pa.decide_lines(doc, got["track"]), _pa.COLLECTION, _pa.floor_list(got["track"], key),
+                               _pa.lists_of_floor(got["track"], key) if names else None, lambda ds: _pa.of_today(ds, doc, got["track"], names),
+                               {"floor_printed": printed} if printed and printed != [key] else None)
+
+
+async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
+    """The floors for a workbook, with what people said beside the engineer's list."""
+    from lib import plan_place_answers as _pa
+    pid = got["key"][0]
+    held = await db[_pa.COLLECTION].find({"project_id": pid, "list": {"$in": sorted({x for d in docs for x in _pa.lists_of_floor(got["track"], d["floor"]["key"])})}}).to_list(20000)
+    return [_pa.with_said(d, got["track"], held, "", datetime.now(timezone.utc), got["floor_names"]) for d in docs]
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside)$"), page: int = Query(1, ge=1, le=40),
-                             large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
+                             large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), the piece of the riser diagram one asks about (`riser`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    `yes_no`), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
-    if view not in ("plan", "sheet"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
+    if view not in ("plan", "sheet", "decide"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
         doc = _spread.as_drawn(doc)
-    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large)
+    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large) + ((line,) if view == "decide" else ())
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
         return _SLEEVE_PICTURES[ck]
@@ -98512,6 +98900,13 @@ async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("pla
         def _render():
             pg = _sheet.beside_page(doc, under, got["meta"])
             return (*_sheet.picture(_write([pg], "Beside the job's sleeve sheet", _sheet.DRAFT), 0, wide), 1, "Beside the job's sleeve sheet") if pg else None
+    elif view == "decide":
+        from lib import plan_place_answers as _pa
+        one, made = next((i for i in _pa.decide_lines(doc, got["track"]) if i["id"] == line), None), await _sleeve_sheet(got, doc)
+        piece = _pa.look_at(doc, made, one) if one else None
+
+        def _render():
+            return (*_sheet.picture(made["pdf"], 0, 2400 if large else 1000, piece), 1, made["titles"][0]) if piece else None
     else:
         made = await _sleeve_sheet(got, doc)
         n = len(made["titles"])
@@ -98543,7 +98938,7 @@ async def get_sleeve_sheet_pdf(project_id: str, floor: str, set: Optional[str] =
 async def get_sleeve_schedule(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The floor's sleeves as a workbook."""
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, [doc], got["meta"]), _XLSX, got, doc["floor"]["label"], "xlsx")
+    return _sleeve_file(await asyncio.to_thread(_sleeve_xlsx, await _sleeve_with_said(got, [doc]), got["meta"]), _XLSX, got, doc["floor"]["label"], "xlsx")
 
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/drawing.dxf",
@@ -99068,7 +99463,7 @@ async def get_drawing_files_status(project_id: str, current_user=Depends(get_pro
     out = [{"file_id": str(f["_id"]), "name": f.get("name"), **s,
             "not_used": left_out.get(str(f["_id"])), "in_use": in_use.get(str(f["_id"]))}
            for f, s in states]
-    run = await db[plan_set_run.RUNS].find_one({"_id": pid}, {"state": 1, "view.missing": 1, "never_came": 1}) or {}
+    run = await db[plan_set_run.RUNS].find_one({"_id": pid}, {"state": 1, "view.missing": 1, "never_came": 1, "left_out": 1}) or {}
     gaps = await _not_in_the_numbers(pid, missing=tuple(plan_set_run.never_came(run).values()), states=states,
                                      left_out=left_out, later=later)
     return {"files": out,

@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections import namedtuple
+from collections import Counter, namedtuple
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_enclosed_names as _round
@@ -45,6 +45,8 @@ log = logging.getLogger(__name__)
 #: words that say how large a place is, not what it is
 _UNIT = frozenset(("SF", "S.F", "SQ", "FT", "SQFT", "SQ.FT", "NET", "GROSS"))
 Answer = namedtuple("Answer", "room why likely")            # likely: the room to offer first in a question, or ""
+#: a place labelled "CL." and larger than this is a room or a corridor with a centre line in it (square feet)
+LABELLED_SF = 60.0
 #: a place off one of these is as often a shaft, a meter or a janitor's closet: asked
 SHARED = frozenset("CORRIDOR HALL HALLWAY LOBBY STAIR STAIRS VESTIBULE PASSAGE".split())
 CLOSET_WORDS = frozenset("CL CLO CLOS CLOSET WIC W.I.C".split())
@@ -54,6 +56,16 @@ def is_closet(name: str) -> bool:
     ws = [w.strip("(),:#").rstrip(".") for w in str(name).upper().replace("WALK-IN", "").replace("WALK IN", "").split()]
     ws = [w for w in ws if w and not w.isdigit()]
     return bool(ws) and all(w in CLOSET_WORDS for w in ws)
+
+
+def one_name(name: str) -> str:
+    """A closet by one name however it is printed: "CL.", "CLO" and "CLOSET #2" are CLOSET, CLOSET and CLOSET #2; "WALK-IN CLOSET" and
+    "W.I.C." are WIC. So a label and a list or a table that print it differently are one closet. Any other name as it is."""
+    if not is_closet(name):
+        return name
+    s = str(name).upper()
+    n = next((w.strip("(),:.") for w in s.split() if any(c.isdigit() for c in w)), "")
+    return ("WIC" if re.search(r"WALK|\bW\.?I\.?C\b", s) else "CLOSET") + (f" {n}" if n else "")
 
 
 def _doorway(o: Dict[str, Any], ppi: float) -> Optional[tuple]:
@@ -103,6 +115,18 @@ class Doors:
         self.names = _round._names(words)
 
 
+def _doors(page: Any, words: Sequence[tuple]) -> Doors:
+    """The doors of a sheet, read once for it."""
+    got = getattr(page, "_closet_doors", None)
+    if got is None:
+        got = Doors(page, words)
+        try:
+            page._closet_doors = got
+        except AttributeError:                          # (a page that keeps nothing: read again)
+            pass
+    return got
+
+
 def _sheet(d: Doors, at: Tuple[float, float]):
     """(the places round `at` numbered, the corner, the cell)."""
     import numpy as np
@@ -146,8 +170,9 @@ def _numbered(g: tuple, words: Sequence[tuple]) -> str:
     return f"{g[0]} {n[0]}" if n and not unit else g[0]
 
 
-def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None) -> Answer:
-    """The room whose closet the place round `box` (a printed name or figure) is. `sf`: the printed area of one with no name."""
+def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None, most: Optional[float] = None) -> Answer:
+    """The room whose closet the place round `box` (a printed name or figure) is. `sf`: the printed area of one with no name; `most`: a
+    place drawn larger than this is no closet."""
     import numpy as np
     from scipy import ndimage
     if not d.ppi:
@@ -159,6 +184,8 @@ def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None) -> Answ
     if not own or own & edge:
         return Answer("", "the lines round it do not close it off", "")
     mask = np.isin(lab, list(own))
+    if most is not None and mask.sum() * STEP_IN ** 2 / 144 > most:
+        return Answer("", TOO_LARGE, "")
     off = ""
     if sf is not None:
         if sf > CLOSET_SF or any(re.fullmatch("[A-Za-z]", w[0].strip(".,:()")) and _round._inside((mask, (x, y), s), [w]) for w in d.words) or any(_round._inside((mask, (x, y), s), [w]) for w in d.words
@@ -212,6 +239,53 @@ def of_place(d: Doors, box: Sequence[float], sf: Optional[float] = None) -> Answ
     return Answer("" if off else likely, off, likely)
 
 
+#: answers of of_place that do not show a closet's door: the word may stand in a schedule's box or beside a line it names
+TOO_LARGE = "it is larger than a closet"
+NOT_SHOWN = (TOO_LARGE, "the lines round it do not close it off", "no door of it was read", "the doors on this sheet could not be read")
+
+
+def without_area(page: Any, words: Sequence[tuple], tables: Sequence[Any] = ()) -> List[Dict[str, Any]]:
+    """THE CLOSETS A PLAN LABELS AND PRINTS NO AREA FOR: one row of the sheet that says how many and which rooms they open to, never a
+    number. "CL." is how a centre line is marked too, so a label counts when a door of that very place is read, or when it is lettered
+    like one that has such a door. [] when there is none. `tables`: the rows of the apartment table, whose words are no labels."""
+    from lib.plan_areas import REFUSED, ROOM, sf_figures
+    ltr = [w for w in words if w[5] == "ltr"]
+    names = [(g[0], g[1]) for g in _round._names(words) if is_closet(g[0])]
+    names += [("CL", [w]) for w in ltr if w[0].upper() == "CL" and not any(v is not w and abs(v[4] - w[4]) <= 0.3 * (w[4] - w[2]) and
+                                                                          -0.6 * (w[4] - w[2]) <= max(v[1] - w[3], w[1] - v[3]) <= 0.6 * (w[4] - w[2]) for v in ltr)]
+    if not names:
+        return []
+    figs = [(b[1], b[2], last[3], b[4]) for b, last, _v in sf_figures(words)]
+    found = []
+    for name, ws in names:
+        b = (min(w[1] for w in ws), min(w[2] for w in ws), max(w[3] for w in ws), max(w[4] for w in ws))
+        h = ws[0][4] - ws[0][2]
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if any(f[0] < b[2] + h and f[2] > b[0] - h and f[1] - b[3] <= 2 * h and b[1] - f[3] <= 2 * h for f in figs) \
+                or any(t.box[0] <= cx <= t.box[2] and t.box[1] <= cy <= t.box[3] for t in tables):
+            continue
+        found.append((name, b, h))
+    if not found:
+        return []
+    try:
+        doors = _doors(page, words)
+        got = [(name, h, of_place(doors, b, most=None if re.search("CLOSET|W", name) else LABELLED_SF)) for name, b, h in found] if doors.shut else []
+    except Exception:
+        log.warning("the closets with no printed area could not be looked at", exc_info=True)
+        return []
+    proved = {(name, round(h, 1)) for name, h, a in got if a.why not in NOT_SHOWN}
+    mine = [a for name, h, a in got if (name, round(h, 1)) in proved]
+    if not mine:
+        return []
+    n, to = len(mine), Counter(a.room for a in mine if a.room)
+    said = [f"{k} open{'s' if k == 1 else ''} to {r}" for r, k in sorted(to.items(), key=lambda v: (-v[1], v[0]))]
+    if n > sum(to.values()):
+        said.append(f"for {n - sum(to.values())} the door does not say which room")
+    return [{"scope": ROOM, "unit": None, "name": "CLOSET", "printed": None, "printed_text": f"{n} x {found[0][0]}", "printed_box": None,
+             "gross_printed": None, "gross_text": "", "computed": None, "viewport": None, "status": REFUSED, "diff_pct": None, "closets": n,
+             "why": f"no area is printed for {n} closet{'' if n == 1 else 's'} on this plan ({', '.join(said)})"}]
+
+
 def name_of(room: str) -> str:
     return f"CLOSET OF {room}"
 
@@ -226,7 +300,7 @@ def settle(page: Any, rooms: Sequence[Any], unread: Sequence[Any], listed: Seque
     if not named and not bare:
         return list(rooms), list(unread), {}
     try:
-        doors = Doors(page, page.directed_word_boxes)
+        doors = _doors(page, page.directed_word_boxes)
         got = {id(p): of_place(doors, p.box, None if p in named else p.value) for p in named + bare} if doors.shut else {}
     except Exception:                                   # one more reading: without it every figure stays as it was
         log.warning("whose closet it is could not be read", exc_info=True)

@@ -223,7 +223,8 @@ def test_hatched_and_black_areas_share_the_three_places_and_their_words(tmp_path
     assert len(got["fill_areas"]) == 5
     items, rows = shown(res)
     one, more = [i for i in items if not i.get("places")], [i for i in items if i.get("places")]
-    assert len(one) == 3 and [m["places"] for m in more] == [4] and "through 7 shapes on S-202" in more[0]["why"]
+    # (the hatched ones share a line and the solid ones another: a question about that hatching stands for the first, lib.plan_hatch_meaning)
+    assert len(one) == 3 and sorted(m["places"] for m in more) == ([1, 3] if draw is dashed_band else [4]) and all("through 7 shapes on S-202" in m["why"] for m in more)
     assert all("The app does not know this drawing style: look at it on the structural plan, S-202." in i["why"] for i in one)
     assert C.route_payload(rows)["summary"]["headline"] == "Nothing found yet, 7 places to check on site"
     assert any("7 places to check on site" in g for g in floor3(res)["gaps"])

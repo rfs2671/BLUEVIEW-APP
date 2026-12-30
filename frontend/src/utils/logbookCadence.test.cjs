@@ -36,7 +36,7 @@ const SCREEN_RAW = fs.readFileSync(
   path.join(FRONTEND, 'app', 'logbooks', 'index.jsx'), 'utf8');
 
 const {
-  logbookPeriods, periodFor, periodSatisfied, cadenceStatus, cadenceLabel,
+  logbookPeriods, periodFor, periodSatisfied, cadenceStatus, stillOwed, cadenceLabel,
 } = loadEsm('src/utils/logbookCadence.js');
 const { mayFile } = loadEsm('src/utils/csFilingRights.js');
 
@@ -331,6 +331,17 @@ console.log('\n-- cadenceStatus does not argue with a log he filed today --');
     'a hot-work log filed on its declared day reads submitted, and the tile stays');
   ok(cadenceStatus(h, 'hot_work', 'pending') === 'pending',
     'and an unfiled declared day is still pending');
+}
+
+console.log('\n-- one card says one thing: the line says Due, so does the badge --');
+{
+  const due = logbookPeriods({ periods: [DUE] });
+  ok(/^Due/.test(cadenceLabel(due, 'subcontractor_orientation')) && stillOwed(due, 'subcontractor_orientation'),
+    'one orientation filed today, another worker waiting: still owed');
+  ok(!stillOwed(logbookPeriods({ periods: [SATISFIED] }), 'subcontractor_orientation'), 'nobody waiting: not owed');
+  ok(!stillOwed(logbookPeriods({ periods: [HOT_DECLARED] }), 'hot_work'), 'a log of one day is finished by being filed');
+  ok(!stillOwed({}, 'toolbox_talk'), 'no row, nothing said');
+  ok(/status === 'submitted' && !readOnly && stillOwed\(periods, logType\.key\) \? 'due' : status/.test(SCREEN_RAW), 'and the tile asks it');
 }
 
 console.log('\n-- the label does not call an as-needed log weekly --');

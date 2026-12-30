@@ -565,7 +565,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
     && /\[(projectId, allowed(, who, key)?|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
   ok(/const unchecked = reading\.hasData && filesPart\.data == null/.test(page), 'files that did not answer are said over older lists too, after a reading that failed');
-  ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/setInterval\(/g) || []).length === 1
+  ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/(setInterval|lookEvery)\(/g) || []).length === 1
     && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(!quiet\) setPart\(startPart\)/.test(page),
     'one look without an answer does not end the looking, and nothing flickers meanwhile');
   const filesPage = read('app/projects/[id]/files.jsx');

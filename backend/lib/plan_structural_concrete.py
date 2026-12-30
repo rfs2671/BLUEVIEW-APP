@@ -48,6 +48,7 @@ import numpy as np
 
 from lib import plan_explained
 from lib import plan_fill_styles
+from lib import plan_scheduled_beams
 from lib import plan_unread
 from lib.plan_member_marks import census as member_census, parse_mark, _dist_to
 
@@ -1871,7 +1872,7 @@ def ink_left(got: Dict[str, Any], els: Sequence[dict]) -> List[dict]:
     return out
 
 
-def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
+def read_concrete(page, by_layer: bool = True, of_set: Any = None) -> Dict[str, Any]:
     """Every concrete element on one framing plan, in ITS display space (the shape
     plan_structural.read_elements returns)."""
     if any(d.get("layer") for d in page.drawings):
@@ -1888,6 +1889,8 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
     # a beam may bear on a member read solid OR on one that stops under this slab (a roof beam
     # lands on the columns below it)
     dsh = read_dashed(page, ink, mem["elements"] + blw["elements"])
+    plan_scheduled_beams.into(dsh, page, mem.get("ppi"), dsh["elements"], mem["elements"] + blw["elements"],
+                              lambda P, th, L, W: _beam_row(P, th, mem["ppi"], 0, L, W, W), of_set)
     # a closed outline that is also an opening is the opening's: not a second, unread member
     ob = [_bbox_of(e["polygon"]) for e in opn["elements"]]
     # (the SAME outline only: a different, bigger shape around an opening stays recorded)
@@ -1947,7 +1950,8 @@ def read_concrete(page, by_layer: bool = True) -> Dict[str, Any]:
             "around_areas": squares,
             "note_symbols": len(notes),
             "printed_scales": len(printed_scales(page)),
-            "untied_marks": _untied_marks(page, els, mem.get("ppi")),
+            "untied_marks": [m for m in _untied_marks(page, els, mem.get("ppi")) if plan_scheduled_beams.name_of(m["mark"]) not in dsh["beams_told"]],
+            "beams_refused": dsh["beams_refused"],
             # marks printed as text are checked here; outlined lettering is read later, from the picture (plan_member_marks)
             "marks_checked": bool(member_census([{"text": t, "x": x, "y": y} for t, x, y in (getattr(page, "words", None) or [])],
                                                 els, mem.get("ppi"))["tied"]),

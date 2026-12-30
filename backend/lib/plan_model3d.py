@@ -182,6 +182,17 @@ def check_floor_to_floor(lv: dict, ftf: Optional[dict]) -> Dict[str, Any]:
                        + ": which is right is not decided here")}
 FLAT_OUTLINE = "flat outline at the level line - no depth printed"
 
+
+def _flat_words(s: dict) -> str:
+    """What is said of the depth of a flat outline: the beam schedule's, where the row has it (lib.plan_scheduled_beams)."""
+    at = s.get("attrs") or {}
+    if at.get("schedule") and at.get("depth_in"):
+        return f"flat outline at the level line - {float(at['depth_in']):g} in deep by the {at['schedule']}, how high it hangs is not drawn"
+    if at.get("schedule") and at.get("depth_why"):
+        return f"flat outline at the level line - {at['depth_why']}, so none is given here"
+    return FLAT_OUTLINE
+
+
 #: A STAIR SHAFT is drawn only when the stored rows prove it (see stair_shafts). Two floors' readings of
 #: one stair agree when they sit within this many inches of each other on the registered plans: the
 #: tolerance plan_clash uses for "two floors agree where one stack stands" (AGREE_IN), itself
@@ -282,9 +293,11 @@ def _under_name(text: Any) -> Optional[str]:
 
 
 def level_words(level: Any) -> str:
-    """A level's name, as a person reads it: "1st Floor", "Sub-cellar", "Basement"."""
+    """A level's name, as a person reads it: "1st Floor", "Level 2" of a sheet that says no floor, "Sub-cellar", "Basement"."""
     from lib.plan_floor_to_floor import level_label
     from lib.plans.level_suggestion import LABELS
+    if re.fullmatch(r"LEVEL_\d+", str(level)):
+        return f"Level {str(level)[6:]}"
     return _UNDER_LABEL.get(str(level)) or level_label(level) or LABELS.get(level, str(level))
 
 
@@ -1044,6 +1057,11 @@ def floors_problem(rg: Optional[dict]) -> Optional[str]:
 _STANDS = frozenset(("wall", "shear wall", "bearing wall", "braced frame", "column"))
 
 
+def _no_rooms_label(p: Dict[str, Any]) -> str:
+    from lib.plan_room_names import why
+    return why(p.get("name"), p.get("printed_sf"))
+
+
 #: words that only say that a figure is an area ("UNIT AREA:"): no room is called that
 _AREA_HEADING = re.compile(r"\s*(?:(?:UNIT|ROOM|FLOOR|APARTMENT|APT\.?|NET|GROSS|TOTAL|USABLE)\s+)*AREA\s*[:=]?\s*", re.I)
 
@@ -1307,7 +1325,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             if not _is_convex(poly):
                 refused.add(kind, _rid(s), _sheet_of(s), level, "the outline is not convex", kind)
                 continue
-            z0, z1, hs = li["bottom"], None, FLAT_OUTLINE
+            z0, z1, hs = li["bottom"], None, _flat_words(s)
             shapes = [("flat", poly)]
         elements.append({"row": s, "kind": kind, "shapes": shapes, "z0": z0, "z1": z1,
                          "level": level, "sheet": _sheet_of(s), "status": s.get("placement"),
@@ -1351,9 +1369,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")
-        if (a.get("payload") or {}).get("left_out"):
+        if (a.get("payload") or {}).get("left_out") or _no_rooms_label(a.get("payload") or {}):
             refused.add("area", _rid(a), _sheet_of(a), _levels_of(a)[0],
-                        f"it is no room's label: {(a.get('payload') or {}).get('why')}", "area")
+                        f"it is no room's label: {_no_rooms_label(a['payload']) or a['payload'].get('why')}", "area")
             continue
         if "Light & Air table" in ((a.get("payload") or {}).get("stated_by") or ()):
             # a figure read from the apartment table: its box is the table row, not the room - never drawn there
@@ -2033,8 +2051,8 @@ def _heights_basis(lv: dict, printed_in, wall_h, ftf=None) -> str:
     if not ftf:
         s += ("Posts, shear walls, braced frames, bearing walls and stacks are also drawn level to level, "
               "height not confirmed. ")
-    s += ("Beams, headers, joist bays, hold-down zones and area labels have no printed "
-          "depth: flat outlines at the level line.")
+    s += ("Beams, headers, joist bays, hold-down zones and area labels are flat outlines at "
+          "the level line: how high they hang is not printed.")
     return s
 
 

@@ -77,16 +77,16 @@ export function hatchFor(clash, data, set) {
 }
 
 /**
- * One tap on its way to the server, with the answer in the shape every other one has. The server keeps no empty answer: a question that is opened again
- * is "Not sure". When somebody else was first, what he said is asked for, so that the next tap is an answer to it.
+ * One tap on its way to the server, with the answer in the shape every other one has. Undo gives back what was there before the tap: an answer, "Not
+ * sure", or no answer at all ("undo": the server takes the answer back). When somebody else was first, what he said is asked for, so that the next tap is an answer to it.
  */
 export async function sendHatch({ post, list }, press) {
   const i = press.items[0];
   const was = press.undo ? (press.back && press.back[i.id]) || null : null;
-  const answer = press.undo ? (was && was.answer) || NOT_SURE : press.answer || NOT_SURE;
+  const answer = press.undo ? (was && (was.answer || (was.unsure && NOT_SURE))) || 'undo' : press.answer || NOT_SURE;
   try {
     const q = await post(i.id, { answer, rev: i.rev, evidence_hash: i.shown });
-    return { answers: { [i.id]: hatchSaid({ ...q, ...(press.undo && !(was && was.answer) ? { answer: null } : {}) }, true) }, conflicts: {} };
+    return { answers: { [i.id]: hatchSaid(q, true) }, conflicts: {} };
   } catch (e) {
     if (!(e && e.response && e.response.status === 409)) throw e;
     const d = e.response.data && e.response.data.detail;

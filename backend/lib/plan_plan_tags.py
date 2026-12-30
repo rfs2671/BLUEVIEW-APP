@@ -28,6 +28,7 @@ from lib import plan_door_leaves as dl
 from lib import plan_door_ledger as pdl
 from lib import plan_mark_account as pma
 from lib import plan_door_sizes as pds
+from lib import plan_drawn_widths as pdw
 from lib import plan_layer_words as plw
 from lib import plan_legend_samples as pls
 from lib import plan_openings as popen
@@ -931,7 +932,7 @@ def untagged_items(found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         else:
             asked.append(o)
     out = [dict(base, subject=_size_words(n, w), width_in=w, leaves=n, count=len(os_), counted=True, places=_places(os_),
-                detail="a door drawn with no tag: its width is printed at it and agrees with what is drawn")
+                detail="a door drawn with no tag: its width is printed at it and agrees with what is drawn" + pdw.printed_note(os_))
            for (n, w), os_ in sorted(by.items())]
     for (n, w, _drawn), os_ in sorted(about.items(), key=lambda kv: (kv[0][:2], -len(kv[1]))):
         k = len(os_)
@@ -1987,8 +1988,13 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         open_ += [o for o in late if not any(o is p for p in open_)]
         named_ = _unread_tag_items(out, [o for o in open_ if o.get("text_marks") or o.get("tag_frame")], records)
         unlisted = [o for o in unlisted if not any(o is p for p in named_)]
+    # A SHEET WHOSE TAGS ARE PART OF A PICTURE says that first: its lines, or its scales, are not why (lib.plan_picture_tags)
+    pictured = None
+    if not clear:
+        from lib import plan_picture_tags
+        pictured = plan_picture_tags.reason(page, named, door_marks, counted_tags, unread or "its lines did not let us tell a door from other lines")
     if found is not None and not clear:
-        out.append(not_understood(found))
+        out.append(dict(not_understood(found), **({"detail": f"doors with no tag were not counted here: {pictured}"} if pictured else {})))
     elif found is not None:
         drawn = untagged_items(unlisted)
         if any(found[i].get("elevator") for i in there):      # the layer path lists those: no count of them here
@@ -1996,7 +2002,7 @@ def page_read(page, rows: Sequence[Dict[str, Any]], listed_kinds: set,
         out += drawn
     elif unread:
         out.append({"subject": "(all)", "class": "untagged", "kind_of": "door", "count": 0, "counted": False,
-                    "mark": None, "detail": f"doors with no tag were not counted here: {unread}"})
+                    "mark": None, "detail": f"doors with no tag were not counted here: {pictured or unread}"})
     if found is not None:
         if not clear:                       # the doors known by a swing alone are named on every sheet
             out += untagged_items([o for o in unlisted if o.get("unread")
@@ -2151,7 +2157,8 @@ def _printed_sizes(found: Optional[Sequence[Dict[str, Any]]], mark: str) -> str:
             if w is not None:
                 by[(o["n"], w)] += 1
     said = ", ".join(f"{k} at {_size_words(n, w)}" for (n, w), k in sorted(by.items()))
-    return f" in a schedule; the plan prints widths: {said}" if said else ""
+    full = pdw.printed([o for o in found or [] if o["tags"] and o["tags"][0]["text"] == mark and not o.get("removal")])
+    return f" in a schedule; the plan prints widths: {said}" + (f", full size {full}" if full else "") if said else ""
 
 
 def legend_item(page) -> List[Dict[str, Any]]:

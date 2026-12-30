@@ -125,6 +125,14 @@ export function notArrived(run, here) {
   };
 }
 
+/** { waits: names that did not arrive and that nobody left out, out: [{ name, line }] that a person did } (components/FilesLeftOut.jsx). */
+export function leftOutView(run) {
+  const r = run && typeof run === 'object' ? run : {};
+  const list = (x) => (Array.isArray(x) ? x : []);
+  const waits = r.sending ? [] : [...new Set([...list(r.missing), ...(isLive(r) ? [] : list(r.never_came))])];
+  return { waits, out: list(r.left_out).map((f) => ({ name: f.name, line: `${f.name} did not arrive. ${f.by ? `${f.by} said to go on without it.` : 'It was left out.'}` })) };
+}
+
 /** While this phone sends: { title, pct, line, keep }, else null. `page`: in a browser. */
 export function sendingView(here, page) {
   if (!here || !here.files) return null;

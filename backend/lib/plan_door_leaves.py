@@ -679,6 +679,8 @@ UNEVEN_IN = 4.0
 
 def drawn_words(o: Dict[str, Any], ppi: float) -> str:
     """How wide a door is drawn, in words: a pair of two widths by its two leaves, never by their middle."""
+    if o.get("sliding"):
+        return f"{len(o['leaves'])} sliding panels of {round(o['drawn_in'])}\""
     wide = sorted((a[1] / ppi for a in o["arcs"]), reverse=True) if o.get("unread") and o.get("arcs") else \
         sorted((lf["len"] / ppi for lf in o["leaves"]), reverse=True)
     if o["n"] == 2 and len(wide) == 2 and wide[0] - wide[1] > UNEVEN_IN:
@@ -2527,7 +2529,7 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
         o["prints"] = got.get(i)
         if o.get("unread"):
             continue
-        o["width_in"] = None
+        o["width_in"] = o["prints_height"] = None
         o.pop("unprinted", None)
         if o.get("kind"):
             o["why"] = KINDS[o["kind"]][1]
@@ -2553,6 +2555,7 @@ def _widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,
                         f'shower door is drawn the same way')
         else:
             o["width_in"], o["why"] = width, None
+            o["prints_height"] = texts[texts_at[i][0]].get("height")
 
 
 def settle_widths(found: Sequence[Dict[str, Any]], boxes: Sequence[Any], ppi: float,

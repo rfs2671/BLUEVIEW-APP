@@ -308,6 +308,24 @@ class Build(unittest.TestCase):
                 lo, hi = M.node_bounds(js, n)
                 self.assertAlmostEqual(float(hi[1] - lo[1]), 0.0, places=6)
 
+    def test_a_beam_whose_depth_the_schedule_gives_is_not_said_to_have_none(self):
+        def sized(_w, s, _k, _a):
+            s[2]["attrs"] = {"width_in": 12.0, "depth_in": 24.0, "schedule": "beam schedule"}
+        m = build(mutate=sized)
+        e = [x for x in m["elements"] if x["kind"] == "beam"]
+        self.assertEqual(len(e), 1)
+        self.assertIsNone(e[0]["z_top_ft"])                  # how high it hangs is not drawn: still an outline
+        self.assertIn("24 in deep by the beam schedule", e[0]["height_status"])
+        self.assertNotIn("no depth", e[0]["height_status"])
+        self.assertNotIn("no printed depth", m["heights_basis"])
+
+    def test_a_beam_with_two_depths_in_the_schedule_is_told_so(self):
+        def two(_w, s, _k, _a):
+            s[2]["attrs"] = {"width_in": 12.0, "depth_in": None, "schedule": "beam schedule", "depth_why": "the beam schedule prints two depths for this mark (24 in and 36 in)"}
+        e = [x for x in build(mutate=two)["elements"] if x["kind"] == "beam"]
+        self.assertIn("prints two depths for this mark (24 in and 36 in), so none is given here", e[0]["height_status"])
+        self.assertNotIn("no depth printed", e[0]["height_status"])
+
     def test_every_element_is_inside_its_level_and_the_outline(self):
         js, _b = M.read_glb(self.m["glb"])
         lv = M.resolve_levels(LEVELS)["levels"]

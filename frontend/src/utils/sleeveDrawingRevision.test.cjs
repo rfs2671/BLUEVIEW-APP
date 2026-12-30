@@ -21,6 +21,7 @@ const React = {
   Fragment: 'fragment',
   useState: (v) => { const s = slot(() => ({ v: typeof v === 'function' ? v() : v })); return [s.v, (n) => { const w = typeof n === 'function' ? n(s.v) : n; if (!Object.is(w, s.v)) { s.v = w; dirty = true; } }]; },
   useRef: (v) => slot(() => ({ current: v })),
+  useMemo: (f, deps) => { const s = slot(() => ({})); if (changed(s.deps, deps)) { s.v = f(); s.deps = deps; } return s.v; },
   useCallback: (f, deps) => { const s = slot(() => ({})); if (changed(s.deps, deps)) { s.f = f; s.deps = deps; } return s.f; },
   useEffect: (f, deps) => { const s = slot(() => ({})); if (changed(s.deps, deps)) { s.deps = deps; effects.push(() => { if (s.off) s.off(); s.off = f(); }); } },
 };
@@ -52,6 +53,9 @@ const stubs = {
   './PlanText': { __esModule: true, default: box('Text') }, './PlanUI': { PlanButton: 'PlanButton', StatusPill: 'StatusPill', Segmented: 'Segmented', useWash: () => '#eee' },
   './ZoomPicture': { __esModule: true, default: 'ZoomPicture' }, '../utils/api': { planToolsAPI: api },
   '../context/ThemeContext': { useTheme: () => ({ colors: { text: {}, status: {}, border: {} } }) }, '../styles/theme': { spacing: new Proxy({}, { get: () => 8 }) }, '../utils/sleeveDrawing': words,
+  './ProblemAnswers': { AnswerBox: 'AnswerBox', AnswerProgress: 'AnswerProgress', SaidStrip: 'SaidStrip', ToldLine: 'ToldLine' }, '../utils/problemAnswers': loadEsm('src/utils/problemAnswers.js'),
+  '../hooks/useProblemAnswers': { __esModule: true, default: () => ({ said: {}, told: [], waiting: 0, trouble: '', say() {}, hear() {} }) },
+  '../hooks/useAnswersInTurn': { __esModule: true, default: () => ({ at: null, last: null, still: false, flip() {}, tally: { total: 0, open: 0, answered: 0 } }), usePictureRoom: () => [200, () => {}] },
 };
 const code = babel.transformSync(fs.readFileSync(FILE, 'utf8'), { filename: FILE, configFile: false, babelrc: false,
   plugins: [[require.resolve('@babel/plugin-transform-react-jsx'), { runtime: 'classic' }], require.resolve('@babel/plugin-transform-modules-commonjs')] }).code;

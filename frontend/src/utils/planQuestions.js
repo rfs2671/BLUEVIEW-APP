@@ -477,7 +477,7 @@ export function wallProgressShare(questions) {
 
 /** What a button leaves behind, said in plain words under it, so nobody wonders what "No" does. */
 export const WALL_ANSWER_NOTES = {
-  yes: 'Yes: these walls are counted as confirmed by you.',
+  yes: 'Yes: these walls are counted. A person confirmed them.',
   no: 'No: these walls are not counted. The takeoff says a person said walls are missing.',
   not_sure: 'Not sure: these walls are not counted. The takeoff says they are not confirmed.',
 };

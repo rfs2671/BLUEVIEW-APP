@@ -1074,17 +1074,27 @@ def _sides_of(poly) -> Optional[Tuple[float, float]]:
     return (min(w, h), max(w, h)) if abs(SC.area(poly) - w * h) <= 0.05 * w * h else None
 
 
-def _turned_box(pts) -> Tuple[float, float]:
-    """The two sides of the smallest box round the points, square to one of their edges."""
-    best = None
+#: two boxes whose areas differ by less than this share are as large as one another: what is left is rounding
+SAME_AREA = 1e-6
+
+
+def _turned_boxes(pts) -> List[Tuple[float, float]]:
+    """The two sides of the smallest box round the points, square to one of their edges, and of every other box exactly as large, the thinnest first."""
+    all_ = []
     for (x1, y1), (x2, y2) in zip(pts, list(pts[1:]) + [pts[0]]):
         if math.hypot(x2 - x1, y2 - y1) < 1.0:
             continue
         r = SC._rot(pts, math.degrees(math.atan2(y2 - y1, x2 - x1)) % 90.0)
         w, h = max(p[0] for p in r) - min(p[0] for p in r), max(p[1] for p in r) - min(p[1] for p in r)
-        if best is None or w * h < best[0]:
-            best = (w * h, min(w, h), max(w, h))
-    return (best[1], best[2]) if best else (0.0, 0.0)
+        all_.append((min(w, h), max(w, h)))
+    least = min((w * h for w, h in all_), default=0.0)
+    return sorted(b for b in all_ if b[0] * b[1] <= least * (1 + SAME_AREA)) or [(0.0, 0.0)]
+
+
+def _turned_box(pts) -> Tuple[float, float]:
+    """The size said of the points. Two boxes can be exactly as large as one another (every triangle without a blunt corner has such: 9x9 and 6x12).
+    Rounding does not choose then: the box is the one whose short side is the thickness."""
+    return _turned_boxes(pts)[0]
 
 
 def raw_shapes(ink: Ink) -> List[dict]:
@@ -1106,8 +1116,8 @@ def raw_shapes(ink: Ink) -> List[dict]:
                 if len(poly) < 3 or len(poly) > 400:
                     continue
                 sides, shape = _turned_box(poly), "odd"
-                if len(poly) == 3 and (is_arrow(sides) or not sides[0]):
-                    continue                                           # an arrow head: `ink.triangles`
+                if len(poly) == 3 and (not sides[0] or all(is_arrow(b) for b in _turned_boxes(poly))):
+                    continue                                           # an arrow head: `ink.triangles`. One that is as well a square of ink is named, not dropped
         box = SC._poly_box(poly)
         key = tuple(round(v / 2.0) for v in box) + (shape,)
         s = out.get(key)
