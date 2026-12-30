@@ -6,6 +6,7 @@
  * ("shear wall", "structural post", "hold-down zone", "FLOOR_3"). Here those
  * become the words a person who has never opened a drawing would use.
  */
+import { SHEET_LEAD } from '../utils/sheetText';
 import { LIGHTER_WALLS_LEGEND } from './modelViewerLook';
 import { lineSentence, speaks } from './modelViewerTrades';
 
@@ -255,7 +256,7 @@ export function missingLevelRows(missing) {
  * none of. "Walls are not drawn: these drawings have no wall layers, so no wall is read from them."
  * What is left out floor by floor, of one trade and for one reason, is one line that names the floors and the drawings.
  */
-const SHEET = /\b[A-Z]{1,3}-\d{1,4}(?:\.\d{1,2})?\b/g;
+const SHEET = new RegExp(`\\b${SHEET_LEAD}[A-Z]{1,3}-\\d{1,4}(?:\\.\\d{1,2})?\\b`, 'g');
 const PLACE = / ((?:on|in|under) (?:the|floors?) .+)$/;
 /** "on the 2nd floor, the 3rd floor and the roof": the same small word is said once. */
 const places = (list) => andWords([...new Set(list)].map((p, i, a) => (i && p.split(' ')[0] === a[i - 1].split(' ')[0] ? p.replace(/^\w+ /, '') : p)));
@@ -379,11 +380,12 @@ const cap1 = (t) => String(t).replace(/^./, (c) => c.toUpperCase());
  * post's can start with a mark ("HD4 post"): only a structural part whose label starts the way a drawing is numbered (a dash, or three
  * figures) names a drawing.
  */
+const READ_FROM = new RegExp(`^\\s*(${SHEET_LEAD}[A-Z]{1,3}(?:-\\d+|\\d{3,})(?:\\.\\d+)?)\\s+\\S`);
 const OWN_PLAN = new Set(['wall', 'lighter wall', 'door', 'window', 'opening', 'stair', 'stair treads', 'area label', 'apartment label', 'plumbing stack']);
 export function sheetWords(ex) {
   const x = ex || {};
   const on = String(x.sheet == null ? '' : x.sheet).trim();
-  const m = OWN_PLAN.has(legendKey(x.kind || x.class)) ? null : /^\s*([A-Z]{1,3}(?:-\d+|\d{3,})(?:\.\d+)?)\s+\S/.exec(String(x.label == null ? '' : x.label));
+  const m = OWN_PLAN.has(legendKey(x.kind || x.class)) ? null : READ_FROM.exec(String(x.label == null ? '' : x.label));
   const from = String(x.read_sheet || (m ? m[1] : '')).trim();
   if (from && on && from !== on) return `Read from drawing ${from} and placed on the floor plan, drawing ${on}.`;
   if (!from && on && legendKey(x.kind || x.class) === 'plumbing stack') return `Read from the plumbing drawings and placed on the floor plan, drawing ${on}.`;

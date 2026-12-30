@@ -35,6 +35,7 @@ import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
 import { LABELS } from './planWords';
 import { stoppedWords } from './readingProgress';
+import { SHEET_LEAD } from './sheetText';
 import { monthDay } from './plainDates';
 
 // ── who ──────────────────────────────────────────────────────────────────────
@@ -515,7 +516,7 @@ const FINISHED_RULES = [
 ];
 // A structural drawing that lies on the floor plan and is not used, because it may be of another version of it
 // (backend lib/plan_parts.whose_words, lib/plan_model3d.unfit_framing): the place is right, the drawing may not be.
-const OTHER_VERSION = /([\w.-]+): the structure of ([^:;]+?) is not used, because [^;]*?it may show another version of this floor/gi;
+const OTHER_VERSION = /([\w./-]+): the structure of ([^:;]+?) is not used, because [^;]*?it may show another version of this floor/gi;
 const otherVersions = (raw) => [...raw.matchAll(OTHER_VERSION)].map((m) =>
   `The structure of ${/^(?:roof|bulkhead|cellar|basement)$/i.test(m[2]) ? 'the ' : ''}${m[2]} is not compared or drawn: ${m[1].replace(/\.00$/, '')} does not match the architect's plan and may show another version of that floor.`).join(' ');
 const said = (text, m) => (typeof text === 'function' ? text(m) : text);
@@ -919,13 +920,13 @@ export function toCheckLine(flags) {
 }
 
 // The number of a drawing: letters, a dash or not, and three figures or more ("S-101.00"). "D-1" and "HD4" are marks of a part.
-const SHEET = '[A-Z]{1,3}-?\\d{3,}(?:\\.\\d+)?';
+const SHEET = `${SHEET_LEAD}[A-Z]{1,3}-?\\d{3,}(?:\\.\\d+)?`;
 
 /** The place on the floor, when the server named one: without the drawing's number, the floor again, or the set. */
 export function placeWords(item) {
   const level = String((item && item.level) || '');
   return plain(String((item && item.where) || '').replace(/\((?:filed|post_co)\)/gi, ''))
-    .replace(new RegExp(`,?\\s*(?:\\bsheets?\\s+[A-Z0-9][A-Z0-9.\\-]*|\\b${SHEET})`, 'gi'), '')
+    .replace(new RegExp(`,?\\s*(?:\\bsheets?\\s+${SHEET_LEAD}[A-Z0-9][A-Z0-9.\\-]*|\\b${SHEET})`, 'gi'), '')
     .split(level || '\n').join('')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
 }

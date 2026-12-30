@@ -988,6 +988,12 @@ async def extract_page(*, image_b64: str, page_text: str, vlm_call: VlmCall,
             "retried_after:" + before[0].split(":", 1)[-1]]
 
     fields = merge_sections(sections)
+    # "3 OF 3", "F", "0": what the model reads on a scan is a sheet's number only when it has the shape of one. What it read
+    # is kept beside it; the page stands without a number, as a page whose title block prints none.
+    from lib import plan_title_block as ptb
+    if fields.get("sheet_number") and not ptb.may_be_number(fields["sheet_number"]):
+        fields["sheet_number_misread"], fields["sheet_number"] = fields["sheet_number"], None
+        flags.setdefault("title_block", []).append("sheet_number_not_one")
     # EVERY section of this page came from the vision model (a scanned page has no text layer to read): its notes are the
     # model's reading of a picture, not the sheet's own words. Said once, here, and carried onto every record the page yields
     # (plan_records.build_records), so a reader that must have the sheet's own text (the slab/deck-height proof) can refuse it.
@@ -1078,7 +1084,8 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
                               tag_vocab: Optional[FrozenSet[str]] = None,
                               drawing_index: Optional[Dict[str, int]] = None,
                               outlined: Optional[Dict[str, Any]] = None,
-                              drawing_titles: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+                              drawing_titles: Optional[Dict[str, str]] = None,
+                              printed: Optional[str] = None) -> Dict[str, Any]:
     """Structure from the text layer; title, type and summary from one call.
 
     `outlined` is this page's read from lib.plan_outlined_sheet (its title
@@ -1086,11 +1093,15 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
     text and the drawing list left the page without a number, and it gives one
     only with independent support; see that module.
 
+    `printed` is the number proven to be this sheet's own
+    (plan_text.own_numbers). It is the page's number, whatever else the edge
+    strip or the model says, and the model reads the strip it stands in.
+
     Same return shape as extract_page, so the writer and the harness treat the
     two paths alike."""
     from lib import plan_text as pt  # sibling, pure
 
-    title_text = pt.title_region(layout)
+    title_text = pt.title_region(layout, own=printed)
     title_ids = pt.sheet_ids(title_text)
     page_ids = pt.sheet_ids(layout.get("text") or "")
     position = pt.sheet_position(title_text)
@@ -1137,6 +1148,12 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
             tb.get("sheet_number"), title_ids, page_ids, drawing_index, position,
             title_text, strict=bool(layout.get("origin")))
         proof_box["proof"] = None
+        if printed:
+            if printed != number:
+                flag = "sheet_number_from_its_own_title_block"
+            if flag and flag != "sheet_number_ambiguous":       # one of several, and proven to be the sheet's
+                flags["title_block"].append(flag)
+            return printed
         if number is None and outlined:
             from lib import plan_outlined_sheet as pos
             got, proof, refusal = pos.decide(

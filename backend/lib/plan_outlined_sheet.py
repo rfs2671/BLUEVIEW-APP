@@ -397,6 +397,7 @@ def read_file(pdf_path: str, ctx: Dict[str, Any], pages: Optional[Iterable[int]]
     texts = ctx.get("texts") or []
     di = ctx.get("drawing_index") or {}
     origin_pages = set(ctx.get("origin_pages") or ())
+    sheet_reads = ctx.get("sheet_reads") or {}
     own: Dict[int, str] = {}
     todo: List[int] = []
     for i, tt in enumerate(titles, start=1):
@@ -405,6 +406,7 @@ def read_file(pdf_path: str, ctx: Dict[str, Any], pages: Optional[Iterable[int]]
         num, _flag = pt.validate_sheet_number_checked(
             None, pt.sheet_ids(tt), [], di, pt.sheet_position(tt), tt,
             strict=i in origin_pages)
+        num = (sheet_reads.get(i) or {}).get("printed") or num
         if num:
             own[i] = num
         else:

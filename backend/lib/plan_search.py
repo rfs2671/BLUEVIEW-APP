@@ -59,7 +59,7 @@ from lib import plan_schedule_marks as _psm
 from lib import plan_sources as _PS
 from lib import plan_tag_ends
 from lib.plan_records import TIER_ORDER, column_role, tier_rank
-from lib.plan_text import SHEET_ID_RE
+from lib.plan_text import SHEET_ID_RE, one_trade
 from lib.plan_dates import local_day
 
 # What a reader is entitled to see is a printed string. These are the fields a
@@ -1109,7 +1109,7 @@ def _sheet_shaped(text: str) -> str:
 
 def _sheet_base(sheet: str) -> str:
     """'A-201.01' and 'A-201' are the same drawing at different issues."""
-    s = (sheet or "").strip().upper()
+    s = one_trade((sheet or "").strip().upper())
     return s.split(".")[0] if s else ""
 
 

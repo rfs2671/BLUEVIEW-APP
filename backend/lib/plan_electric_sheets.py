@@ -22,6 +22,8 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from lib.plan_text import sheet_letters
+
 #: a number that begins with E is the electrical engineer's, or the architect's (existing, elevations, enlarged ..), but for these two: energy, existing
 _NOT_E = ("EN", "EX")
 _NAMES = {"ELECTRIC", "ELECTRICAL", "ELEC", "ELECT"}
@@ -48,7 +50,7 @@ _WIRE = re.compile(r"\b(?:POWER|ELEC(?:T|TRIC|TRICAL)?\.?) LINE\b")
 #: these stand on the drawings of other trades too: there they are none of electric
 _SHARED = re.compile(r"\bFEEDERS?\b|\b(?:ONE|SINGLE)[- ]+LINE\b|\bPANEL(?: BOARD)? SCHEDULES?\b")
 _BUILT_PANEL = re.compile(r"\b(?:ACCESS|WALL|METAL|GLASS|ACOUSTIC|ACOUSTICAL|PRECAST|CONCRETE|WOOD|CEILING|FACADE|CLADDING|STONE|GWB|CURTAIN|INFILL|SPANDREL|SHEAR) PANEL SCHEDULES?\b")
-_OTHER_TRADE = {"P", "PL", "SP", "FP", "M", "MH", "H", "S", "ST", "FA"}
+_OTHER_TRADE = {"P", "PL", "SP", "SD", "FP", "M", "MH", "H", "S", "ST", "FA"}
 #: headings that stand only on a sheet that shows power: words like PANEL, POWER or CIRCUIT stand in the notes of a lighting plan too
 _POWER_TEXT = re.compile(r"\bPANEL (?:BOARD )?SCHEDULE\b|\b(?:ELECTRIC(?:AL)?|POWER) RISER\b|\b(?:ONE|SINGLE)[- ]LINE DIAGRAM\b|\bFEEDER SCHEDULE\b|\bPOWER PLAN\b|\bELECTRIC(?:AL)? (?:LEGEND|SYMBOLS)\b")
 _ELECTRIC_TEXT = re.compile(r"\bELECTRIC(?:AL)? (?:RISER|PLAN|LEGEND|SYMBOLS)\b|\bPOWER (?:RISER|PLAN)\b")
@@ -76,15 +78,10 @@ def _words(title: str) -> List[str]:
     return [w for w in re.findall(r"[^\W_]+", title) if not re.fullmatch(r"\d+(?:ST|ND|RD|TH)?", w)]
 
 
-def _letters(number: str) -> str:
-    m = re.match(r"([A-Z]+)(?=[^A-Z]|$)", number)
-    return m.group(1) if m else ""
-
-
 def kind_of(page: dict) -> Optional[str]:
     """"power", "lighting", "maybe" or None: what one sheet shows of electric."""
     number, title, text = _flat(page.get("sheet_number")), _flat(page.get("sheet_title")), _flat(page.get("raw_text"))
-    pre, ws = _letters(number), _words(title)
+    pre, ws = sheet_letters(number), _words(title)
     has, all_of = set(ws), lambda known: all(w in known for w in ws)                                    # noqa: E731
     if not pre and str(page.get("discipline") or "").upper() == "EL":      # the number was not read, and the index says whose sheet it is
         pre = "E"
@@ -151,7 +148,7 @@ _KNOWN = {"AR", "ST", "PL", "ME", "SP", "FA", "EN", "EL"}
 
 def _nameless(row: dict) -> bool:
     """Whether nobody can say what sheet this page is: no title and no letter of its trade, and either no words or words of electric."""
-    if _flat(row.get("sheet_title")) or _letters(_flat(row.get("sheet_number"))) not in ("", "T", "G", "Z") or str(row.get("discipline") or "").upper() in _KNOWN:
+    if _flat(row.get("sheet_title")) or sheet_letters(_flat(row.get("sheet_number"))) not in ("", "T", "G", "Z") or str(row.get("discipline") or "").upper() in _KNOWN:
         return False
     text = _flat(row.get("raw_text"))
     return not text or bool(_ANY.search(text))

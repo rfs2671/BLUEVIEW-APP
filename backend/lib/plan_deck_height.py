@@ -68,6 +68,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_floor_to_floor as f2f
 from lib.plan_dates import local_day
+from lib.plan_text import one_trade
 
 COLLECTION = "plan_deck_height_answers"
 
@@ -590,7 +591,7 @@ def sheet_prefixes(sheets: Iterable[Any]) -> frozenset:
     """the letter prefixes of this set's own sheet numbers ("S", "A", "SOE"): only these make a "letters-number" a sheet or detail id"""
     out = set()
     for x in sheets or ():
-        m = re.match(r"\s*([A-Z]{1,3})\s*-?\s*\d", str(x or "").upper())
+        m = re.match(r"\s*([A-Z]{1,3})\s*-?\s*\d", one_trade(x).upper())
         if m:
             out.add(m.group(1))
     return frozenset(out)
@@ -2291,7 +2292,7 @@ def note_figures(u: Dict[str, Any], prefixes: Iterable[str] = ()) -> List[float]
 def _own_bubbles(text: str, sheet: str) -> str:
     """`text` without the drawing-mark numbers beside the note's OWN sheet number: 1-2 digits before it when they follow an
     inch mark, O.C., PSI or PLAN ('... PSI. 1 S-202'), and 1-2 digits after it at the very end of the note ('... S-401 3')."""
-    m = re.match(r"\s*([A-Z]{1,3})\s?-?\s?(\d+)(\.\d+)?", sheet.upper())
+    m = re.match(r"\s*([A-Z]{1,3})\s?-?\s?(\d+)(\.\d+)?", one_trade(sheet).upper())
     if not m:
         return text
     own = rf"(?<![A-Z]){m.group(1)}\s?-?\s?{m.group(2)}(?:{re.escape(m.group(3) or '.00')})?(?![\d]|\.\d)"
@@ -2350,7 +2351,7 @@ def _was_read(q: Dict[str, Any], u: Dict[str, Any]) -> bool:
     figures = note_figures(u, prefixes)
     said = [s for _f, s in used]
     words = str(u.get("full") or u.get("quote") or "")
-    own = re.match(r"([A-Z]+)-?(\d+)", norm_text(u.get("sheet")))
+    own = re.match(r"([A-Z]+)-?(\d+)", one_trade(norm_text(u.get("sheet"))))
     if own:                                                  # its own callout after the figure ('8" 1 S-202.00')
         words = re.sub(r'(?<=["\u201d\u2033]) ?\d{1,2} +(?=' + own.group(1) + r"\s?-?\s?" + own.group(2) + r"(?!\d))", " ", words, flags=re.I)
     return (bool(used) and len(figures) <= len(used) and all(any(_eq(v, s) for s in said) for v in figures)

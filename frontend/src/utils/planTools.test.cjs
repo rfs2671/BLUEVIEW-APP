@@ -1113,5 +1113,11 @@ ok(empty.tone !== 'ready' && !/none found/i.test(empty.badge) && !empty.canOpen,
   ok(/useFollow\(modelPart, !!making && making !== 'failed', lookAtModel\)/.test(PAGE) && /useNewest\(newest, preparing\)/.test(PAGE), 'the page asks by itself until the new building is there');
 }
 
+// ── a sheet of two trades, "SP/SD-104.00", is taken out whole ──────────────
+for (const n of ['SD-104.00', 'SP/SD-104.00']) {
+  ok(M.placeWords({ level: '2nd floor', where: `near the stair, sheet ${n}` }) === 'near the stair' && M.placeWords({ where: `near the stair, ${n}` }) === 'near the stair', `the place without ${n}`);
+  ok(M.meetsLine({ a: `${n} sprinkler pipe`, b: 'S-101.00 SW 1 (shear wall)' }) === 'A sprinkler pipe meets shear wall SW 1', `what meets, without ${n}`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

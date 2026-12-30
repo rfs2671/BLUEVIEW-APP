@@ -24,6 +24,7 @@ from lib import plan_count_questions as _pcq
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
+from lib.plan_text import SHEET_LEAD
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
 SET_ORDER = ("latest", "filed")
@@ -462,7 +463,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     if m:
         return f"{m.group(1)}: in the {m.group(2).lower()}, but its mark is written another way than the others there, so it is not counted"
     if raw.startswith("sheets that could carry these symbols could not be read") and trade != "Doors & windows":
-        sheets = list(dict.fromkeys(re.findall(r"(?:^|: |, )([A-Z]{1,3}-\d{3})\.\d+", raw)))
+        sheets = list(dict.fromkeys(re.findall(r"(?:^|: |, )(" + SHEET_LEAD + r"[A-Z]{1,3}-\d{3})\.\d+", raw)))
         if sheets:
             kind = {"M": "mechanical ", "P": "plumbing ", "E": "electrical "}.get(sheets[0][0], "") if len({x[0] for x in sheets}) == 1 else ""
             nums = [int(x.split("-")[1]) for x in sheets]
@@ -798,7 +799,7 @@ AREA_PRINTED_KINDS = ("twice", "plan", "table")
 AREA_GROUPS = ("Apartment rooms", "Corridors", "Stairs", "Lobbies and shared rooms",
                "Mechanical, refuse and storage rooms", "Roof", "Other rooms")
 AREA_AS_PRINTED = "area as printed on the drawing (not measured)"
-_SHEET_RX = re.compile(r"[A-Z]{1,3}-\d{3}(?:\.\d+)?")
+_SHEET_RX = re.compile(SHEET_LEAD + r"[A-Z]{1,3}-\d{3}(?:\.\d+)?")
 _AREA_RULES = (
     ("Stairs", re.compile(r"\bstairs?\b|\bstairwell|\bstr\b", re.I)),
     ("Corridors", re.compile(r"corridor|\bhall(way)?\b|vestibule", re.I)),

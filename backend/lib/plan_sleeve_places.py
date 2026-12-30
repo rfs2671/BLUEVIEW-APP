@@ -47,6 +47,7 @@ from lib import plan_sleeve_tails as T
 from lib import plan_sleeve_titles as N
 from lib.plan_lineup import scale_of
 from lib.plan_stacks import BELOW_SLAB, to_arch
+from lib.plan_text import sheet_letters
 
 logger = logging.getLogger(__name__)
 
@@ -1724,8 +1725,7 @@ def other_sheets(pages: Sequence[dict]) -> Dict[str, Any]:
     """{"floors": {floor: [{sheet_number, title, trade}]}, "diagrams": [sheet], "fire_diagrams": [sheet]}: the plans of the other trades, floor by floor, the
     plumbing riser diagrams, and those of the sprinklers and standpipes. The drawing names them, and says of the riser diagrams which were read."""
     def prefix(p):
-        m = re.match(r"[A-Z]+", str(p.get("sheet_number") or "").upper())
-        return m.group(0) if m else ""
+        return sheet_letters(p.get("sheet_number"))
     sprinkler = any(prefix(p) == "SD" and (str(p.get("discipline") or "").upper() == "SP" or re.search(_TRADE_TITLE[0][1], str(p.get("sheet_title") or "").upper())) for p in pages)
     floors: Dict[str, List[dict]] = defaultdict(list)
     diagrams: List[str] = []

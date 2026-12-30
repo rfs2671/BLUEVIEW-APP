@@ -35,6 +35,7 @@ from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_titles as N
 from lib.plan_lineup import scale_of
 from lib.plan_stacks import to_arch
+from lib.plan_text import sheet_letters
 
 MECHANICAL, SPRINKLER = "mechanical", "sprinkler"
 #: what a printed size and the drawn outline may differ by and still be one (real inches)
@@ -66,8 +67,7 @@ def trade_sheets(pages: Sequence[dict]) -> List[Dict[str, Any]]:
     """The mechanical and sprinkler sheets that are, or may be, the plan of a floor: [{page_id, sheet, title, trade, floors, ref}]. `floors` is [] for a sheet
     without a title: what it is, the sheet itself must say."""
     def prefix(p):
-        m = re.match(r"[A-Z]+", str(p.get("sheet_number") or "").upper())
-        return m.group(0) if m else ""
+        return sheet_letters(p.get("sheet_number"))
     sprinkler = any(prefix(p) == "SD" and (str(p.get("discipline") or "").upper() == "SP" or re.search(P._TRADE_TITLE[0][1], str(p.get("sheet_title") or "").upper())) for p in pages)
     out = []
     for p in pages:

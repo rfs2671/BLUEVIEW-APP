@@ -21,13 +21,14 @@ from lib import plan_door_ledger as pdl
 from lib import plan_door_sizes as pds
 from lib import plan_openings as popen
 from lib import plan_tag_symbols as pts
+from lib.plan_text import SHEET_LEAD
 
 #: the same text drawn twice (its fill and its stroke) stands within this (points)
 ONE_PRINT_PT = 3.0
 #: a word goes on from the one before it when the gap is no more than this part of its height, and both are as tall
 WORD_GAP, AS_TALL = 0.75, 0.15
 #: a drawing's number, printed under a detail's in one bubble: A-501, A301.00
-_SHEET_NO = re.compile(r"^[A-Z]{1,3}-?\d{3}(?:\.\d+)?$")
+_SHEET_NO = re.compile("^" + SHEET_LEAD + r"[A-Z]{1,3}-?\d{3}(?:\.\d+)?$")
 #: a door tag with its hardware set and its size is no larger than this (points)
 TAG_FRAME_PT = 72.0
 #: a grid line: this many pieces, no gap wider than this (points), this long (inches), starting this near its bubble (points)
