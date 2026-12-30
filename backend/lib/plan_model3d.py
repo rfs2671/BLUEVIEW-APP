@@ -1916,7 +1916,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
     res.update({"status": "ready", "reason": None, "elements": manifest, "counts": dict(counts),
                 "refused": refused.grouped(), "refused_detail": refused.items,
                 "level_coverage": level_coverage(lv, manifest, refused.items, list(regs.values())),
-                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + parts_only + people_no + lost_risers
+                "not_drawn": not_drawn(counts, wall_rows, structure_rows, stack_rows) + no_stairs(counts, stair_rs, floors_drawn) + parts_only + people_no + lost_risers
                 + LINES.not_drawn([i for i in refused.items if i["kind"] not in ("duct_riser", "sprinkler_riser") or i["level"] not in slabs] + no_lines, outs, line_rows, _on_floors, "" if passing else (risers_why or {}).get(track, ""), floors_drawn)
                 + LINES.riser_gaps(passing, outs, floors_drawn, _on_floors, levels=lv["levels"], known=known),
                 "systems": LINES.totals(outs, plain), "run_feet": run_feet, "drops": LINES.drops(runs, elements, lv["levels"], slab_over), "no_room_to_fall": no_room, "ceiling": ceiling, "passes_through": passes, "not_crossed": not_crossed,
@@ -1967,7 +1967,9 @@ def position_sentences(regs: Iterable[dict]) -> List[str]:
         if not r.get("usable") or r.get("is_base") or r.get("alone"):
             continue
         if r.get("position_not_proven"):
-            out.append(f"{r.get('sheet_number')} is set over {r.get('base_sheet')} by its own linework only: nothing else on the two "
+            out.append(f"{r.get('sheet_number')} is set over {r['through']}, and that one over {r.get('base_sheet')} by its own linework only: nothing proves "
+                       "that position, so do not measure between these floors and the ones under them in this model." if r.get("through") else
+                       f"{r.get('sheet_number')} is set over {r.get('base_sheet')} by its own linework only: nothing else on the two "
                        "sheets proves that position, so do not measure between these floors in this model.")
         elif int(r.get("model_version") or 0) < PROOF_VERSION:
             out.append(f"{r.get('sheet_number')} was set over {r.get('base_sheet')} before that position was proven by a second "
@@ -2020,6 +2022,14 @@ def not_drawn(counts: Dict[str, int], wall_rows: Sequence[dict], structure_rows:
                     "why": "none of them could be placed on the floor plans" if stack_rows
                     else "we have no plumbing drawing in this set"})
     return out
+
+
+def no_stairs(counts: Dict[str, int], stair_rows: Sequence[dict], floors: Sequence[str]) -> List[Dict[str, str]]:
+    """What is said of a building of several floors that has no stair in the model."""
+    if "stair" in counts or len(floors) < 2:
+        return []
+    return [{"kind": "stair", "kinds": ["stair"], "what": "Stairs", "levels": [], "why": "stairs were found on the plans, and none could be proven to go from one floor to the next" if any(
+        (r.get("payload") or {}).get("kind") == "stair" for r in stair_rows) else "no stair was read on these plans"}]
 
 
 def level_coverage(lv: Dict[str, Any], elements: Sequence[dict], refused_items: Sequence[dict],
@@ -2539,6 +2549,25 @@ def _through_a_floor(r: dict, page: dict, held: Sequence[Tuple[dict, dict]], lay
     return dict(got, dx=dx, dy=dy, through=floor.get("sheet_number"))
 
 
+#: what plan_align.not_proven goes by
+PROOFS = ("independently_confirmed", "confirmation", "wall_check", "proven_by", "frame_only")
+
+
+def _on_a_drawn_floor(r: dict, page: dict, drawn: Sequence[Tuple[dict, dict]], lay: Callable[[dict, dict], dict]) -> dict:
+    """The registration of a floor whose place on the base plan cannot be told, over the nearest floor that is drawn: proven on that one, it goes where that one
+    goes. That one stands on the base plan by its linework alone, and so does this one: it is said of both (`position_not_proven`)."""
+    from lib.plan_align import not_proven
+    if r.get("turned") or not drawn:
+        return r
+    floor, on_base = drawn[-1]
+    got = lay(floor, page)
+    if not (got.get("usable") and got.get("independently_confirmed") is True) or got.get("turned") or on_base.get("turned"):
+        return r
+    stands = {k: v for k, v in got.items() if k not in PROOFS}               # (its proof is of its place on that floor, not on the base plan)
+    return dict(stands, dx=on_base["dx"] + got["dx"], dy=on_base["dy"] + got["dy"], through=floor.get("sheet_number"),
+                **{k: on_base[k] for k in PROOFS if k in on_base}) if not_proven(on_base) else r
+
+
 def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
                       project_id: str, company_id: Optional[str]) -> List[dict]:
     """THE PASS STEP: for each track, load each level's architectural plan
@@ -2597,6 +2626,7 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
                             project_id=project_id, company_id=company_id))
         lay = lambda a, b: AL.checked_shift(sheet_of(a), sheet_of(b), census=PS.register_offset, keep_arch=True, floors=True, picture=True)  # noqa: E731
         held: List[Tuple[dict, dict]] = []                      # the floors proven on the base plan itself, lowest first
+        drawn: List[Tuple[dict, dict]] = []                     # and those set over it by their linework only
         for p in pgs[1:]:
             try:
                 r = lay(base, p)                                # the base is read once
@@ -2604,6 +2634,10 @@ def registration_rows(rows: Sequence[dict], open_page: Callable[[dict], Any], *,
                     held.append((p, r))
                 elif not r.get("usable"):
                     r = _through_a_floor(r, p, held, lay, AL._lazy(sheet_of(p)["pt_per_in"]))
+                    if not r.get("usable") and not held:
+                        r = _on_a_drawn_floor(r, p, drawn, lay)
+                if r.get("usable") and r.get("independently_confirmed") is not True:
+                    drawn.append((p, r))
             except Exception as e:                  # one plan never sinks the step
                 out.append(_reg_row(t, p, base, False, refused=sheet_failed([], p, "level", e),
                                     project_id=project_id, company_id=company_id))
