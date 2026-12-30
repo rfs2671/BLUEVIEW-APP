@@ -127,7 +127,7 @@ class Plans:
                     return {"why": f"the architect's sheet of this floor: {why}"}
                 if drawn:
                     mine = [q for q in drawn if set(floors) <= set(q.floors)]
-                    mine = [q for q in mine if work_of(q.title) is None] or [q for q in mine if work_of(q.title) == "existing"]
+                    mine = next(filter(None, ([q for q in mine if work_of(q.title) == k] for k in (None, "mixed", "existing"))), [])
                     if len(mine) != 1:
                         return {"why": "the architect's sheet draws several plans, and not one of them alone is titled for this floor"}
                     box, others, title = mine[0].box, mine[0].others, mine[0].title
@@ -206,9 +206,13 @@ def _read(pg: Any, ink: Any, row: Dict[str, Any], marks: Sequence[dict], plans: 
 
 def _two_kinds(pg: Any) -> bool:
     """Whether the sheet prints a plan's title of the new work and one that is not (an alternate, the existing building, a demolition plan): of one floor, it
-    may be."""
+    may be. Or, each over its scale, the title of a floor's plan and one of the same floor that says something else as well."""
     from lib import plan_run_lines as RL, plan_sheet_pieces as PC
-    return len({RL.work_of(t.text) is None for t in PC._printed(pg) if t.floors}) > 1
+    said = [t for t in PC._printed(pg) if t.floors]
+    if len({RL.work_of(t.text) is None for t in said}) > 1:
+        return True
+    sure = [(set(t.floors), RL.proven(t.text)) for t in said if t.scaled]
+    return any(a & b for a, x in sure if x for b, y in sure if not y)
 
 
 def _plan(title, floors, box, why=None) -> Dict[str, Any]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import sys
 import threading
 import time
@@ -299,7 +300,7 @@ def test_such_a_plan_on_a_sheet_of_its_own(monkeypatch, title, words):
 def test_two_alternates_and_no_plan_of_the_new_work_are_neither_of_them_drawn(monkeypatch):
     refs = [REFS[0]] + [ref(f"M-10{i}", f"FIRST FLOOR HVAC PLAN - OPTION {c}", "ME") for i, c in ((1, "A"), (2, "B"))]
     _s, rows = read({"A-101": arch("1"), "M-101": one_plan("1ST FLOOR HVAC PLAN - OPTION A"), "M-102": one_plan("1ST FLOOR HVAC PLAN - OPTION B", y=40)}, refs, page_of={"1": "A-101"}, monkeypatch=monkeypatch)
-    assert len(rows) == 2 and all(not r["lines"] and "nothing says which will be built" in r["why_none"] for r in rows)
+    assert len(rows) == 2 and all(not r["lines"] and "2 plans show this floor (M-10" in r["why_none"] and "cannot tell which one counts" in r["why_none"] for r in rows)
 
 
 def sheet_rows(lines, floors, here=lambda _p: True, title="HVAC", **more):
@@ -320,6 +321,160 @@ def test_an_alternate_typical_plan_is_drawn_on_the_floors_that_have_no_other():
     rows = sheet_rows(lines, ["3", "4"], title="ALTERNATE 3RD & 4TH FLOOR HVAC PLAN", sheets=[more], runs={"n": run})
     got = sorted((r["sheet"], r["levels"], len(r["lines"])) for r in rows)
     assert got == [("M-5", ["FLOOR_3"], 1), ("M-5", ["FLOOR_4"], 0), ("M-6", ["FLOOR_4"], 1)]
+
+
+# ── titles: a word nobody knows leads to a sentence, never to a second plan over the first, and never to a reason that is not true ──
+
+DEMO = "it is a demolition plan"
+
+
+def titled(*titles, trade="mechanical", floors=("1",), on_one_sheet=None):
+    """The rows of one plan for each title, every one with a duct of its own; `on_one_sheet`: the title of the sheet they all are on."""
+    reg = {"a1": {"usable": True, "rms_in": 0.2, "scale": 1.0, "dx": 0.0, "dy": 0.0}}
+    run = lambda i: {"lines": [duct((90 * i, 0), (90 * i, 50))], "heads": [], "unread": [], "orders": [], "why": None, "failed": False}                       # noqa: E731
+    sheet = lambda i, t: {"page_id": f"m{i}", "sheet": f"M-{i}", "title": t, "trade": trade, "floors": list(floors), "why_not": None, "file_name": "m.pdf", "regs": reg}       # noqa: E731
+    if on_one_sheet is None:
+        sheets, runs = [sheet(i, t) for i, t in enumerate(titles, 1)], {f"m{i}": run(i) for i in range(1, len(titles) + 1)}
+    else:
+        sheets = [sheet(1, on_one_sheet)]
+        runs = {"m1": {"plans": [{"title": t, "floors": list(floors), "box": (0, 0, 9, 9), "regs": reg, "page_of": {f: "a1" for f in floors}, "scales": {"a1": 1.5}, "view": {}, "arch_titles": {}, "why_not": None,
+                                  "run": run(i), "failed": False} for i, t in enumerate(titles, 1)]}}
+    return RL.rows("filed", sheets, runs, {f: "a1" for f in floors}, {"a1": 1.5}, lambda _s, _a: lambda _p: True)
+
+
+@pytest.mark.parametrize("title", ["FIRST FLOOR SMOKE REMOVAL PLAN", "1ST FLOOR SMOKE & HEAT REMOVAL PLAN", "1ST FLOOR ALTERATION HVAC PLAN", "MECHANICAL PLAN OF THE 1ST FLOOR (NEW WORK)"])
+def test_new_work_is_drawn_without_a_word(title):
+    row, = titled(title)
+    assert row["lines"] and not row.get("work_said") and not row["why_none"]
+
+
+@pytest.mark.parametrize("title", ["FIRST FLOOR HVAC DEMOLITION AND NEW WORK PLAN", "1ST FLOOR HVAC DEMO & CONSTRUCTION PLAN", "1ST FLOOR HVAC PLAN (EXISTING DUCT TO BE REMOVED SHOWN DASHED)", "PROPOSED 1ST FLOOR HVAC PLAN AND REMOVALS"])
+def test_a_plan_of_new_work_and_of_what_is_taken_out_is_drawn_and_says_so(title):
+    row, = titled(title)
+    assert row["lines"] and "taken out" in row["work_said"] and "M-1" in row["work_said"]
+
+
+@pytest.mark.parametrize("title", ["1ST FLOOR HVAC DEMOLITION PLAN", "1ST FLOOR HVAC REMOVALS PLAN", "DEMO PLAN - 1ST FLOOR", "1ST FLOOR AIR CONDITIONING REMOVALS PLAN", "1ST FLOOR HVAC DEMOLITION PLAN (SEE M-102 FOR NEW WORK)",
+                                   "EXISTING & DEMOLITION PLAN 1ST FLOOR", "1ST FLOOR HVAC DEMOLITION PLAN - NOT FOR CONSTRUCTION"])
+def test_a_plan_of_demolition_alone_is_never_drawn(title):
+    row, = titled(title)
+    assert not row["lines"] and DEMO in row["why_none"]
+
+
+def test_a_title_of_demolition_with_a_word_nobody_knows_is_not_drawn_and_claims_nothing():
+    row, = titled("1ST FLOOR REMOVAL AND REPLACEMENT PLAN")
+    assert not row["lines"] and DEMO not in row["why_none"] and "cannot tell" in row["why_none"]
+
+
+def test_a_plans_own_title_decides_on_a_sheet_of_demolition_and_new_work():
+    rows = titled("1ST FLOOR HVAC PLAN", on_one_sheet="FIRST FLOOR DEMOLITION AND NEW HVAC PLANS")
+    assert rows[0]["lines"] and "taken out" in rows[0]["work_said"]
+    new, demo = titled("1ST FLOOR HVAC PLAN", "1ST FLOOR DEMOLITION PLAN", on_one_sheet="FIRST FLOOR DEMOLITION AND NEW HVAC PLANS")
+    assert new["lines"] and not new.get("work_said") and not demo["lines"] and DEMO in demo["why_none"]
+
+
+OTHER = ["FIRST FLOOR ALT HVAC PLAN", "FIRST FLOOR HVAC PLAN - ALT. 1", "FIRST FLOOR HVAC PLAN - SUPERSEDED", "FIRST FLOOR HVAC PLAN - NOT IN CONTRACT", "FIRST FLOOR HVAC PLAN - BASE BID", "1ST FLOOR HVAC PLAN REV. 2",
+         "1ST FLOOR HVAC PLAN - VOID", "1ST FLOOR HVAC PLAN - PHASE 2", "1ST FLOOR HVAC PLAN - AFTER DEMOLITION", "1ST FLOOR HVAC PLAN: ZQXV"]
+
+
+@pytest.mark.parametrize("title", OTHER)
+@pytest.mark.parametrize("sheet", [None, "FIRST FLOOR HVAC PLANS"])
+def test_the_plan_whose_title_says_something_else_gives_way_and_the_reason_quotes_it(title, sheet):
+    for pair in ((title, "FIRST FLOOR HVAC PLAN"), ("FIRST FLOOR HVAC PLAN", title)):
+        rows = titled(*pair, on_one_sheet=sheet)
+        plain, other = sorted(rows, key=lambda r: title in (r.get("plan_title"), r["sheet_title"]))
+        assert plain["lines"] and not plain.get("work_said") and not other["lines"]
+        assert "also says" in other["why_none"] and "is the plan of this floor" in other["why_none"] and "alternate" not in other["why_none"] and DEMO not in other["why_none"]
+
+
+@pytest.mark.parametrize("pair", [("1ST FLOOR HVAC PLAN", "FIRST FLOOR MECHANICAL PLAN"), ("1ST FLOOR HVAC PLAN - BID SET", "1ST FLOOR HVAC PLAN - SUPERSEDED"), ("1ST FLOOR HVAC PLAN", "1ST FLOOR HVAC AND PIPING PLAN"),
+                                  ("1ST FLOOR HVAC PLAN - EAST", "1ST FLOOR MECHANICAL PLAN - EAST"), ("EXISTING 1ST FLOOR HVAC PLAN", "1ST FLOOR HVAC PLAN VOID")])
+def test_of_two_plans_nothing_tells_apart_neither_is_drawn(pair):
+    rows = titled(*pair)
+    assert len(rows) == 2 and all(not r["lines"] and "2 plans show this floor" in r["why_none"] and "cannot tell which one counts" in r["why_none"] for r in rows)
+
+
+@pytest.mark.parametrize("pair", [("1ST FLOOR HVAC PLAN - EAST", "1ST FLOOR HVAC PLAN - WEST"), ("1ST FLOOR HVAC PLAN - PART 1", "1ST FLOOR HVAC PLAN - PART 2"), ("1ST FLOOR HVAC PLAN - AREA A", "1ST FLOOR HVAC PLAN - AREA B"),
+                                  ("1ST FLOOR HVAC PLAN 1 OF 2", "1ST FLOOR HVAC PLAN 2 OF 2"), ("NORTH WING 1ST FLOOR HVAC PLAN", "EAST WING 1ST FLOOR HVAC PLAN"),
+                                  ("1ST FLOOR HVAC PLAN - DUCTS", "1ST FLOOR HVAC PLAN - PIPING"), ("1ST FLOOR HVAC PLAN", "1ST FLOOR HVAC PIPING PLAN")])
+def test_two_parts_of_a_floor_and_its_ducts_and_pipes_are_both_drawn(pair):
+    assert [(len(r["lines"]), r.get("work_said")) for r in titled(*pair)] == [(1, None)] * 2
+
+
+def test_the_smoke_removal_stands_beside_the_plan_of_the_floor_and_both_say_it():
+    rows = titled("1ST FLOOR HVAC PLAN", "1ST FLOOR SMOKE REMOVAL PLAN")
+    assert all(r["lines"] and "shows this floor too" in r["work_said"] for r in rows)
+
+
+def test_a_part_gives_way_to_the_plan_of_the_whole_floor():
+    whole, part = titled("1ST FLOOR HVAC PLAN", "1ST FLOOR HVAC PLAN - EAST")
+    assert whole["lines"] and not part["lines"] and "a part of the floor" in part["why_none"]
+
+
+def test_a_second_plan_nothing_could_be_drawn_from_is_said_on_the_lines_of_the_first():
+    reg = {"usable": True, "rms_in": 0.2, "scale": 1.0, "dx": 0.0, "dy": 0.0}
+    sh = lambda i, **k: dict({"page_id": f"m{i}", "sheet": f"M-{i}", "title": "1ST FLOOR HVAC PLAN", "trade": "mechanical", "floors": ["1"], "why_not": None, "file_name": "m.pdf", "regs": {"a1": reg}}, **k)       # noqa: E731
+    run = {"lines": [duct((90, 0), (90, 50))], "heads": [], "unread": [], "orders": [], "why": None, "failed": False}
+    a, b = RL.rows("filed", [sh(1), sh(2, regs={"a1": {"usable": False, "refused": "turned"}})], {"m1": run, "m2": run}, {"1": "a1"}, {"a1": 1.5}, lambda _s, _a: lambda _p: True)
+    assert a["lines"] and "M-2 is titled for this floor too" in a["work_said"] and not b["lines"] and b["why_none"] == "turned"
+
+
+# the fuzzer: any order, any extra word, any punctuation, plurals and abbreviations
+
+FLOOR_ = ["1ST FLOOR", "FIRST FLOOR", "1ST FL.", "FIRST FLR", "1ST FLOORS", "FLOOR 1", "LEVEL 1"]
+TRADE_ = ["HVAC", "MECHANICAL", "MECH.", "HVAC", "A/C", "HEATING & COOLING", "DUCTWORK", ""]
+PLAN_ = ["PLAN", "PLANS", "PLN", "LAYOUT", "PLAN"]
+NEW_ = ["NEW WORK", "PROPOSED", "NEW", "CONSTRUCTION", "NEW HVAC"]
+GONE_ = ["DEMOLITION", "DEMO", "REMOVALS", "REMOVAL", "DEMO.", "DUCTS TO BE REMOVED", "DEMOLISHED WORK DASHED", "REMOVE EXISTING"]
+OTHER_ = ["ALT", "ALT.", "ALT-1", "ALT. 2", "ALTERNATE", "ALTERNATE NO. 1", "ADD-ALTERNATE", "OPTION B", "SUPERSEDED", "VOID", "NOT IN CONTRACT", "N.I.C.", "BASE BID", "REV 3", "PHASE 1", "PHASE II", "PRIOR", "TEMPORARY", "EXISTING",
+          "AS-BUILT", "RECORD", "NOT FOR CONSTRUCTION", "FOR REFERENCE ONLY", "TENANT", "2", "\u25a1", "SCHEME A", "BULLETIN #4", "ALTERED", "REFLECTED CEILING", "TOWER", "COORDINATION", "ISSUED 3/4", "SMOKE EVACUATION", "AFTER DEMOLITION",
+          "SEE M-9 FOR NEW WORK", "ABANDONED"]
+FINE_ = ["ALTERATION", "TYPICAL", "SYSTEM", "OVERALL"]
+
+
+def mixed_up(rng, extra, whole=True):
+    """A title of the 1st floor with these words somewhere in it. `whole`: a phrase stays one, else the words themselves are shuffled."""
+    parts = [p for p in [rng.choice(FLOOR_), rng.choice(TRADE_), rng.choice(PLAN_), *extra] if p]
+    if whole:
+        rng.shuffle(parts)
+    else:
+        words = [w for p in parts[1:] for w in p.split()]
+        rng.shuffle(words)
+        parts = words[:len(words) // 2] + [parts[0]] + words[len(words) // 2:]
+    t = parts[0]
+    for p in parts[1:]:
+        t += rng.choice([" ", " ", " - ", ", ", ": ", " / ", " & ", " AND ", "-", "\u2013"]) + p if rng.random() < 0.85 else f" ({p})"
+    return rng.choice([str, str, str.title, str.lower])(t)
+
+
+@pytest.mark.parametrize("sheet", [None, "MECHANICAL PLANS"])
+def test_fuzz_no_second_plan_in_silence_and_no_false_reason(sheet):
+    rng = random.Random(20261230)
+    letters = "ABCDEFGHIKLMNOPRSTUVWXYZ"
+    for n in range(4000):
+        junk = lambda: "".join(rng.choice(letters) for _ in range(rng.randint(4, 9)))                            # noqa: E731
+        kinds = []
+        titles = []
+        for _i in range(rng.choice([1, 2, 2, 2, 3])):
+            k = {w for w in ("new", "gone", "other", "fine", "junk") if rng.random() < 0.3}
+            extra = [x for w, some in (("new", NEW_), ("gone", GONE_), ("other", OTHER_), ("fine", FINE_)) if w in k for x in [rng.choice(some)]] + ([junk()] if "junk" in k else [])
+            kinds.append((k, extra))
+            titles.append(mixed_up(rng, extra, rng.random() < 0.7))
+        rows = titled(*titles, on_one_sheet=sheet)
+        assert len(rows) == len(titles), titles
+        drawn = [r for r in rows if r["lines"]]
+        assert len(drawn) <= 1 or any(r.get("work_said") and "this floor too" in r["work_said"] for r in drawn), (titles, [r["sheet"] for r in drawn])
+        for r, (k, extra), t in zip(rows, kinds, titles):
+            assert r["lines"] or r["why_none"], t
+            why = re.sub(r'\("[^"]*"\)', "", r["why_none"] or "")                      # a reason may quote another plan's title
+            if DEMO in why:
+                assert "gone" in k and not {"new", "junk"} & k, t
+            if k <= {"gone"} and set(extra) & {"DEMOLITION", "DEMO", "REMOVALS", "DEMO."}:
+                assert not r["lines"], t
+            assert "alternate" not in why or re.search(r"ALTERNATE|OPTION|SCHEME|ALT", t.upper()), t
+        plain = [r for r, (k, _e) in zip(rows, kinds) if k <= {"fine"}]
+        if len(plain) == 1 and all(k & {"other", "junk", "gone"} for k, _e in kinds if not k <= {"fine"}):
+            assert plain[0]["lines"], titles                   # the one plan titled as nothing else is there
 
 
 def test_the_lines_of_such_a_plan_say_it_in_the_model():
