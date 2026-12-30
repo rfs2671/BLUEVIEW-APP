@@ -410,10 +410,9 @@ def add(docs: Sequence[dict], held: Dict[str, Any], walls: Any = None) -> List[d
     for d in docs:
         pid = str((d.get("frame") or {}).get("a_page_id") or "")
         s = of_floor(d, (held.get("shafts") or {}).get(pid), (walls or {}).get(pid))
-        if d["frame"].get("ppi") and pid:
-            yes, no = held_words(s)
-            c = d.get("checked") or {"framing": False, "text": "NOT CHECKED against columns, walls, beams or stairs", "not_held": []}
-            d = dict(d, checked=dict(c, not_held=[*(c.get("not_held") or ()), *no], shafts=yes))
+        yes, no = held_words(s) if d["frame"].get("ppi") and pid else (None, ["elevator shafts, stairs, openings in the slab and the edge of the slab: this floor has no plan whose scale is known"])
+        c = d.get("checked") or {"framing": False, "text": "NOT CHECKED against columns, walls, beams or stairs", "not_held": []}
+        d = dict(d, checked=dict(c, not_held=[*(c.get("not_held") or ()), *no], shafts=yes))
         d = dict(d, shafts=s)
         out.append(E.decided(d) if any(holds(h, d) for h in E.holes(d)) else d)
     return out
