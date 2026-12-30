@@ -1095,7 +1095,9 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
 
     `printed` is the number proven to be this sheet's own
     (plan_text.own_numbers). It is the page's number, whatever else the edge
-    strip or the model says, and the model reads the strip it stands in.
+    strip says, and the model reads the strip it stands in; but where the model
+    reads another number that the page prints, the page is numbered as without
+    `printed`. Whenever the model reads another number, that is not sure.
 
     Same return shape as extract_page, so the writer and the harness treat the
     two paths alike."""
@@ -1140,6 +1142,7 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
     await _title_call()
 
     proof_box: Dict[str, Any] = {"proof": None}
+    place: Dict[str, Any] = {"position": position}
 
     def _read_title_block():
         """Everything downstream of the title block's answer, so the retry
@@ -1147,8 +1150,17 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
         number, flag = pt.validate_sheet_number_checked(
             tb.get("sheet_number"), title_ids, page_ids, drawing_index, position,
             title_text, strict=bool(layout.get("origin")))
-        proof_box["proof"] = None
-        if printed:
+        proof_box["proof"], place["position"] = None, position
+        another = pt.another_is_read(tb.get("sheet_number"), printed, layout.get("text") or "") if printed else None
+        if another is not None:
+            flags["title_block"].append("sheet_number_not_sure")
+        if another:
+            strip = pt.title_region(layout)
+            place["position"] = pt.sheet_position(strip)
+            number, flag = pt.validate_sheet_number_checked(
+                tb.get("sheet_number"), pt.sheet_ids(strip), page_ids, drawing_index, place["position"],
+                strip, strict=bool(layout.get("origin")))
+        elif printed:
             if printed != number:
                 flag = "sheet_number_from_its_own_title_block"
             if flag and flag != "sheet_number_ambiguous":       # one of several, and proven to be the sheet's
@@ -1188,7 +1200,7 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
     fields["sheet_number"] = sheet_number
     if proof_box["proof"]:
         fields["sheet_number_proof"] = proof_box["proof"]
-    fields["sheet_position"] = list(position) if position else None
+    fields["sheet_position"] = list(place["position"]) if place["position"] else None
     fields["notes_source"] = "text" if fields.get("notes") else None
 
     calls = 1
@@ -1282,6 +1294,7 @@ async def extract_vector_page(*, image_b64: str, layout: Dict[str, Any], vlm_cal
         sheet_number = _read_title_block()
         fields["sheet_number"] = sheet_number
         fields.pop("sheet_number_proof", None)
+        fields["sheet_position"] = list(place["position"]) if place["position"] else None
         if proof_box["proof"]:
             fields["sheet_number_proof"] = proof_box["proof"]
         if tb.get("sheet_title"):
