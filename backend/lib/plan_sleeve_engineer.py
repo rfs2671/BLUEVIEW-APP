@@ -1,7 +1,7 @@
 """ONE LIST FOR THE ENGINEER: every hole of a floor held against the frame and against every other hole, whatever trade it is for.
 
-The pipes' sleeves (1, 2 ..), the outlets of fixtures (F-1 ..) and the holes of ducts and risers (D-1 ..) are laid out on one deck, so they are checked
-together and what must be decided stands in one list with one run of numbers. A row's "trouble" is the lines of that list it stands in.
+The pipes' sleeves (1, 2 ..), the outlets of fixtures (F-1 ..), the holes of ducts and risers (D-1 ..) and those a person placed (E-1 ..: lib.plan_sleeve_added)
+are laid out on one deck, so they are checked together and what must be decided stands in one list with one run of numbers. A row's "trouble" is the lines of that list it stands in.
 
     decided(doc) -> the document with "trouble" (the list) and each row's own line numbers, made anew each time
 
@@ -23,7 +23,7 @@ _RANK = {"column": 0, "beam": 1, "wall": 2, "post": 3, "hold-down": 3, "stair": 
 
 
 def order(no: Any) -> Tuple[int, str, int]:
-    """1, 2, 10, then D-1, D-2, D-10, then F-1: the order of the numbers of a floor."""
+    """1, 2, 10, then D-1, D-2, D-10, then E-1, then F-1: the order of the numbers of a floor."""
     m = re.fullmatch(r"([A-Z]+)-(\d+)", str(no))
     return (1, m.group(1), int(m.group(2))) if m else (0, "", int(no))
 
@@ -46,12 +46,17 @@ def _and(parts: Sequence[str]) -> str:
 def names(nos: Sequence[Any]) -> str:
     """Sleeves 1 to 3 and 7, outlet F-2 and hole D-1."""
     out = []
-    for mark, one in (("", "sleeve"), ("F-", "outlet"), ("D-", "hole")):
+    for mark, one in (("", "sleeve"), ("F-", "outlet"), ("D-", "hole"), *((t.mark, t.one) for t in _added().values())):
         mine = [n for n in nos if (str(n).startswith(mark) if mark else order(n)[0] == 0)]
         if mine:
             out.append(one + ("s " if len(set(mine)) > 1 else " ") + _and(runs(mine, mark)))
     said = ", ".join(out[:-1]) + (" and " if len(out) > 1 else "") + out[-1]
     return said[0].upper() + said[1:]
+
+
+def _added() -> Dict[str, Any]:
+    from lib.plan_sleeve_added import TRADES
+    return TRADES
 
 
 class _Hole:
@@ -73,6 +78,9 @@ def holes(doc: dict) -> List[_Hole]:
         out.append(_Hole(o["no"], o["at_pt"], (d or LEAST_HOLE_IN) / 2, bool(d), o["tolerance_in"], o))
     for r in doc.get("ducts") or ():
         out.append(_Hole(r["no"], r["at_pt"], 0.0, bool(r["size"].get("text")), r["tolerance_in"], r, np.array(r["outline_pt"], float), r["kind"] == "duct", r["kind"] != "duct"))
+    for r in doc.get("added") or ():                        # what a person placed is held as every other hole is; a row of pipes by its outline
+        d = r["hole"].get("d_in") or r["size"].get("in")
+        out.append(_Hole(r["no"], r["at_pt"], (d or LEAST_HOLE_IN) / 2, bool(d), r["tolerance_in"], r, np.array(r["outline_pt"], float) if len(r["each_pt"]) > 1 else None))
     return out
 
 

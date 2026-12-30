@@ -157,7 +157,7 @@ def test_a_large_mark_does_not_hide_a_small_one_and_the_words_come_last():
 def test_three_schedules_one_legend_one_list_and_each_count_its_own(k):
     d, t = FLOORS[k], text_of(SHEETS[k]["pages"])
     c = d["duct_info"]["counts"]
-    for title in ("SLEEVE SCHEDULE", "OUTLET SCHEDULE", "DUCT AND RISER SCHEDULE"):
+    for title in ("PLUMBING: SLEEVE SCHEDULE", "PLUMBING: OUTLET SCHEDULE", "MECHANICAL: DUCT SCHEDULE", "SPRINKLER AND STANDPIPE: RISER SCHEDULE", "ELECTRIC RISERS: NOT IN THIS DRAWING"):
         assert title in t
     assert all(t.count(x) == 1 for x in ("LEGEND", "ENGINEER MUST DECIDE", "Numbers: 1, 2"))
     assert t.count("TO CONFIRM ") - t.count("TO CONFIRM (continued)") >= 1 and "OUTLETS TO CONFIRM" not in t

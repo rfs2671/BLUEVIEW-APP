@@ -98508,6 +98508,24 @@ async def _sleeve_turn(project_id: str, done):
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
+class SleeveRiserBody(BaseModel):
+    """A riser that no drawing shows, put on the floor of the address (lib.plan_sleeve_added). trade: electric, fire_alarm, low_voltage, refrigerant or other
+    (then `what` says it). size_in: one pipe's size in inches, null when it is to be confirmed. at: the place on the architect's plan in points; null leaves
+    the riser where it is. shown: the mark of the plan the screen showed. first, last: the floors it goes through. only_here: move it on this floor alone.
+    seen: when the riser was last changed, as the screen had it."""
+    trade: str = Field(max_length=20)
+    what: Optional[str] = Field(None, max_length=60)
+    size_in: Optional[float] = None
+    count: int = Field(1, ge=1, le=12)
+    way: str = Field("across", pattern="^(across|up)$")
+    at: Optional[List[float]] = Field(None, min_length=2, max_length=2)
+    shown: Optional[str] = Field(None, max_length=40)
+    first: str = Field(max_length=40)
+    last: str = Field(max_length=40)
+    only_here: bool = False
+    seen: Optional[str] = Field(None, max_length=60)
+
+
 class SleeveRuleBody(BaseModel):
     """add_in: how many inches the hole is larger than the pipe; null goes back to the drawings' own rule. Who and when are the server's."""
     add_in: Optional[float] = None
@@ -98547,6 +98565,22 @@ async def _sleeve_arch_rows(pid: str) -> tuple:
         return (), ()
 
 
+_ELECTRIC_TITLES = "ELECTRIC|LIGHTING|POWER|PANEL|FEEDER|SWITCHGEAR|LINE DIAGRAM"
+
+
+async def _sleeve_electric(pid: str) -> Optional[dict]:
+    """What the job's sheets of today show of electric (lib.plan_electric_sheets): power and riser sheets, and lighting plans, by number. None when they could not be looked at: then it is not said that there are none."""
+    from lib import plan_electric_sheets as _es
+    try:
+        live = await _live_plan_file_ids(pid)
+        rows = await db.document_page_index.find({"project_id": pid, **_current_page_filter(live), "$or": [{"sheet_number": {"$regex": r"^\s*E(?!N)", "$options": "i"}}, {"discipline": "EL"}, {"sheet_title": {"$regex": _ELECTRIC_TITLES, "$options": "i"}}]},
+                                                 {"sheet_number": 1, "sheet_title": 1, "discipline": 1, "raw_text": 1}).to_list(2000)
+        return _es.of_pages(rows)
+    except Exception:
+        logger.exception("the electrical sheets of %s could not be looked up; the sleeve drawing says that none was read", pid)
+        return None
+
+
 async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     """{"docs", "person", "track", "sets", "run", "key", "meta", "made_at"}, or {"status": "not_ready" | "failed"} when no reading has kept anything."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
@@ -98568,7 +98602,7 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
     proj = await db.projects.find_one({"_id": to_query_id(pid)}, {"name": 1, "address": 1, "location": 1}) or {}
     made_at = made.isoformat() if hasattr(made, "isoformat") else str(made or "")
     meta = {"project": str(proj.get("name") or "Project"), "address": str(proj.get("address") or proj.get("location") or ""), "date": _slv.date_of(made_at, person.get("changed_at"))}
-    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid))
+    key = (pid, track, run, str(person.get("changed_at") or ""), meta["project"], meta["address"], await _sleeve_arch_read(pid), json.dumps(electric := await _sleeve_electric(pid)))
     choice = _spread.chosen(person, track, run)          # a person asked for the suggested spread; without that the places are the plans' own
     out = {"status": "ready", "person": person, "floor_names": named, "spread": choice, "track": track, "run": run, "key": key, "meta": meta, "made_at": made_at, "failed_since": any(r.get("record_type") == _slv.R_FAILED for r in rows),
            "sets": [{"track": t, "label": {"filed": "Filed set", "post_co": "Post-CO set"}.get(t, t.replace("_", " ").capitalize())} for t in names]}
@@ -98585,7 +98619,8 @@ async def _sleeve_floors(project_id: str, track: Optional[str] = None) -> dict:
                 from lib import plan_sleeve_walls as _aw
                 arch = _aw.of_pages(*arch_rows)
                 held = _slv.unpack(row["data"])
-                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), project_id=pid, track=track, made_at=made_at)
+                seen = {k: sorted({*v, *((held.get("electric_sheets") or {}).get(k) or ())}) for k, v in electric.items()} if electric is not None else None      # and what the reading itself saw
+                docs = _slv.floors(held, person, _slv.unpack(beside["data"]) if beside else None, (numbers or {}).get("given"), seen, project_id=pid, track=track, made_at=made_at)
                 plain = [_sheet.in_plain_words(d) for d in docs]
                 shown = [_spread.spread(d, choice["gap_in"], arch) for d in plain] if choice else plain
                 return {"raw": docs, "docs": shown, "spread_said": _spread.payload(shown, choice, _slv._left(person), arch), "unnamed": list(held.get("unnamed") or ())}
@@ -98755,6 +98790,108 @@ async def put_sleeve_answer(project_id: str, floor: str, body: SleeveAnswerBody,
     from lib import plan_floor_names as _fn         # what was said under an older key of a floor is stored under today's with this answer
     return await _sleeve_person(project_id, change, current_user, lambda d: [(a["value"], a.get("by_id"), a.get("shown")) for a in [held(d)] if a],
                                 as_now=lambda d: _fn.person_now(d, got["track"], got["floor_names"]))
+
+
+async def _sleeve_put_riser(project_id: str, floor: str, rid: str, body: SleeveRiserBody, track: Optional[str], user: Any, new: bool) -> dict:
+    """A riser added (`new`) or changed: what was said is checked, its places on the other floors are worked out once, and it is stored with who and when."""
+    from lib import plan_sleeve_added as _ad, plan_sleeve_store as _slv
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,40}", rid):
+        raise HTTPException(status_code=422, detail="That riser has no name of its own")
+    got, doc = await _sleeve_floor(project_id, floor, track)
+    key, pid, names, track = str(doc["floor"]["key"]), str(project_id), got["floor_names"], got["track"]
+    if not doc["frame"].get("ppi") or not doc["frame"].get("a_page_id"):
+        raise HTTPException(status_code=409, detail="There is no plan of this floor to put it on")
+    if body.at is not None and body.shown != _ad.shown(doc):
+        raise HTTPException(status_code=409, detail="The plan of this floor was read again since your screen showed it. Look again and put the riser in its place once more.")
+    old = _ad.record(got["person"], track, rid)
+    mine = _ad.today(old, names) if old else None
+    if new and body.at is None:
+        raise HTTPException(status_code=422, detail="Tap the place of the riser on the plan")
+    row = await db[_slv.COLLECTION].find_one({"project_id": pid, "record_type": _slv.R_INPUT, "track": track, "run": got["run"]})
+    if row is None:
+        raise HTTPException(status_code=409, detail="The drawings were just read again. Open the floor once more.")
+
+    def _work():
+        said = _ad.said_by_person(body.trade, body.what, body.size_in, body.count, body.way)
+        order = [str(d["floor"]["key"]) for d in got["docs"]]
+        span = _ad.span_of(order, body.first, body.last)
+        if key not in span:
+            raise ValueError("The riser goes through the floor you are looking at: pick floors with it among them")
+        return said, span, _ad.placed(_slv.unpack(row["data"]), got["docs"], key, body.at, span, None if new else mine, body.only_here)
+    try:
+        said, span, (places, why) = await asyncio.to_thread(_work)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    me = _user_key(user)
+
+    def change(d, by, at):
+        if new:
+            if sum(r.get("set") == track for r in d.get("added") or ()) >= 400:
+                raise ValueError("This drawing has too many added risers")
+            d = _ad.with_added(d, track, rid, said, span, places, why, by, me, at)
+        else:
+            now = _ad.record(d, track, rid)
+            if now is not None and old is not None and now["at"] != old["at"] and now.get("by_id") != me:
+                raise _slv.TakenError(f"{now.get('by') or 'Somebody else'} changed {now['no']} just before you. Look at it, then change it if you need to.")
+            d = _ad.with_change(d, track, rid, said, span, places, why, by, me, at, body.seen)
+        return _ad.stamped(d, track, rid, names)
+
+    def part(d):                                    # what the riser is, without when: the same tap sent twice is one
+        r = _ad.record(d, track, rid)
+        return r and [r.get(k) for k in ("trade", "what", "size_in", "count", "way", "from", "to", "places", "by_id", "removed")]
+    return await _sleeve_person(project_id, change, user, part)
+
+
+@api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/place-map",
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def get_sleeve_place_map(project_id: str, floor: str, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The floor's plan to put a riser on: a picture, where its corner is on the plan and how much of the plan one dot is, and the lines a place is measured from."""
+    from lib import plan_sleeve_added as _ad, plan_sleeve_sheet as _sheet
+    from lib.plan_sleeve_pdf import write as _write
+    got, doc = await _sleeve_floor(project_id, floor, set)
+    ck = got["key"] + (floor, "place-map")
+    if ck not in _SLEEVE_PICTURES:
+        under = await _sleeve_under(got, doc)
+
+        def _render():
+            made = _sheet.place_page(doc, under)
+            if made is None:
+                return None
+            page, corner = made
+            png, w, h = _sheet.picture(_write([page], "Place", _sheet.DRAFT), 0, 3000)
+            return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "corner_pt": [round(v, 3) for v in corner], "pt_per_dot": page.w / w, "ppi": doc["frame"]["ppi"],
+                    "page_pt": list(_ad.page_of(doc)), "rulers": _ad.rulers(doc), "shown": _ad.shown(doc), "draft": _sheet.DRAFT}
+        out = await asyncio.to_thread(_render)
+        if out is None:
+            raise HTTPException(status_code=404, detail="There is no plan of this floor to put a riser on")
+        _lru_put(_SLEEVE_PICTURES, ck, out, 48)
+    _SLEEVE_PICTURES.move_to_end(ck)
+    return _SLEEVE_PICTURES[ck]
+
+
+@api_router.post("/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}",
+                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def add_sleeve_riser(project_id: str, floor: str, riser_id: str, body: SleeveRiserBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """A person puts a riser that no drawing shows. `riser_id` is made by the screen: the same tap sent twice is one riser."""
+    return await _sleeve_put_riser(project_id, floor, riser_id, body, set, current_user, True)
+
+
+@api_router.put("/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}",
+                dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def move_sleeve_riser(project_id: str, floor: str, riser_id: str, body: SleeveRiserBody, set: Optional[str] = None, current_user=Depends(get_project_admin_user)):
+    """The riser moved, sized or sent through other floors. It keeps its number."""
+    return await _sleeve_put_riser(project_id, floor, riser_id, body, set, current_user, False)
+
+
+@api_router.delete("/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}",
+                   dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
+async def remove_sleeve_riser(project_id: str, floor: str, riser_id: str, set: Optional[str] = None, seen: Optional[str] = Query(None, max_length=60), current_user=Depends(get_project_admin_user)):
+    """The riser out of the drawing, on every floor. Its record stays and its number is not used again."""
+    from lib import plan_sleeve_added as _ad
+    got, _doc = await _sleeve_floor(project_id, floor, set)
+    track, me = got["track"], _user_key(current_user)
+    return await _sleeve_person(project_id, lambda d, by, at: _ad.with_removed(d, track, riser_id, by, me, at, seen), current_user,
+                                lambda d: bool((_ad.record(d, track, riser_id) or {}).get("removed")), True)
 
 
 def _user_key(user: Any) -> str:
