@@ -7,6 +7,7 @@ import math
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from lib.plan_sheet_pieces import after_its_name
 from lib.plan_sleeve_engineer import order, runs
 
 LAYER = {"duct": ("MECHANICAL-DUCT-HOLE", 62), "sprinkler": ("SPRINKLER-HOLE", 134), "standpipe": ("STANDPIPE-HOLE", 134)}
@@ -109,7 +110,7 @@ def sources(doc: dict) -> List[Tuple[str, bool]]:
     """[(words, used)] of the mechanical and sprinkler sheets."""
     out = []
     for s in (doc.get("duct_info") or {}).get("sheets") or ():
-        out.append((f"{s['sheet']}, {s['trade']} plan: " + ("lined up with the architect's plan" + (f", usual error {s['rms_in']:.2f} in" if s.get("rms_in") is not None else "") if s["used"] else f"NOT USED, {s['why_not']}"), s["used"]))
+        out.append((f"{s['sheet']}, {s['trade']} plan: " + ("lined up with the architect's plan" + (f", usual error {s['rms_in']:.2f} in" if s.get("rms_in") is not None else "") if s["used"] else f"NOT USED, {after_its_name(s['sheet'], s['why_not'])}"), s["used"]))
     return out
 
 

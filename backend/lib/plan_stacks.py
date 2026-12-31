@@ -2978,6 +2978,15 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
         logger.exception("pipe symbols of the set could not be named")
         for key in cands:
             located[key]["symbols_failed"] = f"{type(e).__name__}: {e}"
+    from lib import plan_sheet_pieces as PC
+    looked: Dict[str, Optional[dict]] = {}
+
+    def several(page, trade):
+        """What is said of a sheet that draws, or may draw, the plans of several floors; None for one that draws one plan."""
+        k = str(page.get("page_id"))
+        if k not in looked:
+            looked[k] = PC.look(lambda: open_page(page), page.get("sheet_title"), trade, "their pipes" if trade else "them")
+        return looked[k]
     pairing: Dict[str, Any] = {}
     for track, pages in tracks:
         arch = [p for p in pages if _K_is_arch(p)]
@@ -3018,6 +3027,23 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
             if not tags and not waited and id(p) not in tagless:
                 tagless.add(id(p))
                 rows.append(sheet_row(track, p, "no_tags", "the sheet prints no split-circle tag"))
+
+            def laid_on_none(every):
+                """Whether the two sheets are laid on no floor, and their rows with the reason: one of them draws the plans of several floors, and what
+                its second plan draws would stand on the first one's floor. Not `every`: only a sheet whose own title names several floors is looked at."""
+                own_ = next((s for s, trade in ((p, True), (a, False)) if (trade or id(p) not in pr["views"])      # (of a sheet told apart by its captions one drawing is laid)
+                             and (every or len(PC.named(s.get("sheet_title"))) > 1) and several(s, trade)), None)
+                if own_ is None:
+                    return False
+                got_ = several(own_, own_ is p)
+                why = PC.of_sheet(own_.get("sheet_number"), got_["why"])
+                said = {"drawn_apart": {"sheet": own_.get("sheet_number"), "why": got_["why"], "floors": got_["floors"]}}
+                rows.extend(dict(r, **said) for r in stack_rows(track, p, a, tags, None, False, [], refused=why, level=lv, **of)
+                            + [pipe_segment_row(track, p, a, segs, None, False, [], refused=why, curves=curves, level=lv, runs=got_p.get("pipe_runs"), **of)]
+                            + pipe_symbols_row(track, p, a, got_p, None, False, [], refused=why, level=lv, **of))
+                return True
+            if laid_on_none(False):
+                continue
             try:
                 arch_pg = open_page(a)
                 if id(p) in pr["views"]:           # several drawings on the sheet: the one captioned for this level
@@ -3047,6 +3073,8 @@ def run_stacks(tracks: Sequence[Tuple[str, List[dict]]], open_page: Callable,
                     from lib.plan_sheet import register_offset
                     reg = at_one_scale(reg, arch_pg, other_pg, AL.at_another_scale(A, O, lambda q: load_sheet(_DrawingOnly(q)), census=register_offset))
                     ok, why = bool(reg.get("usable")), [reg["refused"]] if reg.get("refused") else []
+                if ok and laid_on_none(True):
+                    continue
                 if ok and not waited and not lv and AL.not_proven(reg) is None:
                     on_plan.setdefault(str(a.get("page_id")), []).append(dict(reg, ratio=scale_of(reg), name=str(p.get("sheet_number"))))
                 # WHY A LEGEND FIX SURFACES REGISTRATIONS (Baily, PR #1101): `reg` above

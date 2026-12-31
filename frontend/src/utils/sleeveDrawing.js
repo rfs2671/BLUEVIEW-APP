@@ -100,7 +100,9 @@ export function firstFloor(floors) {
 /** The plumbing plans no floor could be made of, each with its own reason (the server's words); '' when there are none. */
 export function noFloorSheets(data) {
   const s = (data && data.sheets_not_used) || [];
-  return s.length ? `Not used: ${s.join('. ')}.` : '';
+  if (s.length) return `Not used: ${s.join('. ')}.`;
+  const old = (data && !data.sheets_not_used && data.sheets_without_a_floor) || [];      // a server of before: the sheets by name, all for one reason
+  return old.length ? `Not used: ${old.join('; ')}. ${old.length === 1 ? 'Its title names' : 'Their titles name'} no floor that could be read.` : '';
 }
 /** The set this card shows: the one picked for the page when the sleeve drawing has it, else its own first. */
 export function wantedSet(data, picked) {

@@ -635,7 +635,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     docs = P.build_floors(plumbing=held["plumbing"], structure=held["structure"], scales=held["scales"], titles=held["titles"], grids=held["grids"],
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
-                          unnamed=held.get("unnamed") or (), unused=held.get("unused"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
+                          unnamed=held.get("unnamed") or (), unused=held.get("unused"), several=held.get("several"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
                           riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
     docs = AD.add(SF.add(DU.add(docs, held, said), held, walls), held, person, electric)
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
@@ -684,7 +684,9 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
                         "can_place": bool(d["frame"].get("ppi") and d["frame"].get("a_page_id")), "drawn": bool(d["frame"].get("ppi") and _has_holes(d))} for d in docs],
             "electric": next(({"status": d["electric"]["status"], "head": AS.NOT_IN, "text": f"{AS.seen_words(d['electric']['status'], d['electric'])} The electrician must give the place and size of each."} for d in docs if d.get("electric")), None),
             "trades": [{"key": k, "one": t.one, "many": t.many} for k, t in AS.TRADES.items()],
-            "sheets_not_used": [DU.unused_said(u) for u in unnamed]}
+            "sheets_not_used": [DU.unused_said(u) for u in unnamed],
+            # a phone that still runs the screen of before knows the list by this name, and says itself that their titles name no floor
+            "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" if str(u["title"] or "").strip() else DU.unused_said(u) for u in unnamed]}
 
 
 def _has_holes(doc: dict) -> bool:

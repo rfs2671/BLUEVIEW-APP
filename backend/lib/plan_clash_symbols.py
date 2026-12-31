@@ -27,6 +27,7 @@ from lib import plan_clash_match
 from lib import plan_clash_more as M
 from lib import plan_stacks_symbols as Y
 from lib.plan_parts import whose_words
+from lib.plan_sheet_pieces import told as draws_two_floors
 
 KIND = "unread_pipe_symbols"
 
@@ -984,7 +985,7 @@ def clash_more(ctx) -> Dict[str, List[dict]]:
             not_done(whole, "it is the plan of the pipes under the lowest floor, and no sleeve or floor plan shows that level")
             continue
         if row.get("placement_refused") or not all(s.get("at_arch") for s in through + maybe):
-            not_done(whole, "this plan could not be lined up with a floor plan")
+            not_done(whole, draws_two_floors(row.get("placement_refused")) or "this plan could not be lined up with a floor plan")
             continue
         if (track, str(row.get("plumbing_page_id")), str(row.get("arch_page_id"))) not in lined:
             not_done(whole, "this plan and the floor plan are not proven to be the same floor")

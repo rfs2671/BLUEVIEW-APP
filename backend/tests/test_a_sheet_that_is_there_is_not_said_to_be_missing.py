@@ -201,7 +201,10 @@ def test_the_list_and_the_cover_say_the_reason_of_each_sheet():
     import pypdfium2 as pdfium
     _got, h = _refusals(PLUMBING, ["cellar", "1", "2"])
     left = S.not_used(h)
-    said_ = S.list_payload([], None, sets=[], track="filed", made_at=None, date="", unnamed=left)["sheets_not_used"]
+    sent = S.list_payload([], None, sets=[], track="filed", made_at=None, date="", unnamed=left)
+    said_ = sent["sheets_not_used"]
+    # a phone that still runs the screen of before loses no line: it says itself that their titles name no floor that could be read
+    assert sent["sheets_without_a_floor"] == ["P-1, PLUMBING - CELLAR AND 1ST FLOOR PLAN", "P-3: the drawings give this sheet two different titles, and the app used neither", "P-8: no title was read for this sheet"]
     assert said_ == ["P-1, PLUMBING - CELLAR AND 1ST FLOOR PLAN: the app could not tell for certain which floor its title names", "P-3: the drawings give this sheet two different titles, and the app used neither",
                      "P-8: no title was read for this sheet"]                                           # not P-6: it was used, for what is under the slab
     f = pdfium.PdfDocument(write([H.cover_page([], {"project": "Made up", "date": "December 30, 2026", "unnamed_sheets": left})], "t", H.DRAFT))

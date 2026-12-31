@@ -26,6 +26,7 @@ from lib import plan_sleeve_place_text as T
 from lib import plan_sleeve_spread as SP
 from lib import plan_sleeve_titles as N
 from lib import plan_sleeve_under as U
+from lib.plan_sheet_pieces import after_its_name
 from lib.plan_sleeve_pdf import Page, width, wrap, write
 from lib.plan_sleeve_sizes import said
 from lib.plan_text import SHEET_LEAD
@@ -1344,7 +1345,7 @@ def _sources(doc: dict, w: float, f: float) -> _Block:
         lu = s["lineup"]
         ok = lu.get("usable")
         what = "plumbing plan" if s["role"] == "plumbing" else "framing plan"
-        t = f"{s['sheet_number']}, {what}: " + ("lined up with the architect's plan" + (f", usual error {lu['rms_in']:.2f} in" if lu.get("rms_in") is not None else "") if ok else "NOT USED, " + re.sub(rf"^{re.escape(str(s['sheet_number']))}\s*:\s*", "", str(lu.get("why_not") or "it could not be lined up")))
+        t = f"{s['sheet_number']}, {what}: " + ("lined up with the architect's plan" + (f", usual error {lu['rms_in']:.2f} in" if lu.get("rms_in") is not None else "") if ok else "NOT USED, " + after_its_name(s["sheet_number"], re.sub(rf"^{re.escape(str(s['sheet_number']))}\s*:\s*", "", str(lu.get("why_not") or "it could not be lined up"))))
         rows += _para(t, w, f, colour=INK if ok else RED)
     if doc["grids"].get("from"):
         rows += _para(doc["grids"]["from"]["text"], w, f, colour=INK)

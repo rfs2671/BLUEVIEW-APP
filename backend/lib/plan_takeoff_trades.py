@@ -1636,7 +1636,9 @@ def stack_lines(stack_rows: Sequence[dict], sources: Dict[str, dict]) -> Result:
         level = _stack_level(r)
         why = None
         ok_reg, why_reg = registration_ok(r.get("registration"))
-        if r.get("status") != "located":
+        if r.get("drawn_apart"):                 # the sheet draws the plans of several floors: none of its pipes is on a floor yet
+            why = str(r["placement_refused"])
+        elif r.get("status") != "located":
             why = f"not located: {r.get('reason') or r.get('status')}"
         elif not r.get("tag_id") or not r.get("tag_letter") or not r.get("tag_number"):
             why = "the tag could not be read"

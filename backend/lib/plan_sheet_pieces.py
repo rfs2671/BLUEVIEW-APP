@@ -9,10 +9,13 @@ title is a line that names floors and has its scale printed under it, or stands 
 from strokes counts when the sheet's own title names its floors too. A sheet that does not pass has no pieces, and says why."""
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 Box = Tuple[float, float, float, float]
 
@@ -158,7 +161,7 @@ def _matched(bodies: Sequence[Box], titles: Sequence[Title], under: bool) -> Tup
 
 def pieces(page, ink=None, sheet_floors: Sequence[str] = ()) -> Tuple[List[Piece], Optional[str]]:
     """([each plan of the sheet], None), or ([], why) for a sheet with two or more plans whose titles do not tell them apart. ([], None): it draws one plan.
-    `ink`: the sheet's strokes (lib.plan_duct_marks._Page), for titles that are lettered; `sheet_floors`: what the sheet's own title names."""
+    `ink`: the sheet's strokes (lib.plan_duct_marks._Page) or what reads them, for titles that are lettered; `sheet_floors`: what the sheet's own title names."""
     from lib import plan_scale as SC, plan_sheet_roles as R
     bodies = [tuple(map(float, v.drawing_bbox)) for v in SC.read_sheet(page).viewports if not str(v.refusal or "").startswith("no drawing found")]
     titles = _printed(page)
@@ -168,7 +171,7 @@ def pieces(page, ink=None, sheet_floors: Sequence[str] = ()) -> Tuple[List[Piece
             two = any(len({t.floors for t in titles if t.scaled and t.floors and _meet(t.box, b)}) > 1 for b in bodies)
             return [], NOT_TOLD if two else None
         if ink is not None and sheet_floors:
-            top = _large(bodies)
+            ink, top = ink() if callable(ink) else ink, _large(bodies)
             read = [t for t in _lettered(ink, [(b[0] - ASIDE * (b[2] - b[0]), b[1] - 0.4 * (b[3] - b[1]), b[2], b[3] + 0.4 * (b[3] - b[1])) for b in top]) if set(t.floors) <= set(sheet_floors)]
             got = _told(bodies, titles + read) if read else None
     if got is None:
@@ -188,4 +191,112 @@ def _told(bodies, titles):
     return ways[0] if len(ways) == 1 else None
 
 
-__all__ = ["Piece", "pieces"]
+# ── a sheet that is laid whole on one floor ────────────────────────────────
+#
+# A step that lays a sheet WHOLE on one floor puts what the sheet's second plan draws on that floor too. Such a step asks here first.
+
+#: what is said of a sheet, after its number
+UNSURE = "may draw the plans of more than one floor, and the app could not tell for certain"
+_COUNT = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+
+
+def drawn_apart(n: int, what: str = "their holes") -> str:
+    return f"draws the plans of {_COUNT.get(n, n)} floors, and the app can't yet tell {what} apart"
+
+
+_NTH = re.compile(r"\b(\d{1,2})(?:ST|ND|RD|TH)\b")
+
+
+def named(title: Any) -> Tuple[str, ...]:
+    """Every floor a sheet's title may name: those of the title read whole, name by name, and by its bare numbers (FIRST AND SECOND FLOOR PLANS, 4TH FLOOR & ROOF
+    PLAN). It is a reason to look for a second plan, and says of none which floor it is."""
+    from lib import plan_sleeve_titles as N
+    t = N._plain(title)
+    for word, n in N._ONE.items():
+        t = re.sub(rf"\b{word}\b", N._nth(n), t)
+    return tuple(sorted({*N.floors_said(title), *(N.floors_in(title) or ()), *(m.group(1).lstrip("0") for m in _NTH.finditer(t))}))
+
+
+def look(open_page, title: Any, trade: bool, what: str) -> Optional[Dict[str, Any]]:
+    """`of_several_floors` of a sheet still to be opened. A sheet that could not be looked at for it is laid on no floor either."""
+    from lib import plan_duct_marks as D
+    try:
+        pg = open_page()
+        return of_several_floors(pg, title, lambda: D._Page(pg), trade, what)
+    except Exception:
+        log.exception("whether a sheet draws the plans of several floors could not be told")
+        return {"why": UNSURE, "pieces": [], "floors": []}
+
+
+#: lines of one drawing that run on past the title of another: a plan that stands beside it. A lot line or a section line may run through two plans under each other
+RUN_ON, RUN_ON_LINES = 60.0, 12
+
+
+def _small_beside(page, bodies: Sequence[Box], titles: Sequence[Title]) -> bool:
+    """Whether the sheet draws one large plan with smaller ones beside it, all in one body of ink (a roof, and its bulkheads in the corner of the sheet): the
+    large plan's lines run on past the titles of the others. Plans that stand under each other have only paper at the height of a title."""
+    if len(_large(bodies)) != 1:
+        return False
+    b = _large(bodies)[0]
+    inside = [t.box for t in titles if t.scaled and t.floors and b[0] - ASIDE * (b[2] - b[0]) <= t.box[0] <= b[2] and b[1] + INTO_PT < t.box[1] and t.box[3] < b[3] + INTO_PT]
+    lines = [(p, q) for d in page.drawings for it in d.get("items") or () if it[0] == "l" for p, q in [(it[1], it[2])] if abs(p[1] - q[1]) > 2 * RUN_ON and abs(p[1] - q[1]) < 0.9 * page.height]
+    past = lambda t: sum(min(p[1], q[1]) < t[1] - RUN_ON and max(p[1], q[1]) > t[3] + RUN_ON and b[0] <= min(p[0], q[0]) and max(p[0], q[0]) <= b[2] for p, q in lines)
+    return any(past(t) >= RUN_ON_LINES for t in inside)
+
+
+def of_several_floors(page, title: Any, ink=None, trade: bool = True, what: str = "their holes") -> Optional[Dict[str, Any]]:
+    """{"why", "pieces", "floors"} of a sheet that draws, or may draw, the plans of several floors, and None for one that draws one plan: that of a floor, or one plan for
+    all the floors its title names, whatever stands beside it (a detail, a riser diagram, a key plan). `pieces`: the plans, each with its title, its floors
+    and its part of the sheet; [] when they cannot be told apart. `trade`: a sheet of pipes or ducts, on which a small plan of another floor counts too; an
+    architect's sheet is laid by its largest plan."""
+    from lib import plan_scale as SC
+    from lib.plan_stacks import below_slab_title
+    own = named(title)
+    printed = _printed(page)
+    bodies = lambda: [tuple(map(float, v.drawing_bbox)) for v in SC.read_sheet(page).viewports if not str(v.refusal or "").startswith("no drawing found")]
+    if below_slab_title(title) or any(t.scaled and below_slab_title(t.text) for t in printed):
+        # what runs under the slab and the floor on it are two plans, though one floor is named for both
+        found = [t for t in printed if t.scaled and (t.floors or below_slab_title(t.text))]
+        if len({bool(below_slab_title(t.text)) for t in found}) > 1 or len(_large(bodies())) > 1 and len(found) != 1:
+            return {"why": UNSURE, "pieces": [], "floors": sorted(set(own).union(*(t.floors for t in found)))}
+    titles = [t for t in printed if t.floors]
+    sets = {frozenset(t.floors) for t in titles}
+    unsure = {"why": UNSURE, "pieces": [], "floors": sorted(set(own).union(*sets))}
+    if len(set(own).union(*sets)) < 2:
+        return None                                  # (nothing on it speaks of a second floor)
+    got, why = pieces(page, ink, own)
+    of = {frozenset(q.floors) for q in got}
+    if not trade and len(own) == 1 and sum(t.scaled and t.floors == own for t in titles) == 1 and _small_beside(page, bodies(), titles):
+        return None                                  # the sheet is named for its large plan, and what is laid on it lies on that one
+    if len(of) > 1:
+        return {"why": drawn_apart(len(frozenset().union(*of)) if all(len(f) == 1 for f in of) else len(of), what if trade else "them"), "floors": sorted(frozenset().union(*of)),
+                "pieces": [{"title": q.title, "floors": list(q.floors), "box": [round(float(v), 1) for v in q.box]} for q in got]}
+    if len(got) > 1 and frozenset().union(*of) != frozenset(own):
+        return unsure                                # two plans under one floor's title, on a sheet named for other floors too
+    if why and not (own and sets == {frozenset(own)}):
+        return unsure
+    if trade and not got and len({frozenset(t.floors) for t in titles if t.scaled}) > 1:
+        return unsure
+    return None
+
+
+def of_sheet(sheet: Any, why: str) -> str:
+    return f"sheet {sheet} {why}"
+
+
+_OF_A_SHEET = re.compile(r"\bsheet (\S+) ((?:draws the plans of|may draw the plans of) .*)$", re.S)
+
+
+def told(why: Any) -> Optional[str]:
+    """What a refusal says of a sheet that draws, or may draw, several plans, with the sheet's number as it is spoken; None of any other refusal."""
+    m = _OF_A_SHEET.search(str(why or ""))
+    return f"sheet {re.sub(r'[.]00$', '', m.group(1))} {m.group(2)}" if m else None
+
+
+def after_its_name(sheet: Any, why: Any) -> str:
+    """The same reason behind the name of its own sheet: "P-200.00 was not used: it draws the plans of two floors"."""
+    lead = f"sheet {sheet} "
+    return "it " + str(why)[len(lead):] if str(why).startswith(lead) else str(why)
+
+
+__all__ = ["Piece", "pieces", "of_several_floors", "look", "named", "of_sheet", "told", "after_its_name"]

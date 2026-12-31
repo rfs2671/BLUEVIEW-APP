@@ -61,6 +61,9 @@ def plain_reason(reason: Any) -> str:
     low = t.lower()
     if not t:
         return ""
+    from lib import plan_sheet_pieces as PC
+    if PC.told(t):
+        return PC.told(t)
     if re.search(r"no registration stored|corner counts", low):
         return "how it was laid on the architect's plan is not on record, so it could not be trusted"
     if re.search(r"majority offset|series \S+ runs|no one series offset|the (?:track|set)'s offset is|states no series offset|climb the building in another order", low):

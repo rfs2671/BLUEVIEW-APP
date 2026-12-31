@@ -29,6 +29,7 @@ from lib import plan_duct_marks as D
 from lib import plan_floor_names as FN
 from lib import plan_grid_lines as G
 from lib import plan_sheet_kind as K
+from lib import plan_sheet_pieces as PC
 from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_places as P
@@ -204,6 +205,8 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
             ink = D._Page(pg)
+            if row["why_not"] is None:
+                row["several"] = PC.of_several_floors(pg, row["title"], ink)
             got = D.read(pg, s["trade"] == MECHANICAL, ink)
             row.update({k: got[k] for k in ("marks", "lost", "boxes", "rings")}, joined=got.get("joined") or [])
             if row["why_not"] is None:
@@ -286,6 +289,12 @@ def _plan_of(sh) -> Callable[[Sequence[float]], Optional[List[str]]]:
     return lambda p: next((q["floors"] for q in order if (p[1] >= q["at"][1] if under else p[1] <= q["at"][1])), None)
 
 
+def _nearest(pieces: Sequence[dict], p: Sequence[float]) -> dict:
+    """The one of a sheet's drawings that a place is on, or nearest to."""
+    off = lambda b: math.hypot(max(b[0] - p[0], 0.0, p[0] - b[2]), max(b[1] - p[1], 0.0, p[1] - b[3]))
+    return min(pieces, key=lambda q: off(q["box"]))
+
+
 def _off_area(area, p) -> float:
     """How far a point stands outside the part of the sheet a line-up speaks of, as a share of that part's size."""
     x0, y0, x1, y1 = area
@@ -327,7 +336,7 @@ def _stated(arch_page, page, k: float) -> str:
 def _set_of(held: Dict[str, Any]) -> "P._Set":
     shifts = held.get("shifts") or {}
     shifts = shifts if isinstance(shifts, dict) else {(a, b): v for a, b, v in shifts}
-    return P._Set(list(held["plumbing"]), list(held["structure"]), held["scales"], dict(held.get("titles") or {}), shifts, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), held.get("beams"))
+    return P._Set(list(held["plumbing"]), list(held["structure"]), held["scales"], dict(held.get("titles") or {}), shifts, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), held.get("beams"), several=held.get("several"))
 
 
 # ── one floor's marks ──────────────────────────────────────────────────────
@@ -421,6 +430,21 @@ def drawn_on(sh: dict, pid: str, page_of: Dict[str, str]) -> Callable[[Sequence[
     return here
 
 
+def _one_floors(sh: dict, reg: dict, f: str) -> Tuple[Optional[str], Optional[Callable[[Sequence[float]], bool]]]:
+    """(why nothing of the sheet is used on this floor, None), or (None, whether a place is on this floor's drawing) of a sheet that draws the plans of several
+    floors: used where the title printed at a drawing gives the floor AND the line-up lies on that drawing."""
+    said = lambda why: PC.of_sheet(sh["sheet"], why)
+    apart = sh["several"]
+    mine = [q for q in apart["pieces"] if f in q["floors"]]
+    if len(mine) != 1:
+        return said(apart["why"]), None
+    here = lambda p: _nearest(apart["pieces"], p) is mine[0]
+    area = reg.get("area")
+    if not area or not all(here(p) for p in ((area[0], area[1]), (area[2], area[3]), ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2))):
+        return said(f"{apart['why']}: the drawing titled for this floor is not shown to be the one that lies on the architect's plan"), None
+    return None, here
+
+
 class _Trades:
     """The marks of every floor on that floor's own plan."""
 
@@ -442,22 +466,31 @@ class _Trades:
     def _floor(self, sh, f):
         key, pid = (f, sh["trade"]), self.S.page_of.get(f)
         ppi, reg = self.S.scales.get(pid or ""), sh["regs"].get(pid or "") or {}
-        why = sh["why_not"] or (None if reg.get("usable") else str(reg.get("refused") or ("; ".join(reg.get("why_not") or ())) or "it could not be lined up with the architect's plan") if reg else
+        apart, titled = self.S.several.get(str(pid)), None
+        why = sh["why_not"] or apart or (None if reg.get("usable") else str(reg.get("refused") or ("; ".join(reg.get("why_not") or ())) or "it could not be lined up with the architect's plan") if reg else
                                 "no architect's plan of this floor could be used")
         if why is None and not ppi:
             why = "the scale of the architect's plan was not read"
-        why = _plain(why) if why else None
+        why = why if why == apart else _plain(why) if why else None
+        if why is None and sh.get("several"):
+            why, titled = _one_floors(sh, reg, f)
         if why:
             self.unused[key].append((sh, why))
-            on = _plan_of(sh)
+            on = _plan_of(sh) if not (sh.get("several") or {}).get("pieces") else lambda p: _nearest(sh["several"]["pieces"], p)["floors"]
             for i, m in enumerate(list(sh["marks"]) + list(sh["lost"])):
                 says = _said_of(m["says"], f)
                 if says and f in (on(m["at"]) or (f,)):
                     self.lost[key].append({"place": _place_of(m, i < len(sh["marks"])), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
-                                           "why": f"{sh['sheet']} was not used: {str(why).removeprefix(str(sh['sheet']) + ': ')}"})
+                                           "why": f"{sh['sheet']} was not used: {PC.after_its_name(sh['sheet'], str(why).removeprefix(str(sh['sheet']) + ': '))}"})
             return
         self.used[key].append(sh)
-        here = drawn_on(sh, pid, self.S.page_of)
+        laid = drawn_on(sh, pid, self.S.page_of)
+        here = laid if titled is None else lambda p: laid(p) and titled(p)
+        for w, m in ((w, m) for w in ("marks", "lost") for m in sh[w]) if titled else ():
+            says = _said_of(m["says"], f)
+            if says and laid(m["at"]) is not None and bool(laid(m["at"])) != titled(m["at"]):
+                self.lost[key].append({"place": _place_of(m, w == "marks"), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
+                                       "why": f"sheet {sh['sheet']} {sh['several']['why']}: here the title of the drawing and the place where the sheet lies on the architect's plan do not give the same floor"})
         away = [(m, w) for w in ("marks", "lost") for m in sh[w] if here(m["at"]) is None and _said_of(m["says"], f)]
         for m, w in away:
             self.lost[key].append({"place": _place_of(m, w == "marks"), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
@@ -1426,7 +1459,7 @@ def _not_read(doc, f, T, rows, info) -> List[str]:
             if fit:
                 said.append(f"{sh['sheet']} {fit}.")
         for sh, why in un:
-            said.append(f"{sh['sheet']} ({trade}) WAS NOT USED: {str(why).removeprefix(str(sh['sheet']) + ': ')}. {'Its holes must be added.' if not n else rest}")
+            said.append(f"{sh['sheet']} ({trade}) WAS NOT USED: {PC.after_its_name(sh['sheet'], str(why).removeprefix(str(sh['sheet']) + ': '))}. {'Its holes must be added.' if not n else rest}")
         found = maybe_said(info.get("maybe", {}).get(trade) or (), trade, "this floor")
         if found:
             said.append(f"{'' if n else what + ' are NOT in this drawing. '}{' '.join(found)} {rest if n else 'The holes for ' + what.lower() + ' must be added.'}")

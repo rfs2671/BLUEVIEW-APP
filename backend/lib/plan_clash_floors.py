@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_align
 from lib.plan_parts import whose_words
+from lib.plan_sheet_pieces import told
 from lib.plan_text import SHEET_LEAD
 from lib import plan_clash as C
 from lib import plan_floor_order as FO
@@ -334,6 +335,9 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
         elif len(placed_p) < len([r for r in prows]) and not placed_p:
             why_p.append(NOT_LINED_P)
         # the refusal's own cause, where the gate gave one: a title that could not be read is not a failed line-up
+        several = sorted({told(r.get("placement_refused")) for r in prows if r.get("drawn_apart") and told(r.get("placement_refused"))})
+        if several and NOT_LINED_P in why_p:
+            why_p = [w for w in why_p if w != NOT_LINED_P] + several
         for side, why_, lined in (("plumbing", why_p, NOT_LINED_P), ("structure", why_s, NOT_LINED_S)):
             untitled = sorted({str(n.get("label") or "the plan").split(" ")[0] for n in refused
                                if str(n.get("what", "")).startswith(side + " pair")
