@@ -160,7 +160,8 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
              set_answers: Optional[Dict[str, str]] = None,
              progress: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
              scale_sheets: Optional[Dict[Any, Any]] = None,
-             layer_answers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+             layer_answers: Optional[Dict[str, str]] = None,
+             set_pages: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """Every glyph row for the project's `track`, and what was done and
     refused.
 
@@ -198,6 +199,9 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
     WALL LAYERS A PERSON ANSWERED (lib.plan_layer_questions, 2026-12-23): `layer_answers` is {layer name: yes | no}
     for THIS track's set. A yes layer is read as a wall layer, a no layer is never asked about again; a layer
     outside the closed vocabulary that nobody answered is written as an unlisted_layer row and its floor waits.
+
+    `set_pages`: the pages of the project's other drawing sets. A mark in a door tag's outline that no door schedule lists is
+    looked for there too before it is counted (plan_openings.on_its_schedule); nothing else is read from them.
 
     MECHANICAL SCALES (ruling 5, 2026-10-28): every pair's mechanical plan's
     scale - its own, or borrowed from its architectural partner (mech_scale)
@@ -548,7 +552,7 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
                          + typical_health(arch_only, track)
                          + plan_size_questions.census(floors_in + list(opening.get("also_read") or []), open_page,
                                                       opening_schedules, ofams, track=track, pages=pages))
-    popen.on_its_schedule(opening["health"], ofams, pages, open_page)
+    popen.on_its_schedule(opening["health"], ofams, pages, open_page, [*schedules, *opening_schedules], set_pages)
     from lib import plan_sheet_check
     opening["health"] = plan_sheet_check.with_widths(opening["health"])
     from lib import plan_schedule_exact             # what the schedules say of their own counts, beside the sheets' checks

@@ -548,7 +548,7 @@ def floor_questions(docs: Sequence[Dict[str, Any]], with_group: Sequence[Tuple[s
 # ── IS THE LOOK AT A FLOOR WORTH A PERSON'S TIME? (ruling 2026-12-30) ──
 def known_short(records: Sequence[Dict[str, Any]]) -> set:
     """{(set, sheet)} where the app KNOWS "are all the tags circled?" is No: it read the tags from a picture, which it says itself
-    gives only some of them, or it read a tag there that no schedule lists and that has no circle."""
+    gives only some of them, or it read a tag there that no schedule lists and that has no circle (a person may have said it is none)."""
     out = set()
     for r in records:
         px = r.get("payload") if isinstance(r.get("payload"), dict) else {}
@@ -556,7 +556,7 @@ def known_short(records: Sequence[Dict[str, Any]]) -> set:
             out.add((str(px.get("track") or "filed"), str(r.get("sheet_number"))))
         elif r.get("record_type") == "set_health" and (r.get("kind") == "tag_outline_unread" or (
                 # (one that is counted from the plans has its circle; one no outline was read round is a word on the sheet)
-                r.get("kind") == UNLISTED and not r.get("proven") and not str(r.get("unlisted_why") or "").endswith("no tag outline read"))):
+                r.get("kind") == UNLISTED and not r.get("proven") and not r.get("said_no") and not str(r.get("unlisted_why") or "").endswith("no tag outline read"))):
             out.add((str(r.get("track") or "filed"), str(r.get("sheet"))))
     return out
 
@@ -1056,12 +1056,13 @@ def _named_otherwise(recs: List[Dict[str, Any]], key: Tuple[str, str], said: Seq
         if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED \
                 and (str(h.get("track") or "filed"), str(h.get("sheet"))) == key:
             mine = str(h.get("subject"))
-            places = h["proven"].get("places") or [] if h.get("proven") else [{"x": x, "y": y} for x, y in h.get("printed_at") or []]
+            key_ = next((k for k in ("proven", "held") if h.get(k)), None)    # (held: the count a yes would give, lib.plan_mark_questions)
+            places = h[key_].get("places") or [] if key_ else [{"x": x, "y": y} for x, y in h.get("printed_at") or []]
             left = [q for q in places if not any(m != mine and not p.get("mark_no") and _speaks_of(p, q) for p, m in said)]
             if places and not left:
                 continue
-            if h.get("proven") and len(left) < len(places):
-                h = dict(h, proven=dict(h["proven"], count=int(h["proven"]["count"]) - (len(places) - len(left)), places=left))
+            if key_ and len(left) < len(places):
+                h = dict(h, **{key_: dict(h[key_], count=int(h[key_]["count"]) - (len(places) - len(left)), places=left)})
         out.append(h)
     return out
 
@@ -1242,7 +1243,7 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return sorted({s for s, _w in blank.get((track, fam), ())})
     out = []
     for r in records:
-        if r.get("record_type") == "set_health" and r.get("kind") == UNLISTED and r.get("proven"):
+        if r.get("record_type") == "set_health" and r.get("kind") == UNLISTED and (r.get("proven") or r.get("held")):
             # A MARK NO SCHEDULE LISTS is counted from the same drawings, so the same doubts keep it "at least"
             track, sheet = str(r.get("track") or "filed"), str(r.get("sheet"))
             alike = [f for f in {k[1] for k in blank if k[0] == track} if psq.noun(f) == psq.noun(r.get("family"))]

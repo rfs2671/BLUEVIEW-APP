@@ -167,9 +167,9 @@ def _printed(word, kind="pill", x=400, y=300, tag=None):
     return [(p["words"]) for p in items[0]["places"]], {m: t["proven"] for m, t in said.get("Q1", {}).items()}, items[0]
 
 
-def test_a_tag_that_prints_a_mark_no_schedule_lists_is_named_and_not_asked_about():
+def test_a_tag_that_prints_a_mark_no_schedule_lists_is_named_and_not_asked_about_place_by_place():
     asked, named, item = _printed("C01")
-    assert (asked, named) == ([], {"C01": 1}) and item["unlearned"] == [] and "no readable tag" not in item["detail"]
+    assert (asked, named) == ([], {"C01": 0}) and item["unlearned"] == [] and "no readable tag" not in item["detail"]
 
 
 def test_what_a_person_has_to_look_at_is_still_asked():

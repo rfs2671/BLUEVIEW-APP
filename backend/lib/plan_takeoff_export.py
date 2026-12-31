@@ -215,6 +215,8 @@ def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
 
 def _unlisted_check(items: Sequence[Dict[str, Any]], whole: bool) -> str:
     """why the count of a mark no schedule lists is "at least", "" when nothing on its drawings is in doubt"""
+    if any(h.get("outside") for h in items):
+        return "at least this many: the plan prints this mark outside a tag too"
     items = [h for h in items if h.get("open_any" if whole else "open")]
     if not items:
         return ""
@@ -1087,7 +1089,8 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     ONE size: its own lines (never merged with a scheduled tag), a line per floor and the building. True when it was
     written; False leaves the caller's refusal exactly as it has always been. The figure carries no schedule basis: it is
     a count of tags proven on the drawings, and says so."""
-    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items) or _unread_tables(records, kind):
+    if not items or any(not (h.get("proven") and h["proven"].get("count")) for h in items) or (
+            _unread_tables(records, kind) and not all(h["proven"].get("said") for h in items)):       # (said: a person said it is a door's tag)
         return False
     from lib import plan_unlisted_tags as _pun
     ok, printed_size = _pun.one_size([h["proven"] for h in items])
@@ -1341,6 +1344,17 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
                 DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
                 f"{shown} is drawn on the plans (sheets {sh}), and the {written['written_in']} lists it only together with others "
                 f"(\"{written.get('written_as')}\"), so it is not counted"))
+            continue
+        # A MARK IN A DOOR TAG'S OUTLINE THAT MAY BE ANOTHER THING'S (lib.plan_mark_questions): waiting for a person, or settled by one
+        from lib import plan_mark_questions as _pmq
+        maybe = [h for h in items_of.get((t, tag), []) if h.get(_pmq.ASK) or h.get(_pmq.SAID_NO)]
+        if maybe:
+            said = next((h["said_no"] for h in maybe if h.get("said_no")), "")
+            n = sum(int((h.get(_pmq.HELD) or {}).get("count") or 0) for h in maybe)
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}) like a {kind} tag and {_pmq.listed_words(maybe[0])}, so it is not counted: " + (
+                    said if said else f"{maybe[0].get('unlisted_why')}. A person has to say if {f'it is a {kind} tag' if n == 1 else f'these {n} are {kind} tags'}")))
             continue
         row = next((h for h in items_of.get((t, tag), []) if h.get("row_not_read")), None)
         if row:

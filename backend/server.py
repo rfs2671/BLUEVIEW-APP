@@ -71053,6 +71053,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 extra["set_answers"] = set_answers
             if layer_by_track.get(track):
                 extra["layer_answers"] = layer_by_track[track]
+            if opening_schedules and len(by_track) > 1:     # the other drawing sets: a mark no door schedule lists is looked for there too
+                extra["set_pages"] = [p for t_, ps_ in by_track if t_ != track for p in ps_]
             if progress is not None:
                 extra["progress"] = progress.callback(track)
             try:
@@ -93721,7 +93723,8 @@ async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict])
         pages = await _spot_pages_now(str(pid), page_ids)
 
         def applied():
-            out = psq.apply_to_records(records, groups, pages)[0] if groups else records
+            from lib.plan_mark_questions import no_at_a_place
+            out = no_at_a_place(psq.apply_to_records(records, groups, pages)[0] if groups else records, checks)
             return sc.mark_open(sc.apply(out, checks, pages, groups))
         return await asyncio.to_thread(applied)
     except Exception as e:
@@ -94618,6 +94621,8 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
     copies, of_every_set = set(await asyncio.to_thread(sc.twins, checks)), checks
+    from lib.plan_mark_questions import no_at_a_place
+    health_now = no_at_a_place(health_now, checks)
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)

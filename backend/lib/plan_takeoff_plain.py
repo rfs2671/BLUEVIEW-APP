@@ -392,6 +392,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return raw          # lib.plan_light_said writes it whole: where the lights are, and that they are not counted
     if _pcq.is_own(raw):
         return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
+    if m := re.match(r"((?:type )?\S+ is drawn on the plans \(sheets [^)]*\) like a .+ tag and .+, so it is not counted: .+)", raw, re.S):
+        return m.group(1)[:1].upper() + m.group(1)[1:]      # a mark that may be another thing's (lib.plan_mark_questions): why, and who is asked or said so
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):

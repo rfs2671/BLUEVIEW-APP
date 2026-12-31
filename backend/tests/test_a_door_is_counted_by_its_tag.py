@@ -670,11 +670,12 @@ class TheServerFetchesAndCensusesThem(unittest.TestCase):
                                      "tier": "schedule_cell",
                                      "payload": {"name": WIN, "columns": A400[0]["columns"],
                                                  "rows": A400[0]["rows"]}})
-        seen, written = [], {}
+        seen, written, sets = [], {}, []
 
         def fake_pass(pages, open_page, schedules, door_pages, track="filed", sweeps=None,
-                      plan_only=None, opening_schedules=()):
+                      plan_only=None, opening_schedules=(), set_pages=()):
             seen.append([s["name"] for s in opening_schedules])
+            sets.append(({p["page_id"] for p in pages}, {p["page_id"] for p in set_pages}))
             return {"rows": [{"label": "EF-1", "payload": {"track": track}}],
                     "summary": {}, "opening_rows": [{"label": "W1", "payload": {"kind": "opening",
                                                                                  "track": track}}],
@@ -702,6 +703,9 @@ class TheServerFetchesAndCensusesThem(unittest.TestCase):
                 patch("lib.plan_only.record_query", no_plan_only):
             asyncio.run(server._plan_glyph_pass(str(proj)))
         self.assertTrue(seen and all(s == [WIN] for s in seen))
+        # each set's reading is told of the pages of the others (a mark no door schedule lists is looked for there too)
+        self.assertEqual([more for _own, more in sets], [set().union(*[own for j, (own, _m) in enumerate(sets) if j != i]) for i in range(len(sets))])
+        self.assertTrue(len(sets) > 1 and all(more for _own, more in sets))
         labels = [r["label"] for r in written["rows"]]
         n = len(seen)
         self.assertEqual(labels, ["EF-1"] * n + ["W1"] * n,
