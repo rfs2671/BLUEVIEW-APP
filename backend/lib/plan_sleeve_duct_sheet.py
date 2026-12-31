@@ -110,7 +110,7 @@ def sources(doc: dict) -> List[Tuple[str, bool]]:
     """[(words, used)] of the mechanical and sprinkler sheets."""
     out = []
     for s in (doc.get("duct_info") or {}).get("sheets") or ():
-        out.append((f"{s['sheet']}, {s['trade']} plan: " + ("lined up with the architect's plan" + (f", usual error {s['rms_in']:.2f} in" if s.get("rms_in") is not None else "") if s["used"] else f"NOT USED, {after_its_name(s['sheet'], s['why_not'])}"), s["used"]))
+        out.append((f"{s['sheet']}, {s['trade']} plan: " + ("lined up with the architect's plan" + (f", usual error {s['rms_in']:.2f} in" if s.get("rms_in") is not None else "") if s["used"] else f"NOT USED, {after_its_name(s['sheet'], s.get('why_not'))}"), s["used"]))
     return out
 
 

@@ -686,7 +686,7 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
             "trades": [{"key": k, "one": t.one, "many": t.many} for k, t in AS.TRADES.items()],
             "sheets_not_used": [DU.unused_said(u) for u in unnamed],
             # a phone that still runs the screen of before knows the list by this name, and says itself that their titles name no floor
-            "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" if str(u["title"] or "").strip() else DU.unused_said(u) for u in unnamed]}
+            "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" if u.get("sheet") and str(u.get("title") or "").strip() else DU.unused_said(u) for u in unnamed]}
 
 
 def _has_holes(doc: dict) -> bool:

@@ -280,8 +280,29 @@ def of_several_floors(page, title: Any, ink=None, trade: bool = True, what: str 
     return None
 
 
-def of_sheet(sheet: Any, why: str) -> str:
-    return f"sheet {sheet} {why}"
+def of_sheet(sheet: Any, why: Any) -> str:
+    return f"{f'sheet {sheet}' if sheet else 'this sheet'} {why or UNSURE}"
+
+
+# A reading that lacks one of these words still says the truth: that the sheet may draw several plans is why the row, or the sheet, is marked at all.
+
+def given(several: Any) -> Dict[str, Any]:
+    """`of_several_floors` of a sheet as a reading holds it, whichever of its fields are there: {"why", "pieces", "floors"}."""
+    d = several if isinstance(several, dict) else {}
+    return {"why": str(d.get("why") or UNSURE), "floors": [str(f) for f in d.get("floors") or () if f],
+            "pieces": [q for q in d.get("pieces") or () if q.get("floors") and len(q.get("box") or ()) == 4]}
+
+
+def apart_of(row: dict) -> Optional[Dict[str, Any]]:
+    """What a stored row of pipes says of its sheet when that sheet, or the architect's plan it lies on, draws several plans: {"sheet", "why" (after the name of the
+    row's OWN sheet), "floors", "said" (the whole reason)}. None of a row that is laid as every other one."""
+    d, own = row.get("drawn_apart"), str(row.get("plumbing_sheet") or "")
+    if d is None or d is False:
+        return None                                  # (the mark counts, with or without a word in it)
+    got, sheet = given(d), str((d.get("sheet") if isinstance(d, dict) else None) or own)
+    own = own or sheet
+    return {"sheet": sheet, "floors": got["floors"], "why": got["why"] if sheet == own else f"lies on sheet {sheet}, which {got['why']}",
+            "said": str(row.get("placement_refused") or of_sheet(sheet, got["why"]))}
 
 
 _OF_A_SHEET = re.compile(r"\bsheet (\S+) ((?:draws the plans of|may draw the plans of) .*)$", re.S)
@@ -296,7 +317,7 @@ def told(why: Any) -> Optional[str]:
 def after_its_name(sheet: Any, why: Any) -> str:
     """The same reason behind the name of its own sheet: "P-200.00 was not used: it draws the plans of two floors"."""
     lead = f"sheet {sheet} "
-    return "it " + str(why)[len(lead):] if str(why).startswith(lead) else str(why)
+    return "it " + str(why)[len(lead):] if str(why).startswith(lead) else str(why or "it could not be used")
 
 
-__all__ = ["Piece", "pieces", "of_several_floors", "look", "named", "of_sheet", "told", "after_its_name"]
+__all__ = ["Piece", "pieces", "of_several_floors", "look", "named", "of_sheet", "given", "apart_of", "told", "after_its_name"]
