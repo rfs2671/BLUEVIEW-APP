@@ -3862,6 +3862,13 @@ def _on_plans(rows: Sequence[Dict[str, Any]], shown: Sequence[Tuple[str, int]], 
     return "" if not mine else f". {pcp.WORDS}" + ("" if len(mine) == len(shown) else f" of {', '.join(_type_name(t) for t in mine)}")
 
 
+def _figures(text: str) -> str:
+    """A scope's figures without how sure they are: two sets that both say 8 do not differ where one of them says "at least 8"."""
+    from lib import plan_counted_on_plans as pcp
+    bare = re.sub(r"\[[^\]]*\]", "[]", re.sub(re.escape(f". {pcp.WORDS}") + r"(?: of .*)?$", "", text))
+    return re.sub(r"\bat least (?=\d)", "", bare)
+
+
 _AT_LEAST = re.compile(r"(?i)\b(?:at\s+least|no\s+fewer\s+than|a\s+minimum\s+of|or\s+more)\b")
 
 
@@ -4087,7 +4094,10 @@ def render_opening_evidence(records: Sequence[Dict[str, Any]]) -> str:
             else:
                 for t, v in have.items():
                     lines.append(f"- per {books.labels[t]}: {v}")
-                if two and len(have) == len(books.tracks):
+                if two and len(have) == len(books.tracks) and len({_figures(v) for v in have.values()}) == 1:
+                    lines.append("  (the same figures in every set, not equally sure: state them with "
+                                 "the set they are per, or as \"at least\")")
+                elif two and len(have) == len(books.tracks):
                     lines.append("  (THE SETS DIFFER here: state these figures only with the set "
                                  "they are per)")
                 elif two:

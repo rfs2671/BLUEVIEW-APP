@@ -336,3 +336,20 @@ def test_the_legend_every_sheet_repeats_beside_the_plan_is_no_door():
     both = DA.alike([_plan(s, tags, ROW + [far]) for s in "AB"])
     assert both[("A", "door", "D3")]["left"] == []
     assert ("A", "door", "D3") not in DA.alike([_plan("A", tags, ROW + [far]), _plan("B", tags, ROW)])
+
+
+def test_two_sets_with_one_number_are_not_said_to_differ():
+    """The filed set's number may be "at least" where the owner's stands on its plans: the figures agree, only how sure they are does not."""
+    from tests import test_a_door_is_counted_by_its_tag as W
+    from lib import plan_search as S
+    filed, own = W._second_floor("filed"), W._second_floor("post_co")
+    for r in filed:
+        r["payload"].update(open=True, open_any=True)
+    for r in own:
+        r["payload"].update({P.PLANS: True, P.PLANS_ANY: True})
+    text = S.render_opening_evidence(W._world(filed, own))
+    said = text.split("SECOND FLOOR PLAN", 1)[1]
+    assert "type A at least 2" in said and "type A 2," in said and P.WORDS in said
+    assert "THE SETS DIFFER" not in said and "same figures" in said
+    other = S.render_opening_evidence(W._world(filed, own[1:]))              # (one number less in the owner's set: they do differ)
+    assert "THE SETS DIFFER" in other.split("SECOND FLOOR PLAN", 1)[1]
