@@ -88,6 +88,31 @@ def test_a_diagram_that_shows_the_riser_and_could_not_be_read_takes_no_hole_away
     assert "no riser diagram was found for it" in T.why(one("CW DROP", sheets=[other]), "P-1")
 
 
+def unread(*tags, service="hot water"):
+    s = diagram(("P-1", service, ["3"], []), services=(service,))
+    s["diagrams"][0]["risers"] = [{"tag": t, "service": None, "sizes": [], "doubt": [], "passes": [], "why": "no upright pipe could be tied to the tag"} for t in tags]
+    return s
+
+
+def test_a_drop_whose_diagram_could_not_be_read_is_one_question_to_the_engineer_with_all_its_floors():
+    drop = lambda f, tag, x, note="HW DROP": T.riser(f, tag, "hot water", x, 100, note)                                 # noqa: E731
+    docs = T.build([*LOW, drop("2", "P-5", 100), drop("3", "P-5", 100), drop("3", "P-10", 200), drop("3", "P-8", 250)], riser_sheets=[unread("P-5", "P-10")])
+    of = lambda d: [t for t in d["trouble"] if "could not read where" in t["text"]]                                     # noqa: E731
+    (two,), (three,) = of(docs["2"]), of(docs["3"])
+    words = ('P-102 and P-103 say "HW DROP" at risers P-5 (the 2nd floor and the 3rd floor) and P-10 (the 3rd floor); riser diagram P-501 shows these risers, '
+             "but the app could not read where the hot water ends. Does it go through the floor?")
+    assert two["text"].endswith(words) and three["text"].endswith(words)
+    tags = lambda d, t: [s["tag"] for s in d["sleeves"] if s["no"] in t["of"]]                                         # noqa: E731
+    assert tags(docs["2"], two) == ["P-5"] and sorted(tags(docs["3"], three)) == ["P-10", "P-5"]
+
+
+def test_the_question_of_one_riser_is_said_of_one_and_none_is_asked_where_the_diagram_answers():
+    d = one("HW DROP", "hot water", sheets=[unread("P-1")])
+    assert [t["text"].split(": ", 1)[1] for t in d["trouble"]] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 shows this riser, but the app could not read where the hot water ends. Does it go through the floor?']
+    assert not one("HW DROP", "hot water", sheets=[ended("hot water")])["trouble"] and not one("HW DROP", "hot water", sheets=[])["trouble"]
+    assert not one("HW DROP TO CELLAR", "hot water", sheets=[unread("P-1")])["trouble"]                                 # the note itself says where it goes
+
+
 def test_one_riser_that_ends_is_not_called_open_for_another_of_the_same_words():
     rows = [*LOW, T.riser("2", "P-1", "cold water", 100, 100, "CW DROP"), T.riser("2", "P-2", "cold water", 200, 100, "CW DROP")]
     d = T.build(rows, riser_sheets=[ended("cold water", "P-2")])["2"]

@@ -250,7 +250,7 @@ def _judged(x: Dict[str, Any], row: Dict[str, Any], D: "Diagrams", kept: bool, b
         return {"state": "open", "said": f"{line} on {sheet}: called a drop on the plan, and the riser diagrams were not kept with this reading: whether it ends at the fixture is not known"}
     unread = D.not_read(x["tags"], x["service"], x["floor"])
     if unread:                                                                    # the diagram decides, and it is there: nothing is taken away before it was read
-        return {"state": "open", "said": f"{line} on {sheet}: called a drop on the plan. Riser diagram {_and(unread)} shows this riser, and the app could not read its pipe there: look at it, whether the pipe ends on this floor or goes on"}
+        return {"state": "open", "unread": unread, "said": f"{line} on {sheet}: called a drop on the plan. Riser diagram {_and(unread)} shows this riser, and the app could not read its pipe there: look at it, whether the pipe ends on this floor or goes on"}
     none = D.none_for(x["tags"], x["service"], x["floor"])
     if x["service"] == GAS:
         return {"state": "open", "said": f"{line} on {sheet}: a gas pipe called a drop on the plan; {none}, so whether it ends on this floor is not known"}
@@ -445,6 +445,34 @@ def for_the_engineer(drops: Sequence[dict], D: "Diagrams", sleeves: Sequence[dic
         mine = [s for s in near if s["service"] == x["service"]] or [s for s in near if x["service"] in str(s["service"])]
         if mine:
             out.append({"ids": [s["id"] for s in mine], "kind": "label", "text": mislabeled(x)})
+    return out + _unread_said(drops, sleeves, floor)
+
+
+def _unread_said(drops: Sequence[dict], sleeves: Sequence[dict], floor: str) -> List[Dict[str, Any]]:
+    """One item for the drops whose riser a diagram shows and could not be read at: the same words on every floor, with every riser and every floor of it."""
+    from lib import plan_floor_order as FO
+    from lib import plan_sleeve_titles as N
+    by: Dict[tuple, List[dict]] = defaultdict(list)
+    for x in drops:
+        if x.get("unread"):
+            by[(x["service"], tuple(x["unread"]))].append(x)
+    out = []
+    for (sv, dia), xs in sorted(by.items()):
+        here = [x for x in xs if x["floor"] == floor]
+        ids = [s["id"] for s in sleeves if any(s["source"]["sheet"] == x["sheet"] and set(str(s.get("tag") or "").split("/")) & set(x["tags"]) for x in here) and sv in str(s["service"])]
+        if not ids:
+            continue
+        on: Dict[str, set] = defaultdict(set)
+        for x in xs:
+            on["/".join(x["tags"])].add(x["floor"])
+        alike: Dict[tuple, List[str]] = defaultdict(list)
+        for tag in sorted(on, key=_key):
+            alike[tuple(FO.ordered(on[tag]))].append(tag)
+        where = _and([f"{_and(tags)} ({_and(['the ' + N.said(f) for f in fs])})" for fs, tags in alike.items()])
+        plans, words, many = sorted({str(x["sheet"]) for x in xs}), list(dict.fromkeys(f'"{x["line"]}"' for x in xs)), len(on) > 1
+        out.append({"ids": ids, "kind": "diagram", "text":
+                    f"{_and(plans)} say{'s' if len(plans) == 1 else ''} {_and(words)} at {'risers' if many else 'riser'} {where}; riser diagram{'s' if len(dia) > 1 else ''} {_and(dia)} show{'s' if len(dia) == 1 else ''} "
+                    f"{'these risers' if many else 'this riser'}, but the app could not read where the {sv} ends. Does it go through the floor?"})
     return out
 
 

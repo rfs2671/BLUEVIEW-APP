@@ -217,7 +217,7 @@ def _alike(found: List[dict]) -> List[List[dict]]:
 
 def _line(of, kind, text, certain, gap, tol, member=None) -> dict:
     return {"of": list(of), "sleeve_nos": [n for n in of if order(n)[0] == 0], "kind": kind, "member": member, "overlap_in": round(-gap, 2) if gap is not None and gap < 0 else None, "gap_in": round(gap, 2) if gap is not None and gap >= 0 else None,
-            "tolerance_in": round(tol, 2) if tol is not None else None, "certain": bool(certain), "text": text + "."}
+            "tolerance_in": round(tol, 2) if tol is not None else None, "certain": bool(certain), "text": text if text.endswith("?") else text + "."}
 
 
 def _together(hs: List[_Hole], ppi: float) -> List[dict]:
