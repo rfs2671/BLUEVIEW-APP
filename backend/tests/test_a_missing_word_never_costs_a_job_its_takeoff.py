@@ -155,6 +155,34 @@ def test_a_number_whose_pipe_is_known_at_one_place_is_not_listed_as_unread_at_an
     assert "tied to the number: S-8" in left and "S-1 and S-8" not in left
 
 
+def on_two_sheets(tag, note):
+    """A number on two sheets, each with the plans of two floors."""
+    one = [dict(r, plumbing_page_id="p01", plumbing_sheet="P-199.00", tag_at=[60.0, 60.0], drawn_apart={"sheet": "P-199.00", "why": W2.WHY, "floors": ["1", "4"]}, placement_refused=f"sheet P-199.00 {W2.WHY}")
+           for r in W2.on_two_floors(tag, note, floors=(1, 4))]
+    return one + W2.on_two_floors(tag, note)
+
+
+def test_a_number_on_the_diagram_and_on_two_such_sheets_is_there_and_not_said_to_be_on_the_plans_only():
+    rows = on_two_sheets("S-1", '4" S UP&DN') + on_two_sheets("S-7", '4" S UP&DN')
+    for r in rows:
+        for k in ("tag_at", "stack_at") if r["tag_id"] == "S-7" else ():
+            r[k] = [r[k][0] + 300.0, 50.0]
+    t = takeoff(rows, [R.diagram("P-300", ["sanitary"], [R.drawn("S-1", "sanitary", ["2"]), R.drawn("S-7", "sanitary", [], why="no pipe")])])       # the diagram shows it at floors 1 and 2 only
+    (total,) = [x for x in t.trades.totals if x.basis == T.COUNT_BASIS]
+    assert total.qty == 1 and "plans only" not in total.item
+    (line,) = [x for x in t.trades.lines if x.basis == T.COUNT_BASIS]
+    assert line.item == "Riser S-1" and "P-199" in line.sheet and "P-200" in line.sheet and "P-300" in line.sheet and "not known" in line.method
+    assert [x.item for x in t.trades.refused if x.basis == T.COUNT_BASIS] == ["Riser S-7"]
+    row = next(i for i in W.plain(t).rows if i.what.startswith("Sanitary riser numbers"))
+    assert row.minimum and "S-7" in row.minimum_why
+
+
+def test_a_plan_of_a_known_floor_that_the_diagram_contradicts_is_no_riser_of_both():
+    rows = on_two_sheets("S-1", '4" S UP&DN') + [R.pipe(5, "S-1", '4" S DN')]
+    t = takeoff(rows, [R.diagram("P-300", ["sanitary"], [R.drawn("S-1", "sanitary", ["2"])])])
+    assert not [x for x in t.trades.lines if x.basis == T.COUNT_BASIS] and any(x.item == "Riser S-1" for x in t.trades.refused)
+
+
 def test_a_number_that_is_a_riser_already_has_no_second_line():
     rows = W2.on_two_floors("S-1", '4" S UP&DN')
     t = takeoff(rows, [R.diagram("P-300", ["sanitary"], [R.drawn("S-1", "sanitary", ["5", "4", "3", "2"])])])
