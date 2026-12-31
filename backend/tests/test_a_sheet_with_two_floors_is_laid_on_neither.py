@@ -87,6 +87,12 @@ def test_a_plumbing_sheet_with_two_floors_gives_no_hole_to_either_and_says_why()
     assert not any("P-202" in str(r["source"]) for x in d.values() for r in x["sleeves"])
 
 
+@pytest.mark.parametrize("titles", [("3RD FLOOR PLUMBING PLAN",) * 2, ("2ND FLOOR PLUMBING PLAN",) * 2, ("3RD FLOOR PLUMBING PLAN", None), ("4TH FLOOR PLUMBING PLAN", "2ND FLOOR PLUMBING PLAN")])
+def test_titles_that_disagree_with_the_sheets_own_are_no_reason_to_use_it(titles):
+    d = docs(*two_plans(titles))
+    assert not d["2"]["sleeves"] and not d["3"]["sleeves"] and "P-202" in d["2"]["reason"]
+
+
 def test_titles_that_do_not_tell_the_two_plans_apart_are_no_reason_to_use_the_sheet():
     d = docs(*two_plans(("PLUMBING PLAN", None)))
     assert not d["2"]["sleeves"] and not d["3"]["sleeves"] and "may draw the plans of more than one floor" in d["2"]["reason"]

@@ -271,6 +271,8 @@ def of_several_floors(page, title: Any, ink=None, trade: bool = True, what: str 
     if len(of) > 1:
         return {"why": drawn_apart(len(frozenset().union(*of)) if all(len(f) == 1 for f in of) else len(of), what if trade else "them"), "floors": sorted(frozenset().union(*of)),
                 "pieces": [{"title": q.title, "floors": list(q.floors), "box": [round(float(v), 1) for v in q.box]} for q in got]}
+    if len(got) > 1 and frozenset().union(*of) != frozenset(own):
+        return unsure                                # two plans under one floor's title, on a sheet named for other floors too
     if why and not (own and sets == {frozenset(own)}):
         return unsure
     if trade and not got and len({frozenset(t.floors) for t in titles if t.scaled}) > 1:
