@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_sheet_kind as K
 from lib.plan_parts import whose_words
+from lib.plan_text import SHEET_LEAD, sheet_letters
 
 ROLES = (("P", "plumbing"), ("S", "structural"), ("A", "architect"))
 ROLE_WORD = {"plumbing": "Plumbing plan", "structural": "Structural plan", "architect": "Architect's plan", "sleeve": "Sleeve drawing"}
@@ -60,11 +61,14 @@ def plain_reason(reason: Any) -> str:
     low = t.lower()
     if not t:
         return ""
+    from lib import plan_sheet_pieces as PC
+    if PC.told(t):
+        return PC.told(t)
     if re.search(r"no registration stored|corner counts", low):
         return "how it was laid on the architect's plan is not on record, so it could not be trusted"
     if re.search(r"majority offset|series \S+ runs|no one series offset|the (?:track|set)'s offset is|states no series offset|climb the building in another order", low):
         return "its sheet number and its title do not agree on which architect's plan it belongs to"
-    near = re.search(r"stands beside ([\w.-]+)|stands between ([\w.-]+) .*? and ([\w.-]+)", t)
+    near = re.search(rf"stands beside ({SHEET_LEAD}[\w.-]+)|stands between ({SHEET_LEAD}[\w.-]+) .*? and ({SHEET_LEAD}[\w.-]+)", t)
     if near and "contradicts its title" in low:
         by = " and ".join(_no(n) for n in near.groups() if n)
         return f"its title and its number do not agree on the floor beside {by}: one of these titles or numbers is wrong, so ask which"
@@ -97,10 +101,10 @@ def plain_reason(reason: Any) -> str:
         return f"no usable architect's floor plan names {lv} in its title" + more
     t = re.sub(r"^(?:the (?:sleeve|structural) sheet is not (?:read|paired with an architect plan)|the plumbing sheet's pipes are not placed on an architectural plan|"
                r"the stack has no footprint on an architectural plan|the sleeves are not placed on the plan): ", "", t)
-    t = re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", t)
+    t = re.sub("^" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", t)
     if _PROGRAM.search(t):
         return "it could not be read or lined up well enough to be compared"
-    return t[:1].lower() + t[1:] if not re.match(r"[A-Z]{1,3}-?\d", t) else t
+    return t[:1].lower() + t[1:] if not re.match(SHEET_LEAD + r"[A-Z]{1,3}-?\d", t) else t
 
 
 #: a refusal's subject -> how the reader knows it; {} is its label with plain sheet numbers
@@ -237,7 +241,7 @@ def _checks(t: Any, pid: str, role: str, number: Dict[str, str], groups: Sequenc
 
 
 def _first_no(label: Any) -> str:
-    m = re.match(r"\s*([A-Z]{1,4}[-. ]?\d[\w.]*)", str(label or ""))
+    m = re.match(r"\s*(" + SHEET_LEAD + r"[A-Z]{1,4}[-. ]?\d[\w.]*)", str(label or ""))
     return _no(m.group(1)) if m else ""
 
 
@@ -320,11 +324,13 @@ def page_rows(*, pages: Sequence[dict], page_tracks: Optional[Dict[str, Any]], u
         row = {"record_type": "clash_page", "track": t, "page_id": pid, "sheet": no or None, "title": title or None, "role": role or "other"}
         if role is None:
             codes = K.disciplines_of(p)
-            num = re.match(r"([A-Z]+)", str(p.get("sheet_number") or "").upper())
-            key = num.group(1) if num and num.group(1) in _OTHER else (codes[0] if codes else "")
+            num = sheet_letters(p.get("sheet_number"))
+            key = num if num in _OTHER else (codes[0] if codes else "")
             # a sheet of a trade nobody could tell, which may be a floor plan for all its title says, is named
             maybe = key not in _OTHER and (not title or _LEVEL_WORD.search(title.upper()) and not _kind_of_sheet(title))
-            out.append(dict(row, state="not_compared", what=_OTHER.get(key, "other"), why="this kind of drawing is not part of this check",
+            # "T" is telephone and data on some sets and the title sheet on others: a cover sheet is told by its title
+            what = "cover" if key == "T" and _kind_of_sheet(title) == "cover and index sheets" else _OTHER.get(key, "other")
+            out.append(dict(row, state="not_compared", what=what, why="this kind of drawing is not part of this check",
                             **({"maybe_plan": True} if maybe else {})))
             continue
         kind = _kind_of_sheet(title) if role != "sleeve" and title and not _is_plan(p) else None

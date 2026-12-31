@@ -155,7 +155,7 @@ class _Read:
                 self.unread.append((sheet, self.sheets[sheet][0] if sheet in self.sheets else levels_in(h.get("sheet_title"))))
             elif h.get("kind") in _OPEN_SHEET:
                 self.shut.add((sheet, ""))
-            elif h.get("kind") == unlisted:
+            elif h.get("kind") == unlisted and not (h.get("said_no") or h.get("another_thing")):      # (what is no door's tag)
                 self.strange[sheet].append(str(h.get("family") or h.get("noun") or ""))
             elif h.get("kind") == check:
                 if h.get("open", len(h.get("places") or [])):
@@ -327,7 +327,7 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
         words = done.get(id(r))
         px = r.get("payload") or {}
         if words and (px.get("open") or px.get("open_any")):
-            r = dict(r, payload=dict({k: v for k, v in px.items() if k not in ("unlooked", "unlooked_any")},
+            r = dict(r, payload=dict({k: v for k, v in px.items() if k not in ("unlooked", "unlooked_any", "alone", "alone_any")},
                                      open=False, open_any=False, **{EXACT: words[0], EXACT_ANY: words[1]}))
         out.append(r)
     return _kept(out, numbers) if numbers else out

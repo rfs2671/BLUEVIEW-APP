@@ -60,13 +60,22 @@ _TOK = [
     ("smudged", re.compile(r"(?=[\d?X'\"Ø./]*[?X])(?=[\d?X'\"Ø./]*\d)[\d?X'\"Ø./]{2,}(?![\d\-])")),
 ]
 SMUDGED = "smudged"
+#: how many of a size: 2-12X8, (2) 6"Ø; never the whole inches of a size with a fraction (2-1/2")
+_COUNT = re.compile(rf"(?:\(([2-9])\) ?-? ?|([2-9]) ?- ?)(?={_NUM} ?\"? ?X ?{_NUM}|{_NUM} ?\"? ?(?:Ø|DIA\b|DIAMETER\b|ROUND\b|RD\b)|Ø ?{_NUM}|{_FRAC} ?\")(?!\d/\d)")
 #: the words a riser's note is made of besides its size and direction: which service it is, and that it is a riser
 _SERVICES = [("combined", r"COMBINED|COMB|COMBINATION"), ("standpipe", r"FSP|STP|STANDPIPES?|STAND ?PIPES?|FIRE STANDPIPE"), ("sprinkler", r"SPKR|SPR|SPRKLR|SPRINKLERS?|SP|SPK|TCR|AUTOMATIC"),
              ("fire main", r"FIRE LINE|FIRE MAIN|FIRE SERVICE|(?:TO|FROM) (?:THE )?FDC|FDC")]
 _PLAIN = (r"RISERS?|DUCTS?|DUCTWORK|SHAFTS?|EXHAUST|EXH|E\. ?A|EA|SUPPLY|S\. ?A|SA|RETURN|R\. ?A|RA|OUTSIDE|OUTDOOR|FRESH|O\. ?A|OA|AIR|TURNS?|TURNED|TURNING|TOILET|TE|TX|KITCHEN|KE|KX|DRYER|DRYERS|DE|DX|LAUNDRY|REFUSE|TRASH|CORRIDOR|BATHROOM|BATH|"
           r"GARAGE|VENT|VENTILATION|MAKE ?UP|MAKE-UP|STAIR|PRESSURIZATION|GREASE|GENERAL|RELIEF|TRANSFER|SMOKE|PURGE|CHUTE|IN|THE|WITH|W|PIPE|MAIN|FIRE|DRAIN|NEW|SQ|G\.?I\.?|FSD|FD|TYP|BLACK|STEEL|GALV|DRY|WET")
 _WORDS = re.compile(rf"(?:{'|'.join(r for _n, r in _SERVICES)}|{_PLAIN})\b\.?|[/,&\-+().:]")
-_STAIR = re.compile(r"\bR(?:ISERS?)? ?\.? ?@|\bTREADS?\b|\d ?R\b(?!\. ?A\b)|\bT ?@")
+_STAIR = re.compile(r"\bR(?:ISERS?)? ?\.? ?@|\bTREADS?\b|\bT ?@|\d ?R ?\.? ?@|\d ?R\b ?[,/&+\-]? ?\d+ ?T\b")
+#: 16R is a stair's risers, or the apartment at the rear of a floor (2R): the first only in a note without the size of a duct or a pipe
+_STEPS = re.compile(r"\d ?R\b(?!\. ?A\b)")
+#: 17R 7": the risers of a stair and their height
+_HIGH = re.compile(r"(\d ?R)\b[ ,=]*[678](?:[ -]\d{1,2}/\d{1,2}|\.\d+)? ?\"(?! ?(?:X|Ø|DIA|ROUND|RD\b))")
+#: other words and signs for a direction, by the ones the vocabulary knows
+_OTHER_WAYS = ((re.compile(r"\bU\.P\b\.?|\bUPWARDS?\b|\bRISING\b|[\u2191\u21e7\u21d1\u2b06]"), " UP "), (re.compile(r"\bD\.N\b\.?|\bDOWNWARDS?\b|\bDROPPING\b|[\u2193\u21e9\u21d3\u2b07]"), " DN "), (re.compile(r"[\u2195\u21d5]"), " UP/DN "),
+               (re.compile(r"(?<!UP )(?<!RISE )(?<!RISES )(?<!THRU )(?<!THROUGH )\bTO (?:THE )?ROOF(?: ABOVE)?\b(?! ?(?:DRAIN|LEADER|TOP|TANK|HATCH|PLAN|DECK))"), " UP TO ROOF "))
 _AFTER_WITH = re.compile(r"\bW/|\bWITH\b|\bC/W\b")
 
 
@@ -74,6 +83,14 @@ def norm(s: str) -> str:
     s = str(s or "").upper()
     for a, b in (("”", '"'), ("“", '"'), ("″", '"'), ("''", '"'), ("’’", '"'), ("×", "X"), ("Φ", "Ø"), ("φ", "Ø"), ("⌀", "Ø"), ("∅", "Ø"), ("½", " 1/2"), ("¼", " 1/4"), ("¾", " 3/4"), ("‐", "-"), ("–", "-")):
         s = s.replace(a, b)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _worded(s: str) -> str:
+    """A note with its directions in the words of the vocabulary: 12X8 U.P. and 12X8 UPWARD are 12X8 UP."""
+    s = norm(s)
+    for rx, w in _OTHER_WAYS:
+        s = rx.sub(w, s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -105,10 +122,15 @@ def _slashed(m) -> Optional[str]:
 
 def tokens(text: str, duct: bool = True) -> Tuple[List[Tuple[str, Any]], List[str]]:
     """(what a note's words say, the words that are not of its vocabulary). `duct`: a plan of ducts; on any other, two figures over a stroke are no size."""
-    s, out, odd, i = norm(text), [], [], 0
+    s, out, odd, i = _worded(text), [], [], 0
     while i < len(s):
         if s[i] == " ":
             i += 1
+            continue
+        m = _COUNT.match(s, i)
+        if m:                                    # 2-12X8: two ducts of 12X8
+            out.append(("count", int(m.group(1) or m.group(2))))
+            i = m.end()
             continue
         for kind, rx in _TOK:
             m = rx.match(s, i)
@@ -157,12 +179,17 @@ def _calls_it_a_riser(toks) -> bool:
     return any(k in _SIZES for k in kinds) and ("open" in kinds or ("word", "RISER") in toks) and not any(k in _WAYS for k in kinds)
 
 
+def _of_a_stair(text: str, duct: bool = True) -> bool:
+    t = norm(text)
+    return bool(_STAIR.search(t)) or bool(_STEPS.search(t)) and not any(k in _SIZES for k, _v in tokens(_HIGH.sub(r"\1", t), duct)[0])
+
+
 def parse(lines: Sequence[str], duct: bool = True) -> Optional[Dict[str, Any]]:
     """What a note says: {"says": [{floors, way, size, kind}], "service", "riser", "odd", "more"}; None when it prints no direction and does not call the thing a
     riser, or neither a size nor that it is a riser. A size belongs to the direction written after it (8X6 UP) - or before it, when the note begins with its
     directions (UP 8X6)."""
     text = " ".join(lines)
-    if _STAIR.search(norm(text)):
+    if _of_a_stair(text, duct):
         return None
     head, more = norm(text), ""
     cut = _AFTER_WITH.search(head)
@@ -213,7 +240,7 @@ def parse(lines: Sequence[str], duct: bool = True) -> Optional[Dict[str, Any]]:
             s["kind"], s["size"] = k, v
     names = [v for k, v in toks if k == "service"]
     service = "combined" if "combined" in names or {"standpipe", "sprinkler"} <= set(names) else names[0] if names else None
-    return {"says": says, "service": service, "riser": ("word", "RISER") in toks, "chute": ("word", "CHUTE") in toks, "odd": odd, "more": more, "clash": clash}
+    return {"says": says, "service": service, "riser": ("word", "RISER") in toks, "chute": ("word", "CHUTE") in toks, "odd": odd, "more": more, "clash": clash, "count": max((v for k, v in toks if k == "count"), default=1)}
 
 
 # ── every pipe a note names ─────────────────────────────────────────────────
@@ -601,8 +628,9 @@ def _under_bar(text: str, line: Box, b: Box, t: str) -> bool:
     return bool(re.fullmatch(r"2|4|8|16", t) and re.search(r"(?:^|\d| )[1357]$", text) and b[3] - b[1] <= 0.8 * H and b[1] >= line[1] + 0.25 * H and b[3] >= line[3] - 0.15 * H)
 
 
-def _stroke_lines(pg: _Page, tags=()) -> List[Dict[str, Any]]:
-    """The lettering drawn as strokes, read line by line. Only a heap of strokes that could hold a size and a direction is read."""
+def _stroke_lines(pg: _Page, tags=(), beside: Optional[list] = None) -> List[Dict[str, Any]]:
+    """The lettering drawn as strokes, read line by line. Only a heap of strokes that could hold a size and a direction is read; the lines of the others go into
+    `beside`: a note may be lettered in more than one heap."""
     out = []
     heaps_of = defaultdict(list)
     for key, polys in pg.letters.items():
@@ -635,21 +663,21 @@ def _stroke_lines(pg: _Page, tags=()) -> List[Dict[str, Any]]:
         for i in range(len(polys)):
             heaps[find(i)].append(polys[i])
         for heap in heaps.values():
-            if not (5 if ring is None else 2) <= len(heap) <= 700:
+            if not (5 if ring is None else 1) <= len(heap) <= 700:             # KE over 1: the 1 is one stroke
                 continue
             b = T.box(heap)
             if ring is not None:
-                out += _read_heap(heap, "ltr", True)
+                out += _read_heap(heap, "ltr", True, least=1)
                 continue
             for way in (("ltr",) if b[2] - b[0] >= 0.8 * (b[3] - b[1]) else ("btt", "ltr")):
-                got = _read_heap(heap, way)
+                got = _read_heap(heap, way, beside=beside)
                 if got:
                     out += got
                     break
     return out
 
 
-def _read_heap(heap, way, always=False) -> List[Dict[str, Any]]:
+def _read_heap(heap, way, always=False, least: int = 2, beside: Optional[list] = None) -> List[Dict[str, Any]]:
     ps = heap if way == "ltr" else [[(-y, x) for x, y in p] for p in heap]
     out, hit = [], False
     for r in T.lines(ps):
@@ -665,10 +693,12 @@ def _read_heap(heap, way, always=False) -> List[Dict[str, Any]]:
             hi = max(hi, b[2])
         for col in cols:
             t = T.read_line(col).strip()
-            if sum(ch.isalnum() for ch in t) >= 2:
+            if sum(ch.isalnum() for ch in t) >= least:
                 q = T.box([pl for p in col for pl in p])
                 out.append({"box": q, "text": t, "way": way, "strokes": True})
-                hit |= bool(re.search(r"(?<![A-Z])(?:UP|DN|DOWN)(?![A-Z])", norm(t).replace("Ø", " ")))
+                hit |= bool(re.search(r"(?<![A-Z])(?:UP|DN|DOWN|THRU|THROUGH)(?![A-Z])", _worded(t).replace("Ø", " ")))
+    if not (hit or always) and beside is not None:
+        beside += out
     return out if hit or always else []
 
 
@@ -680,7 +710,7 @@ def _notes(lines: Sequence[Dict[str, Any]], duct: bool = True) -> List[Dict[str,
         ln["pure"] = bool(toks) and not odd and any(k in _WAYS or k in _SIZES or k == "floors" or (k, _v) == ("word", "CHUTE") for k, _v in toks)
         ln["ways"] = any(k in _WAYS for k, _v in toks)
         ln["sizes"] = any(k in _SIZES for k, _v in toks)
-        if ln["ways"] and not ln["sizes"] and not _POINTS.search(norm(ln["text"])):
+        if ln["ways"] and not ln["sizes"] and not _POINTS.search(_worded(ln["text"])):
             ln["ways"] = ln["pure"] = False             # a rise or a drop without a size is a word of a sentence (a pressure drop)
         ln["said"] = ln["ways"] and (ln["sizes"] or any(k == "word" for k, _v in toks))
         ln["pure"] = ln["pure"] or not odd and _calls_it_a_riser(toks)
@@ -741,6 +771,118 @@ def _notes(lines: Sequence[Dict[str, Any]], duct: bool = True) -> List[Dict[str,
         note[0]["cut"] = any("?" in o["text"] and re.search(r"[\dXØ\"]", norm(o["text"])) and o["way"] == q["way"] and not o["pure"] and 0.3 * h < (o["box"][1] + o["box"][3] - b[1] - b[3]) / 2 <= 1.8 * h
                              and (abs(o["box"][0] - b[0]) <= 1.2 * h or abs(o["box"][2] - b[2]) <= 1.2 * h) for o in lines)
     return [{"cut": n[0]["cut"], "rest": n[0]["rest"], "lines": [x["text"] for x in n], "boxes": [_back(x["box"], x["way"]) for x in n], "turned": [x["box"] for x in n], "way": n[0]["way"]} for n in out]
+
+
+#: more lines than this under one another are a column of text
+NOTE_LINES = 40
+#: the general notes of a sheet: an item of a numbered list, or what stands under the word NOTES. A note at a riser is neither, however long it is
+_ITEM_NO = re.compile(r"^\(?(?:\d{1,2}|[A-Z])[.)](?= ?[A-Z])(?! ?[A-Z]\.)")
+_HEADING = re.compile(r"^(?!SEE\b|REFER\b|AS\b|PER\b)(?:[A-Z/&,\-]+ ){0,3}(?:NOTES|SPECIFICATIONS?|REQUIREMENTS) ?:?$")
+_WAY_SAID = re.compile(rf"\b(?:{_UP}|{_DN}|THRU|THROUGH|U ?[/&+] ?D)\b")
+#: words with a direction that speak of what is walked on, or of the plans
+_WALKED = re.compile(r"\b(?:STAIRS?|STEPS?|LADDERS?|RAMPS?|SLOPED?|PITCH(?:ED)?|ESCALATORS?|ELEVATORS?|HATCH|PLANS?)\b")
+
+
+#: the words of a specification
+_SPEC = re.compile(r"\b(?:SHALL|COMPLY|CONFORMS?|IN ACCORDANCE)\b")
+
+
+def _apart(said: Sequence[str], duct: bool) -> bool:
+    """Whether a text in the words of a specification has its size in one sentence and its direction in another: PIPES PASSING THROUGH WALLS SHALL .. 1/2" ORIFICE."""
+    if not any(_SPEC.search(norm(t)) for t in said):
+        return False
+    size = [i for i, t in enumerate(said) if any(k in _SIZES for k, _v in tokens(t, duct)[0])]
+    way = [i for i, t in enumerate(said) if _WAY_SAID.search(_worded(t))]
+    return bool(size and way) and min(abs(a - b) for a in size for b in way) > 1
+
+
+#: ALL DUCTS OF 12X8 AND LARGER, PIPES OVER 4": the size speaks of a class of them and is no one's own
+_AND_LARGER = re.compile(r"\s*(?:(?:AND|OR|&)\s+)?(?:LARGER|SMALLER|GREATER|BIGGER|LESS)\b|\s*(?:AND|OR|&)\s+(?:OVER|UNDER)\b")
+_LARGER_THAN = re.compile(r"\b(?:OVER|UNDER|EXCEEDING|(?:LARGER|SMALLER|GREATER|BIGGER|LESS) THAN)\s*$")
+
+
+def _own_size(text: str, duct: bool) -> bool:
+    """Whether a text gives a size that is one duct's or pipe's own."""
+    s = _worded(text)
+    for kind, rx in _TOK:
+        if kind in _SIZES:
+            s = rx.sub(lambda m: " " if _AND_LARGER.match(m.string, m.end()) or _LARGER_THAN.search(m.string[:m.start()]) else m.group(0), s)
+    return any(k in _SIZES for k, _v in tokens(s, duct)[0])
+
+
+def _general(block: Sequence[Dict[str, Any]], lines: Sequence[Dict[str, Any]]) -> bool:
+    """Whether a block of lines is one of the sheet's general notes: it, or what stands over it in its column, is numbered or headed so."""
+    top = block[0]["box"]
+    h, x0, x1, said = top[3] - top[1], min(o["box"][0] for o in block), max(o["box"][2] for o in block), [o["text"] for o in block]
+    for o in sorted((o for o in lines if o["way"] == block[0]["way"] and o["box"][3] <= top[1] + 0.3 * h), key=lambda o: -o["box"][3]):
+        c = o["box"]
+        if top[1] - c[3] > 2.6 * h:
+            break
+        if abs(c[0] - x0) <= 6 * h and c[2] > x0 and c[0] < x1:
+            said.append(o["text"])
+            top = c
+    return any(_ITEM_NO.search(t) or _HEADING.search(t) for t in map(norm, said))
+
+
+def _whole(lines: Sequence[Dict[str, Any]], beside: Sequence[Dict[str, Any]], notes: Sequence[Dict[str, Any]], duct: bool, led) -> List[Dict[str, Any]]:
+    """The notes that say UP, DN or THRU and that `notes` does not hold as understood, each read over all its lines: 3" EXHAUST AIR / FROM / GWH UP says its size on
+    the first line and its direction on the last. `led(note)`: whether a leader starts at it. None of them is dropped: what cannot be understood is named. One that
+    `notes` holds without its size (KITCHEN EXHAUST / RISER UP under 8"Ø) is given with it, and the short one is marked `part`."""
+    says = [(n, (parse(n["lines"], duct) or {}).get("says")) for n in notes]
+    short = {(n["way"], tuple(b)): n for n, s in says if s and all(x["size"] is None and x["kind"] is None for x in s) for b in n["turned"]}
+    read_ = {(n["way"], tuple(b)) for n, s in says if s for b in n["turned"]} - set(short)
+    free = [q for q in list(lines) + list(beside) if q.get("ring") is None and (q["way"], tuple(q["box"])) not in read_]
+    out, seen = [], set()
+
+    def step(q, down) -> Optional[Dict[str, Any]]:
+        b = q["box"]
+        h, best = b[3] - b[1], None
+        for o in free:
+            c = o["box"]
+            off = (c[1] + c[3] - b[1] - b[3]) / 2 * (1 if down else -1)
+            if o["way"] == q["way"] and 0.3 * h < off <= 2.2 * h and 0.6 <= (c[3] - c[1]) / max(h, 1e-6) <= 1.7 and (best is None or off < best[0]) and (
+                    abs(c[0] - b[0]) <= 1.2 * h or abs(c[2] - b[2]) <= 1.2 * h or abs((c[0] + c[2] - b[0] - b[2]) / 2) <= 0.8 * h):
+                best = (off, o)
+        return best[1] if best else None
+    for q in free:
+        if not _WAY_SAID.search(_worded(q["text"])):
+            continue
+        block = [q]
+        for down in (True, False):
+            while len(block) <= NOTE_LINES:
+                o = step(block[-1] if down else block[0], down)
+                if o is None:
+                    break
+                block.insert(len(block) if down else 0, o)
+        key = frozenset((o["way"], tuple(o["box"])) for o in block)
+        if key in seen or len(block) > NOTE_LINES:
+            continue
+        seen.add(key)
+        said = [o["text"] for o in block]
+        text = _worded(" ".join(said))
+        toks, _odd = tokens(text, duct)
+        size = any(k in _SIZES for k, _v in toks)
+        if _of_a_stair(text, duct) or not size and (_WALKED.search(text) or not re.search(r"[A-Z]{2,}", _WAY_SAID.sub(" ", text))):
+            continue                                            # UP 16, SLOPE DN: of a stair or a roof
+        note = {"cut": False, "rest": [], "lines": said, "boxes": [_back(o["box"], o["way"]) for o in block], "turned": [o["box"] for o in block], "way": q["way"], "whole": True}
+        parts = [short[k] for k in key if k in short]
+        if parts and not size:
+            continue                                            # it is held as it is
+        if led(note) or size and _own_size(text, duct) and not _general(block, list(lines) + list(beside)) and not _apart(said, duct):
+            out.append(note)
+            for n in parts:
+                n["part"] = True
+    return out
+
+
+def _as_said(lines: Sequence[str], duct: bool) -> Optional[Dict[str, Any]]:
+    """A note that `parse` makes nothing of, as far as it can be told: its directions, and its size when it prints one alone."""
+    toks, odd = tokens(" ".join(lines), duct)
+    sizes = list(dict.fromkeys((k, v) for k, v in toks if k in _SIZES))
+    kind, size = sizes[0] if len(sizes) == 1 else (None, None)
+    ways = dict.fromkeys(w for k, _v in toks for w in (_WAYS.get(k) or ((OPEN,) if k == "open" else ())))
+    says = [{"floors": None, "way": w, "size": size, "kind": kind} for w in ways]
+    return {"says": says, "service": None, "riser": True, "chute": False, "odd": odd if sizes else [], "more": "", "clash": len(sizes) > 1, "unsized": not sizes} if says else None
 
 
 #: a line that ends so goes on in the next, and one that begins so goes on from the line before; and a line of nothing but what is fitted to a pipe
@@ -978,13 +1120,15 @@ def _dot(pg, p, reach) -> Optional[Dict[str, Any]]:
     return {"shape": "round", "x": (x0 + x1) / 2, "y": (y0 + y1) / 2, "d": max(w, h)}
 
 
-def read(page, duct: bool) -> Dict[str, Any]:
+def read(page, duct: bool, ink: Any = None) -> Dict[str, Any]:
     """{"marks": [...], "lost": [...], "boxes": [...], "rings": [...]} of one plan. A mark: its note's `lines`, what they `say`, `service`, the `tag` beside the note,
     where the outline stands (`at`), its drawn `shape`, `w`/`h` or `d` (points) and `turn` (degrees). A lost note: its `lines`, `at` (the note's place), `ends` (the outlines its
-    leader ends at, when it could be followed) and `why`. Both: `also`, the other pipes the note names, and `rest`, the lines under it that go on with it."""
-    pg = _Page(page)
+    leader ends at, when it could be followed) and `why`. Both: `also`, the other pipes the note names, and `rest`, the lines under it that go on with it.
+    `ink`: the page's _Page when the caller has it."""
+    pg = ink or _Page(page)
     tags = [c for c in pg.rings if 5.0 <= c["r"] <= 40.0 and not c.get("open")]
-    lines = _word_lines(page, tags) + _stroke_lines(pg, tags)
+    aside: List[Dict[str, Any]] = []
+    lines = _word_lines(page, tags) + _stroke_lines(pg, tags, aside)
     marks, lost = [], []
     notes = _notes(lines, duct)
     def spots(note, tags_):
@@ -998,8 +1142,11 @@ def read(page, duct: bool) -> Dict[str, Any]:
             if own and not any(math.dist(a, b) <= 3.0 for a in own for b in spots(note, tags)):
                 note["rest"] = [x for x in note["rest"] if x is not o]
                 notes.append(alone)
-    for note in notes:
+    whole = _whole(lines, aside, notes, duct, lambda n: any(e["arrow"] for s in _landings(pg, n, tags)[0] for e in _follow(pg, s)))
+    for note in [n for n in notes if not n.get("part")] + whole:
         p = parse(note["lines"], duct)
+        if p is None and note.get("whole"):
+            p = _as_said(note["lines"], duct)
         if p is None:
             continue
         if duct and p["service"] and not any(s["kind"] in ("rect", "round", SMUDGED) for s in p["says"]):
@@ -1015,9 +1162,14 @@ def read(page, duct: bool) -> Dict[str, Any]:
         also = named_too(p, note["lines"], rest, duct)
         base.update({"also": also} if also else {}, **({"rest": rest} if rest else {}))
         starts, tag = _landings(pg, note, tags)
+        if not starts and not tag and (_general([{"text": t, "box": q, "way": note["way"]} for t, q in zip(note["lines"], note["turned"])], lines + aside)
+                                       or any(s["size"] for s in p["says"]) and not _own_size(" ".join(note["lines"]), duct)):
+            continue                                                # RUN THE 12X8 DUCT UP TO THE ROOF, item 2 of the general notes; INSULATE ALL DUCTS OVER 12X8 UP TO THE ROOF
         base["tag"] = _tag_text(tag, lines) if tag else None
         why = None
-        if p["odd"]:
+        if p.get("unsized"):
+            why = "its note gives a direction and no size that could be read"
+        elif p["odd"]:
             why = "its note says more than a size and a direction"
         elif p["clash"]:
             why = "its note gives two sizes for one direction"
@@ -1036,6 +1188,10 @@ def read(page, duct: bool) -> Dict[str, Any]:
                 got.append(shape)
             elif not shape:
                 whys.append((not end["arrow"], w))
+        if p.get("count", 1) > max(len(got), 1):            # 2-12X8: two ducts, and its arrow ends at one
+            of = next((s for s in p["says"] if s["size"]), None)
+            if of:
+                base["also"] = [*base.get("also", []), *[{"size": of["size"], "kind": of["kind"], "text": " ".join(note["lines"])}] * (p["count"] - max(len(got), 1))]
         if why or not got:
             whys = [w for bare, w in sorted(whys)]
             lost.append(dict(base, near=near, **({"ends": [[round(g["x"], 2), round(g["y"], 2)] for g in got]} if got else {}), at=[round((b[0] + b[2]) / 2, 2), round((b[1] + b[3]) / 2, 2)], why=why or (whys[0] if whys else NO_LEADER)))
@@ -1179,7 +1335,8 @@ def _tag_text(c, lines) -> Optional[str]:
     if any(q.get("strokes") for q in ins):           # a tag is lettered one way: a word of the background under it is no part of its name
         ins = [q for q in ins if q.get("strokes")]
     ins.sort(key=lambda q: _back(q["box"], q["way"])[1])
-    return " ".join(q["text"] for q in ins) or None
+    name = " ".join(q["text"] for q in ins)
+    return name if sum(ch.isalnum() for ch in name) >= 2 else None          # a T in a ring is a thermostat
 
 
 __all__ = ["read", "parse", "named_too", "tokens", "norm", "UP", "DOWN", "OPEN", "SMUDGED"]

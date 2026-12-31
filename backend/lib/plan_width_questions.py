@@ -10,11 +10,14 @@ the other door and window questions of the set (lib.plan_sheet_check.within_cap)
 
 The question has the shape of the shared picture-question screen (lib.plan_spot_questions) for one place: kind
 "spot", group_id, spot_id, question, where, help, buttons, verdicts, shown, seen. Pure: no database, no network.
-server.py stores the answers (COLLECTION) and applies them where the person-confirmed tag counts are applied."""
+"Is C01 a door tag?" (lib.plan_mark_questions) is asked, stored and answered the same way, with ids of its own under PREFIX.
+One answer to it is a row for each mark (docs_of). server.py stores the answers (COLLECTION) and applies them where the person-confirmed tag counts are applied."""
 from __future__ import annotations
 
 import hashlib
 from typing import Any, Dict, List, Sequence, Tuple
+
+from lib import plan_mark_questions as pmq
 
 PREFIX = "wq-"
 COLLECTION = "plan_width_answers"
@@ -27,11 +30,12 @@ PERSON_SAYS = "confirmed by a person from the drawing"
 
 
 def items_of(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [r for r in records if r.get("kind") == ITEMS]
+    """what these questions are made from: the doors with no printed width, and the marks that may be a door's (lib.plan_mark_questions)"""
+    return [r for r in records if r.get("kind") == ITEMS] + pmq.items_of(records)
 
 
 def answer_of(verdict: str) -> str | None:
-    return next((a for a, v in VERDICTS.items() if v == verdict), None)
+    return next((a for v in (VERDICTS, pmq.VERDICTS) for a, w in v.items() if w == verdict), None)
 
 
 def stamp(answers: Dict[str, Dict[str, Any]] | None, gid: str) -> str:
@@ -40,9 +44,11 @@ def stamp(answers: Dict[str, Dict[str, Any]] | None, gid: str) -> str:
 
 
 def _waiting(items: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, int, int], List[Dict[str, Any]]]:
+    """{(set, leaves, inches): the items a Yes counts}. A sheet whose floor is not read adds to no floor's number, whatever is
+    answered (lib.plan_takeoff_export): nothing would change, so its doors are named and not asked"""
     out: Dict[Tuple[str, int, int], List[Dict[str, Any]]] = {}
     for it in items:
-        if it.get("class") == "untagged" and it.get("confirm_width_in") and not it.get("counted") and it.get("count"):
+        if it.get("class") == "untagged" and it.get("confirm_width_in") and not it.get("counted") and it.get("count") and it.get("levels") != []:
             key = (str(it.get("track") or "filed"), int(it.get("leaves") or 1), int(it["confirm_width_in"]))
             out.setdefault(key, []).append(it)
     return out
@@ -55,6 +61,14 @@ def _places(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _key(project_id: Any, track: str, n: int, w: int) -> str:
     return PREFIX + hashlib.sha1(f"{project_id}|{track}|{n}|{w}".encode()).hexdigest()[:20]
+
+
+def _adds(got: Sequence[Dict[str, Any]], k: int) -> str:
+    """WHAT A YES CHANGES IN THE TAKEOFF, in one line: a typical plan's doors are added on each of its floors"""
+    from lib.plan_takeoff_export import _each_floor
+    n = sum(it["count"] * max(1, len(_each_floor(it.get("levels") or []))) for it in got)
+    return (f"A Yes adds {n} door{'s' if n > 1 else ''} to the takeoff"
+            + (f": {k} {'are' if k > 1 else 'is'} drawn, and a plan that stands for several floors counts on each of them." if n != k else "."))
 
 
 def _shown(places: Sequence[Dict[str, Any]]) -> str:
@@ -81,6 +95,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
     """The questions of the set, answered or not: MAX_PER_SET a drawing set, most doors first. `sets`: {track: how that drawing
     set is called}. On a job with more than one set each question names its own."""
     from lib.plan_search import _track_label
+    from lib.plan_spot_questions import article
     out: List[Dict[str, Any]] = []
     asked: Dict[str, int] = {}
     waiting = sorted(_waiting(items).items(), key=lambda kv: (kv[0][0], -sum(it["count"] for it in kv[1]), kv[0]))
@@ -101,7 +116,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                   else "the one in the picture")
         out.append({"kind": "spot", "group_id": gid, "spot_id": gid, "tag": f'{w}"', "track": track,
                     "sheet": places[0]["sheet"], "floor": ", ".join(sheets), "callout": "", "hidden": False,
-                    "question": f"Is this a {one}{f' ({(sets or {}).get(track) or _track_label(track, [])})' if many else ''}?",
+                    "question": f"Is this {article(one)} {one}{f' ({(sets or {}).get(track) or _track_label(track, [])})' if many else ''}?",
                     "where": f"No width is printed at {others}: {', '.join(sheets)}.",
                     "help": f'{_measures(got, n, w)}. One answer counts {"all " + str(k) if k > 1 else "it"}.',
                     "buttons": {"yes": f'Yes, {w}"', "no": "No", "not_sure": "Not sure"}, "verdicts": dict(VERDICTS),
@@ -109,8 +124,20 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                     "answer": prev.get("answer") if current else None, "seen": stamp(answers, gid),
                     "answered_by": str(prev.get("answered_by_name") or "") if current and prev.get("answer") else "",
                     "building_blocked_by": [],
-                    "finishes": f"Answering this counts {k} door{'s' if k > 1 else ''}."})
-    return out
+                    "finishes": _adds(got, k)})
+    return out + pmq.every(project_id, items, answers, sets, prefix=PREFIX)
+
+
+def stored_in_part(stored: Sequence[str], lost: Sequence[str]) -> str:
+    """what a person is told whose answer to several marks came in while somebody else answered some of them"""
+    one = len(lost) == 1
+    return (f"Your answer is stored for {pmq._and(stored, len(stored))}. {pmq._and(lost, len(lost))} {'was' if one else 'were'} answered by someone else "
+            f"since you loaded {'it' if one else 'them'}, and that answer stays: look at {'it' if one else 'them'} again.")
+
+
+def docs_of(project_id: Any, q: Dict[str, Any], said: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """the rows an answer `said` to the question `q` writes (lib.plan_mark_questions.docs_of); none for a width, which is one row of its own"""
+    return pmq.docs_of(project_id, q, said, answers, prefix=PREFIX) if q.get("asked") else []
 
 
 def questions(project_id: Any, items: Sequence[Dict[str, Any]],
@@ -143,7 +170,7 @@ def apply(project_id: Any, items: Sequence[Dict[str, Any]],
           answers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The items with every answered width counted: yes moves its doors into the count of that width on their sheet.
     An answer holds only for the places it was shown; any change asks again."""
-    out = [dict(it) for it in items]
+    out = [dict(it) for it in pmq.apply(project_id, items, answers, prefix=PREFIX)]
     for (track, n, w), got in _waiting(out).items():
         ans = answers.get(_key(project_id, track, n, w)) or {}
         if ans.get("answer") != YES or ans.get("shown") != _shown(_places(got)):

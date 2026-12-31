@@ -226,10 +226,12 @@ class SourcesAgreeOrAreBothNamed(unittest.TestCase):
         self.assertEqual(other["title_read"]["status"], tb.CONFLICT)
         self.assertEqual(other["title_read"]["sources"]["title_block"], "GROUND FLOOR PLAN")
 
-    def test_a_number_the_indexer_already_had_is_kept(self):
+    def test_a_number_the_indexer_already_had_is_kept_and_one_it_had_not_is_the_printed_one(self):
+        # the indexer has weighed the proven number itself (plan_extract.extract_vector_page), and may have had reason to refuse it
         reads = read(self.pages([None] * 4))
-        got = named(reads, 1, number="Q-999.00")
-        self.assertEqual(got["sheet_number"], "Q-999.00")
+        self.assertEqual(reads[1]["printed"], "Q-101.00")
+        self.assertEqual(named(reads, 1, number="Q-999.00")["sheet_number"], "Q-999.00")
+        self.assertEqual(named(reads, 2)["sheet_number"], reads[2]["printed"])
 
     def test_nothing_printed_is_missing(self):
         got = named(read([body()]), 1)

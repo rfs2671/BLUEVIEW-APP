@@ -46,6 +46,8 @@ def _ink(d, colour, width=0.72, filled=False):
 
 
 class _Page:
+    directed_word_boxes = ()
+
     def __init__(self, drawings, words=(), width=2592.0, height=1728.0):
         self.drawings = drawings
         self.words = list(words)

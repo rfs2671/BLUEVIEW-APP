@@ -31,7 +31,7 @@ export function sleeveCard({ load, data, running, now }) {
   return {
     tone: data.rule && data.rule.needed ? 'warn' : 'info',
     badge: data.rule && data.rule.needed ? `Draft of ${n(drawn.length, 'floor')}. Pick the hole size.` : `Draft of ${n(drawn.length, 'floor')} for the engineer`,
-    note: [ductNote(drawn), decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
+    note: [ductNote(drawn), electricNote(data), decide ? `${n(decide, 'thing')} an engineer must decide.` : '', when ? `Updated ${when}` : ''].filter(Boolean).join(' '),
     canOpen: true,
   };
 }
@@ -63,6 +63,27 @@ export function ductLine(c) {
   return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
 }
 
+/** The holes people put in, on one floor: "1 electric riser and 2 other holes put in by a person". */
+export function addedLine(f) {
+  const electric = Number(f.electric) || 0;
+  const other = (Number(f.added) || 0) - electric;
+  const said = [electric ? n(electric, 'electric riser') : '', other > 0 ? n(other, electric ? 'other hole' : 'hole') : ''].filter(Boolean).join(' and ');
+  const lost = Number(f.added_open) || 0;
+  return [said ? `${said} put in by a person` : '', lost ? `${n(lost, 'added riser')} to show again` : ''].filter(Boolean).join(', ');
+}
+/** On the card: electric is never taken to be in the drawing. */
+export function electricNote(data) {
+  if (!data || !data.electric) return '';
+  const put = (data.floors || []).some((f) => Number(f.electric) > 0);
+  return put ? 'Electric risers: only those put in by a person.' : 'Electric risers are not in it.';
+}
+
+/** The holes numbered D-1, D-2 by trade: [{ title, rows }], none for a trade that has no hole. */
+export function ductTables(rows) {
+  const all = rows || [];
+  return [['Mechanical: ducts', all.filter((r) => r.kind === 'duct')], ['Sprinkler and standpipe', all.filter((r) => r.kind !== 'duct')]].filter(([, l]) => l.length).map(([t, l]) => ({ title: `${t} (${l.length})`, rows: l }));
+}
+
 /** The floors to pick from, and the one that opens first: of those with dimensions and a framing plan to check against (else with sleeves), the one with
  *  the largest part of its pipes placed, the lowest of them; none drawn: the first. */
 export function floorOptions(floors) {
@@ -76,10 +97,12 @@ export function firstFloor(floors) {
   const f = good.reduce((a, b) => (a && share(a) >= share(b) ? a : b), null) || all[0];
   return f ? f.key : null;
 }
-/** The plumbing plans no floor could be made of, in words; '' when there are none. */
+/** The plumbing plans no floor could be made of, each with its own reason (the server's words); '' when there are none. */
 export function noFloorSheets(data) {
-  const s = (data && data.sheets_without_a_floor) || [];
-  return s.length ? `Not used: ${s.join('; ')}. ${s.length === 1 ? 'Its title names' : 'Their titles name'} no floor that could be read.` : '';
+  const s = (data && data.sheets_not_used) || [];
+  if (s.length) return `Not used: ${s.join('. ')}.`;
+  const old = (data && !data.sheets_not_used && data.sheets_without_a_floor) || [];      // a server of before: the sheets by name, all for one reason
+  return old.length ? `Not used: ${old.join('; ')}. ${old.length === 1 ? 'Its title names' : 'Their titles name'} no floor that could be read.` : '';
 }
 /** The set this card shows: the one picked for the page when the sleeve drawing has it, else its own first. */
 export function wantedSet(data, picked) {
@@ -89,9 +112,9 @@ export function wantedSet(data, picked) {
 
 export function floorLine(f) {
   if (!f) return '';
-  if (!f.drawn) return 'No plan could be drawn.';
+  if (!f.drawn) return ['No plan could be drawn', addedLine(f)].filter(Boolean).join(', ') + '.';
   return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
-    ductLine(f.ducts), f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
+    ductLine(f.ducts), addedLine(f), f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
 }
 
 // ── toilets, tubs, showers, floor drains ─────────────────────────────────────
@@ -245,9 +268,12 @@ export function fileErrorText(error) {
   if (c.state === 'unavailable') return 'This file could not be made. Read the drawings again, then try once more.';
   return c.state === 'failed' ? 'The file did not come. Try again.' : STATE_WORDS[c.state];
 }
+/** The save went out and nothing came back: it may have come through. Sent again, it is the same one (backend lib/plan_sleeve_added.py with_added). */
+export const NO_ANSWER = 'No answer came back, so we do not know if it was saved. Check your internet, then save again. It is saved only once.';
 export function saveErrorText(error) {
   const d = error && error.response && error.response.data && error.response.data.detail;
   if (error && error.response && [409, 422].includes(error.response.status) && typeof d === 'string') return d;
   const c = classifyFailure(error);
+  if (c.state === 'offline' || c.slow) return NO_ANSWER;
   return c.state === 'failed' || c.state === 'unavailable' ? 'It was not saved. Try again.' : STATE_WORDS[c.state];
 }

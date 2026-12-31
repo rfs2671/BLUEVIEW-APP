@@ -65,6 +65,12 @@ const src = (p) => fs.readFileSync(path.join(__dirname, '..', '..', p), 'utf8');
     ok(/room\.narrow/.test(web), 'the card is drawn that way');
   });
 
+  await group('a name in an answer', () => {
+    const t = 'Electric riser E-1. Placed by A. Person on Dec 29. The drawings do not print where it stands, so its place is the one that was tapped.';
+    const cuts = [20, 24, 30, 36, 44].map((perLine) => A.splitAnswer(t, { lines: 2, perLine }));
+    ok(cuts.every((c) => !/ A\.$/.test(c.say) && `${c.say} ${c.more}`.trim() === t) && cuts.some((c) => c.more), `a first letter and a dot is not the end of a sentence (${cuts.map((c) => c.say).join(' | ')})`);
+  });
+
   await group('the name at the top', () => {
     const z = B.brandSizing('Levelog', 320, 104);
     ok(z.maxWidth === 104 && 7 * (z.fontSize * 0.68 + z.letterSpacing) <= 104, `the name fits beside Back and the gear (${z.fontSize})`);

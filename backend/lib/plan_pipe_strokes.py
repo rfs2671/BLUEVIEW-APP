@@ -20,7 +20,7 @@ Pt = Tuple[float, float]
 #: ends this near are one joint
 END_PT = 0.6
 #: a loop is a pipe seen from its end up to this across, and closes when this much of a turn is drawn
-LOOP_MAX_PT, LOOP_MIN_PT, LOOP_TURN = 18.0, 1.0, math.radians(320)
+LOOP_MAX_PT, LOOP_MIN_PT, LOOP_TURN, LOOP_SIDES = 18.0, 1.0, math.radians(320), 6
 #: an open loop (a pipe that turns up or down where the line meets it) is one too, once the letters are out of the way
 OPEN_TURN = math.radians(200)
 #: a dash is at least this long; letters stand at most this far off the line; a gap is at most this long
@@ -45,62 +45,111 @@ def _circum(a: Pt, b: Pt, c: Pt) -> Optional[Tuple[float, float, float]]:
 
 
 class _Ends:
-    """Which pieces have an end near a point."""
+    """Which pieces have an end near a point. The same joints are asked for again and again, so each answer is kept."""
+
+    CELL = 0.75                                                      # a little over END_PT: what is near lies in the cell or in one beside it
 
     def __init__(self, pieces: Sequence[List[Pt]], ids: Sequence[int]):
-        self.p, self.g = pieces, defaultdict(list)
+        self.g: Dict[Tuple[int, int], List[Tuple[Pt, int]]] = defaultdict(list)
+        self.kept: Dict[Pt, List[int]] = {}
         for i in ids:
             for q in (pieces[i][0], pieces[i][-1]):
-                self.g[(math.floor(q[0] / 2), math.floor(q[1] / 2))].append(i)
+                self.g[(math.floor(q[0] / self.CELL), math.floor(q[1] / self.CELL))].append((q, i))
 
     def at(self, q: Pt) -> List[int]:
-        cx, cy = math.floor(q[0] / 2), math.floor(q[1] / 2)
-        return sorted({i for dx in (-1, 0, 1) for dy in (-1, 0, 1) for i in self.g.get((cx + dx, cy + dy), ())
-                       if min(math.dist(q, self.p[i][0]), math.dist(q, self.p[i][-1])) <= END_PT})
+        got = self.kept.get(q)
+        if got is None:
+            cx, cy = math.floor(q[0] / self.CELL), math.floor(q[1] / self.CELL)
+            got = self.kept[q] = sorted({i for dx in (-1, 0, 1) for dy in (-1, 0, 1) for p, i in self.g.get((cx + dx, cy + dy), ()) if math.dist(q, p) <= END_PT})
+        return got
 
 
-def _loops(P: Sequence[List[Pt]], names: Sequence[Any], skip: set = frozenset(), least: float = LOOP_TURN) -> List[Tuple[set, Tuple[float, float, float], Any]]:
+class _Small:
+    """The pieces that can be part of a loop, and which of them meet: worked out once for all the looks at one sheet."""
+
+    def __init__(self, P: Sequence[List[Pt]]):
+        self.ids = [i for i, p in enumerate(P) if max(math.dist(p[0], q) for q in p) <= LOOP_MAX_PT]
+        ends = _Ends(P, self.ids)
+        self.first = {i: ends.at(P[i][0]) for i in self.ids}
+        self.last = {i: ends.at(P[i][-1]) for i in self.ids}
+
+
+def _loops(P: Sequence[List[Pt]], names: Sequence[Any], skip: set = frozenset(), least: float = LOOP_TURN, small: Optional[_Small] = None) -> List[Tuple[set, Tuple[float, float, float], Any]]:
     """[(pieces, (x, y, r), layer or system)]: the round loops."""
-    small = [i for i, p in enumerate(P) if i not in skip and max(math.dist(p[0], q) for q in p) <= LOOP_MAX_PT]
-    ends = _Ends(P, small)
+    small = small or _Small(P)
+    first, last = small.first, small.last
+    dist, hypot = math.dist, math.hypot
     used: set = set()
+    failed: set = set()                                            # two pieces whose circle was tried and is none: the second asks again
     out = []
-    for i in small:
+    for i in _enough_sides(P, names, small, skip):
         if i in used or len(P[i]) < 2:
             continue
         tries = []
         if len(P[i]) >= 3:                                         # a curve says its circle itself
-            tries.append(_circum(P[i][0], P[i][len(P[i]) // 2], P[i][-1] if math.dist(P[i][0], P[i][-1]) > 0.1 else P[i][len(P[i]) // 4]))
+            tries.append((None, _circum(P[i][0], P[i][len(P[i]) // 2], P[i][-1] if dist(P[i][0], P[i][-1]) > 0.1 else P[i][len(P[i]) // 4])))
         else:
-            for j in ends.at(P[i][-1]):
-                if j != i and j not in used and names[j] == names[i]:
-                    other = P[j][-1] if math.dist(P[j][0], P[i][-1]) <= END_PT else P[j][0]
-                    tries.append(_circum(P[i][0], P[i][-1], other))
-        for c in tries[:6]:
-            if c is None or not LOOP_MIN_PT <= 2 * c[2] <= LOOP_MAX_PT:
+            for j in last[i]:
+                if j != i and j not in skip and j not in used and names[j] == names[i]:
+                    other = P[j][-1] if dist(P[j][0], P[i][-1]) <= END_PT else P[j][0]
+                    tries.append((j, (j, i) in failed or _circum(P[i][0], P[i][-1], other)))
+        for j, c in tries[:6]:
+            if c is None or c is True or not LOOP_MIN_PT <= 2 * c[2] <= LOOP_MAX_PT:
                 continue
             x, y, r = c
             tol = max(0.12, 0.08 * r)
-            on = lambda k: all(abs(math.hypot(q[0] - x, q[1] - y) - r) <= tol for q in P[k]) and (            # noqa: E731
-                len(P[k]) > 2 or abs(math.hypot((P[k][0][0] + P[k][-1][0]) / 2 - x, (P[k][0][1] + P[k][-1][1]) / 2 - y) - r) <= max(tol, 0.16 * r))
-            got, todo = set(), [i]
+            flat = max(tol, 0.16 * r)                              # how far inside the circle the middle of a straight side may lie
+
+            def on(p):
+                for q in p:
+                    if not abs(hypot(q[0] - x, q[1] - y) - r) <= tol:
+                        return False
+                return len(p) > 2 or abs(hypot((p[0][0] + p[-1][0]) / 2 - x, (p[0][1] + p[-1][1]) / 2 - y) - r) <= flat
+            got, todo, asked = set(), [i], set()
             while todo and len(got) < 200:
                 k = todo.pop()
-                if k in got or k in used or names[k] != names[i] or not on(k):
+                if k in asked:
+                    continue
+                asked.add(k)
+                if k in used or k in skip or names[k] != names[i] or not on(P[k]):
                     continue
                 got.add(k)
-                todo += ends.at(P[k][0]) + ends.at(P[k][-1])
+                todo += first[k] + last[k]
+            n = sum(len(P[k]) - 1 for k in got)
+            if n < LOOP_SIDES:                                     # fewer sides are a box or a letter
+                if j in got and len(P[j]) == 2:
+                    failed.add((i, j))
+                continue
             turn = 0.0
             for k in got:
                 for a, b in zip(P[k], P[k][1:]):
                     v = abs(math.atan2(a[1] - y, a[0] - x) - math.atan2(b[1] - y, b[0] - x))
                     turn += min(v, 2 * math.pi - v)
-            n = sum(len(P[k]) - 1 for k in got)
-            if turn >= least and n >= 6:                       # fewer sides are a box or a letter
+            if turn >= least:
                 used |= got
                 out.append((got, c, names[i]))
                 break
     return out
+
+
+def _enough_sides(P: Sequence[List[Pt]], names: Sequence[Any], small: _Small, skip: set) -> List[int]:
+    """The small pieces that hang together with LOOP_SIDES sides or more: no fewer are a loop, and most letters and dashes are out at once."""
+    group: Dict[int, int] = {}
+    sides: List[int] = []
+    for i in small.ids:
+        if i in group or i in skip:
+            continue
+        n, todo, name, g = 0, [i], names[i], len(sides)
+        group[i] = g
+        while todo:
+            k = todo.pop()
+            n += len(P[k]) - 1
+            for j in small.first[k] + small.last[k]:
+                if j not in group and j not in skip and names[j] == name:
+                    group[j] = g
+                    todo.append(j)
+        sides.append(n)
+    return [i for i in small.ids if i in group and sides[group[i]] >= LOOP_SIDES]
 
 
 def _straight(p: List[Pt]) -> bool:
@@ -123,11 +172,12 @@ def split(segs: Sequence[Sequence[Any]], curves: Sequence[Sequence[Any]]) -> Lis
             k = 24
             out.append({"what": "upright", "index": min(got), "name": nm, "circle": (x, y, r),
                         "points": [(x + r * math.cos(2 * math.pi * i / k), y + r * math.sin(2 * math.pi * i / k)) for i in range(k + 1)]})
-    found = _loops(P, names)
+    small = _Small(P)
+    found = _loops(P, names, small=small)
     loops = {i: n for n, (got, (_x, _y, r), _nm) in enumerate(found) if r <= LETTER_HALF_PT for i in got}      # an O among other letters is a letter
     uprights([v for v in found if not v[0] & set(loops)])
     # an open circle shows the width of the pipes too; a sheet draws all its pipes with one set of symbols
-    seen = [c for _got, c, _nm in found] + [c for _got, c, _nm in _loops(P, names, gone | set(loops), OPEN_TURN)]
+    seen = [c for _got, c, _nm in found] + [c for _got, c, _nm in _loops(P, names, gone | set(loops), OPEN_TURN, small)]
     collars = _collars(P[:n_s], names, seen, gone | set(loops))
     gone |= collars
     out += [{"what": "collar", "index": i, "name": names[i], "points": P[i]} for i in sorted(collars)]
@@ -136,7 +186,7 @@ def split(segs: Sequence[Sequence[Any]], curves: Sequence[Sequence[Any]]) -> Lis
     uprights([v for v in found if v[0] & set(loops) and not v[0] & letters])
     gone |= letters
     inside = {i for c in chains for i in c["of"]}
-    uprights(_loops(P, names, gone | inside, OPEN_TURN))
+    uprights(_loops(P, names, gone | inside, OPEN_TURN, small))
     runs = [dict(c, what="straight", index=min(c["of"]), **({"dashes": [P[i] for i in c["of"]]} if len(c["of"]) > 1 else {})) for c in chains]
     runs += [{"what": "straight" if i < n_s else "curved", "index": i if i < n_s else i - n_s, "points": P[i], "name": names[i], "of": [i]}
              for i in range(len(P)) if i not in gone and i not in inside]
@@ -222,11 +272,16 @@ def _join(P, names, lines: Sequence[int], gone: set, loops: Dict[int, int]) -> T
             for k, (t0, t1, i) in enumerate(row):
                 if cur is not None:
                     g = t0 - cur["t1"]
-                    like = [v for m, v in enumerate(gaps) if m != k - 1 and v > END_PT and abs(v - g) <= 0.35 * max(v, g)]
+                    text = known.get((cur["last"], i))
+                    if g > GAP_MAX_PT and not text:                  # (a bare gap is shorter still: BARE_GAP_PT)
+                        chains.append(cur)
+                        cur = {"t0": t0, "t1": t1, "last": i, "len": t1 - t0, "of": [i], "name": nm, "u": u, "word": 0.0}
+                        continue
                     a, b = _ends_at(P, cur["last"], i)
-                    text = known.get((cur["last"], i)) or (_in_gap(P, names, grid, a, b, nm, gone | {i, cur["last"]}, loops) if END_PT < g <= GAP_MAX_PT else [])
+                    text = text or (_in_gap(P, names, grid, a, b, nm, gone | {i, cur["last"]}, loops) if END_PT < g <= GAP_MAX_PT else [])
                     true_line = abs(-u[1] * (b[0] - a[0]) + u[0] * (b[1] - a[1])) <= LINE_PT + 0.02 * max(g, 0.0)
-                    if true_line and (g <= END_PT or text or (like and g <= BARE_GAP_PT and g <= 1.5 * max(t1 - t0, cur["len"]))):
+                    if true_line and (g <= END_PT or text or (g <= BARE_GAP_PT and g <= 1.5 * max(t1 - t0, cur["len"])
+                                                                 and any(m != k - 1 and v > END_PT and abs(v - g) <= 0.35 * max(v, g) for m, v in enumerate(gaps)))):
                         letters.update(text)
                         cur["word"] = max(cur["word"], g if text else 0.0)
                         cur.update(t1=max(cur["t1"], t1), last=i if t1 >= cur["t1"] else cur["last"], len=max(cur["len"], t1 - t0))
@@ -255,6 +310,8 @@ def _join(P, names, lines: Sequence[int], gone: set, loops: Dict[int, int]) -> T
 def _without_bars(P, names, grid, row: list, nm: Any, gone: set, loops: Dict[int, int]) -> Tuple[list, Dict[Tuple[int, int], List[int]]]:
     """The dashes of one straight line without the bars of the letters that stand in it (the middle bar of an S lies on the line itself), and the
     letters of each gap found that way, by its two dashes."""
+    if len(row) < 3:                                                 # no dash stands between two others
+        return row, {}
     touches = lambda i: any(j != i and j not in gone and names[j] == nm and min(_near(p, a, b) for p in P[i] for a, b in zip(P[j], P[j][1:] or P[j])) <= 0.2      # noqa: E731
                             for j in _near_grid(grid, P[i]))
     bar = {i for t0, t1, i in row if t1 - t0 <= LETTER_HALF_PT and touches(i)}
@@ -294,20 +351,22 @@ def _in_gap(P, names, grid, a: Pt, b: Pt, nm: Any, skip: set, loops: Dict[int, i
     cell = 6.0
     xs, ys = sorted((a[0], b[0])), sorted((a[1], b[1]))
     m = 2.5 * LETTER_HALF_PT
-    got, on_line, out_ends = [], [], []
+    ax, ay, far = a[0], a[1], g + 0.3
+    got, on_line, away = [], [], []
     for cx in range(math.floor((xs[0] - m) / cell), math.floor((xs[1] + m) / cell) + 1):
         for cy in range(math.floor((ys[0] - m) / cell), math.floor((ys[1] + m) / cell) + 1):
             for i in grid.get((cx, cy), ()):
                 if i in skip or names[i] != nm:
                     continue
-                q = [((p[0] - a[0]) * ux + (p[1] - a[1]) * uy, -(p[0] - a[0]) * uy + (p[1] - a[1]) * ux) for p in P[i]]
-                if all(-0.3 <= t <= g + 0.3 and abs(v) <= LETTER_HALF_PT for t, v in q):
-                    if all(abs(v) <= 0.3 for _t, v in q):
-                        on_line.append(i)                            # on the line itself: a short dash of it, or the bar of a letter
-                        continue
-                    got.append(i)
+                on = True                                            # on the line itself: a short dash of it, or the bar of a letter
+                for x, y in P[i]:
+                    v = -(x - ax) * uy + (y - ay) * ux
+                    if not (-0.3 <= (x - ax) * ux + (y - ay) * uy <= far and -LETTER_HALF_PT <= v <= LETTER_HALF_PT):
+                        away.append(i)
+                        break
+                    on = on and -0.3 <= v <= 0.3
                 else:
-                    out_ends += [P[i][0], P[i][-1]]
+                    (on_line if on else got).append(i)
     if len(got) < 2 or all(i in loops for i in got):                 # a circle by itself in the line is a pipe seen from its end
         return []
     ring = [(p[0] - a[0]) * ux + (p[1] - a[1]) * uy for i in got if i in loops for p in P[i]]
@@ -315,10 +374,10 @@ def _in_gap(P, names, grid, a: Pt, b: Pt, nm: Any, skip: set, loops: Dict[int, i
                  any(_near(p, P[i][k], P[i][k + 1]) <= END_PT for j in got + on_line if j not in loops for p in P[j] for i in got if i in loops for k in range(len(P[i]) - 1))):
         return []
     joined = [q for i in got for q in (P[i][0], P[i][-1])]
-    if any(math.dist(p, q) <= 0.2 for p in out_ends for q in joined):
-        return []
     v = [-(q[0] - a[0]) * uy + (q[1] - a[1]) * ux for q in joined]
     if max(v) < 0.5 or min(v) > -0.5 or max(v) - min(v) < 1.5:       # a letter of the line's name stands in the line, not beside it
+        return []
+    if any(math.dist(p, q) <= 0.2 for i in away for p in (P[i][0], P[i][-1]) for q in joined):
         return []
     return got + on_line
 

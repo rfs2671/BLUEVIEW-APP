@@ -45,7 +45,7 @@ import re
 import time as _time
 from collections import Counter
 from statistics import median
-from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 # ══════════════════════════════════════════════════════════════════════════
 # Fractions
@@ -1148,17 +1148,31 @@ _TITLE_WORDS = re.compile(
     re.I)
 
 
+#: a dotted text of a sheet number's shape that says something else: a height ("EL.30.27"), a date ("DEC.12.24"), a paragraph
+#: of a code ("SEC.4.13"), a revision or a lot. An electrical sheet "EL-101.00" has a dash and is not one of them.
+_NEVER_A_SHEET = re.compile(
+    r"^(?:EL|ELV|LEV|LVL|TOS|TOW|TOC|BOS|BOT|TOP|INV|AFF|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|"
+    r"SEC|ART|PAR|FIG|TAB|TBL|REV|VER|NO|NOS|LOT|BLK|BIN|TEL|FAX|EXT|ZR|APT|QTY|DIA|DIM|MAX|MIN|TYP|REF|EQ)\.")
+
+
+def names_no_sheet(text: str) -> bool:
+    """A text of a sheet number's shape that is known to be a height, a date or a paragraph of a code."""
+    return bool(_NEVER_A_SHEET.match(text))
+
+
 def sheet_ids(text: str) -> List[str]:
     seen: List[str] = []
     for m in SHEET_ID_RE.finditer((text or "").upper()):
-        if m.group(1) not in seen:
+        if m.group(1) not in seen and not names_no_sheet(m.group(1)):
             seen.append(m.group(1))
     return seen
 
 
-def title_region(layout: Dict[str, Any], cap: int = 3000) -> str:
+def title_region(layout: Dict[str, Any], cap: int = 3000, own: Optional[str] = None) -> str:
     """The edge strip that reads most like a title block. Pages arrive rotated
-    either way, so all four edges are scored rather than assuming the right."""
+    either way, so all four edges are scored rather than assuming the right.
+    `own`: the sheet's number where it is proven (own_numbers); an edge that
+    does not print it is not the title block's when another edge does."""
     W, H = layout.get("width") or 0, layout.get("height") or 0
     blocks = layout.get("blocks") or []
     if not (W and H and blocks):
@@ -1204,16 +1218,25 @@ def title_region(layout: Dict[str, Any], cap: int = 3000) -> str:
     # with two ids all keep the scoring above.
     win_ids = {i for i in sheet_ids(best) if "." in i}
     if len(win_ids) >= 2:
-        own = []
+        listed = []
         for bl, text in texts:
             if not bl or text is best:
                 continue
             dec = {i for i in sheet_ids(text) if "." in i}
             if len(dec) == 1 and dec <= win_ids and _TITLE_CAPTION.search(text):
-                own.append((len(_TITLE_WORDS.findall(text)), text, dec))
-        if own and len({next(iter(d)) for _, _, d in own}) == 1:
-            best = max(own, key=lambda o: o[0])[1]
+                listed.append((len(_TITLE_WORDS.findall(text)), text, dec))
+        if listed and len({next(iter(d)) for _, _, d in listed}) == 1:
+            best = max(listed, key=lambda o: o[0])[1]
+    if own and own not in _own_ids(best[:cap]):
+        having = [t for bl, t in texts if bl and own in _own_ids(t[:cap])]
+        if having:
+            best = max(having, key=lambda t: len(_TITLE_WORDS.findall(t)))
     return best[:cap]
+
+
+def _own_ids(text: str) -> set:
+    """sheet_ids, and a number of two trades by its whole name."""
+    return set(sheet_ids(text)) | {m.group(0) for m in _MENTION.finditer((text or "").upper())}
 
 
 # What a real title block prints beside its number. A drawing list prints ids
@@ -1318,7 +1341,393 @@ def sheet_position(text: str) -> Optional[Tuple[int, int]]:
 
 
 def looks_like_a_sheet_number(value: Optional[str]) -> bool:
-    return bool(_SHEET_NUMBER_RE.fullmatch(re.sub(r"\s+", "", (value or "")).upper()))
+    v = re.sub(r"\s+", "", (value or "")).upper()
+    return bool(_SHEET_NUMBER_RE.fullmatch(v)) and not names_no_sheet(v)
+
+
+# ── THE NUMBER A SHEET PRINTS FOR ITSELF ──────────────────────────────────
+#
+# title_region picks the page edge with the most sheet numbers on it. Where a plan's section marks stand along one edge, that
+# is the edge that names OTHER sheets: three floor plans that print A-101.00, A-102.00 and A-104.00 were all filed as the
+# section sheet their marks point at, because only wrong numbers were offered.
+#
+# A drafter prints a sheet's own number LARGE, alone, near an edge, inside the title block; a mark that points at another
+# sheet is small. So a number is proven by
+#   size:  alone on its line, near an edge, beside title-block words, and OWN_NUMBER_RATIO x every other sheet number printed;
+#   place: alone where the other sheets of the file have theirs proven, about as large, and none printed clearly larger.
+# LARGE IS NOT ENOUGH: a title block also prints the sheet it refers to, replaces or was copied from, and can print that one
+# larger than its own. So nothing is proven where
+#   - another sheet's number stands alone in a title block of the page too (a list of drawings in the running text is none);
+#   - words beside the number say it is another sheet's (REFERENCE, SEE, SUPERSEDES, MATCH LINE, CONT. ON ...);
+#   - something of a sheet number's look that is no number this app knows ("A101", "A-1", "1/A-101") stands there. Two or three
+#     characters ("R-2", "W15") are a door, a wall or a zone as often: they say nothing where they are small and the page's number
+#     stands in the cell the other sheets have theirs in;
+#   - the same number is proven for two pages of the file: neither has it;
+#   - the model read another number off the sheet (plan_extract).
+# Anything that is not proven is numbered as it was before, and where something stood in the way the number is not sure. Whatever
+# number a page is stored under is looked at once more (number_doubt): against what stands in its title block, and against the
+# proven numbers of the file, which run in order and are of one trade.
+# Nothing is ever put together that is not printed: a number set in two pieces ("A-" over "101.00") is read only when the
+# pieces are set as one.
+
+OWN_NUMBER_RATIO = 1.5      # x the largest other sheet number on the page, and x its running text
+_OWN_EDGE = 0.2             # of the page: a title block runs along an edge
+_OWN_PLACE = 0.035          # of the page: the same cell on another sheet
+_OWN_PLACE_PAGES = 3        # sheets that must have theirs in a cell before it proves another
+_OWN_CLEARLY = 1.2          # x: another number this much larger, and the cell proves nothing
+_OWN_LINE = re.compile(
+    r"(?:(?:SHEET|DRAWING|DWG)\.?(?:NO|NUMBER|NUM|#)?[.:]*)?"
+    r"((?:" + _TWO_TRADES + r"/" + _TWO_TRADES + r"|[A-Z]{1,3})-\d{3}(?:\.\d{2}|[A-Z]?)|[A-Z]{1,3}\.\d{1,2}(?:\.\d{1,2})+)")
+_OWN_POSITION = re.compile(r"(?:\s+|(?<=\.\d\d))\(?(?:\d{1,3}\s*)?OF\s*\d{1,3}\)?\s*$")     # " 3 OF 12"; glued only to ".00"
+_MENTION = re.compile(r"(?<![A-Z\-./])" + _TWO_TRADES + r"/" + _TWO_TRADES + r"-\d{3}(?:\.\d{2}|[A-Z]?(?!\d))|" + SHEET_ID_RE.pattern)
+_PIECE_HEAD = re.compile(r"(?:" + _TWO_TRADES + r"/)?[A-Z]{1,3}[-.]?|[A-Z]{1,3}-\d{3}\.?|[A-Z]{1,3}\.\d{1,2}\.?")
+_PIECE_TAIL = re.compile(r"[-.]?\d{1,3}(?:\.\d{1,2})*[A-Z]?")
+#: words beside a number that say it is another sheet's
+_ANOTHERS = re.compile(
+    r"\b(?:REFERENCES?|REFER(?:RED)?|REF|SEE|SUPERSED(?:ES?|ED|ING)|REPLAC(?:ES?|ED|ING|EMENT)|REVISES|VOIDS?|FORMERLY|PREVIOUS(?:LY)?|"
+    r"REVISING|AMEND(?:S|ED|ING|MENTS?)?|ISSUED\s+(?:TOGETHER\s+|ALONG\s+)?WITH|(?:READ|USED?)\s+(?:TOGETHER\s+|ALONG\s+)?WITH|IN\s+CONJUNCTION|"
+    r"ACCOMPAN(?:Y|IES|IED|YING)|SUPPLEMENT(?:S|ED|ING|AL|ARY)?|ADDEND(?:UM|A)|ATTACH(?:ED|MENT)|MODIF(?:Y|IES|YING)|CORRECT(?:S|ING)|CLARIF(?:Y|IES|YING)|"
+    r"CANCEL(?:S|L?ED|L?ING)|WITHDRAWS|DELETES|CHANGES|IN\s+(?:LIEU|PLACE)\s+OF|INSTEAD\s+OF|PART\s+OF|COORDINATED?\s+WITH|RELATED|ASSOCIATED|COMPANION|"
+    r"ORIGINALLY|EXCERPTS?|EXTRACT(?:ED|S)?|ADJACENT|ADJOINING|(?:NEXT|PRIOR|LAST|OLD|EARLIER|OTHER)\s+(?:SHEET|DRAWING|DWG)|"
+    r"MATCH\s*-?\s*LINES?|CONT(?:INUED|INUES|INUATION|'?D)?\b\.?\s*(?:ON|FROM|AT)|CONTINUED|CONT'?D|COPIED|COPY\s+OF|BASED\s+ON|"
+    r"BACKGROUND|OVERLAY|(?:FOR|FROM|ON|AT|TO|PER)\s+(?:SHEET|DRAWING|DWG)S?|ALSO)\b")
+#: what looks like a sheet's number and is none this app knows: "A101", "A1.01", "A-1", "A-101.1", "A-1001", "SK-1", "1/A-101"
+_OTHER_SHAPE = re.compile(
+    r"(?:(?:SHEET|DRAWING|DWG)\.?(?:NO|NUMBER|NUM|#)?[.:]*)?"
+    r"(?:[A-Z]{1,2}/|\d{1,2}/)?[A-Z]{1,4}[-.]?\d{1,4}(?:[-.]\d{1,3}){0,3}[A-Z]?(?:\(?(?:\d{1,3})?OF\d{1,3}\)?)?")
+#: "ALT-1" (the kind of job), "PAGE 10 OF 16", "PHASE 2": of that look and never a sheet's number
+_NEVER_ONE = re.compile(r"(?:ALT|NB|PAGE|PG|REV|NO|LOT|BLK|BIN|APT|UNIT|TYPE|LEV|LVL|FL|PH|OF)[-.]?\d")
+_LABELLED = re.compile(r"\b(?:SHEET|DRAWING|DWG)\.?\s*(?:NO|NUMBER|NUM|#)[.:\s]*$")
+_OTHER_AS_LARGE = 0.65      # x: an unknown number this much of a sheet's size may be the sheet's own (a door or room tag is smaller)
+#: ... and one written so is no door, wall or zone: three digits, two groups of them, or a detail's number before it
+_SHEET_SHAPE = re.compile(r"[A-Z0-9]{1,2}/.+|[A-Z]{1,4}[-.]?(?:\d{3,4}|\d{1,3}(?:[-.]\d{1,3})+)[A-Z]?")
+#: "A-1", no larger than the running text: a sheet's number only where nothing better says what the page's number is
+_SHORT_SHEET = re.compile(r"[AMPSE]-\d{1,2}")
+_LISTED = 3                 # numbers one under the other in the running text: a list of drawings
+_LIST_TEXT = 1.35           # x the running text: the letters of such a list, and of the marks of a drawing
+_MARKS_OWN = re.compile(r"[A-Z]?\d{1,2}[A-Z]?|[A-Z](?:-[A-Z])?")     # what a section mark holds beside the sheet: "3", "7C", "B-B"
+
+
+def one_trade(number: Any) -> str:
+    """"SP/SD-002.00" as "SD-002.00", which is how other sheets and earlier issues write the same sheet. Any other number as it is."""
+    return re.sub(r"^\s*" + _TWO_TRADES + r"/(?=" + _TWO_TRADES + r"-\d)", "", str(number or ""), flags=re.I)
+
+
+#: Put before the letters in a pattern that looks for a sheet's number in a sentence, it takes in the first trade of a sheet
+#: of two ("SP/" of "SP/SD-004.00"): without it the number is found from "SD" on and the "SP/" is left behind.
+SHEET_LEAD = r"(?:" + _TWO_TRADES + r"/(?=" + _TWO_TRADES + r"-?\d))?"
+
+
+def sheet_letters(number: Any) -> str:
+    """The letters a sheet's number starts with, which say whose sheet it is; of two trades those that stand at the number:
+    "SP/SD-004.00" is "SD", as the same sheet stored as "SD-004.00" is."""
+    return re.match(r"[A-Z]*", one_trade(number).strip().upper()).group(0)
+
+
+def sheet_pattern(number: Any, dash: str = "-") -> str:
+    """A regular expression for the stored numbers a person means by `number`: "SD-002", "SP-002" and "SP/SD-002" are one
+    sheet; any other number is itself."""
+    n = one_trade(number)
+    m = re.match(r"(" + _TWO_TRADES + r")-(\d.*)$", n, re.I)
+    if not m:
+        return re.escape(n).replace(r"\-", "-").replace("-", dash)
+    rest = dash + re.escape(m.group(2))
+    return rf"(?:(?:{_TWO_TRADES}/)?{m.group(1)}{rest}|{m.group(1)}/{_TWO_TRADES}{rest})"
+
+
+def _own_line(text: str) -> Optional[str]:
+    """The sheet number a line of a title block is: alone, or with its own label or "16 OF 31"."""
+    t = (text or "").upper()
+    m = _OWN_LINE.fullmatch(re.sub(r"\s+", "", _OWN_POSITION.sub("", t)))
+    if m and "-" not in m.group(1) and re.search(r"\d\s*OF\b", t) and not re.search(r"\d\s+\(?\d{1,3}\s*OF\b", t):
+        return None                                     # "A.0.13 OF 12": A.0.1 and 3 of 12, or A.0.13
+    return m.group(1) if m and not names_no_sheet(m.group(1)) else None
+
+
+def _same_sheet(a: str, b: str) -> bool:
+    """"A-101" is A-101.00 written short."""
+    return a == b or a.split(".")[0] == b.split(".")[0] and "-" in a and "-" in b and ("." not in a or "." not in b)
+
+
+def _set_together(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """`b` goes on from `a` as one text: next to it on its line, or right under it, in one size."""
+    big = max(a["size"], b["size"])
+    if a["dir"] != b["dir"] or min(a["size"], b["size"]) < 0.6 * big:
+        return False
+    beside = abs((a["v0"] + a["v1"]) - (b["v0"] + b["v1"])) <= 0.5 * big and -0.2 * big <= b["u0"] - a["u1"] <= 0.8 * big
+    under = (-0.4 * big <= b["v0"] - a["v1"] <= 0.5 * big and min(a["size"], b["size"]) >= 0.9 * big
+             and abs((a["u0"] + a["u1"]) - (b["u0"] + b["u1"])) <= 1.0 * big)
+    return beside or under
+
+
+def printed_numbers(page: Dict[str, Any]) -> Dict[str, Any]:
+    """Every sheet number one page prints, from its lines (plan_title_block.page_text): {"text": the size of its running text,
+    "numbers": [{"n", "size", "x", "y" (of the page, 0..1), "alone", "titled", "said", "worded", "drawn"}], "others": [the same, of what
+    looks like a sheet's number and is none the app knows]}. `alone`: it is the whole of its line and no mark's; `titled`:
+    title-block words stand round it; `said`: words beside it say it is another sheet's (`worded`: also where no title-block words stand round it); `drawn`: it belongs to the drawing or
+    to a list of drawings, not to a title block."""
+    W, H, lines = page.get("w") or 0, page.get("h") or 0, page.get("lines") or []
+    out: List[Dict[str, Any]] = []
+    if not (W and H and lines):
+        return {"text": 0.0, "numbers": out, "others": []}
+    span, words = min(W, H), float(median([ln["size"] for ln in lines]))
+    squashed = [re.sub(r"\s+", "", ln["text"]).upper() for ln in lines]
+    tails = [(j, t) for j, t in enumerate(squashed) if len(t) <= 9 and _PIECE_TAIL.fullmatch(t)]
+    digits = [ln for ln, t in zip(lines, squashed) if re.fullmatch(r"[A-Z]?\d{1,2}|[A-Z]", t)]
+    captions = [((o["box"][0] + o["box"][2]) / 2, (o["box"][1] + o["box"][3]) / 2, {w.upper() for w in _TITLE_WORDS.findall(o["text"])})
+                for o in lines if _TITLE_WORDS.search(o["text"])]
+    anothers = [ln for ln in lines if _ANOTHERS.search(ln["text"].upper())]
+
+    def said(ln, size):
+        """The words stand over the number, under it or before it, with no more than a line of theirs between."""
+        for o in anothers:
+            if o is ln:
+                return True
+            if o["dir"] != ln["dir"]:
+                continue
+            beside = min(o["v1"], ln["v1"]) > max(o["v0"], ln["v0"]) and -o["size"] <= ln["u0"] - o["u1"] <= 3 * o["size"]
+            stacked = min(o["u1"], ln["u1"]) > max(o["u0"], ln["u0"]) and max(ln["v0"] - o["v1"], o["v0"] - ln["v1"]) <= 1.5 * o["size"]
+            if beside or stacked:
+                return True
+        return False
+
+    def in_the_drawing(ln, box, size):
+        """A number no title block stands round; or one no larger than the running text that a mark of the drawing holds: the mark's
+        own short number is beside it or under it."""
+        text = ln["text"].strip().upper()
+        if re.match(r"(?:SHEET|DRAWING|DWG)\b", text):
+            return False
+        small, x, y = size <= _LIST_TEXT * words, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        if len(set().union(*(w for cx, cy, w in captions if max(abs(cx - x), abs(cy - y)) <= (0.2 if small else 0.3) * span))) < 2:
+            return True
+        near = [o for o in lines if o is not ln and max(o["box"][0] - box[2], box[0] - o["box"][2], o["box"][1] - box[3], box[1] - o["box"][3]) <= 2 * size]
+        return small and any(_MARKS_OWN.fullmatch(o["text"].strip().upper()) for o in near) and not any(_TITLE_CAPTION.search(o["text"]) for o in near)
+
+    def add(n, ln, box, size, alone, out=out):
+        x, y = (box[0] + box[2]) / 2 / W, (box[1] + box[3]) / 2 / H
+        if alone:
+            # a section mark: its own short number stands right over the sheet's, in one circle
+            alone = not any(o is not ln and o["dir"] == ln["dir"]
+                            and -0.4 * size <= ln["v0"] - o["v1"] <= 1.2 * size and o["size"] >= 0.6 * size
+                            and abs((o["u0"] + o["u1"]) - (ln["u0"] + ln["u1"])) <= 1.2 * size for o in digits)
+        # a title block is a column or a band along an edge
+        titled = alone and len(set().union(*(w for cx, cy, w in captions if min(abs(cx - x * W), abs(cy - y * H)) <= 0.12 * span
+                                             and max(abs(cx - x * W), abs(cy - y * H)) <= 0.6 * span))) >= 2
+        words_say = said(ln, size) if alone else bool(_ANOTHERS.search(ln["text"].upper()))
+        out.append({"n": n, "size": float(size), "x": x, "y": y, "alone": bool(alone), "titled": bool(titled), "worded": words_say,
+                    "said": bool(titled and alone and words_say), "drawn": bool(titled and in_the_drawing(ln, box, size))})
+
+    taken = set()
+    for i, a in enumerate(lines):
+        # set in two pieces, neither of them a number
+        head = squashed[i]
+        if a["size"] < 1.2 * words or len(head) > 9 or not _PIECE_HEAD.fullmatch(head):
+            continue                                                    # a sheet's own number is larger than its text
+        for j, tail in tails:
+            b = lines[j]
+            if i == j or j in taken or not _set_together(a, b):
+                continue
+            n = _own_line(head + tail)
+            if n and n != _own_line(head):
+                taken |= {i, j}
+                add(n, a, (min(a["box"][0], b["box"][0]), min(a["box"][1], b["box"][1]),
+                           max(a["box"][2], b["box"][2]), max(a["box"][3], b["box"][3])), max(a["size"], b["size"]), True)
+                break
+    for i, ln in enumerate(lines):
+        if i in taken:
+            continue
+        n = _own_line(ln["text"])
+        if n:
+            add(n, ln, ln["box"], ln["size"], True)
+            continue
+        for m in _MENTION.finditer(ln["text"].upper()):
+            if not names_no_sheet(m.group(0)):
+                # "SHEET NO. A-101.00 REV 2" says what the sheet is, whatever else its line holds
+                own = bool(_LABELLED.search(ln["text"].upper()[:m.start()])) and not _ANOTHERS.search(ln["text"].upper())
+                add(m.group(0), ln, ln["box"], ln["size"], own)
+    others: List[Dict[str, Any]] = []
+    for i, ln in enumerate(lines):
+        plain = re.sub(r"\s*([-./])\s*", r"\1", ln["text"].strip().upper())
+        if i not in taken and (ln["size"] >= 1.2 * words or _SHEET_SHAPE.fullmatch(plain) or _SHORT_SHEET.fullmatch(plain)) and len(squashed[i]) <= 24 and not _own_line(ln["text"]) \
+                and _OTHER_SHAPE.fullmatch(squashed[i]) and not names_no_sheet(squashed[i]) and not _NEVER_ONE.match(squashed[i]):
+            add(squashed[i], ln, ln["box"], ln["size"], True, others)
+    small = [o for o in out if o["alone"] and o["size"] <= _LIST_TEXT * words]
+    for o in small:
+        along = [q["n"] for q in small if abs(q["size"] - o["size"]) <= 0.1 * o["size"]
+                 and min(abs(q["x"] - o["x"]) * W, abs(q["y"] - o["y"]) * H) <= o["size"]]
+        # a list of drawings, or one sheet pointed at again and again
+        o["drawn"] = o["drawn"] or len({one_trade(n) for n in along}) >= _LISTED or sum(q["n"] == o["n"] for q in small) >= _LISTED
+    return {"text": words, "numbers": out, "others": others}
+
+
+def _largest(numbers: Sequence[Dict[str, Any]], besides: str) -> float:
+    return max((o["size"] for o in numbers if not _same_sheet(o["n"], besides)), default=0.0)
+
+
+def another_is_read(model_value: Any, own: str, text: str) -> Optional[bool]:
+    """Whether the model read another sheet's number than `own` off the page: None if not, else whether the page prints it in its
+    text (a number drawn as lines is on the sheet and not in its text)."""
+    v = re.sub(r"\s+", "", str(model_value or "")).upper()
+    if not _OTHER_SHAPE.fullmatch(v) or _same_sheet(one_trade(v), one_trade(own)):
+        return None
+    return bool(re.search(r"(?<![A-Z0-9])" + r"\s*".join(map(re.escape, v)) + r"(?!\d)", (text or "").upper()))
+
+
+def _near_an_edge(o: Dict[str, Any]) -> bool:
+    return min(o["x"], 1 - o["x"], o["y"], 1 - o["y"]) <= _OWN_EDGE
+
+
+def _strangers(found: Dict[str, Any], size: Optional[float] = None) -> List[str]:
+    """What a title block of the page prints that looks like a sheet's number and is none this app knows. `size`: the number of the
+    page is proven, or stands where the other sheets have theirs, this large; a small "R-2" says nothing against it, nor does what
+    is no larger than the running text (a code's section, "ZR 23-22")."""
+    return list(dict.fromkeys(
+        re.sub(r"^(?:SHEET|DRAWING|DWG)\.?(?:NO|NUMBER|NUM|#)?[.:]*(?=.*\d)|\(?\d*OF\d+\)?$", "", o["n"])
+        for o in sorted(found.get("others") or [], key=lambda o: -o["size"]) if o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o)
+        and (size is None or o["size"] >= _OTHER_AS_LARGE * size or o["size"] >= 1.2 * found["text"] and _SHEET_SHAPE.fullmatch(o["n"]))))
+
+
+def _contested(found: Dict[str, Any], own: Dict[str, Any]) -> bool:
+    """Whether something on the page stands in the way of `own` being the sheet's number."""
+    return (own["drawn"] or any(o["said"] for o in found["numbers"] if o["alone"] and _same_sheet(o["n"], own["n"]) and o["size"] >= 0.8 * own["size"])
+            or any(o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o) and not _same_sheet(o["n"], own["n"]) for o in found["numbers"])
+            or bool(_strangers(found, own["size"])))
+
+
+def _own_by_size(found: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The number that is by far the largest one page prints in a title block (see above), or None."""
+    got = [o for o in found["numbers"] if o["alone"] and o["titled"] and _near_an_edge(o)]
+    if not got:
+        return None
+    # the longest writing of the largest: "A-101.00" before "A-101"
+    best = max(got, key=lambda o: (round(o["size"], 1), len(o["n"])))
+    rest = max(_largest(found["numbers"], best["n"]), found["text"])
+    return dict(best, how="size") if best["size"] >= OWN_NUMBER_RATIO * rest else None
+
+
+#: why a page is not sure of its number, as lib.plan_set_health says it after "..., and that is not sure: "
+SEVERAL_NUMBERS = "the page prints several sheet numbers and none of them is clearly its own"
+ONE_NUMBER_TWICE = "the number that stands out on it stands out on another page of the same file too"
+
+
+def own_numbers(pages: Sequence[Optional[Dict[str, Any]]], unsure: Optional[Dict[int, str]] = None) -> Dict[int, Dict[str, Any]]:
+    """{page number (1-based): {"n", "how": "size" | "place", ...}} for the pages of one file (printed_numbers each, None for a
+    page that did not read). A page that proves none is not in it; `unsure` is given the pages where something stood in the way,
+    with the reason."""
+    unsure = {} if unsure is None else unsure
+    sized = {}
+    for i, p in enumerate(pages, 1):
+        got = _own_by_size(p) if p else None
+        if got and _contested(p, got):
+            unsure[i] = SEVERAL_NUMBERS
+        elif got:
+            sized[i] = got
+
+    def at(o, c):
+        return abs(o["x"] - c["x"]) <= _OWN_PLACE and abs(o["y"] - c["y"]) <= _OWN_PLACE and 0.8 <= o["size"] / c["size"] <= 1.25
+
+    cells = []
+    for c in sized.values():
+        ns = {o["n"] for o in sized.values() if at(o, c)}
+        if len(ns) >= _OWN_PLACE_PAGES:
+            cells.append((len(ns), c))
+    # nearly every sheet of the file has its number in one cell: a large number elsewhere is not a sheet's own
+    home = max(cells, key=lambda t: t[0], default=None)
+    out = {i: o for i, o in sized.items() if not home or home[0] < 0.6 * len(sized) or any(at(o, c) for _k, c in cells)}
+    for i, p in enumerate(pages, 1):
+        if not p or i in out or i in unsure or not cells:
+            continue
+        here = [o for o in p["numbers"] if o["alone"] and any(at(o, c) for _k, c in cells)]
+        if len({o["n"] for o in here}) == 1 and _largest(p["numbers"], here[0]["n"]) <= _OWN_CLEARLY * here[0]["size"]:
+            if _contested(p, here[0]):
+                unsure[i] = SEVERAL_NUMBERS
+            else:
+                out[i] = dict(here[0], how="place")
+    # by its size alone a number is the sheet's own only where nothing else there may be one, however small
+    for i, o in list(out.items()):
+        if o["how"] == "size" and not any(at(o, c) for _k, c in cells) and _strangers(pages[i - 1]):
+            del out[i]
+            unsure[i] = SEVERAL_NUMBERS
+    # one number, two pages: neither has it
+    twice = {i for i, a in out.items() for j, b in out.items() if i != j and _same_sheet(one_trade(a["n"]), one_trade(b["n"]))}
+    unsure.update(dict.fromkeys(twice, ONE_NUMBER_TWICE))
+    return {i: o for i, o in out.items() if i not in twice}
+
+
+def number_facts(pages: Sequence[Optional[Dict[str, Any]]], page: int, proven: Dict[int, str]) -> Dict[str, Any]:
+    """What number_doubt holds a page's number against: {"strangers", "said", "stand": what its title block prints (printed_numbers of
+    the file's `pages`), "page", "proven": {page: the number proven for it} of the whole file, "unknown": three other sheets of it and
+    more have a number this app does not know, and fewer than three one it does}."""
+    found = pages[page - 1]
+    alone = [o for o in (found or {}).get("numbers") or [] if o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o)]
+    every = [o for o in (found or {}).get("numbers") or [] if o["worded"] or o["alone"] and not o["drawn"]]
+    return {"strangers": _strangers(found or {}), "said": sorted({o["n"] for o in every} - {o["n"] for o in every if not o["worded"]}), "stand": sorted({o["n"] for o in alone}),
+            "page": page, "proven": proven,
+            # the numbers that stand by themselves on a page of the file with no number of its own: it is stored under that one
+            "elsewhere": sorted({o["n"] for i, p in enumerate(pages, 1) if p and i != page and i not in proven
+                                 for o in [o for o in p["numbers"] if o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o)]
+                                 if len({x["n"] for x in p["numbers"] if x["alone"] and x["titled"] and not x["drawn"] and _near_an_edge(x)}) == 1}),
+            "unknown": len(proven) < _OWN_PLACE_PAGES <= sum(bool(p and _strangers(p)) for i, p in enumerate(pages, 1) if i != page)}
+
+
+def _order_key(number: Any) -> Tuple[str, tuple]:
+    n = one_trade(re.sub(r"\s+", "", str(number or "")).upper())
+    return sheet_letters(n), (tuple(int(d) for d in re.findall(r"\d+", n)), re.sub(r"^.*\d", "", n))
+
+
+def _out_of_place(number: str, page: int, proven: Dict[int, str]) -> Optional[str]:
+    """Why `number` is no number for this page among the proven numbers of the file's other pages, or None: they run in order and it
+    does not, or they are of one trade and it is of another. Fewer than three of them, or numbers in no order, say nothing."""
+    letters, own = _order_key(number)
+    others = {p: n for p, n in proven.items() if p != page}
+    run = sorted([(p, _order_key(n)[1], n) for p, n in others.items() if _order_key(n)[0] == letters] + [(page, own, number)])
+    if len(run) > _OWN_PLACE_PAGES:
+        up, down = [1] * len(run), [1] * len(run)
+        for i in range(len(run)):
+            up[i] += max((up[j] for j in range(i) if run[j][1] < run[i][1]), default=0)
+        for i in reversed(range(len(run))):
+            down[i] += max((down[j] for j in range(i + 1, len(run)) if run[j][1] > run[i][1]), default=0)
+        most, me = max(u + d - 1 for u, d in zip(up, down)), next(i for i, r in enumerate(run) if r[0] == page)
+        # the longest run of numbers in order: a page that is in none of them, or could be left out for another, is out of order
+        in_all = up[me] + down[me] - 1 == most and sum(u == up[me] and u + d - 1 == most for u, d in zip(up, down)) == 1
+        if not in_all and most >= max(_OWN_PLACE_PAGES, 0.75 * (len(run) - 1)):
+            by = [r[2] for i, r in enumerate(run) if i != me and (i < me) != (r[1] < own)]
+            if by:
+                return f"the sheets of its file run in order, and {number} is out of order beside {by[0]}"
+    def trade_of(n):                                    # letters the app has no trade for ("SK") are a kind of their own
+        return discipline_from_sheet_number(sheet_letters(n)) or sheet_letters(n)
+    trade, trades = trade_of(number), [trade_of(n) for n in others.values()]
+    main = max(sorted(set(trades) - {"GN"}), key=trades.count, default=None)
+    if main and len(run) == 1 and trades.count(main) >= _OWN_PLACE_PAGES:
+        before, after = (next((sheet_letters(others[p]) for p in order if p in others), None)
+                         for order in (range(page - 1, 0, -1), range(page + 1, max(others) + 1)))
+        if trade != "GN" and trade not in trades or before == after:
+            return f"it is the only {letters} sheet among the {next(sheet_letters(n) for n in others.values() if trade_of(n) == main)} sheets of its file"
+    return None
+
+
+def number_doubt(number: str, facts: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Why the number a page is stored under is not sure, going by what its title block prints and by the file's other sheets
+    (number_facts), or None."""
+    if not facts:
+        return None
+    own = one_trade(re.sub(r"\s+", "", str(number or "")).upper())
+    proven = _same_sheet(one_trade(facts["proven"].get(facts["page"])), own)
+    if not proven:
+        strange = [s for s in facts["strangers"] if s != own]
+        if strange:
+            return f"its title block prints {strange[0]} too"
+        if any(_same_sheet(one_trade(n), own) for n in facts["said"]):
+            return "the words beside it on the page say it is another sheet's"
+        if any(not _same_sheet(one_trade(n), own) for n in facts["stand"]):
+            return SEVERAL_NUMBERS
+    # one number, two pages of the file: neither is sure
+    if any(p != facts["page"] and _same_sheet(one_trade(n), own) for p, n in facts["proven"].items()) or proven and any(
+            _same_sheet(one_trade(n), own) for n in facts.get("elsewhere") or []):
+        return ONE_NUMBER_TWICE
+    if facts["unknown"] and looks_like_a_sheet_number(own) and _OWN_LINE.fullmatch(own):
+        return "the other sheets of its file have numbers of another kind"
+    return _out_of_place(number, facts["page"], facts["proven"])
 
 
 def _id_beside_position(title_text: str) -> Optional[str]:
@@ -2554,7 +2963,7 @@ __all__ = [
     "normalize_glyphs", "split_stacked_fraction", "rebuild_line", "layout_from_dict",
     "page_layouts", "page_dict_from_chars", "drawing_list_index", "file_context", "page_layout_at",
     "SHEET_ID_RE", "sheet_ids", "title_region", "validate_sheet_number",
-    "sheet_position", "looks_like_a_sheet_number",
+    "sheet_position", "looks_like_a_sheet_number", "printed_numbers", "own_numbers", "number_facts", "number_doubt", "one_trade", "sheet_pattern",
     "filing_id", "document_type", "issue_date",
     "headings", "classify_block", "notes_from_blocks", "legend_from_blocks",
     "callouts_from_text", "elements_from_evidence", "dimensions_from_text", "material_lines",

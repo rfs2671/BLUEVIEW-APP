@@ -50,6 +50,10 @@ PATHS = {
     ("put", "/projects/{project_id}/sleeve-drawings/rule"),
     ("put", "/projects/{project_id}/sleeve-drawings/spread"),
     ("put", "/projects/{project_id}/sleeve-drawings/{floor}/answer"),
+    ("get", "/projects/{project_id}/sleeve-drawings/{floor}/place-map"),
+    ("post", "/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}"),
+    ("put", "/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}"),
+    ("delete", "/projects/{project_id}/sleeve-drawings/{floor}/risers/{riser_id}"),
     ("get", "/projects/{project_id}/sleeve-drawings/all/sheets.pdf"),
     ("get", "/projects/{project_id}/sleeve-drawings/all/schedule.xlsx"),
     ("get", "/projects/{project_id}/sleeve-drawings/{floor}"),
@@ -68,7 +72,7 @@ def _routes():
             continue
         for d in node.decorator_list:
             if (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
-                    and d.func.attr in ("get", "put", "post") and d.args
+                    and d.func.attr in ("get", "put", "post", "delete") and d.args
                     and isinstance(d.args[0], ast.Constant)):
                 deps = ast.unparse(d)
                 params = ast.unparse(node.args)

@@ -93,6 +93,8 @@ def _poly(pts, layer):
 
 
 class _Page:
+    directed_word_boxes = ()
+
     def __init__(self, drawings, width=2592.0, height=1728.0):
         self.drawings = drawings
         self.width, self.height = width, height

@@ -46,6 +46,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_text import SHEET_LEAD, one_trade
+
 __all__ = ["SCHEMA", "MAX_WORDS", "sheet_key", "group_lines", "find_callouts", "detail_markers_of",
            "approximate_crops", "normalize_words", "rotated_words", "resolve_callouts", "build_page_index"]
 
@@ -53,7 +55,7 @@ SCHEMA = 1
 MAX_WORDS = 60000              # a page with more text than this is truncated (and says so)
 
 #: a sheet number as drawn: A-402, ME-401, SSP-011.00, A402, S-101.1
-_SHEET = r"[A-Z]{1,3}\s?-?\s?\d{2,4}(?:\.\d{1,2})?"
+_SHEET = SHEET_LEAD + r"[A-Z]{1,3}\s?-?\s?\d{2,4}(?:\.\d{1,2})?"
 _SHEET_WORD = re.compile(rf"^{_SHEET}$")
 _DETAIL_WORD = re.compile(r"^(?:\d{1,2}|[A-Z])$")
 #: "3/A-402" or "3 / A402": a detail number, a slash, a sheet number
@@ -63,7 +65,7 @@ _INLINE = re.compile(rf"(?<![A-Z0-9])(\d{{1,2}}|[A-Z])\s*/\s*({_SHEET})(?![A-Z0-
 def sheet_key(value: Any) -> str:
     """The comparable form of a sheet number: upper case, no spaces, hyphens or
     underscores, and a trailing ".00" dropped, so "A-402", "A402" and "A-402.00" agree."""
-    s = re.sub(r"[\s_-]+", "", str(value or "").upper())
+    s = re.sub(r"[\s_-]+", "", one_trade(value).upper())
     return re.sub(r"\.0+$", "", s)
 
 

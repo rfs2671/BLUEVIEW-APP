@@ -25,6 +25,7 @@ from lib.plan_printed_count import AGAIN as _DRAWN_AGAIN, SAID as _SAID
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
+from lib.plan_text import SHEET_LEAD
 
 SET_NAME = {"filed": "City-filed drawings", "latest": "Latest drawings"}
 SET_ORDER = ("latest", "filed")
@@ -399,6 +400,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return f"{head.rstrip('.')}. {also.group(1)}"
     if _pcq.is_own(raw):
         return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
+    if m := re.match(r"((?:type )?\S+ is drawn on the plans \(sheets [^)]*\) like a .+ tag and .+, so it is not counted: .+)", raw, re.S):
+        return m.group(1)[:1].upper() + m.group(1)[1:]      # a mark that may be another thing's (lib.plan_mark_questions): why, and who is asked or said so
+    if re.search(r" said \S+ on sheets? .+ is (?:not )?a (?:door|window) tag; now .+, please look again$|^(?:type )?\S+ is drawn on the plans .+ said .+; it is not counted: ", raw, re.I) or " in a tag that this set's doors and windows share, " in raw:
+        return raw          # an answer whose places are gone, one that could not be added up, and a mark of no known kind (lib.plan_mark_questions, plan_openings): each is whole
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -462,6 +467,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the app could not read the marks of the (.+), so it is not counted$", raw)
     if m:
         return f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, but the app could not read the marks of the {m.group(2).lower()}, so it is not counted"
+    m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets ([^)]*)\), and a row of the (.+) on sheet (\S+) that was not read may list it, so it is not counted$", raw)
+    if m:
+        return (f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans (sheets {m.group(2)}), but a row of the {m.group(3).lower()} on sheet "
+                f"{m.group(4)} that was not read may list it, so it is not counted")
     m = re.match(r'((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the (.+) lists it only together with others \("(.+)"\), so it is not counted$', raw)
     if m:
         return (f'{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, and the {m.group(2).lower()} lists it only together with '
@@ -470,7 +479,7 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     if m:
         return f"{m.group(1)}: in the {m.group(2).lower()}, but its mark is written another way than the others there, so it is not counted"
     if raw.startswith("sheets that could carry these symbols could not be read") and trade != "Doors & windows":
-        sheets = list(dict.fromkeys(re.findall(r"(?:^|: |, )([A-Z]{1,3}-\d{3})\.\d+", raw)))
+        sheets = list(dict.fromkeys(re.findall(r"(?:^|: |, )(" + SHEET_LEAD + r"[A-Z]{1,3}-\d{3})\.\d+", raw)))
         if sheets:
             kind = {"M": "mechanical ", "P": "plumbing ", "E": "electrical "}.get(sheets[0][0], "") if len({x[0] for x in sheets}) == 1 else ""
             nums = [int(x.split("-")[1]) for x in sheets]
@@ -818,7 +827,8 @@ def _why_at_least(lns) -> str:
             if marker in c:
                 parts.append(text)
                 break
-    parts = list(dict.fromkeys(parts))
+    alone = "only the plans say it, no second drawing gives the number"             # (said where the number itself says it, and nothing else is)
+    parts = list(dict.fromkeys(parts)) or [alone for c in checks[-1:] if alone in c]
     return "At least this many - " + "; ".join(parts) if parts else AT_LEAST_WHY
 
 
@@ -831,7 +841,7 @@ AREA_PRINTED_KINDS = ("twice", "plan", "table")
 AREA_GROUPS = ("Apartment rooms", "Corridors", "Stairs", "Lobbies and shared rooms",
                "Mechanical, refuse and storage rooms", "Roof", "Other rooms")
 AREA_AS_PRINTED = "area as printed on the drawing (not measured)"
-_SHEET_RX = re.compile(r"[A-Z]{1,3}-\d{3}(?:\.\d+)?")
+_SHEET_RX = re.compile(SHEET_LEAD + r"[A-Z]{1,3}-\d{3}(?:\.\d+)?")
 _AREA_RULES = (
     ("Stairs", re.compile(r"\bstairs?\b|\bstairwell|\bstr\b", re.I)),
     ("Corridors", re.compile(r"corridor|\bhall(way)?\b|vestibule", re.I)),
@@ -1051,7 +1061,7 @@ def _with_unread(rows: List["Item"], not_read: Sequence[dict]) -> Tuple[List["It
             tail = ". So a total is at least what it says" if short_of else ""
             if len(sheets) == 1 and u["step"] in ("conflict", "cut", "failed", "unused", "callouts", "later"):
                 said = f"sheet {u['why'].rstrip('.')}" + tail
-            elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap")):
+            elif note and (len(sheets) > 1 or u["step"] in ("paper", "second", "gap", "twice")):
                 said = u["why"].rstrip(".?") + ("?" if u["why"].endswith("?") else "") + tail
             else:
                 read = _NOT_APART.get(u["step"], " could not be read")
@@ -1582,6 +1592,13 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             r'|Listed in the [^;(]+ only together with others \("[^;]+"\): see that row for the type\.', str(getattr(ln, "check", "") or ""))))
         if unl:
             cav = "; ".join(x for x in [cav] + [u.rstrip(".") for u in unl] if x)
+        # ... by a person's answer, on the sheets they were shown and on the ones it holds for too (lib.plan_mark_questions)
+        yes = list(dict.fromkeys(m for ln in lns if ln.scope == "Building" for m in re.findall(
+            r"(?:^|; )((?:(?:also )?(?:at a new place )?on sheet [^;]+, counted because )?[^;]+ said [^;]+ (?:is a|are) (?:door|window) tags?(?:, and [^;]+ is the same kind of mark)?"
+            r"|now [^;]+, please look again|at least this many: [^;]+ the floor of which is not known)(?=;|$)",
+            str(getattr(ln, "check", "") or ""))))
+        if yes:
+            cav = "; ".join(x for x in [cav] + yes if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
             cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:
@@ -1847,6 +1864,16 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             names = [w for w, _k in who]
             nc[(sk, tn, f"{', '.join(names[:-1])} and {names[-1]} are in the {noun} schedule, but no {noun} tag of any of them was "
                         f"found on {floors_}")] = sum(nc.pop(k) for _w, k in who)
+    # and so is a reason that is the same on several sheets: the tags on them are part of a picture
+    pictures: Dict[Tuple[str, str, str], List[Tuple[str, Tuple[str, str, str]]]] = OrderedDict()
+    for key in list(nc):
+        if m := re.match(r"(.*: the (?:door )?tags on )this sheet( are part of a picture.*) on the plan \(sheet ([^()]+)\)$", key[2]):
+            pictures.setdefault((key[0], key[1], f"{m.group(1)}{{}}{m.group(2)} on the plans"), []).append((m.group(3), key))
+    for (sk, tn, why), on in pictures.items():
+        if len(on) > 1:
+            names = sorted(w for w, _k in on)
+            key = (sk, tn, why.format(f"sheets {', '.join(names[:-1])} and {names[-1]}").replace("Count this sheet's", "Count these sheets'"))
+            nc[key] = sum(nc.pop(k) for _w, k in on)
     full = {str(tag) for t in (getattr(takeoff, "deck", None) or {}).get("types") or [] for tag in t.get("tags") or []}
     for sk in sf_types:
         why_ = _no_area_why(sf_types[sk], full)

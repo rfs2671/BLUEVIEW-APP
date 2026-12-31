@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from lib.plan_text import SHEET_LEAD
+
 _EXISTING = re.compile(r"\bEXIST(?:ING|\.)?(?![A-Z])|\bAS[- ]BUILT\b|\bEXST\b", re.I)
 _ALTERNATE = re.compile(r"\bALTERNATIVE\b|\bALTERNATE\b(?!\s+FL)|\bALT\.?\s*(?:NO\.?|#)\s*\d|\bOPTION\s+(?:[A-Z]|\d{1,2})\b", re.I)
 _THE_WORK = re.compile(r"\bPROPOSED\b|\bNEW\b|\bTO\s+REMAIN\b", re.I)
@@ -58,7 +60,7 @@ def on_site_only(items: Sequence[dict], rows: Iterable[dict], flag: str, site: s
     out = []
     for it in items:
         sheets = it.get("sheets") or ()
-        sheets = re.findall(r"[A-Z]{1,3}-?\d[\w.-]*", sheets) if isinstance(sheets, str) else [str(s) for s in sheets]
+        sheets = re.findall(SHEET_LEAD + r"[A-Z]{1,3}-?\d[\w.-]*", sheets) if isinstance(sheets, str) else [str(s) for s in sheets]
         hit = [(_no(s), odd[(it.get("track"), _no(s))]) for s in sheets if (it.get("track"), _no(s)) in odd]
         if not hit:
             out.append(it)

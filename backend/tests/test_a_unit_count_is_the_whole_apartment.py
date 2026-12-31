@@ -38,6 +38,7 @@ os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 from lib import plan_derive as D  # noqa: E402
 from lib import plan_emit as E  # noqa: E402
 from lib import plan_search as S  # noqa: E402
+from lib import plan_takeoff  # noqa: E402,F401  (before any stand-in for plan_sheet.load_sheet: first imported under one, it would keep it)
 from tests.fixture_pdfs import require as require_pdf  # noqa: E402
 from tests.test_a_located_count_is_complete_or_refused import (  # noqa: E402
     EF, FLOORS, _census, _floor, _numbered, _pages, _refusal)

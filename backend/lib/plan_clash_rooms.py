@@ -2489,7 +2489,8 @@ def read_sheet(page_row: dict, rows: Sequence[dict], ctx: "M.Ctx") -> Dict[str, 
             ppi = scale_from_doors(pg.drawings)
             out["scale_from"] = "doors"
         if not ppi:
-            return {**out, "why": NO_SCALE}
+            from lib.plan_sheet_pieces import apart_of, told
+            return {**out, "why": next((told(a["said"]) for a in map(apart_of, rows) if a and told(a["said"])), None) or NO_SCALE}
         out["ppi"] = ppi = float(ppi)
         pens = {_pen(d) for d in pg.drawings if d.get("colour") and str(d.get("layer") or "") in layers} or [("", (0, 0, 0))]
         bg = background(pg, sorted(pens, key=str), ppi=ppi)

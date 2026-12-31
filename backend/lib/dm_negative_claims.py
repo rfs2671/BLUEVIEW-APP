@@ -39,6 +39,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, List, Optional, Tuple
 
+from lib.plan_text import SHEET_LEAD
+
 PLAN_TOOLS = frozenset({"search_plans", "query_plan", "send_sheet", "sheet_info",
                         "check_drawing_set"})
 
@@ -73,7 +75,7 @@ _SELF = re.compile(r"^\s*(?:i|we)(?:'ve|’ve|'m|’m)?\s+(?:have\s+)?(?:did\s*n
                    r"(?:search|look|check|find|found|open|read|get|see\s+the\s+sheet)", re.I)
 _DRAWING_WORD = re.compile(r"\b(?:drawings?|sheets?|plans?|specs?|specifications?|details?|"
                            r"sections?|schedules?|elevations?|notes?|planos?|hojas?)\b", re.I)
-SHEET_RE = re.compile(r"\b[A-Z]{1,4}-?\d{1,4}(?:\.\d{1,3})?[A-Z]?\b")
+SHEET_RE = re.compile(r"\b" + SHEET_LEAD + r"[A-Z]{1,4}-?\d{1,4}(?:\.\d{1,3})?[A-Z]?\b")
 # What a sentence is about when it is NOT the drawings: people on site,
 # permits, deliveries. In a turn that also searched the plans, a negative
 # about these ("There are no workers on site today") is left alone.
@@ -180,7 +182,7 @@ def quotes_a_sheet(sentence: str) -> bool:
 _CITE = re.compile(r"^-\s+(.+?)\s+\[([^\]]+)\]", re.M)
 _SEARCHED_TOO = re.compile(r"searched too \(([^)]*)\)")
 _NOT_FOUND_IN = re.compile(r"Not found in the sheets searched:\s*([^'\n]*?)\.?(?:'|\n|$)")
-_SENT = re.compile(r"(?:Sent the image of|Would send the image of|Found)\s+([A-Z]{1,4}-?\d[\w.]*)")
+_SENT = re.compile(r"(?:Sent the image of|Would send the image of|Found)\s+(" + SHEET_LEAD + r"[A-Z]{1,4}-?\d[\w.]*)")
 
 
 def _sheet_of(where: str) -> str:

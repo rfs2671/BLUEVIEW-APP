@@ -30,7 +30,9 @@ ok(S.firstFloor([{ key: 'cellar', drawn: true, dimensions: false }, { key: '1', 
 ok(S.firstFloor([{ key: '1', drawn: false }]) === '1' && S.firstFloor([]) === null, 'none drawn: the first floor; no floors: none');
 const FLS = [{ key: '1', drawn: true, dimensions: true, checked: true, placed: 6, not_placed: 45 }, { key: '3', drawn: true, dimensions: true, checked: true, placed: 95, not_placed: 3 }, { key: '4', drawn: true, dimensions: true, checked: false, placed: 97, not_placed: 0 }];
 ok(S.firstFloor(FLS) === '3', 'the drawing opens on a floor that was checked and has most of its pipes placed, not on the weakest one');
-ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheets_without_a_floor: ['P-109 (PLUMBING PENTHOUSE PLAN)'] })) && !S.noFloorSheets({}), 'a plan whose title names no floor is named');
+ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheets_not_used: ['P-109, PLUMBING PENTHOUSE PLAN: its title names no floor that could be read', 'P-110: no title was read for this sheet'] })) && !S.noFloorSheets({}), 'a plan that was not used is named');
+ok(S.noFloorSheets({ sheets_not_used: ['P-110: no title was read for this sheet'] }) === 'Not used: P-110: no title was read for this sheet.', 'with its own reason, and no other');
+ok(S.noFloorSheets({ sheets_without_a_floor: ['P-109, PLUMBING PENTHOUSE PLAN'] }) === 'Not used: P-109, PLUMBING PENTHOUSE PLAN. Its title names no floor that could be read.' && S.noFloorSheets({ sheets_not_used: ['P-1: x'], sheets_without_a_floor: ['P-1: x'] }) === 'Not used: P-1: x.' && !S.noFloorSheets({ sheets_not_used: [], sheets_without_a_floor: [] }), 'a server of before, and one that sends both names, are read the same');
 ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
 ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
 const BATH = FIX.ready.floors['2'];
@@ -65,6 +67,7 @@ ok(!/last sheet of the PDF|Nothing in the way/.test(read('src/components/SleeveD
 ok(S.filePath('2', 'sheet.pdf', 'filed') === 'sleeve-drawings/2/sheet.pdf?set=filed' && S.filePath(null, 'sheet.pdf') === 'sleeve-drawings/all/sheets.pdf' && S.filePath(null, 'schedule.xlsx') === 'sleeve-drawings/all/schedule.xlsx', 'the files\' addresses');
 ok(S.fileNameOf('sleeve-drawings/2/drawing.dxf?set=filed', '2026-12-24') === 'Levelog_sleeves_DRAFT_floor_2_2026-12-24.dxf' && S.fileNameOf('sleeve-drawings/all/sheets.pdf', 'd') === 'Levelog_sleeves_DRAFT_all_floors_d.pdf', 'DRAFT is in every file name');
 ok(S.saveErrorText({ response: { status: 409, data: { detail: 'Somebody else just changed this.' } } }) === 'Somebody else just changed this.' && S.saveErrorText({ response: { status: 500 } }) === 'It was not saved. Try again.', 'a refused save says why');
+ok([{ code: 'ERR_NETWORK', message: 'Network Error', request: {} }, { code: 'ECONNABORTED', message: 'timeout of 120000ms exceeded', request: {} }, { message: 'Network Error', request: {}, response: { status: 0 } }].every((e) => S.saveErrorText(e) === S.NO_ANSWER) && /do not know if it was saved/.test(S.NO_ANSWER) && !/offline|not saved\./i.test(S.NO_ANSWER), 'a save without an answer is not said to have failed');
 
 // the holes of ducts and sprinkler risers: a list and a count of their own
 const D = { placed: 24, not_placed: 1 };

@@ -5,7 +5,7 @@ import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { flushSync } from 'react-dom';
 import Text from './PlanText';
 import {
-  Footprints, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X, Tag, Scissors, FileText, ChevronDown, ChevronUp,
+  Footprints, RotateCcw, RotateCw, ZoomIn, ZoomOut, Layers, Eye, Home, X, Tag, Scissors, FileText, ChevronDown, ChevronUp, Check,
 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { planToolsAPI } from '../utils/api';
@@ -21,7 +21,9 @@ import {
 import { aboveLabel, initialView, splitLabel, viewReducer } from './modelViewerMotion';
 import { lighterNote } from './modelViewerLook';
 import { stairsSay } from './modelViewerStairWords';
-import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine } from './modelViewerGuide';
+import { allMarks, arriveLine, cutLine, flatLine, gapsLine, heightLine, keyRows, noWallsTag, notAll, shortFloor, shortGaps, skippedLine, strayLine, overheadLine, beamLine } from './modelViewerGuide';
+import { RUNS, TRADES, crowded, systemRows, tradeOf, tradeStep, tradesMissing, onlyUp } from './modelViewerTrades';
+import { CEILING_NOTE, ceilingButton, ceilingList, floorsName, notDrawnShort, notLookedLines, saidOn, placeOnFloor } from './modelViewerCeiling';
 import { ANSWER, answerRoom, cardAtTop, splitAnswer } from './modelViewerAnswer';
 import { appWasUpdated } from '../utils/appUpdated';
 import { sayWalking } from '../utils/buildingInApp';
@@ -31,10 +33,11 @@ import { readModelFile, readWithLoader } from './modelViewerFile';
 import { STUDIO } from './modelViewerStudio';
 import { SCROLL_UP_DOWN, makeScene } from './modelViewerScene';
 import { makeStage } from './modelViewerStage';
+import { planPicture } from './modelViewerPicture';
 import ModelViewerWalk from './ModelViewerWalk';
 import { WALK_WORDS } from './modelViewerWalkWords';
-import { loadThree, loadThreeAgain, takeEarly, takeStage } from './modelViewerWarm';
-import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
+import { loadThree, liveStage, loadThreeAgain, takeEarly, takeStage } from './modelViewerWarm';
+import { openingPlan, planCutLine, planLine, planOf, planOrder, planTag } from './modelViewerPlans';
 
 /**
  * THE 3D BUILDING, ON THE WEB. Everything a first-time person needs is here, in
@@ -66,6 +69,7 @@ import { inkBox, openingPlan, planCutLine, planLine, planOf, planOrder, planTag 
  *                 model; said beside the building
  *   notDrawn      the server's [{ kind, what, why }] for the kinds of part the model holds none of ("Walls are not drawn: these
  *                 drawings have no wall layers"); said on the picture and beside the building
+ *   ceiling       the places where a duct and a drain, or two ducts, cross [{ level, at, dropIn, because, sheets, ids }] (planTools): a list, one tap goes there
  *   doorMarks     the server's [{ level, marked, drawn }]: how many doors the drawings mark on a floor, and how many are drawn here
  *   typical       plain sentences for floors that share one typical plan ("Floors 5, 6, 7 share one plan...")
  *   scaleNote     one sentence on what the sizes rest on, under "More detail"
@@ -92,35 +96,6 @@ function touchScreen() {
 const wait = (ms) => new Promise((r) => { setTimeout(() => r(null), ms); });
 /** Between two long steps: the browser paints and answers taps, so a slow phone never stands still for all of them together. */
 const breath = () => wait(0);
-
-/**
- * A plan drawing as the scene wants it: { bmp, box, cut }. The server sends a picture that reaches well past what was read of the building,
- * so that the whole plan is on it: it is trimmed here to that plan, and `box` is the ground it really covers.
- */
-async function planPicture(blob, plan) {
-  const bmp = await window.createImageBitmap(blob);
-  await breath();
-  if (!plan || !plan.searched) return { bmp, box: null, cut: [] };
-  const k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.imageSmoothingQuality = 'high';
-  g.drawImage(bmp, 0, 0, c.width, c.height);
-  const rgba = g.getImageData(0, 0, c.width, c.height).data;
-  await breath();
-  const grey = new Uint8Array(c.width * c.height);
-  for (let i = 0; i < grey.length; i += 1) grey[i] = rgba[i * 4];
-  const ink = inkBox(grey, c.width, c.height, plan.box, 1.5, plan.known);
-  if (!ink) return { bmp, box: plan.box, cut: [] };
-  const [x0, y0, x1, y1] = ink.px.map((v) => Math.round(v / k));
-  const w = Math.min(x1, bmp.width) - x0; const h = Math.min(y1, bmp.height) - y0;
-  if (w < 2 || h < 2) return { bmp, box: plan.box, cut: ink.cut };
-  await breath();
-  const own = await window.createImageBitmap(bmp, x0, y0, w, h);
-  bmp.close();
-  return { bmp: own, box: ink.box, cut: ink.cut };
-}
 
 /** What a tap says: a stair's whole run, or what the part is, where, and which drawing it is on. */
 function sayPart(ex, noWindows) {
@@ -168,6 +143,52 @@ function ToolButton({ title, onPress, icon, selected, variant, slim, half }) {
   );
 }
 
+// THE TRADES, ON AND OFF. Each is one button in two parts: the big one puts the trade on or out, "Only" shows that trade alone, and
+// "Show all" brings the rest back. A box with a tick says on or out without its colour.
+function TradeButtons({ trades, on, onStep }) {
+  const { colors, isDark } = useTheme();
+  const wash = useWash();
+  const all = trades.every((k) => on.has(k));
+  return (
+    <View accessibilityRole="group" accessibilityLabel="What do you want to see?" style={styles.trades}>
+      {TRADES.filter((t) => trades.includes(t.key)).map((t) => {
+        const is = on.has(t.key); const paint = isDark ? t.dark : t.side;
+        return (
+          <View key={t.key} style={[styles.trade, { backgroundColor: is ? withAlpha(paint, isDark ? 0.24 : 0.16) : wash, borderColor: is ? paint : colors.border.medium }]}>
+            <Pressable onPress={() => onStep({ type: 'step', key: t.key })} accessibilityRole="switch" accessibilityLabel={t.label} accessibilityState={{ checked: is }} aria-checked={is}
+                       style={({ pressed }) => [styles.tradeMain, pressed ? styles.pressed : null]}>
+              <View style={[styles.tick, { borderColor: paint, backgroundColor: is ? paint : 'transparent' }]}>{is ? <Check size={15} strokeWidth={3.5} color={isDark ? '#0E1820' : '#FFFFFF'} /> : null}</View>
+              <Text style={[styles.tradeText, { color: is ? colors.text.primary : colors.text.secondary }]}>{t.label}</Text>
+            </Pressable>
+            {trades.length > 1 ? (
+              <Pressable onPress={() => onStep({ type: 'only', key: t.key })} accessibilityRole="button"
+                         accessibilityLabel={`Only this: ${t.label}`} accessibilityState={{ selected: is && on.size === 1 }}
+                         style={({ pressed }) => [styles.tradeOnly, { borderLeftColor: is ? withAlpha(paint, 0.55) : colors.border.medium }, pressed ? styles.pressed : null]}>
+                <Text style={[styles.tradeOnlyText, { color: colors.text.primary }]}>Only</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        );
+      })}
+      {trades.length > 1 ? (
+        <Pressable onPress={() => onStep({ type: 'all' })} disabled={all} accessibilityRole="button" accessibilityState={{ disabled: all }}
+                   style={({ pressed }) => [styles.trade, styles.tradeAll, { backgroundColor: all ? 'transparent' : colors.primary, borderColor: all ? colors.border.subtle : colors.primary }, pressed ? styles.pressed : null]}>
+          <Text style={[styles.tradeText, { color: all ? colors.text.secondary : colors.onPrimary }]}>{all ? 'All are on' : 'Show all'}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+// A line as it is drawn: its colour, or its two colours in turn.
+function LineSwatch({ side, top, banded }) {
+  return (
+    <View style={styles.lineSwatch}>
+      {(banded ? [side, top, side, top, side] : [side]).map((c, i) => <View key={`${c}${i}`} style={{ flex: i % 2 ? 0.7 : 1, backgroundColor: c }} />)}
+    </View>
+  );
+}
+
 // The colour of a part as it is drawn: its cut top over its side.
 function Swatch({ side, top, size = 22 }) {
   return (
@@ -178,7 +199,7 @@ function Swatch({ side, top, size = 22 }) {
   );
 }
 
-const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], hasStructure: false, noWalls: false, heightsOpen: false };
+const NO_INFO = { floors: [], kinds: new Map(), swatches: new Map(), counts: new Map(), stairs: [], strays: [], arrive: new Map(), flat: [], rich: false, assumed: new Set(), trades: [], tradesAt: new Map(), systemsAt: new Map(), hasStructure: false, noWalls: false, heightsOpen: false };
 const STALL_MS = 8000;                 // nothing has come down for this long: the person is told, and can try again
 const NONE = [];
 // The page is laid out afresh when a window is made narrower or wider: the building then opens on the floor that was being looked at.
@@ -197,7 +218,7 @@ function startView(url, level) {
 }
 
 const ModelViewer = forwardRef(function ModelViewer(
-  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, fileBytes, onRetry, active = true }, ref,
+  { url, level = null, height = 420, onLoaded, onPick, onFail, refused, levels, notDrawn, scaleNote, typical, onLevelChange, floorPlans, doorMarks, ceiling, noFall, notLooked, alone, drops, fileBytes, onRetry, onWalking, active = true }, ref,
 ) {
   const { colors, isDark } = useTheme();
   const wash = useWash();
@@ -224,7 +245,6 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [stalled, setStalled] = useState(false);     // the internet stopped in the middle
   const [pct, setPct] = useState(0);
   const [errorText, setErrorText] = useState('');
-  const [canRetry, setCanRetry] = useState(true);
   const [updated, setUpdated] = useState(false);     // the library is gone because a new app is on the server
   const askAgain = useRef(false);                    // the building was not there: "Try again" also asks the screen for its new address
   const [attempt, setAttempt] = useState(0);
@@ -248,6 +268,12 @@ const ModelViewer = forwardRef(function ModelViewer(
   const [pictureAspect, setPictureAspect] = useState(null);   // the floors' own shape, width over height: a phone's picture is made for it
   const [stageW, setStageW] = useState(0);
   const [structFull, setStructFull] = useState(false);  // beams, framing and the like: quiet until asked for in their colours
+  const [on, setOn] = useState(null);                // the trades on show; null = all this building has
+  const onRef = useRef(on);
+  onRef.current = on;
+  const [ceilOpen, setCeilOpen] = useState(false);   // the list of places where the ceiling comes down
+  const [atPlace, setAtPlace] = useState(null);      // the one of them the picture went to
+  const [whyOpen, setWhyOpen] = useState(false);     // all that is not drawn, and why
   const [names, setNames] = useState(true);          // the room names on the picture
   const [low, setLow] = useState(true);              // the walls cut low, so every room can be looked into
   const [printed, setPrinted] = useState(true);      // the floor's own plan drawing, printed under the parts
@@ -290,7 +316,13 @@ const ModelViewer = forwardRef(function ModelViewer(
     if ((level == null ? null : level) !== viewRef.current.floor) act({ type: 'floor', level }, { silent: true });
   }, [level, act]);
 
-  const notDrawnList = notDrawnLines(notDrawn);
+  // What is not drawn: a few words, and all of it in the server's own words behind "More".
+  const notDrawnNow = notDrawnShort(notDrawn, view.floor);
+  const besideHere = (alone || []).filter((a) => view.floor == null || a.level === view.floor).map((a) => a.why);      // floors that stand beside the building, and why
+  const notDrawnList = [...notDrawnLines(notDrawnNow.always), ...new Set(besideHere)];
+  const notDrawnMore = notDrawnLines(notDrawnNow.more);
+  const places = useMemo(() => ceilingList(ceiling, noFall), [ceiling, noFall]);
+  const placeCount = places.reduce((n, f) => n + f.rows.length, 0);
   const allKinds = useMemo(() => [...(info.counts.get('') || new Map()).keys()], [info.counts]);
   const notWhole = notAll(allKinds, notDrawn);
 
@@ -313,7 +345,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, []);
   // Back leaves the walk, not the page: in a browser by itself, in the phone app the app is told that there is something to leave.
   useBackStep(walking, endWalk);
-  useEffect(() => { if (!walking) return undefined; sayWalking(true); return () => sayWalking(false); }, [walking]);
+  useEffect(() => { if (!walking) return undefined; sayWalking(true); if (onWalking) onWalking(true); return () => { sayWalking(false); if (onWalking) onWalking(false); }; }, [walking, onWalking]);
   // Closed while somebody walks in it: the walk is over. A phone that took the picture back in the meantime gets it made again when it is looked at.
   useEffect(() => { if (!active) setWalking(false); }, [active]);
   useEffect(() => {
@@ -420,14 +452,14 @@ const ModelViewer = forwardRef(function ModelViewer(
     let heard = Date.now();
     const stallT = setInterval(() => { if (!disposed) setStalled(Date.now() - heard > STALL_MS); }, 1000);
 
-    const fail = (text, err, retry = true) => {
+    let letGo = () => {};                            // the opening floor's drawing, unpacked and not wanted any more
+    const fail = (text, err) => {
       if (disposed) return;
       clearTimeout(slowT); clearInterval(stallT);
       if (ctl) { ctl.dispose(); ctl = null; ctlRef.current = null; }
       if (stage) { stage.drop(); stage = null; }
-      setWalking(false);
+      letGo(); setWalking(false);
       setErrorText(text);
-      setCanRetry(retry);
       setPhase('error');
       if (cbRef.current.onFail) cbRef.current.onFail(err || new Error(text));
     };
@@ -442,14 +474,14 @@ const ModelViewer = forwardRef(function ModelViewer(
         if (!disposed && all) setPct(Math.min(99, Math.round((100 * ev.loaded) / all)));
       };
       const ahead = takeEarly(url, tell);
-      const file = ahead ? ahead.catch(() => planToolsAPI.modelFile(url, tell)) : planToolsAPI.modelFile(url, tell);
+      let file = ahead ? ahead.catch(() => planToolsAPI.modelFile(url, tell)) : planToolsAPI.modelFile(url, tell);
       file.catch(() => {});
       // The drawing of the floor it opens on: asked for now, unless it is here already.
       const firstUrl = openingPlan(floorPlans);
-      const decode = (u) => (b) => planPicture(b, plansRef.current.find((p) => p.url === u));
+      const decode = (u) => (b) => planPicture(b, plansRef.current.find((p) => p.url === u), { breath });
       const firstAhead = firstUrl ? takeEarly(firstUrl) : null;
       const firstPlan = firstUrl ? (firstAhead ? firstAhead.catch(() => planToolsAPI.floorPicture(firstUrl)) : planToolsAPI.floorPicture(firstUrl)).then(decode(firstUrl)) : null;
-      if (firstPlan) firstPlan.catch(() => {});
+      if (firstPlan) { firstPlan.catch(() => {}); letGo = () => { firstPlan.then((q) => q.bmp.close()).catch(() => {}); }; }
       let lib;
       try {
         lib = await libs;
@@ -468,7 +500,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         stage = takeStage() || makeStage(lib);
       } catch (e) {
         const again = performance.now() - remadeAt.current < 20000;      // it could a moment ago
-        fail(again ? 'The 3D picture stopped. Tap Try again.' : 'This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.', e, again);
+        fail(again ? 'The 3D picture stopped. Tap Try again.' : 'This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.', e);
         return;
       }
       let firstLeft = !!firstPlan;
@@ -490,23 +522,24 @@ const ModelViewer = forwardRef(function ModelViewer(
       if (disposed) return;
       let read = readModelFile(bytes);
       await breath();
-      bytes = null;
       if (!read) {
         try {
-          read = await readWithLoader(lib, bytes || await file);
+          read = await readWithLoader(lib, bytes);
         } catch (e) {
           fail('The 3D building could not be opened.', e);
           return;
         }
       }
+      bytes = null; file = null;      // read: the file itself is not kept beside the building made of it
       if (disposed || !hostRef.current) return;
       try {
+        stage = liveStage(stage, () => makeStage(lib));      // the phone may have taken it back while the file came down
         const free = stage.hand();
         const { renderer } = stage;
         ctl = makeScene({
           renderer,
           THREE: lib.THREE, OrbitControls: lib.OrbitControls, host: hostRef.current, parts: read.parts, plans: plansRef.current,
-          theme: themeRef.current, touch: touchScreen(), calm: reducedMotion, view: viewRef.current,
+          theme: themeRef.current, touch: touchScreen(), calm: reducedMotion, view: viewRef.current, trades: onRef.current && [...onRef.current],
           early: (u) => (u === firstUrl ? firstBmp : null),
           getPlan: (u) => {
             if (u === firstUrl && !firstBmp && firstLeft) { firstLeft = false; return firstPlan; }      // the one asked for already; a second try asks anew
@@ -541,7 +574,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         free();                     // the building is drawn: the rehearsal's own things go, its paint programs are in use
         stage = null;
       } catch (e) {
-        fail('This browser cannot show 3D. Try Chrome, Edge, Safari or Firefox.', e, false);
+        fail('The 3D picture stopped. Tap Try again.', e);
         return;
       }
       clearTimeout(slowT);
@@ -552,7 +585,8 @@ const ModelViewer = forwardRef(function ModelViewer(
       setViewState(ctl.first);
       setInfo({
         floors: ctl.floors, kinds: ctl.kinds(), swatches: ctl.swatches(), counts: ctl.counts, stairs: ctl.stairs, arrive: ctl.arrive, flat: ctl.flat,
-        hasStructure: ctl.hasStructure, strays: ctl.strays, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen,
+        rich: ctl.rich, trades: ctl.trades, tradesAt: ctl.tradesAt, systemsAt: ctl.systemsAt,
+        hasStructure: ctl.hasStructure, strays: ctl.strays, noWalls: ctl.noWalls, heightsOpen: ctl.heightsOpen, assumed: ctl.assumed,
       });
       setPhase('ready');
       if (cbRef.current.onLoaded) cbRef.current.onLoaded({ levels: ctl.floors, meshes: read.parts.length });
@@ -564,6 +598,7 @@ const ModelViewer = forwardRef(function ModelViewer(
       clearTimeout(slowT); clearInterval(stallT);
       if (ctl) lastLook = { url, seen: sight.current.on, view: { ...viewRef.current, kind: null }, at: Date.now() };
       if (ctl) ctl.dispose();
+      letGo();
       if (stage) { stage.drop(); stage = null; }
       ctlRef.current = null;
     };
@@ -582,6 +617,7 @@ const ModelViewer = forwardRef(function ModelViewer(
   }, [isDark, structFull, phase]);
   useEffect(() => { if (ctlRef.current) ctlRef.current.setLow(low); }, [low, phase]);
   useEffect(() => { if (ctlRef.current) ctlRef.current.setPrinted(printed); }, [printed, phase]);
+  useEffect(() => { if (ctlRef.current && on) ctlRef.current.setTrades([...on]); }, [on, phase]);
   useEffect(() => { if (ctlRef.current) ctlRef.current.setNames(names); }, [names, phase]);
 
   // What stands on the picture (the buttons, the cards): names keep clear of it.
@@ -598,13 +634,46 @@ const ModelViewer = forwardRef(function ModelViewer(
 
   const ready = phase === 'ready';
   const lvl = view.floor;
+  const show = useMemo(() => on || new Set(info.trades), [on, info.trades]);
+  const here = info.tradesAt.get(lvl == null ? '' : lvl) || new Set();
+  // With the trades in the file, what runs in the pipes and ducts has a colour list of its own, right under the picture.
+  const ownList = useCallback((kind) => info.rich && RUNS.has(tradeOf(kind)), [info.rich]);
   const legend = useMemo(
-    () => legendRows(info.kinds.get(lvl == null ? '' : lvl) || info.kinds.get('') || new Map()),
-    [info, lvl],
+    () => legendRows(new Map([...(info.kinds.get(lvl == null ? '' : lvl) || info.kinds.get('') || new Map())].filter(([k]) => !ownList(k)))),
+    [info, lvl, ownList],
   );
+  const systems = useMemo(() => (info.rich ? systemRows(info.systemsAt.get(lvl == null ? '' : lvl), show, isDark) : []), [info, lvl, show, isDark]);
+  const sysOn = /^sys:/.test(view.kind || '') ? systemRows([view.kind.slice(4)], null, isDark)[0] : null;
+  const stepTrades = (action) => {
+    const next = tradeStep(show, info.trades, action);
+    setOn(next);
+    setTapped(null);
+    if (ctlRef.current) ctlRef.current.clearTap();
+    // what was asked for by its colour goes with its trade
+    if (sysOn || (view.kind && action.type === 'only')) act({ type: 'kind', kind: null });
+  };
+  // A colour of a trade that is out puts that trade on: a tap must never light up nothing.
+  const lightKind = (kind, trade) => {
+    if (trade && info.trades.includes(trade) && !show.has(trade)) setOn(new Set([...show, trade]));
+    act({ type: 'kind', kind });
+  };
+  // One place of the ceiling list: that floor comes up, the picture goes there, its lines are strong and all the rest is pale.
+  const goToPlace = (row, level = row.place.level) => {
+    const c = ctlRef.current;
+    if (!c) return;
+    const place = placeOnFloor(row.place, level);
+    const need = c.tradesOf(place.ids).filter((k) => !show.has(k));
+    if (need.length) setOn(new Set([...show, ...need]));
+    c.clearTap();
+    act({ type: 'place', level }, { force: true, place });
+    setTapAt(null);
+    setTapped(row.said);
+    setAtPlace(row.key);
+    if (wide && hostRef.current) hostRef.current.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  };
   const countsHere = info.counts.get(lvl == null ? '' : lvl) || new Map();
   const noteRow = view.kind ? legend.find((r) => r.label === view.kind) : null;
-  const note = view.kind
+  const note = sysOn ? `Only this is shown: ${sysOn.label}. Close this to see the rest again.` : view.kind
     ? legendNote(view.kind, noteRow ? noteRow.kinds.filter((k) => k !== 'stair treads').reduce((n, k) => n + (countsHere.get(k) || 0), 0) : 0, lvl, lvl == null ? allMarks(marks) : marks.get(lvl))
     : '';
   const notShown = notShownLine(refused);
@@ -618,7 +687,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   // THE LIGHTER-WALLS NOTE is on the first screen, never folded away: it is what a person must know to read the walls.
   const lighterLine = lighterNote(countsHere.get('lighter wall') || 0, lvl == null ? 'in the building' : 'on this floor');
   const allCounts = info.counts.get('') || new Map();
-  const keys = useMemo(() => keyRows(kindsHere, info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide]);
+  const keys = useMemo(() => keyRows(kindsHere.filter((k) => !ownList(k) && (!tradeOf(k) || show.has(tradeOf(k)))), info.swatches, wide ? 9 : 6), [kindsHere, info.swatches, wide, ownList, show]);
+  const noneHere = lvl == null || !info.rich ? '' : [tradesMissing(info.trades, here, show), onlyUp(kindsHere, show)].filter(Boolean).join(' ');
+  const overhead = info.rich ? [['pipes', 'pipe run', 'sideways pipes'], ['sprinkler', 'sprinkler run', 'sprinkler pipes'], ['ducts', 'duct run', 'ducts'], ['electric', 'conduit run', 'electric pipes']].filter(([k, kind]) => kindsHere.includes(kind) && show.has(k) && info.assumed.has(`${lvl == null ? '' : lvl}|${kind}`)).map(([, , w]) => w) : [];
   // Never folded away, under the picture on every floor: what may be missing from it, and that a wall's height is only drawn, not read.
   const underNow = lvl == null ? null : planOf(plans, lvl);
   const planHere = !!underNow && herePlan.includes(underNow.url);
@@ -628,7 +699,9 @@ const ModelViewer = forwardRef(function ModelViewer(
   const apart = lvl != null || view.split;
   const underLine = [
     printed ? planLine(plans, lvl, noPlan, badPlan, herePlan) : '',
-    apart && low ? cutLine(kindsHere) : '',
+    apart && low ? cutLine(info.rich ? kindsHere.filter((k) => show.has(tradeOf(k)) && (tradeOf(k) === 'rooms' || (tradeOf(k) === 'structure' && crowded(stageW || winW, lvl, show, info.trades)))) : kindsHere) : '',
+    overheadLine(overhead),
+    info.rich && show.has('structure') ? beamLine(kindsHere, info.flat) : '',
     flatLine(info.flat.filter((k) => kindsHere.includes(k))),
     low ? heightLine(info.heightsOpen, kindsHere.includes('window')) : '',
     apart ? 'The board under a floor is only a stand. It is not the floor slab.' : '',
@@ -638,6 +711,8 @@ const ModelViewer = forwardRef(function ModelViewer(
   const hasFloors = info.floors.length > 1;
   const planShown = !!underNow && !noPlan.includes(underNow.url) && !badPlan.includes(underNow.url);
   const said = tapped || note;
+  const placeRow = tapped && atPlace ? places.flatMap((f) => f.rows).find((r) => r.key === atPlace && r.said === tapped) : null;
+  const placeOn = placeRow ? placeRow.key : null;
   const tag = lvl == null ? '' : printed || !planShown ? planTag(plans, lvl, noPlan, badPlan, herePlan) : '';
 
   const ink = look.tagInk;
@@ -647,7 +722,11 @@ const ModelViewer = forwardRef(function ModelViewer(
   const tryAgain = () => { if (askAgain.current && onRetry) onRetry(); askAgain.current = false; loadThreeAgain(); setAttempt((a) => a + 1); };
   const doTurn = (d) => () => ctlRef.current && ctlRef.current.turn(d);
   const doZoom = (k) => () => ctlRef.current && ctlRef.current.zoom(k);
-  const closeTap = () => { closedAt.current = performance.now(); setTapped(null); setAllSaid(false); if (ctlRef.current) ctlRef.current.clearTap(); if (view.kind) act({ type: 'kind', kind: null }); };
+  const closeTap = () => {
+    closedAt.current = performance.now(); setTapped(null); setAllSaid(false);
+    if (placeOn && ctlRef.current) { ctlRef.current.setView(viewRef.current); return; }      // back to the whole floor, all of it in its colours
+    if (ctlRef.current) ctlRef.current.clearTap(); if (view.kind) act({ type: 'kind', kind: null });
+  };
 
   // The keys, for somebody at a laptop: the same things the buttons do.
   const onKey = (e) => {
@@ -722,7 +801,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         <View style={styles.center}>
           <Text style={[styles.msg, { color: ink }]}>{errorText}</Text>
           {updated ? <PlanButton variant="primary" title="Open this page again" onPress={() => window.location.reload()} />
-            : canRetry ? <PlanButton variant="primary" title="Try again" onPress={tryAgain} /> : null}
+            : <PlanButton variant="primary" title="Try again" onPress={tryAgain} />}
         </View>
       )}
       {saysNoWalls ? (
@@ -736,7 +815,7 @@ const ModelViewer = forwardRef(function ModelViewer(
         </View>
       ) : null}
       {ready && said ? (
-        <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
+        <View key={saidLow ? 'low' : 'top'} style={[styles.onPicture, styles.tapCard, placeRow && placeRow.levels.length > 1 ? styles.tapWraps : null, saidLow ? styles.tapBottom : styles.tapTop, card]} accessibilityLiveRegion="polite" onLayout={standing('tap')}>
           {room.narrow && answer.more ? (
             <Pressable onPress={() => setAllSaid((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: allSaid }}
                        accessibilityLabel={`${answer.say} ${allSaid ? 'Show less of this answer' : 'Show all of this answer'}`} style={[styles.grow, styles.narrowSaid]}>
@@ -752,6 +831,17 @@ const ModelViewer = forwardRef(function ModelViewer(
             </Pressable>
           ) : null}
           <Pressable onPress={closeTap} accessibilityRole="button" accessibilityLabel="Close this answer" style={styles.closeBtn}><X size={22} color={ink} /></Pressable>
+          {placeRow && placeRow.levels.length > 1 ? (
+            <View style={styles.sameOn}>
+              <Text style={[styles.small, { color: ink }]}>{wide ? 'The same place on the' : 'Same place:'}</Text>
+              {placeRow.levels.map((l) => (
+                <Pressable key={l} onPress={() => goToPlace(placeRow, l)} accessibilityRole="button" accessibilityState={{ selected: l === lvl }} accessibilityLabel={`Show this place on the ${floorName(l)}`}
+                           style={({ pressed }) => [styles.sameFloor, { borderColor: withAlpha(ink, 0.35), backgroundColor: l === lvl ? withAlpha(colors.primary, isDark ? 0.4 : 0.2) : 'transparent' }, pressed ? styles.pressed : null]}>
+                  <Text style={[styles.small, { color: ink, fontWeight: l === lvl ? '800' : '600' }]}>{wide ? floorName(l) : shortFloor(l)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -813,11 +903,67 @@ const ModelViewer = forwardRef(function ModelViewer(
         {lvl != null ? (
           <PlanButton style={styles.wayBtn} title={aboveLabel(view)} selected={view.above} icon={(c) => <Eye size={20} color={c} />}
                       onPress={() => userAct({ type: view.above ? 'side' : 'above' })} />
+        ) : hasFloors ? (
+          <PlanButton style={styles.wayBtn} title={splitLabel(view)} selected={!view.split} icon={(c) => <Layers size={20} color={c} />}
+                      onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
         ) : null}
         <PlanButton style={styles.homeBtn} title="Start over" onPress={startOver} icon={(c) => <Home size={18} color={c} />} />
       </View>
     </View>
   ) : null;
+  const tradeView = ready && info.trades.length > 1 ? (
+    <View style={styles.gapS}>
+      <TradeButtons trades={info.trades} on={show} onStep={stepTrades} />
+    </View>
+  ) : null;
+  // under the floor buttons: over them it would push them down as one is pressed
+  const noneView = ready && info.trades.length > 1 && noneHere ? (
+    <Text style={[styles.small, { color: colors.text.primary }]} accessibilityLiveRegion="polite">{noneHere}</Text>
+  ) : null;
+
+  // What runs in the pipes and the ducts of this floor, each with the colour it is drawn in. A tap shows that one alone.
+  const lowest = lvl == null ? null : (drops || []).find((d) => d.level === lvl);
+  const openFloors = notLooked || [];                                       // nobody worked out what crosses there
+  const openHere = openFloors.find((f) => f.level === lvl);
+  const ceilingView = ready && (placeCount || openFloors.length) ? (
+    <View style={styles.gapS}>
+      <PlanButton variant="plain" title={ceilingButton(placeCount, openFloors.length)} onPress={() => setCeilOpen((q) => !q)} selected={ceilOpen} style={styles.foldBtn}
+                  icon={(c) => (ceilOpen ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
+      {openHere && !ceilOpen ? <Text style={[styles.small, { color: colors.text.primary }]}>{saidOn([lvl], openHere.said)}</Text> : null}
+      {ceilOpen && placeCount ? <Text style={[styles.small, { color: colors.text.primary }]}>{`${CEILING_NOTE} Tap a place to see it.`}</Text> : null}
+      {ceilOpen ? notLookedLines(openFloors).map((line) => <Text key={line} style={[styles.small, { color: colors.text.primary }]}>{line}</Text>) : null}
+      {ceilOpen && lowest ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`${floorName(lvl)}: ${lowest.said}`}</Text> : null}
+      {ceilOpen ? <View style={wide ? styles.placesBox : styles.gapS}>{places.map((f) => (
+        <View key={f.level} style={styles.places}>
+          <Text style={[styles.label, { color: colors.text.primary }]}>{f.floor}</Text>
+          {f.rows.map((r) => (
+            <Pressable key={r.key} onPress={() => goToPlace(r)} accessibilityRole="button" accessibilityState={{ selected: placeOn === r.key }} accessibilityLabel={`Show this place. ${r.said}`}
+                       style={({ pressed }) => [styles.place, { backgroundColor: placeOn === r.key ? withAlpha(colors.primary, isDark ? 0.3 : 0.18) : wash }, pressed ? styles.pressed : null]}>
+              {r.place.dropIn ? <Text style={[styles.placeDrop, { color: colors.text.primary }]}>{`${r.place.dropIn} in.`}</Text> : null}
+              <Text style={[styles.small, styles.grow, { color: colors.text.primary }]}>{r.text}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ))}</View> : null}
+    </View>
+  ) : null;
+
+  const systemView = ready && systems.length ? (
+    <View accessibilityLabel="What the pipe and duct colours mean" style={styles.systems}>
+      {systems.map((r) => {
+        const is = view.kind === `sys:${r.key}`;
+        return (
+          <Pressable key={r.key} onPress={() => lightKind(`sys:${r.key}`)} accessibilityRole="button" accessibilityState={{ selected: is }}
+                     accessibilityLabel={is ? `${r.label}. Show the rest again` : `Show only this: ${r.label}`}
+                     style={({ pressed }) => [styles.system, { backgroundColor: is ? withAlpha(colors.primary, isDark ? 0.3 : 0.18) : wash }, pressed ? styles.pressed : null]}>
+            <LineSwatch side={r.side} top={r.top} banded={r.banded} />
+            <Text style={[styles.systemText, { color: colors.text.primary, fontWeight: is ? '800' : '600' }]}>{r.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  ) : null;
+
   const handView = ready ? (
     <Text style={[styles.small, { color: colors.text.secondary }]}>
       {touchScreen() ? 'Slide sideways to turn. Use two fingers to zoom and to move. Tap any part, then Zoom in goes to it.'
@@ -831,7 +977,7 @@ const ModelViewer = forwardRef(function ModelViewer(
                   icon={(c) => (ways ? <ChevronUp size={20} color={c} /> : <ChevronDown size={20} color={c} />)} />
       {ways ? (
         <View style={styles.btnRow}>
-          {hasFloors ? (
+          {hasFloors && lvl != null ? (
             <PlanButton grow title={splitLabel(view)} selected={view.split} icon={(c) => <Layers size={20} color={c} />}
                         onPress={() => userAct({ type: view.split ? 'join' : 'split' })} />
           ) : null}
@@ -865,7 +1011,7 @@ const ModelViewer = forwardRef(function ModelViewer(
           const on = view.kind === row.label;
           const sw = info.swatches.get(row.kinds[0]) || { side: row.color, top: row.color };
           return (
-            <Pressable key={row.label} onPress={() => userAct({ type: 'kind', kind: row.label })}
+            <Pressable key={row.label} onPress={() => lightKind(row.label, tradeOf(row.kinds[0]))}
                        accessibilityRole="button" accessibilityState={{ selected: on }}
                        style={[styles.legendRow, { backgroundColor: on ? withAlpha(colors.primary, 0.18) : wash }]}>
               <Swatch side={sw.side} top={sw.top} />
@@ -882,11 +1028,23 @@ const ModelViewer = forwardRef(function ModelViewer(
   ) : null;
 
   const typicalRows = Array.isArray(typical) ? typical : [];
-  const missingView = ready && (missingLine || notDrawnList.length || gaps || arriving || skipped || typicalRows.length) ? (
+  const missingView = ready && (missingLine || notDrawnList.length || notDrawnNow.short || gaps || arriving || skipped || typicalRows.length) ? (
     <View style={[styles.wordsCard, { backgroundColor: wash }]} accessibilityLiveRegion="polite">
       <View style={[styles.bar, { backgroundColor: colors.primary }]} />
       <View style={styles.grow}>
-        {missingLine || notDrawnList.length || gaps || arriving || skipped ? <Text style={[styles.label, { color: colors.text.primary }]}>{missingLine || notWhole ? 'This is not the whole building' : 'What may be missing'}</Text> : null}
+        {missingLine || notDrawnList.length || notDrawnNow.short || gaps || arriving || skipped ? <Text style={[styles.label, { color: colors.text.primary }]}>{missingLine || notWhole ? 'This is not the whole building' : 'What may be missing'}</Text> : null}
+        {notDrawnNow.short ? (
+          <View style={styles.shortRow}>
+            <Text style={[styles.small, styles.grow, { color: colors.text.primary }]}>{notDrawnNow.short}</Text>
+            <Pressable onPress={() => setWhyOpen((q) => !q)} accessibilityRole="button" accessibilityState={{ expanded: whyOpen }}
+                       accessibilityLabel={whyOpen ? 'Hide what is not drawn, floor by floor' : 'Show what is not drawn, floor by floor, and why'} style={styles.moreBtn}>
+              <Text style={[styles.moreText, { color: colors.text.primary }]}>{whyOpen ? 'Less' : 'More'}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {whyOpen ? notDrawnMore.map((t) => (
+          <Text key={t} style={[styles.small, { color: colors.text.secondary }]}>{t}</Text>
+        )) : null}
         {notDrawnList.map((t) => (
           <Text key={t} style={[styles.small, { color: colors.text.primary }]}>{t}</Text>
         ))}
@@ -929,7 +1087,11 @@ const ModelViewer = forwardRef(function ModelViewer(
       <View ref={edgeRef} style={styles.edge} pointerEvents="none" />
       <View style={beside ? [styles.stageCol, wide ? null : styles.tallCol] : styles.gapM}>
         <View style={[wide ? null : styles.sticky, styles.gapS]}>{stageView}{beside ? null : restView}</View>
+        {beside ? null : tradeView}
         {beside ? null : floorPicker}
+        {beside ? null : ceilingView}
+        {beside ? null : noneView}
+        {beside && !wide ? null : systemView}
         {beside ? null : tools}
         {beside && !wide ? null : keyView}
         {beside ? null : handView}
@@ -942,7 +1104,11 @@ const ModelViewer = forwardRef(function ModelViewer(
       {beside ? (
         <View style={[styles.sideCol, wide ? null : [styles.sideColSlim, { width: sideWidth(winW) }]]}>
           {restView}
+          {tradeView}
           {floorPicker}
+          {ceilingView}
+          {noneView}
+          {wide ? null : systemView}
           {tools}
           {handView}
           {wide ? null : keyView}
@@ -993,6 +1159,9 @@ const styles = StyleSheet.create({
   goPlace: { right: 10, top: 10 },
   goBtn: { minHeight: 48, paddingHorizontal: 14, borderRadius: 13 },
   tapCard: { left: ANSWER.edge, right: ANSWER.edge, borderWidth: 1, borderRadius: 14, paddingLeft: ANSWER.side, paddingRight: 2, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', minHeight: 56, maxWidth: 560, zIndex: 6 },
+  tapWraps: { flexWrap: 'wrap' },
+  sameOn: { flexBasis: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingBottom: 6, paddingRight: 10 },
+  sameFloor: { minHeight: 48, paddingHorizontal: 12, borderWidth: 1, borderRadius: 12, justifyContent: 'center' },
   restCard: { borderWidth: 1, borderRadius: 14, paddingLeft: 14, paddingRight: 2, paddingVertical: 8, flexDirection: 'row', alignItems: 'flex-start' },
   moreBtn: { minWidth: ANSWER.more, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   moreText: { fontSize: 16, lineHeight: 21, fontWeight: '800', textDecorationLine: 'underline' },
@@ -1005,6 +1174,23 @@ const styles = StyleSheet.create({
   keyRow: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 2, minHeight: 24, alignItems: 'center' },
   keyItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   keyText: { fontSize: 16, lineHeight: 23, fontWeight: '700' },
+  trades: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  trade: { flexDirection: 'row', flexGrow: 1, flexBasis: 146, minHeight: 48, borderRadius: 13, borderWidth: 1.5, overflow: 'hidden' },
+  tradeAll: { alignItems: 'center', justifyContent: 'center' },
+  tradeMain: { flexGrow: 1, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 9, paddingRight: 4 },
+  tick: { width: 20, height: 20, borderRadius: 6, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  tradeText: { fontSize: 16, lineHeight: 21, fontWeight: '800', letterSpacing: -0.2, ...LONGEST_WORD },
+  tradeOnly: { width: 48, alignItems: 'center', justifyContent: 'center', borderLeftWidth: 1 },
+  tradeOnlyText: { fontSize: 16, lineHeight: 21, fontWeight: '600', letterSpacing: -0.2 },
+  placesBox: { maxHeight: 330, overflowY: 'auto', gap: spacing.sm },      // beside a wide picture the list scrolls by itself: the picture it moves stays in sight
+  places: { gap: 6 },
+  place: { flexDirection: 'row', gap: 10, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12 },
+  placeDrop: { fontSize: 17, lineHeight: 22, fontWeight: '800', minWidth: 50 },
+  shortRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  systems: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  system: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 10, borderRadius: 12, flexGrow: 1 },
+  systemText: { fontSize: 16, lineHeight: 21, ...LONGEST_WORD },
+  lineSwatch: { width: 30, height: 8, borderRadius: 4, overflow: 'hidden', flexDirection: 'row' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { minHeight: 48, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, flexGrow: 1 },
   chipText: { fontSize: 17, fontWeight: '800', textAlign: 'center', ...LONGEST_WORD },

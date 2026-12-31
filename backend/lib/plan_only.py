@@ -59,6 +59,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from lib.plan_text import SHEET_LEAD
+
 #: name -> the object the set must name, and which plans it is drawn on.
 #: ONE FAMILY, BY RULING. A plan-only family is allowed where the operator
 #: has ruled it; another is a new ruling, not a new row here by inference.
@@ -157,7 +159,7 @@ def named_by(records: Iterable[Dict[str, Any]], obj: Sequence[str]) -> List[Dict
             sn = str(r.get("sheet_number") or "")
             # where a reader finds it: the sheet number when it is one ('1 OF 1'
             # is what SD1-2's title block reads as), else the file and page
-            where = sn if re.match(r"^[A-Z]{1,3}-\d", sn) else f"{r.get('file_name')} p{r.get('page_number')}"
+            where = sn if re.match(SHEET_LEAD + r"[A-Z]{1,3}-\d", sn) else f"{r.get('file_name')} p{r.get('page_number')}"
             out.append({"sheet": r.get("sheet_number"), "file": r.get("file_name"),
                         "page": r.get("page_number"), "where": where, "quote": q[:200]})
     return sorted(out, key=lambda n: (str(n["file"]), str(n["page"]), n["quote"]))

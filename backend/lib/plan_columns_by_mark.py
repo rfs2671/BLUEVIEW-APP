@@ -38,6 +38,7 @@ from lib import plan_page_shown as SHOWN
 from lib import plan_sheet_kind as K
 from lib import plan_structural_concrete as SC
 from lib.plan_isolation import FATAL
+from lib.plan_text import one_trade
 
 log = logging.getLogger(__name__)
 
@@ -1162,7 +1163,7 @@ def _shape_unknown(schedule: dict, mark: str) -> bool:
 
 def sheet_ref(text: str) -> Optional[str]:
     """"A-300.00" -> "A-300": the letter-hyphen-number form of a sheet number, or None when the word is not of it."""
-    m = re.fullmatch(r"([A-Z]{1,3}-\d{1,4}[A-Z]?)(\.\d{1,3})?", str(text or "").strip().strip(":,()").upper())
+    m = re.fullmatch(r"([A-Z]{1,3}-\d{1,4}[A-Z]?)(\.\d{1,3})?", one_trade(str(text or "").strip().strip(":,()")).upper())
     return m.group(1) if m else None
 
 
@@ -2595,13 +2596,13 @@ _A_SHEET = re.compile(r"(?<![A-Z0-9#])([A-Z]{1,3})\s?-?\s?(\d{3})(?:\.(\d{1,2}))
 
 def _whole_ref(number: Any) -> str:
     """A sheet's number with all that tells it from another: "S-102.00" and "S102" are S-102, "S-102A" and "S-102.1" are sheets of their own."""
-    m = re.fullmatch(r"([A-Z]{1,3})[\s-]*(\d+)(?:\.(\d{1,3}))?([A-Z])?(?:\.0+)?", str(number or "").strip().strip(":,()").upper())
+    m = re.fullmatch(r"([A-Z]{1,3})[\s-]*(\d+)(?:\.(\d{1,3}))?([A-Z])?(?:\.0+)?", one_trade(str(number or "").strip().strip(":,()")).upper())
     return "" if not m else f"{m.group(1)}-{m.group(2)}" + (f".{int(m.group(3))}" if m.group(3) and int(m.group(3)) else "") + (m.group(4) or "")
 
 
 def _sheet_like(number: Any):
     """What a sheet's number looks like in this set: three figures, or as few as the sheet's own has, written with its own hyphen or point."""
-    m = re.fullmatch(r"([A-Z]{1,3})(\s?-?\s?)(\d{1,2})(\.\d{1,3})?([A-Z])?", str(number or "").strip().upper())
+    m = re.fullmatch(r"([A-Z]{1,3})(\s?-?\s?)(\d{1,2})(\.\d{1,3})?([A-Z])?", one_trade(number).strip().upper())
     if not m or not (m.group(2).strip() or m.group(4)):
         return _A_SHEET
     point = r"\.(\d{1,3})" if m.group(4) else r"(?:\.(\d{1,3}))?"

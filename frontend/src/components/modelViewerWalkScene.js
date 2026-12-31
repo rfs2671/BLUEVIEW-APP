@@ -50,6 +50,21 @@ void main(){
   c = mix(c, uFar, 0.55*(1.0 - exp(-max(d - 8.0, 0.0)/70.0)));
   gl_FragColor = vec4(c + (h2(gl_FragCoord.xy) - 0.5)/200.0, 1.0);
 }`;
+/** What hangs overhead: every pipe, duct and beam of a floor in one draw, each corner with the number of its colour. A banded line has two colours in turn. */
+const TINTS = 32;
+const VERT_OVER = `attribute float aTint; varying float vT; varying vec3 vP; varying vec3 vN; void main(){ vP = position; vN = normal; vT = aTint; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
+const FRAG_OVER = `precision highp float;
+varying vec3 vP; varying vec3 vN; varying float vT; uniform vec3 uTintA[${TINTS}], uTintB[${TINTS}]; uniform vec3 uFar, uEye;
+void main(){
+  int k = int(vT + 0.5); vec3 a = vec3(0.5), b = vec3(0.5);
+  for (int i = 0; i < ${TINTS}; i++) if (i == k) { a = uTintA[i]; b = uTintB[i]; }
+  float d = distance(vP, uEye); vec3 n = normalize(vN);
+  vec3 c = mix(a, b, step(0.5, fract((vP.x + vP.y + vP.z) / 1.5)));
+  // seen from below: the underside is lit well, or every line would be a black bar on a white ceiling
+  c *= 0.9 + 0.1*n.y*n.y + 0.09*n.z - 0.07*n.x;
+  c = mix(c, uFar, 0.55*(1.0 - exp(-max(d - 8.0, 0.0)/70.0)));
+  gl_FragColor = vec4(c, 1.0);
+}`;
 const SKY = `precision highp float; varying vec3 vP; varying vec3 vN; uniform vec3 uHigh, uLow, uGround;
 void main(){ float h = normalize(vP).y; vec3 c = h > 0.0 ? mix(uLow, uHigh, pow(min(h*1.6,1.0), 0.7)) : mix(uLow, uGround, min(-h*7.0, 1.0)); gl_FragColor = vec4(c, 1.0); }`;
 
@@ -65,8 +80,9 @@ const cutter = (THREE) => (outer, holes) => {
 const orderFrom = (world, level) => [...new Set([level, ...world.storeys.map((_, i) => i)])].filter((i) => i != null && i >= 0);
 
 /** All that is worked out before the first picture of a walk, in pieces: the world, or null when nobody can stand anywhere in it. */
-export function* walkSteps(THREE, { parts, levels, names, from }) {
+export function* walkSteps(THREE, { parts, levels, names, from, tints = [] }) {
   const world = yield* worldSteps(parts, levels, names);
+  world.tints = tints;
   if (!world.grid) return null;
   for (const i of orderFrom(world, from.level)) if (yield* startSteps(world, i)) { yield* readySteps(world, i, cutter(THREE)); return world; }
   return null;
@@ -91,7 +107,10 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
   const tone = {};                                   // one colour a kind of thing, shared by every floor
   for (const k of Object.keys(WALK_LOOK.light)) tone[k] = { value: new THREE.Vector3() };
   const setTheme = (isDark) => { const q = WALK_LOOK[isDark ? 'dark' : 'light']; for (const k of Object.keys(tone)) tone[k].value.set(...rgb(q[k])); uAll.uDay.value.set(...rgb(q.day)); uAll.uDim.value.set(...rgb(q.dim)); uAll.uFar.value.set(...rgb(q.far)); };
-  setTheme(dark);
+  const pair = () => Array.from({ length: TINTS }, () => new THREE.Vector3(0.5, 0.5, 0.5));
+  const tintA = pair(); const tintB = pair();
+  const setTints = (isDark) => (world.tints || []).slice(0, TINTS).forEach((t, k) => { const q = isDark ? t.dark : t.light; tintA[k].set(...rgb(q[0])); tintB[k].set(...rgb(q[1])); });
+  setTheme(dark); setTints(dark);
 
   const skyMat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: SKY, uniforms: { uHigh: tone.skyHigh, uLow: tone.skyLow, uGround: tone.ground }, side: THREE.BackSide, depthWrite: false, depthTest: false });
   const skyGeo = new THREE.SphereGeometry(500, 24, 24);
@@ -134,6 +153,14 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
     add(shapes.slab.top, 'floor', i, { grain: 0.13 }); add(shapes.slab.under, 'ceiling', under, { grain: 0.02 }); add(shapes.slab.edge, 'edge', under);
     if (shapes.lid) { add(shapes.lid.under, 'ceiling', i, { grain: 0.02 }); add(shapes.lid.edge, 'edge', i); add(shapes.lid.top, 'edge', i); }
     for (const s of shapes.stairs) { add(s.tread, 'tread', i, { grain: 0.08 }); add(s.riser, 'riser', i); add(s.side, 'side', i); }
+    if (shapes.over && shapes.over.pos.length) {
+      const q = new THREE.BufferGeometry(); const o = shapes.over;
+      q.setAttribute('position', new THREE.Float32BufferAttribute(o.pos, 3)); q.setAttribute('normal', new THREE.Float32BufferAttribute(o.nrm, 3));
+      q.setAttribute('aTint', new THREE.Uint8BufferAttribute(o.tint, 1));
+      const m = new THREE.ShaderMaterial({ vertexShader: VERT_OVER, fragmentShader: FRAG_OVER, uniforms: { uFar: uAll.uFar, uEye: uAll.uEye, uTintA: { value: tintA }, uTintB: { value: tintB } } });
+      const mesh = new THREE.Mesh(q, m); mesh.matrixAutoUpdate = false;
+      own.group.add(mesh); own.geos.push(q); own.mats.push(m);
+    }
     own.top = st.top;
     scene.add(own.group);
     made[i] = own;
@@ -275,7 +302,7 @@ export function makeWalk({ THREE, renderer, stage, world, dark = false, calm = f
     /** Walk up to a stair and stop before it: the person says there whether to climb it. */
     climbNear: (q) => { const how = me.goTo(q.x, q.z, null, q.face); if (how === 'short') me.cutTo(me.i, freeNear(world, floorAt(world, me.i), q.x, q.z, 200)); wake(); return how; },
     stop: () => { me.stop(); mark.visible = false; },
-    setTheme: (d) => { setTheme(d); paintMark(); wake(); },
+    setTheme: (d) => { setTheme(d); setTints(d); paintMark(); wake(); },
     dispose: () => {
       over = true;
       if (id) cancelAnimationFrame(id);

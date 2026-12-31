@@ -14,6 +14,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lib import plan_align
 from lib.plan_parts import whose_words
+from lib.plan_sheet_pieces import apart_of, told
+from lib.plan_text import SHEET_LEAD
 from lib import plan_clash as C
 from lib import plan_floor_order as FO
 from lib import plan_sheet_kind as K
@@ -209,7 +211,7 @@ def _gaps(covs: Sequence[dict], areas: int, hatched: int) -> List[str]:
             continue
         short = next((w for k, w in _GAPS if k in line), None)
         if short is None:
-            short = re.sub(r"^[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", line).replace(", not checked", " not checked")
+            short = re.sub("^" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?: ", "", line).replace(", not checked", " not checked")
             if hatched and short.endswith("was not checked as concrete") or areas and "could not be read" in short:
                 continue                                  # already counted on the line
         out.append(short)
@@ -333,6 +335,9 @@ def floor_statuses(*, structure: Sequence[dict], plumbing: Sequence[dict], sleev
         elif len(placed_p) < len([r for r in prows]) and not placed_p:
             why_p.append(NOT_LINED_P)
         # the refusal's own cause, where the gate gave one: a title that could not be read is not a failed line-up
+        several = sorted({told(a["said"]) for a in map(apart_of, prows) if a and told(a["said"])})
+        if several and NOT_LINED_P in why_p:
+            why_p = [w for w in why_p if w != NOT_LINED_P] + several
         for side, why_, lined in (("plumbing", why_p, NOT_LINED_P), ("structure", why_s, NOT_LINED_S)):
             untitled = sorted({str(n.get("label") or "the plan").split(" ")[0] for n in refused
                                if str(n.get("what", "")).startswith(side + " pair")

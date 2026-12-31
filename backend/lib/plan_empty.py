@@ -94,7 +94,9 @@ NOT_READ = "The drawings have not been read yet."
 def model_has_no_rows(out: dict) -> bool:
     """No track was built because the reading stored nothing to build from. A
     model refused for another reason (no level marks) already says why."""
-    return out.get("status") != "ready" and "no plan rows are stored" in str(out.get("reason") or "")
+    from lib.plan_model3d_plain import NOT_READ as none_stored
+    said = str(out.get("reason") or "")          # (an answer kept from before the plain words says it the old way)
+    return out.get("status") != "ready" and (none_stored in said or "no plan rows are stored" in said)
 
 
 def model_answer(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] = (), read: bool = True) -> dict:
@@ -106,7 +108,7 @@ def model_answer(out: dict, pages: Sequence[dict], wall_refusals: Sequence[str] 
     why = why_by_trade(pages, wall_refusals, read)
     parts = [f"{t}: {why[t]}" for t in (_pl.TRADE_NAME["Walls"], _pl.TRADE_NAME["Areas"],
                                        _pl.TRADE_NAME["Structure"], _pl.TRADE_NAME["Plumbing stacks"])]
-    return dict(out, reason=f"Nothing could be built. {'. '.join(parts)}. ({out.get('reason')})")
+    return dict(out, reason=f"Nothing could be built. {'. '.join(parts)}.")
 
 
 def nothing_compared(summary: Optional[Dict[str, Any]], pages: Sequence[dict] = ()) -> Optional[str]:

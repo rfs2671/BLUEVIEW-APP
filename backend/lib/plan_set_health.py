@@ -27,6 +27,15 @@ only the claims that depend on what it names:
                           paint colour OC-152) count for nothing, and there is
                           no stoplist of codes.
   duplicate_sheet_number  two current pages of one track print one number.
+  sheet_number_not_sure   several sheet numbers stand where a title block
+                          would be and none is proven to be the sheet's own
+                          (lib.plan_text.own_numbers): the one it is shown
+                          under may be another sheet's. Also one that is known
+                          to be another sheet's and is kept because a person's
+                          answers are stored under it (`sheet_number_doubt`).
+  two_plans_of_a_floor    two files' plans of one floor are both in use, because
+                          the older one's number is not its own and so no new
+                          issue replaces it (floors_on_two_plans).
   mechanical_without_architectural  a mechanical plan with no architectural
                           partner: its per-apartment placement is refused
                           (sheet-scope floor and building totals still bind -
@@ -69,6 +78,8 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
+
 COLLECTION = "plan_set_health"
 
 FAMILY_NOT_RECONCILED = "family_not_reconciled"
@@ -77,6 +88,8 @@ SCHEDULE_TAG_NOT_LOCATED = "schedule_tag_not_located"
 MENTIONED_UNLOCATED = "mentioned_unlocated"
 MISSING_REFERENCED_SHEET = "missing_referenced_sheet"
 DUPLICATE_SHEET_NUMBER = "duplicate_sheet_number"
+SHEET_NUMBER_NOT_SURE = "sheet_number_not_sure"
+TWO_PLANS_OF_A_FLOOR = "two_plans_of_a_floor"
 MECHANICAL_WITHOUT_ARCHITECTURAL = "mechanical_without_architectural"
 DRAWN_ON_REMOVAL_LAYER = "drawn_on_removal_layer"
 REMOVAL_LAYER_INK = "removal_layer_ink"
@@ -119,7 +132,7 @@ _TOKEN = re.compile(r"^" + _X + r"$")
 
 def sheet_stem(sheet_number: Any) -> Optional[str]:
     """'S-101.00' -> 'S-101'; None for a page with no plan-shaped number."""
-    m = re.match(r"^\s*([A-Z]{1,3})-(\d{3})", str(sheet_number or "").upper())
+    m = re.match(r"^\s*([A-Z]{1,3})-(\d{3})", one_trade(sheet_number).upper())
     return f"{m.group(1)}-{m.group(2)}" if m else None
 
 
@@ -557,6 +570,82 @@ def duplicates(track: str, pages: Sequence[dict]) -> List[dict]:
             for sn, v in sorted(seen.items()) if len(v) > 1]
 
 
+def not_sure_numbers(track: str, pages: Sequence[dict]) -> List[dict]:
+    return [{"kind": SHEET_NUMBER_NOT_SURE, "sheet": p["sheet_number"], "subject": f"{p.get('file_name')} p{p.get('page_number')}", "track": track,
+             "detail": f"{p.get('file_name')} p{p.get('page_number')} is shown as {p['sheet_number']}, and that is not sure: "
+                       f"{p.get('sheet_number_doubt') or SEVERAL_NUMBERS}"}
+            for p in pages if p.get("sheet_number_sure") is False and p.get("sheet_number")]
+
+
+def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[dict]:
+    """TWO FILES' PLANS OF ONE FLOOR, BOTH IN USE, because a new issue replaces a sheet by its NUMBER and the older page's number
+    is not its own: it is printed under a number that other pages of its file carry too, or that is not sure. Which of the two
+    counts is not known, so both sheets are named; nothing is dropped. Two plans of one floor also belong together (its east and
+    its west half, building A and building B, the partition plan and the dimension plan): two titles are asked about when they name
+    the same FLOORS, read by the one reader of titles, and neither has a word for a part or for another plan that the other lacks."""
+    from lib import plan_sheet_ledger as ledger
+    from lib.plan_sheet_roles import title_levels
+
+    out: List[dict] = []
+    for track, pages in tracks:
+        named: Dict[tuple, int] = {}
+        for p in pages:
+            k = (str(p.get("file_id")), sheet_stem(p.get("sheet_number")) or str(p.get("sheet_number") or ""))
+            named[k] = named.get(k, 0) + 1
+        plans = []
+        for p in pages:
+            title = re.sub(r"\bFLR?\b\.?", "FLOOR", _DATED.sub(" ", str(p.get("sheet_title") or "").upper()))      # "2026-01-02" names no floor
+            floors = frozenset(title_levels(title))
+            if not floors or not re.search(ledger._FLOOR_PLAN, title) or ledger.not_its_floors_plan(title):
+                continue
+            number = str(p.get("sheet_number") or "")
+            loose = p.get("sheet_number_sure") is False or not looks_like_a_sheet_number(number) \
+                or named[(str(p.get("file_id")), sheet_stem(number) or number)] > 1
+            plans.append((p, floors, loose, _which_plan(title)))
+        for i, (a, fa, la, (wa, ta)) in enumerate(plans):
+            for b, fb, lb, (wb, tb) in plans[:i]:
+                if not (fa & fb and (la or lb)) or str(a.get("file_id")) == str(b.get("file_id")) or a.get("discipline") != b.get("discipline"):
+                    continue
+                if fa != fb or wa != wb or ta and tb and ta != tb:
+                    continue
+                told = " and ".join(f"{p.get('sheet_number') or 'a sheet with no number'} ({p.get('file_name')} p{p.get('page_number')})" for p in (b, a))
+                what = (f"Two plans of {floors_said(sorted(fa & fb))} are in use, and it is not sure which one counts: {told}. "
+                        f"Is the older one replaced?")
+                where = f"{a.get('file_name')} p{a.get('page_number')} / {b.get('file_name')} p{b.get('page_number')}"
+                out.append({"kind": SHEET_NOT_READ, "sheet": str((a if la else b).get("sheet_number") or "no number"), "track": track, "subject": f"twice {where}",
+                            "file": (a if la else b).get("file_name"), "reason": what, "floors": sorted(fa & fb), "structural": False,
+                            "trades": [], "own": sorted(ledger.sheet_trades(b if la else a) or ()), "only": [], "can_hold": False, "detail": what})
+    return out
+
+
+_MONTH = r"(?:JAN|FEB|MAR|APR|MAY|JUNE?|JULY?|AUG|SEPT?|OCT|NOV|DEC)[A-Z]*\.?"
+_DATED = re.compile(r"(?:\b(?:DATED?|AS\s+OF)\b[:.\s]*)?(?:\b\d{1,2}([./-])\d{1,2}\1(?:\d{4}|\d{2})\b|\b(?:19|20)\d\d-\d\d-\d\d\b|"
+                    r"\b" + _MONTH + r"\s*\d{1,2}(?:ST|ND|RD|TH)?,?\s*(?:19|20)\d\d\b|\b\d{1,2}\s+" + _MONTH + r",?\s*(?:19|20)\d\d\b)")
+
+
+#: words that make a plan another plan of the same floor, or a part of it: two titles are asked about only when they have the same of them.
+#: Every other word ("REVISED", "ISSUED FOR PERMIT", "CONSTRUCTION") leaves it the same plan: asked once too often is better than two
+#: plans of one floor in silence.
+_OTHER_PLAN = frozenset("""EXISTING PARTITION DIMENSION DIMENSIONED SIGNAGE SLAB EDGE EQUIPMENT DUCT DUCTWORK PIPING SANITARY WASTE VENT WATER GAS STORM
+    DRAINAGE STANDPIPE ALARM FRAMING FOUNDATION REINFORCING REINFORCEMENT REBAR SHORING FORMWORK COLUMN WALL INSULATION WATERPROOFING FLOORING TILE MILLWORK
+    DOOR WINDOW HARDWARE SECURITY DATA TELECOM ACOUSTIC GROUNDING LANDSCAPE PLANTING PAVING LAYOUT FIXTURE
+    EAST WEST NORTH SOUTH FRONT REAR LEFT RIGHT PARTIAL HALF CORE MATCHLINE STAIR ELEVATOR LOBBY APARTMENT RETAIL GARAGE PARKING COMMERCIAL RESIDENTIAL
+    PODIUM ANNEX COURTYARD TERRACE COLOR COLOUR AMENITY AMENITIES""".split())
+_TRADE_PLAN = {"MECHANICAL": "ME", "HVAC": "ME", "PLUMBING": "PL", "SPRINKLER": "SP", "ELECTRICAL": "EL", "STRUCTURAL": "ST"}
+#: "BUILDING A", "PART 2", "AREA C", "SITE 1", "LOT 12"; "PLAN A" ("PLAN A-101" is a sheet, "PLAN 1/4" a scale); "1 OF 2" (of a plan: the
+#: sheets of a set are numbered the same way); a fire protection plan
+_PART_OF = re.compile(r"\b(BUILDING|BLDG|TOWER|WING|PART|AREA|ZONE|SECTOR|SEGMENT|SITE|PHASE|OPTION|ALTERNATE|TYPE|UNIT|SIDE)S?\b\.?(?:\s*(?:NO\b\.?|#))?(?:\s*([A-Z]|\d{1,2}|I{2,3})\b)?")
+_MORE_PARTS = (re.compile(r"\b(LOT)S?\b\.?\s*(?:NO\b\.?|#)?\s*(\d{1,4})\b"), re.compile(r"\b(PLAN)(?:\s*[-–—]\s*|\s+)(?:NO\b\.?|#)?\s*([A-Z]|\d)\b(?![-.]?\w|\s*[/:=\"'’])"),
+               re.compile(r"(?<!\bSHEET )(?<!\bPAGE )(?<!\bDWG )(?<!\bDRAWING )\b(\d{1,2})\s+(OF\s+\d{1,2})\b"), re.compile(r"\b(FIRE)[\s-]+(PROTECTION)\b"))
+
+
+def _which_plan(title: str) -> Tuple[frozenset, frozenset]:
+    """(what the title says of the plan that another plan of the same floor would not say, the trades it names)"""
+    words = {w for t in re.findall(r"[A-Z]+", title) for w in (t, t[:-1] if t.endswith("S") else t)}
+    parts = {("BUILDING" if m[1] == "BLDG" else m[1], m[2] or "") for m in _PART_OF.finditer(title)} | {m.groups() for r in _MORE_PARTS for m in r.finditer(title)}
+    return frozenset(words & _OTHER_PLAN | parts), frozenset(v for k, v in _TRADE_PLAN.items() if k in words)
+
+
 def unpaired_mechanical(track: str, unpaired: Sequence[dict]) -> List[dict]:
     return [{"kind": MECHANICAL_WITHOUT_ARCHITECTURAL, "sheet": p.get("sheet_number"),
              "subject": p.get("sheet_number"), "track": track,
@@ -676,12 +765,12 @@ NOTES = {"caption": "The sheet is used. Floor name read from the drawing's capti
          "failed": "The page could not be read", "unused": "Not used", "second": "A second set of floor plans",
          "floor": "Which floor it shows cannot be told", "one_set": "Its framing is not counted in every drawing set",
          "one_step": "Not every quantity is counted from it", "by_drawing": "Its floors are read from its drawings",
-         "gap": "No plan is used for a floor", "paper": "Papers, not drawings",
+         "gap": "No plan is used for a floor", "twice": "Two plans of a floor are in use", "paper": "Papers, not drawings",
          "uncounted": "No fixture is counted from it", "later": "Not read for this drawing set yet",
          "callouts": "Its callout bubbles could not be read, so a missing sheet they point to may not be named"}
 
 #: said of a sheet that IS used
-_USED_STEPS = ("caption", "callouts", "floor", "one_set", "one_step", "by_drawing")
+_USED_STEPS = ("twice", "caption", "callouts", "floor", "one_set", "one_step", "by_drawing")
 _TRADE_WORD = {"A": "architectural", "M": "mechanical", "P": "plumbing", "S": "structural"}
 
 
@@ -765,7 +854,7 @@ def title_items(pages: Iterable[dict], tracks: Optional[Sequence] = None, levels
                         "subject": f"gap {t} {name}", "file": None, "reason": f"no {word} plan is used for {said}",
                         "floors": part, "structural": t == "S", "trades": [t] if short else [], "own": [t],
                         "can_hold": short, "detail": detail})
-    return out
+    return out + floors_on_two_plans(tracks or ())
 
 
 def later_items(pages: Iterable[dict], late: Dict[str, Dict[str, str]]) -> List[dict]:
@@ -840,7 +929,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
             continue
         if step == "paper":
             key: tuple = (step,)
-        elif step == "second":
+        elif step in ("second", "twice"):
             key = (step, u.get("reason"), u.get("track"))
         elif step == "gap":
             key = (step, u["sheet"], u.get("track"))
@@ -860,7 +949,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
     # drawings sent one sheet to a file: what is one line in one file is one line here
     alone: Dict[tuple, dict] = {}
     for key, g in list(by.items()):
-        if len(g["sheets"]) != 1 or key[0] in ("paper", "second", "gap", "conflict"):
+        if len(g["sheets"]) != 1 or key[0] in ("paper", "second", "gap", "conflict", "twice"):
             continue
         first = alone.setdefault((key[0],) + key[2:], g)
         if first is g or g["sheets"][0] in first["sheets"]:
@@ -876,7 +965,7 @@ def grouped(unread: Sequence[dict]) -> List[dict]:
         n = len(g["sheets"])
         if g["step"] == "paper":
             g["why"] = f"{NOTES['paper']} ({n} page{'s' if n != 1 else ''})"
-        elif n > 1 and g["step"] not in ("second", "gap"):
+        elif n > 1 and g["step"] not in ("second", "gap", "twice"):
             alike = _reason_of(g)          # words for several sheets not used, when there are any; else the reason they share
             names = _listed([str(s).replace(f"{g.get('file')} ", "", 1) for s in g["sheets"]])
             g["why"] = (f"{g['file']}: " if g.get("file") else "") + f"{n} sheets ({names}): " + (

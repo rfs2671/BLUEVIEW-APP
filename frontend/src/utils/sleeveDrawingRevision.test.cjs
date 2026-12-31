@@ -51,7 +51,7 @@ const stubs = {
   'react-native': { View: 'View', Pressable: 'Pressable', StyleSheet: { create: (s) => s }, useWindowDimensions: () => ({ width: 1200, height: 900 }) },
   'lucide-react-native': new Proxy({}, { get: (_t, k) => (k === '__esModule' ? false : String(k)) }),
   './PlanText': { __esModule: true, default: box('Text') }, './PlanUI': { PlanButton: 'PlanButton', StatusPill: 'StatusPill', Segmented: 'Segmented', useWash: () => '#eee' },
-  './ZoomPicture': { __esModule: true, default: 'ZoomPicture' }, '../utils/api': { planToolsAPI: api },
+  './ZoomPicture': { __esModule: true, default: 'ZoomPicture' }, './SleeveRisers': { __esModule: true, default: 'SleeveRisers' }, '../utils/api': { planToolsAPI: api },
   '../context/ThemeContext': { useTheme: () => ({ colors: { text: {}, status: {}, border: {} } }) }, '../styles/theme': { spacing: new Proxy({}, { get: () => 8 }) }, '../utils/sleeveDrawing': words,
   './ProblemAnswers': { AnswerBox: 'AnswerBox', AnswerProgress: 'AnswerProgress', SaidStrip: 'SaidStrip', ToldLine: 'ToldLine' }, '../utils/problemAnswers': loadEsm('src/utils/problemAnswers.js'),
   '../hooks/useProblemAnswers': { __esModule: true, default: () => ({ said: {}, told: [], waiting: 0, trouble: '', say() {}, hear() {} }) },

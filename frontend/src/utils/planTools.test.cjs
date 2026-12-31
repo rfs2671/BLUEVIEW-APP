@@ -565,7 +565,7 @@ ok(M.readingHero({ load: 'loading', known: false }).kind === 'checking' && M.rea
   ok(/setLooks\(/.test(all) && ['PlanQuestionsBanner', 'DrawingsDisagree'].every((c) => new RegExp(`<${c} [^>]*again=\\{looks\\}`).test(page)
     && /\[(projectId, allowed(, who, key)?|load), again\]/.test(read(`src/components/${c}.jsx`))), 'and the two parts that load by themselves');
   ok(/const unchecked = reading\.hasData && filesPart\.data == null/.test(page), 'files that did not answer are said over older lists too, after a reading that failed');
-  ok((page.match(/useFollow\(\w+Part, /g) || []).length === 2 && (page.match(/(setInterval|lookEvery)\(/g) || []).length === 1
+  ok((page.match(/useFollow\(\w+Part, /g) || []).length === 3 && (page.match(/(setInterval|lookEvery)\(/g) || []).length === 2 && /making === 'failed' \? lookEvery\(lookAtModel, 60000\)/.test(page) && /reloadModel\(\{ quiet: true \}\)/.test(page)
     && /goingOn \|\| \(was && \['failed', 'offline'\]\.includes\(part\.loadState\)\)/.test(page) && /if \(!quiet\) setPart\(startPart\)/.test(page),
     'one look without an answer does not end the looking, and nothing flickers meanwhile');
   const filesPage = read('app/projects/[id]/files.jsx');
@@ -1043,6 +1043,81 @@ ok(M.plainReason(nothing) === nothing && M.officeText(nothing) === '', 'a set wi
 ok(M.plainReason('Nothing could be built. Walls: no wall could be measured on A-101. (Filed set: no rows)') === 'Nothing could be built. Walls: no wall could be measured on A-101.', 'a model with nothing in it says why, per trade');
 const empty = M.problemsCard({ load: 'ok', clash: M.normalizeClash({ status: 'not_ready', reason: nothing }), set: 'filed', finished: true });
 ok(empty.tone !== 'ready' && !/none found/i.test(empty.badge) && !empty.canOpen, 'nothing compared never reads as none found');
+
+// ── EVERY ANSWER THE 3D BUILDING'S ROUTE CAN GIVE, and what the card then says ──
+// The server's sentences are read out of its own code, so one that is reworded, or a new one, is met here and not by a person.
+{
+  const back = (f) => require('fs').readFileSync(require('path').join(__dirname, '../../../backend', f), 'utf8');
+  const SERVER = back('server.py'); const BUILD = back('lib/plan_model3d.py'); const EMPTY = back('lib/plan_empty.py');
+  const said = Object.fromEntries([...SERVER.matchAll(/^MODEL3D_(\w+) = "([^"]+)"/gm)].filter((m) => / /.test(m[2])).map((m) => [m[1], m[2]]));
+  const one = [{ track: 'filed', url: '/a', elements: { wall: 3 } }];
+  const card = (body, finished) => M.modelCard({ load: 'ok', finished, now: NOW, model: M.normalizeModel(body) });
+  const WRONG = /could not be worked out|read the drawings again|ask the office/i;
+  const making = [
+    ['PREPARING', { status: 'ready', preparing: true, tracks: one }, true, /^Ready$/, /A new one is being made\./],
+    ['FAILED', { status: 'ready', preparing: true, tracks: one }, true, /^Ready$/, /The new one could not be made\./],
+    ['NONE', { status: 'not_ready', preparing: false, tracks: [] }, false, /^The 3D building could not be made\.$/, /^The app tries again when a drawing or an answer changes\.$/],
+    ['FIRST', { status: 'not_ready', preparing: true, tracks: [] }, false, /^The building is being made$/, /comes here by itself/],
+  ];
+  ok(Object.keys(said).sort().join() === making.map((m) => m[0]).sort().join(), `every sentence the server has of a building being made is in this table: ${Object.keys(said)}`);
+  for (const [name, body, opens, badge, note] of making) for (const finished of [true, false]) {
+    const c = card({ ...body, reason: said[name] }, finished);
+    ok(badge.test(c.badge) && note.test(c.note) && c.canOpen === opens && !WRONG.test(`${c.badge} ${c.note} ${c.detail}`) && c.tone !== 'stop', `${name}, ${finished ? 'read' : 'not read'}: "${c.badge}" "${c.note}"`);
+    ok(!WRONG.test(M.plainReason(said[name])), `${name}: nobody is sent to read the drawings again for it`);
+  }
+  // [what the server says, what of it the person must read, a piece of the code it comes from]
+  const REASONS = [
+    ['no plan rows are stored for this track: the glyph pass has not read it', /could be read from them|Waiting for the drawings/, 'no plan rows are stored for this track'],
+    ["no level marks with elevations could be read in the project's drawings (it takes a section that prints them)", /floor levels could not be found|elevation of two floors/, 'no level marks with elevations could be read'],
+    ['the elevations printed at the floors on A-300 could not be proven, so they are not used: x', /could not (?:be )?check(?:ed)? /, 'the elevations printed at the floors on '],
+    ['the printed level marks do not agree: S-301 and S-302 differ', /do not match each other/, 'the printed level marks do not agree: '],
+    ['fewer than two level marks are printed', /floor levels could not be found|elevation of two floors/, 'fewer than two level marks are printed'],
+    ['the confirmed floor-to-floor height is 120 in, but the printed level marks (sections) give FLOOR_2 132 in: which is right is not decided here', /does not match the floor levels/, 'the confirmed floor-to-floor height is'],
+    ['no level-to-level registration is stored for this track: the model step of the glyph pass has not run', /not been lined up yet/, 'no level-to-level registration is stored for this track'],
+    ['the base plan A-101 has no single scale proven against the drawing: no wall is read on it, so no length can be stated in feet', /clear scale could not be found/, 'has no single scale proven against the drawing'],
+    ["no element could be placed: 3 walls on A-101: the sheet's title names no level", /Nothing could be placed/, 'no element could be placed: '],
+    ["Nothing could be built. On the architect's floor plans (A-1, A-2) the walls are a picture, not drawn lines, so the app cannot measure them. Ask the architect for the PDF.", /the walls are a picture, not drawn lines/, 'Nothing could be built. {said}'],
+    ['Nothing could be built. Walls: no wall could be measured on A-101. (no plan rows are stored for this project)', /no wall could be measured on A-101/, 'Nothing could be built. {'],
+    ['The drawings have not been read yet.', /could be read from them|Waiting for the drawings/, 'NOT_READ = "The drawings have not been read yet."'],
+  ];
+  const makes = (BUILD.match(/res\["reason"\] = (?!lv|ftf)|res\.update\(reason=|"ok": False, "reason": "/g) || []).length;
+  ok(REASONS.every(([, , code]) => (BUILD + EMPTY).includes(code)) && makes === 8, `every reason of the table is in the server's code, and the build gives no other (${makes})`);
+  const gone = [{ what: 'A-101', why: 'A-101 could not be read.' }, { what: 'plans.pdf', why: 'plans.pdf: 3 sheets (A-1, A-2 and A-3): its title could not be read. Not used.' }];
+  for (const [raw, want] of REASONS) for (const finished of [true, false]) for (const label of raw.startsWith('Nothing') || raw.startsWith('The') ? [''] : ['', 'Filed: ']) for (const sheets of [[], gone]) {
+    const reason = [`${label}${raw}`, ...sheets.map((q) => q.why)].map((t) => (sheets.length ? t.replace(/\.+$/, '') : t)).join('; ');
+    const c = card({ status: 'not_ready', reason, tracks: [], ...(sheets.length ? { not_read: sheets } : {}) }, finished);
+    if (!want.test(c.badge) || c.badge.includes(M.FALLBACK_REASON) || c.canOpen) ok(false, `"${reason.slice(0, 80)}" ${finished}: ${c.badge}`);
+  }
+  // the same reasons as lib/plan_model3d_plain.py says them today
+  const TABLE = require('fs').readFileSync(require('path').join(__dirname, '../../../backend/lib/plan_model3d_plain.py'), 'utf8');
+  const TODAY = [
+    ['the drawings are not read yet', /could be read from them|Waiting for the drawings/],
+    ['the printed level marks do not agree with each other', /do not match each other/],
+    ['the confirmed floor-to-floor height does not match the level marks printed on the drawings', /does not match the floor levels/],
+    ['the floors are not lined up with each other yet; read the drawings again', /not been lined up yet/],
+    ['the app could not prove the scale of the lowest floor plan, so no length can be stated', /clear scale could not be found/],
+    ['nothing that was read could be placed in the 3D building', /Nothing could be placed/],
+  ];
+  for (const [raw, want] of TODAY) for (const label of ['', 'Filed: ']) {
+    const c = card({ status: 'not_ready', reason: label + raw, tracks: [] }, true);
+    ok(TABLE.includes(raw) && want.test(c.badge) && !c.badge.includes(M.FALLBACK_REASON), `${label}${raw}: ${c.badge}`);
+  }
+  const kept = M.normalizeModel({ status: 'ready', tracks: [{ track: 'filed', url: '/x', refused: [{ what: '1 wall', why: 'y', plain: true }], levels: { missing: [{ level: 'ROOF', why: 'z', plain: true }] } }] }).tracks[0];
+  ok(kept.refused[0].plain === true && kept.levels.missing[0].plain === true, 'a row that says it is plain is still marked so on the screen');
+  ok(true, 'each reason, alone or with its set\'s name, with or without sheets that were not read, is said as what it is');
+  const both = card({ status: 'ready', reason: "Owner's: fewer than two level marks are printed", tracks: one }, true);
+  ok(both.badge === 'Ready' && /^(?:Updated .*?\. ?)?One set of drawings could not be built\. The floor levels/.test(both.note.replace(/^Updated \w+ \d+ /, '')), `one set of two: ${both.note}`);
+  const unknown = card({ status: 'not_ready', reason: 'the zork is frobnicated', tracks: [] }, true);
+  ok(!WRONG.test(unknown.badge) && /More detail/.test(unknown.badge) && /zork is frobnicated/i.test(unknown.detail), 'a sentence nobody has heard of is shown in the server\'s words, with no advice made up for it');
+  const PAGE = require('fs').readFileSync(require('path').join(__dirname, '../../app/projects/[id]/plan-tools.jsx'), 'utf8');
+  ok(/useFollow\(modelPart, !!making && making !== 'failed', lookAtModel\)/.test(PAGE) && /useNewest\(newest, preparing\)/.test(PAGE), 'the page asks by itself until the new building is there');
+}
+
+// ── a sheet of two trades, "SP/SD-104.00", is taken out whole ──────────────
+for (const n of ['SD-104.00', 'SP/SD-104.00']) {
+  ok(M.placeWords({ level: '2nd floor', where: `near the stair, sheet ${n}` }) === 'near the stair' && M.placeWords({ where: `near the stair, ${n}` }) === 'near the stair', `the place without ${n}`);
+  ok(M.meetsLine({ a: `${n} sprinkler pipe`, b: 'S-101.00 SW 1 (shear wall)' }) === 'A sprinkler pipe meets shear wall SW 1', `what meets, without ${n}`);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

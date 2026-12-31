@@ -93,7 +93,11 @@ class EveryCollectionTheBuildReadsRebuildsIt(_Harness):
             one = {server.PLAN_READ_FILES: {"read_at": "2026-12-22T10:00:00", "sheets": [], "counted": []},
                    server.GLYPH_PASS_RUNS: {"result": "ok", "started_at": "2026-12-19T10:00:00"},
                    # what a reading keeps there; a sleeve screen that is opened writes other rows, which change no count
-                   "plan_sleeve_drawings": {"record_type": "sleeve_input"}}
+                   "plan_sleeve_drawings": {"record_type": "sleeve_input"},
+                   # a riser that a person placed; his other answers about the sleeves change no part of the building
+                   "plan_sleeve_answers": {"added": [{"id": "x", "set": "filed", "no": "E-1", "at": "2026-12-21"}]},
+                   # a person's answer about how thick a floor's slab is
+                   "plan_deck_height_answers": {"kind": "deck_floors", "floors": [{"key": "1ST FLOOR#1", "answer": "pick", "picked_slab_in": 8.0}]}}
             for coll in sorted(seen - {"projects"}):          # the project row: its settings, below
                 before = self.builds[which]
                 await ask()
@@ -345,13 +349,13 @@ class AFailedReadIsNeverKept(_Whole):
             return first, (await server._model3d_served(PID))["summary"]
         first, then = asyncio.run(go())
         for t in first["summary"]["tracks"]:
-            self.assertNotIn("No sheet prints a wall height", t["heights_basis"])
+            self.assertNotIn("No sheet prints a wall height", "".join(t["heights_basis"]))
             self.assertIn("could not be read just now", t["heights_basis"])
             self.assertIn("could not read all of the drawings just now", str(t["not_drawn"]))
         self.assertFalse(first["whole"])
         for t in then["tracks"]:
             self.assertIn("as printed (A-300)", t["heights_basis"])
-            self.assertNotIn("just now", str(t))
+            self.assertNotIn("just now", "".join(str(t)))
 
     def test_every_place_that_swallows_a_failed_read_says_so(self):
         """Read off the source, for the branches the made-up project does not reach: from each build, every function it

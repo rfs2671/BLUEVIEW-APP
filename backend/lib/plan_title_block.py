@@ -116,7 +116,13 @@ def page_text(page) -> Dict[str, Any]:
             return sum(1 for q in words if 0 <= q[1] - dx <= w and 0 <= q[2] - dy <= h)
         if on(ox, oy) > on(0.0, 0.0):
             words = [(t, x0 - ox, y0 - oy, x1 - ox, y1 - oy, d) for t, x0, y0, x1, y1, d in words]
-    return _slim({"w": w, "h": h, "lines": lines_from_words(words)})
+    from lib import plan_text as pt
+    page = {"w": w, "h": h, "lines": lines_from_words(words)}
+    try:
+        page["numbers"] = pt.printed_numbers(page)          # of the whole page, before it is cut down
+    except Exception as e:                                  # noqa: BLE001 - the page is then named as before
+        log.warning("title block: the numbers of a page unread: %r", e)
+    return _slim(page)
 
 
 def _slim(page: Dict[str, Any]) -> Dict[str, Any]:
@@ -166,7 +172,16 @@ def _squash(s: str) -> str:
 
 
 def is_number(text: str) -> bool:
-    return bool(_NUMBER.fullmatch(_squash(text)))
+    from lib import plan_text as pt
+    t = _squash(text)
+    return bool(_NUMBER.fullmatch(t)) and not pt.names_no_sheet(t)
+
+
+def may_be_number(text: str) -> bool:
+    """Whether what a model read on a scan can be a sheet's number at all: also the short "A1" and "S2" of a small set, which on a
+    page with a text layer are too like a construction class to be taken from its words."""
+    t = _squash(text)
+    return is_number(t) or bool(re.fullmatch(r"(?!(?:OF|PG|PP|SH|NO)\d)[A-Z]{1,2}\d{1,2}[A-Z]?", t))
 
 
 def _is_label(text: str) -> bool:
@@ -637,7 +652,7 @@ def file_trade(numbers: Iterable[str]) -> str:
 
 def read_set(pages: Sequence[Optional[Dict[str, Any]]],
              listed: Optional[Dict[str, str]] = None) -> Dict[int, Dict[str, Any]]:
-    """{page number (1-based): {"number", "number_how", "title_block",
+    """{page number (1-based): {"number", "number_how", "printed", "not_sure", "facts", "title_block",
     "caption", "drawing_list"}} for one file's pages (page_text each; None for
     a page that could not be read). One page's failure never loses the rest."""
     cell = learn_number_cell(pages)
@@ -657,6 +672,15 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
         except Exception as e:                                  # noqa: BLE001
             log.warning("title block: drawing list unread on page %d: %r", n, e)
     repeated = {t for t, c in seen.items() if len(have) >= 3 and c > 0.5 * len(have)}
+    from lib import plan_text as pt
+    unsure: Dict[int, str] = {}
+    numbers = [(p or {}).get("numbers") for p in pages]
+    try:
+        printed = pt.own_numbers(numbers, unsure)
+    except Exception as e:                                      # noqa: BLE001
+        log.warning("title block: the sheets' own numbers unread: %r", e)
+        printed = {}
+    proven = {p: o["n"] for p, o in printed.items()}
     out: Dict[int, Dict[str, Any]] = {}
     for n, pg in enumerate(pages, 1):
         if not pg:
@@ -681,6 +705,11 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
             if len(listed_titles) == 1:
                 got["drawing_list"] = next(iter(listed_titles))
             got["listed"] = bool(listed_titles)
+            if n in printed:                                    # proven to be the sheet's own (plan_text.own_numbers)
+                got["printed"] = printed[n]["n"]
+            got["facts"] = pt.number_facts(numbers, n, proven)
+            if n in unsure:                                     # a number stands out, and something says it may be another sheet's
+                got["not_sure"] = unsure[n]
             out[n] = got
         except Exception as e:                                  # noqa: BLE001
             log.warning("title block unread on page %d: %r", n, e)
@@ -695,10 +724,12 @@ def page_fields(read: Optional[Dict[str, Any]], number: Optional[str],
                 model_title: Optional[str]) -> Dict[str, Any]:
     """What the indexer stores for one page: {"sheet_number", "sheet_title",
     "title_read"}. A number or a model title the indexer
-    already had is kept; this only fills what was missing and records what the
-    sheet prints."""
+    already had is kept (it has weighed the number proven to be the sheet's own,
+    read["printed"]: plan_extract); this only fills what was missing and records
+    what the sheet prints."""
     read = read or {}
     own = read.get("number")
+    number = number or read.get("printed")
     title = settle({"model": model_title, "title_block": read.get("title_block"),
                     "drawing_list": read.get("drawing_list"), "caption": read.get("caption")})
     stored = model_title or title["title"]

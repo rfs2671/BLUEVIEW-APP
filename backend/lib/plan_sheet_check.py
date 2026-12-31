@@ -32,7 +32,7 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                 reach: Optional[Dict[str, float]] = None, mark_shapes: Optional[Dict[str, str]] = None,
                 doubted: Sequence[Dict[str, Any]] = (),
                 drawing: str = "", tagged: Sequence[Dict[str, Any]] = (), unlisted: Optional[Dict[str, str]] = None,
-                doubts: Sequence[Dict[str, Any]] = (), not_counted: Sequence[str] = ()) -> Dict[str, Any]:
+                doubts: Sequence[Dict[str, Any]] = (), not_counted: Sequence[str] = (), alone: Any = (), named: Sequence[Sequence[Any]] = ()) -> Dict[str, Any]:
     n = len(places)
     detail = (f"{sheet} ({track} set): {n} tag outline{'s' if n != 1 else ''} hold{'' if n != 1 else 's'} no readable tag; "
               f"the door and window counts on this sheet are not confirmed until a person has looked"
@@ -47,6 +47,9 @@ def health_item(sheet: str, track: str, title: Any, places: Sequence[Dict[str, A
                          "words": p["mark"], "plain": False, "excused": p["why"], "proof": p["kind"], "mark_read": p["mark"]}
                         for p in excused],
             "reach": dict(reach or {}), "drawing": drawing, "kinds_not_counted": sorted(not_counted),
+            # ONE DRAWING THAT AGREES WITH ITSELF (_opened): the kinds of tag whose outline was learned from tags too few or too large to
+            # prove it before, and the places (x, y) whose tag prints a mark no schedule lists. The app looked, and nobody is asked
+            "alone": sorted(alone), "named_at": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in named],
             "doubts": [dict(d) for d in doubts],       # what no answer settles: those marks stay "at least" (mark_open)
             "tag_legend": [{"kind": t["kind"], "shape": {k: (list(v) if isinstance(v, (list, tuple)) else v)
                                                           for k, v in t["shape"].items()}} for t in tagged],
@@ -519,13 +522,14 @@ def outlines_question(plain: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) ->
 
 
 def floor_questions(docs: Sequence[Dict[str, Any]], with_group: Sequence[Tuple[str, str]]) -> List[Dict[str, Any]]:
-    """The one completeness question of a sheet whose tag shape could not be learned and that no group's question covers.
+    """The one completeness question of a sheet whose tag shape could not be learned and that no group's question covers. One a
+    person answered stays, with their answer, also when the app has since learned the shape and checks the sheet itself.
     Plans that are the same drawing with the same tags (typical floors) are one question."""
     out = []
     same: Dict[Any, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
     for doc in sorted(docs, key=lambda d: psq.floor_order_key(_where(d))):
         done = floor_answer(doc)
-        if not doc.get("unlearned") or not doc.get("reads") or open_places(doc) \
+        if not doc.get("unlearned") and done not in (psq.YES, psq.NO) or not doc.get("reads") or open_places(doc) \
                 or (doc.get("track"), doc.get("sheet_number")) in set(with_group):
             continue
         cw = psq.complete_text(doc)
@@ -541,6 +545,76 @@ def floor_questions(docs: Sequence[Dict[str, Any]], with_group: Sequence[Tuple[s
         same.setdefault(key, []).append((doc, q))
     for got in same.values():
         out.append(got[0][1] if len(got) == 1 else _same_floors(got))
+    return out
+
+
+# ── IS THE LOOK AT A FLOOR WORTH A PERSON'S TIME? (ruling 2026-12-30) ──
+def known_short(records: Sequence[Dict[str, Any]]) -> set:
+    """{(set, sheet)} where the app KNOWS "are all the tags circled?" is No: it read the tags from a picture, which it says itself
+    gives only some of them, or it read a tag there that no schedule lists and that has no circle (a person may have said it is none)."""
+    out = set()
+    for r in records:
+        px = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        if _opening_row(r) and px.get("count_basis") == OCR_BASIS:
+            out.add((str(px.get("track") or "filed"), str(r.get("sheet_number"))))
+        elif r.get("record_type") == "set_health" and (r.get("kind") == "tag_outline_unread" or (
+                # (one that is counted from the plans has its circle; one no outline was read round is a word on the sheet)
+                r.get("kind") == UNLISTED and not r.get("proven") and not r.get("said_no") and not r.get("another_thing") and not str(r.get("unlisted_why") or "").endswith("no tag outline read"))):
+            out.add((str(r.get("track") or "filed"), str(r.get("sheet"))))
+    return out
+
+
+def settled_by_a_yes(records: Sequence[Dict[str, Any]], blocked: Any = ()) -> set:
+    """{(set, sheet)} where "yes, every tag has a circle" changes what the report says: a count there, or a total this sheet belongs
+    to, is "at least" ONLY because the app could not look for tags it missed, or because of that and other questions a person can
+    answer. Where something no answer settles holds it open too, a yes leaves it as it was. `records`: with every answer given so
+    far (mark_open). `blocked`: the (set, mark) whose total no answer finishes."""
+    out, totals, pictured = set(), set(), set()
+    for r in records:
+        px = r.get("payload")
+        if not _opening_row(r):
+            continue
+        track, mark = str(px.get("track") or "filed"), str(r.get("label"))
+        if px.get("count_basis") == OCR_BASIS:
+            pictured.add((track, mark))
+            continue
+        if px.get("open") and not px.get("untagged") and not px.get("doubt"):
+            out.add((track, str(r.get("sheet_number"))))
+        if px.get("open_any") and not px.get("untagged_any") and not px.get("doubt_any") and (track, mark) not in blocked:
+            totals.add((track, mark))
+    totals -= pictured
+    for h in records:
+        if h.get("record_type") == "set_health" and h.get("kind") == HEALTH and h.get("unlooked", bool(h.get("unlearned"))):
+            track, unknown = str(h.get("track") or "filed"), set(h.get("unlearned") or [])
+            if any((track, str(m)) in totals for m, f in (h.get("marks") or {}).items() if f in unknown):
+                out.add((track, str(h.get("sheet"))))
+    return out
+
+
+def looks_worth_asking(questions: Sequence[Dict[str, Any]], docs: Dict[str, Dict[str, Any]], records: Sequence[Dict[str, Any]],
+                       blocked: Any = ()) -> List[Dict[str, Any]]:
+    """The questions without the looks at a floor that are not worth asking: the app knows the answer is No, or a Yes would settle
+    nothing. One that has its answer stays, to be seen and changed. `docs`: every question's own document by its id.
+
+    A sheet with a tag that is one letter from a listed mark ("D05E" beside D05) keeps its look: tapping that tag in the picture and
+    naming it is the only way a person can settle which mark it is."""
+    known, settles = known_short(records), settled_by_a_yes(records, blocked)
+    named_there = {(str(h.get("track") or "filed"), str(h.get("sheet"))) for h in records if h.get("record_type") == "set_health"
+                   and h.get("kind") == HEALTH and h.get("unlooked", bool(h.get("unlearned"))) and any(d.get("tag") for d in h.get("doubts") or [])}
+    known, settles = known - named_there, settles | named_there
+
+    def worth(q):
+        d = docs.get(str(q["group_id"])) or {}
+        key = (str(d.get("track") or "filed"), str(d.get("sheet_number")))
+        # (the look that belongs to one tag's places is what makes that tag's number: a yes there always settles something)
+        return key not in known and (not str(q["group_id"]).startswith(PREFIX) or key in settles)
+    out = []
+    for q in questions:
+        looks = q.get("singles") or [q]
+        if q.get("kind") not in _FLOOR_KINDS or q.get("answer") in (psq.YES, psq.NO) or all(worth(x) for x in looks):
+            out.append(q)
+        elif q.get("singles"):                  # floors asked together: those still worth it, one_floor_question joins them again
+            out += [x for x in looks if worth(x)]
     return out
 
 
@@ -799,6 +873,8 @@ def _first(q: Dict[str, Any]) -> str:
 def _slot(q: Dict[str, Any]) -> List[str]:
     if q.get("kind") in _FLOOR_KINDS:
         return ["floor"]
+    if q.get("slot"):                       # (its id says what it holds; the kind of mark it is about stays the same question)
+        return [q["slot"]]
     return sorted(f"{m['group_id']}/{m['spot_id']}" for m in (q.get("members") or [q]))
 
 
@@ -806,14 +882,15 @@ def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[
                most: Optional[int] = None, floor_later: Sequence[str] = (), floor_waits: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
     """(the questions to show, what is now chosen per set, the ones not asked). The three most valuable questions of a set
     are chosen once: a place in dispute first, then the answers that settle the most places; a question about which size to
-    order comes after every question a count waits for (its type is counted either way). A chosen question stays (its
+    order comes after every question a count waits for (its type is counted either way), and one about marks with no door drawn at
+    them (`unproven`, lib.plan_mark_questions) after the others. A chosen question stays (its
     places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free.
     THE FLOOR LOOK KEEPS A SLOT (`floor_later`: it comes once the places are answered): without it no answer settles a floor. It
     is ONE look, after the last place shown is answered (`floor_waits`: the sets with a floor that has one), never one look now
     and another for the next floor."""
     most = MAX_QUESTIONS if most is None else most
     chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
-    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"), questions[i].get("kind") == "size",
+    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"), questions[i].get("kind") == "size", bool(questions[i].get("unproven")),
                                                          -int(questions[i].get("count") or len(questions[i].get("members") or [1])), i))
     keep, dropped = set(), []
     looks = set(floor_later) | {track_of(_first(q)) for q in questions if q.get("kind") in _FLOOR_KINDS and _unanswered(q)}
@@ -894,11 +971,17 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
             h = dict(h, doubts=[d for d in h["doubts"] if not any(m == d["mark"] and _near(sp, d) for m, sp in said_no)
                                 and (d.get("tag") or not any(_near(p, d) for p in here_no))
                                 and not (d.get("one") and any(p.get("mark") == d["mark"] and _near(p, d) for p in here_yes))])
-        unlooked = bool(h.get("unlearned") or doc.get("unlearned")) and floor_answer(doc) != psq.YES
+        # (a person who said a tag has no circle, and showed none, is not overruled by what the app finds itself)
+        looked = floor_answer(doc)
+        shown = any(p.get("tapped") for p in doc.get("places") or [])
+        unlooked = looked == psq.NO and not shown or bool(h.get("unlearned") or doc.get("unlearned")) and looked != psq.YES
         # a check made from another reading of the sheet hides nothing: the sheet is open until it is built again
         old = stale(doc, h)
         at_odds = [p for p in doc.get("places") or [] if disputed(doc, p, reads)]
-        recs[i] = dict(h, open=max(len(open_places(doc)), int(old), len(at_odds)), unlooked=unlooked)
+        recs[i] = dict(h, open=max(len(open_places(doc)), int(old), len(at_odds)), unlooked=unlooked,
+                       alone=[] if looked == psq.YES else h.get("alone") or [],
+                       named_at=[at for at in h.get("named_at") or [] if not any(p.get("answer") in (psq.YES, psq.NO) and _near(p, {"x": at[0], "y": at[1]})
+                                                                                for p in doc.get("places") or [])])
         # the tags the sheet's own questions already counted from a person's yes: one of them is never counted again here
         asked = [{"mark": str(r.get("label")), "x": r["payload"]["label_at"][0], "y": r["payload"]["label_at"][1]} for r in recs
                  if _opening_row(r) and r["payload"].get("count_basis") == psq.PERSON_BASIS and r["payload"].get("label_at")
@@ -982,12 +1065,14 @@ def _named_otherwise(recs: List[Dict[str, Any]], key: Tuple[str, str], said: Seq
         if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED \
                 and (str(h.get("track") or "filed"), str(h.get("sheet"))) == key:
             mine = str(h.get("subject"))
-            places = h["proven"].get("places") or [] if h.get("proven") else [{"x": x, "y": y} for x, y in h.get("printed_at") or []]
-            left = [q for q in places if not any(m != mine and not p.get("mark_no") and _speaks_of(p, q) for p, m in said)]
+            key_ = next((k for k in ("proven", "held") if h.get(k)), None)    # (held: the count a yes would give, lib.plan_mark_questions)
+            places = h[key_].get("places") or [] if key_ else [{"x": x, "y": y} for x, y in h.get("printed_at") or []]
+            # (a no to a mark that waits for a person is weighed against the answer for its kind there)
+            left = [q for q in places if not any(m != mine and not p.get("mark_no") and not (m is None and h.get("place_no")) and _speaks_of(p, q) for p, m in said)]
             if places and not left:
                 continue
-            if h.get("proven") and len(left) < len(places):
-                h = dict(h, proven=dict(h["proven"], count=int(h["proven"]["count"]) - (len(places) - len(left)), places=left))
+            if key_ and len(left) < len(places):
+                h = dict(h, **{key_: dict(h[key_], count=int(h[key_]["count"]) - (len(places) - len(left)), places=left)})
         out.append(h)
     return out
 
@@ -1016,6 +1101,8 @@ def _more_unlisted(recs: List[Dict[str, Any]], doc: Dict[str, Any], mark: str, p
                     "detail": f"{mark} was named by a person on {doc.get('sheet_number')}; no door or window schedule lists it", "proven": proven}]
 
 
+#: the basis of a count whose tags were read from a picture: a minimum by itself (plan_takeoff_export._is_minimum)
+OCR_BASIS = "tag_symbol_ocr"
 #: the health item of a mark the plans print and no schedule lists
 UNLISTED = "plan_tag_not_in_schedule"
 
@@ -1106,8 +1193,13 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """THE ONE PLACE A ROW IS TOLD ITS COUNT IS NOT CONFIRMED (called after every answer is applied). A tag printed more
     often than it was read (`tag_count_refused`) or a sheet with an unanswered tag outline: the tag's rows on that sheet
     say `open`, and every row of that tag in that drawing set says `open_any` (a building total holds that sheet). No row
-    is removed: what was read is counted, as at least that many."""
+    is removed: what was read is counted, as at least that many.
+
+    EVERY OUTLINE HOLDS A TAG is one drawing agreeing with itself: it takes away the reason "the app could not look for tags it missed",
+    never the "at least". Such a row says `alone` (`alone_any`): only the plans give its number. A schedule that prints the same
+    number settles it (mark_open); so does what a person says of the floor or of the place, as before."""
     sheets, tags, sets, everywhere = set(), set(), set(), set()
+    by_itself, whole = set(), set()       # (set, sheet, mark) and (set, sheet) that only the plan itself vouches for
     asked: set = set()                    # what holds a count open besides the tags the app could not look for: ("on", ...) or ("in", ...)
     for h in records:
         if h.get("record_type") != "set_health":
@@ -1123,6 +1215,9 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             else:
                 sets.add((track, sheet))
                 everywhere.add(track)
+        if h.get("kind") == HEALTH:
+            by_itself |= {(track, sheet, str(m)) for m, f in (h.get("marks") or {}).items() if f in set(h.get("alone") or [])}
+            whole |= {(track, sheet)} if h.get("named_at") else set()
         if h.get("kind") == psq.KIND:
             sheets.add((track, sheet, str(h.get("subject"))))
             tags.add((track, str(h.get("subject"))))
@@ -1152,8 +1247,19 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             blank.setdefault((track, fam), set()).add((str(r.get("sheet_number")), what))
     with_others = {(str(h.get("track") or "filed"), str(h.get("subject"))) for h in records
                    if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED and h.get("also_in")}
-    if not sheets and not sets and not tags and not blank and not with_others and not doubt:
+    # (counted by a person's yes, or to be: `held`, lib.plan_mark_questions)
+    said_yes = {(str(h.get("track") or "filed"), str(h.get("subject"))) for h in records if h.get("record_type") == "set_health"
+                and h.get("kind") == UNLISTED and h.get("found_by_shape") and (h.get("proven") or h.get("held"))}
+    if not sheets and not sets and not tags and not blank and not with_others and not doubt and not by_itself and not whole and not said_yes:
         return list(records)
+    in_set = {(t, m) for t, _s, m in by_itself}
+
+    def alone(track, sheet, mark, here, any_, listed=True):
+        """(this sheet's, the whole set's) number is only the plans', where nothing else holds it open; {} when neither is. Of a mark no
+        schedule lists (`listed` False) the kind's outline said nothing before either"""
+        one = not here and ((track, sheet) in whole or listed and (track, sheet, mark) in by_itself or (track, mark) in said_yes)
+        all_ = not any_ and (listed and (track, mark) in in_set or (track, mark) in said_yes or any(t == track for t, _s in whole))
+        return {"alone": one, "alone_any": all_} if one or all_ else {}
 
     # nobody is asked about a sheet that draws several floors ("A-101 [level 1]"): its places are not "waiting for an answer"
     raised = [(t, m, s) for t, s, m in sheets] + [(t, None, s) for t, s in sets]
@@ -1166,7 +1272,7 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return sorted({s for s, _w in blank.get((track, fam), ())})
     out = []
     for r in records:
-        if r.get("record_type") == "set_health" and r.get("kind") == UNLISTED and r.get("proven"):
+        if r.get("record_type") == "set_health" and r.get("kind") == UNLISTED and (r.get("proven") or r.get("held")):
             # A MARK NO SCHEDULE LISTS is counted from the same drawings, so the same doubts keep it "at least"
             track, sheet = str(r.get("track") or "filed"), str(r.get("sheet"))
             alike = [f for f in {k[1] for k in blank if k[0] == track} if psq.noun(f) == psq.noun(r.get("family"))]
@@ -1174,10 +1280,12 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             n_any = len({w for f in alike for w in blank.get((track, f), ())})
             here, any_ = (track, sheet) in sets or bool(r.get("also_in")), track in everywhere or (track, str(r.get("subject"))) in with_others
             d, d_any = doubt.get((track, sheet, str(r.get("subject"))), []), doubt.get((track, str(r.get("subject"))), [])
-            out.append(dict(r, open=here or n > 0 or bool(d), open_any=any_ or n_any > 0 or bool(d_any), waiting=here, waiting_any=any_,
+            only = alone(track, sheet, str(r.get("subject")), here or n > 0 or bool(d), any_ or n_any > 0 or bool(d_any), False)
+            out.append(dict(r, open=here or n > 0 or bool(d) or bool(only.get("alone")), open_any=any_ or n_any > 0 or bool(d_any) or bool(only.get("alone_any")),
+                            waiting=here, waiting_any=any_, **only,
                             untagged=n, untagged_any=n_any, untagged_on=sorted({s for f in alike for s in drawn_on(track, f)}),
                             **({"doubt": d, "doubt_any": d_any} if d_any else {}),
-                            **_unasked(unasked(track, str(r.get("subject")), sheet), unasked(track, str(r.get("subject"))))) if here or any_ or n_any or d_any else r)
+                            **_unasked(unasked(track, str(r.get("subject")), sheet), unasked(track, str(r.get("subject"))))) if here or any_ or n_any or d_any or only else r)
             continue
         if not _opening_row(r) or _names_nothing(r):
             out.append(r)
@@ -1200,6 +1308,8 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         blind_any = any_ and not asked & {("in", track, None), ("in", track, mine)}
         if blind or blind_any:
             more = dict(more, unlooked=blind, unlooked_any=blind_any)
-        out.append(dict(r, payload=dict(px, open=here or n > 0 or bool(d), open_any=any_ or n_any > 0 or bool(d_any), **more))
-                   if here or any_ or n_any or d_any else r)
+        only = alone(track, key[1], mine, here or n > 0 or bool(d), any_ or n_any > 0 or bool(d_any))
+        out.append(dict(r, payload=dict(px, open=here or n > 0 or bool(d) or bool(only.get("alone")),
+                                        open_any=any_ or n_any > 0 or bool(d_any) or bool(only.get("alone_any")), **more, **only))
+                   if here or any_ or n_any or d_any or only else r)
     return out

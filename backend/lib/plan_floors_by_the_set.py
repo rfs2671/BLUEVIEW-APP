@@ -27,6 +27,7 @@ import re
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from lib import plan_floor_phrase as PHRASE
+from lib.plan_text import one_trade
 from lib.plan_title_floors import floors_read, readable
 
 GROUND = "ground floor"
@@ -68,7 +69,7 @@ def _pairs(title: str, said: "PHRASE.Read") -> Tuple[bool, bool]:
 
 def _place(p: dict) -> Tuple[Any, str, Tuple[int, int]]:
     """(whose sheet it is, its place among them): the file and the letters of its number, and the number."""
-    m = _SHEET.match(str(p.get("sheet_number") or ""))
+    m = _SHEET.match(one_trade(p.get("sheet_number")))
     return (p.get("file_id"), m.group(1).upper() if m else "", (int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0))
 
 

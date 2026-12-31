@@ -259,7 +259,7 @@ def blocks(doc: dict, w: float, f: float) -> Dict[str, Any]:
             page.line([(x0, y + h), (x0 + w, y + h)], PALE, 0.4)
         rows.append((h, ink))
     lost = lines_not_placed(doc)
-    return {"schedule": H._Block(f"OUTLET SCHEDULE   {len(rows)} outlets of fixtures, not counted with the sleeves".replace(" 1 outlets", " 1 outlet") + ": place and size to confirm by the plumber", rows, (f + 5.5, head)) if rows else None,
+    return {"schedule": H._Block(f"PLUMBING: OUTLET SCHEDULE   {len(rows)} outlets of fixtures, not counted with the sleeves".replace(" 1 outlets", " 1 outlet") + ": place and size to confirm by the plumber", rows, (f + 5.5, head)) if rows else None,
             "open": H._Block(f"{NOT_PLACED}   {sum(r['count'] for r in not_placed_groups(doc))}", [r for t in lost for r in H._para(t, w, f, gap=3.5)]) if lost else None,
             "notes": H._Block("NOTES ON FIXTURES", [r for t in more for r in H._para(t, w, f, gap=3.5)]) if more else None}
 
@@ -270,18 +270,18 @@ def dxf(f, doc: dict, notes: Dict[str, Any], on, at, ppi: float) -> None:
     """Each kind on a layer of its own, the tags on another: the outlets can be put out of sight without touching a pipe. `on`: a place of the plan, `at`: a
     place of the sheet, both in real inches."""
     for o in rows_of(doc):
-        name = f.layer("OUTLET-" + o["kind"].upper().replace(" ", "-"), 200, "DASHED")
+        name = f.layer("PLUMBING-OUTLET-" + o["kind"].upper().replace(" ", "-"), 200, "DASHED")
         x, y = on(o["at_pt"])
         r = o["size"]["d_in"] / 2 if o["size"].get("d_in") else PLAIN_R / ppi
         f.circle(name, (x, y), r, 1 if o["trouble"] else None)
         f.line(name, (x - r - 1.5, y), (x + r + 1.5, y))
         f.line(name, (x, y - r - 1.5), (x, y + r + 1.5))
     for o, t, x, foot, _w, s, e in notes.get("outlets") or ():
-        f.layer("OUTLET-TAGS", 200)
-        f.line("OUTLET-TAGS", at(s), at(e))
-        f.text("OUTLET-TAGS", at((x, foot)), 0.70 * S_TAG / ppi, t + (f"  [{', '.join(map(str, o['trouble']))}]" if o["trouble"] else ""))
+        f.layer("PLUMBING-OUTLET-TAGS", 200)
+        f.line("PLUMBING-OUTLET-TAGS", at(s), at(e))
+        f.text("PLUMBING-OUTLET-TAGS", at((x, foot)), 0.70 * S_TAG / ppi, t + (f"  [{', '.join(map(str, o['trouble']))}]" if o["trouble"] else ""))
     for n in _marks(doc):
-        name = f.layer("OUTLET-NOT-PLACED", 9)
+        name = f.layer("PLUMBING-OUTLET-NOT-PLACED", 9)
         x, y = on(n["at_pt"])
         r = 4.6 / ppi
         f.ring(name, [(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)])
@@ -291,7 +291,7 @@ def dxf(f, doc: dict, notes: Dict[str, Any], on, at, ppi: float) -> None:
 
 def text_lines(doc: dict) -> List[str]:
     """The same words for the CAD file, which has no schedule."""
-    out = [f"F-1, F-2 ..: {LEGEND}. They are on the layers OUTLET-.., apart from the sleeves."] if rows_of(doc) else []
+    out = [f"F-1, F-2 ..: {LEGEND}. They are on the layers PLUMBING-OUTLET-.., apart from the sleeves."] if rows_of(doc) else []
     out += [f"{nos_words(ns)}: {t}" for ns, t in groups(doc)]
     return out + [f"No place for its outlet: {t}" for t in lines_not_placed(doc)] + list(doc.get("outlet_notes") or ())
 
@@ -307,7 +307,7 @@ def sheets_xlsx(sheet, docs: Sequence[dict]) -> None:
             rows.append([d["floor"]["label"], o["no"], o["kind"], o.get("tag") or "", o["size"]["text"], H.dim_words(dims.get("x"), o["tolerance_in"], datum) or "no dimension",
                          H.dim_words(dims.get("y"), o["tolerance_in"], datum) or "no dimension", o["size"].get("pipe_in"), o["size"].get("d_in"), o["place_basis"], ", ".join(map(str, o["trouble"])), "; ".join([*o["doubt"], *o["confirm"], o["size"]["basis"]])])
     if rows:
-        sheet("Outlets of fixtures", [("Floor", 14), ("No.", 8), ("Fixture", 14), ("Tag", 10), ("Hole", 22), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Drain, inches", 10), ("Hole, inches", 10),
+        sheet("Plumbing fixture outlets", [("Floor", 14), ("No.", 8), ("Fixture", 14), ("Tag", 10), ("Hole", 22), ("Across the plan, to the centre", 26), ("Up the plan, to the centre", 26), ("Drain, inches", 10), ("Hole, inches", 10),
                                       ("How the place is known", 44), ("Engineer must decide, line", 16), ("The plumber confirms", 80)], rows, lambda r: [k for k, v in ((5, r[8] is None), (2, r[10]), (11, r[10])) if v])
     lost = [[d["floor"]["label"], g["count"], g["kind"], ", ".join(g["names"]), g["sheet"], g["reason"]] for d in docs for g in not_placed_groups(d)]
     if lost:

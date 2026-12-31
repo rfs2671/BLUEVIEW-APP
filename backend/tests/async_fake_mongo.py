@@ -346,8 +346,19 @@ class AsyncFakeCollection:
                 n += 1
         return _Result(matched_count=n, modified_count=n)
 
-    async def insert_many(self, docs, **kw):
-        ids = [(await self.insert_one(d)).inserted_id for d in docs]
+    async def insert_many(self, docs, ordered=True, **kw):
+        # as the server does: `ordered=False` writes every other document, then says which ones it did not
+        from pymongo.errors import BulkWriteError, DuplicateKeyError
+        ids, wrong = [], []
+        for i, d in enumerate(docs):
+            try:
+                ids.append((await self.insert_one(d)).inserted_id)
+            except DuplicateKeyError as e:
+                if ordered:
+                    raise
+                wrong.append({"index": i, "code": 11000, "errmsg": str(e)})
+        if wrong:
+            raise BulkWriteError({"writeErrors": wrong, "nInserted": len(ids)})
         return _Result(inserted_ids=ids)
 
     async def delete_one(self, flt=None, **kw):

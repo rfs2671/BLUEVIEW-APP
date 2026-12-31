@@ -35,6 +35,7 @@ import { floorName } from '../components/modelViewerWords';
 import { isOfflineError } from './offlineState';
 import { LABELS } from './planWords';
 import { stoppedWords } from './readingProgress';
+import { SHEET_LEAD } from './sheetText';
 import { monthDay } from './plainDates';
 
 // ── who ──────────────────────────────────────────────────────────────────────
@@ -110,6 +111,23 @@ function cropFingerprint(crop) {
   return `${h.toString(36)}-${text.length}`;
 }
 
+const spot = (at) => (Array.isArray(at) && at.length === 2 && at.every((v) => typeof v === 'number' && Number.isFinite(v)) ? at : null);
+const ownSaid = (p) => (typeof p.said === 'string' ? p.said.trim() : '');
+const NOT_LOOKED = 'Where the lines cross was not worked out on this floor.';
+/**
+ * The floors where nobody worked out what crosses: [{ level, said }], once a floor. They are no places, and a floor of them is never said to have none.
+ * The server's list is known by its name (it speaks of crossings) or by its row: no spot, no parts, no figure, and a
+ * sentence that says it was not worked out (a place whose spot is not known is still a place).
+ */
+function floorsNotLooked(t) {
+  const known = [t.ceiling, t.passes_through].flatMap((l) => (Array.isArray(l) ? l : [])).filter(wholeFloor);
+  const named = Object.keys(t).filter((k) => /cross/i.test(k)).flatMap((k) => (Array.isArray(t[k]) ? t[k] : []))
+    .map((p) => (typeof p === 'string' ? { level: p } : p)).filter((p) => p && p.level);
+  const by = new Map();
+  for (const p of [...named, ...known]) for (const l of [p.level, ...(Array.isArray(p.levels) ? p.levels : [])]) if (l && !by.has(String(l))) by.set(String(l), ownSaid(p) || String(p.why || '').trim() || NOT_LOOKED);
+  return [...by].map(([level, said]) => ({ level, said }));
+}
+const wholeFloor = (p) => !!(p && p.level && /\bnot\b.{0,30}\b(?:worked out|checked|compared|looked at)\b/i.test(ownSaid(p)) && !spot(p.at) && !(Number(p.drop_in) > 0) && !(Array.isArray(p.ids) && p.ids.length));
 function cleanTracks(list) {
   const seen = new Set();
   const out = [];
@@ -127,7 +145,23 @@ function cleanTracks(list) {
       heightsBasis: typeof t.heights_basis === 'string' ? t.heights_basis : '',
       levels: cleanLevels(t.levels),
       notDrawn: (Array.isArray(t.not_drawn) ? t.not_drawn : []).filter((n) => n && n.what && n.why)
-        .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why) })),
+        .map((n) => ({ kind: String(n.kind || ''), what: String(n.what), why: String(n.why),
+          // a server that joins its rows says which kinds of part each one is about, and on which floors
+          ...(Array.isArray(n.kinds) && n.kinds.length ? { kinds: n.kinds.map(String) } : {}), ...(Array.isArray(n.levels) ? { levels: n.levels.map(String) } : {}) })),
+      // where a duct and a drain, or two ducts, cross and the ceiling has to go under both
+      // (the lines that still pass through another part stand in the same list, in the server's words)
+      ceiling: [t.ceiling, t.passes_through].flatMap((l) => (Array.isArray(l) ? l : []))
+        // (a kind of place this app does not know comes with the server's own sentence, and may have no drop or no spot)
+        .filter((p) => p && p.level && ((Number(p.drop_in) > 0 && spot(p.at)) || ownSaid(p)) && !wholeFloor(p))
+        .map((p) => ({ ...(ownSaid(p) ? { said: ownSaid(p) } : {}), level: String(p.level), levels: [...new Set([p.level, ...(Array.isArray(p.levels) ? p.levels : [])].filter(Boolean).map(String))], at: spot(p.at), dropIn: Number(p.drop_in) > 0 ? Number(p.drop_in) : null, clearIn: Number(p.clear_height_in) > 0 ? Number(p.clear_height_in) : null,
+          because: (Array.isArray(p.because) ? p.because : []).map(String), sheets: (Array.isArray(p.sheets) ? p.sheets : []).map(String), ids: (Array.isArray(p.ids) ? p.ids : []).map(String) })),
+      notLooked: floorsNotLooked(t),
+      // the floors nothing proves to lie over the others: they stand beside the building, and the server says why
+      alone: (Array.isArray(t.alone) ? t.alone : []).filter((p) => p && p.level && p.why).map((p) => ({ level: String(p.level), why: String(p.why).trim() })),
+      // the drains that have no room for their legal fall, and how low the lowest line of each floor hangs, in the server's words
+      noFall: (Array.isArray(t.no_room_to_fall) ? t.no_room_to_fall : []).filter((p) => p && p.level)
+        .map((p) => ({ level: String(p.level), id: String(p.id == null ? '' : p.id), system: String(p.system || ''), sheet: String(p.sheet || ''), why: String(p.why || '') })),
+      drops: (Array.isArray(t.drops) ? t.drops : []).filter((p) => p && p.level && ownSaid(p)).map((p) => ({ level: String(p.level), said: ownSaid(p) })),
       // how many doors the drawings mark on each floor, and how many of them are drawn
       doorMarks: (Array.isArray(t.door_marks) ? t.door_marks : []).filter((m) => m && m.level && Number(m.marked) >= 0)
         .map((m) => ({ level: String(m.level), marked: Number(m.marked), drawn: Number(m.drawn) || 0 })),
@@ -150,14 +184,14 @@ function cleanLevels(l) {
     shown: (Array.isArray(o.shown) ? o.shown : []).filter((m) => m && m.level && m.label).map((m) => ({ level: String(m.level), label: String(m.label) })),
     missing: (Array.isArray(o.missing) ? o.missing : [])
       .filter((m) => m && m.level)
-      .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || '') })),
+      .map((m) => ({ level: String(m.level), label: String(m.label || ''), why: String(m.why || ''), ...(m.plain === true ? { plain: true } : {}) })),
   };
 }
 
 function cleanReasons(list) {
   return (Array.isArray(list) ? list : [])
     .filter((r) => r && (r.what || r.why))
-    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
+    .map((r) => ({ what: String(r.what || ''), why: String(r.why || ''), ...(r.plain === true ? { plain: true } : {}), ...(typeof r.track === 'string' && r.track ? { track: r.track } : {}),
       ...(typeof r.line === 'string' && r.line ? { line: r.line } : {}),
       ...(typeof r.style_note === 'string' && r.style_note ? { styleNote: r.style_note } : {}) }));
 }
@@ -167,21 +201,40 @@ function cleanReasons(list) {
 const UNREADABLE = 'The server sent an answer this version of the app cannot read.';
 
 /** { status: 'ready'|'not_ready', reason, tracks }. Anything else is "not ready". */
+// The sheets that were not read are joined to the reason a building cannot be made ("...; A-101 could not be read"). They are named by themselves in
+// `not_read` too: taken off again, so the reason is the reason.
+function ownReason(b) {
+  let r = b.reason ? String(b.reason) : '';
+  for (const q of (Array.isArray(b.not_read) ? b.not_read : []).slice().reverse()) {
+    const why = String((q && q.why) || '').replace(/\.+$/, '');
+    if (why && r.endsWith(`; ${why}`)) r = r.slice(0, -why.length - 2);
+  }
+  return r || null;
+}
 export function normalizeModel(body) {
   const b = body && typeof body === 'object' ? body : {};
   const tracks = cleanTracks(b.tracks);
   if (b.status === 'ready' && tracks.some((t) => t.url)) {
     // A ready answer can still carry a reason: one set of drawings could not be built. Kept as `note`.
+    // Or say that this is the building from before, while a newer one is made: that is no fault of a set of drawings.
+    if (b.preparing === true) return { status: 'ready', reason: null, note: null, preparing: /could not be made/i.test(String(b.reason || '')) ? 'failed' : 'yes', madeOn: madeOnIso(b), tracks: tracks.filter((t) => t.url) };
     return { status: 'ready', reason: null, note: b.reason ? String(b.reason) : null, madeOn: madeOnIso(b), tracks: tracks.filter((t) => t.url) };
   }
   if (b.status === 'ready') {
     return { status: 'not_ready', reason: 'The model has no file yet.', tracks: [] };
   }
   if (b.status === 'not_ready') {
-    return { status: 'not_ready', reason: b.reason ? String(b.reason) : null, tracks: [] };
+    return { status: 'not_ready', reason: ownReason(b), tracks: [], ...(b.preparing === true ? { preparing: 'first' } : {}) };
   }
   return { status: 'not_ready', reason: UNREADABLE, tracks: [] };
 }
+
+/** Said over the building from before, while a newer one is made ('yes'), and when that one could not be made ('failed'). */
+export const PREPARING = {
+  yes: 'The building from before. The new one comes here by itself.',
+  failed: 'The new building could not be made. This is the one from before.',
+  done: 'This is the new building.',
+};
 
 export const CLASH_STATUS = { flag: 'flag', withinTolerance: 'within_tolerance', planDifference: 'plan_difference' };
 
@@ -463,7 +516,7 @@ const FINISHED_RULES = [
 ];
 // A structural drawing that lies on the floor plan and is not used, because it may be of another version of it
 // (backend lib/plan_parts.whose_words, lib/plan_model3d.unfit_framing): the place is right, the drawing may not be.
-const OTHER_VERSION = /([\w.-]+): the structure of ([^:;]+?) is not used, because [^;]*?it may show another version of this floor/gi;
+const OTHER_VERSION = /([\w./-]+): the structure of ([^:;]+?) is not used, because [^;]*?it may show another version of this floor/gi;
 const otherVersions = (raw) => [...raw.matchAll(OTHER_VERSION)].map((m) =>
   `The structure of ${/^(?:roof|bulkhead|cellar|basement)$/i.test(m[2]) ? 'the ' : ''}${m[2]} is not compared or drawn: ${m[1].replace(/\.00$/, '')} does not match the architect's plan and may show another version of that floor.`).join(' ');
 const said = (text, m) => (typeof text === 'function' ? text(m) : text);
@@ -483,7 +536,13 @@ const NOT_READ_REASON = 'The drawings have not been read yet.';
 const ALREADY_PLAIN = /^nothing (?:was compared|could be built)\b/i;
 
 // [pattern, plain sentence]. A reason can match several: the sentences are joined.
+const NEVER_MADE = /^The 3D building could not be made\b/i;
 const REASON_RULES = [
+  // a building that is being made, or was made again and failed: nobody has to read anything again for that
+  [/3D building is being prepared/i, 'The 3D building is being made. It comes here by itself.'],
+  [/newer 3D building could not be made/i, 'The new 3D building could not be made. This is the one from before.'],
+  [NEVER_MADE, 'The 3D building could not be made. The app tries again when a drawing or an answer changes.'],
+  FINISHED_RULES[0].slice(0, 2),
   [/^the drawings have not been read yet\.?$|no plan rows are stored|no clash list is stored|plan reading has not run|has not read it|not read yet|no rows? (?:are )?(?:stored|saved)/i, NOT_READ_REASON],
   [/older version of the (?:check|list)|must be run again/i, 'These results are from an older version. Read the drawings again to refresh them.'],
   // The pass's clash step had no walls or braces to work from (server.py: "the structure step produced no rows:
@@ -499,9 +558,9 @@ const REASON_RULES = [
   [/the elevations printed at the floors on .+? could not be proven/i, 'Elevations were found at the floors, but they could not be checked against a second drawing or a printed height, so the 3D building was not built.'],
   [/level marks do not agree/i, 'The floor levels found on the drawings do not match each other, so the 3D building was not built.'],
   [/confirmed floor-to-floor/i, 'The saved height between floors does not match the floor levels found on the drawings, so the 3D building was not built. Ask the office.'],
-  [/level-to-level registration|model step/i, 'The floors have not been lined up yet. Read the drawings again.'],
-  [/no single scale|prints no scale|sheet's scale|no length can be stated/i, 'One clear scale could not be found on the drawings, so lengths could not be worked out.'],
-  [/no element could be placed/i, 'Nothing could be placed in the 3D building yet.'],
+  [/level-to-level registration|model step|not lined up with each other yet/i, 'The floors have not been lined up yet. Read the drawings again.'],
+  [/no single scale|could not prove (?:the|one) scale|prints no scale|sheet's scale|no length can be stated/i, 'One clear scale could not be found on the drawings, so lengths could not be worked out.'],
+  [/no element could be placed|nothing that was read could be placed/i, 'Nothing could be placed in the 3D building yet.'],
   [/names no level|does not name one level|printed title/i, 'It could not be worked out which floor a drawing is.'],
   [/no height was read on the drawings for/i, 'No height could be read on the drawings for this floor and the one above it, so it is not drawn.'],
   [/no level mark is printed for|no level elevation is printed/i, 'A height for one of the floors could not be found on the drawings.'],
@@ -861,13 +920,13 @@ export function toCheckLine(flags) {
 }
 
 // The number of a drawing: letters, a dash or not, and three figures or more ("S-101.00"). "D-1" and "HD4" are marks of a part.
-const SHEET = '[A-Z]{1,3}-?\\d{3,}(?:\\.\\d+)?';
+const SHEET = `${SHEET_LEAD}[A-Z]{1,3}-?\\d{3,}(?:\\.\\d+)?`;
 
 /** The place on the floor, when the server named one: without the drawing's number, the floor again, or the set. */
 export function placeWords(item) {
   const level = String((item && item.level) || '');
   return plain(String((item && item.where) || '').replace(/\((?:filed|post_co)\)/gi, ''))
-    .replace(new RegExp(`,?\\s*(?:\\bsheets?\\s+[A-Z0-9][A-Z0-9.\\-]*|\\b${SHEET})`, 'gi'), '')
+    .replace(new RegExp(`,?\\s*(?:\\bsheets?\\s+${SHEET_LEAD}[A-Z0-9][A-Z0-9.\\-]*|\\b${SHEET})`, 'gi'), '')
     .split(level || '\n').join('')
     .replace(/\s+/g, ' ').trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
 }
@@ -1344,6 +1403,7 @@ function notReady(reason, finished, kind) {
   const plainLine = plainReason(reason);
   if (isNotReadReason(reason)) return finished ? { tone: 'stop', permanent: true, badge: NOTHING_CAME[kind] } : { tone: 'idle', badge: NOT_READ_BADGE };
   const perm = finished ? permanentReason(reason) : null;
+  if (!perm && kind === 'model' && !isRecognizedReason(reason)) return { tone: 'stop', badge: 'Not ready yet. "More detail" says why.' };      // the server's own words, never a guess at what to do
   if (perm) return { tone: 'stop', permanent: true, badge: `Cannot be made from these drawings. ${perm.why} ${perm.next}` };
   return { tone: 'stop', badge: `Not ready yet: ${plainLine}` };
 }
@@ -1510,12 +1570,14 @@ export function readingTone({ quantities, model, problems }) {
 
 export function modelCard({ load, model, now, finished }) {
   if (load !== 'ok' || !model) return { ...loadBadge(load), canOpen: load === 'failed' };
+  if (model.status === 'not_ready' && NEVER_MADE.test(model.reason || '')) return { tone: 'warn', badge: 'The 3D building could not be made.', note: 'The app tries again when a drawing or an answer changes.', detail: '', canOpen: false };
+  if (model.preparing === 'first') return { tone: 'wait', badge: 'The building is being made', note: 'It comes here by itself.', detail: '', canOpen: false };
   if (model.status !== 'ready') {
     return { ...notReady(model.reason || NOT_READ_REASON, finished, 'model'), note: '', detail: detailOf(model.reason), canOpen: false };
   }
   const dates = model.tracks.map((t) => t.madeOn).filter(Boolean).sort();
   const when = shortDate(model.madeOn || dates[dates.length - 1], now);
-  const part = model.note ? `One set of drawings could not be built. ${plainReason(model.note)}` : '';
+  const part = model.preparing ? { yes: 'A new one is being made.', failed: 'The new one could not be made.' }[model.preparing] : model.note ? `One set of drawings could not be built. ${isRecognizedReason(model.note) ? plainReason(model.note) : '"More detail" says why.'}` : '';
   return { tone: 'ready', badge: 'Ready', note: [when ? `Updated ${when}` : '', part].filter(Boolean).join(' '),
            detail: model.note ? officeText(model.note) : '', canOpen: true };
 }

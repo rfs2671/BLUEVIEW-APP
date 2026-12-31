@@ -282,7 +282,7 @@ def test_every_sheet_the_schedule_and_the_files_say_that_it_is_a_suggestion():
     assert any(f"moved {said}" in p for p in pages) and any("Grey broken ring" in p for p in pages)
     wb = X.workbook([e], META)
     assert all(any(SP.MARK in str(c.value) for r in ws.iter_rows(max_row=6) for c in r if c.value) for ws in wb)
-    assert "Moved from the plan" in [c.value for r in wb["Sleeves"].iter_rows() for c in r]
+    assert "Moved from the plan" in [c.value for r in wb["Plumbing sleeves"].iter_rows() for c in r]
     f = DX.dxf(e, META).decode("cp1252", "replace")
     assert SP.MARK in f and DX.SUGGESTED in f and "PLAN-PLACE-OF-MOVED-SLEEVE" in f
 
@@ -290,7 +290,7 @@ def test_every_sheet_the_schedule_and_the_files_say_that_it_is_a_suggestion():
 def test_without_a_persons_choice_no_file_has_a_word_of_it():
     d = floor(False)
     assert not any("SUGGESTED SPREAD" in p or SP.MARK in p for p in text_of(S.drawn(d, {}, META)["pdf"]))
-    assert SP.MARK.encode() not in DX.dxf(d, META) and "Moved from the plan" not in [c.value for r in X.workbook([d], META)["Sleeves"].iter_rows() for c in r]
+    assert SP.MARK.encode() not in DX.dxf(d, META) and "Moved from the plan" not in [c.value for r in X.workbook([d], META)["Plumbing sleeves"].iter_rows() for c in r]
 
 
 def test_a_person_turns_it_on_and_off_and_the_numbers_and_the_list_stay():

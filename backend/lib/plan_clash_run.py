@@ -283,6 +283,10 @@ async def run(job: Dict[str, Any], open_page: Callable[[dict], Any], folder: str
     except asyncio.TimeoutError:
         raise RuntimeError("the comparison did not finish in the time it is given")
     finally:
-        if pool is not None:
-            await asyncio.to_thread(H._stop_pool, pool, fine)
-        work_memory.give_back("compare")
+        try:
+            if pool is not None:
+                await asyncio.to_thread(H._stop_pool, pool, fine)
+        except Exception as e:                      # what was compared is handed back all the same
+            logger.warning("plan clash: the process could not be stopped: %r", e)
+        finally:
+            work_memory.give_back("compare")

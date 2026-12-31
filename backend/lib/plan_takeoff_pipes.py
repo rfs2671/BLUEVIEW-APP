@@ -8,6 +8,9 @@ sleeve step's reading. Here they are laid beside each other, and nothing is read
   PIPES        a pipe that steps aside may go on under another number (P-2, lower down P-B). Where the diagram's drawn lines join the two it is said
                as a fact; where the floors and the ends only fit, it is said as "may be", with how many pipes the numbers are then.
   ONE DRAWING  only the plans, or only the diagram, show it: it is not in the count, the count is "at least", and the reason names it.
+  TWO FLOORS   a plumbing sheet that draws the plans of several floors says which risers there are and not on which floor. A number the diagram
+               takes through every floor of that sheet is counted, and so is one that stands on the diagram and on two such sheets: it is there,
+               whichever floors they are. The count is "at least", and none of its feet or sizes come from the sheets.
   UNREAD       a count is exact only when nothing that was not read could be one of its risers: an upright pipe without a readable number, a
                number on the diagram with no pipe tied to it, a tag on a plan with no readable service. Each takes the exactness from every
                service it could be of, and is named once.
@@ -56,10 +59,11 @@ class Riser(NamedTuple):
     storeys: Tuple[Tuple[str, str, Dict[str, Any]], ...]    # (floor under, floor over, size)
     twice: Tuple[str, ...]                   # floors where one plan draws this number at two pipes going the same way
     reach: Tuple[str, ...] = ()              # every floor either drawing shows it at, lowest first
+    apart: Tuple[str, ...] = ()              # the sheets that draw it on the plan of one of several floors, the app cannot tell which
 
     @property
     def plan_sheets(self) -> List[str]:
-        return sorted({s for v in self.plan.values() for s in v["sheets"]})
+        return sorted({s for v in self.plan.values() for s in v["sheets"]} | set(self.apart))
 
     @property
     def diagram_sheets(self) -> List[str]:
@@ -138,13 +142,15 @@ def _of_set(rows: Iterable[dict]) -> List[tuple]:
                    for r in rows if r.get("record_type") == "stack"})
 
 
-def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dict]] = None) -> Tuple[Dict[tuple, dict], Dict[tuple, set], List[dict]]:
-    """({(tag, service): {floor: ...}}, {(tag, service): {(floor, sheet, way, where its tag stands), ...}}, the pipes nobody could name)."""
-    from lib import plan_sleeve_places as P, plan_sleeve_sizes as Z
+def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dict]] = None) -> Tuple[Dict[tuple, dict], Dict[tuple, set], List[dict], Dict[tuple, dict]]:
+    """({(tag, service): {floor: ...}}, {(tag, service): {(floor, sheet, way, where its tag stands), ...}}, the pipes nobody could name,
+    {(tag, service): {"sheets": {sheet: why}, "floors"}} of the sheets that draw the plans of several floors)."""
+    from lib import plan_sheet_pieces as PC, plan_sleeve_places as P, plan_sleeve_sizes as Z
     plan: Dict[tuple, dict] = defaultdict(dict)
     pipes: Dict[tuple, set] = defaultdict(set)              # (one tag at a row of circles is one riser of each service)
     unread: List[dict] = []
-    seen = set()
+    apart: Dict[tuple, dict] = {}
+    seen, once = set(), set()
 
     def size_of(ls, way):                       # as lib.plan_sleeve_sizes.pipe_size says it: one size, on every line that speaks of this way
         here = [p for p in ls if way in p["ways"] or not p["ways"]]
@@ -193,12 +199,35 @@ def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dic
             if r.get("record_type") != "stack":
                 continue
             tag, sv = tag_of(r, [r["tag_id"]] if r.get("tag_id") else ()), services_of(r, P._service(r)) if r.get("status") == "located" else []
+            of = PC.apart_of(r)
+            if of:                                 # (the sheet stands here under each of its floors, and says of none which pipes are its own)
+                k = (str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ()), tuple(r.get("stack_at") or ()), tuple(r.get("leader_tip") or ()), tag, tuple(sv))
+                if k in once:
+                    continue
+                once.add(k)
+                if tag and sv:
+                    for s in sv:
+                        a = apart.setdefault((tag, s), {"sheets": {}, "floors": set()})
+                        a["sheets"][str(r.get("plumbing_sheet") or of["sheet"] or "a plumbing plan without a number")] = of["why"]
+                        a["floors"] |= set(of["floors"]) or {None}
+                    continue
             if tag and sv:
                 add(f, r, tag, sv, r.get("plumbing_sheet"))
             else:
                 own = x.get("service")             # (its tag says a service, but no pipe is tied to the tag)
                 unread.append({"floor": f, "sheet": r.get("plumbing_sheet"), "services": sv or ([own] if own and not tag else []), "tag": tag, "own": own, "no_pipe": r.get("status") != "located", "list": None if tag else listed(r)})
-    return plan, pipes, unread
+    return plan, pipes, unread, apart
+
+
+def _once(xs: Iterable[dict]) -> Iterable[dict]:
+    """The pipes of a sheet that stands under each of its floors, each once."""
+    seen = set()
+    for x in xs:
+        r = x["row"]
+        k = (str(r.get("plumbing_page_id")), tuple(r.get("stack_at") or ()), x.get("service")) if r.get("drawn_apart") else None
+        if k is None or k not in seen:
+            seen.add(k)
+            yield x
 
 
 def _ends(q: dict) -> Optional[Tuple[Tuple[str, float], Tuple[str, float]]]:
@@ -324,7 +353,7 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
     S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, None, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
                held.get("more_marks"))
     read_tags = {(str(p), tuple(t["at"])): t["tag"] for p, v in (held.get("pipe_names") or {}).items() for t in v.get("tags") or ()}
-    plan, pipes, unread = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
+    plan, pipes, unread, apart = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
     diag, lost = _diagram_risers(held["risers"])
     # which floor stands under which: by every floor the plans or a diagram name
     floors = sorted({*S.storeys, *(f for f in S.floors), *(f for r in held["risers"] for d in r.get("diagrams") or () for f in d.get("floors") or ())} - {BELOW_SLAB}, key=S._order)
@@ -344,6 +373,9 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
             continue
         shown = {f for d in ds for g in d["passes"] for f in (g, under.get(g)) if f}
         at = tuple(f for f in floors if f in on and f in shown)
+        # whichever floor's plan of a sheet the number stands on, the diagram has it there
+        two = apart.get((tag, sv), {"sheets": {}, "floors": set()})
+        same = bool(at) or bool(two["floors"]) and two["floors"] <= shown or not on and len(two["sheets"]) > 1 and any(d["passes"] for d in ds)
         letter, nums = P._names(tag)
         # V-13-17 is the pipe V-13 to V-17 run together into: a pipe, and no riser more
         joined = len(nums) > 1 and len(nums & alone[letter]) > 1
@@ -356,19 +388,19 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
         storeys = tuple((under[g], g, _size(ds, on, under[g], g, under)) for g in floors
                         if under[g] and crossed.get(g) == "both" and crossed.get(under[g]) == "both") if at and not joined else ()
         many = Counter(x[:3] for x in pipes.get((tag, sv), ()))
-        risers.append(Riser(tag, sv, on, ds, "joined" if joined else "both" if at else "plan" if on else "diagram", at, crossed, storeys,
+        risers.append(Riser(tag, sv, on, ds, "joined" if joined else "both" if same else "plan" if on else "diagram", at, crossed, storeys,
                             tuple(f for f in floors if any(n > 1 for (g, _sh, _w), n in many.items() if g == f)),
-                            tuple(f for f in floors if f in on or f in shown or f in crossed or any(under.get(g) == f for g in crossed))))
+                            tuple(f for f in floors if f in on or f in shown or f in crossed or any(under.get(g) == f for g in crossed)), tuple(sorted(two["sheets"]))))
     from lib.plan_sleeve_sizes import note_lines
     bare = [(str(m.sheet), {m.service} if m.service else {p["service"] for r in m.rows for p in note_lines(r) if p["service"]})
             for f, ms in S.marks.items() if f != BELOW_SLAB for m in ms if m.kind == "pipe" and not m.tags]
     bare += [(str(x["row"].get("plumbing_sheet")), {x["service"]} if x.get("service") else set())
-             for f, xs in S.loose.items() if f != BELOW_SLAB for x in xs if x["row"].get("record_type") != "stack"]
+             for x in _once(x for f, xs in S.loose.items() if f != BELOW_SLAB for x in xs if x["row"].get("record_type") != "stack")]
     untagged = Counter(sheet for sheet, _sv in bare)
     named = Counter((sheet, tuple(sorted(sv, key=_by_service))) for sheet, sv in bare if sv)
     # a combined number of risers that stand by themselves is no riser more
     adrift = [a for a in _adrift(held["risers"]) if not (a["tag"] and (lambda k: len(k[1]) > 1 and len(k[1] & alone[k[0]]) > 1)(P._names(a["tag"])))]
-    return {"risers": risers, "unread": [u for u in unread if u["floor"] != BELOW_SLAB and not u.get("list")], "lists": lists, "untagged": untagged, "untagged_of": named, "adrift": adrift, "lost": dict(lost), "under": under,
+    return {"risers": risers, "unread": [u for u in unread if u["floor"] != BELOW_SLAB and not u.get("list")], "lists": lists, "untagged": untagged, "untagged_of": named, "adrift": adrift, "lost": dict(lost), "under": under, "apart": apart,
             "together": [dict(t, sheet=str(r.get("sheet"))) for r in held["risers"] for d in r.get("diagrams") or () for t in d.get("together") or ()],
             "stands": _stands(held["risers"]),
             "diagrams": [{"sheet": str(r.get("sheet")), "why": r.get("why"), "services": sorted({s for d in r.get("diagrams") or () for s in d.get("services") or ()}),
@@ -446,9 +478,20 @@ def _no_height(h: Dict[str, Any], f: str, g: str) -> str:
 
 # ── the lines ──────────────────────────────────────────────────────────────
 
+def _apart_said(got: Dict[str, Any], sheets: Iterable[str]) -> str:
+    """P-200, which draws the plans of two floors, and the app can't yet tell their risers apart."""
+    whys = {s: w for v in (got.get("apart") or {}).values() for s, w in v["sheets"].items()}
+    by: "OrderedDict[str, List[str]]" = OrderedDict()
+    for s in sorted(set(sheets), key=_key):
+        by.setdefault(str(whys.get(s) or "").replace("their pipes", "their risers"), []).append(s)
+    return "; and ".join([f"{sheets_said(ss)}, which {w}" if len(ss) == 1 else f"{sheets_said(ss)}, each of which {w}" for w, ss in by.items()])
+
+
 def _why_one(r: Riser, got: Dict[str, Any], others: Dict[str, set]) -> str:
     """Why a riser stands on one drawing only: the kind of reason, without its own number (alike ones are said once)."""
     if r.state == "diagram":
+        if r.apart:
+            return f"on the riser diagram ({sheets_said(r.diagram_sheets)}) and on {_apart_said(got, r.apart)}"
         return f"only on the riser diagram ({sheets_said(r.diagram_sheets)}), on no plan as {r.service}"
     lost = got["lost"].get(r.tag)
     mine = [d for d in got["diagrams"] if r.service in d["services"]]
@@ -612,6 +655,17 @@ def _sized(r: Riser) -> str:
     return "" if not vs or None in vs else " and ".join(said(v) for v in sorted(vs))
 
 
+def _on_no_floor(got: Dict[str, Any]) -> List[Tuple[str, str, Tuple[str, ...], set, str]]:
+    """[(number, service, sheets, the floors it may be on (None: not known), why it is on the plans only)] of the riser numbers that only a sheet with the plans of
+    several floors shows: they are there, on which floor is not known, and no pipe of a riser diagram has them."""
+    known, others = {(r.tag, r.service) for r in got["risers"]}, defaultdict(set)
+    for r in got["risers"]:
+        if r.state == "both":
+            others[r.tag].add(r.service)
+    return [(tag, sv, tuple(sorted(v["sheets"], key=_key)), v["floors"], _why_one(Riser(tag, sv, {}, [], "plan", (), {}, (), (), ()), got, others))
+            for (tag, sv), v in sorted((got.get("apart") or {}).items(), key=lambda k: (_by_service(k[0][1]), _key(k[0][0]))) if (tag, sv) not in known]
+
+
 def _unnumbered(got: Dict[str, Any]) -> List[Tuple[Tuple[str, ...], str, int]]:
     """[(the services it can be of, () when that is not known either, sheet, how many)] of the upright pipes on the plans that have no riser number anybody could read."""
     out: Counter = Counter()
@@ -645,6 +699,10 @@ def _bare_diagrams(got: Dict[str, Any], sv: Optional[str] = None) -> List[str]:
 def _not_read(got: Dict[str, Any], sv: str, have: set) -> List[str]:
     """What was not read and could be one more riser of this service: short, for its row (`_left_unread` names each once). `have`: its known numbers."""
     out = []
+    have = have | {t for t, s_ in got.get("apart") or () if s_ == sv}
+    on = {s for (_t, s_), v in (got.get("apart") or {}).items() if s_ == sv for s in v["sheets"]}
+    if on:
+        out.append(_apart_said(got, on).replace(", which ", " ", 1).replace(", each of which draws ", " each draw ", 1).replace(", each of which ", " each ", 1))
     n = sum(k for s, _sheet, k in _unnumbered(got) if sv in s or not s)
     if n:
         out.append(f"{n} {_is(n, 'pipe', 'pipes')} without a readable number may be more of them")
@@ -693,8 +751,8 @@ def _left_unread(got: Dict[str, Any], left: list, more: list) -> None:
                         + (f". {tags_said(alone)} {_is(len(alone), 'stands', 'stand')} in no tag of {_is(len(alone), 'its', 'their')} own: look for {_is(len(alone), 'it', 'them')} on the plans" if alone else ""),
                      ("riser tag", "riser tags")))
     have: Dict[str, set] = defaultdict(set)
-    for r in got["risers"]:
-        have[r.tag].add(r.service)
+    for tag, sv in [(r.tag, r.service) for r in got["risers"]] + list(got.get("apart") or ()):
+        have[tag].add(sv)
     seen: Dict[Tuple[bool, str], Tuple[set, set]] = {}
     for a in got.get("adrift") or ():
         may = set(a["services"]) - have.get(a["tag"], set())
@@ -712,8 +770,12 @@ def _left_unread(got: Dict[str, Any], left: list, more: list) -> None:
         n = len(_bare_diagrams(got))
         left.append((n, f"({sheets_said(_bare_diagrams(got))}) with no riser number that could be read: a riser that only it shows would be missing from the counts and the feet",
                      ("riser diagram", "riser diagrams")))
+    # the numbers of a sheet with the plans of several floors that no diagram shows
+    for (sv, on, why), tags, _s in _alike(((sv, on, why), tag, ()) for tag, sv, on, _f, why in _on_no_floor(got)):
+        n = len(tags)
+        left.append((n, f"{sv} {tags_said(tags)}, on {_apart_said(got, on)}; {why}. {_is(n, 'It is', 'They are')} in no count and in no feet", ("riser number", "riser numbers")))
     # (a number that is a known riser of each service it could be of is nothing more)
-    every = {r.service for r in got["risers"]}
+    every = {r.service for r in got["risers"]} | {sv for _t, sv in got.get("apart") or ()}
     for no_pipe in (True, False):
         bare = {t: x for t, x in _no_service(got, no_pipe).items() if (set(x[0]) or every) - have.get(t, set())}
         if bare:
@@ -745,7 +807,10 @@ def figures(got: Dict[str, Any], h: Dict[str, Any]) -> Dict[str, Any]:
         full = [f"{tags_said(t)} {_is(len(t))} {w}" + (f" (plans {sheets_said(s)})" if s else "")
                 for w, t, s in _alike((_why_one(r, got, others), r.tag, r.plan_sheets) for r in one)]
         # (the count says which, the list of what was left out says why)
-        whys = [f"{tags_said(r.tag for r in one) if len(one) <= 3 else f'{len(one)} more'} {_is(len(one))} on " + ("the plans only" if not both else "one of the two drawings only")] if one else []
+        alone = [r for r in one if not r.apart]
+        nowhere = [tag for tag, s, *_x in _on_no_floor(got) if s == sv]        # (each has its own entry in `left`)
+        named = [r.tag for r in alone] + nowhere
+        whys = [f"{tags_said(named) if len(named) <= 3 else f'{len(named)} more'} {_is(len(named))} on " + ("the plans only" if not both else "one of the two drawings only")] if named else []
         whys += _not_read(got, sv, {r.tag for r in mine})
         two = [r for r in both if r.twice]
         if two:
@@ -770,14 +835,14 @@ def figures(got: Dict[str, Any], h: Dict[str, Any]) -> Dict[str, Any]:
                 counts.append({"service": sv, "n": len(sure), "least": True, "why": "; ".join(whys), "sizes": "", "plans_only": True, "joins": []})
                 more += [f"{sv.capitalize()} riser numbers: {x}" for x in full]
         if one and not sure:
-            left.append((len(one), f"{sv}, on one of the two drawings only: " + "; ".join(full), ("riser", "risers")))
+            left.append((len(one), f"{sv}, {'on one of the two drawings only' if len(alone) == len(one) else 'not shown by both drawings at one floor'}: " + "; ".join(full), ("riser", "risers")))
         together += [r.tag for r in joined]
         _feet(sv, both, h, order, feet, left, more, look, said)
     if together:
         n = len(together)
         left.append((n, f"{tags_said(together)}: several risers run together into {_is(n, 'this pipe', 'each of these')}. No riser more, and {_is(n, 'its', 'their')} feet are not in the numbers", ("pipe", "pipes")))
     _left_unread(got, left, more)
-    if risers:
+    if risers or got.get("apart"):
         left.append((1, NO_FLAT_PIPE, ("kind of pipe", "kinds of pipe")))
     return {"counts": counts, "feet": feet, "look": look, "more": more, "left": left}
 
@@ -841,7 +906,7 @@ def of_tracks(read_by_track: Optional[Dict[str, Any]], high: Dict[str, Any], sta
     out = []
     for track, got in sorted((read_by_track or {}).items()):
         mine = [r for r in stack_rows if str(r.get("track") or "filed") == track]
-        if not got or not got["risers"] or not fits(got, mine):
+        if not got or not (got["risers"] or got.get("apart")) or not fits(got, mine):
             continue
         src = next((s for r in mine if (s := sources.get(str((r.get("a_sheet") or {}).get("file_id") or "")))), None)
         out.append({"track": track, "label": track_label(track, None, src), "got": got, "heights": high})
@@ -871,13 +936,16 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
         sheets = ", ".join(r.plan_sheets + [s for s in r.diagram_sheets if s not in r.plan_sheets])
         seen = "; ".join(x for x in (
             "plans: " + ", ".join(f"{label_of(f)} {'/'.join(sorted(v['ways'])) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
+            "also on " + _apart_said(got, r.apart) if r.apart else "",
             "; ".join(f"riser diagram {d['sheet']} goes through " + (", ".join(label_of(f) for f in reversed(d["passes"])) or "no floor") for d in r.diagram)) if x)
         item = f"Riser {r.tag}"
         if r.state != "both":
             why = "several risers run together into this pipe: not counted as a riser of its own" if r.state == "joined" else _why_one(r, got, others)
             no.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, None, "ea", "riser number on the plan and on the riser diagram", sheets, seen, REFUSED, "", why))
             continue
-        out.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, 1.0, "ea", "the plan and the riser diagram both show this number and service at these floors", sheets, seen, VERIFIED,
+        out.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, 1.0, "ea", "the plan and the riser diagram both show this number and service at these floors" if r.at else
+                         "the riser diagram and the plans of two sheets show this number and service; on which of their floors is not known" if len(r.apart) > 1 else
+                         "the riser diagram takes this number and service through every floor the plan sheet draws", sheets, seen, VERIFIED,
                          "one riser number, whatever the number of floors it runs through" + same.get((r.tag, r.service), "")))
         for f, g, s in r.storeys:
             hi = _height(h, f, g)
@@ -890,6 +958,11 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
             else:
                 out.append(TLine(**line, qty=round(hi[0] / 12.0 + 1e-9, 2), status=VERIFIED,
                                  note=f"floor to floor {'on sheet ' + str(h.get('sheet')) if hi[1] == 'sheet' else 'entered by ' + str(h['person'].get('by'))}"))
+    # a number that only a sheet with the plans of several floors shows, and no pipe of a diagram: a line of its own, with both reasons
+    for tag, sv, on, floors, why in _on_no_floor(got):
+        level = "" if None in floors else " or ".join(_floor(f) for f in sorted(floors, key=lambda f: order.index(f) if f in order else len(order)))
+        no.append(TLine(TRADE, f"Riser {tag}", sv, COUNT_BASIS, level[:1].upper() + level[1:], ", ".join(on), label, None, "ea", "riser number on the plan and on the riser diagram",
+                        ", ".join(on), "on " + _apart_said(got, on), REFUSED, "", f"{why}. It is on {_apart_said(got, on)}"))
     fig = figures(got, h)
     for c in fig["counts"]:
         totals.append(Total(TRADE, count_name(c), COUNT_BASIS, label, float(c["n"]), "ea", c["n"], c["why"]))
