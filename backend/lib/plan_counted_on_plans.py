@@ -39,6 +39,8 @@ NO_TAGS = "these doors have no tag, and the app found no second drawing that giv
 
 #: ... nor of a mark no schedule lists: its outline alone does not prove what it is (ruling 2026-12-31)
 NOT_LISTED = "no schedule lists this mark"
+#: where the reading proved nothing of the plans themselves, no other drawing closes what they may miss
+NOT_CHECKED = "the app did not check the plans for doors and windows it may have missed"
 
 
 # ── what the pass knows ────────────────────────────────────────────────────
@@ -64,10 +66,20 @@ def floors_named(title: Any, levels_in: Callable[[Any], List[str]]) -> List[str]
     return [lv for lv in levels_in(said) if str(lv) not in over | under]
 
 
+def _shown(page: Dict[str, Any]) -> List[str]:
+    """The floors the drawing of a plan shows: those it was read for, and the bulkhead where the pairing proved that one drawing shows it with
+    the roof (lib.plan_sheet_roles.one_roof_drawing). Of a sheet with a drawing for each, only the one that was read."""
+    from lib.plan_schedule_exact import levels_of
+    from lib.plan_sheet_roles import roof_and_bulkhead
+    both = (page.get("sheet_reading") or {}).get("levels") or []
+    return [str(v) for v in both] if levels_of(page) == ["roof"] and roof_and_bulkhead(both) and not page.get("viewport_bbox") else levels_of(page)
+
+
 def facts(plans: Sequence[Tuple[str, Dict[str, Any]]], unread: Sequence[Dict[str, Any]], pages: Sequence[Dict[str, Any]],
           open_page: Callable[[Dict[str, Any]], Any], rows: Sequence[Dict[str, Any]], health: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """`plans`: (sheet, page) of every plan whose doors and windows were read; `unread`: the architectural plans that were not."""
-    from lib import plan_drawn_alike, plan_elevation_marks, plan_scale
+    """`plans`: (sheet, page) of every plan whose doors and windows were read; `unread`: the plans the pairing refused, beside every other page
+    of the set that may be one (lib.plan_unread_sheets)."""
+    from lib import plan_drawn_alike, plan_elevation_marks, plan_scale, plan_unread_sheets
     from lib import plan_title_block as ptb
     from lib.plan_schedule_exact import levels_in, levels_of
     if not plans:
@@ -76,15 +88,15 @@ def facts(plans: Sequence[Tuple[str, Dict[str, Any]]], unread: Sequence[Dict[str
     sheets = []
     for sheet, page in plans:
         pg = open_page(page)
-        sheets.append({"sheet": sheet, "ppi": plan_scale.proven_ppi(plan_scale.read_sheet(pg)), "drawings": pg.drawings,
+        sheets.append({"sheet": sheet, "ppi": plan_scale.proven_ppi(plan_scale.read_sheet(pg)), "drawings": pg.drawings, "legends": plan_drawn_alike.legends_of(pg),
                        "tags": plan_elevation_marks._plan_marks(sheet, page, open_page, rows, health)})
     drawn: Dict[str, Dict[str, List[Any]]] = defaultdict(dict)
     for (sheet, kind, mark), got in plan_drawn_alike.alike(sheets).items():
         drawn[sheet][f"{kind} {mark}"] = got["left"][:12]
     named = {lv for p in pages for lv in floors_named(p.get("sheet_title"), levels_in)}
-    return {"sheets": [{"sheet": s, "levels": levels_of(p), "title": bool(levels_of(p)) and title_proven(p, alone),
+    return {"sheets": [{"sheet": s, "levels": _shown(p), "title": bool(levels_of(p)) and title_proven(p, alone),
                         "part": bool(_PART.search(str(p.get("sheet_title") or ""))), "drawn": drawn.get(s, {})} for s, p in plans],
-            "unread": [[str(p.get("sheet_number") or p.get("file_name") or "a plan"), levels_of(p)] for p in unread], "levels": sorted(named)}
+            "unread": [list(u) for u in plan_unread_sheets.unread(pages, [p for _s, p in plans], unread)], "levels": sorted(named)}
 
 
 def put(health: Sequence[Dict[str, Any]], got: Optional[Dict[str, Any]], check: str) -> None:
@@ -94,6 +106,11 @@ def put(health: Sequence[Dict[str, Any]], got: Optional[Dict[str, Any]], check: 
 
 
 # ── what the rows say of it ────────────────────────────────────────────────
+
+def _sheet_said(sheet: str) -> str:
+    from lib.plan_unread_sheets import said as name
+    return name(sheet)
+
 
 def _is(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
@@ -118,6 +135,14 @@ class _Plans:
         s, item = self.sheets.get(sheet), self.items.get(sheet)
         if s is None or item is None or not family or family not in (item.get("reconciled_families") or []) or self.read.closed(sheet, mark):
             return f"the app could not check every tag on sheet {sheet}"
+        return self.gap(sheet, kind, mark) or self.drawn(sheet, kind, mark)
+
+    def gap(self, sheet: str, kind: str, mark: str) -> str:
+        """What the app KNOWS to be missing from this sheet's count: it holds whatever another drawing shows (ruling 2026-12-31). That the app
+        could not look for a door drawn with no tag is no such thing."""
+        s = self.sheets.get(sheet)
+        if s is None:
+            return NOT_CHECKED
         if not s["title"]:
             return f"the title of sheet {sheet} is not proven, so its floor is not certain"
         if s["part"]:
@@ -127,29 +152,49 @@ class _Plans:
                 return f"sheet {other} does not name its floor and may show this one too"
         for other, levels in self.read.unread:
             if not levels or set(map(str, levels)) & set(map(str, s["levels"])):
-                return f"sheet {other} may show this floor too and was not read"
-        return self.drawn(sheet, kind, mark)
+                return f"{_sheet_said(other)} may show this floor too and was not read"
+        return self.drawn(sheet, kind, mark, True)
 
-    def drawn(self, sheet: str, kind: str, mark: str) -> str:
+    def drawn(self, sheet: str, kind: str, mark: str, known: bool = False) -> str:
+        """the drawings of this type that have no tag; `known`: not where the app could not look for them"""
         left = self.sheets[sheet]["drawn"].get(f"{kind} {mark}")
         if left:
             return f"{len(left)} {_is(len(left), kind, kind + 's')} drawn like {_is(len(left), 'this one', 'these')} on sheet {sheet} {_is(len(left), 'has', 'have')} no tag"
-        if left is None and not (kind == "door" and sheet in self.doors_clear):
+        if left is None and not known and not (kind == "door" and sheet in self.doors_clear):
             return f"the app could not check sheet {sheet} for {kind}s drawn with no tag"
         return ""
 
-    def of_building(self, sheets: Sequence[str], kind: str, mark: str) -> str:
+    def of_building(self, sheets: Sequence[str], kind: str, mark: str, known: bool = False) -> str:
         """What the building's number wants beside its floors'."""
         for sheet, s in self.sheets.items():
-            if sheet not in sheets and (why := self.drawn(sheet, kind, mark)):    # (a floor with none of its tags is one with none of them drawn)
+            if sheet not in sheets and (why := self.drawn(sheet, kind, mark, known)):    # (a floor with none of its tags is one with none of them drawn)
                 return why
         if self.read.unread:
-            return f"sheet {self.read.unread[0][0]} may show more floors and was not read"
+            return f"{_sheet_said(self.read.unread[0][0])} may show more floors and was not read"
         lost = self.levels - {str(v) for s in self.sheets.values() for v in s["levels"]}
         if lost:
             from lib.plan_elevation_marks import floors_said
             return f"no plan of {floors_said(sorted(lost))} was read for its {kind}s"
         return ""
+
+
+def _glyphs(records: Sequence[Dict[str, Any]], track: str) -> List[Dict[str, Any]]:
+    from lib import plan_schedule_exact as pse
+    return [r for r in records if r.get("record_type", "glyph") == "glyph" and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
+            and r.get("label") and r.get("glyph_status") == "resolved" and pse._track(r["payload"]) == track]
+
+
+def plans_of(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlisted: str) -> Dict[str, _Plans]:
+    """{drawing set: its plans as they stand now} of every set whose plans were proven"""
+    from lib import plan_schedule_exact as pse
+    from lib.plan_unread_sheets import floors, something_else
+    out = {}
+    for track, got in {pse._track(h): h[FACTS] for h in records if h.get("record_type") == "set_health" and h.get(FACTS)}.items():
+        s = out[track] = _Plans(got, _glyphs(records, track), [h for h in records if h.get("record_type") == "set_health" and pse._track(h) == track], check, refused, unlisted)
+        s.read.unread += [(str(r.get("sheet_number")), floors(r)) for r in records if isinstance(r.get("payload"), dict)
+                          and r["payload"].get("refusal") and r["payload"].get("role") in ("opening", "architectural") and pse._track(r["payload"]) == track
+                          and str(r.get("sheet_number")) not in s.sheets and not something_else(r)]      # (one refused for its air drawing still had its doors read)
+    return out
 
 
 def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlisted: str) -> List[Dict[str, Any]]:
@@ -158,18 +203,13 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
     from lib import plan_elevation_marks as pem
     from lib import plan_schedule_exact as pse
     from lib.plan_spot_questions import noun
-    facts_of = {pse._track(h): h[FACTS] for h in records if h.get("record_type") == "set_health" and h.get(FACTS)}
-    if not facts_of or any(h.get("record_type") == "set_health" and h.get("kind") == pse._CHANGED for h in records):
+    plans = plans_of(records, check=check, refused=refused, unlisted=unlisted)
+    if not plans or any(h.get("record_type") == "set_health" and h.get("kind") == pse._CHANGED for h in records):
         return list(records)
     change: Dict[int, Dict[str, Any]] = {}
-    for track, got in facts_of.items():
+    for track, s in plans.items():
         health = [h for h in records if h.get("record_type") == "set_health" and pse._track(h) == track]
-        rows = [r for r in records if r.get("record_type", "glyph") == "glyph" and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
-                and r.get("label") and r.get("glyph_status") == "resolved" and pse._track(r["payload"]) == track]
-        s = _Plans(got, rows, health, check, refused, unlisted)
-        s.read.unread += [(str(r.get("sheet_number")), pse.levels_in(r.get("sheet_title"))) for r in records if isinstance(r.get("payload"), dict)
-                          and r["payload"].get("refusal") and r["payload"].get("role") in ("opening", "architectural") and pse._track(r["payload"]) == track
-                          and str(r.get("sheet_number")) not in s.sheets]        # (one refused for its air drawing still had its doors read)
+        rows = _glyphs(records, track)
         by: Dict[Tuple[str, str], Dict[str, List[Tuple[Dict[str, Any], Dict[str, Any], str]]]] = defaultdict(lambda: defaultdict(list))
         for r in rows:
             by[("", str(r["label"]))][str(r.get("sheet_number"))].append((r, r["payload"], str(r["payload"].get("family") or "")))
@@ -189,6 +229,8 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
                     why[sheet] = ""
                 elif any(p.get(pem.DIFFERS) for p in px):
                     why[sheet] = "-"
+                elif why_not(px, False):                    # (the elevations show the same, and the plans want something else: lib.plan_elevation_marks)
+                    why[sheet] = why_not(px, False)
                 elif what == unlisted:
                     why[sheet] = NOT_LISTED
                 elif what == _TAGS and its[0][1].get("class") == "mark":    # (counted by its own tag only where no schedule of its kind was read)
@@ -201,7 +243,7 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
                     why[sheet] = NO_TAGS
                 else:
                     why[sheet] = s.of_floor(sheet, kind, mark, family)
-            every = next((w for w in sorted(why.values(), key=lambda w: w == "-") if w), "") or s.of_building(list(sheets), kind, mark)
+            every = why_not([p for its in sheets.values() for _r, p, _f in its], True) or next((w for w in sorted(why.values(), key=lambda w: w == "-") if w), "") or s.of_building(list(sheets), kind, mark)
             for sheet, its in sheets.items():
                 for r, px, _f in its:
                     new: Dict[str, Any] = {}
@@ -226,5 +268,5 @@ def why_not(px: Sequence[Dict[str, Any]], whole: bool) -> str:
 
 
 #: ... and the reason in a line's check
-REASON = re.compile(r"at least this many: ((?:the app could not check (?:every tag on )?sheet |the title of sheet |sheet \S+ (?:shows a part|may show |does not name )|no plan of |"
-                    r"\d+ (?:doors?|windows?) drawn like |these doors have no tag|no schedule lists this mark|no (?:door|window) schedule was read)[^;]*)")
+REASON = re.compile(r"at least this many: ((?:the app could not check (?:every tag on )?sheet |the title of sheet |sheet \S+ (?:shows a part|may show |does not name )|page \S+ of .+? may show |no plan of |"
+                    r"\d+ (?:doors?|windows?) drawn like |these doors have no tag|the app did not check the plans |no schedule lists this mark|no (?:door|window) schedule was read)[^;]*)")

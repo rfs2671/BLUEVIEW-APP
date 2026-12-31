@@ -33,10 +33,11 @@ def floor(title=FIRST, at=AT, bare=(), blank=(), layers=True):
     return s
 
 
-def read(*sheets, unread=(), titles=None, more=(), scale=1.5, change=None, listed=("D3",)):
-    """the takeoff of the plans, with what the pass proves of them; `titles`: {sheet: its title_read}; `more`: other pages of the set"""
+def read(*sheets, unread=(), titles=None, more=(), scale=1.5, change=None, listed=("D3",), as_read=None):
+    """the takeoff of the plans, with what the pass proves of them; `titles`: {sheet: its title_read}; `more`: other pages of the set;
+    `as_read`: {sheet: what the pairing made of it}"""
     w = World(sheets or [floor(), floor(SECOND)], [schedule("DOOR", list(listed))])
-    pages = [dict(p, title_read=(titles or {}).get(p["sheet_number"], SETTLED)) for p in w.pages()]
+    pages = [dict(p, title_read=(titles or {}).get(p["sheet_number"], SETTLED), **(as_read or {}).get(p["sheet_number"], {})) for p in w.pages()]
     from lib.plan_page import open_page
     opened = {p["page_id"]: open_page(w.path, p["page_number"]) for p in pages}
     with patch.object(plan_scale, "proven_ppi", lambda *_a, **_k: scale):
@@ -84,6 +85,28 @@ def test_one_door_without_its_tag():
     w = read(floor(bare=[(960, 330)], layers=False), floor(SECOND, layers=False))
     assert reason(line(w)) == "1 door drawn like this one on sheet A-101.00 has no tag"
     assert stands(line(w, "2ND")) and reason(line(w, "")) == reason(line(w))          # (the building takes the weakest of its floors)
+
+
+@pytest.mark.parametrize("text,listed,at_a_door,may_be", [
+    ("O3", ("D3",), True, True), ("Q3", ("D3",), True, True), ("V12", ("W12", "Y12"), True, True),
+    ("D8", ("D3",), True, False),                       # (another number is another type)
+    ("A3", ("D3",), True, False),                       # (no letter anybody takes for a D)
+    ("O3", ("D3", "O1"), True, False),                  # (the schedule has marks of that letter: a type of its own that it leaves out)
+    ("O3", ("D3",), False, False),                      # (an outline with no door at it)
+])
+def test_an_unlisted_tag_whose_letter_looks_like_a_listed_ones(text, listed, at_a_door, may_be):
+    """"O3" at a door, and no O3 in the schedule: it may be a D3 written or read wrong"""
+    s, mark = Sheet(FIRST), listed[0]
+    for x, y in AT:
+        s.real(mark, x, y)
+    if at_a_door:
+        s.door("A-DOOR", 974, 350)
+    s.outline("hex", "A-DOOR-IDEN", 960, 330)
+    s.text("A-DOOR-IDEN", text, 960, 330)
+    w = read(s, listed=listed)
+    got = next(ln for ln in w.takeoff.lines if ln.tag.endswith(mark) and ln.scope == "Building")
+    assert got.qty == 9 and got.minimum is may_be, got
+    assert not may_be or f"{text} is printed on the plan and is not in the schedule: it may be a {mark}" in got.check, got.check
 
 
 def test_one_tag_hidden():
@@ -170,6 +193,14 @@ def test_an_unread_plan_of_another_floor_holds_the_building_only():
 def test_a_floor_of_the_set_with_no_plan_holds_the_building_only():
     w = read(more=[{"sheet_number": "P-103.00", "sheet_title": "3RD FLOOR PLUMBING PLAN", "title_read": SETTLED}])
     assert stands(line(w)) and stands(line(w, "2ND")) and reason(line(w, "")) == "no plan of 3rd floor was read for its doors"
+
+
+@pytest.mark.parametrize("how,why", [
+    ({}, ""),                                                                       # (one drawing of both: lib.plan_sheet_roles.one_roof_drawing)
+    ({"viewport_bbox": [0, 0, 500, 500]}, "no plan of bulkhead was read for its doors")])  # (two drawings, and only the roof's was read)
+def test_a_plan_of_the_roof_and_its_bulkhead_is_the_plan_of_both(how, why):
+    w = read(floor(), floor("ROOF/BULKHEAD FLOOR PLAN"), as_read={"A-102.00": dict(how, sheet_reading={"levels": ["bulkhead", "roof"], "level": "roof"})})
+    assert stands(line(w, "")) if not why else reason(line(w, "")) == why
 
 
 @pytest.mark.parametrize("title,floors", [("PLUMBING - UNDERGROUND PLAN", []), ("CELLAR FLOOR SANITARY PLAN - UNDERGROUND", ["cellar"]), ("BULKHEAD FRAMING PLAN", []),
@@ -333,6 +364,69 @@ def test_the_chat_says_it_too_and_an_answer_with_the_line_passes():
     assert ok, bad
 
 
+def _states(rows, state):
+    """the same rows as mark_open leaves them in one of the three states"""
+    for r in rows:
+        if r.get("label"):
+            r["payload"].update({"open": True, "open_any": True} if state == "at least" else {P.PLANS: True, P.PLANS_ANY: True} if state == "on the plans" else {})
+    return rows
+
+
+@pytest.mark.parametrize("state", ["exact", "on the plans", "at least"])
+def test_every_number_of_an_apartment_says_what_its_floor_says(state):
+    from tests import test_a_door_is_counted_by_its_tag as W
+    from lib import plan_search as S
+    book = S.opening_books(W._world(_states(W._second_floor("filed"), state), tracks=("filed",))).tracks["filed"]
+    items = [text for fam in book.families.values() for key, text in S._opening_items(book, fam)]
+    assert len(items) == 12                                                                  # (doors and windows: four apartments, the floor, the building)
+    for text in items:
+        figures = re.sub(r"\[[^\]]*\]|^[^:]*: |type \w|\bW\d", "", text)
+        assert len(re.findall(r"at least \d+", figures)) == (len(re.findall(r"\d+", figures)) if state == "at least" else 0), text
+        assert text.count(P.WORDS) == (1 if state == "on the plans" else 0), text
+
+
+@pytest.mark.parametrize("floor_open", [False, True])
+def test_an_answer_about_an_apartment_is_held_to_its_own_floor(floor_open):
+    """the building's number is "at least" for a door of another floor: the apartment's own number stands, and may be said without it"""
+    from tests import test_a_door_is_counted_by_its_tag as W
+    from lib import plan_search as S
+    rows = W._second_floor("filed") + W._first_floor("filed")
+    for r in rows:
+        r["payload"].update({"open_any": True, "open": floor_open == (r["sheet_number"] == "A-101.00")})
+    recs = W._world(rows, tracks=("filed",))
+    ok = lambda text: S.answer_is_grounded(text, recs, intent="count")[0]
+    assert ok("2C has 3 type F doors.") is ok("The second floor has 10 type F doors.") is not floor_open
+    assert ok("2C has at least 3 type F doors.") and ok("There are at least 10 type F doors in the building.")
+    assert not ok("There are 10 type F doors in the building.")
+
+
+@pytest.mark.parametrize("state", ["exact", "on the plans", "at least"])
+def test_the_numbers_of_a_set_that_is_not_decided_say_it_too(state):
+    """each reading's number, and the one every reading gives"""
+    from tests import test_the_system_never_picks_a_set as W
+    from lib import plan_search as S
+    text = S.render_opening_evidence(W._world(_states(W._filed() + W._a1x(), state)))
+    said = [ln for ln in text.split("\n") if "Whole building" in ln]
+    least = "at least " if state == "at least" else ""
+    assert len(said) == 2 and f"type C {least}1 (the same in every reading)" in said[0] + said[1]
+    assert f"type F: {least}10 without the A.1.x plans; {least}20 including the A.1.x plans" in said[0] + said[1]
+    assert all((P.WORDS in ln) is (state == "on the plans") for ln in said)
+
+
+def test_a_question_about_the_set_gives_its_numbers_as_the_takeoff_does():
+    """the WhatsApp text of it, and the findings that count the doors of a mark themselves"""
+    from lib import plan_schedule_conflicts as conflicts
+    from lib import plan_set_questions as asks
+    for floors, least, on in (((), False, True), ([(960, 330)], True, False)):
+        w = read(floor(blank=floors), floor(SECOND))
+        rows = [dict(r, payload=dict(r["payload"], **({asks.ROW_KEY: "q"} if r["sheet_number"] == "A-102.00" else {}))) for r in w.rows]
+        one, = [f for f in asks.figures(rows, "q", "filed", w.health) if f["tag"] == "D3"]
+        assert (one["without"], one["with"], bool(one.get("least")), bool(one.get("on_plans"))) == (9, 18, least, on)
+        said, = asks.change_lines({"figures": [one], "pages": [{}, {}]})
+        assert said == ("type D3 doors: ".replace("type D3", asks.type_name("D3")) + ("at least 9 without them, at least 18 with them" if least else "9 without them, 18 with them (counted on the plans)"))
+        assert ("D3" in conflicts.counts_of(w.rows, w.health).least) is least
+
+
 # ── the drawing of a type, learned from its tags ───────────────────────────
 
 def _leaf(x, y, long_=54, thick=3):
@@ -372,11 +466,29 @@ def test_a_folding_door_has_two_leaves_a_tag():
 
 
 def test_the_legend_every_sheet_repeats_beside_the_plan_is_no_door():
+    """it is one by its printed title, not by being on every sheet: a door left without its tag on every floor is, too"""
     far = (100, 1400)
     tags = [("D3", x + 10, y) for x, y in ROW]
-    both = DA.alike([_plan(s, tags, ROW + [far]) for s in "AB"])
+    legend = [(80.0, 1350.0, 400.0, 1750.0)]
+    both = DA.alike([dict(_plan(s, tags, ROW + [far]), legends=legend) for s in "AB"])
     assert both[("A", "door", "D3")]["left"] == []
+    assert ("A", "door", "D3") not in DA.alike([_plan(s, tags, ROW + [far]) for s in "AB"])
+    assert ("A", "door", "D3") not in DA.alike([dict(_plan(s, tags, ROW + [far]), legends=legend if s == "B" else []) for s in "AB"])
     assert ("A", "door", "D3") not in DA.alike([_plan("A", tags, ROW + [far]), _plan("B", tags, ROW)])
+
+
+@pytest.mark.parametrize("text, one", [("DOOR LEGEND", True), ("LEGEND:", True), ("SYMBOLS & LEGENDS", True), ("SEE LEGEND", False), ("AS PER WALL LEGEND ON SHEET A-102", False), ("NOTES", False)])
+def test_which_words_are_a_legends_title(text, one):
+    class Page:
+        directed_word_boxes = [(t, 100.0 + 60 * i, 1300.0, 150.0 + 60 * i, 1310.0, "ltr") for i, t in enumerate(text.split())]
+    assert bool(DA.legends_of(Page)) is one and all(x0 <= 100 <= x1 and y0 <= 1400 <= y1 for x0, y0, x1, y1 in DA.legends_of(Page))
+
+
+@pytest.mark.parametrize("layers", [True, False])
+@pytest.mark.parametrize("at", [(1000, 330), (850, 330)])
+def test_the_same_door_without_its_tag_on_every_floor_is_no_legend(layers, at):
+    w = read(floor(bare=[at], layers=layers), floor(SECOND, bare=[at], layers=layers))
+    assert all(line(w, lv).minimum and P.WORDS not in line(w, lv).check for lv in ("1ST", "2ND", ""))
 
 
 def test_two_sets_with_one_number_are_not_said_to_differ():

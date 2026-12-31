@@ -3878,6 +3878,8 @@ def _bare_figure_of_an_open_count(clause: str, book: GlyphBook) -> bool:
         return False
     subjects = _clause_subjects(clause, book) or []
     keys, _unknown = _clause_floors(clause, book)
+    units, unknown = _clause_units(clause, book)            # (an apartment's own number is as sure as its floors')
+    keys = keys | {k for u in units for k in _apartment_floors(book, u) or [units[u]]} if not unknown else set()
     return any(_open([r for r in fam.rows if not keys or _row_floor(r) in keys], tags,
                      "open" if keys else "open_any") for fam, tags in subjects)
 
@@ -3930,6 +3932,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
         fl = _apartment_floors(book, u) or []
         if len(fl) > 1:
             text += f" (the whole apartment, {' + '.join(_floor_label(book, k) for k in fl)})"
+        text += _person_text([r for r in on if r.get("unit") == u]) + _on_plans(on, shown, False)
         if held:
             text += f"; {', '.join(_type_name(t) for t in held)}: no per-apartment figure (a tag of that type on the floor was not placed)"
         out.append((f"unit {u}", text))
@@ -3983,18 +3986,20 @@ def _undecided_building(book: GlyphBook, fam: GlyphFamily) -> str:
     unread = sorted({q for r in book.refused for q in [_question_of(r)] if q})
     known = [q for q in sorted(book.questions) if q not in unread]
     shown = [b for b in rs if not (b.reading & set(unread))]
-    agree, differ = [], []
+    agree, differ, named = [], [], []
     for t in fam.tags:
         got = [(b.reading, _reading_count(b, b.families[fam.name], [t])) for b in shown]
         vals = {v for _r, v in got}
         if len(vals) == 1 and not unread:
             v = next(iter(vals))
             if v:
-                agree.append(f"{_type_name(t)} {v}")
+                agree.append(f"{_type_name(t)} {_said(v, fam.rows, [t], 'open_any')}")
+                named.append((t, v))
             continue
         if len(vals) == 1 and next(iter(vals)) == 0:
             continue                    # none in any reading that can be counted
-        parts = [f"{'not known' if v is None else v} {_reading_name(book, r, known + unread)}"
+        named.append((t, 1))
+        parts = [f"{'not known' if v is None else _said(v, fam.rows, [t], 'open_any')} {_reading_name(book, r, known + unread)}"
                  for r, v in got]
         parts += [f"not known including {book.questions[q]} (not read)" for q in unread]
         differ.append(f"{_type_name(t)}: " + "; ".join(parts))
@@ -4003,7 +4008,7 @@ def _undecided_building(book: GlyphBook, fam: GlyphFamily) -> str:
     if differ:
         text += (". THE SET IS NOT DECIDED (a drawing-set question is open): "
                  + " | ".join(differ))
-    return text
+    return text + _on_plans(fam.rows, named, True)
 
 
 def render_set_questions(records: Sequence[Dict[str, Any]], books: GlyphBooks) -> List[str]:

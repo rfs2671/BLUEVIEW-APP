@@ -19,6 +19,7 @@ Pure: pages and places in, places out."""
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -38,13 +39,17 @@ SEEN = 4
 FEW = 0.5
 #: a type is drawn with a piece too when this part of its tags stand at one
 MOST = 0.8
-#: what is drawn outside the tags' own part of the sheet by more than this, and in the same place of another sheet, is no part of the plan
-#: (the set's legend), feet
+#: what is drawn outside the tags' own part of the sheet by more than this (feet), in the same place of another sheet and under a printed
+#: LEGEND title, is the set's legend and no part of the plan. Without that title it may be a door left without its tag on every floor
 ROUND_PLAN_FT = 12.0
 #: lines as far apart as this, side by side, are of one frame, and closed outlines of one leaf (inches)
 ONE_FRAME_IN, ONE_LEAF_IN = 18.0, 3.0
 #: pieces of one door or window stand within this of each other (inches)
 ONE_PLACE_IN = 40.0
+
+#: a legend's own title, and how far to its sides and below it (points) what it explains is drawn
+_LEGEND, _LEGEND_SIDE, _LEGEND_DOWN = re.compile(r"(?:[A-Z&/,\- ]{0,30}\b)?LEGENDS?\b[ :.]*(?:\([^)]*\))?"), (40.0, 250.0), 420.0
+_ELSEWHERE = re.compile(r"\b(?:SEE|REFER|PER|FOR|FROM|ON|IN|SHEET|DWG)\b")
 
 Piece = Tuple[float, float, float, float]                    # its middle (x, y), its length in inches, its direction
 
@@ -75,6 +80,17 @@ def _slab(points: Sequence[Sequence[float]]) -> Optional[Tuple[float, float, flo
         return None
     _area, mid, long_, thick, u = best
     return float(mid[0]), float(mid[1]), float(long_), float(thick), math.atan2(u[1], u[0]) % math.pi
+
+
+def legends_of(page: Any) -> List[Tuple[float, float, float, float]]:
+    """the part of a sheet under each printed LEGEND title"""
+    from lib.plan_scale import text_lines
+    out = []
+    for ln in text_lines(page.directed_word_boxes):
+        said, b = " ".join(str(ln["text"]).upper().split()), ln["bbox"]
+        if _LEGEND.fullmatch(said) and not _ELSEWHERE.search(said):
+            out.append((b[0] - _LEGEND_SIDE[0], b[1], max(b[2], b[0] + _LEGEND_SIDE[1]), b[3] + _LEGEND_DOWN))
+    return out
 
 
 def pieces(drawings: Iterable[Dict[str, Any]], ppi: float) -> Dict[Tuple[Any, ...], List[Piece]]:
@@ -157,6 +173,9 @@ class _Plan:
         x0, y0, x1, y1 = s["plan"]
         pad = ROUND_PLAN_FT * 12 * s["ppi"]
         self.inside = (self.ps[:, 0] >= x0 - pad) & (self.ps[:, 0] <= x1 + pad) & (self.ps[:, 1] >= y0 - pad) & (self.ps[:, 1] <= y1 + pad)
+        self.legend = np.zeros(len(self.ps), bool)
+        for a, b, c, d in s.get("legends") or ():
+            self.legend |= (self.ps[:, 0] >= a) & (self.ps[:, 0] <= c) & (self.ps[:, 1] >= b) & (self.ps[:, 1] <= d)
 
     def lengths(self, mark: str) -> List[float]:
         """the lengths there is a piece of at every tag of the mark"""
@@ -307,9 +326,11 @@ def _left(plans: Sequence[Tuple[str, _Plan]], marks: Sequence[str], length: floa
         used = {int(over[j]) for j in _matched(p.far[np.ix_(two, over)]).values()}
         # (one opening with two tags, a door's and a window's: were one of them not read, the other would still stand there)
         shared = len(got) < len(far) or len(used) < len(two)
-        left = [int(j) for j in at if j not in have and j not in used and (p.inside[j] or not any(q is not p and q.has_at(p.ps[j]) for _s, q in plans))]
+        left = [int(j) for j in at if j not in have and j not in used]
+        again = {j for j in left if not p.inside[j] and any(q is not p and q.has_at(p.ps[j]) for _s, q in plans)}
+        left = [j for j in left if j not in again]
         tagged = {j for j in left if any(near[j] for _w, _j, near in p.nearest())}
-        out.append((sheet, [p.ps[j, :2].tolist() for j in left if j not in tagged], shared or bool(tagged), sorted({p.tags[i]["mark"] for i in mine})))
+        out.append((sheet, [p.ps[j, :2].tolist() for j in left if j not in tagged], shared or bool(tagged) or not all(p.legend[j] for j in again), sorted({p.tags[i]["mark"] for i in mine})))
         unsaid += len(left)
     return out if unsaid <= FEW * tags else []
 

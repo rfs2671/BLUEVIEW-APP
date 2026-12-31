@@ -76,6 +76,38 @@ class TheFloorOfThePage(G._Route):
         mine = {str(p["_id"]) for p in G.FILED} - {str(p["_id"]) for p in G.OWNER}
         self.assertTrue(mine and {(seen.get("notes") or {}).get(i) for i in mine} == {note}, seen)
 
+    def test_the_pass_knows_a_page_as_well_as_the_file_list_does(self):
+        """Which sheets were not read is asked of each page's own words, kind and number (lib.plan_unread_sheets). The pass hands its readers a page
+        without them: the title sheet of a set then "may show more floors", and a mechanical number nobody is sure of counted as proof."""
+        from lib import plan_unread_sheets as U
+        letter = {"sheet_number": None, "sheet_title": "RE: 12 MAIN STREET", "sheet_type": "notes", "raw_text": "Dear Sir, we write to you about the building. " * 4}
+        unsure = {"sheet_number": "M-103", "sheet_title": None, "title_read": None, "sheet_number_sure": False, "raw_text": "x"}
+        rows = [dict(p, **(letter if i == 0 else unsure if i == 1 else {})) for i, p in enumerate(G.FILED)]
+        seen = {}
+
+        def read(by_track, open_page, **_k):
+            seen.update({str(p["page_id"]): p for t, ps in by_track if t == "filed" for p in ps})
+            return {"sleeves": [], "sheets": [], "redraw": [], "scales": {}}
+
+        async def pages(pid):
+            return [("filed", rows)], {f: {"r2_key": f"k/{f}"} for f in ("mech", "ar", "own", "plumb")}
+
+        async def go():
+            await server.run_plan_glyph_pass(G.PID, current_user=G.ADMIN)
+            for _ in range(1000):
+                if G.PID not in server._GLYPH_PASS_RUNNING:
+                    break
+                await asyncio.sleep(0.01)
+        with ExitStack() as st:
+            self._server_pass(st)
+            st.enter_context(patch.object(server, "_glyph_pages", pages))
+            st.enter_context(patch.object(SL, "read_sleeve_sheets", read))
+            st.enter_context(patch.object(C, "structure_pass", lambda *a, **k: {"rows": [], "by_track": {}, "clash_input": []}))
+            asyncio.run(go())
+        got = [U.something_else(seen[str(p["_id"])]) for p in rows[:2]]
+        self.assertEqual(got, [True, False])
+        self.assertEqual(got, [U.something_else(p) for p in rows[:2]])
+
     def test_the_file_list_is_asked_for_the_floor(self):
         asked = {}
 

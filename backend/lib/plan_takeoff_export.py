@@ -2113,7 +2113,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
                 numbered = any(r.numbers for r in trs)
                 head(ws, ["Item", "How many", "Unit", _W.LABELS["howWeKnow"]] + (["How many of each size", "Door numbers"] if numbered else []))
             for r in trs:
-                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), f"{r.how_exact}, see the yellow line below" if (r.caveat and r.checked) else r.checked_text]
+                ws.append([r.what, r.qty, _pl.shown_unit(r.unit), f"{r.how_exact.rstrip('.')}, see the yellow line below" if (r.caveat and r.checked) else r.checked_text]
                           + ([r.sizes, r.numbers] if numbered else []))
                 if not r.checked:
                     ws.cell(row=ws.max_row, column=4).font = Font(bold=True, color="8A1C1C")

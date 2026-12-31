@@ -340,7 +340,10 @@ def counts_of(rows: Iterable[Dict[str, Any]], health: Iterable[Dict[str, Any]] =
     the doors drawn on each sheet as the takeoff's numbers are (`health`: the pass's items, with the ledgers)."""
     from lib import plan_door_ledger as pdl
     from lib import plan_search as S
-    rows, least = pdl.held_rows(list(rows), list(health))
+    from lib import plan_sheet_check as sc
+    rows, health = list(rows), list(health)
+    open_ = sc.how_sure(rows, health)[0] if health else set()
+    rows, least = pdl.held_rows(rows, health)
     out: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for r in rows:
         tag = r.get("label")
@@ -351,7 +354,7 @@ def counts_of(rows: Iterable[Dict[str, Any]], health: Iterable[Dict[str, Any]] =
             if lv:
                 out[str(tag)][str(lv)] += 1
     got = Counts({t: dict(v) for t, v in out.items()})
-    got.least = frozenset(mark for _track, mark in least)
+    got.least = frozenset(mark for _track, mark in least | open_)
     return got
 
 

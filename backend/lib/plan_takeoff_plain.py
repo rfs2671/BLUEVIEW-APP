@@ -163,7 +163,7 @@ class Item(NamedTuple):
         if self.minimum:
             return _W.not_finished(self.minimum_why or AT_LEAST_WHY)
         if self.checked:
-            return f"{self.how_exact} - {self.caveat}" if self.caveat else self.how_exact
+            return f"{self.how_exact.rstrip('.')} - {self.caveat}" if self.caveat else self.how_exact
         return _W.not_finished(self.why)
 
 
@@ -1621,6 +1621,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             cav = "; ".join(x for x in [cav] + yes if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
             cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
+        # EACH FLOOR'S OWN NUMBER: it is "at least" where its line is, and may stand where the building's does not
+        its = {f: [ln for ln in lns if ln.scope == "Floor" and floor_key(ln.level) == f] for f in floors}
+        low = tuple(f for f, ls in its.items() if any(getattr(ln, "minimum", False) for ln in ls))
+        if trade == "Doors & windows":
+            stands = tuple((f, _exact_why(ls) if len(ls) == 1 else "") for f, ls in its.items() if ls and f not in low)
+            more.update({"stands_on": stands} if stands else {})
         if rl:
             # A TOTAL OVER A REFUSED PART IS A PARTIAL SUM: no number, and the floors named
             gone = sorted({k for r in rl for k in (floor_keys(r.level) if r.scope == "Floor" else [])}, key=_floor_order)
@@ -1632,7 +1638,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 parts = list(dict.fromkeys(short_reason(trade, r.reason, r.level) for r in rl))
             rows.append(Item(sk, tname, name, None, _unit(unit), False, f"{NOT_COUNTED} - " + "; ".join(parts),
                              tuple((f, _r(v)) for f, v in floors.items() if f not in gone), caveat=cav,
-                             not_counted=tuple(gone)))
+                             not_counted=tuple(gone), least_floors=tuple(f for f in low if f not in gone), stands_on=more.get("stands_on", ()),
+                             minimum_why=_at_least_why([ln for f in low for ln in its[f]]) if low else ""))
             continue
         if building and floors and not any(floors.values()):
             floors = OrderedDict()      # only the floors a person found none on are said by floor: the caveat says so, the building has the number
@@ -1645,12 +1652,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
             short = tuple(f for f in floors if any(floor_key(ln.level) == f and _PRINTED_TOO.search(str(getattr(ln, "check", "") or "")) for ln in lns
                                                    if getattr(ln, "minimum", False) and ln.scope == "Floor"))
-            if trade == "Doors & windows" and not short:       # (each floor's own number: it may stand where the building's does not)
-                its = {f: [ln for ln in lns if ln.scope == "Floor" and floor_key(ln.level) == f] for f in floors}
-                stands = tuple((f, _exact_why(ls) if len(ls) == 1 else "") for f, ls in its.items() if ls and not any(ln.minimum for ln in ls))
-                more.update({"stands_on": stands} if stands else {}, **({"least_floors": tuple(f for f in floors if f not in dict(stands))} if mn and stands and len(stands) < len(floors) else {}))
-            if short:
-                more["least_floors"] = short
+            if low or short:
+                more["least_floors"] = tuple(f for f in floors if f in low or f in short)
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
                              tuple((f, _r(v)) for f, v in floors.items() if f not in none), minimum=mn, caveat=cav, not_counted=none,
                              minimum_why=_at_least_why(lns) if mn else "", **by, **more))
@@ -2351,9 +2354,11 @@ def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
             return NOT_COUNTED_CELL
         if f in r.unfinished:
             return f"at least {_fmt(d[f])}" if d.get(f) else NOT_FINISHED_CELL
-        return f"at least {_fmt(d[f])}" if f in r.least_floors and f in d else d.get(f)
+        return f"at least {_fmt(d[f])}" if f in d and (f in r.least_floors or nowhere and f not in stands) else d.get(f)
+    # (a building number that is "at least" for a reason no floor carries: no floor's own can be called whole either, but one that stands)
+    stands, nowhere = dict(r.stands_on), r.minimum and not (r.least_floors or r.unfinished or r.not_counted)
     whole = "none counted yet" if r.what.endswith(NONE_YET) else NOT_COUNTED_CELL if r.qty is None else \
-        f"at least {_fmt(r.qty)}" if r.unfinished else r.qty
+        f"at least {_fmt(r.qty)}" if r.unfinished or r.minimum else r.qty
     return [cell(f) for f in floors] + [whole]
 
 
@@ -2403,7 +2408,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
             def chk(r):
                 if not r.checked:
                     return f"<span class='no'>{e(r.checked_text)}</span>"
-                return f"<span class='warn'>{e(r.how_exact)}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.checked_text)}</span>"
+                return f"<span class='warn'>{e(r.how_exact.rstrip('.'))}, see note below</span>" if r.caveat else f"<span class='yes'>{e(r.checked_text)}</span>"
             if not trs:
                 out.append(f"<h3>{e(trade_heading(tname))}</h3>")
             elif len(trs) > 5 and not any(r.caveat or r.numbers or r.why.startswith(NOT_COUNTED) for r in trs):   # long lists go two side by side to keep the page short

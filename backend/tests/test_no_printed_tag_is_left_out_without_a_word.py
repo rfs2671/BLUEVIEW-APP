@@ -120,7 +120,7 @@ class ASheetThatIsNoWholeFloorsPlan(unittest.TestCase):
         more_sheet(s, "pg9", "M-109.00", "2ND FLOOR HVAC PLAN - PART B", TWO)
         row = next(r for r in PL.plain(s.takeoff()).rows if r.what.startswith("HP-1"))
         self.assertEqual((row.qty, row.minimum_why, row.least_floors), (6, "At least this many - " + why, ("2",)))
-        self.assertEqual(PL.floor_cells(row, ["1", "2"]), [3, "at least 3", 6])
+        self.assertEqual(PL.floor_cells(row, ["1", "2"]), [3, "at least 3", "at least 6"])
         _s, tk = self.one("1ST FLOOR HVAC PLAN - PART B", {"HP-1": 3, "HP-2": 1}, things=[*TWO, ("HP-7", 700, 600)])
         p = PL.plain(tk)
         self.assertIn("HP-1: sheet M-109.00 prints 2 more", str(p.to_check), "its others are in the numbers")

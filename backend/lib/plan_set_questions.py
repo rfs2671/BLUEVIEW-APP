@@ -179,9 +179,13 @@ def figures(rows: Sequence[Dict[str, Any]], qid: str, track: str, health: Sequen
     track differs between the two readings of `qid` - the tags read, with
     every OTHER open question's rows left out. "with" is None when a page of
     the question could not be read. `health`: the pass's items; the tags its ledgers do not prove are in no figure, and
-    a mark one of them holds is said to be "at least" so many ("least")."""
+    a mark one of them holds is said to be "at least" so many ("least"), as is one the takeoff says it of; "on_plans": the
+    plans alone give its number (lib.plan_sheet_check.how_sure)."""
     from lib import plan_door_ledger as pdl
+    from lib import plan_sheet_check as sc
+    open_, plans = sc.how_sure(rows, health) if health else (set(), set())
     rows, least = pdl.held_rows(rows, health)
+    least = least | open_
     mine = [r for r in rows if (r.get("payload") or {}).get("track") == track]
     unknown = any((r.get("payload") or {}).get(ROW_KEY) == qid and _is_refusal(r) for r in mine)
     base: Dict[Tuple[str, str], int] = {}
@@ -202,7 +206,7 @@ def figures(rows: Sequence[Dict[str, Any]], qid: str, track: str, health: Sequen
             continue
         out.append({"family": k[0], "tag": k[1], "without": base.get(k, 0),
                     "with": None if unknown else base.get(k, 0) + add.get(k, 0),
-                    **({"least": True} if (track, k[1]) in least else {})})
+                    **({"least": True} if (track, k[1]) in least else {"on_plans": True} if (track, k[1]) in plans else {})})
     return [f for f in out if f["with"] != f["without"]]
 
 
@@ -234,7 +238,7 @@ def change_lines(q: Dict[str, Any], limit: int = 0) -> List[str]:
         w = "not known (the page could not be read)" if f["with"] is None else str(f["with"])
         n = "at least " if f.get("least") else ""
         out.append(f"{type_name(f['tag'])} {_noun(f['family'], 2)}: {n}{f['without']} without {them}, "
-                   f"{n if f['with'] is not None else ''}{w} with {them}")
+                   f"{n if f['with'] is not None else ''}{w} with {them}" + (" (counted on the plans)" if f.get("on_plans") else ""))
     return out[:limit] if limit else out
 
 
