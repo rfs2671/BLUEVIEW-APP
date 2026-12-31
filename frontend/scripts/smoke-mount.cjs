@@ -301,6 +301,8 @@ const ROUTES = [
   '/projects/p1/plan-tools?pt=address',     // the drawings print another address: the quiet line, and the window that corrects it
   // The walls with no tag: the pictured walls, the legend's types as buttons, "They are different types".
   '/projects/p1/plan-questions?pt=walltype',
+  // The corridor, stairs and outer walls of a set, one card: a picture for every plan, one Yes, a No marked on its plan.
+  '/projects/p1/plan-questions?pt=wallcard',
   '/projects/p1/plan-questions?pt=layerpick',
   // NO '/admin/device-capabilities' HERE ANY MORE. The capability-read screen
   // was removed on the operator's ruling of 2026-10-07, and this list is not
@@ -2013,6 +2015,7 @@ function apiHandler(req, res) {
     body = current.pt === 'disagree' ? { ...d, findings: d.findings.map((f) => ({ ...f, shown: `mark-${f.key}`, engineer: false })), answers: { ...seen.placeAnswers.kept } } : d;
   }
   else if (current.pt === 'layerpick' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/layer-questions/.test(url) ? PLAN_TOOLS.layer_pick_questions : { state: 'none', questions: [], summary: {} };
+  else if (current.pt === 'wallcard' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_card_questions : { state: 'none', questions: [], summary: {} };
   else if (current.pt === 'walltype' && /\/(spot|column|deck-height|wall|layer)-questions(\?|$)/.test(url)) body = /\/wall-questions/.test(url) ? PLAN_TOOLS.wall_type_questions : { state: 'none', questions: [], summary: {} };
   // a SET-ASIDE question with dozens of places ("these look like wall-type marks, not window tags")
   else if (/\/spot-questions(\?|$)/.test(url) && seen.aside) {
@@ -2585,6 +2588,29 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await page.waitForTimeout(700);
           const p = (seen.layerPosts || [])[0];
           if (!(p && p.answer === 'yes' && p.choice === '3')) errors.push(`layer pick question: the pick was not sent: ${JSON.stringify(p)}`);
+        } else if (route === '/projects/p1/plan-questions?pt=wallcard') {
+          seen.wallPosts = [];
+          const says = (w) => page.waitForFunction((x) => (document.body.innerText || '').includes(x), w, { timeout: 20000 }).then(() => true, () => { errors.push(`the corridor card did not say: ${w}`); return false; });
+          const up = () => page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 20000 }).catch(() => errors.push('the corridor card has no picture'));
+          const push = async (re) => { await page.waitForTimeout(700); await page.getByRole('button', { name: re }).first().click({ timeout: 8000 }).catch(() => errors.push(`the corridor card has no working button ${re}`)); };
+          await says('on all 3 plans?'); await up();
+          await says('1 of the 2 places marked then still has no wall'); await says('Plan 1 of 3: A-22');      // the plan with an open place is first
+          if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the corridor card shows jargon');
+          // the picture and every answer are on the first screen
+          const m = await page.evaluate(() => ({ h: window.innerHeight, foot: [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Yes|No|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim())).map((b) => Math.round(b.getBoundingClientRect().bottom)),
+            img: Math.max(...[...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => Math.round(i.getBoundingClientRect().bottom))) }));
+          if (m.foot.length < 3 || m.foot.some((b) => b > m.h) || m.img > m.h) errors.push(`the corridor card does not fit one screen: ${JSON.stringify(m)}`);
+          await push(/^No, one of them/); await says('Which plan isn');
+          if ((seen.wallPosts || []).length) errors.push('the corridor card saved a No before its plan was marked');
+          await push(/^Next plan/); await says('Plan 2 of 3: A-21'); await up(); await page.waitForTimeout(500);
+          const spot = await page.evaluate(() => { const b = [...document.querySelectorAll('[aria-label^="The plan. Tap"]')].pop(); let r = b && b.getBoundingClientRect(); for (let e = b && b.parentElement; e; e = e.parentElement) { const q = e.getBoundingClientRect(); if (getComputedStyle(e).overflow !== 'visible') r = { left: Math.max(r.left, q.left), right: Math.min(r.right, q.right), top: Math.max(r.top, q.top), bottom: Math.min(r.bottom, q.bottom) }; } return r && [(r.left + r.right) / 2, (r.top + r.bottom) / 2]; });
+          if (spot) await page.mouse.click(spot[0], spot[1]);
+          await says('1 place marked'); await push(/^Save this place/); await says('Now the other plans');
+          await push(/^Yes, on all 3/); await page.waitForTimeout(900);
+          const [no, yes] = seen.wallPosts || [];
+          const keys = PLAN_TOOLS.wall_card_questions.questions[0].plans.map((p) => p.key);
+          if (!(no && no.answer === 'no' && no.marks && no.marks.length === 1 && no.marks[0].plan === keys[1] && no.marks[0].taps.length === 1)) errors.push(`the corridor card's No is not about the plan it was marked on: ${JSON.stringify(no)}`);
+          if (!(yes && yes.answer === 'yes' && JSON.stringify(yes.plans) === JSON.stringify(keys))) errors.push(`the corridor card's Yes does not name its plans: ${JSON.stringify(yes)}`);
         } else if (route === '/projects/p1/plan-questions?pt=walltype') {
           const ASKED = '4 in walls with no tag: 1,059 ft on 3 floor plans. What type are they?';
           await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
@@ -3062,7 +3088,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await press('^No,'); await until('Tap where a wall is missing');
           await press('^Skip$'); await until('Are the walls of W3 covered?'); await pictureUp();
           if (v.saved.w2 !== 'no') errors.push(`visit: the corrected No is ${v.saved.w2} on the server (${v.sent.join()})`);
-          await press('^Go back one question$'); await until('No: these walls are not counted.');
+          await press('^Go back one question$'); await until('No: only the walls the drawings prove are counted.');
           // 3. the last one skipped: the end names it
           await press('^Skip this one$'); await until('Are the walls of W3 covered?');
           await press('^Skip this one$'); await until('You skipped 1 question.');

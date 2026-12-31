@@ -2472,9 +2472,11 @@ export const planToolsAPI = {
   // version: { rev, evidence_hash } of the question as the screen got it (one answer document per place: a missing or
   // stale one is a 409 that names who answered since). The answer's reply carries the new ones.
   // choice: the legend type picked on a "these walls have no tag" question (answer 'yes').
-  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps, version, choice) => {
+  // about: for the card about the corridor of several plans, what the answer is about (cardAbout, cardMarks): { plans } or { marks }
+  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps, version, choice, about) => {
     const body = { answer, geometry_hash: geometryHash, ...answerVersion(version) };
     if (choice) body.choice = choice;
+    if (about) Object.assign(body, about);
     if (answer === 'no' && Array.isArray(missingTaps) && missingTaps.length) body.missing_taps = missingTaps;
     const response = await apiClient.post(
       `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);

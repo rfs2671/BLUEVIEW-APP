@@ -96428,6 +96428,11 @@ class WallTap(BaseModel):
     y: float = Field(ge=0.0, le=1.0)
 
 
+class WallMark(BaseModel):
+    plan: str
+    taps: List[WallTap] = Field(default_factory=list, max_length=24)
+
+
 class WallAnswer(BaseModel):
     answer: Literal["yes", "no", "not_sure"]
     choice: Optional[str] = Field(default=None, max_length=24)     # the type picked, for a "walls with no tag" question
@@ -96439,9 +96444,15 @@ class WallAnswer(BaseModel):
     # after a No: where on the picture a wall is missing. Optional, skippable, COUNTS NOTHING; kept so we can see where
     # the tracing fails.
     missing_taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
+    # THE CORRIDOR, STAIRS AND OUTER WALLS OF A SET, one card (2026-12-31): with a Yes the plans whose pictures were in it (`plans`, all of
+    # them, or it is refused); with a No the plans that are not right, each with the places marked on it (`marks`)
+    plans: Optional[List[str]] = Field(default=None, max_length=200)
+    marks: Optional[List[WallMark]] = Field(default=None, max_length=60)
 
 
 _WALL_CROPS: "OrderedDict[tuple, dict]" = OrderedDict()
+#: {(file hash or id, page number): (width, height)} of the pages those pictures were cut from: a place marked on one is found on the page again
+_WALL_PAGES: "OrderedDict[tuple, tuple]" = OrderedDict()
 
 
 def _one_answer_per_place(docs, doc_id) -> Dict[str, dict]:
@@ -96587,15 +96598,17 @@ async def wall_question_crop(project_id: str, question_id: str, plan: int = 0,
     pid = str(project_id)
     inp = await _wall_inputs(pid)
     pool = inp["built"]["units"] + inp["built"]["floor_questions"] + inp["built"]["type_questions"]
-    u = question_links.find(pool, question_id)
+    # (a question asked now before the place of the same name: the card of a set's corridors stands under its first plan's id)
+    u = question_links.find(inp["built"]["questions"], question_id) or question_links.find(pool, question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     question_id = u["id"]                 # from here on the stored id, whichever of the two was sent
-    if u["kind"] == wc.WALL_TYPE:
+    seen_as = (u["geometry_hash"], wc.picture_hash(u))
+    if u.get("plans"):
         if not 0 <= plan < len(u["plans"]):
             raise HTTPException(status_code=404, detail="no such plan in this question")
-        u = {**u, **u["plans"][plan]}
-    ck = (pid, question_id, u["geometry_hash"], wc.picture_hash(u), plan)
+        u = {**u, **u["plans"][plan], "plans": None}
+    ck = (pid, question_id, *seen_as, plan)
     if ck in _WALL_CROPS:
         _WALL_CROPS.move_to_end(ck)
         return _WALL_CROPS[ck]
@@ -96616,15 +96629,54 @@ async def wall_question_crop(project_id: str, question_id: str, plan: int = 0,
             others = [x for x in inp["built"]["units"] if x["drawing"] == p_["drawing"] and x["id"] != p_["id"]]
             pg = _open_page(paths[p_["id"]], int(p_["page_number"]))
             try:
+                if hasattr(pg, "width"):
+                    _lru_put(_WALL_PAGES, (p_.get("file_hash") or p_["file_id"], int(p_["page_number"])), (float(pg.width), float(pg.height)), 256)
                 out_.append(wc.render_crop(pg, {**p_, "covers": []}, others))
             finally:
                 pg.close()
         return wc.stack_pictures(out_)
     png, w, h = await asyncio.to_thread(_render)
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h,
-           "geometry_hash": u["geometry_hash"]}
+           "geometry_hash": seen_as[0]}
     _lru_put(_WALL_CROPS, ck, out, 64)
     return out
+
+
+async def _wall_places(pid: str, u: dict, units: list, taps: list) -> dict:
+    """The places tapped on the picture of `u` (one plan, one place), on the page: {missing_at, reach, near_then} (lib.plan_wall_confirm.
+    mark_places), or {} when the page cannot be had now: the taps themselves are kept all the same."""
+    from lib import plan_wall_confirm as wc
+    if not taps or len(wc.panels(u, units)) != 1:
+        return {}
+    key = (u.get("file_hash") or u["file_id"], int(u["page_number"]))
+    size = _WALL_PAGES.get(key)
+    if size is None:
+        try:
+            from lib.plan_page import open_page as _open_page
+            _items, _page_of, files = await _spot_current_items(pid)
+            path = await _spot_pdf(files, u["file_id"], u.get("file_hash"))
+
+            def _measure():
+                pg = _open_page(path, key[1])
+                try:
+                    return float(pg.width), float(pg.height)
+                finally:
+                    pg.close()
+            size = await asyncio.to_thread(_measure)
+            _lru_put(_WALL_PAGES, key, size, 256)
+        except Exception:
+            logger.exception("the page of a marked wall could not be read: project %s, page %s", pid, u.get("page_number"))
+            return {}
+    here = list({pc["id"]: pc for x in units if x["drawing"] == u["drawing"] for pc in x["pieces"]}.values())
+    frame = await asyncio.to_thread(wc.picture_frame, {**u, "covers": []}, *size)
+    reach = wc.TAP_REACH * frame["width"] / frame["scale"]
+    # (a tap on the words above or under the drawing is no place)
+    at = [p for p in (wc.page_point(t, frame) for t in taps) if frame["clip"][1] <= p[1] <= frame["clip"][3]]
+    return {} if not at else {"missing_at": at, "reach": round(reach, 1), "near_then": [wc.walls_near(p, here, reach) for p in at]}
+
+
+_WALL_CARD_OLD_APP = ("This question is about several floor plans at once, and this version of the app cannot send an answer about them. Your answer "
+                      "was not saved. Close the app and open it again to get the new version, then answer.")
 
 
 @api_router.post("/projects/{project_id}/wall-questions/{question_id:printed}/answer",
@@ -96640,14 +96692,33 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
     pid = str(project_id)
     inp = await _wall_inputs(pid)
     u = question_links.find(inp["built"]["questions"], question_id)
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    marks = {m.plan: [[round(t.x, 4), round(t.y, 4)] for t in m.taps] for m in (body.marks or [])} if body.answer == wc.NO else {}
+    if marks:                             # the same No, sent twice: its plans have left the card since
+        ids = {x["drawing"]: x["id"] for x in inp["built"]["units"] if x["kind"] == wc.CORE}
+        had = [inp["answers"].get(ids.get(k)) for k in marks]
+        if all(d and d.get("answer") == wc.NO and str(d.get("answered_by") or "") == who and (d.get("missing_taps") or []) == t
+               and d.get("from_card") == body.geometry_hash for d, t in zip(had, marks.values())):
+            return {"id": question_id, "answer": body.answer, "provenance": "", "reason": wc.REASON[wc.MISSING],
+                    "rev": int(had[0].get("rev") or 1), "evidence_hash": "", "places_not_written": []}
     if u is None or u["geometry_hash"] != body.geometry_hash:
         raise HTTPException(status_code=409, detail="that question is no longer open, or its walls changed since the picture was made")
     question_id = u["id"]                 # the answer is filed under the stored id, whichever of the two was sent
     # A STALE SCREEN NEVER OVERWRITES ANOTHER PERSON'S ANSWER (ruling 2026-12-22, P1-8): the rev and the evidence hash it
     # saw must be the place's now; a missing one is a screen from before revisions
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
     taps = [[round(t.x, 4), round(t.y, 4)] for t in (body.missing_taps or [])] if body.answer == wc.NO and u["kind"] != wc.WALL_TYPE else None
-    said = {"answer": body.answer, "geometry_hash": body.geometry_hash,
+    # ONE CARD FOR SEVERAL PLANS: a Yes names every picture that was in it, a No the plan it is about
+    card = u if u["kind"] == wc.CORE and u.get("plans") else None
+    if card:
+        on = {p["drawing"]: p for p in card["plans"]}
+        if body.answer == wc.YES and not body.plans or body.answer == wc.NO and not body.marks:
+            raise HTTPException(status_code=409, detail={"message": _WALL_CARD_OLD_APP})
+        if body.answer == wc.YES and set(body.plans or ()) != set(on) or not set(marks) <= set(on):
+            raise HTTPException(status_code=409, detail="this question shows several plans. Look at each of them, then answer")
+        taps = None
+    else:
+        marks = {}
+    said = {"answer": body.answer} if card else {"answer": body.answer, "geometry_hash": body.geometry_hash,
             **({"choice": body.choice if body.answer == wc.YES else None} if u["kind"] == wc.WALL_TYPE else {"missing_taps": taps})}
 
     def saved_already(cur):
@@ -96687,19 +96758,27 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
                 "reason": "", "rev": int(cur.get("rev") or 1), "evidence_hash": wc.evidence_hash(u2) if u2 else "",
                 "places_not_written": []}
     # ONE ANSWER PER PLACE: a question that covers identical apartments stores an answer for each (marked as from a group)
-    docs = wc.make_group_answers(pid, await _project_company_id(pid), u, body.answer, user_id=who, name=name,
-                                 role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc),
-                                 missing_taps=[(round(t.x, 4), round(t.y, 4)) for t in (body.missing_taps or [])]
-                                 if body.answer == wc.NO else None, previous=inp["answers"])
+    made = dict(user_id=who, name=name, role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc), previous=inp["answers"])
+    company, units = await _project_company_id(pid), inp["built"]["units"]
+    if marks:                                                          # a No about these plans only: nothing is written for the others
+        docs = [d for key, t in marks.items() for d in wc.make_group_answers(
+            pid, company, on[key], wc.NO, missing_taps=t, **made, **await _wall_places(pid, on[key], units, t))]
+        for d in docs:
+            d["from_card"] = body.geometry_hash
+        first = docs[0]["question_id"]
+    else:
+        docs = wc.make_group_answers(pid, company, u, body.answer, missing_taps=taps, **made,
+                                     **(await _wall_places(pid, u, units, taps) if taps and u["kind"] != wc.FLOORS else {}))
+        first = question_id
     revs = {c["id"]: int(c.get("rev") or 0) for c in (u.get("covers") or [])}
     revs[question_id] = int(u.get("rev") or 0)
-    docs.sort(key=lambda d: d["question_id"] != question_id)            # the asked place first: it decides the 409
+    docs.sort(key=lambda d: d["question_id"] != first)                  # the asked place first: it decides the 409
     stored, skipped_places = {}, []
     for doc in docs:
         ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, doc["question_id"]),
                                       revs.get(doc["question_id"], 0), doc)
-        if not ok and doc["question_id"] == question_id:
-            if _same_save_again(cur, body.rev, who, **said):
+        if not ok and doc["question_id"] == first:
+            if _same_save_again(cur, revs.get(first, 0), who, **said):
                 u = next((x for x in (await _wall_inputs(pid))["built"]["questions"] if x["id"] == question_id), u)
                 return saved_already(cur)
             raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
@@ -96707,7 +96786,7 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
             stored[doc["question_id"]] = cur
         else:
             skipped_places.append(doc["question_id"])     # a covered place another person answered just now: theirs stands
-    doc = stored[question_id]
+    doc = stored[first]
     await audit_log("plan_wall_confirmed", who, "plan_wall_answers", question_id,
                     {"project_id": pid, "answer": body.answer, "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"],
                      "places": [d["question_id"] for d in docs]})
