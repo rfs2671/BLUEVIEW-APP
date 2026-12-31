@@ -99753,22 +99753,26 @@ async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    `yes_no`), the pipes marked DROP (`drops`, with a `page` for each floor of the question), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
     if view not in ("plan", "sheet", "decide"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
         doc = _spread.as_drawn(doc)
-    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large) + ((line,) if view == "decide" else ())
+    ck = got["key"] + (floor, view, page if view in ("sheet", "drops") else 1, large) + ((line,) if view == "decide" else ())
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
         return _SLEEVE_PICTURES[ck]
     wide = 4200 if large else 1600
-    if view in ("ends", "yes_no"):
-        places = _slv.places_of(doc, view)
+    if view in ("ends", "yes_no", "drops"):
+        if view == "drops":                                            # one question for the set: each page is another floor
+            doc, places = _slv.drop_places(got["docs"], doc, page) or (doc, None)
+            doc = _spread.as_drawn(doc)
+        else:
+            places = _slv.places_of(doc, view)
         if not places:
             raise HTTPException(status_code=404, detail="There is nothing to show for this question")
         under = await _sleeve_under(got, doc)

@@ -7,6 +7,7 @@ import re
 from typing import Any, List, Optional, Sequence, Tuple
 
 from lib import plan_sleeve_added_sheet as AS
+from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
@@ -99,6 +100,7 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
     if any(H.not_placed_groups(d, True) for d in docs):
         sheet("Not through this slab", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why this slab has no hole for it", 90)],
               [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d, True)])
+    DP.sheets_xlsx(sheet, docs)
     O.sheets_xlsx(sheet, docs)
     notes = []
     for d in docs:
@@ -108,6 +110,7 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
                    + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
         notes += [[d["floor"]["label"], "Sheet used" if ok else "Sheet not used", t] for t, ok in DS.sources(d)]
+        notes += [[d["floor"]["label"], "To confirm", f"Sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}."] for nos, t in H.doubts(d) if any(t in (s.get("whole") or {}).values() for s in d["sleeves"])]
         notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]] + O.notes_xlsx(d)
     sheet("Notes", [("Floor", 14), ("What", 26), ("Text", 110)], notes)
     return wb

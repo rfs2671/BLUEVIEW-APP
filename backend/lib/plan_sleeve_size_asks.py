@@ -74,8 +74,9 @@ def _reason(s: dict, open_rows: bool, open_corner: bool) -> Optional[str]:
 def asks(doc: dict) -> List[Dict[str, Any]]:
     asked = {str(q["id"]).split(":")[0] for q in doc.get("questions") or ()}
     by: Dict[tuple, List[dict]] = defaultdict(list)
+    waits = {n for q in doc.get("questions") or () if str(q["id"]).split(":")[0] == "drops" for n in q["sleeve_nos"]}      # whether a drop goes through at all comes before its size
     for s in doc.get("sleeves") or ():
-        why = _reason(s, bool(asked & {"row_order", "row_pattern"}), "riser_corner" in asked)
+        why = None if s["no"] in waits else _reason(s, bool(asked & {"row_order", "row_pattern"}), "riser_corner" in asked)
         if why:
             by[(why, s["service"] if why in ("none", "not_through") else "")].append(s)
     out = []

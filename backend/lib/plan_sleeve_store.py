@@ -601,6 +601,11 @@ def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: 
                 value = "all" if len(value) == len(ids) else value or "none"
             elif str(value).lower() not in ("all", "none"):
                 raise ValueError("Pick all of them, none of them, or their numbers")
+        elif qid.split(":")[0] == "drops":                          # yes: they all end at their fixtures; else the ones that go through
+            if isinstance(value, (list, tuple)):
+                value = [i for i in (c["id"] for c in choices) if i in set(map(str, value))]
+            if not value or not isinstance(value, list) and str(value).lower() not in ("yes", NOT_SURE):
+                raise ValueError("The answer is yes, not sure, or the numbers of the pipes that go through the floor")
         elif str(value).lower() not in ("yes", "no", NOT_SURE):
             raise ValueError("The answer is yes, no or not sure")
         held[qid] = {"id": qid, "value": value if isinstance(value, list) else str(value).lower(), "text": (question or old).get("text"), "choices": choices, "floor": (old or {}).get("floor") if question is None else str(floor), "by": by, "at": at}
@@ -729,7 +734,7 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
                         "decide": len(d["trouble"]), "confirm": sum(1 for s in d["sleeves"] if s.get("doubt")), "ducts": (d.get("duct_info") or {}).get("counts"), "checked": bool((d.get("checked") or {}).get("framing")) and _has_holes(d), "questions": sum(q["id"] != "hole_rule" and q["id"] not in _left(person) for q in d["questions"]), "dimensions": d["grids"]["status"] == "proven" and _has_holes(d),
                         "outlets": len(d.get("outlets") or ()), "outlets_not_placed": (d.get("outlet_counts") or {}).get("not_placed", 0),
                         "added": len(d.get("added") or ()), "added_open": len(d.get("added_open") or ()), "electric": ((d.get("electric") or {}).get("placed") or 0),
-                        "can_place": bool(d["frame"].get("ppi") and d["frame"].get("a_page_id")), "drawn": bool(d["frame"].get("ppi") and _has_holes(d))} for d in docs],
+                        "can_place": bool(d["frame"].get("ppi") and d["frame"].get("a_page_id")), "drops": d["counts"].get("drops", 0), "drawn": bool(d["frame"].get("ppi") and (_has_holes(d) or d["counts"].get("drops")))} for d in docs],
             "electric": next(({"status": d["electric"]["status"], "head": AS.NOT_IN, "text": f"{AS.seen_words(d['electric']['status'], d['electric'])} The electrician must give the place and size of each."} for d in docs if d.get("electric")), None),
             "trades": [{"key": k, "one": t.one, "many": t.many} for k, t in AS.TRADES.items()],
             "sheets_not_used": [DU.unused_said(u) for u in unnamed],
@@ -754,16 +759,17 @@ def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
 
 def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
     from lib.plan_sleeve_said import shown
-    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_duct_sheet as DS, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
+    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_drop_sheet as DP, plan_sleeve_duct_sheet as DS, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
     datum = doc["grids"].get("datum")
     c = doc.get("comparison")
     key = doc["floor"]["key"]
     at = {q["id"]: i for i, q in enumerate(_one_place(doc), 1)}
-    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "yes_no", "shown": shown(q), **({"picture": "riser"} if q.get("piece") else {}),
-              "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe")} for i, x in enumerate(q.get("choices") or (), 1)]}
-             for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
+    asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "drops" if _drops(q) else "yes_no", "shown": shown(q), **({"picture": "riser"} if q.get("piece") else {}),
+              "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe"), **({"riser": x.get("tag"), "note": x["line"], "sheet": x["sheet"], "floor": x["label"], "page": pages[x["floor"]]} if pages else {})}
+                          for i, x in enumerate(q.get("choices") or (), 1)]}
+             for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person) for pages in [{f: i for i, f in enumerate(drop_floors(q), 1)} if _drops(q) else {}]]
     said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
-            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or str(a.get("floor")) == str(key)]
+            for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or _drops(a) or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
             "reason": doc.get("reason") if not _has_holes(doc) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
             "tolerance": (doc.get("tolerance") or {}).get("text"), **({"spread": " ".join(SP.words(doc))} if SP.done(doc) else {}),
@@ -775,7 +781,7 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
                          "decide": s["trouble"], "confirm": s.get("doubt") or [], **({"moved": s["moved"]["text"]} if s.get("moved") else {}),
                          **({"beside": c["rows"][str(s["no"])]} if c and str(s["no"]) in (c.get("rows") or {}) else {})} for s in doc["sleeves"]],
-            **O.screen(doc), **AS.payload(doc),
+            **O.screen(doc), **DP.screen(doc), **AS.payload(doc),
             "comparison": None if not c else {"text": c["text"], "older": c.get("older"), "disagree": [x["text"] for x in c.get("disagree") or ()], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
                                                       "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ()),
                                                       "outlets": len(c.get("outlets") or ()), "perhaps": len(c.get("perhaps") or ()), "ducts": len(c.get("ducts") or ())}}
@@ -791,13 +797,30 @@ def places_of(doc: dict, kind: str) -> List[dict]:
     return [{"at_pt": q["at_pt"], "at_pts": q.get("at_pts"), "service": ""} for q in _one_place(doc)]
 
 
+def _drops(q: dict) -> bool:
+    return str(q["id"]).split(":")[0] == "drops"
+
+
+def drop_floors(q: dict) -> List[str]:
+    """The floors of the question of the drops, in its order: the pages of its picture."""
+    return list(dict.fromkeys(c["floor"] for c in q.get("choices") or ()))
+
+
+def drop_places(docs: Sequence[dict], doc: dict, page: int) -> Optional[Tuple[dict, List[dict]]]:
+    """One page of the question's picture: (the floor's document, its places with the numbers the screen gives them)."""
+    q = next((q for q in doc["questions"] if _drops(q)), None)
+    fs = drop_floors(q) if q else []
+    d = next((d for d in docs if page <= len(fs) and d["floor"]["key"] == fs[page - 1]), None)
+    return (d, [{"at_pt": c["at_pt"], "service": c.get("service") or "", "n": i} for i, c in enumerate(q["choices"], 1) if c["floor"] == fs[page - 1]]) if d else None
+
+
 def _one_place(doc: dict) -> List[dict]:
     return [q for q in doc["questions"] if not q["id"].startswith("ends:") and q.get("at_pt")]
 
 
 def nothing_to_draw(doc: dict) -> bool:
     """A floor whose sheet would be empty: no sleeve, and no mark that could be shown on a plan of it. It is a line on the cover list instead."""
-    return bool(doc.get("no_plan")) or not _has_holes(doc) and not (doc["frame"].get("ppi") and any(n.get("at_pt") and n.get("mark") for n in doc["not_placed"]))
+    return bool(doc.get("no_plan")) or not _has_holes(doc) and not (doc["frame"].get("ppi") and any(n.get("at_pt") and (n.get("mark") or n.get("drop")) for n in doc["not_placed"]))
 
 
 def cover(docs: Sequence[dict], meta: dict) -> bytes:
@@ -851,4 +874,4 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
 
 
 __all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "TakenError", "first_words", "list_payload", "floor_payload",
-           "drawn", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]
+           "drawn", "drop_places", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

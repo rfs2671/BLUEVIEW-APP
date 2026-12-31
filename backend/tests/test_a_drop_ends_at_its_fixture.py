@@ -17,6 +17,9 @@ import test_sleeve_shop_drawing_places as T  # noqa: E402
 from lib import plan_drops as DR  # noqa: E402
 from lib import plan_model3d_systems as M  # noqa: E402
 from lib import plan_riser_sizes as RS  # noqa: E402
+from lib import plan_sleeve_drop_sheet as DP  # noqa: E402
+from lib import plan_sleeve_ducts as DU  # noqa: E402
+from lib import plan_sleeve_sheet as SH  # noqa: E402
 from lib import plan_stacks as ST  # noqa: E402
 from lib import plan_takeoff_pipes as TP  # noqa: E402
 
@@ -54,11 +57,19 @@ def ended(service, tag="P-1"):
     return diagram((tag, service, ["3"], [("2", "above")]), services=(service,))
 
 
+def whole(s):
+    """What is said of a hole in the list, where it stands whole; at the hole itself a few words of it stand."""
+    return [(s.get("whole") or {}).get(c, c) for c in s["doubt"]]
+
+
 def kept(d, *words, tag="P-1"):
-    """The hole is there, to confirm, with these words."""
+    """The hole is there, to confirm, with these words in the list and a dozen at the hole."""
     s = next((s for s in d["sleeves"] if s["tag"] == tag), None)
     assert s, [n["reason"] for n in d["not_placed"]]
-    assert any(all(w in c for w in words) for c in s["doubt"]) and any(all(w in c for w in words) for c in s["confirm"]), s["doubt"]
+    assert any(all(w in c for w in words) for c in whole(s)), whole(s)
+    few = [c for c in s["doubt"] if "may end here" in c]
+    assert few and set(few) <= set(s["confirm"]) and all(len(c.split()) <= 13 for c in few), few
+    assert any(all(w in t for w in words) for nos, t in SH.doubts(d) if s["no"] in nos)
 
 
 @pytest.mark.parametrize("service, letters", SUPPLY)
@@ -87,27 +98,6 @@ def test_a_diagram_that_shows_the_riser_and_could_not_be_read_takes_no_hole_away
     kept(one("CW DROP", sheets=[s]), "called a drop on the plan", "riser diagram P-501 shows this riser, and the app could not read its pipe there")
     other = dict(s, diagrams=[dict(s["diagrams"][0], services=["sanitary"])])                                        # a diagram of other pipes says nothing of it
     assert "no riser diagram was found for it" in T.why(one("CW DROP", sheets=[other]), "P-1")
-
-
-def test_a_drop_whose_diagram_could_not_be_read_is_one_question_to_the_engineer_with_all_its_floors():
-    drop = lambda f, tag, x, note="HW DROP": T.riser(f, tag, "hot water", x, 100, note)                                 # noqa: E731
-    docs = T.build([*LOW, drop("2", "P-5", 100), drop("3", "P-5", 100), drop("3", "P-10", 200), drop("3", "P-8", 250)], riser_sheets=[unread("P-5", "P-10")])
-    of = lambda d: [t for t in d["trouble"] if "could not read where" in t["text"]]                                     # noqa: E731
-    (two,), (three,) = of(docs["2"]), of(docs["3"])
-    words = ('P-102 and P-103 say "HW DROP" at risers P-5 (the 2nd floor and the 3rd floor) and P-10 (the 3rd floor); riser diagram P-501 shows these risers, '
-             "but the app could not read where the hot water ends. Does it go through the floor?")
-    assert two["text"].endswith(words) and three["text"].endswith(words)
-    tags = lambda d, t: [s["tag"] for s in d["sleeves"] if s["no"] in t["of"]]                                         # noqa: E731
-    assert tags(docs["2"], two) == ["P-5"] and sorted(tags(docs["3"], three)) == ["P-10", "P-5"]
-
-
-def test_the_question_of_one_riser_is_said_of_one_and_none_is_asked_where_the_diagram_answers():
-    d = one("HW DROP", "hot water", sheets=[unread("P-1")])
-    assert [t["text"].split(": ", 1)[1] for t in d["trouble"] if t["kind"] != "size"] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 shows this riser, but the app could not read where the hot water ends. Does it go through the floor?']
-    assert not one("HW DROP", "hot water", sheets=[ended("hot water")])["trouble"] and not one("HW DROP", "hot water", sheets=[])["trouble"]
-    two = diagram(("P-1", "hot water", ["3"], [("2", "one")]))
-    assert [t["text"].split(": ", 1)[1] for t in one("HW DROP", "hot water", sheets=[two])["trouble"] if t["kind"] != "size"] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 draws two pipes side by side at this riser, one that ends there and one that goes on, and the app could not read which is the hot water. Does it go through the floor?']
-    assert not [t for t in one("HW DROP TO CELLAR", "hot water", sheets=[unread("P-1")])["trouble"] if t["kind"] != "size"]                                 # the note itself says where it goes
 
 
 def test_one_riser_that_ends_is_not_called_open_for_another_of_the_same_words():
@@ -143,6 +133,13 @@ def bare(service):
     return {"sheet": "P-501", "why": "its risers carry no tags", "diagrams": [{"title": "RISER DIAGRAM", "services": [service], "floors": ["3", "2", "1"], "risers": []}]}
 
 
+def lowest(service):
+    """A diagram whose lowest line is this floor's: the pipe may end there, or go on on another sheet."""
+    d = with_(ended(service), lines={"3": 100.0, "2": 200.0})
+    d["diagrams"][0]["floors"] = ["3", "2"]
+    return d
+
+
 def lost(service, **k):
     d = diagram(("P-2", service, ["3", "2"], []), services=(service,))
     d["diagrams"][0].update(k)
@@ -158,6 +155,7 @@ NOTES = {
              (lambda w: {"right": [f"{w} DROP", f"{w} DN"]}, 'the note says "{w} DROP / {w} DN", which is more than a plain drop to a fixture')],
     "picture": [(lambda w: {"ocr": f"{w} DROP"}, 'the letters of the note could not be read; the word reader reads "{w} DROP" there'),
                 (lambda w: {"ocr": f"{w} DROP & DN"}, 'the letters of the note could not be read; the word reader reads "{w} DROP & DN" there')]}
+TWICE = "P-102 has P-1 at a second place of this floor, 25'-2 3/4\" away"
 PLACES = {
     "alone": [(lambda sv: [], None), (lambda sv: [dict(T.ends("2"), other_round=1, other_at=[dict(AT)], unread=[dict(AT, system=None, why="no name")])], None),       # its own ring, read twice
               (lambda sv: [T.riser("2", "P-6", sv, 130, 100, f"{WORD[sv]} DN")], None)],
@@ -165,7 +163,10 @@ PLACES = {
               (lambda sv: [dict(T.ends("2"), other_round=1, other_at=[dict(BY)])], "P-102 draws a round mark that could not be told at the same place"),
               (lambda sv: [dict(T.ends("2"), unread=[dict(BY, system=None, why="no name")])], "P-102 draws a mark that could not be read at the same place"),
               (lambda sv: [dict(T.riser("2", "P-1", sv, 300, 100, f"{WORD[sv]} DN", tag_at=(900.0, 90.0)), status="no_leader", at_arch=None, stack_at=None)], 'P-102 has another tag P-1 that says "{w} DN", and its pipe was not found')],
+    "twice": [(lambda sv: [T.riser("2", "P-1", sv, 400, 60, f"{WORD[sv]} UP & DN")], TWICE + ', with "{w} UP & DN": what the riser diagram and the plan below say of P-1 may be said of that one'),
+              (lambda sv: [T.riser("2", "P-01", sv, 400, 60, None)], TWICE.replace("P-1 at", "P-01 at") + ": what the riser diagram and the plan below say of P-01 may be said of that one")],
     "unplaced": [(None, "the pipe of its tag was not found on the plan")]}
+STRANGER = "through this floor, and no plan of the floor has that number: one of the numbers may be wrong"
 DIAGRAMS = {
     "absent": [(lambda sv: [], "no riser diagram was found for it"), (lambda sv: [diagram(("P-1", "storm", ["3"], []), services=("storm",))], "no riser diagram was found for it"),
                (lambda sv: [{"sheet": "P-501", "title": "STORM RISER DIAGRAM", "diagrams": [], "why": "it could not be read"}], "no riser diagram was found for it")],
@@ -175,7 +176,10 @@ DIAGRAMS = {
                (lambda sv: [lost(sv, unread_tags=[{"read": "P-?", "services": [sv], "at": [1, 1]}])], 'riser diagram P-501 has a riser number that could not be read ("P-?")'),
                (lambda sv: [dict(lost(sv), diagrams=[{"title": None, "services": [], "floors": ["3", "2", "1"], "risers": [{"tag": "S-4", "service": "sanitary", "sizes": [], "doubt": [], "passes": ["2"], "joints": [], "lines": YS}]}])], "riser diagram P-501 has a title that does not say which pipes it draws"),
                (lambda sv: [diagram(("P-1A", sv, ["3", "2"], []), services=(sv,))], "riser diagram P-501 shows P-1A and not P-1"),
-               (lambda sv: [lost(sv, together=[{"letters": "P", "numbers": ["1", "3"]}])], "riser diagram P-501 draws this riser together with others")],
+               (lambda sv: [lost(sv, together=[{"letters": "P", "numbers": ["1", "3"]}])], "riser diagram P-501 draws this riser together with others"),
+               (lambda sv: [{"sheet": "P-502", "title": "WATER & GAS RISER DIAGRAM", "diagrams": [], "why": "it could not be opened"}], "riser diagram P-502: it could not be opened"),
+               (lambda sv: [lowest(sv), {"sheet": "P-502", "title": None, "diagrams": [], "why": "it could not be opened"}],
+                "riser diagram P-501 ends it on the lowest line it draws, and it may go on on another: riser diagram P-502: it could not be opened")],
     "partly": [(lambda sv: [diagram(("P-1", sv, ["3"], []), services=(sv,))], "riser diagram P-501 shows this riser, and not where its {sv} ends"),
                (lambda sv: [diagram(("P-1", "hot water return", ["3", "2"], []), services=("hot water return", sv))], "riser diagram P-501 shows this riser, and which of its pipes is the {sv} could not be told"),
                (lambda sv: [unread("P-1", service=sv)], "riser diagram P-501 shows this riser, and the app could not read its pipe there"),
@@ -183,34 +187,54 @@ DIAGRAMS = {
                (lambda sv: [with_(ended(sv), stops=[{"floor": "2", "how": "above", "pipes": 2}])], "riser diagram P-501 draws 2 pipes of this riser side by side there, and which is the {sv} could not be told"),
                (lambda sv: [with_(ended(sv), stops=[{"floor": "2", "how": "above"}])], "riser diagram P-501 was read before the app counted the pipes it draws side by side at this riser"),
                (lambda sv: [with_(ended(sv), goes_on=["P-3"])], "riser diagram P-501 takes this pipe on under P-3"),
+               (lambda sv: [with_(ended(sv), lines={"3": 100.0, "1": 300.0}, passes=["3", "1"], stops=[])], "riser diagram P-501 has no line of the 2nd floor that could be read, and draws this pipe on the 1st floor"),
                (lambda sv: [ended(sv), dict(unread("P-1", service=sv), sheet="P-502")], "riser diagram P-502 shows this riser, and the app could not read its pipe there"),
                (lambda sv: [dict(unread("P-1", service=sv), diagrams=[dict(unread("P-1", service=sv)["diagrams"][0], services=[])])], "riser diagram P-501 shows this riser, and its title does not say which pipes it draws")],
     "one": [(lambda sv: [diagram(("P-1", sv, ["3"], [("2", "one")]), services=(sv,))], "riser diagram P-501 draws two pipes side by side at this riser: one ends on the 2nd floor and the other goes on, and which of them is the {sv} could not be told"),
             (lambda sv: [diagram(("P-1", sv, ["3", "2"], [("2", "one")]), services=(sv,))], "riser diagram P-501 draws two pipes side by side at this riser: one ends on the 2nd floor and the other goes on, and which of them is the {sv} could not be told")],
     "ends": [(lambda sv: [ended(sv)], "riser diagram P-501 ends it on this floor"), (lambda sv: [ended(sv), dict(bare(sv), sheet="P-502")], "riser diagram P-501 ends it on this floor"),
+             (lambda sv: [ended(sv, "P-01")], "riser diagram P-501 ends it on this floor"), (lambda sv: [ended(sv, "P 1")], "riser diagram P-501 ends it on this floor"),
+             (lambda sv: [lowest(sv)], "riser diagram P-501 ends it on this floor"),
              (lambda sv: [ended(sv), with_(dict(ended(sv), sheet="P-502"), lines={"5": 1.0, "4": 2.0}, stops=[], passes=["5"])], "riser diagram P-501 ends it on this floor")],
-    "goes_on": [(lambda sv: [diagram(("P-1", sv, ["3", "2"], []), services=(sv,))], None), (lambda sv: [ended(sv), diagram(("P-1", sv, ["3", "2"], []), services=(sv,), sheet="P-502")], None)],
+    "stranger": [(lambda sv: [diagram(("P-1", sv, ["3"], [("2", "above")]), ("P-22", sv, ["3", "2"], []), services=(sv,))], "riser diagram P-501 ends it on this floor, but riser diagram P-501 takes the {sv} of P-22 " + STRANGER),
+                 (lambda sv: [diagram(("P-22", sv, ["3", "2"], []), services=(sv,))], "riser diagram P-501 shows no {sv} at riser P-1, and riser diagram P-501 takes the {sv} of P-22 " + STRANGER),
+                 (lambda sv: [ended(sv), diagram(("P-1", sv, ["3"], [("2", "above")]), ("CW-1", sv, ["3", "2"], []), ("1", sv, ["3", "2"], []), services=(sv,), sheet="P-502")],
+                  "riser diagram P-501 and P-502 ends it on this floor, but riser diagram P-502 takes the {sv} of 1 and CW-1 " + STRANGER.replace("that number", "those numbers"))],
+    "goes_on": [(lambda sv: [diagram(("P-1", sv, ["3", "2"], []), services=(sv,))], "riser diagram P-501 takes a pipe of this number through this floor"),
+                (lambda sv: [ended(sv), diagram(("P-1", sv, ["3", "2"], []), services=(sv,), sheet="P-502")], "riser diagram P-502 takes a pipe of this number through this floor"),
+                (lambda sv: [diagram(("P-01", sv, ["3", "2"], []), services=(sv,))], "riser diagram P-501 takes a pipe of this number through this floor")],
     "not_on_it": [(lambda sv: [ended(sv, "P-2")], "riser diagram P-501 shows no {sv} at riser P-1")]}
-UNKNOWN = "P-101, the floor below, draws a round mark that could not be told, and where it stands is not known"
+UNKNOWN = "the 1st floor plan on P-101 draws a round mark that could not be told, and where it stands is not known"
 FLOORS_BELOW = {
-    "absent": [(lambda sv: [], "the set has no plan of the floor below")],
-    "unread": [(lambda sv: [LOW[0], WATER], "P-101, the floor below, was not searched for pipes without a tag"),
-               (lambda sv: [*LOW, WATER, dict(T.riser("1", "P-8", "sanitary", 40, 40, "S UP"), placement_refused="no walls")], "P-101, the floor below, could not be laid under this plan")],
+    "absent": [(lambda sv: ([], {"floors": "23"}), "the set has no plan of the floor below"),
+               (lambda sv: ([], {"floors": "23", "unused": [{"sheet": "P-100", "title": "UNDERGROUND PLAN", "why": DU.BELOW_ONLY}]}), "the set has no plan of the floor below")],
+    "unread": [(lambda sv: [], "no plumbing plan of the 1st floor was read"),
+               (lambda sv: ([], {"unnamed": [{"sheet": "P-101", "title": "PLUMBING PLAN"}]}), 'no plumbing plan of the 1st floor was read: P-101 ("PLUMBING PLAN") was not used, and may be it'),
+               (lambda sv: ([], {"floors": "23", "unnamed": [{"sheet": "P-101", "title": "PLUMBING PLAN"}, {"sheet": "P-109", "title": ""}]}), 'no plan of the floor below was read: P-101 ("PLUMBING PLAN") and P-109 were not used, and may be it'),
+               (lambda sv: ([*LOW, WATER], {"unused": [{"sheet": "P-101A", "title": "FIRST FLOOR WATER PIPING PLAN", "why": "x"}]}), 'P-101A ("FIRST FLOOR WATER PIPING PLAN") was not used, and may draw the pipes of the 1st floor'),
+               (lambda sv: (LOW, {"unused": [{"sheet": "P-111", "title": "WATER PIPING PLAN", "why": "x"}]}), 'P-111 ("WATER PIPING PLAN") was not used, and may draw the pipes of the 1st floor'),
+               (lambda sv: ([*LOW, WATER, dict(T.riser("1", "P-8", "sanitary", 40, 40, "S UP"), placement_refused="no walls")], {}), "the 1st floor plan on P-101 could not be laid under this plan"),
+               (lambda sv: [LOW[0], WATER], "the 1st floor plan on P-101 was not searched for pipes without a tag"),
+               (lambda sv: [*LOW, WATER, dict(T.riser("1", "P-8", "sanitary", 40, 40, "S UP"), placement_refused="no walls")], "the 1st floor plan on P-101 could not be laid under this plan")],
     "unknown": [(lambda sv: [LOW[0], WATER, looked(other_round=1)], UNKNOWN),
                 (lambda sv: [LOW[0], looked(other_round=1)], UNKNOWN),
-                (lambda sv: [LOW[0], WATER, looked(other_round=1, other_at=[dict(AT)])], "P-101, the floor below, draws a round mark there that could not be told"),
-                (lambda sv: [LOW[0], WATER, looked(unread=[dict(AT, system=None, why="no name")])], "P-101, the floor below, draws a mark that could not be read there"),
-                (lambda sv: [LOW[0], WATER, looked(unread=[dict(AT, at_arch=None, system=None, why="no name")])], "P-101, the floor below, draws a mark that could not be read, and where it stands is not known"),
-                (lambda sv: [*LOW, WATER, T.ends("1", (104, 100, None, {}))], "P-101, the floor below, draws a pipe there that could not be named"),
-                (lambda sv: [*LOW, WATER, dict(T.riser("1", None, None, 100, 100, None), status="no_stack", at_arch=None, stack_at=None, pipe_systems=[])], "P-101, the floor below, draws a mark that could not be read, and where it stands is not known")],
-    "there": [(lambda sv: [*LOW, WATER, T.riser("1", "P-1", sv, 100, 100, f"{WORD[sv]} DN")], "P-101, the floor below, draws a pipe there that may be this one (P-1), and does not say that it goes up"),
-              (lambda sv: [*LOW, WATER, T.riser("1", "P-1", sv, 250, 100, None)], "P-101, the floor below, draws a pipe there that may be this one (P-1), and does not say that it goes up"),
-              (lambda sv: [*LOW, WATER, T.ends("1", (104, 100, sv, {}))], "P-101, the floor below, draws a pipe there that may be this one ({sv}), and does not say that it goes up"),
-              (lambda sv: [*LOW, WATER, T.riser("1", "P-8", sv, 101, 100, f"{WORD[sv]} UP")], "P-101, the floor below, draws a pipe there that may be this one (P-8) and goes up")],
-    "silent": [(lambda sv: LOW, "P-101, the floor below, draws no water pipes")],
-    "clean": [(lambda sv: [*LOW, WATER], "P-101, the floor below, was read whole and draws no riser mark for it there"),
-              (lambda sv: [LOW[0], WATER, looked(other_round=1, other_at=[dict(AT, at_arch=(300 * T.PPI, 40 * T.PPI))])], "P-101, the floor below, was read whole and draws no riser mark for it there"),
-              (lambda sv: [*LOW, WATER, T.riser("1", "P-1", "sanitary", 100, 100, "S UP")], "P-101, the floor below, was read whole and draws no riser mark for it there")],
+                (lambda sv: [LOW[0], WATER, looked(other_round=1, other_at=[dict(AT)])], "the 1st floor plan on P-101 draws a round mark there that could not be told"),
+                (lambda sv: [LOW[0], WATER, looked(unread=[dict(AT, system=None, why="no name")])], "the 1st floor plan on P-101 draws a mark that could not be read there"),
+                (lambda sv: [LOW[0], WATER, looked(unread=[dict(AT, at_arch=None, system=None, why="no name")])], "the 1st floor plan on P-101 draws a mark that could not be read, and where it stands is not known"),
+                (lambda sv: [*LOW, WATER, T.ends("1", (104, 100, None, {}))], "the 1st floor plan on P-101 draws a pipe there that could not be named"),
+                (lambda sv: [*LOW, WATER, dict(T.riser("1", None, None, 100, 100, None), status="no_stack", at_arch=None, stack_at=None, pipe_systems=[])], "the 1st floor plan on P-101 draws a mark that could not be read, and where it stands is not known")],
+    "there": [(lambda sv: [*LOW, WATER, T.riser("1", "P-1", sv, 100, 100, f"{WORD[sv]} DN")], "the 1st floor plan on P-101 draws a pipe there that may be this one (P-1), and does not say that it goes up"),
+              (lambda sv: [*LOW, WATER, T.riser("1", "P-1", sv, 250, 100, None)], "the 1st floor plan on P-101 draws a pipe there that may be this one (P-1), and does not say that it goes up"),
+              (lambda sv: [*LOW, WATER, T.ends("1", (104, 100, sv, {}))], "the 1st floor plan on P-101 draws a pipe there that may be this one ({sv}), and does not say that it goes up"),
+              (lambda sv: [*LOW, WATER, T.riser("1", "P-8", sv, 101, 100, f"{WORD[sv]} DN")], "the 1st floor plan on P-101 draws a pipe there that may be this one (P-8), and does not say that it goes up")],
+    "riser": [(lambda sv: [*LOW, WATER, T.riser("1", "P-8", sv, 101, 100, f"{WORD[sv]} UP")], 'the 1st floor plan on P-101 sends riser P-8 up at this place ("{w} UP"), and this one is P-1'),
+              (lambda sv: [*LOW, WATER, T.riser("1", "P-8", sv, 109, 100, f"{WORD[sv]} UP")], 'the 1st floor plan on P-101 sends riser P-8 up 0\'-9" from this place, with nothing on this floor over it ("{w} UP"), and this one is P-1')],
+    "silent": [(lambda sv: LOW, "the 1st floor plan on P-101 draws no water pipes")],
+    "clean": [(lambda sv: [*LOW, WATER], "the 1st floor plan on P-101 was read whole and draws no riser mark for it there"),
+              (lambda sv: [LOW[0], WATER, looked(other_round=1, other_at=[dict(AT, at_arch=(300 * T.PPI, 40 * T.PPI))])], "the 1st floor plan on P-101 was read whole and draws no riser mark for it there"),
+              (lambda sv: [*LOW, WATER, T.riser("1", "P-1", "sanitary", 100, 100, "S UP")], "the 1st floor plan on P-101 was read whole and draws no riser mark for it there"),
+              (lambda sv: [*LOW, WATER, T.riser("1", "P-8", sv, 190, 100, f"{WORD[sv]} UP")], "the 1st floor plan on P-101 was read whole and draws no riser mark for it there"),       # far off: it is another pipe's matter
+              (lambda sv: ([*LOW, WATER], {"unused": [{"sheet": "P-109", "title": "ROOF PLAN", "why": "x"}]}), "the 1st floor plan on P-101 was read whole and draws no riser mark for it there")],
     "up": [(lambda sv: [*LOW, WATER, T.riser("1", "P-1", sv, 100, 100, f"{WORD[sv]} UP")], None), (lambda sv: [*LOW, WATER, T.riser("1", None, sv, 101, 100, f"{WORD[sv]} UP")], None)]}
 
 
@@ -227,12 +251,12 @@ def unread(*tags, service="hot water"):
 
 def belongs(sv, note, place, dia, low):
     """What each case is to be, written apart from the code: ("hole", what is missing) | ("hole", None: it goes on) | ("ends" | "called", what shows it)."""
-    if low == "up" or dia == "goes_on":
+    if low == "up" or dia == "goes_on" and place != "twice":
         return "hole", None
-    why = [x for x, bad in (("note", note != "plain"), ("place", place != "alone")) if bad]
+    why = [x for x, bad in (("note", note != "plain"), ("place", place != "alone"), ("below", low == "riser")) if bad]
     if dia == "ends":
         return ("hole", why) if why else ("ends", ["diagram"])
-    if dia in ("not_kept", "unread", "partly", "one"):
+    if dia in ("not_kept", "unread", "partly", "one", "stranger", "goes_on"):
         return "hole", why + ["diagram"]
     if sv == "gas":
         return "hole", why + ["gas"]
@@ -240,7 +264,7 @@ def belongs(sv, note, place, dia, low):
         return ("hole", why) if why else ("ends", ["below"])
     if dia == "absent" and low in ("absent", "silent"):
         return ("hole", why) if why else ("called", ["diagram"])
-    return "hole", why + ["diagram", "below"]
+    return "hole", why + ["diagram"] + ["below"] * (low != "riser")
 
 
 def case(sv, note, place, dia, low, k=(0, 0, 0, 0)):
@@ -249,11 +273,12 @@ def case(sv, note, place, dia, low, k=(0, 0, 0, 0)):
     row = dict(T.riser("2", "P-1", sv, 100, 100, None), note_strokes={"right": printed["right"]} if "right" in printed else None, note_ocr={"right": printed["ocr"]} if "ocr" in printed else {})
     if place == "unplaced":
         row = dict(row, status="no_leader", at_arch=None, stack_at=None)
-    doc = T.build([*b(sv), row, *(p(sv) if p else [])], riser_sheets=d(sv))["2"]
+    under, more = got if isinstance(got := b(sv), tuple) else (got, {})
+    doc = T.build([*under, row, *(p(sv) if p else [])], riser_sheets=d(sv), **more)["2"]
     want, words = belongs(sv, note, place, dia, low)
     say = {k: v and v.format(w=WORD[sv], sv=sv) for k, v in {"note": n_say, "place": p_say, "diagram": d_say, "below": b_say, "gas": f"{d_say}, and only a riser diagram shows where a gas pipe ends"}.items()}
     line = printed["right"][0] if "right" in printed and note != "picture" else printed["ocr"]
-    said = [c for s in doc["sleeves"] if s["tag"] == "P-1" for c in s["doubt"] if "called a drop" in c]
+    said = [c for s in doc["sleeves"] if s["tag"] == "P-1" for c in whole(s) if "called a drop" in c]
     left = [x for x in doc["not_placed"] if x["tag"] == "P-1" and x["sheet"] == "P-102" and not (k[1] == 3 and place == "other" and "DROP" not in x["reason"])]
     here = (sv, note, place, dia, low, k)
     if want == "hole" and place == "unplaced":                          # no hole can be drawn where no pipe was found: it stands in the list, and nothing calls it settled
@@ -263,10 +288,15 @@ def case(sv, note, place, dia, low, k=(0, 0, 0, 0)):
         assert [s for s in doc["sleeves"] if s["tag"] == "P-1" or place == "other"] and not any("fixture" in x["reason"] for x in left), (here, left)
         text = words and f"{line} on P-102: called a drop on the plan, and whether it ends on this floor or goes on through the slab is not certain: " + "; ".join(say[x] for x in words)
         assert said == ([text] if text else []), (here, said, text)
-        assert not any("P-102 says DN" in c or "P-102 says DN" in s["passes"]["text"] for s in doc["sleeves"] for c in s["doubt"] if s["tag"] == "P-1") or note == "more", here
+        assert not any("P-102 says DN" in c or "P-102 says DN" in s["passes"]["text"] for s in doc["sleeves"] for c in s["doubt"] if s["tag"] == "P-1") or note == "more" or place == "twice", here
+        few = [c for s in doc["sleeves"] if s["tag"] == "P-1" for c in s["doubt"] if "may end here" in c]
+        assert len(few) == len(said) and all(len(c.split()) <= 13 and c.startswith(("CW", "HW", "GAS")) for c in few), (here, few)
+        assert not any("through the slab" in c or "goes through" in c for s in doc["sleeves"] if s["tag"] == "P-1" for c in whole(s) if c not in said) or note == "more" or not text or place == "twice", here
     else:
         x, = left
         assert T.tags(doc) == (["P-6"] if k[1] == 2 else []) and x["settled"] == (want == "ends"), (here, T.tags(doc))
+        ring, = DP.rows_of(doc)                                         # and it is on the sheet: a broken ring with the sheets that show it
+        assert (ring["tag"], ring["state"], ring["line"]) == ("P-1", want, line) and ring["at_pt"] and "P-102" in ring["sheets"], here
         assert x["reason"] == (f"{line} on P-102: ends at the fixture, so no hole; {say[words[0]]}" if want == "ends" else f"{line} on P-102: called a drop on the plan; {say[words[0]]}, so check"), here
 
 
@@ -302,7 +332,8 @@ def test_no_state_the_rule_does_not_know_takes_a_hole():
     of = lambda **k: DR.proofs("cold water", *({"state": {**good, **k}[w], "sheets": ["X"], "why": w} for w in good))      # noqa: E731
     assert of()["state"] == "ends" and [p["sheets"] for p in of()["proofs"]] == [["X"], ["X"]]
     for w in ("note", "place", "diagram"):
-        assert of(**{w: "something new"}) == {"state": "open", "proofs": [], "missing": [w]}
+        got = of(**{w: "something new"})
+        assert (got["state"], got["proofs"], got["missing"]) == ("open", [], [w])
     assert of(diagram="absent", below="something new")["missing"] == ["diagram", "below"]
 
 
@@ -380,8 +411,28 @@ def test_a_drop_the_floor_below_sends_up_keeps_its_hole_and_is_told_to_the_engin
 
 
 def test_a_drop_that_a_riser_diagram_takes_through_the_floor_keeps_its_hole():
-    d = one("CW DROP", sheets=[diagram(("P-1", "cold water", ["3", "2"], []))])
-    assert T.tags(d) == ["P-1"] and any("P-501 draws it through this floor" in t["text"] for t in d["trouble"])
+    """And no plan is said to show what only the diagram shows."""
+    for low in ({}, {"low": [], "floors": "23"}):
+        d = one("CW DROP", sheets=[diagram(("P-1", "cold water", ["3", "2"], []))], **low)
+        t, = [t for t in d["trouble"] if t["kind"] == "label"]
+        assert T.tags(d) == ["P-1"] and "riser diagram P-501 draws it through this floor, and no plan that was read shows that" in t["text"] and "Which is right?" in t["text"]
+        assert [c for c in d["sleeves"][0]["doubt"] if "through" in c] == ["P-102 says DROP, and only riser diagram P-501 shows it going through the slab"]
+
+
+def test_a_pipe_with_two_numbers_ends_only_where_a_diagram_shows_both():
+    D = DR.Diagrams([ended("cold water")])
+    assert D.shows(["P-1"], "cold water", "2")["state"] == "ends" and D.shows(["P-01", "P-1"], "cold water", "2")["state"] == "ends"
+    got = D.shows(["P-1", "P-2"], "cold water", "2")
+    assert got["state"] == "partly" and got["why"] == "riser diagram P-501 ends it on this floor, and no diagram shows P-2, its other number"
+
+
+def test_a_plan_that_only_says_drop_is_never_said_to_show_the_pipe_going_through():
+    """The question of a diagram that ends a pipe is asked of a plan that shows it going on; DROP says what the diagram says."""
+    both = one("CW DROP", low=[*LOW, WATER, T.riser("1", "P-1", "cold water", 100, 100, "CW UP")], sheets=[ended("cold water")])
+    t, = [t for t in both["trouble"] if t["kind"] == "diagram"]
+    assert "P-101" in t["text"] and "P-102" not in t["text"]
+    for d in (one("CW DROP", sheets=[ended("cold water")], low=[*LOW, WATER, T.riser("2", "P-6", "cold water", 102, 100, "CW DN")]), one("CW DROP TO CELLAR", sheets=[ended("cold water")])):
+        assert "P-1" in "/".join(T.tags(d)) and not [t for t in d["trouble"] if t["kind"] == "diagram"]
 
 
 def test_a_diagram_without_numbers_proves_nothing_and_that_is_said():
@@ -407,9 +458,11 @@ def test_in_a_row_no_circle_is_drawn_as_certain_and_one_answer_settles_it():
 def test_a_row_of_a_reading_that_kept_no_riser_diagrams_keeps_every_hole():
     rows = LOW + row_of("2", "P-4", 100, ["V UP & DN", "S UP & DN", "HW DROP"])
     d = T.build(rows)["2"]
-    assert len(d["sleeves"]) == 3 and all(any("called a drop on the plan" in c for c in s["doubt"]) for s in d["sleeves"])
+    assert len(d["sleeves"]) == 3 and all(any("called a drop on the plan" in c for c in whole(s)) and "HW DROP in this row: may end here" in s["doubt"] for s in d["sleeves"])
+    assert not [q for q in d["questions"] if q["id"] == "drops"]           # which pipe of the row it is comes first
     d = T.build(rows, answers={"row_order": "yes"})["2"]
-    assert [(s["service"], any("called a drop" in c for c in s["doubt"])) for s in d["sleeves"]] == [("vent", False), ("sanitary", False), ("hot water", True)]
+    assert [q["sleeve_nos"] for q in d["questions"] if q["id"] == "drops"] == [[s["no"] for s in d["sleeves"] if s["service"] == "hot water"]]
+    assert [(s["service"], any("called a drop" in c for c in whole(s))) for s in d["sleeves"]] == [("vent", False), ("sanitary", False), ("hot water", True)]
 
 
 @pytest.mark.parametrize("seed", range(24))
@@ -421,9 +474,9 @@ def test_no_pipe_of_a_row_that_goes_down_is_ever_lost(seed):
     more = r.choice(["", "", " TO CELLAR", " THRU SLAB"])             # a word more on one line: nothing of the note is a plain drop
     lines += [f"{s} DROP" + (more if s == drops[0] else "") for s in drops]
     r.shuffle(lines)
-    d = T.build(row_of("2", "P-1", 100, lines), riser_sheets=[])["2"]
+    d = T.build(row_of("2", "P-1", 100, lines), riser_sheets=[], floors="23")["2"]
     assert len(d["sleeves"]) == len(lines) and all(s["doubt"] for s in d["sleeves"])
-    d = T.build(row_of("2", "P-1", 100, lines), answers={"row_order": "yes"}, riser_sheets=[])["2"]
+    d = T.build(row_of("2", "P-1", 100, lines), answers={"row_order": "yes"}, riser_sheets=[], floors="23")["2"]
     gone = 0 if more else len([s for s in drops if s != "G"])
     assert len(d["sleeves"]) == down + len(drops) - gone and sum("called a drop on the plan" in n["reason"] for n in d["not_placed"]) == gone
     assert sum(any("DROP" in c for c in s["doubt"]) for s in d["sleeves"]) == len(drops) - gone

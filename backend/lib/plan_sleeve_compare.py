@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_sleeve_drop_sheet as DP
 from lib.plan_clash_match import holes_for
 from lib.plan_sleeve_places import _lineup_in, feet
 
@@ -208,8 +209,12 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
     free_ = [h for j, h in enumerate(mine) if j not in used and j not in out_at] + rest
     alone = [i for i in range(len(S)) if i not in pair and i not in near]
     other = {alone[a]: free_[b] for a, b in _nearest([S[i]["at_pt"] for i in alone], [_centre(h) for h in free_], lambda _i, _j: same_in * ppi).items()}
+    # a hole of that sheet where this drawing says that a drop ends: the one of the two that is wrong is wrong about a hole
+    rings = [d for d in DP.rows_of(doc) if d["at_pt"]]
+    drops = [(rings[a], free_[b]) for a, b in sorted(_nearest([d["at_pt"] for d in rings], [_centre(h) for h in free_], lambda _i, _j: same_in * ppi).items())]
     return {"date": day, "older": older, "rows": _lines(doc, mine, pair, same_in, by_it, at, ppi, name, other),
-            "disagree": _disagree(doc, size, moved, extra, missing, {S[i]["no"]: h for i, h in other.items()}),
+            "disagree": _disagree(doc, size, moved, extra, missing, {S[i]["no"]: h for i, h in other.items()})
+            + [{"kind": "drop", "sleeves": [], "text": f"{d['no']}{' ' + d['tag'] if d['tag'] else ''}: that sheet has a {_size(h) + ' ' if _size(h) else ''}hole where this drawing ends the pipe marked DROP: check it"} for d, h in drops],
             "sheet": {"sheet_number": sh.get("sheet_number"), "title": sh.get("sheet_title"), "file_name": sh.get("file_name"), "page_number": sh.get("page_number"), "page_id": sh.get("page_id")},
             "on_sheet": len(all_), "pipes_on_sheet": len(mine), "other_trades": [{"service": h.get("system"), "size_text": _size(h), "at_pt": [round(v, 2) for v in _centre(h)]} for h in rest], "not_compared": unsaid, "outlets": [dict(row(j), no=o["no"]) for j, o in sorted(out_at.items())], "perhaps": [row(j) for j in sorted(perhaps)], "ducts": [D[j]["no"] for _i, j in sorted(of_ducts.items())],
             "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
