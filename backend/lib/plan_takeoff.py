@@ -575,7 +575,11 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                 PA.describe(mech, mech_page)
             shared["registration"] = PA.proven_shift(arch, mech, census=register_offset, traces=True)
         reg_ = shared["registration"]
-    dx, dy = reg_["dx"], reg_["dy"]
+        if reg_.get("dx") is None or reg_.get("dy") is None:
+            # the sheets could not be laid on each other at all (a scan, a page too dense to read): not proven, not used
+            reg_ = dict(reg_, usable=False)
+    laid = reg_.get("dx") is not None and reg_.get("dy") is not None
+    dx, dy = (reg_["dx"], reg_["dy"]) if laid else (0.0, 0.0)
     unit_labels = plan_unit_tags(arch["corners"], arch["words"], unit_tags) \
         if reg_["usable"] else {}
     units, given = None, space
@@ -645,7 +649,7 @@ def run_takeoff(arch_page, mech_page, closed_set: Sequence[str],
                      "label_text": printed,
                      "symbol_at": tuple(pos),
                      "symbol_bbox": tuple(rep["bbox"]) if rep.get("bbox") else None,
-                     "at_arch": back if arch is not None else None})
+                     "at_arch": back if arch is not None and laid else None})
 
     t = ptal.tally([{"tag": r["tag"], "unit": r["unit"],
                      "status": r["glyph_status"]} for r in recs],

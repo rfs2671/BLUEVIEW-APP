@@ -72789,7 +72789,7 @@ def _number_doubt(number: Optional[str], sheet_read: Optional[dict], flags=()) -
     # one of several numbers printed on the page, none proven its own
     if "sheet_number_not_sure" in flags or "sheet_number_ambiguous" in flags and number != read.get("number"):
         return plan_text.SEVERAL_NUMBERS
-    return None
+    return plan_text.number_doubt(number, read.get("facts"))
 
 
 async def _index_single_page(

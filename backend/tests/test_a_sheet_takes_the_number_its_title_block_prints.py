@@ -240,7 +240,8 @@ def shown(pages, says=(), rule=True):
     each page. `rule` False: what the pages were stored under before a number could be proven."""
     texts, unsure = [_page(items) for items in pages], {}
     many = "unsure" in inspect.signature(pt.own_numbers).parameters
-    proven = pt.own_numbers([pt.printed_numbers(p) for p in texts], *([unsure] if many else [])) if rule else {}
+    found = [pt.printed_numbers(p) for p in texts]
+    proven = pt.own_numbers(found, *([unsure] if many else [])) if rule else {}
     out = []
     for i, p in enumerate(texts, 1):
         async def call(_image, _prompt, _most, i=i):
@@ -254,7 +255,10 @@ def shown(pages, says=(), rule=True):
             got = done.value
         flags = got["flags"]["title_block"]
         why = unsure.get(i) or ("sheet_number_not_sure" in flags or "sheet_number_ambiguous" in flags) and pt.SEVERAL_NUMBERS or None
-        out.append((tb.page_fields(read, got["fields"]["sheet_number"], None)["sheet_number"], why))
+        n = tb.page_fields(read, got["fields"]["sheet_number"], None)["sheet_number"]
+        if rule and n and not why and hasattr(pt, "number_doubt"):              # as the server asks it (_number_doubt)
+            why = pt.number_doubt(n, pt.number_facts(found, i, {k: o["n"] for k, o in proven.items()}))
+        out.append((n, why))
     return out
 
 
@@ -327,6 +331,76 @@ class ALargerNumberIsNotTheSheetsOwn(unittest.TestCase):
         for rotate in (90, 180, 270):
             with self.subTest(rotate=rotate):
                 self.assertEqual(stored([drawing() + right("Q-101.00", size=12) + beside("Q-301.00", 20)], model="", rotate=rotate)[0]["sheet_number"], "Q-101.00")
+
+
+class ANumberThatMayBeAnotherSheetsIsNotSure(unittest.TestCase):
+    """The number a page is stored under may stay as it was, but never as sure, where something says that it may be wrong."""
+    UNKNOWN = ("A101", "A1.01", "A-1", "A-101.1", "1/A-101")
+
+    def none_sure(self, items, own):
+        for says in ("", own, "Q-301.00"):
+            n, why = shown([items], [says])[0]
+            self.assertTrue(why or not n or n == own, (own, says, n))
+
+    def test_beside_another_sheets_number_it_is_not_that_one(self):
+        for own in self.UNKNOWN:
+            for size in (9, 14, 26):
+                for other in (12, 20, 30):
+                    for caption in ("", "REFERENCE SHEET:", "KEY PLAN"):
+                        with self.subTest(own=own, size=size, other=other, caption=caption):
+                            self.none_sure(drawing() + right(own, size=size) + beside("Q-301.00", other, caption), own)
+
+    def test_a_detail_or_a_point_is_not_cut_off_in_silence(self):
+        for own in ("A-101.1", "1/A-101"):
+            for left_too in ([], left_marks()):
+                self.none_sure(drawing() + left_too + right(own), own)
+
+    def test_words_that_name_another_sheet(self):
+        for word in ("REVISES SHEET", "AMENDS", "ISSUED WITH", "ISSUED TOGETHER WITH", "SUPPLEMENTS", "READ WITH", "IN CONJUNCTION WITH", "ADDENDUM TO", "MODIFIES", "CORRECTS",
+                     "CLARIFIES", "CANCELS", "WITHDRAWS", "IN LIEU OF", "INSTEAD OF", "PART OF", "COORDINATE WITH", "NEXT SHEET", "OLD DWG", "ORIGINALLY"):
+            for items in (right("") + [(f"{word} Q-301.00", 1050, 560, 26)], right("SK-101", size=12) + beside("Q-301.00", 20, word + ":")):
+                with self.subTest(word=word, items=len(items)):
+                    self.none_sure(drawing() + items, "SK-101")
+
+    def test_a_number_drawn_as_lines_beside_another_sheets(self):
+        file = [drawing() + right(f"Q-10{k}.00") for k in range(1, 6)]
+        lines = drawing() + right("")
+        got = shown(file[:2] + [lines + [("Q-301.00", 1050, 765, 26)]] + file[3:])
+        self.assertEqual([bool(w) for _n, w in got], [False, False, True, False, False])     # Q-301.00 between Q-102.00 and Q-104.00
+        got = shown(file + [lines + [("S-106.00", 1050, 765, 26)]])
+        self.assertEqual([bool(w) for _n, w in got], [False] * 5 + [True])                    # an S sheet among the Q sheets of the file
+
+    def test_numbers_in_order_and_the_sheets_every_file_has_are_sure(self):
+        for file in (["T-001.00", "Z-001.00", "A-100.00", "A-101.00", "A-102.00", "A-200.00", "A-400.00"], ["Q-101.00", "Q-102.00", "Q-104.00", "Q-103.00"],
+                     ["Q-300.00", "Q-100.00", "Q-200.00"], ["G-001.00", "Q-101.00", "Q-102.00", "Q-103.00"], ["A-101.00", "M-101.00", "P-101.00", "S-101.00"]):
+            got = shown([drawing() + right(n) for n in file])
+            if file[2] == "Q-104.00":                                                         # two sheets the wrong way round: one of them may be wrong
+                self.assertEqual([n for n, _w in got], file)
+                continue
+            self.assertEqual(got, [(n, None) for n in file])
+
+    def test_a_small_mark_beside_a_proven_number_says_nothing(self):
+        four = [drawing() + right(f"Q-10{k}.00") for k in range(1, 5)]
+        for mark, size in (("R-2", 9), ("W15", 9), ("ZR 23-22", 8), ("BC 1006.2.1", 8)):
+            got = shown([p + [(mark, 1050, 560, size)] for p in four])
+            self.assertEqual(got, [(f"Q-10{k}.00", None) for k in range(1, 5)], mark)
+
+    def test_no_made_up_file_states_another_sheets_number_as_sure(self):
+        empty = pt.fields_from_layout({"text": "", "width": W, "height": H, "tables": [], "blocks": [], "page_number": 1}, frozenset(), pt.SEED_TAGS)
+        wrong = sure = pages_read = 0
+        for seed in range(400):
+            pages, owns = NeverWrongWhereItWasRight().file(random.Random(seed))
+            with mock.patch.object(pt, "fields_from_layout", lambda *a, **k: copy.deepcopy(empty)):
+                got = shown(pages, (owns, [""] * len(pages))[seed % 2])
+            for items, own, (n, why) in zip(pages, owns, got):
+                if n and any(str(t[0]).endswith(own) for t in items):
+                    pages_read += 1
+                    right_one = n == own or pt._same_sheet(pt.one_trade(n), pt.one_trade(own))
+                    sure += right_one and not why
+                    wrong += not right_one and not why
+        # what is left: the page's own number is smaller than its running text, or no larger than it and of an unknown shape
+        self.assertLessEqual(wrong, 0.005 * pages_read, (wrong, pages_read))
+        self.assertGreater(sure, 200)
 
 
 class NeverWrongWhereItWasRight(unittest.TestCase):

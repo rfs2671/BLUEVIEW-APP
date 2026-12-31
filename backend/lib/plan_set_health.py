@@ -78,8 +78,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from lib.plan_tag_words import system_of
-from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
+from lib.plan_text import SEVERAL_NUMBERS, SHEET_ID_RE, looks_like_a_sheet_number, one_trade
 
 COLLECTION = "plan_set_health"
 
@@ -581,7 +580,9 @@ def not_sure_numbers(track: str, pages: Sequence[dict]) -> List[dict]:
 def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[dict]:
     """TWO FILES' PLANS OF ONE FLOOR, BOTH IN USE, because a new issue replaces a sheet by its NUMBER and the older page's number
     is not its own: it is printed under a number that other pages of its file carry too, or that is not sure. Which of the two
-    counts is not known, so both sheets are named; nothing is dropped."""
+    counts is not known, so both sheets are named; nothing is dropped. Two plans of one floor also belong together (its east and
+    its west half, building A and building B, the partition plan and the dimension plan): only two titles that name the same plan,
+    word for word but for a sheet number and a date, are asked about."""
     from lib import plan_sheet_ledger as ledger
     from lib.plan_sheet_roles import title_levels
 
@@ -593,7 +594,7 @@ def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[di
             named[k] = named.get(k, 0) + 1
         plans = []
         for p in pages:
-            title = str(p.get("sheet_title") or "")
+            title = _DATED.sub(" ", str(p.get("sheet_title") or "").upper())      # "2026-01-02" names no floor
             floors = frozenset(title_levels(title))
             if not floors or not re.search(ledger._FLOOR_PLAN, title.upper()) or ledger.not_its_floors_plan(title):
                 continue
@@ -605,7 +606,7 @@ def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[di
             for b, fb, lb in plans[:i]:
                 if not (fa & fb and (la or lb)) or str(a.get("file_id")) == str(b.get("file_id")) or a.get("discipline") != b.get("discipline"):
                     continue
-                if _plain_title(a) != _plain_title(b) and (fa != fb or system_of(a.get("sheet_title")) != system_of(b.get("sheet_title"))):
+                if fa != fb or _plan_named(a) != _plan_named(b):
                     continue
                 told = " and ".join(f"{p.get('sheet_number') or 'a sheet with no number'} ({p.get('file_name')} p{p.get('page_number')})" for p in (b, a))
                 what = (f"Two plans of {floors_said(sorted(fa & fb))} are in use, and it is not sure which one counts: {told}. "
@@ -617,8 +618,18 @@ def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[di
     return out
 
 
-def _plain_title(p: dict) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(p.get("sheet_title") or "").upper())
+_MONTH = r"(?:JAN|FEB|MAR|APR|MAY|JUNE?|JULY?|AUG|SEPT?|OCT|NOV|DEC)[A-Z]*\.?"
+_DATED = re.compile(r"(?:\b(?:DATED?|AS\s+OF)\b[:.\s]*)?(?:\b\d{1,2}([./-])\d{1,2}\1(?:\d{4}|\d{2})\b|\b(?:19|20)\d\d-\d\d-\d\d\b|"
+                    r"\b" + _MONTH + r"\s*\d{1,2}(?:ST|ND|RD|TH)?,?\s*(?:19|20)\d\d\b|\b\d{1,2}\s+" + _MONTH + r",?\s*(?:19|20)\d\d\b)")
+
+
+def _plan_named(p: dict) -> tuple:
+    """The words of a plan's title in their order, without a sheet number and a date: what plan it names. A floor written "1ST",
+    "FIRST" or "FL." is one word."""
+    from lib.plan_title_block import _ORDINALS
+    text = _DATED.sub(" ", str(p.get("sheet_title") or "").upper())
+    text = re.sub(r"(?:\b(?:SHEET|DRAWING|DWG)\.?\s*(?:NO\.?|#)?\s*:?\s*)?" + SHEET_ID_RE.pattern, " ", text)
+    return tuple({"FL": "FLOOR", "FLR": "FLOOR"}.get(w, _ORDINALS.get(w, w)) for w in re.findall(r"[A-Z0-9]+", text))
 
 
 def unpaired_mechanical(track: str, unpaired: Sequence[dict]) -> List[dict]:

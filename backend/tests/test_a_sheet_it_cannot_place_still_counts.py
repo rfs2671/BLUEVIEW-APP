@@ -41,6 +41,7 @@ os.environ.setdefault("APP_BASE_URL", "https://app.levelog.com")
 from lib import plan_derive as D  # noqa: E402
 from lib import plan_emit as E  # noqa: E402
 from lib import plan_search as S  # noqa: E402
+from lib import plan_takeoff  # noqa: E402,F401  (before any stand-in for plan_sheet.load_sheet: first imported under one, it would keep it)
 from tests.fixture_pdfs import require as require_pdf  # noqa: E402
 from tests.test_a_located_count_is_complete_or_refused import (  # noqa: E402
     PID, _census, _floor, _numbered, _pages)
@@ -358,6 +359,29 @@ class TheTakeoffRunsWithNoArchitecturalPage(unittest.TestCase):
                          ("SAF-1", "resolved", "refused", None))
         self.assertIn("counted at sheet scope", r["reason"])
         self.assertIsNone(r["at_arch"])
+
+
+class AnEmptyOffsetIsNotProvenAndNotUsed(unittest.TestCase):
+    """A sheet with too few lines to be laid on another (a scan, a page too dense to read, an almost empty one) has no offset at all.
+    The items are found, named and counted all the same, in no apartment; until 2026-12-30 the whole family was lost to a TypeError."""
+
+    def test_the_items_are_counted_and_in_no_apartment(self):
+        import numpy as np
+        from lib import plan_takeoff as T
+        full = np.array([[x * 40.0 + (y * 7) % 13, y * 40.0 + (x * 5) % 11] for x in range(12) for y in range(12)])
+        for arch, mech in ((0, 0), (0, 1), (1, 0)):
+            sheets = {"arch": full if arch else np.zeros((0, 2)), "mech": full if mech else np.zeros((0, 2))}
+            page = {k: type("Page", (), {"drawings": [], "words": []})() for k in sheets}
+            with self.subTest(arch=arch, mech=mech), \
+                    patch.object(T, "load_sheet", lambda pg: {"segs": [], "words": [], "corners": sheets[next(k for k, p in page.items() if p is pg)]}), \
+                    patch.object(T, "symbol_objects", lambda pg: []), \
+                    patch("lib.plan_symbols.symbol_at_label", lambda *a, **k: ((110.0, 100.0), 12)):
+                res = T.run_takeoff(page["arch"], page["mech"], ["SAF-1"], {}, ["2A"], 56.0, reads=[("SAF-1", 100.0, 100.0, (95.0, 96.0, 105.0, 104.0))])
+                (r,) = res["records"]
+                self.assertIsNone(res["registration"]["dx"])
+                self.assertEqual((r["tag"], r["glyph_status"], r["placement"], r["unit"], r["at_arch"]), ("SAF-1", "resolved", "refused", None, None))
+                self.assertIn("too few corners to register", r["reason"])
+                self.assertEqual((res["total"], res["per_unit"]), (1, None))
 
 
 _SWEEPS = {}

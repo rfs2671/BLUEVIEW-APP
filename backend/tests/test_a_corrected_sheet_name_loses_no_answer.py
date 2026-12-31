@@ -195,6 +195,23 @@ class TwoPlansOfOneFloor(unittest.TestCase):
         roof = [dict(p, sheet_title="ROOF PLAN") for p in self.pages("old", ["Q-300.00"] * 2)]
         self.assertEqual(self.said(roof, new), [])
 
+    def asked(self, old, new):
+        one = [dict(p, sheet_title=t) for p, t in zip(self.pages("old", ["Q-300.00"]) + self.pages("new", ["Q-101.00"], sheet_number_sure=False), (old, new))]
+        return len(self.said(one[:1], one[1:]))
+
+    def test_plans_that_belong_together_are_not_asked_about(self):
+        for old, new in (("FIRST FLOOR PLAN - EAST", "FIRST FLOOR PLAN - WEST"), ("BUILDING A FIRST FLOOR PLAN", "BUILDING B FIRST FLOOR PLAN"),
+                         ("FIRST FLOOR PARTITION PLAN", "FIRST FLOOR PLAN"), ("FIRST FLOOR DIMENSION PLAN", "FIRST FLOOR PLAN"),
+                         ("FIRST FLOOR SIGNAGE PLAN", "FIRST FLOOR PLAN"), ("FIRST FLOOR SLAB EDGE PLAN", "FIRST FLOOR PLAN"),
+                         ("PARTIAL FIRST FLOOR PLAN", "FIRST FLOOR PLAN"), ("FIRST FLOOR PLAN PART 1", "FIRST FLOOR PLAN PART 2"),
+                         ("FIRST FLOOR PLAN - SITE 1", "FIRST FLOOR PLAN - SITE 2"), ("1ST FLOOR PLAN 1/4", "1ST FLOOR PLAN 1/8"), ("FIRST FLOOR PLAN", "SECOND FLOOR PLAN")):
+            self.assertEqual((self.asked(old, new), self.asked(new, old)), (0, 0), (old, new))
+
+    def test_one_plan_but_for_a_sheet_number_and_a_date_is_asked_about(self):
+        for old in ("FIRST FLOOR PLAN", "1ST FLOOR PLAN", "Q-300.00 FIRST FLOOR PLAN", "FIRST FLOOR PLAN - SHEET NO. Q-300.00", "FIRST FLOOR PLAN 1/2/26",
+                    "FIRST FLOOR PLAN DATED 01.02.2026", "FIRST FLOOR PLAN 2026-01-02", "FIRST FLOOR PLAN, JAN. 2, 2026", "FIRST FLOOR PLAN 2 JANUARY 2026"):
+            self.assertEqual((self.asked(old, "FIRST FLOOR PLAN"), self.asked("FIRST FLOOR PLAN", old)), (1, 1), old)
+
 
 if __name__ == "__main__":
     unittest.main()

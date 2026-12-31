@@ -652,7 +652,7 @@ def file_trade(numbers: Iterable[str]) -> str:
 
 def read_set(pages: Sequence[Optional[Dict[str, Any]]],
              listed: Optional[Dict[str, str]] = None) -> Dict[int, Dict[str, Any]]:
-    """{page number (1-based): {"number", "number_how", "printed", "not_sure", "title_block",
+    """{page number (1-based): {"number", "number_how", "printed", "not_sure", "facts", "title_block",
     "caption", "drawing_list"}} for one file's pages (page_text each; None for
     a page that could not be read). One page's failure never loses the rest."""
     cell = learn_number_cell(pages)
@@ -674,11 +674,13 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
     repeated = {t for t, c in seen.items() if len(have) >= 3 and c > 0.5 * len(have)}
     from lib import plan_text as pt
     unsure: Dict[int, str] = {}
+    numbers = [(p or {}).get("numbers") for p in pages]
     try:
-        printed = pt.own_numbers([(p or {}).get("numbers") for p in pages], unsure)
+        printed = pt.own_numbers(numbers, unsure)
     except Exception as e:                                      # noqa: BLE001
         log.warning("title block: the sheets' own numbers unread: %r", e)
         printed = {}
+    proven = {p: o["n"] for p, o in printed.items()}
     out: Dict[int, Dict[str, Any]] = {}
     for n, pg in enumerate(pages, 1):
         if not pg:
@@ -705,6 +707,7 @@ def read_set(pages: Sequence[Optional[Dict[str, Any]]],
             got["listed"] = bool(listed_titles)
             if n in printed:                                    # proven to be the sheet's own (plan_text.own_numbers)
                 got["printed"] = printed[n]["n"]
+            got["facts"] = pt.number_facts(numbers, n, proven)
             if n in unsure:                                     # a number stands out, and something says it may be another sheet's
                 got["not_sure"] = unsure[n]
             out[n] = got
