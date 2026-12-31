@@ -401,13 +401,21 @@ export const markAt = (taps) => { const i = (taps || []).findIndex((t) => !markD
 /** The first plan of the card with a mark that is not finished, or -1. */
 export const cardUndone = (q, marks) => q.plans.findIndex((p) => (marks[p.key] || []).some((t) => !markDone(t)));
 export const sentTaps = (taps) => (taps || []).map((t) => ({ x: t.x, y: t.y, ...(t.says ? { says: t.says } : {}), ...(t.wall ? { wall: t.wall } : {}) }));
-/** What is said of mark `i` under its buttons. */
-export function markWords(taps, i, pic) {
+const feet = (v) => (Math.round(Number(v) * 10) / 10).toLocaleString('en-US');
+/** What is said of mark `i` under its buttons. `floors`: the floors the plan is for (a typical plan's line leaves the total of each). A wall that
+ * stands where one is said to be missing is said at once: it may be the wrong one. */
+export function markWords(taps, i, pic, floors) {
   const t = taps[i], of = taps.length > 1 || i ? ` at mark ${i + 1}` : ' there';
   if (!t.says) return `What is wrong${of}?`;
+  const under = linesUnder(t, pic), on = under.find((w) => w.key === t.wall), n = (floors || []).length;
+  if (t.says === 'missing' && under.length) {
+    return `${under.length === 1 ? `There is a wall in the list here, ${lineWords(under[0])}: is it the wrong one?` : `There are ${under.length} walls in the list here: is one of them the wrong one?`} `
+      + `Then press "${SAYS_NOT_WALL}".`;
+  }
   if (t.says === 'missing') return `A wall is missing${of}. It is not counted; the plan is marked for a look.`;
-  const under = linesUnder(t, pic), on = under.find((w) => w.key === t.wall);
-  if (on) return `This line, ${lineWords(on)}, comes out of the total.`;
+  if (on) {
+    return `This line, ${lineWords(on)}, comes out of the total${n > 1 ? ` on each of floors ${floors.slice(0, -1).join(', ')} and ${floors[n - 1]} (${feet(on.lf * n)} ft)` : ''}.`;
+  }
   return under.length ? 'Which line? Tap its letter.' : `No line${of}. Tap the mark to take it away, then tap on the line itself.`;
 }
 
@@ -565,7 +573,7 @@ export const WALL_ANSWER_NOTES = {
 };
 
 export const wallNote = (q) => {
-  const n = q.answer === 'no' ? (q.taken_out || []).length : 0;
+  const n = q.answer === 'no' ? (q.taken_out || []).filter((l) => !l.open).length : 0;       // (`open`: one that is not out in this reading)
   return n ? `No: ${n} line${n === 1 ? ' is' : 's are'} taken out, and every other wall the drawings prove is counted.` : WALL_ANSWER_NOTES[q.answer];
 };
 

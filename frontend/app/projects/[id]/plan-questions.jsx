@@ -1588,6 +1588,7 @@ export default function PlanQuestionsScreen() {
   const at = tapWalls ? markAt(marked) : -1;
   const hits = at >= 0 && marked[at].says === 'not_wall' ? linesUnder(marked[at], image) : [];
   const several = hits.length > 1;
+  const tapFloors = q.plans ? (plans[planN] || {}).floors : q.floors;
   const wholePlan = tapWalls && q.unit === 'core';      // a floor's corridor on its own: a line is a hair on it, so it opens bigger, like the card's
   const drawnLines = !tapWalls ? undefined : marked.flatMap((t, i) => (t.says !== 'not_wall' ? [] : linesUnder(t, image)
     .map((w, k) => ({ ...w, key: `${i}:${w.key}`, on: w.key === t.wall, near: t, name: i === at && several ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[k] : '' })).filter((w) => w.on || w.name)));
@@ -1998,14 +1999,14 @@ export default function PlanQuestionsScreen() {
   const pickedAt = at >= 0 ? marked[at] : null;
   const tapWordsBlock = tapWalls && marked.length && phone ? (
     <View key="marked" onLayout={(e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - tapH) > 2) setTapH(h); }}>
-      <Text style={[styles.questionPhone, text]} accessibilityLiveRegion="polite">{markWords(marked, at, image)}</Text>
+      <Text style={[styles.questionPhone, text]} accessibilityLiveRegion="polite">{markWords(marked, at, image, tapFloors)}</Text>
       <Text style={[styles.helpPhone, sub]}>{tapWords(marked.length)}</Text>
     </View>) : following ? (
     <View key="unmarked" onLayout={phone ? (e) => { const h = Math.round(e.nativeEvent.layout.height); if (h && Math.abs(h - tapH) > 2) setTapH(h); } : undefined}>
       <Text style={[phone ? styles.questionPhone : styles.question, text]}>{follow.card ? CARD_TAP_TITLE : follow.floor ? q.tap_title || TAG_TAP_TITLE : TAP_TITLE}</Text>
       <Text style={[phone ? styles.helpPhone : styles.body2, sub]}>{follow.card ? CARD_TAP_HELP : follow.floor ? q.tap_help || tagTapHelp(q) : TAP_HELP}</Text>
       <Text style={[styles.where, phone && styles.wherePhone, text]}>{tapWords(marked.length)}</Text>
-      {pickedAt ? <Text style={[styles.question, text]} accessibilityLiveRegion="polite">{markWords(marked, at, image)}</Text> : null}
+      {pickedAt ? <Text style={[styles.question, text]} accessibilityLiveRegion="polite">{markWords(marked, at, image, tapFloors)}</Text> : null}
     </View>) : null;
   // the two answers about the mark, the same in every way; then, where a finger covers several lines, one button for each
   const markButtons = pickedAt ? (

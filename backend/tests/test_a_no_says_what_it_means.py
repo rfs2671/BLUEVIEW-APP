@@ -109,7 +109,10 @@ class TheLineIsNotAWall(unittest.TestCase):
         self.addCleanup(cm.__exit__, None, None, None)
         self.h = App(rows())
         for page in (21, 22, 23):
-            old_no(self.h, page)
+            old_no(self.h, page, [at(700, 503)] if page == 22 else [])         # (its mark is on the 59 ft: taking that line out answers it)
+        self.look()
+
+    def look(self):
         self.q = cores(self.h)[0]
         self.n = next(n for n, p in enumerate(self.q["plans"]) if p["sheet"] == "A-22")
         self.pic = crop(self.h, self.q, self.n)
@@ -128,10 +131,15 @@ class TheLineIsNotAWall(unittest.TestCase):
         return next(q for q in cores(self.h) if q.get("taken_out"))
 
     def test_exactly_that_line_leaves_every_total_and_is_named(self):
+        self.h = App(rows())
+        for page in (21, 22, 23):
+            old_no(self.h, page)
+        self.look()
         self.take_out()
         f = third(self.h)
         self.assertEqual((f["counted_lf"], f["excluded_lf"], f["open_lf"]), (248.0, 59.0, 0))
-        self.assertEqual(f["lf_total"], 248.0)                       # everything else on the plan is proven, and it counts
+        self.assertIsNone(f["lf_total"])                             # the old No has no mark: a line taken out does not answer it (2026-12-31)
+        self.assertIn("a person said on Dec 21 that walls are missing or wrong", f["why_not"])
         out = [e for e in f["excluded"]]
         self.assertEqual([e["why"] for e in out], ["taken out: a person said this isn't a wall, 59.0 ft, P1A"])
         self.assertEqual(out[0]["at"], [300, 500, 1100, 506])
@@ -161,7 +169,7 @@ class TheLineIsNotAWall(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text[:300])
         self.assertEqual(x["key"], w["key"])
         f = third(self.h)
-        self.assertEqual((f["counted_lf"], f["excluded"], f["lf_total"]), (307.0, [], 307.0))
+        self.assertEqual((f["counted_lf"], f["excluded"], f["lf_total"]), (307.0, [], None))      # (what that line had answered is open again)
         doc = next(d for d in self.h.db[wc.COLLECTION].docs if d.get("not_walls"))
         self.assertEqual([bool(e.get("undone_at")) for e in doc["not_walls"]], [True])          # kept, with who put it back
         self.assertEqual(doc["not_walls"][0]["said_by_name"], "Admin")
