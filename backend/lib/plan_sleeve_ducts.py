@@ -729,12 +729,13 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         return "at the same place" if d < P.ONE_PIPE_IN else f"{P.feet(d)} away"
 
     def from_above(m) -> Optional[_Duct]:
-        """The mark of the floor above that is this pipe on its way down: the same size, DN there too, at this place; where the two plans can't be laid on
+        """The mark of the floor above that is this pipe on its way down: the same size, DN alone there too, at this place; where the two plans can't be laid on
         one another, the only one of that size on both."""
         if D.DOWN not in m.says or D.UP in m.says or len(S.storeys) < 2:
             return None
         g, size = S.storeys[1], m.says[D.DOWN]
-        same = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and o.says[D.DOWN] == size]
+        # one that says UP too is the riser's own word of every floor (see above): under it, a mark that says DN alone does go down
+        same = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and D.UP not in o.says and o.says[D.DOWN] == size]
         a, b_ = S.page_of.get(f), S.page_of.get(g)
         lay = S.shift(a, b_) if a and b_ and ppi else None
         if lay:
