@@ -88,6 +88,16 @@ def test_the_clash_list_says_the_true_reason_at_the_sheet_the_floor_and_the_open
     assert said in two["reasons"] and not any("lined up" in w for w in two["reasons"])
 
 
+@pytest.mark.parametrize("refused, why", [(f"sheet P-202.00 {WHY}", f"sheet P-202 {WHY}"), ("registration not usable: anchor fraction 0.026", "this plan could not be lined up with a floor plan")])
+def test_the_pipes_without_a_tag_say_why_their_plan_was_not_compared(refused, why):
+    from types import SimpleNamespace as NS
+    from lib import plan_clash_symbols as Z
+    row = {"record_type": "pipe_symbols", "track": "filed", "status": "read", "plumbing_page_id": "P-202", "plumbing_sheet": "P-202.00", "arch_page_id": "A-102", "a_sheet": page_of("A-102", "SECOND FLOOR PLAN"),
+           "placement_refused": refused, "symbols": [{"kind": "roof_drain", "through": True, "at": [300.0, 150.0]}], "unread": [], "counts": {}}
+    got = Z.clash_more(NS(plumbing=[row], gated={"plumbing": []}, pages=[], sleeves=[], structure=[]))
+    assert [x["why"] for x in got["lines"] if "the pipes on this plan" in x["what"]] == [why] and not got["items"]
+
+
 # ── the takeoff's riser list ────────────────────────────────────────────────
 
 def on_two_floors(tag, note, xs=(100.0,), floors=(2, 3)):
