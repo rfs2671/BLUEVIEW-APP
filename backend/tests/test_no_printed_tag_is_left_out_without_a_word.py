@@ -26,7 +26,8 @@ from test_every_printed_tag_is_counted_once import FAM, FLOORS, S, Set, THREE, X
 from lib import plan_chat_counts as CC  # noqa: E402
 from lib import plan_printed_count as PC  # noqa: E402
 
-PROVEN = "counted: the tag is printed at each place"
+#: what a count never says: each is false where the app has missed a tag
+PROVEN = re.compile(r"the plans show \d|which one is right|printed at each place")
 IS_NO_FLOOR = ("1ST FLOOR HVAC PLAN - PART B", "1ST FLOOR HVAC PLAN - AREA B", "1ST FLOOR PARTIAL HVAC PLAN", "1ST FLOOR HVAC PLAN - EAST WING", "MECHANICAL ROOM PLAN",
                "ENLARGED MECHANICAL PLANS", "MECHANICAL SECTIONS", "BOILER ROOM", "MECHANICAL DETAILS AND ENLARGED PLANS", "RISER DIAGRAM AND PUMP ROOM",
                "DEMOLITION AND NEW WORK", "")
@@ -63,8 +64,8 @@ class ASheetThatIsNoWholeFloorsPlan(unittest.TestCase):
                 s, tk = self.one(title, qty)
                 said = named(tk, "HP-1")
                 self.assertIn("heet M-109.00 prints 2 more HP-1 tags, not counted", said, title)
-                self.assertNotIn(PROVEN, said, title)
-                self.assertNotIn("Ask the engineer", "".join(said), "no contradiction with the schedule is claimed: " + title)
+                self.assertNotRegex(said, PROVEN, title)
+                self.assertNotIn("the engineer", "".join(said), "no contradiction with the schedule is claimed: " + title)
                 got = building(tk, "HP-1")
                 self.assertTrue(got is None or got[:2] == (3, True), (title, got))
                 self.assertEqual(counted(tk, "HP-1"), 3, "they are not counted into the number")
@@ -99,7 +100,7 @@ class ASheetThatIsNoWholeFloorsPlan(unittest.TestCase):
         self.assertEqual(flags(tk, "HP-2"), [])
 
     def test_a_person_who_settles_the_plans_shown_does_not_settle_it(self):
-        s, _tk = self.one("1ST FLOOR HVAC PLAN - PART B", {"HP-1": 9, "HP-2": 1})
+        s, _tk = self.one("1ST FLOOR HVAC PLAN - PART B", {"HP-1": 2, "HP-2": 1})
         m, a = s.model(), {}
         (u,) = m["units"]
         while nq.state(u, a)[0] != "yes":
@@ -140,7 +141,7 @@ class OrdinaryPrintBesideATag(unittest.TestCase):
             for qty in ({}, {"HP-1": 5, "HP-2": 2}):
                 tk = on_sheet(under(words), qty=qty).takeoff()
                 self.assertIn("heet M-101.00 prints 1 more HP-1 tag, not counted (print beside it says: " + words.rstrip(".")[:20], named(tk, "HP-1"), words)
-                self.assertNotIn(PROVEN, named(tk, "HP-1"), words)
+                self.assertNotRegex(named(tk, "HP-1"), PROVEN, words)
 
     def test_what_is_said_of_the_unit_itself_is_silent(self):
         for words in OF_THE_UNIT:
@@ -236,10 +237,11 @@ class EachFloorSaysItsOwn(unittest.TestCase):
         self.assertEqual(what_is_said(asked["HP-1"], "HP-1"), what_is_said(full, "HP-1"))
         lines = [x for x in S.render_glyph_evidence(asked["HP-1"]).splitlines() if x.startswith("- ")]
         self.assertIn("HP-1 at least 3", next(x for x in lines if "1ST FLOOR" in x))
-        self.assertIn("HP-1 3,", next(x for x in lines if "2ND FLOOR" in x))
+        # (no number of the schedule says that none was missed on the second floor either: 2026-12-30)
+        self.assertIn("HP-1 at least 3,", next(x for x in lines if "2ND FLOOR" in x))
         self.assertIn("HP-1 at least 6", next(x for x in lines if "Whole building" in x))
         (rec,) = CC.at_least(asked["HP-1"], "HP-1")
-        self.assertIn("Floor 1 at least 3; Floor 2 3.", rec["payload"]["instead"])
+        self.assertIn("Floor 1 at least 3; Floor 2 at least 3.", rec["payload"]["instead"])
 
     def test_a_sheet_of_no_known_floor_is_missing_on_any(self):
         s = Set({1: THREE, 2: THREE}, {1: {0, 1, 2, 3}, 2: {0, 1, 2, 3}}, tags=HPS)
@@ -319,7 +321,7 @@ class EveryPrintedTagHasAWord(unittest.TestCase):
             most = max((int(x or y) for x, y in re.findall(rf"heet {re.escape(number)} prints (\d+) (?:more )?{mark} tags?\b|\b(\d+) on {re.escape(number)}", said)), default=0)
             known = sum(x["mark"] == mark and sheet[x["page_id"]] == number and not x.get("open") and not x.get("never") for x in s.left)
             self.assertIn(most, (k, k + known), (n, mark, number, k, said))        # (those with a proven reason stand in the same line since the one list)
-            self.assertNotIn(PROVEN, said, n)
+            self.assertNotRegex(said, PROVEN, n)
             got = building(tk, mark)
             self.assertTrue(got is None or got[1] or "agrees" in got[2], (n, mark, got))
         for t, k in true.items():

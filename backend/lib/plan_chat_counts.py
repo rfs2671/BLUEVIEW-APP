@@ -57,8 +57,8 @@ def low_on(fam: Any, tag: str, floor: Any) -> bool:
     """whether the number of a mark the take-off gives as "at least" is "at least" on this floor too"""
     from lib import plan_search as S
     from lib import plan_takeoff_export as X
-    if not (getattr(fam, "short", None) or {}).get(tag):
-        return True
+    if not (getattr(fam, "short", None) or {}).get(tag) or not X._agrees(fam, tag):
+        return True                                       # (no number of the schedule says that none was missed)
     return bool(X.short_on(fam, tag, [r for r in S._resolved(fam, [tag]) if S._row_floor(r) == floor]))
 
 
@@ -105,9 +105,9 @@ def settled(rows: Sequence[Dict[str, Any]], model: Optional[Dict[str, Any]], ans
         if any(not ln.counted for ln in done.refused) and (it["item"], it["mark"]) not in held:
             continue                                                              # (the symbols of both sets together are the schedule's number)
         total = f"{sum(ln.qty for ln in done.lines):g}"
-        whole = [ln.reason.rstrip(".") for ln in done.refused] or [f"{it['mark']}: the plans show {total}, {done.lines[0].check}"]
+        whole = [ln.reason.rstrip(".") for ln in done.refused] or [f"{it['mark']}: {total}, {done.lines[0].check}"]
         whole = [w if w.startswith(it["mark"]) else f"{it['mark']}: {w}" for w in whole]
-        floors = [f"{it['mark']}, {_floor(ln.level)}: {ln.qty:g}, {ln.check}" for ln in done.lines]
+        floors = [f"{it['mark']}, {_floor(ln.level)}: " + (f"at least {ln.qty:g}" if ln.minimum else f"{ln.qty:g}, {ln.check}") for ln in done.lines]
         out.append(_record(it["mark"], [f"{s}{whose}." for s in whole + floors]))
     return out
 
@@ -135,17 +135,27 @@ def at_least(rows: Sequence[Dict[str, Any]], subject: str) -> List[Dict[str, Any
 
 def also_printed(rows: Sequence[Dict[str, Any]], subject: str, said: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """The marks asked about with printed tags that are not counted, but those with a record already (`said`): the number the schedule
-    agrees with, and a mark that has no number. In the take-off's words."""
+    agrees with, and a mark that has no number. In the take-off's words. And what the take-off says once for a schedule, for the marks
+    asked about: of each where they are few."""
     from lib import plan_search as S
     from lib import plan_takeoff_export as X
     book = S.glyph_books(rows).totals
     out = []
     for name, fam in sorted(book.families.items()) if book is not None else ():
-        for it in _asked([{"mark": t} for t in sorted(fam.short or {}) if t not in said and X.left_out(fam, t)], subject):
+        together = X.said_once(fam)
+        nowhere = {t for _s, ts in together for t in ts if fam.short[t]["only"]}
+        for it in _asked([{"mark": t} for t in sorted(fam.short or {}) if t not in said and t not in nowhere and X.left_out(fam, t)], subject):
             t = it["mark"]
-            n = S._building_count(book, fam, [t]) if t in fam.tags else None
+            n = S._building_count(book, fam, [t]) if t in fam.tags and X._agrees(fam, t) else None
             also = X.left_out(fam, t)
             out.append(_record(t, [f"{t}: {f'{n}, as the schedule says' if n else 'no number is given'}. {also[:1].upper()}{also[1:]}."]))
+        for sentence, marks in together:
+            here = [it["mark"] for it in _asked([{"mark": t} for t in marks], subject)]
+            once = [(here[0], sentence)] if len(here) >= X.ONCE_FROM else [(t, fam.short[t]["again"]) for t in here]
+            out += [_record(t, [f"{s[:1].upper()}{s[1:]}."]) for t, s in once]
+        blank = X.blank_once(fam)
+        asked = [it["mark"] for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in fam.short and X._has_a_line(fam, t)], subject)] if blank else []
+        out += [_record(t, [f"{blank[:1].upper()}{blank[1:]}."]) for t in asked[:1]]
     return out
 
 

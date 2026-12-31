@@ -540,9 +540,13 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
     words = list(getattr(page, "directed_word_boxes", None) or [])
     no_ink = getattr(page, "no_ink", False)     # a sheet's stored print (lib.plan_printed_count), which asks for the picture's own reads instead
     if not words:
-        return {"blind": "the sheet has no text", "printed": {}, "bad": {}}
+        return {"blind": "the sheet has no text", "printed": {}, "bad": {}, "whys": {}}
     bad: Dict[str, str] = {}
-    fail = lambda t, why: bad.setdefault(plain_tag(t), why)  # noqa: E731
+    whys: Dict[str, set] = {}
+
+    def fail(t: Any, why: str) -> None:
+        bad.setdefault(plain_tag(t), why)
+        whys.setdefault(plain_tag(t), set()).add(why)
     marks = [(t, r[3]) for r in reads for t in [str(r[0]).upper()] if _tags_in(t)]
     good, real = printed(page, right_edge), _real(known, page)
     at = {b for _t, b in good}
@@ -623,7 +627,29 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
         if not blind:
             note = _once(page, ("note", right_edge), lambda: TW.note_against(rest, tags))
             blind = f"a note on the sheet says of its equipment: {note[:80]}" if note else ""
-    return {"blind": blind, "printed": on, "bad": bad}
+    return {"blind": blind, "printed": on, "bad": bad, "whys": whys}
+
+
+#: what census() says of a mark because of other print of it, and not of its tags on the plan
+ELSEWHERE = frozenset(("it is printed in a note, a list or the title block", "it is printed in pieces"))
+
+
+def each_printed(rows: Iterable[Dict[str, Any]], sheets: Dict[Any, Any]) -> None:
+    """payload["each_printed"] = True on every located row of a mark whose every place has its own tag printed, on sheets that prove
+    tags, whatever else is printed of the mark: there are at least so many."""
+    of: Dict[Tuple[str, str], Dict[Any, List[Dict[str, Any]]]] = {}
+    for r in rows:
+        if r.get("label"):
+            of.setdefault((str((r.get("payload") or {}).get("family")), str(r["label"])), {}).setdefault(r.get("page_id"), []).append(r)
+    for (_family, tag), by in of.items():
+        k, sure = plain_tag(tag), True
+        for p, rs in by.items():
+            c, left = getattr(sheets.get(p), "census", None) or {"blind": "not read"}, [r.get("bbox") for r in rs]
+            for b in c.get("printed", {}).get(k, ()):
+                left = left[:(i := next((i for i, o in enumerate(left) if o and _over(b, o)), len(left)))] + left[i + 1:]
+            sure = sure and not c["blind"] and not left and c["whys"].get(k, set()) <= ELSEWHERE
+        for r in (r for rs in by.values() for r in rs) if sure else ():
+            r["payload"]["each_printed"] = True
 
 
 def _same_box(a: Box, b: Box) -> bool:

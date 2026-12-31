@@ -1,6 +1,6 @@
 """IS EVERY ONE OF THEM RINGED? A PERSON SETTLES A COUNT TWO SOURCES DISAGREE ON.
 
-The takeoff gives no number for a mark when the plans show one number and the schedule another, or when nothing in the set backs
+The takeoff gives no number for a mark when one number is counted on the plans and the schedule has another, or when nothing in the set backs
 the tags of a plumbing plan. What a person can settle by looking is how many the PLANS show.
 
 ONE QUESTION FOR ONE KIND OF THING, not for each size and not for each floor (operator, 2026-12-30: "ridiculous for a GC to go
@@ -111,11 +111,11 @@ def _title_floors(title: Any) -> List[str]:
         return []
 
 
-def _proven(rows: Sequence[Dict[str, Any]], pages: Sequence[Dict[str, Any]], held: Any) -> bool:
+def _proven(rows: Sequence[Dict[str, Any]], pages: Sequence[Dict[str, Any]], held: Any, also: str = "tag_printed") -> bool:
     """The plans' own number stands without a person: every counted place is printed as text (plan_text_marks.prove), each
     sheet is a whole floor (or the floors its title names) and no floor is on two sheets. `held`: something else keeps these
-    numbers back."""
-    if not rows or held or not all((r.get("payload") or {}).get("tag_printed") is True for r in rows):
+    numbers back; `also` "each_printed": the places are proven, and others are printed that nobody can tell (plan_printed_count)."""
+    if not rows or held or not all(True in ((r.get("payload") or {}).get("tag_printed"), (r.get("payload") or {}).get(also)) for r in rows):
         return False
     from lib.plan_tag_words import floor_title
     if any(p.get("mixed") or p.get("lost") or not p.get("sure") or not floor_title(p.get("sheet_title")) for p in pages):
@@ -162,7 +162,7 @@ def equipment_kin(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     p["boxes"].append(r["bbox"])
                     p["printed"] = p.get("printed", True) and (r.get("payload") or {}).get("tag_printed") is True
                 out.append({"source": EQUIPMENT, "track": str(track or "filed"), "trade": X._trade(fam), "item": name, "mark": tag, "noun": tag,
-                            "away_all": ((getattr(fam, "short", None) or {}).get(tag) or {}).get("away_all", ""),
+                            "away_all": X.left_out(fam, tag, "away_all"), "listed_away": _listed_away(fam, tag),
                             "set_label": gb.labels.get(track) or S._FILED_LABEL if per_set else "", "pages": list(pages.values()),
                             "says": S._qty_check(fam, [tag], S._resolved_n(fam, [tag]))[1],
                             "left": [x for (t, m), xs in left.items() if m == tag and (not per_set or t in (track, None)) for x in xs]})
@@ -197,12 +197,17 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                 again = [r for r in fam.again if r.get("label") == tag]         # (sheets that show the same ones once more)
                 label = gb.labels.get(track) or S._FILED_LABEL if per_set else \
                     "; ".join(sorted({X._row_set(r, sources) for r in rows}))
-                proven = None
+                proven, least = None, False
                 pages: Dict[tuple, Dict[str, Any]] = {}
                 for r in rows + [None] + again:
                     if r is None:                        # what the text proves is said of the sheets that are counted
-                        proven = _proven(rows, list(pages.values()), plan_count_blocks.against(book, name) or sum(str(x.get("label")) == str(tag) for x in fam.rows) != len(rows))
-                        if proven:
+                        held = plan_count_blocks.against(book, name) or sum(str(x.get("label")) == str(tag) for x in fam.rows) != len(rows)
+                        proven = _proven(rows, list(pages.values()), held)
+                        # FEWER THAN THE SCHEDULE'S, each with its tag printed: at least so many, whatever else is printed. A tap on a picture
+                        # settles it only where a tag nobody can tell stands on a plan that is shown
+                        least = state == "disagrees" and n < q and (proven or _proven(rows, list(pages.values()), held, "each_printed"))
+                        proven = proven or least and not any(x["open"] and not x["away"] for x in (short or {}).get("parts") or ())
+                        if proven or least:
                             break
                         continue
                     p = pages.setdefault((str(r.get("file_id")), int(r.get("page_number") or 0)), _page_of(r, book.titles))
@@ -211,16 +216,40 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                     else:
                         p["lost"] = True                 # a counted place nobody can be shown
                 out.append({"source": EQUIPMENT, "track": str(track or "filed"), "set_label": label, "trade": X._trade(fam),
-                            "item": name, "mark": str(tag), "noun": str(tag), "found": n if proven else n + sum(S._weight(r) for r in again), "says": q,
+                            "item": name, "mark": str(tag), "noun": str(tag), "found": n if proven or least else n + sum(S._weight(r) for r in again), "says": q,
                             "base": f"we found {n} on the plans but the schedule says {q}, so no number is given" if state == "disagrees" else
                                     f"we found {n} on the plans and the schedule says {q}, but the app cannot tell that each floor is counted once, "
                                     "so no number is given",
                             "against": f"the schedule says {q}", "pages": list(pages.values()), "scope": "building",
-                            "proven": proven, "short_floor": short["why"] if short and short["floor"] else "", "away": short["away"] if short else "",
-                            "away_all": short["away_all"] if short else "", "also": short["all"] if short else ""})
-                if short and not proven:                 # (a printed tag of it is not in the number: said with it)
-                    out[-1]["base"] += f". {_cap(short['all'])}"
+                            "proven": proven, "least": least, "blank": X._blank(fam, tag) or X.blank_once(fam) if short and short["blank"] else "",
+                            "short_floor": X._and_then(short["why"], short["blank"]) if short and short["floor"] else "", "away": short["away"] if short else "",
+                            "away_all": X.left_out(fam, tag, "away_all"), "listed_away": _listed_away(fam, tag),
+                            "also": X.left_out(fam, tag), "listed": bool(short) and any(not x["again"] for x in short["parts"])})
+                if out[-1]["also"] and not proven:       # (a printed tag of it is not in the number: said with it)
+                    out[-1]["base"] += f". {_cap(out[-1]['also'])}"
     return out
+
+
+def _listed_away(fam: Any, tag: str) -> bool:
+    """whether a sheet nothing is counted on prints the mark"""
+    return any(x["away"] for x in ((getattr(fam, "short", None) or {}).get(tag) or {}).get("parts") or ())
+
+
+def number_said(it: Dict[str, Any]) -> str:
+    """The number of a mark whose counted places all have their tag printed, beside the schedule's other one. TRUE ALSO WHERE THE APP MISSED A
+    TAG: fewer than the schedule's are the least there are, and nobody is told that a drawing is wrong; more than it has are more, however
+    many there are, and what the app knows it left out is said in place of the engineer."""
+    n, q = it["found"], int(it["says"])
+    if n < q:
+        said = f"{n} counted; the schedule says {q}. The app may have missed {q - n}. Look for {'it' if q - n == 1 else 'them'} on the plans"
+    else:
+        said = f"{n} counted, each with its tag printed; the schedule says {q}" + ("" if it.get("listed") or n == q else ". Check with the engineer")
+    return f"{it['mark']}: {said}" + (f". {_cap(it['also'])}" if it.get("also") else "")
+
+
+def _then(m: Dict[str, Any]) -> str:
+    """what follows "but the schedule says N": the tags that are printed elsewhere, and who to ask only where there are none"""
+    return f". {_cap(m['away_all'])}" if m.get("away_all") else "" if m.get("listed_away") else ". Check with the engineer"
 
 
 def plumbing_items(rows: Sequence[Dict[str, Any]], sources: Dict[str, dict]) -> List[Dict[str, Any]]:
@@ -951,12 +980,10 @@ def render(page: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, 
 
 # ── what the takeoff says ──────────────────────────────────────────────────
 
-#: how a number got here that the plans prove by themselves
-PRINTED = "counted: the tag is printed at each place"
-#: ... and where the drawings print more of the mark than are in it
-FROM_TAGS = "counted from the tags on this plan"
-_OWN = re.compile(r"^\S+: the plans show \d+, (?:but|and) the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
-                  r"^(?:\S+: )?" + SAID)
+#: how a number got here that the plans prove by themselves. It is said of the places that are counted, and not that there are no others
+PRINTED = "each one counted has its tag printed"
+_OWN = re.compile(r"^\S+: \d+ counted(?:, each with its tag printed)?; the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
+                  rf"^(?:\S+: )?(?i:{SAID})")
 
 
 def is_own(reason: Any) -> bool:
@@ -984,15 +1011,16 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
             refused = [ln for ln in refused if not (mine(ln) and ln.scope == FLOOR and FO.NOT_ADDED in ln.reason)]
         if not old:
             continue                                      # another part of the takeoff said something else about it
-        if is_proven(it):
+        alone = is_proven(it)
+        if alone or it.get("least") and not any(p.get("gone") for p in it["pages"]) and not any(v["state"] or v["ok"].get(it["mark"]) for i in {p.get("unit") for p in it["pages"]} & set(units) for v in seen[i].values()):
+            low = f"at least this many: {it['against']}" if it.get("least") else f"at least this many: {it['blank']}" if it.get("blank") else ""
             new = [Line(it["trade"], it["item"], it["mark"], FLOOR, lv, float(len(p["boxes"])), "ea", it["set_label"], str(p.get("sheet_number") or ""),
                         f"{p.get('sheet_number')}: {p.get('file_name') or ''} p{p.get('page_number')}",
-                        "; ".join([FROM_TAGS if it.get("also") else PRINTED] + ([typical_check(p["typical"])] if p.get("typical") else [])), "")
+                        "; ".join([PRINTED] + ([typical_check(p["typical"])] if p.get("typical") else []) + ([low] if low else [])), "", minimum=bool(low))
                    for p in it["pages"] for lv in p["levels"]]
             lines = [ln for ln in lines if not mine(ln)] + new
-            refused = [ln for ln in refused if not any(ln is o for o in old)] + [old[0]._replace(scope=BUILDING, level="", counted=True, reason=(
-                f"{it['mark']}: the plans show {it['found']}, and {it['against']}. {_cap(it['also'])}" if it.get("also") else
-                f"{it['mark']}: the plans show {it['found']}, but {it['against']}. Ask the engineer which one is right"))]
+            opened = "" if alone else ". " + _cap(it.get("why_not") or f"a question about it is open ({len(it['pages'])} plan{'s' if len(it['pages']) != 1 else ''})")
+            refused = [ln for ln in refused if not any(ln is o for o in old)] + [old[0]._replace(scope=BUILDING, level="", counted=True, reason=number_said(it) + opened)]
             continue
         done, opened, said_no = [], 0, 0
         for p in it["pages"]:
@@ -1033,8 +1061,8 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         name = it["mark"] if it["source"] == EQUIPMENT else f"{it['mark']} ({it['noun']})"
         if done and it["against"] and (whole or it["scope"] == "floor") and not (whole and it["says"] is not None and total == it["says"]):
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=(
-                f"{name}: a person counted {total} on {'the plans' if whole and it['scope'] == 'building' else on}, but {it['against']}. "
-                + (_cap(it["away_all"]) if it.get("away_all") else "Ask the engineer which one is right"))))
+                f"{name}: a person counted {total} on {'the plans' if whole and it['scope'] == 'building' else on}, but {it['against']}"
+                + _then(it))))
         elif done and it.get("short_floor"):              # (confirmed on the plans there are, and a floor has none)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}, and that is the least there are. {_cap(it['short_floor'])}"))
         elif done and it.get("away"):                     # (the plans that were shown are settled, and another sheet prints more)
@@ -1184,8 +1212,8 @@ def _also_shown(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str
                     lines[now[0]] = ln._replace(check="; ".join(x for x in (f"schedule QTY {m['says']} agrees", ln.check) if x))
                 elif net:
                     refused.append(Line(m["trade"], m["item"], mark, BUILDING, "", None, "ea", label, sheet, src, "", "", (
-                        f"{mark}: a person counted {abs(net)} {'more' if net > 0 else 'fewer'} on {_and(on)} than the app, but the schedule says {m['says']}. "
-                        + (_cap(m["away_all"]) if m.get("away_all") else "Ask the engineer which one is right")), counted=True))
+                        f"{mark}: a person counted {abs(net)} {'more' if net > 0 else 'fewer'} on {_and(on)} than the app, but the schedule says {m['says']}"
+                        + _then(m)), counted=True))
         if not u.get("asked"):
             new = [(pg, sum(r["by"] == "new" for r in vs[pg["key"]]["rings"])) for pg in u["pages"]]
             m = next((m for m in model.get("kin") or () if (m["source"], letters(m["mark"])) == (u["source"], u["kind"])), None)

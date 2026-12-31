@@ -10,7 +10,8 @@ from bson import ObjectId
 from tests import test_count_questions as Q
 from tests.test_count_questions import PID, server
 
-BOTH = "WH-1: the plans show 5, but the schedule says 7. Ask the engineer which one is right."
+BOTH = "WH-1: 5 counted; the schedule says 7. The app may have missed 2. Look for them on the plans."
+MORE = "WH-1: 5 counted, each with its tag printed; the schedule says 4. Check with the engineer."
 OTHER = str(Q.OTHER)
 
 
@@ -63,16 +64,17 @@ class Chat:
 
 
 def test_a_proven_count_the_schedule_disagrees_with_is_said_with_both_numbers():
-    c = Chat(proven())
-    shown = c.ask("WH-1")
-    assert BOTH in shown and "WH-1, Floor 1: 3, counted: the tag is printed at each place." in shown
-    for text in (BOTH, f"**{BOTH}**", BOTH.rstrip("."), "WH-1, Floor 1: 3, counted: the tag is printed at each place."):
-        assert c.sent(text) == (text, "grounded"), text
-    assert c.sent(BOTH, "attribute")[1] == "grounded"
+    for qty, both, floor in (("7", BOTH, "WH-1, Floor 1: at least 3."), ("4", MORE, "WH-1, Floor 1: 3, each one counted has its tag printed.")):
+        c = Chat(proven(qty))
+        shown = c.ask("WH-1")
+        assert both in shown and floor in shown
+        for text in (both, f"**{both}**", both.rstrip("."), floor):
+            assert c.sent(text) == (text, "grounded"), text
+        assert c.sent(both, "attribute")[1] == "grounded"
 
 
 @pytest.mark.parametrize("text", [
-    "There are 5 WH-1.", "WH-1: the plans show 5.", "WH-1: 7", "There are 12 WH-1.",
+    "There are 5 WH-1.", "WH-1: the plans show 5.", "WH-1: 5 counted.", "WH-1: 7", "There are 12 WH-1.",
     BOTH.replace("5", "6"), BOTH.replace("7", "17"), BOTH + " So there are 5 WH-1.", BOTH + " In all 12."])
 def test_a_part_of_it_or_another_number_is_replaced_by_the_whole_sentence(text):
     c = Chat(proven())
@@ -99,9 +101,9 @@ def test_a_count_a_person_confirmed_is_said_as_one_and_half_an_answer_is_not():
         shown = c.ask("WH-1")
         if i == 0:
             assert "WH-1: 5" not in shown and "state neither" in shown and "Questions about it are open" in shown or "question about it is open" in shown
-            assert "the plans show 5" not in shown and "a person counted 5" not in shown
+            assert "5 counted" not in shown and "a person counted 5" not in shown
         else:
-            assert "WH-1: a person counted 5 on the plans, but the schedule says 7. Ask the engineer which one is right." in shown
+            assert "WH-1: a person counted 5 on the plans, but the schedule says 7. Check with the engineer." in shown
 
 
 NONE_GIVEN = "WH-1: we found 5 on the plans but the schedule says 7, so no number is given"

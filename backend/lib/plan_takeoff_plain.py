@@ -21,7 +21,7 @@ from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_count_questions as _pcq
-from lib.plan_printed_count import SAID as _SAID
+from lib.plan_printed_count import AGAIN as _DRAWN_AGAIN, SAID as _SAID
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
@@ -390,15 +390,15 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return raw          # lib.plan_takeoff_trades.column_lines writes each whole, naming the column and both sheets
     if _pls.is_own(raw):
         return raw          # lib.plan_light_said writes it whole: where the lights are, and that they are not counted
-    if _pcq.is_own(raw):
-        return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
-    also = _AND_PRINTED.search(raw)
+    also = None if _pcq.is_own(raw) else _AND_PRINTED.search(raw)
     if also:                # the printed tags that are not counted stand behind any reason, and the sheets are named there
         head = short_reason(trade, raw[:also.start()], level)
         names = re.findall(r"\b[A-Z]{1,3}-\d{1,3}\b", head)
         if names and all(re.search(rf"\b{n}\b", also.group(1)) for n in names):
             head = re.sub(rf" \({_NAMES}\)", "", re.sub(rf"^the ((?:\w+ )*plan) {names[0]}\b", r"one \1", head))
         return f"{head.rstrip('.')}. {also.group(1)}"
+    if _pcq.is_own(raw):
+        return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -748,11 +748,20 @@ _ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 _PRINTED_TOO = re.compile(rf"at least this many: ({_SAID}.*)")
 
 
+#: ... and the sheets that draw the units of the plans again, which is said behind any reason for "at least"
+_AND_AGAIN = re.compile(rf"[.] ((?i:{_DRAWN_AGAIN}).*)$", re.S)
 _AND_PRINTED = re.compile(rf"[.] ((?i:{_SAID}).*)$", re.S)
 _NAMES = r"[A-Z]{1,3}-\d{1,3}(?:(?:, | and | to )[A-Z]{1,3}-\d{1,3})*"
 
 
 def _at_least_why(lns) -> str:
+    """why a row is "at least", and behind it the riser diagrams that print the mark too"""
+    said = _why_at_least(lns)
+    again = next((m.group(1) for ln in lns if getattr(ln, "minimum", False) for m in [_AND_AGAIN.search(str(getattr(ln, "check", "") or ""))] if m), "")
+    return f"{said.rstrip('.')}. {again}" if again and again not in said else said
+
+
+def _why_at_least(lns) -> str:
     """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
     rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
@@ -764,6 +773,9 @@ def _at_least_why(lns) -> str:
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}{tail}"
+    fewer = next((m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (the schedule says \d+|a plan could not be read)", c)] if m), "")
+    if fewer:                       # (fewer than the schedule's are counted: lib.plan_count_questions.number_said)
+        return f"At least this many - {fewer}"
     if printed:
         return f"At least this many - {printed[0]}"
     several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")
@@ -1847,7 +1859,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        minimum_why=f"No, at least {_fmt(r.qty)} - not finished: " + short_walls[r.set_key][1].split("not finished: ", 1)[-1])
             if r.trade == TRADE_NAME["Walls"] and r.set_key in short_walls and r.qty is not None and not r.minimum else r
             for r in rows]
-    notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) else w, n, "gap",
+    notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) and not re.match(r"[A-Z][^.;:]*? (?:is|are) printed ", w) else w, n, "gap",
                        nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
     for (sk, item, tag, why), h in held.items():

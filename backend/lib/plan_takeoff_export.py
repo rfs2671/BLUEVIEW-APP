@@ -548,6 +548,8 @@ MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
 MECH_MINIMUM_CHECK = "at least this many: the schedule gives no number to check this count against"
 MECH_MINIMUM_SEE_PLAN = ("at least this many: the schedule only says to see the plans, so it gives no number "
                          "to check this count against")
+#: ... and one the schedule does confirm, where a plan could not be read (said once for the schedule: said_once)
+MECH_MINIMUM_BLANK = "at least this many: a plan could not be read"
 MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule prints no readable number for it, so this count "
                            "cannot be checked")
 
@@ -560,19 +562,65 @@ def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
     """WHY a symbol count the schedule does not confirm is still said to be a minimum: nothing was recorded
     unread on it, so the reason is the missing number to check against, never "a tag could not be read"."""
     also = left_out(fam, tag)
-    if also:                                    # a tag of it is printed and is not in the count (lib.plan_printed_count)
+    if also and also != _again(fam, tag):       # a tag of it is printed and is not in the count (lib.plan_printed_count)
         return f"at least this many: {also}"
-    if S._qty_check(fam, [tag], 0)[0] != "unreadable":
-        return MECH_MINIMUM_CHECK
     cell = str((fam.qty or {}).get(tag) or "")
-    return MECH_MINIMUM_SEE_PLAN if re.search(r"\bSEE\b|\bPLANS?\b", cell, re.I) else MECH_MINIMUM_UNREADABLE
+    why = (MECH_MINIMUM_BLANK if (getattr(fam, "short", None) or {}).get(tag) and _agrees(fam, tag) else MECH_MINIMUM_CHECK if S._qty_check(fam, [tag], 0)[0] != "unreadable" else
+           MECH_MINIMUM_SEE_PLAN if re.search(r"\bSEE\b|\bPLANS?\b", cell, re.I) else MECH_MINIMUM_UNREADABLE)
+    return _and_then(why, also)                 # (a riser diagram draws the same units again: no reason for "at least")
 
 
-def left_out(fam: S.GlyphFamily, tag: str) -> str:
+def left_out(fam: S.GlyphFamily, tag: str, of: str = "all") -> str:
     """Which printed tags of the mark are not in its number, "" for none. Where the number is the schedule's: those that nobody knows to be
-    no units. Where the schedule has another, or none: every one, whatever the reason (lib.plan_printed_count)."""
+    no units. Where the schedule has another, or none: every one, whatever the reason, those on plans first (lib.plan_printed_count).
+    `of` "away_all": of those on sheets nothing is counted on."""
     short = (getattr(fam, "short", None) or {}).get(tag)
-    return "" if not short else short["why"] if _agrees(fam, tag) else short["all"]
+    return "" if not short else _and_then(short["why"], _blank(fam, tag)) if _agrees(fam, tag) else _and_then(_and_then(short[of], _blank(fam, tag)), _again(fam, tag))
+
+
+def _and_then(said: str, more: str) -> str:
+    return f"{said}. {_first_up(more)}" if said and more else said or more
+
+
+#: on so many marks of one schedule a sentence stands once, for the schedule
+ONCE_FROM = 5
+
+
+def said_once(fam: S.GlyphFamily) -> List[Tuple[str, List[str]]]:
+    """[(the sentence, its marks)]: what is said once for a schedule of the sheets that show the units of the plans once more, where it
+    would stand on ONCE_FROM marks or more"""
+    from lib.plan_printed_count import again_of
+    short = getattr(fam, "short", None) or {}
+    of: Dict[bool, List[str]] = {}
+    for t in map(str, fam.tags):
+        if t in short and short[t]["again"]:
+            of.setdefault(short[t]["only"], []).append(t)
+    of = {only: [t for t in ts if not _agrees(fam, t)] for only, ts in of.items() if len(ts) >= ONCE_FROM}
+    parts = {only: [x for t in ts for x in short[t]["parts"] if x["again"]] for only, ts in of.items()}
+    return [(again_of(ts, parts[only], only, any(x.get("unread") for x in parts[only])), ts) for only, ts in sorted(of.items()) if len(ts) >= ONCE_FROM]
+
+
+def blank_once(fam: S.GlyphFamily) -> str:
+    """the plans the app could read no tag on, where it is said once for the schedule"""
+    said = [x["blank"] for t, x in (getattr(fam, "short", None) or {}).items() if x["blank"] and _has_a_line(fam, t)]
+    return said[0] if len(said) >= ONCE_FROM else ""
+
+
+def _has_a_line(fam: S.GlyphFamily, tag: str) -> bool:
+    """whether the takeoff says anything of the mark: it is counted, printed, or the schedule has a number of it"""
+    return bool(S._resolved_n(fam, [tag]) or (fam.qty or {}).get(tag) or any(not x.get("blank") for x in fam.short[tag]["parts"]))
+
+
+def _blank(fam: S.GlyphFamily, tag: str) -> str:
+    return "" if not _has_a_line(fam, tag) or blank_once(fam) else fam.short[tag]["blank"]
+
+
+def _again(fam: S.GlyphFamily, tag: str) -> str:
+    """what is said of the mark itself on such sheets: nothing where it is said once for its schedule. Marks that are printed nowhere else
+    have no number, and the one sentence is the reason of each (the page puts lines of one reason together)."""
+    short = (getattr(fam, "short", None) or {}).get(tag) or {}
+    said = short.get("again", "")
+    return next((s if short["only"] else "" for s, ts in said_once(fam) if tag in ts), said) if said else ""
 
 
 def _agrees(fam: S.GlyphFamily, tag: str) -> bool:
@@ -596,8 +644,9 @@ def short_on(fam: S.GlyphFamily, tag: str, rows: Sequence[Dict[str, Any]]) -> st
     if not short or agrees and not short["floor"]:
         return ""
     pages, levels = {str(r.get("page_id")) for r in rows}, {str(x) for r in rows for x in FO._row_levels(r) or ()}
-    from lib.plan_printed_count import said_of
-    return said_of([x for x in short["parts"] if (x["open"] or not agrees) and (x["everywhere"] or x["page"] in pages or levels & set(x["levels"]))])
+    from lib.plan_printed_count import blank_of, said_of
+    here = [x for x in short["parts"] if x["everywhere"] or x["page"] in pages or levels & set(x["levels"])]
+    return _and_then(said_of([x for x in here if (x["open"] or not agrees) and not x["again"] and not x.get("blank")]), blank_of(here))
 
 
 def _mech_count_note(rows: Sequence[Dict[str, Any]]) -> str:
@@ -828,7 +877,9 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 if also:
                     ctx.refused.append(_printed_too(fam, name, tag, trade, set_label, also))
                 continue                # a schedule type nothing names: no line at all
-            why = None if n else _building_why(book, fam, [tag], located) + (f". {_first_up(also)}" if also else "")
+            why = None if n else _building_why(book, fam, [tag], located)
+            if why and also:            # (that it is printed on a riser diagram and nowhere else is the whole reason)
+                why = also if fam.short[tag]["only"] and re.match("nothing located|no located symbols", why) else _and_then(why, also)
             # a mark the plans print and the schedule does not list (lib.plan_printed_count): its own row, and it says so
             how = {(r.get("payload") or {}).get("unlisted") for r in rows_t}
             unlisted = how.pop() if len(how) == 1 else None
@@ -849,7 +900,12 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 ctx.refused.append(_printed_too(fam, name, tag, trade, label_of(rows_t), also))
             if n and unlisted is True:
                 ctx.refused.append(Line(trade, name, tag, BUILDING, "", None, "ea", label_of(rows_t), "", "", "", "", (
-                    f"{tag}: the plans show {n}, but no schedule lists it. Ask the engineer what it is"), counted=True))
+                    f"{tag}: {n} counted, but no schedule lists it. Ask the engineer what it is"), counted=True))
+        for said, ts in said_once(fam) if mech else ():
+            if not fam.short[ts[0]]["only"]:
+                ctx.refused.append(Line(trade, name, "(all)", BUILDING, "", None, "ea", set_label, "", "", "", "", _first_up(said), counted=True))
+        if mech and blank_once(fam):
+            ctx.refused.append(Line(trade, name, "(all)", BUILDING, "", None, "ea", set_label, "", "", "", "", _first_up(blank_once(fam)), counted=True))
         for tag in sorted(getattr(fam, "short", None) or {}) if mech else ():
             if tag not in fam.tags:             # printed, listed in no schedule, and nowhere counted
                 ctx.refused.append(_printed_too(fam, name, tag, trade, set_label, left_out(fam, tag)))

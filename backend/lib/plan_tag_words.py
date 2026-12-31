@@ -44,7 +44,7 @@ def floor_title(title: Any) -> List[str]:
 #: a sheet, or a part of one, that lists things, explains signs or shows how something is made: a tag there is no more units
 _LISTS = frozenset("""SCHEDULE SCHEDULES LEGEND LEGENDS SYMBOL SYMBOLS ABBREVIATION ABBREVIATIONS""".split())
 _NO_PLAN = _LISTS | frozenset("""RISER RISERS DIAGRAM DIAGRAMS SCHEMATIC SCHEMATICS DETAIL DETAILS NOTE NOTES SPECIFICATION SPECIFICATIONS INDEX
-COVER TITLE""".split())
+COVER TITLE ELEVATION ELEVATIONS""".split())
 #: ... and what else such a title may say. A word that is not here may name a part of the building ("MECHANICAL ROOM", "PART B")
 _BESIDE = frozenset("""MECHANICAL MECH HVAC PLUMBING SPRINKLER STANDPIPE ELECTRICAL FIRE ALARM PROTECTION VENTILATION HEATING COOLING AND GENERAL
 STANDARD TYPICAL TYP DRAWING DRAWINGS SHEET SHEETS LIST LISTS NO NUMBER OF CONT CONTINUED EQUIPMENT DUCT DUCTS DUCTWORK PIPE PIPES PIPING DOMESTIC
@@ -80,8 +80,14 @@ def kind_of_sheet(title: Any) -> str:
     """what a sheet that is no plan (no_plan) is called"""
     ws = set(re.findall(r"[A-Z]+", str(title or "").upper()))
     return next((said for of, said in ((_TAKEN_OUT, "a demolition plan"), ({"RISER", "RISERS"}, "a riser diagram"), ({"DIAGRAM", "DIAGRAMS", "SCHEMATIC", "SCHEMATICS"}, "a diagram"),
-                                       ({"DETAIL", "DETAILS"}, "a sheet of details"), ({"NOTE", "NOTES", "SPECIFICATION", "SPECIFICATIONS"}, "a sheet of notes"),
+                                       ({"DETAIL", "DETAILS"}, "a sheet of details"), ({"ELEVATION", "ELEVATIONS"}, "an elevation"), ({"NOTE", "NOTES", "SPECIFICATION", "SPECIFICATIONS"}, "a sheet of notes"),
                                        ({"COVER", "TITLE"}, "the cover sheet")) if ws & set(of)), "a sheet of schedules")
+
+
+def drawn_again(title: Any) -> str:
+    """What a sheet is called that shows the units of the plans once more: a riser diagram, a diagram, details or an elevation, by a title
+    that has nothing else to be a plan of (no_plan); "" for any other sheet"""
+    return {"a riser diagram": "riser diagram", "a diagram": "diagram", "a sheet of details": "detail sheet", "an elevation": "elevation"}.get(kind_of_sheet(title), "") if no_plan(title) else ""
 
 
 def list_head(line: Any, tags: Iterable[str] = ()) -> bool:

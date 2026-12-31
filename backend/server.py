@@ -72270,9 +72270,9 @@ async def _light_fixture_evidence(project_id: str) -> List[dict]:
 async def _plumbing_evidence(project_id: str) -> List[dict]:
     """Every stored plumbing count of the project (lib.plan_plumbing_fixtures, its own
     collection): fixtures per floor, water heaters, roof drains, and what the pass refused."""
-    from lib.plan_plumbing_fixtures import COLLECTION
-    return await db[COLLECTION].find({"project_id": str(project_id)},
-                                     {"_id": 0, "created_at": 0}).to_list(5000)
+    from lib.plan_plumbing_fixtures import COLLECTION, as_said_now
+    return [as_said_now(r) for r in await db[COLLECTION].find({"project_id": str(project_id)},
+                                                              {"_id": 0, "created_at": 0}).to_list(5000)]
 
 
 def _finding_kinds(pd) -> tuple:
