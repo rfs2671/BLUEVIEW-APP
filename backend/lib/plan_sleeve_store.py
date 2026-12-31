@@ -183,6 +183,7 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, a
     `after` is filled with what `sideways` reads the ducts and sprinkler pipes of the 3D view from, once these documents are made: [{"track", "held", "pages"}]."""
     from lib import plan_electric_sheets as ES, plan_sleeve_added as AD, plan_sleeve_under as U
     from lib.plan_sheet_split import opener
+    from lib.plan_sleeve_sheet import walls_unread
     refs, open_page = {str(p.get("page_id")): p for p in job["pages"]}, opener(open_page, job["pages"])
     out: List[Dict[str, Any]] = []
     for t in job["tracks"]:
@@ -207,7 +208,8 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, a
                 for s in backgrounds(d):                 # no plumbing sheet to show the rooms: the duct or sprinkler plan draws them too
                     if refs.get(str(s["page_id"])):
                         want["plumbing"][str(s["page_id"])] = refs[str(s["page_id"])]
-        for pid, data in U.read(list(want["plumbing"].values()), list(want["framing"].values()), open_page, progress).items():
+        plans = {p: refs[p] for p in dict.fromkeys(str(d["frame"].get("a_page_id")) for d in docs if d["frame"].get("ppi") and walls_unread(d)) if p in refs and not any(p in w for w in want.values())}
+        for pid, data in U.read(list(want["plumbing"].values()), list(want["framing"].values()), open_page, progress, list(plans.values())).items():
             if len(data) <= MOST_BYTES:
                 out.append({"record_type": R_UNDER, "track": t["track"], "page_id": pid, "data": data})
         if t["holes"]:
@@ -757,17 +759,19 @@ def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
     return {k: own.get(k) for k in ("text", "sheet", "note", "quote")} if own else None
 
 
-def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
+def floor_payload(doc: dict, person: Optional[dict], docs: Sequence[dict] = ()) -> Dict[str, Any]:
+    """`docs`: the set's floors, for a question about places on more than one of them."""
     from lib.plan_sleeve_said import shown
-    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_drop_sheet as DP, plan_sleeve_duct_sheet as DS, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
+    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_drop_sheet as DP, plan_sleeve_duct_sheet as DS, plan_sleeve_looks as LK, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
     datum = doc["grids"].get("datum")
     c = doc.get("comparison")
     key = doc["floor"]["key"]
     at = {q["id"]: i for i, q in enumerate(_one_place(doc), 1)}
     asked = [{"id": q["id"], "n": at.get(q["id"]), "text": q["text"], "why": q.get("why"), "kind": "ends" if q["id"].startswith("ends:") else "drops" if _drops(q) else "yes_no", "shown": shown(q), **({"picture": "riser"} if q.get("piece") else {}),
-              "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe"), **({"riser": x.get("tag"), "note": x["line"], "sheet": x["sheet"], "floor": x["label"], "page": pages[x["floor"]]} if pages else {})}
-                          for i, x in enumerate(q.get("choices") or (), 1)]}
-             for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person) for pages in [{f: i for i, f in enumerate(drop_floors(q), 1)} if _drops(q) else {}]]
+              "choices": [{"id": x["id"], "n": i, "service": H.service_word(x.get("service") or "pipe"), **({"riser": x.get("tag"), "note": x["line"], "sheet": x["sheet"], "floor": x["label"]} if _drops(q) else {})}
+                          for i, x in enumerate(q.get("choices") or (), 1)],
+              "pages": LK.listed(LK.pages(q, docs, doc))}
+             for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
     said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
             for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or _drops(a) or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
@@ -801,17 +805,11 @@ def _drops(q: dict) -> bool:
     return str(q["id"]).split(":")[0] == "drops"
 
 
-def drop_floors(q: dict) -> List[str]:
-    """The floors of the question of the drops, in its order: the pages of its picture."""
-    return list(dict.fromkeys(c["floor"] for c in q.get("choices") or ()))
-
-
-def drop_places(docs: Sequence[dict], doc: dict, page: int) -> Optional[Tuple[dict, List[dict]]]:
-    """One page of the question's picture: (the floor's document, its places with the numbers the screen gives them)."""
-    q = next((q for q in doc["questions"] if _drops(q)), None)
-    fs = drop_floors(q) if q else []
-    d = next((d for d in docs if page <= len(fs) and d["floor"]["key"] == fs[page - 1]), None)
-    return (d, [{"at_pt": c["at_pt"], "service": c.get("service") or "", "n": i} for i, c in enumerate(q["choices"], 1) if c["floor"] == fs[page - 1]]) if d else None
+def pages_of(docs: Sequence[dict], doc: dict, view: str, qid: str = "") -> List[dict]:
+    """What the picture of one question pages through (lib.plan_sleeve_looks). The question of the drops is one for the whole set, and is found by its kind."""
+    from lib import plan_sleeve_looks as LK
+    q = next((q for q in doc["questions"] if (str(q["id"]) == qid if qid else view == "drops" and _drops(q))), None)
+    return LK.pages(q, docs, doc) if q else []
 
 
 def _one_place(doc: dict) -> List[dict]:
@@ -836,7 +834,9 @@ def backgrounds(doc: dict) -> List[dict]:
 
 def under_ids(doc: dict) -> List[str]:
     """The pages whose kept lines may lie under a floor's sleeves."""
-    return [str(s["page_id"]) for s in list(doc["sheets_used"]) + backgrounds(doc) if s.get("page_id")]
+    from lib.plan_sleeve_sheet import walls_unread
+    own = [str(doc["frame"]["a_page_id"])] if doc["frame"].get("a_page_id") and walls_unread(doc) else []       # the architect's own plan, where no wall was read
+    return [str(s["page_id"]) for s in list(doc["sheets_used"]) + backgrounds(doc) if s.get("page_id")] + own
 
 
 def drawn(doc: dict, under: Dict[str, bytes], meta: dict) -> Dict[str, Any]:
@@ -849,7 +849,7 @@ def drawn(doc: dict, under: Dict[str, bytes], meta: dict) -> Dict[str, Any]:
         x0, y0, x1, y1 = s["plan"].on
         p = s["pages"][0]
         box = (max(x0 - H.AROUND, H.EDGE), max(y0 - H.AROUND, H.EDGE + H.BAND), min(x1 + H.AROUND, p.w - H.EDGE - H.STRIP), min(y1 + H.AROUND, p.h - H.EDGE))
-    return {"pdf": write(s["pages"], f"Sleeve shop drawing, {doc['floor']['label']}, {meta.get('project') or 'project'}", H.DRAFT), "titles": s["titles"], "plan": box, "moved": (s["plan"].dx, s["plan"].dy) if box else None, "conflicts": len(s["conflicts"])}
+    return {"pdf": write(s["pages"], f"Sleeve shop drawing, {doc['floor']['label']}, {meta.get('project') or 'project'}", H.DRAFT), "titles": s["titles"], "plan": box, "moved": (s["plan"].dx, s["plan"].dy, s["plan"].k) if box else None, "conflicts": len(s["conflicts"])}
 
 
 def joined(pdfs: Iterable[bytes]) -> bytes:
@@ -874,4 +874,4 @@ def joined(pdfs: Iterable[bytes]) -> bytes:
 
 
 __all__ = ["COLLECTION", "ANSWERS", "R_INPUT", "R_UNDER", "R_BESIDE", "R_FAILED", "job_of", "read", "make", "floors", "under_ids", "with_rule", "with_answer", "of_set", "with_answer_of_set", "TakenError", "first_words", "list_payload", "floor_payload",
-           "drawn", "drop_places", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]
+           "drawn", "pages_of", "joined", "nothing_to_draw", "cover", "pack", "unpack", "date_of"]

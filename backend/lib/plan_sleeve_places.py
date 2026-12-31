@@ -37,6 +37,7 @@ from lib import plan_sheet_kind as K
 from lib import plan_sheet_pieces as PC
 from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_ledger as L
+from lib import plan_sleeve_looks as LK
 from lib import plan_sleeve_notes as NT
 from lib import plan_sleeve_one_beam as OB
 from lib import plan_sleeve_open as OF
@@ -1070,7 +1071,7 @@ def _said_of_drops(S: _Set, floor: str, here: Sequence[_Mark], answers: Dict[str
     mine = {i: d for i, m in enumerate(here) for d in [_own_drop(m) or _own_open_drop(m)] if d and d["ask"]}
     if not mine:
         return {}
-    spots = {i: DR.spot(floor, here[i].service or d.get("service"), here[i].at, "/".join(here[i].tags) or here[i].read_tag or None, d["line"], d["sheet"]) for i, d in mine.items()}
+    spots = {i: DR.spot(floor, here[i].service or d.get("service"), here[i].at, "/".join(here[i].tags) or here[i].read_tag or None, d["line"], d["sheet"], LK.note_of(here[i])) for i, d in mine.items()}
     out = {}
     for (i, d), a in zip(mine.items(), SD.of(answers, DR.QUESTION, list(spots.values()), ppi)):
         w = SD.who(answers, a[1]) if a else {}
@@ -1177,7 +1178,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             stays(m, "a person said it does not go through this floor's slab", settled=True)
         else:
             ask.append({"id": qid, "text": f"Does the {_name(m)} go through the {_slab(floor)}?", "why": text, "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at], "answer": None, "tags": list(m.tags),
-                        "service": m.service})
+                        "service": m.service, "looks": [_mark_shown(S, m, floor, at)]})
             stays(m, text, asked=qid)
         book.give(also, *book.end[m.ids[0]])
 
@@ -1693,14 +1694,14 @@ def _ends(ends: List[_Mark], answers: dict, floor: str, add, stays, ask, what: s
     if not ends:
         return
     ends = sorted(ends, key=lambda m: (str(m.service), m.at))
-    spots = [{"id": _id(floor, m, m.at), "floor": floor, "service": m.service, "at_pt": [round(v, 2) for v in m.at]} for m in ends]
+    spots = [{"id": _id(floor, m, m.at), "floor": floor, "service": m.service, "at_pt": [round(v, 2) for v in m.at], "sheet": m.sheet} for m in ends]
     said = SD.of(answers, "ends:" + floor, spots, ppi)               # an answer holds for the places it was given for, and for no other
     left = [(s, m) for s, m, a in zip(spots, ends, said) if a is None]
     qid = SD.next_id(answers, "ends:" + floor)
     if left:
         ask.append({"id": qid, "text": f"The plan marks {len(left)} {'more ' if len(left) < len(ends) else ''}pipe end{'s' if len(left) > 1 else ''} without a tag ({what}). Which of them go through the {_slab(floor)}?",
                     "why": "no tag stands at them, and no note that the app could tie to them says UP or DN. Where the plan prints one beside a pipe end, it counts" + SD.again(answers, "ends:" + floor, len(left)),
-                    "sleeve_nos": [], "answer": None, "choices": [{"id": s["id"], "service": s["service"], "at_pt": s["at_pt"]} for s, _m in left]})
+                    "sleeve_nos": [], "answer": None, "choices": [{k: s[k] for k in ("id", "service", "at_pt", "sheet")} for s, _m in left]})
     for m, a in zip(ends, said):
         if a is None:
             stays(m, "the plan draws a pipe end here without a tag, and no note the app could tie to it says UP or DN", asked=qid)
@@ -2502,6 +2503,25 @@ def _dist_pt(a, b) -> float:
     return math.dist(a, b)
 
 
+def _mark_shown(S: _Set, m: _Mark, floor: str, at) -> dict:
+    """What a question about one pipe shows: the pipe on the plan that draws it, which may be the plan of the floor below."""
+    below = m.floor != floor and next((p for p, s in S.sheets.get(m.floor, {}).items() if s["sheet"] == m.sheet), None)
+    if below:
+        return LK.look(m.sheet, [m.sheet_at], note=LK.note_of(m), page=below, title=f"the plan of {the_floor(m.floor)}" if m.floor != BELOW_SLAB else "the underground plan")
+    return LK.look(m.sheet, [at], note=LK.note_of(m))
+
+
+def _rows_shown(S: _Set, floor: str, ms: Sequence[_Mark]) -> List[dict]:
+    """What a question about pipes side by side shows: the whole row of each of them, with its note."""
+    out: Dict[Any, dict] = {}
+    for m in ms:
+        k = _row_of(m)
+        row = [x for x in S.marks.get(floor, ()) if k and x.page == m.page and _row_of(x) == k] or [m]
+        if m.page == S.page_of.get(floor):
+            out.setdefault(k or id(m), LK.look(m.sheet, [x.at for x in row], note=LK.note_of(m), name="/".join(m.tags) or m.read_tag or None))
+    return list(out.values())
+
+
 def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor: str) -> List[dict]:
     out = []
     if rule["source"] == "none" and sleeves:
@@ -2514,7 +2534,7 @@ def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor:
         out.append({"id": "row_order", "text": f"{ex.sheet} draws the pipes of riser {'/'.join(ex.tags) or 'with no tag'} side by side with one note ({', '.join(ex.group)}), and other risers the same way. "
                     "Do the pipes stand in the order of the note, on every floor?",
                     "why": "the drawing does not say which pipe of the row is which. If you are not sure, leave it open: a wrong yes gives pipes the wrong service and size", "sleeve_nos": rows, "answer": None,
-                    "at_pt": [round(v, 2) for v in ex.at] if ex.page == S.page_of.get(floor) else None})
+                    "at_pt": [round(v, 2) for v in ex.at] if ex.page == S.page_of.get(floor) else None, "looks": _rows_shown(S, floor, [ex])})
     like = [m for m in S.marks.get(floor, ()) if m.group and _row_of(m) in S.alike and any(_dist_pt(s["at_pt"], m.at) <= 1.0 for s in sleeves)] if S.alike_said not in ("yes", "no") else []
     if like:                                             # asked once for the set, about the rows the plans leave open
         names = list(dict.fromkeys("/".join(m.tags) or m.read_tag or "without a tag" for m in like))
@@ -2522,7 +2542,7 @@ def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor:
                     "stand the same way, on every floor?",
                     "why": "for these risers the drawing does not say which pipe of the row is which. If you are not sure, leave it open: a wrong yes gives pipes the wrong service and size",
                     "sleeve_nos": [s["no"] for s in sleeves if any(_dist_pt(s["at_pt"], m.at) <= 1.0 for m in like)], "answer": None,
-                    "at_pt": [round(v, 2) for v in like[0].at] if like[0].page == S.page_of.get(floor) else None})
+                    "at_pt": [round(v, 2) for v in like[0].at] if like[0].page == S.page_of.get(floor) else None, "looks": _rows_shown(S, floor, like)})
     corner = [s for s in sleeves if s["pipe_size"].get("corner")] if S.corner_said not in ("yes", "no") else []
     if corner:
         s = corner[0]

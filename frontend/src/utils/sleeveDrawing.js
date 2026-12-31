@@ -203,18 +203,17 @@ export function endsAnswer(choices, picked) {
   if (!ids.length) return 'none';
   return ids.length === (choices || []).length ? 'all' : ids;
 }
-// Pipes the plans mark DROP: one question for the whole set, a page for each floor.
 export const DROPS_LINE = 'Pipes the plans mark DROP that end on this floor. No hole: they are drawn with a thin broken ring, so a mistake can be seen.';
-/** The floors of the question, in its order: [{ page, floor, choices }]. */
-export function dropPages(choices) {
-  const out = [];
-  (choices || []).forEach((c) => {
-    let p = out.find((x) => x.page === c.page);
-    if (!p) { p = { page: c.page, floor: c.floor, choices: [] }; out.push(p); }
-    p.choices.push(c);
-  });
-  return out;
+/** Whether a question comes with pieces of the drawing itself to page through. */
+export const shownOnPlan = (q) => !!(q && q.pages && q.pages.length);
+/** The pictures of a question, each with the choices whose numbers are on it: [{ sheet, floor, name, choices }]. */
+export function questionPages(q) {
+  const by = {};
+  (q.choices || []).forEach((c) => { by[c.n] = c; });
+  return (q.pages || []).map((p) => ({ ...p, choices: (p.n || []).map((n) => by[n]).filter(Boolean) }));
 }
+/** "2 of 15. Riser P-2, 2nd floor, P-302.00" under a picture. */
+export const pageWords = (p, i, of) => `${of > 1 ? `${i + 1} of ${of}. ` : ''}${[p.name ? `Riser ${p.name}` : '', p.floor, p.sheet].filter(Boolean).join(', ')}`;
 /** What is sent when some go through: their ids, in the order of the question. */
 export const dropsThrough = (choices, picked) => (choices || []).filter((c) => picked.has(c.id)).map((c) => c.id);
 /** One drop in the list. */

@@ -38,6 +38,12 @@ PAPERS = (("24 x 36 in", 2592.0, 1728.0), ("30 x 42 in", 3024.0, 2160.0), ("36 x
 EDGE, STRIP, BAND = 26.0, 452.0, 34.0
 #: room round the plan for grid bubbles, their dimensions and writing beside the outer walls
 AROUND = 104.0
+#: the same where no grid line and no dimension is drawn
+AROUND_BARE = 28.0
+#: the architect's own plan under a floor whose walls were not read: light, and still to be seen on a print
+ORIENT = (0.66, 0.68, 0.70)
+#: the scales a plan is drawn at, inches of paper to a foot
+SCALES = (1 / 16, 3 / 32, 1 / 8, 3 / 16, 1 / 4, 5 / 16, 3 / 8, 1 / 2, 3 / 4, 1.0)
 INK, GREY, PALE, PAPER = (0.10, 0.12, 0.15), (0.42, 0.45, 0.49), (0.80, 0.82, 0.84), (1.0, 1.0, 1.0)
 RED, GRID = (0.80, 0.05, 0.08), (0.20, 0.23, 0.28)
 #: the engineer's own X and Y across the building where no grid line is named: one every DATUM_EVERY_FT feet, paler than a grid line
@@ -139,7 +145,7 @@ KNOWN = {"both_floors": "both plans", "up_dn_note": "note on plan", "drain": "dr
 
 def scale_words(ppi: float) -> str:
     v = ppi * 12 / 72                              # inches of paper to a foot
-    for n, d in ((1, 16), (3, 32), (1, 8), (3, 16), (1, 4), (3, 8), (1, 2), (3, 4), (1, 1)):
+    for n, d in ((1, 16), (3, 32), (1, 8), (3, 16), (1, 4), (5, 16), (3, 8), (1, 2), (3, 4), (1, 1)):
         if abs(v - n / d) < 1e-3:
             return f"{n}/{d}\" = 1'-0\"" if d != 1 else "1\" = 1'-0\""
     return f"{v:.3f}\" = 1'-0\""
@@ -312,12 +318,34 @@ def _radius_pt(s: dict, ppi: float) -> float:
 
 # ── the plan ───────────────────────────────────────────────────────────────
 
-class _Plan:
-    """One floor's plan put on the sheet: `at(p)` takes a point of the architect's sheet to this one, at the same scale."""
+def walls_unread(doc: dict) -> bool:
+    """A floor that shows no column and no wall: nothing says where on it a hole is."""
+    return not (doc.get("checked") or {}).get("framing") and not doc["frame_members"]
 
-    def __init__(self, doc: dict, under: Dict[str, bytes]):
-        self.doc, self.ppi = doc, float(doc["frame"]["ppi"])
+
+def _larger(doc: dict, k: float) -> dict:
+    """The floor with its places on paper `k` times as large."""
+    def grow(v):
+        return v * k if isinstance(v, (int, float)) else type(v)(grow(x) for x in v) if isinstance(v, (list, tuple)) else v
+
+    def walk(o, key=""):
+        if isinstance(o, dict):
+            return {a: walk(b, str(a)) for a, b in o.items()}
+        if key == "ppi" or re.search(r"_pts?$", key) and "sheet" not in key and not (o and isinstance(o, (list, tuple)) and isinstance(o[0], dict)):
+            return grow(o)
+        return [walk(x) for x in o] if isinstance(o, (list, tuple)) and any(isinstance(x, (dict, list, tuple)) for x in o) else o
+    return walk(doc)
+
+
+class _Plan:
+    """One floor's plan put on the sheet: `at(p)` takes a point of the architect's sheet to this one, at the same scale. `k`: how much larger than on that sheet
+    `doc` has its places (larger())."""
+
+    def __init__(self, doc: dict, under: Dict[str, bytes], k: float = 1.0):
+        self.doc, self.ppi, self.k = doc, float(doc["frame"]["ppi"]), k
+        self.around = AROUND if k == 1.0 else AROUND_BARE
         self.rooms, self.frame, self.background = self._lines(under)
+        self.arch, self.arch_picture, self.arch_words = self._architect(under)
         self.box = self._box()
         self.dx = self.dy = 0.0
         self.stand: Optional[List[tuple]] = None         # where each number stands on the sheet, once asked for
@@ -338,16 +366,39 @@ class _Plan:
                 best = (s["sheet"], s["lineup"], len(data), data)
         rooms = U.placed(best[3], best[1]) if best else None
         note = {"rooms": best[0] if best else None, "frame": frame[0] if frame else None}
-        return rooms, frame[1] if frame else None, note
+        big = lambda runs: [r * self.k for r in runs] if runs and self.k != 1.0 else runs                                       # noqa: E731
+        return big(rooms), big(frame[1]) if frame else None, note
+
+    def _architect(self, under):
+        """(the lines of the architect's own plan, or a picture of it, what the sheet says of it) for a floor whose walls no framing plan gave. Shown only where it is
+        proven that the holes lie on it: a sheet that draws them is lined up with it, and that sheet's grey copy of the plan, when it has one, lies on the plan's own lines."""
+        d, fr = self.doc, self.doc["frame"]
+        if not walls_unread(d):
+            return None, None, None
+        name = f"The architect's plan{' ' + str(fr['a_sheet']) if fr.get('a_sheet') else ''}"
+        copy = f"The rooms under the holes are the architect's plan as {self.background['rooms']} draws it, shown for orientation only, not to scale off." if self.rooms else None
+        if not (any(s["lineup"].get("usable") for s in d["sheets_used"] if s["role"] == "plumbing") or any(s.get("used") for s in (d.get("duct_info") or {}).get("sheets") or ())
+                or d.get("added")):                      # a hole a person placed was placed on this very plan
+            return None, None, f"{name} is not shown under the holes: no sheet that draws them is lined up with it."
+        data = under.get(str(fr.get("a_page_id")))
+        if not data:
+            return None, None, copy or f"{name} is not shown under the holes: it was not kept with this reading. Read the drawings again to have it."
+        pic = U.picture(data)
+        lines = None if pic else [r * self.k for r in U.placed(data, None)]
+        if lines and self.rooms and not U.lies_true(self.rooms, lines):
+            of, self.rooms, self.background["rooms"] = self.background["rooms"], None, None
+            return None, None, f"{name} is not shown under the holes: its lines and the copy of it on {of} do not fall on one another, so where the holes lie on it is not proven."
+        return lines, pic, f"{name} is shown for orientation only, not to scale off."
 
     def _box(self) -> T.Box:
         d = self.doc
         pts = [p for m in d["frame_members"] + d["openings"] for p in m["polygon_pt"]] + [s["at_pt"] for s in _all(d)] + O.points(d) + DP.points(d)
         pts += [n["at_pt"] for n in d["not_placed"] if n.get("mark") and n.get("at_pt")]
-        if self.rooms:                                   # all of the building the background draws; a lot line or a stray note far out does not stretch the plan
-            a = np.concatenate(self.rooms)
+        rooms = self.rooms or self.arch
+        if rooms:                                        # all of the building the background draws; a lot line or a stray note far out does not stretch the plan
+            a = np.concatenate(rooms)
             k = 3.0 if len(d["frame_members"]) >= 6 else 0.6
-            b = _building(self.rooms, pts)
+            b = _building(rooms, pts)
             pts += [b[:2], b[2:]] if b else [tuple(np.percentile(a, k, axis=0)), tuple(np.percentile(a, 100 - k, axis=0))]
         if not pts and self.frame:
             a = np.concatenate(self.frame)
@@ -369,9 +420,16 @@ class _Plan:
     # ── ink, from the bottom up ─────────────────────────────────────────────
     def underlay(self, page: Page):
         x0, y0, x1, y1 = self.on
-        page.clip(x0 - 34, y0 - 34, x1 + 34, y1 + 34)
+        pad = min(34.0, self.around)
+        page.clip(x0 - pad, y0 - pad, x1 + pad, y1 + pad)
         d = np.array([self.dx, self.dy])
-        if self.rooms:
+        if self.arch_picture:
+            (grey, (w, h)), k = self.arch_picture, self.k
+            page.picture(255 - (255 - grey) // 3, *self.at((0.0, 0.0)), *self.at((w * k, h * k)))
+        elif self.arch:
+            b = self.box
+            page.lines([r + d for r in U.inside(self.arch, (b[0] - 34, b[1] - 34, b[2] + 34, b[3] + 34))], ORIENT, 0.45)
+        elif self.rooms:
             page.lines([r + d for r in self.rooms], (0.80, 0.82, 0.84), 0.35)
         if self.frame:
             page.lines([r + d for r in self.frame], (0.66, 0.72, 0.79), 0.5)
@@ -1575,17 +1633,40 @@ def _plan_title(page: Page, plan: _Plan, x: float, y: float, text: str, sub: str
     return max(foot, y + 33)
 
 
+def _goes_on(paper, w: float, h: float) -> bool:
+    return w <= paper[1] - 2 * EDGE - STRIP and h <= paper[2] - 2 * EDGE - BAND
+
+
 def _paper(plan: _Plan) -> Tuple[str, float, float]:
     w = plan.box[2] - plan.box[0] + 2 * AROUND
     h = plan.box[3] - plan.box[1] + 2 * AROUND + 34
     for p in PAPERS:
-        if w <= p[1] - 2 * EDGE - STRIP and h <= p[2] - 2 * EDGE - BAND:
+        if _goes_on(p, w, h):
             return p
     return "to its own size", max(w + 2 * EDGE + STRIP, 2592.0), max(h + 2 * EDGE + BAND, 1728.0)
 
 
 def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> Dict[str, Any]:
-    """{"pages": [Page], "titles": [..], "paper", "conflicts": what could not be written clear of the rest}. `meta`: {project, address, date}."""
+    """{"pages": [Page], "titles": [..], "paper", "conflicts": what could not be written clear of the rest}. `meta`: {project, address, date}. A floor whose walls were
+    not read, and that has no dimension to be held to a scale by, is drawn as large as its own paper takes it without another sheet."""
+    made = _sheets(doc, under, meta)
+    plan = made["plan"]
+    if plan is None or not walls_unread(doc) or measured(doc) or not (plan.arch or plan.arch_picture or plan.rooms):
+        return made
+    now, paper = plan.ppi / 6.0, (made["paper"], made["pages"][0].w, made["pages"][0].h)
+    w, h = plan.box[2] - plan.box[0], plan.box[3] - plan.box[1]
+    for s in reversed([s for s in SCALES if s > now * 1.01]):
+        k = s / now
+        if _goes_on(paper, k * w + 2 * AROUND_BARE, k * h + 2 * AROUND_BARE + 34):
+            big = _sheets(doc, under, meta, k, paper)
+            if len(big["pages"]) <= len(made["pages"]) and len(big["conflicts"]) <= len(made["conflicts"]):
+                return big
+    return made
+
+
+def _sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None, k: float = 1.0, paper: Optional[tuple] = None) -> Dict[str, Any]:
+    if k != 1.0:
+        doc = _larger(doc, k)
     meta = dict(meta or {})
     pages: List[Page] = []
     titles: List[str] = []
@@ -1597,10 +1678,11 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         pages.append(p)
         titles.append(title)
         return p
-    plan = _Plan(doc, under) if doc["frame"].get("ppi") and doc["frame"].get("a_page_id") else None
+    plan = _Plan(doc, under, k) if doc["frame"].get("ppi") and doc["frame"].get("a_page_id") else None
+    around = plan.around if plan else AROUND
     if plan and not (plan.rooms or plan.frame or _all(doc) or doc["frame_members"] or O.points(doc) or DP.points(doc)):
         plan = None                                       # nothing of the floor could be read: a sheet that says so, not an empty plan
-    paper = _paper(plan) if plan else PAPERS[0]
+    paper = paper or (_paper(plan) if plan else PAPERS[0])
     first = new(title_of(doc), paper)
     w, h = paper[1], paper[2]
     left, right, top, foot = EDGE, w - EDGE - STRIP, EDGE + BAND, h - EDGE
@@ -1609,10 +1691,10 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
     if plan:
         bw, bh = plan.box[2] - plan.box[0], plan.box[3] - plan.box[1]
         x0 = left + (right - left - bw) / 2
-        spare = foot - top - (bh + 2 * AROUND + 34)
-        y0 = top + AROUND + (0 if spare > 150 else spare / 2)
+        spare = foot - top - (bh + 2 * around + 34)
+        y0 = top + around + (0 if spare > 150 else spare / 2)
         plan.put(x0, y0)
-        taken = T.Taken((left + 6, top + 4, right - 6, y0 + bh + AROUND - 4))
+        taken = T.Taken((left + 6, top + 4, right - 6, y0 + bh + around - 4))
         plan.underlay(first)
         plan.members(first, taken)
         plan.grid(first, taken)
@@ -1620,8 +1702,8 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         _draw_notes(first, plan, notes)
         plan.names(first, taken)
         e = doc.get("electric")
-        end = _plan_title(first, plan, left + 26, y0 + bh + AROUND, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   Holes through the {doc['floor']['slab']}, seen from above{'. Riser pipes spread: ' + SP.MARK if SP.done(doc) else ''}", measured(doc),
-                          [(all_words(doc), INK)] + ([(f"{e['head']}. {e['text']}", RED)] if e else []), right - left - 52)
+        end = _plan_title(first, plan, left + 26, y0 + bh + around, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   Holes through the {doc['floor']['slab']}, seen from above{'. Riser pipes spread: ' + SP.MARK if SP.done(doc) else ''}", measured(doc),
+                          [(all_words(doc), INK)] + ([(plan.arch_words, INK)] if plan.arch_words else []) + ([(f"{e['head']}. {e['text']}", RED)] if e else []), right - left - 52)
         below = end + 19
     else:
         first.text(left + 26, top + 60, f"NO SLEEVE PLAN OF THE {doc['floor']['label'].upper()} CAN BE DRAWN", 20, RED, bold=True)

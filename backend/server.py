@@ -99723,7 +99723,7 @@ async def get_sleeve_floor(project_id: str, floor: str, set: Optional[str] = Non
     from lib import plan_sleeve_store as _slv
     from lib import plan_place_answers as _pa
     got, doc = await _sleeve_floor(project_id, floor, set)
-    out, lines = _slv.floor_payload(doc, got["person"]), _pa.decide_lines(doc, got["track"])
+    out, lines = _slv.floor_payload(doc, got["person"], got["docs"]), _pa.decide_lines(doc, got["track"])
     key, names = doc["floor"]["key"], got["floor_names"]
     beside = await _place_said(str(project_id), _pa.floor_list(got["track"], key), lines, current_user, _pa.lists_of_floor(got["track"], key) if names else None,
                                lambda ds: _pa.of_today(ds, doc, got["track"], names))
@@ -99751,28 +99751,61 @@ async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
     return [_pa.with_said(d, got["track"], held, "", datetime.now(timezone.utc), got["floor_names"]) for d in docs]
 
 
+#: (file, page) -> the words of a sheet whose pictures are being looked at
+_LOOK_WORDS: "OrderedDict[tuple, list]" = OrderedDict()
+
+
+async def _sleeve_look(pid: str, pages: List[dict], page: int, wide: int) -> dict:
+    """One picture of a question about places: the piece of the drawing itself, opened as the other questions' pictures are."""
+    from lib import plan_sheet_split as _split, plan_sleeve_looks as _looks, plan_sleeve_sheet as _sheet
+    if page > len(pages):
+        raise HTTPException(status_code=404, detail="There is nothing to show for this question")
+    k = pages[page - 1]
+    tracks, files = await _glyph_pages(pid)
+    row = next((p for _t, ps in tracks for p in ps if str(p["_id"]) == _split.real(k["page_id"])), None)
+    if row is None:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    try:
+        path = await _spot_pdf(files, row["file_id"], row.get("file_hash"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="the drawing is not available right now")
+    from lib.plan_page import open_page as _open_page
+
+    def _render():
+        at = (path, int(row["page_number"]))
+        pg = _open_page(*at)
+        try:
+            if k["note"] and at not in _LOOK_WORDS:            # the next pictures of the sheet do not read them again
+                _lru_put(_LOOK_WORDS, at, list(pg.directed_word_boxes), 8)
+            return _looks.render(pg, k, wide, _LOOK_WORDS.get(at))
+        finally:
+            pg.close()
+    png, w, h = await asyncio.to_thread(_render)
+    return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "pages": len(pages), "title": ", ".join(str(t) for t in (k["sheet"], k["label"]) if t), "draft": _sheet.DRAFT}
+
+
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1, le=200),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
-    """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), the pipes marked DROP (`drops`, with a `page` for each floor of the question), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the drawing itself round the places one question
+    (`line`: its id) asks about (`ends`, `yes_no`, `drops`: one of its `page`s, as the floor's list names them), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
     if view not in ("plan", "sheet", "decide"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
         doc = _spread.as_drawn(doc)
-    ck = got["key"] + (floor, view, page if view in ("sheet", "drops") else 1, large) + ((line,) if view == "decide" else ())
+    ck = got["key"] + (floor, view, page if view in ("sheet", "drops", "ends", "yes_no") else 1, large) + ((line,) if view in ("decide", "drops", "ends", "yes_no") else ())
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
         return _SLEEVE_PICTURES[ck]
     wide = 4200 if large else 1600
-    if view in ("ends", "yes_no", "drops"):
-        if view == "drops":                                            # one question for the set: each page is another floor
-            doc, places = _slv.drop_places(got["docs"], doc, page) or (doc, None)
-            doc = _spread.as_drawn(doc)
-        else:
-            places = _slv.places_of(doc, view)
+    if view in ("ends", "yes_no", "drops") and (line or view == "drops"):
+        out = await _sleeve_look(str(project_id), _slv.pages_of([_spread.as_drawn(d) for d in got["docs"]], doc, view, line), page, 2400 if large else 1100)
+        _lru_put(_SLEEVE_PICTURES, ck, out, 48)
+        return out
+    if view in ("ends", "yes_no"):                                     # (an installed app from before the questions showed the drawing itself)
+        places = _slv.places_of(doc, view)
         if not places:
             raise HTTPException(status_code=404, detail="There is nothing to show for this question")
         under = await _sleeve_under(got, doc)
@@ -99841,7 +99874,8 @@ async def get_sleeve_dxf(project_id: str, floor: str, set: Optional[str] = None,
     """The floor for a CAD program: grid lines, sleeves, tags and dimensions on their own layers, one unit to the inch."""
     from lib import plan_sleeve_dxf as _dxf
     got, doc = await _sleeve_floor(project_id, floor, set)
-    return _sleeve_file(await asyncio.to_thread(_dxf.dxf, doc, got["meta"]), "application/dxf", got, doc["floor"]["label"], "dxf")
+    under = await _sleeve_under(got, doc)
+    return _sleeve_file(await asyncio.to_thread(_dxf.dxf, doc, got["meta"], under), "application/dxf", got, doc["floor"]["label"], "dxf")
 
 
 class PlanSettingsBody(BaseModel):

@@ -546,6 +546,8 @@ const DOB_SCREEN_MUST_SHOW = ['3A88489', '3A88492', 'NO ROOF PROTECTION', 'Compl
 const PLAN_TOOLS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools.json'), 'utf8'));
 // An INVENTED building through the real backend code (fixtures/make_sleeve_drawing.py): the floors before and after the hole size is picked.
 const SLEEVES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_drawing.json'), 'utf8'));
+// The pieces of the made-up plan that its questions are asked about, by the question.
+const SLEEVE_LOOKS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_looks.json'), 'utf8'));
 const SLEEVE_PLACE = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_place.png')).toString('base64');
 const SLEEVE_PNG = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'fixtures', 'sleeve_plan.png')).toString('base64');
 const PLAN_TOOLS_GLB = fs.readFileSync(path.join(__dirname, 'fixtures', 'plan_tools_model.glb'));
@@ -1663,6 +1665,46 @@ async function sleeveRiserChecks(page, errors, { tag, shot, waits, tap, phone })
   await tap(/^Cancel$/);
 }
 
+// The pipes marked DROP: one question over the plan itself, a page a riser. On a phone the picture and every answer are on one screen.
+async function dropChecks(page, errors, { tag, waits, tap, theme, phone }) {
+  const floor = SLEEVES.ready.floors['2'];
+  const q = floor.questions.find((x) => x.kind === 'drops');
+  if (!q || (q.pages || []).length < 2) { errors.push(`${tag}: the made-up building asks nothing about its drops`); return; }
+  await waits(q.text);
+  const ask = page.getByText(q.text, { exact: true }).first();
+  const asked = (n) => seen.sleevePictures.some((s) => { const u = new URLSearchParams(s); return u.get('view') === 'drops' && u.get('line') === q.id && u.get('page') === String(n); });
+  const picture = page.getByRole('button', { name: new RegExp(`^${q.pages[0].sheet}, `) }).filter({ has: page.locator('img') });
+  await ask.evaluate((e) => e.scrollIntoView({ block: 'start' })).catch(() => errors.push(`${tag}: the question about the drops is not on the screen`));
+  await page.waitForTimeout(700);
+  await ask.evaluate((e) => e.scrollIntoView({ block: 'start' })).catch(() => {});             // the sheets above it have come by now
+  await page.waitForTimeout(200);
+  if (!asked(1)) errors.push(`${tag}: the picture of the first drop was not fetched`);
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-drops-${phone ? 'phone-' : ''}${theme}.png`) });
+  if (phone) {
+    const at = await page.evaluate(([text, words]) => {
+      const top = [...document.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent === text);
+      const box = (e) => { const r = e && e.getBoundingClientRect(); return r ? { top: r.top, bottom: r.bottom, h: r.height } : null; };
+      const near = (list) => list.map((e) => [e, e.getBoundingClientRect().top]).filter(([, t]) => t >= top.getBoundingClientRect().top - 2).sort((a, b) => a[1] - b[1]).map(([e]) => e)[0];
+      return { high: window.innerHeight, ask: box(top), img: box(near([...document.querySelectorAll('img')])), answers: words.map((w) => box(near([...document.querySelectorAll('[role="button"]')].filter((e) => e.innerText.trim() === w)))) };
+    }, [q.text, ['Yes, all', 'Not all', 'Not sure', 'Next']]).catch((e) => ({ why: String(e) }));
+    const all = at.answers ? [at.ask, at.img, ...at.answers] : [null];
+    if (all.some((b) => !b || b.top < -1 || b.bottom > at.high + 1)) errors.push(`${tag}: the question, its picture and all its answers are not on one screen of a phone: ${JSON.stringify(at)}`);
+    if (at.img && at.img.h < 140) errors.push(`${tag}: the picture of a drop is only ${Math.round(at.img.h)} high`);
+  }
+  await waits(`1 of ${q.pages.length}. Riser ${q.pages[0].name}, ${q.pages[0].floor}, ${q.pages[0].sheet}`);
+  await tap(/^The next picture$/);
+  await waits(`2 of ${q.pages.length}. Riser ${q.pages[1].name}`);
+  await page.waitForTimeout(400);
+  if (!asked(2)) errors.push(`${tag}: the next drop has no picture of its own`);
+  await tap(/^Not all: mark the ones that go through/);
+  await waits('Tap the numbers that go through the floor');
+  await page.getByRole('button', { name: new RegExp(`^Number 2, ${q.choices[1].service}`) }).last().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not mark the second drop`));
+  await tap(new RegExp(`^1 of ${q.choices.length} goes through`));
+  await page.waitForTimeout(500);
+  const sent = seen.sleevePuts[seen.sleevePuts.length - 1];
+  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: q.id, value: [q.choices[1].id], shown: q.shown }])) errors.push(`${tag}: marking one drop sent ${JSON.stringify(sent)}`);
+}
+
 async function sleeveChecks(page, errors, theme, phone) {
   const tag = 'the sleeve drawing';
   const shot = async (name) => { if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-${name}-${phone ? 'phone-' : ''}${theme}.png`), fullPage: true }); };
@@ -1718,6 +1760,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await page.getByText('Close', { exact: true }).last().click();
   await page.waitForTimeout(500);
   await page.getByText(/^You can help: /).first().click().catch(() => errors.push(`${tag}: no questions to open`));
+  await dropChecks(page, errors, { tag, waits, tap, theme, phone });
   await tap(/^Number 1, /);
   await tap(/^Number 3, /);
   await shot('questions');
@@ -2173,7 +2216,9 @@ function apiHandler(req, res) {
     if (/\/place-map$/.test(rest)) body = { ...SLEEVES.map, image: SLEEVE_PLACE };
     else if (/\/picture$/.test(rest)) {
       (seen.sleevePictures = seen.sleevePictures || []).push(u.search);
-      body = { ...SLEEVES.picture, image: SLEEVE_PNG };
+      const looks = SLEEVE_LOOKS[u.searchParams.get('line')];
+      const look = looks && looks[Number(u.searchParams.get('page') || 1) - 1];
+      body = look ? { ...look, image: `data:image/png;base64,${look.image}` } : { ...SLEEVES.picture, image: SLEEVE_PNG };
     } else if (/\.(pdf|xlsx|dxf)$/.test(rest)) {
       (seen.sleeveFiles = seen.sleeveFiles || []).push(rest);
       res.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream' });

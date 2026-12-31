@@ -137,13 +137,15 @@ def test_a_floor_with_drops_alone_has_a_sheet_and_a_floor_without_has_nothing_of
     assert "DROP" not in " ".join(p.get_text() for p in fitz.open(stream=H.pdf([bare], {}), filetype="pdf")) and not SV.floor_payload(bare, {})["drops"]
 
 
-def test_the_screen_pages_through_the_question_floor_by_floor():
+def test_the_screen_pages_through_the_question_riser_by_riser():
     docs = build()
-    q, = [q for q in SV.floor_payload(docs["3"], {})["questions"] if q["kind"] == "drops"]
-    assert [(c["n"], c["page"], c["floor"], c["riser"]) for c in q["choices"]] == [(1, 1, "2nd floor", "P-1"), (2, 1, "2nd floor", "P-2"), (3, 2, "3rd floor", "P-1")]
-    of = lambda page: SV.drop_places(list(docs.values()), docs["3"], page)                                             # noqa: E731
-    assert [(d["floor"]["key"], [c["n"] for c in cs]) for d, cs in (of(1), of(2))] == [("2", [1, 2]), ("3", [3])] and of(3) is None
-    assert H.ends_page(of(2)[0], {}, of(2)[1])
+    all_ = list(docs.values())
+    q, = [q for q in SV.floor_payload(docs["3"], {}, all_)["questions"] if q["kind"] == "drops"]
+    assert [(c["n"], c["floor"], c["riser"]) for c in q["choices"]] == [(1, "2nd floor", "P-1"), (2, "2nd floor", "P-2"), (3, "3rd floor", "P-1")]
+    assert [(p["n"], p["floor"], p["sheet"], p["name"]) for p in q["pages"]] == [([1], "2nd floor", "P-102", "P-1"), ([2], "2nd floor", "P-102", "P-2"), ([3], "3rd floor", "P-103", "P-1")]
+    for view, qid in (("drops", ""), ("drops", q["id"])):
+        ps = SV.pages_of(all_, docs["3"], view, qid)
+        assert [(p["page_id"], [x["n"] for x in p["places"]], p["note"] and p["lines"]) for p in ps] == [("P-102", [1], ["CW DROP"]), ("P-102", [2], ["CW DROP"]), ("P-103", [3], ["CW DROP"])]
 
 
 def test_the_jobs_own_sleeve_sheet_with_a_hole_where_a_drop_ends_is_named_and_changes_nothing():

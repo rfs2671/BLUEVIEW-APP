@@ -868,11 +868,11 @@ def for_the_engineer(drops: Sequence[dict], D: "Diagrams", sleeves: Sequence[dic
 QUESTION = "drops"
 
 
-def spot(floor: str, service: Optional[str], at: Sequence[float], tag: Optional[str], line: str, sheet: Any) -> Dict[str, Any]:
-    """One place of the question. Its id is made of the place."""
+def spot(floor: str, service: Optional[str], at: Sequence[float], tag: Optional[str], line: str, sheet: Any, note: Optional[dict] = None) -> Dict[str, Any]:
+    """One place of the question. Its id is made of the place. `note`: where its sheet prints the note (lib.plan_sleeve_looks.note_of)."""
     import hashlib
     at = [round(float(v), 2) for v in at]
-    return {"id": hashlib.sha1(f"{floor}|{service}|{tag}|{round(at[0])}|{round(at[1])}".encode()).hexdigest()[:10], "floor": str(floor), "service": service, "at_pt": at, "tag": tag, "line": line, "sheet": sheet}
+    return {"id": hashlib.sha1(f"{floor}|{service}|{tag}|{round(at[0])}|{round(at[1])}".encode()).hexdigest()[:10], "floor": str(floor), "service": service, "at_pt": at, "tag": tag, "line": line, "sheet": sheet, **({"note": note} if note else {})}
 
 
 def where_words(floors: Sequence[str]) -> str:
