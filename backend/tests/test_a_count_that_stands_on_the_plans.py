@@ -33,9 +33,9 @@ def floor(title=FIRST, at=AT, bare=(), blank=(), layers=True):
     return s
 
 
-def read(*sheets, unread=(), titles=None, more=(), scale=1.5, change=None):
+def read(*sheets, unread=(), titles=None, more=(), scale=1.5, change=None, listed=("D3",)):
     """the takeoff of the plans, with what the pass proves of them; `titles`: {sheet: its title_read}; `more`: other pages of the set"""
-    w = World(sheets or [floor(), floor(SECOND)], [schedule("DOOR", ["D3"])])
+    w = World(sheets or [floor(), floor(SECOND)], [schedule("DOOR", list(listed))])
     pages = [dict(p, title_read=(titles or {}).get(p["sheet_number"], SETTLED)) for p in w.pages()]
     from lib.plan_page import open_page
     opened = {p["page_id"]: open_page(w.path, p["page_number"]) for p in pages}
@@ -242,6 +242,47 @@ def test_doors_that_have_no_tag_never_stand_on_the_plans():
 
 
 # ── what is shown ──────────────────────────────────────────────────────────
+
+def _unlisted(**kw):
+    """every D3 listed, tagged and read, and three D9 of the same outline on each floor, which the schedule does not list"""
+    sheets = [floor(), floor(SECOND)]
+    for s in sheets:
+        for x in (150, 420, 690):
+            s.real("D9", x, 700)
+    return read(*sheets, **kw)
+
+
+def test_a_mark_no_schedule_lists_never_stands_by_itself():
+    w = _unlisted()
+    assert stands(line(w))
+    mine = [ln for ln in w.takeoff.lines if ln.trade == TX.DOORS_WINDOWS and ln.tag.startswith("D9")]
+    assert [ln.qty for ln in mine] == [3, 3, 6] and all(reason(ln).startswith(P.NOT_LISTED) for ln in mine), mine
+    row = next(r for r in plain.plain(w.takeoff).rows if "D9" in r.what)
+    assert not row.checked and not row.on_plans and P.NOT_LISTED in row.checked_text, row
+    # (a schedule that lists it is what was missing)
+    assert stands(next(ln for ln in _unlisted(listed=("D3", "D9")).takeoff.lines if ln.trade == TX.DOORS_WINDOWS and ln.tag.startswith("D9")))
+
+
+@pytest.mark.parametrize("kind", ["door", "window"])
+def test_a_mark_whose_schedule_was_not_read_never_stands_by_itself(kind):
+    w = read()
+    item = {"kind": "tags_counted_from_plans", "class": "mark", "kind_of": kind, "subject": "D7", "sheet": "A-101.00", "track": "filed", "count": 3,
+            "counted": True, "record_type": "set_health", "open": True, "open_any": True, "alone": True, "alone_any": True}
+    recs = [dict(r, record_type="glyph") for r in w.rows] + [dict(h, record_type="set_health") for h in w.health] + [item]
+    after = P.settle(recs, check=sc.HEALTH, refused="tag_count_refused", unlisted=sc.UNLISTED)[-1]
+    why = f"no {kind} schedule was read"
+    assert after["open"] and after["open_any"] and after[P.WHY] == after[P.WHY_ANY] == why
+    assert P.REASON.search("at least this many: " + why + "; more").group(1) == why
+
+
+def test_a_persons_yes_to_a_mark_no_schedule_lists_counts_as_before():
+    how = dict(check=sc.HEALTH, refused="tag_count_refused", unlisted=sc.UNLISTED)
+    w = _unlisted()
+    recs = [dict(h, record_type="set_health") for h in w.health]
+    recs += [{"record_type": "set_health", "kind": sc.UNLISTED, "subject": "D9", "sheet": "A-101.00", "track": "filed", "family": "DOOR SCHEDULE", "proven": {"count": 3},
+              "open": False, "open_any": False, "exact": "a person looked"}]
+    assert P.settle(recs, **how)[-1] == recs[-1]
+
 
 def test_the_list_the_files_and_an_older_phone_say_it_calmly():
     w = read()

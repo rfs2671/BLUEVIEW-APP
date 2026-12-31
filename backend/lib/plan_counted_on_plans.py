@@ -9,6 +9,7 @@ A door or window count is one of three:
 
 THE SECOND IS EARNED, NEVER ASSUMED. Of every plan of the floor that has the mark, all of these are proven, or the count stays "at least"
 and says which one is not:
+  -) a schedule that was read lists the mark: the outline alone does not prove what it is;
   a) nothing else holds the count open: no tag outline without a readable tag, no tag printed more often than it was read, no door drawn
      with no tag, no doubt, no contradiction with the elevations, and none of them left unmatched;
   b) the outline this kind of tag is drawn in is known, and the tags read on the sheet stand in it;
@@ -34,6 +35,10 @@ _PART = re.compile(r"\b(?:PART|PARTIAL|WING|ZONE|SECTOR|SEGMENT|HALF|SIDE|AREA|E
 _TAGS = "tags_counted_from_plans"
 #: why a count of doors that are drawn and have no tag (an elevator's, a closet's by its printed width) never stands on the plans
 NO_TAGS = "these doors have no tag, and the app found no second drawing that gives the number"
+
+
+#: ... nor of a mark no schedule lists: its outline alone does not prove what it is (ruling 2026-12-31)
+NOT_LISTED = "no schedule lists this mark"
 
 
 # ── what the pass knows ────────────────────────────────────────────────────
@@ -182,7 +187,13 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
                     why[sheet] = "-"                        # (it says so itself)
                 elif not any(p.get("alone") for p in px):
                     why[sheet] = ""
-                elif any(p.get(pem.DIFFERS) or p.get(pem.SECOND) in pem.UNCLEAR for p in px):
+                elif any(p.get(pem.DIFFERS) for p in px):
+                    why[sheet] = "-"
+                elif what == unlisted:
+                    why[sheet] = NOT_LISTED
+                elif what == _TAGS and its[0][1].get("class") == "mark":    # (counted by its own tag only where no schedule of its kind was read)
+                    why[sheet] = f"no {kind} schedule was read"
+                elif any(p.get(pem.SECOND) in pem.UNCLEAR for p in px):
                     why[sheet] = "-"
                 elif any(p.get("count_basis") == "tag_symbol_ocr" for p in px):
                     why[sheet] = "the plan is a picture, and not all of its door and window tags could be read"
@@ -216,4 +227,4 @@ def why_not(px: Sequence[Dict[str, Any]], whole: bool) -> str:
 
 #: ... and the reason in a line's check
 REASON = re.compile(r"at least this many: ((?:the app could not check (?:every tag on )?sheet |the title of sheet |sheet \S+ (?:shows a part|may show |does not name )|no plan of |"
-                    r"\d+ (?:doors?|windows?) drawn like |these doors have no tag)[^;]*)")
+                    r"\d+ (?:doors?|windows?) drawn like |these doors have no tag|no schedule lists this mark|no (?:door|window) schedule was read)[^;]*)")
