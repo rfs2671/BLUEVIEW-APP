@@ -153,7 +153,7 @@ def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dic
     seen, once = set(), set()
 
     def size_of(ls, way):                       # as lib.plan_sleeve_sizes.pipe_size says it: one size, on every line that speaks of this way
-        here = [p for p in ls if way in p["ways"] or not p["ways"]]
+        here = [p for p in ls if way in p["ways"] or not p["ways"] and not p.get("ends")]
         got = {p["inches"] for p in here}
         return got if len(got) == 1 and None not in got else set()
 
@@ -168,6 +168,8 @@ def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dic
             ls = Z.own_lines(r, s)
             ways = {w for p in ls for w in p["ways"]}
             at["ways"] |= ways
+            if any(p.get("ends") for p in ls):              # it comes down to a fixture and ends there: no pipe through the slab (lib.plan_drops)
+                at["drops"] = True
             pipes[(tag, s)] |= {(f, str(sheet or ""), w, tuple(r.get("tag_at") or ())) for w in ways}
             for way, k in ((Z.UP, "up"), (Z.DOWN, "down")):
                 if way in ways:
@@ -347,11 +349,12 @@ def _size(diagram: Sequence[dict], plan: Dict[str, dict], f: str, g: str, under:
 def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, Any]]:
     """The risers of one drawing set, from what the sleeve step kept, or None when that reading is from before riser diagrams were kept with it.
     {"risers", "unread", "loose", "lost", "diagrams", "of", "under"}."""
-    from lib import plan_sleeve_places as P
+    from lib import plan_drops as DR, plan_sleeve_places as P
     if held.get("risers") is None:
         return None
     S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, None, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
                held.get("more_marks"))
+    DR.settle(S, held["risers"])
     read_tags = {(str(p), tuple(t["at"])): t["tag"] for p, v in (held.get("pipe_names") or {}).items() for t in v.get("tags") or ()}
     plan, pipes, unread, apart = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
     diag, lost = _diagram_risers(held["risers"])
@@ -935,7 +938,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
         level = level[:1].upper() + level[1:]
         sheets = ", ".join(r.plan_sheets + [s for s in r.diagram_sheets if s not in r.plan_sheets])
         seen = "; ".join(x for x in (
-            "plans: " + ", ".join(f"{label_of(f)} {'/'.join(sorted(v['ways'])) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
+            "plans: " + ", ".join(f"{label_of(f)} {'/'.join([*sorted(v['ways']), *(['ends at the fixture'] if v.get('drops') else [])]) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
             "also on " + _apart_said(got, r.apart) if r.apart else "",
             "; ".join(f"riser diagram {d['sheet']} goes through " + (", ".join(label_of(f) for f in reversed(d["passes"])) or "no floor") for d in r.diagram)) if x)
         item = f"Riser {r.tag}"

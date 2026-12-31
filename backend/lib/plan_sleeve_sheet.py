@@ -1476,6 +1476,15 @@ def _questions(doc: dict, w: float, f: float) -> Optional[_Block]:
 
 # ── the sheet itself ───────────────────────────────────────────────────────
 
+def sketch_words(doc: dict) -> Optional[str]:
+    """What stands beside the draft notice of a floor whose holes have no grid dimensions: it is a sketch of which pipes go through, and nothing to lay a hole out by."""
+    if (doc.get("grids") or {"status": "proven"})["status"] == "proven" or not (_all(doc) or O.rows_of(doc)):
+        return None
+    some = bool(doc["grids"].get("lines") or doc["grids"].get("left_out"))
+    return (f"SKETCH ONLY: {'the grid lines could not be proven' if some else 'no grid lines were read'}, so the holes have no grid dimensions"
+            + ("" if (doc.get("checked") or {}).get("framing") else "; not checked against beams and columns"))
+
+
 def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = True):
     """The frame, the band and the title block, the same on every sheet. The count of sheets is written last."""
     w, h = page.w, page.h
@@ -1487,6 +1496,10 @@ def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = Tr
     else:
         page.text((w) / 2, EDGE + 24, DRAFT, 20, PAPER, bold=True, anchor="middle")
     page.text(EDGE + 14, EDGE + 22, "Do not build from this sheet", 11, PAPER, bold=True)
+    if sketch_words(doc):
+        lines = wrap(sketch_words(doc), 9.5, w / 2 - EDGE - 14 - width(DRAFT, 20, True) / 2 - 24, True)
+        for i, ln in enumerate(lines[:3]):
+            page.text(w - EDGE - 14, EDGE + (21 if len(lines) == 1 else 14 if len(lines) == 2 else 10) + 11 * i, ln, 9.5, PAPER, bold=True, anchor="end")
     x = w - EDGE - STRIP
     page.line([(x, EDGE + BAND), (x, h - EDGE)], INK, 1.6)
     # title block, from the foot up
@@ -1886,4 +1899,4 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
 
 
 __all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "place_page", "dim_words", "hole_words", "pipe_words", "size_from", "from_riser", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
-           "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]
+           "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "sketch_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

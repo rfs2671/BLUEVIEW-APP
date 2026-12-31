@@ -14,6 +14,7 @@ Nothing is carried further than the drawing carries it: `through` says for each 
 Pure but for the page it is given: no project, no sheet number and no pipe size is known here."""
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections import defaultdict
@@ -23,6 +24,8 @@ from lib import plan_clash_holes as H
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_titles as N
 from lib import plan_stroke_text as T
+
+logger = logging.getLogger(__name__)
 
 Box = Tuple[float, float, float, float]
 
@@ -987,6 +990,29 @@ def read(page, sheet: Optional[str] = None, title: Any = None) -> Dict[str, Any]
     return _read(_Sheet(page, title), sheet)
 
 
+def sheets(pages: Iterable[dict], open_page) -> List[Dict[str, Any]]:
+    """`read` of every plumbing sheet of these pages that is titled a riser diagram. One that will not open or read is left out: it proves nothing."""
+    from lib import plan_sheet_kind as K
+    out, seen = [], set()
+    for p in pages:
+        t, pid = str(p.get("sheet_title") or ""), str(p.get("page_id") or p.get("_id"))
+        if pid in seen or not K.is_discipline(p, "P") or not re.search(r"\bRISERS?\b", t.upper()):
+            continue
+        seen.add(pid)
+        pg = None
+        try:
+            pg = open_page(p)
+            out.append(read(pg, str(p.get("sheet_number")), t))
+        except Exception:
+            logger.exception("the riser sheet %s was not read", p.get("sheet_number"))
+        finally:
+            try:
+                pg.close()
+            except Exception:                    # (a page that never opened, or that has nothing to close)
+                pass
+    return out
+
+
 def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = {"sheet": sheet, "diagrams": [], "why": None}
     if not S.diagrams:
@@ -1020,6 +1046,44 @@ def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
                 for q in got["risers"]:
                     if q["tag"] == g["tag"] and q["service"] == "vent":
                         q["roof"] = at[0]
+    return out
+
+
+#: how far over a floor's line a pipe that ends on that floor may stop, and how far under the line nothing may carry it on (shares of the storey over it)
+STOPS_OVER, STOPS_CLEAR = 0.35, 0.3
+#: a pipe drawn to the floor's line itself ends there (points past it); a line within this of the pipe's own may be the pipe going on
+STOPS_PT, STOPS_BESIDE = 2.0, 2.0
+
+
+def _stops(S: _Sheet, d: dict, mine: Sequence[int], passes: Sequence[str]) -> List[Dict[str, Any]]:
+    """[{"floor", "how": "above" | "at" its line, or "one" of the pipes here}]: the floors this pipe comes down to and ends on. Only when it is drawn through the line of the floor over it, ends
+    just over this one's or on it, and no other upright stroke stands under its end: a line the reader lost on its way down is no end. "one": of the pipes drawn side by side under this
+    tag, whose lines the drawing does not tell apart, one ends here and another goes on."""
+    out = []
+    for up, f in zip(d["floors"], d["floors"][1:]):
+        if up["floor"] not in passes:
+            continue
+        st = f["y"] - up["y"]
+        runs = [S.up[k] for k in mine if S.up[k].covers(up["y"], 0.0)]
+        through = [v for v in runs if v.covers(f["y"] + STOPS_PT + 0.5, 0.0)]
+        if through and len(through) < len(runs):
+            runs = [v for v in runs if v not in through]
+        elif through or any(S.up[k].covers(f["y"] + STOPS_PT + 0.5, 0.0) for k in mine):
+            continue
+        if st <= 0 or not runs:
+            continue
+        end = max(v.hi for v in runs)
+        x = next(v.at for v in runs if v.hi == end)
+        if not f["y"] - STOPS_OVER * st <= end <= f["y"] + STOPS_PT:
+            continue
+        lo, hi = end + 1.0, f["y"] + STOPS_CLEAR * st
+        on = False
+        for k in S.near.look(x - STOPS_BESIDE, lo, x + STOPS_BESIDE, hi):
+            for pl in S.ink[k]["polys"] if k not in S.skip else ():
+                on = on or any(abs(a[1] - b[1]) >= 2.0 and abs(a[0] - b[0]) <= 0.2 * abs(a[1] - b[1]) and min(abs(a[0] - x), abs(b[0] - x)) <= STOPS_BESIDE and min(a[1], b[1]) < hi and max(a[1], b[1]) > lo
+                               for a, b in zip(pl, pl[1:]))
+        if not on:
+            out.append({"floor": f["floor"], "how": "one" if through else "at" if end >= f["y"] - STOPS_PT else "above"})
     return out
 
 
@@ -1074,6 +1138,9 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
         marks = [i for n in S.notes for i in (n.get("mark") or ((),))[0]]
         joints = sorted({round(y, 1) for k in mine for y in S.joints(k, marks)} | {round(y, 1) for k in mine for y in (S.up[k].lo, S.up[k].hi)})
         out.append(dict(base, service=s, lines={f["floor"]: round(f["y"], 1) for f in d["floors"]}, joints=joints, sizes=sorted(found[s], key=lambda q: q["y"]), doubt=sorted(doubt[s], key=lambda q: q["y"]), passes=passes, why=None))
+        ends = _stops(S, d, mine, passes)
+        if ends:
+            out[-1]["stops"] = ends
         on = sorted({t for k, t in g["on"] if k in mine})
         if on:                                               # the tags its pipe goes on under, lower down, after stepping aside
             out[-1]["goes_on"] = on

@@ -8,6 +8,7 @@ the pipes of a floor over that floor's slab, and the note at a pipe says which w
                                              the columns and walls the two floors' plans share
     no note read, or a note that does not tell    nobody knows which slab it passes. Where it stands at a beam it is a place to look at, never a finding
     UP, and the floor above has no framing plan here    the same: the place to look at is said, with the reason
+    a DROP that is shown to end at its fixture (lib.plan_drops)    it passes no slab, and is held against no beam
 
 A sleeve is a hole in the slab of its own floor and needs none of this. Pure: stored rows in, plain data out."""
 from __future__ import annotations
@@ -145,12 +146,14 @@ class Floors:
                 s, _why = self.shift(track, f, floor)
                 below = self._one(track, f)
                 if s and below:
-                    came = [_moved(t, s, ppi) for t in self.risers(track, below[0], f) if way_of(t) == "up"]
+                    came = [_moved(t, s, ppi) for t in self.risers(track, below[0], f) if way_of(t) == "up" and not (t.get("row") or {}).get("drop")]
         g, why_up = next_up(floor, floors)
         if g:
             s, why_up = self.shift(track, floor, g)
         out: List[dict] = []
         for t in own:
+            if (t.get("row") or {}).get("drop"):
+                continue
             w = way_of(t)
             up = [c for c in came if _same_pipe(c, t, ppi)]
             if w == "down" or not w and up:                       # its own note, or the plan below that says the pipe comes up here

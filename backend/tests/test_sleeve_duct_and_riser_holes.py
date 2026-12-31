@@ -493,6 +493,19 @@ def test_sprinkler_and_standpipe_risers_are_pipes_in_their_holes_and_ducts_never
     assert any(q["id"].startswith("duct:") for q in d["questions"])                # the round duct under it is not taken for the standpipe
 
 
+@pytest.mark.parametrize("low, over, at, holes", [
+    ('4" FDC DN', '4" FDC DN', 300, 0),                       # one pipe on its way down: it arrives on the lowest floor
+    ('4" FDC DN', '3" RISER DN', 300, 1),                     # another size
+    ('4" FDC DN', '4" RISER UP', 300, 1),                     # the pipe above goes the other way
+    ('4" FDC DN', '4" FDC DN', 200, 1)])                      # another place
+def test_a_sprinkler_pipe_that_comes_down_to_the_lowest_floor_makes_no_hole_in_it(low, over, at, holes):
+    sp = lambda f, note, x: sheet(f, [mark(x, 60, note, d=4)], trade="sprinkler")
+    got = floors([sp("1", low, 300), sp("2", over, at)])
+    assert len(got["1"]["ducts"]) == holes
+    if not holes:
+        assert any("comes down to the 1st floor" in t and '4" DN' in t for t in reasons(got["1"])) and len(got["2"]["ducts"]) == 1
+
+
 def test_a_row_of_plain_marks_is_one_question_and_the_answer_places_them():
     low = sheet("1", [mark(300, 60, "4Ø UP", d=4, alike=[[300 * PPI, (60 + 6 * k) * PPI] for k in (1, 2, 3)])])
     d = floors([low, sheet("2", [mark(300, 60, "4Ø DN", d=4)])])["2"]

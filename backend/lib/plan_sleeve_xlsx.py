@@ -27,6 +27,8 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
 
     moved = any(SP.done(d) for d in docs)
     mark = f" SUGGESTED SPREAD of riser pipes: places marked as moved are {SP.MARK}." if moved else ""
+    loose = [d["floor"]["label"] for d in docs if H.sketch_words(d)]
+    mark += f" SKETCH ONLY, no grid dimensions: {', '.join(loose)}." if loose else ""
 
     def sheet(name: str, columns: List[Tuple[str, int]], rows: List[Sequence[Any]], why_red=lambda row: ()):
         ws = wb.create_sheet(name)
@@ -100,6 +102,7 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
     O.sheets_xlsx(sheet, docs)
     notes = []
     for d in docs:
+        notes += [[d["floor"]["label"], "Sketch only", H.sketch_words(d) + "."]] if H.sketch_words(d) else []
         notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Checked against", H.clear_words(d)[0]]] + [[d["floor"]["label"], "Not checked", t] for t in H.not_held(d)] \
             + [[d["floor"]["label"], f"{x['sheet']} on openings", x["text"]] for x in d.get("opening_notes") or ()] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"

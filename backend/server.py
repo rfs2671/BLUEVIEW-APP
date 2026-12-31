@@ -71159,12 +71159,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_stacks as _stacks
         if progress is not None:
             progress.server_stage("stacks")
+        door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
         try:
-            door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
             got = await asyncio.to_thread(_stacks.run_stacks, by_track, shown(), None, door_in,
                                           **({"tick": progress.substep("stacks")}
                                              if progress is not None else {}))
             stacks = got["rows"] + [_stacks.crosscheck_row(got)]
+            # A DROP THAT ENDS AT ITS FIXTURE goes through no slab: one answer for the clash check, the takeoff, the 3D and the sleeves (lib.plan_drops)
+            try:
+                from lib import plan_drops as _drops, plan_riser_sizes as _riser_sizes
+                stacks = await asyncio.to_thread(_drops.stamp, stacks, lambda: _riser_sizes.sheets([p_ for _t, ps_ in by_track for p_ in ps_], shown()))
+            except Exception as e:
+                logger.exception("the drops of %s were not told from the risers: %r", pid, e)
         except Exception as e:
             logger.exception("plan stacks %s failed: %r", pid, e)
             stacks = [_stacks.unavailable(e, datetime.now(timezone.utc))]
@@ -71350,7 +71356,20 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             progress.server_stage("sleeves")
         try:
             _t_slv = _time.monotonic()
-            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp, look=look_at, saw=saw)
+            # A SHEET THAT DRAWS THE PLANS OF SEVERAL FLOORS, as the plans it draws (lib.plan_sheet_split): for the sleeve drawing alone. The clash check, the
+            # takeoff and the 3D lay such a sheet on no floor, and say so. A failure leaves the sheet whole, and the sleeve drawing says the same.
+            split = None
+            try:
+                from lib import plan_sheet_split as _split
+                pieces = await asyncio.to_thread(_split.split, [p for _t, ps in by_track for p in ps], shown(), {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input})
+                if pieces:
+                    split_rows, again = await asyncio.to_thread(_split.stack_rows, by_track, pieces, shown(), door_inches=door_in)
+                    from lib import plan_drops as _drops, plan_riser_sizes as _riser_sizes
+                    split_rows = await asyncio.to_thread(_drops.stamp, split_rows, lambda: _riser_sizes.sheets([p_ for _t, ps_ in by_track for p_ in ps_], shown()))
+                    split = {"pieces": pieces, "rows": split_rows, "again": again}
+            except Exception as e:
+                logger.exception("the plans of the sheets with several floors of %s were not read: %r", pid, e)
+            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read, split), open_page, tmp, look=look_at, saw=saw)
             sleeve_docs, run_lines, lines_failed = slv_run["docs"], list(slv_run.get("lines") or ()), bool(slv_run.get("lines_failed"))
             opened.update(slv_run.get("opened") or ())              # what its own process opened (_pages_used)
             unfetched.update(slv_run.get("unfetched") or ())

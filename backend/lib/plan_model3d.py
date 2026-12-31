@@ -1517,8 +1517,12 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                 continue
             said = {"system": system, "size_said": size is not None, **({"system_note": why_none} if why_none else {}),
                     **({"typical_note": note} if note else {})}
+            foot = li["bottom"]
+            if s.get("drop"):                                # it comes down from the ceiling and ends at the fixture (lib.plan_drops): the floor is not reached
+                foot = min(li["bottom"] + LINES.DROP_ENDS_FT, li["top"])
+                said["height_said"] = f"{s['drop']['why']}. How high the fixture takes it is not drawn: it is shown ending {LINES.DROP_ENDS_FT:g} ft over the floor."
             elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
-                             "z0": li["bottom"], "z1": li["top"], "level": level, "sheet": _sheet_of(s),
+                             "z0": foot, "z1": li["top"], "level": level, "sheet": _sheet_of(s),
                              "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
                              "label": f"stack {s.get('tag_id')}", "ppf": ppf, "size": size, "extra": said,
                              **({"rid": f"{_rid(s)}@{level}"} if note else {})})

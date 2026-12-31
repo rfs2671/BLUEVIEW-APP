@@ -311,10 +311,16 @@ def riser_size(row: Dict[str, Any], system: Optional[str]) -> Optional[str]:
     return Z.said(said.pop()) if len(said) == 1 else None
 
 
+#: a drop to a fixture is shown ending this high over the floor: no drawing gives the height
+DROP_ENDS_FT = 2.0
+
+
 def goes_down(row: Dict[str, Any]) -> Dict[Optional[str], bool]:
     """{system that a line of the note beside the riser names, None where it names none: whether that pipe goes down from here}: 4" UP is False, 4" UP&DN is True."""
     from lib import plan_sleeve_sizes as Z
     out: Dict[Optional[str], bool] = {}
+    if row.get("drop"):
+        return {row["drop"]["service"]: False}
     for p in Z.note_lines(row):
         for s in (p.get("service"), *(p.get("also") or ())):
             if p.get("ways"):

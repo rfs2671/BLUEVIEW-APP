@@ -1649,10 +1649,11 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             elements = floor_real or [e for e in redraw_els if str(e.get("level")) == fl]
             using_redraw = bool(elements) and not floor_real
             in_struct: List[dict] = []
+            passing = [r for r in risers if not (r.get("row") or {}).get("drop")]        # a drop ends at its fixture: it needs no hole, and meets nothing under the floor
             n0f, n0t = len(flags), len(tol_items)
             my_sleeves = _sleeve_things([r for r in sl_by.get(key, []) if str(r.get("floor")) == fl])
             sheet_in = sorted({str(t["sheet"]) for t in my_sleeves if t.get("sheet")})
-            book = hole_book(risers, my_sleeves, [e["polygon_a"] for e in elements if e["element"] == "slab_opening"], ppi,
+            book = hole_book(passing, my_sleeves, [e["polygon_a"] for e in elements if e["element"] == "slab_opening"], ppi,
                              kinds_drawn.get(track), other_sizes.get(track),
                              [o for o in facts.get("holes_left_out") or [] if (o["track"], o["floor"], o["a_pid"]) == (track, str(fl), str(a_pid))],
                              (facts.get("hole_marks_unread") or {}).get(track) or ()) if my_sleeves else None
@@ -1732,7 +1733,7 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                     s_view = e.get("registration")
                     e_box = [f_(q[a_] for q in e["polygon_a"]) for f_ in (min, max) for a_ in (0, 1)]
                     # vertical: risers, then sleeves
-                    for source, things in (("riser", in_beams if elem == "beam" else risers + loose), ("sleeve", my_sleeves)):
+                    for source, things in (("riser", in_beams if elem == "beam" else (passing if drawn_as == "below" else risers) + loose), ("sleeve", my_sleeves)):
                         keep, within = [], []
                         for t in things:
                             if id(t) not in reach:
@@ -1837,8 +1838,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             if over_beams:
                 nc.append(plan_clash_beam_floor.over_words(over_beams))
             # ── design risers against sleeves: differences, never clashes ──
-            if risers and my_sleeves:
-                rd = riser_sleeve_differences(risers, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct, book=book)
+            if passing and my_sleeves:
+                rd = riser_sleeve_differences(passing, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct, book=book)
                 for row_ in rd["groups"]:
                     _attach_surroundings(row_, elements, (facts.get("labels") or {}).get(str(a_pid)) or [], ppi)
                     row_.pop("context", None)

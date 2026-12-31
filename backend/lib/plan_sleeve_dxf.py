@@ -124,7 +124,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     f = _File()
     f.layer("DRAFT-NOTE", RED)
     meta = meta or {}
-    head = [f"{DRAFT}. Do not build from this drawing.", *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
+    head = [f"{DRAFT}. Do not build from this drawing.", *([f"{H.sketch_words(doc)}."] if H.sketch_words(doc) else []), *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
     made = H.plan_alone(doc)
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"

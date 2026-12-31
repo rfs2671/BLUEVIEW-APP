@@ -66,14 +66,24 @@ def unpack(b: bytes) -> Any:
 
 # ── the reading ────────────────────────────────────────────────────────────
 
-def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], structure: Sequence[dict], sleeve_read: Optional[dict]) -> Dict[str, Any]:
+def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], structure: Sequence[dict], sleeve_read: Optional[dict],
+           split: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What the reading hands over: {"tracks": [{track, plumbing, structure, holes}], "pages"}. The rows of the job's own sleeve sheets go
     into `holes` and nowhere else; not even a scale read beside them is handed on. `lines_only`: the sets without plumbing that have a mechanical or a
-    sprinkler plan. Nothing of them is drawn or asked on the sleeve screen: they are read for the 3D view's ducts and sprinkler pipes alone."""
+    sprinkler plan. Nothing of them is drawn or asked on the sleeve screen: they are read for the 3D view's ducts and sprinkler pipes alone.
+
+    `split`: the sheets that draw the plans of several floors, as the plans they draw (lib.plan_sheet_split): {"pieces", "rows", "again"}. Each plan takes its
+    sheet's place, and the rows read of it that of the sheet's; "whole" keeps the sheets themselves for the 3D view, which tells their plans apart by itself."""
     from lib.plan_sleeve_places import of_a_sleeve_sheet
     from lib import plan_floor_names as FN
     from lib.plan_floors_by_the_set import spelled_for
     from lib import plan_sheet_kind as K, plan_sleeve_ducts as DU
+    whole: Dict[str, dict] = {}
+    if split and split["pieces"]:
+        from lib import plan_sheet_split as SP
+        whole = {str(p.get("page_id")): p for _t, ps in by_track for p in ps if str(p.get("page_id")) in split["pieces"]}
+        by_track, before = SP.with_pieces(by_track, split["pieces"]), [r for r in stacks if str(r.get("plumbing_page_id")) in split["again"]]
+        stacks = [r for r in stacks if str(r.get("plumbing_page_id")) not in split["again"]] + list(split["rows"])
     out, lines_only, spelled = [], [], spelled_for(by_track)
     for track, pages in by_track:
         plumbing = [r for r in stacks if (r.get("track") or "filed") == track and not of_a_sleeve_sheet(r)]
@@ -87,11 +97,12 @@ def job_of(by_track: Sequence[Tuple[str, List[dict]]], stacks: Sequence[dict], s
         # another set's sheet is titled as this set names its floors, and what each floor's sheets print goes along with it
         (out if plumbing else lines_only).append({"track": track, "page_ids": [str(p.get("page_id")) for p in pages], "plumbing": plumbing, "structure": framing,
                     "titles": {str(p.get("page_id")): p.get("sheet_title") for p in spelled[track]}, "floor_names": FN.of_pages(p for p in spelled[track] if str(p.get("page_id")) in used),
-                    "holes": [r for r in (sleeve_read or {}).get("sleeves") or () if (r.get("track") or "filed") == track]})
+                    "holes": [r for r in (sleeve_read or {}).get("sleeves") or () if (r.get("track") or "filed") == track],
+                    **({"as_sheets": {"rows": [r for r in before if (r.get("track") or "filed") == track and not of_a_sleeve_sheet(r)], "of": sorted(split["again"])}} if whole else {})})
     each: Dict[str, dict] = {}
     for p in (p for _t, ps in by_track for p in ps):
         each.setdefault(str(p.get("page_id")), p)                 # a sheet that two sets share stands in both of them, and is one sheet of the job
-    return {"tracks": out, "pages": list(each.values()), **({"lines_only": lines_only} if lines_only else {})}
+    return {"tracks": out, "pages": list(each.values()), **({"lines_only": lines_only} if lines_only else {}), **({"whole": whole} if whole else {})}
 
 
 def _read_set(t: Dict[str, Any], job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None) -> Tuple[Dict[str, Any], List[dict]]:
@@ -105,16 +116,48 @@ def _read_set(t: Dict[str, Any], job: Dict[str, Any], open_page: Callable[[dict]
     held = {"plumbing": t["plumbing"], "structure": t["structure"], **got}
     if t.get("floor_names"):
         held["floor_names"] = t["floor_names"]
+    two = {str(p["page_id"]): p["piece"]["note"] for p in pages if str(p.get("page_id")) in mine and (p.get("piece") or {}).get("note")}
+    if two:
+        held["two_titles"] = two
     own = [p for p in pages if str(p.get("page_id")) in mine]
     held["trades"] = DU.read_sheets(held, own, open_page, progress)
     return held, own
+
+
+def _sheets(own: Sequence[dict], whole: Dict[str, dict]) -> List[dict]:
+    """The sheets themselves, each once, where some were read plan by plan."""
+    from lib.plan_sheet_split import real
+    return list({real(p.get("page_id")): whole.get(real(p.get("page_id")), p) for p in own}.values())
+
+
+def _for_the_lines(t: Dict[str, Any], held: Dict[str, Any], own: List[dict], whole: Dict[str, dict], open_page: Callable[[dict], Any]) -> Dict[str, Any]:
+    """What `sideways` is given of a set. It tells the plans of a sheet apart by itself (lib.plan_run_plans): a sheet that was read here plan by plan is given to it as the
+    one sheet it is, under the id of its page."""
+    from lib import plan_sheet_split as SP, plan_sleeve_ducts as DU
+    if not any(SP.is_piece(p) for p in own):
+        return {"track": t["track"], "held": dict(held), "pages": own}
+    pages = _sheets(own, whole)
+    got = SP.whole({k: v for k, v in held.items() if k not in ("trades", "plumbing")})
+    # one sheet's plans lie on several architect's plans, and the lines ask which page is a floor's: they get the rows of the sheet itself, as a job without this split
+    got["plumbing"] = [r for r in held["plumbing"] if SP.real(r.get("plumbing_page_id")) not in t["as_sheets"]["of"]] + list(t["as_sheets"]["rows"])
+    got["titles"] = {**(got.get("titles") or {}), **{k: p.get("sheet_title") or "" for k, p in ((str(p.get("page_id")), p) for p in pages) if k in whole}}
+    said: Dict[str, set] = {}
+    for k, v in (held.get("scales") or {}).items():
+        said.setdefault(SP.real(k), set()).add(v)
+    got["scales"] = {k: v for k, v in got["scales"].items() if len(said.get(k) or ()) < 2}        # its plans are drawn to two scales: none is the sheet's
+    mine = [s for s in held["trades"]["sheets"] if SP.real(s["page_id"]) == str(s["page_id"])]
+    once = [p for p in pages if str(p.get("page_id")) in {SP.real(s["page_id"]) for s in held["trades"]["sheets"]} - {str(s["page_id"]) for s in mine}]
+    again = DU.read_sheets(got, once, open_page)["sheets"] if once else []
+    at = {str(p.get("page_id")): i for i, p in enumerate(pages)}
+    got["trades"] = dict(held["trades"], sheets=sorted(mine + again, key=lambda s: at.get(str(s["page_id"]), len(at))))
+    return {"track": t["track"], "held": got, "pages": pages}
 
 
 def _nothing_read(t: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
     """What `sideways` is given of a set of `lines_only` until it is read, and when it cannot be: each of its sheets says that it was not."""
     from lib import plan_sleeve_ducts as DU
     named, mine = t["titles"], set(t["page_ids"])
-    own = [dict(p, sheet_title=named.get(str(p.get("page_id")))) for p in job["pages"] if str(p.get("page_id")) in mine]
+    own = _sheets([dict(p, sheet_title=named.get(str(p.get("page_id")))) for p in job["pages"] if str(p.get("page_id")) in mine], job.get("whole") or {})
     sheets = [{**{k: s[k] for k in ("page_id", "sheet", "title", "trade", "floors")}, "regs": {}, "marks": [], "lost": [], "boxes": [], "rings": [], "joined": [], "plans": [],
                "why_not": "the sheet could not be read", "file_name": s["ref"].get("file_name"), "page_number": s["ref"].get("page_number")} for s in DU.trade_sheets(own)]
     return {"track": t["track"], "held": {"plumbing": [], "structure": [], "scales": {}, "trades": {"sheets": sheets}}, "pages": own}
@@ -122,11 +165,12 @@ def _nothing_read(t: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
 
 def _without_plumbing(job: Dict[str, Any], open_page: Callable[[dict], Any]) -> List[dict]:
     """The sets of `lines_only`, for `sideways`: read as any set is, so a plan's scale and its place on the architect's plan are proven as they are beside the pipes."""
-    out = []
+    from lib.plan_sheet_split import opener
+    out, open_page = [], opener(open_page, job["pages"])
     for t in job.get("lines_only") or ():
         try:
             held, own = _read_set(t, job, open_page)
-            out.append({"track": t["track"], "held": held, "pages": own})
+            out.append(_for_the_lines(t, held, own, job.get("whole") or {}, open_page))
         except Exception as e:
             logger.exception("the mechanical and sprinkler plans of %s were not read: %r", t["track"], e)
             out.append(_nothing_read(t, job))
@@ -138,12 +182,13 @@ def read(job: Dict[str, Any], open_page: Callable[[dict], Any], progress=None, a
 
     `after` is filled with what `sideways` reads the ducts and sprinkler pipes of the 3D view from, once these documents are made: [{"track", "held", "pages"}]."""
     from lib import plan_electric_sheets as ES, plan_sleeve_added as AD, plan_sleeve_under as U
-    refs = {str(p.get("page_id")): p for p in job["pages"]}
+    from lib.plan_sheet_split import opener
+    refs, open_page = {str(p.get("page_id")): p for p in job["pages"]}, opener(open_page, job["pages"])
     out: List[Dict[str, Any]] = []
     for t in job["tracks"]:
         held, own = _read_set(t, job, open_page, progress)
         if after is not None:
-            after.append({"track": t["track"], "held": dict(held), "pages": own})
+            after.append(_for_the_lines(t, held, own, job.get("whole") or {}, open_page))
         docs = floors(held)
         if not docs and not held.get("unnamed"):         # with plumbing plans whose titles name no floor the screen says which
             continue
@@ -636,8 +681,11 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
                           unnamed=held.get("unnamed") or (), unused=held.get("unused"), several=held.get("several"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
-                          riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), **base)
+                          riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), walls=walls, **base)
     docs = AD.add(SF.add(DU.add(docs, held, said), held, walls), held, person, electric)
+    for d in docs if held.get("two_titles") else ():
+        its = {str(s.get("page_id")): s for s in [*d["sheets_used"], *((d.get("duct_info") or {}).get("sheets") or ())]}
+        d["notes"] = [*(d.get("notes") or ()), *(f"{its[k].get('sheet_number') or its[k].get('sheet')}: {v}." for k, v in held["two_titles"].items() if k in its)]
     marks = [q for d in docs for q in d["questions"] if q["id"].split(":")[0] == "fd_mark"]
     every = {i: [p for q in marks if q["id"] == i for p in q["places"]] for i in {q["id"] for q in marks}}
     for q in marks:                                                 # one answer for this mark on every floor: it is kept with the places of them all

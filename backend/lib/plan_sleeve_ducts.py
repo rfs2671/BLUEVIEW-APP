@@ -10,6 +10,7 @@ Which slab a duct goes through:
   - the plan of the floor below says UP and plan N draws nothing there: a person is asked;
   - it only starts here (UP): not this slab;
   - a sprinkler or standpipe riser says UP/DN on the lowest floor of the set: the words are the riser's own on every floor, and nothing is under this one. No hole, and it is said.
+  - it says DN on the lowest floor and on the floor above, at one place: the pipe comes down to the lowest floor. No hole, and it is said.
 A register, a damper or a unit has no size with a direction and is never a hole. A duct inside an opening the framing plan draws has its hole there already.
 A size is the one printed for the way the duct crosses the slab; where the two plans print two sizes, it is to confirm.
 
@@ -195,7 +196,8 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
             row["why_not"] = "the sheet could not be opened"
             continue
         try:
-            said = _titles_on(pg)
+            piece = s["ref"].get("piece")                    # one of the plans of its sheet: the title printed at it is its own
+            said = [(piece["title"], list(piece["floors"]), ((piece["box"][0] + piece["box"][2]) / 2, piece["box"][3]))] if piece else _titles_on(pg)
             row["plans"] = [{"title": t, "floors": fs, "at": [round(p[0], 1), round(p[1], 1)]} for t, fs, p in said]
             if not row["floors"] and len(said) == 1:
                 row["floors"], row["title"] = said[0][1], said[0][0]
@@ -205,10 +207,13 @@ def read_sheets(held: Dict[str, Any], pages: Sequence[dict], open_page, progress
                 row["why_not"] = f"it draws {len(said)} plans on one sheet ({'; '.join(t for t, _f, _p in said[:4])})"
                 row["floors"] = row["floors"] or sorted({f for _t, fs, _p in said for f in fs}, key=lambda f: (P.floor_rank(f), f))
             ink = D._Page(pg)
-            if row["why_not"] is None:
+            if row["why_not"] is None and not piece:
                 row["several"] = PC.of_several_floors(pg, row["title"], ink)
             got = D.read(pg, s["trade"] == MECHANICAL, ink)
             row.update({k: got[k] for k in ("marks", "lost", "boxes", "rings")}, joined=got.get("joined") or [])
+            if piece:
+                from lib.plan_sheet_split import nearest
+                row.update({k: [m for m in row[k] if nearest(piece, *m["at"][:2])] for k in ("marks", "lost")})
             if row["why_not"] is None:
                 mine = load_sheet(pg)
                 words = [tuple(w[:3]) for w in pg.words]
@@ -470,7 +475,7 @@ class _Trades:
         why = sh["why_not"] or apart or (None if reg.get("usable") else str(reg.get("refused") or ("; ".join(reg.get("why_not") or ())) or "it could not be lined up with the architect's plan") if reg else
                                 "no architect's plan of this floor could be used")
         if why is None and not ppi:
-            why = "the scale of the architect's plan was not read"
+            why = P.no_scale(f, (self.S.pages.get(pid) or {}).get("sheet_number"))
         why = why if why == apart else _plain(why) if why else None
         if why is None and sh.get("several"):
             why, titled = _one_floors(sh, reg, f)
@@ -722,6 +727,19 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         d = math.dist(m.at, down_to(q)) / ppi if sh and ppi else 0.0
         return "at the same place" if d < P.ONE_PIPE_IN else f"{P.feet(d)} away"
 
+    def from_above(m) -> Optional[_Duct]:
+        """The mark of the floor above that is this pipe on its way down: the same size, DN there too, at this place; where the two plans can't be laid on
+        one another, the only one of that size on both."""
+        if D.DOWN not in m.says or D.UP in m.says or len(S.storeys) < 2:
+            return None
+        g, size = S.storeys[1], m.says[D.DOWN]
+        same = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and o.says[D.DOWN] == size]
+        a, b_ = S.page_of.get(f), S.page_of.get(g)
+        lay = S.shift(a, b_) if a and b_ and ppi else None
+        if lay:
+            return next((o for o in same if math.dist(m.at, (o.at[0] - lay["dx"], o.at[1] - lay["dy"])) / ppi <= P.SAME_PIPE_IN + lay["err_in"]), None)
+        return same[0] if len(same) == 1 and sum(o.says.get(D.DOWN) == size for o in here) == 1 else None
+
     asked_here: List[dict] = []
 
     def query(x, at, says, rest, m, q, sh):
@@ -772,6 +790,10 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         elif trade == SPRINKLER and i == 0 and q is None and D.UP in m.says and D.DOWN in m.says:
             out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)} here, and {P.the_floor(f)} is the lowest floor this set draws. A sprinkler plan prints the same UP/DN at a riser on every floor, and no floor under this one is "
                 "drawn that the pipe could go down to: no hole is drawn in this slab. If the pipe does go under it, the sprinkler contractor says where")
+            continue
+        elif trade == SPRINKLER and i == 0 and q is None and (over := from_above(m)):
+            out(m.tag, what(m), m.sheet, m.sheet_at, m.at, f"{m.sheet} says {_ways(m.says)} here, and {over.sheet} says {_ways(over.says)} at it on the floor above: the pipe comes down to {P.the_floor(f)}, which is the lowest floor this "
+                "set draws. No hole is drawn in this slab. If the pipe does go under it, the sprinkler contractor says where")
             continue
         elif D.DOWN in m.says:
             text = f"{m.sheet} says {_ways(m.says)}" + (f", and {q.sheet}, the floor below, draws it {where(m, q)} and says {_ways(q.says)}" if q else "")
