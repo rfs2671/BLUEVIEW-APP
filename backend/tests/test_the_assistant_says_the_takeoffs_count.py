@@ -91,12 +91,13 @@ def test_it_is_the_takeoffs_own_sentence():
 def test_a_count_a_person_confirmed_is_said_as_one_and_half_an_answer_is_not():
     recs = Q.world("7")
     m, answers = Q.model(recs), {}
-    for i, u in enumerate(m["units"]):
+    (u,) = m["units"]                                       # one question for the kind: one plan alone, then the other plans together
+    for i in range(2):
         answers = Q.said(m, answers, u, "yes")
         docs = [{**a, "_id": ObjectId(), "project_id": PID, "question_id": k} for k, a in answers.items()]
         c = Chat(recs, docs)
         shown = c.ask("WH-1")
-        if i + 1 < len(m["units"]):
+        if i == 0:
             assert "WH-1: 5" not in shown and "state neither" in shown and "Questions about it are open" in shown or "question about it is open" in shown
             assert "the plans show 5" not in shown and "a person counted 5" not in shown
         else:

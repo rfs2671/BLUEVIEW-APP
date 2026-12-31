@@ -12,7 +12,7 @@ Pure: words in, answers out.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, List, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 Box = Tuple[float, float, float, float]
 
@@ -39,6 +39,77 @@ def floor_title(title: Any) -> List[str]:
             continue
         return []
     return levels
+
+
+#: a sheet, or a part of one, that lists things, explains signs or shows how something is made: a tag there is no more units
+_LISTS = frozenset("""SCHEDULE SCHEDULES LEGEND LEGENDS SYMBOL SYMBOLS ABBREVIATION ABBREVIATIONS""".split())
+_NO_PLAN = _LISTS | frozenset("""RISER RISERS DIAGRAM DIAGRAMS SCHEMATIC SCHEMATICS DETAIL DETAILS NOTE NOTES SPECIFICATION SPECIFICATIONS INDEX
+COVER TITLE""".split())
+#: ... and what else such a title may say. A word that is not here may name a part of the building ("MECHANICAL ROOM", "PART B")
+_BESIDE = frozenset("""MECHANICAL MECH HVAC PLUMBING SPRINKLER STANDPIPE ELECTRICAL FIRE ALARM PROTECTION VENTILATION HEATING COOLING AND GENERAL
+STANDARD TYPICAL TYP DRAWING DRAWINGS SHEET SHEETS LIST LISTS NO NUMBER OF CONT CONTINUED EQUIPMENT DUCT DUCTS DUCTWORK PIPE PIPES PIPING DOMESTIC
+WATER SANITARY STORM GAS REFRIGERANT CONDENSATE CONTROL CONTROLS WIRING AIR SYSTEM SYSTEMS UNIT UNITS FAN FANS EXHAUST SUPPLY ELECTRIC HEAT HEATER
+HEATERS PUMP PUMPS PTAC FIXTURE FIXTURES INSTALLATION HANGER HANGERS SUPPORT SUPPORTS SEISMIC ENERGY SPLIT GRILLE GRILLES REGISTER REGISTERS
+DIFFUSER DIFFUSERS LOUVER LOUVERS TAG TAGS THE FOR VRF VRV VAV RTU ERV DOAS AHU""".split())
+_TAKEN_OUT = frozenset("DEMOLITION DEMO REMOVAL REMOVALS".split())
+
+
+def _all_known(title: Any, kind: frozenset, beside: Iterable[str] = ()) -> bool:
+    ws = re.findall(r"[A-Z]+", re.sub(r"\bDRAWINGS? LISTS?\b|\bSHEETS? LISTS?\b|\bLISTS? OF (?:DRAWINGS|SHEETS)\b", "INDEX", str(title or "").upper()))
+    beside = _BESIDE | set(beside)
+    return any(w in kind for w in ws) and all(w in kind or w in beside or len(w) == 1 for w in ws)
+
+
+def no_plan(title: Any) -> bool:
+    """The sheet's title says that it is no plan: schedules, riser diagrams, details, a legend, notes, a list of drawings, or a floor as
+    it is before things are taken out. Every word of it is known, so a title with any other word may be a plan's."""
+    ws = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    if ws & _TAKEN_OUT:
+        return not ws & {"NEW", "PROPOSED"} and _all_known(re.sub(r"\b\d{1,2}(?:ST|ND|RD|TH)\b", " ", str(title).upper()), _TAKEN_OUT, _TITLE_WORDS)
+    return _all_known(title, _NO_PLAN)
+
+
+def list_head(line: Any, tags: Iterable[str] = ()) -> bool:
+    """a legend's or a schedule's head, of the things these tags are ("FAN SCHEDULE", and not "DOOR SCHEDULE")"""
+    return _all_known(line, _LISTS, {m.group(0) for t in tags for m in [re.match(r"[A-Z]+", str(t).upper())] if m})
+
+
+#: what a thing is, by the words schedules use for it: two marks with no such word in common are two things
+_WHAT = {w: k for k, ws in {
+    "drain": "DRAIN DRAINS", "grille": "GRILLE GRILLES", "register": "REGISTER REGISTERS", "diffuser": "DIFFUSER DIFFUSERS", "louver": "LOUVER LOUVERS",
+    "fan": "FAN FANS BLOWER BLOWERS VENTILATOR VENTILATORS EXHAUSTER EXHAUSTERS", "pump": "PUMP PUMPS", "heater": "HEATER HEATERS BOILER BOILERS FURNACE FURNACES",
+    "conditioner": "CONDITIONER CONDITIONERS CONDITIONING AIRCONDITIONING PTAC PTACS PTHP CONDENSER CONDENSERS CONDENSING EVAPORATOR EVAPORATORS",
+    "damper": "DAMPER DAMPERS", "tank": "TANK TANKS", "valve": "VALVE VALVES", "sprinkler": "SPRINKLER SPRINKLERS", "receptacle": "RECEPTACLE RECEPTACLES",
+    "luminaire": "LUMINAIRE LUMINAIRES LIGHTING", "detector": "DETECTOR DETECTORS", "lavatory": "LAVATORY LAVATORIES", "sink": "SINK SINKS", "closet": "CLOSET CLOSETS",
+    "tub": "TUB TUBS BATHTUB BATHTUBS", "shower": "SHOWER SHOWERS"}.items() for w in ws.split()}
+#: these blow, take or let through air, and stand on no plan of pipes
+_OF_AIR = {"grille", "register", "diffuser"}
+
+
+def what_it_is(*said: Any) -> frozenset:
+    got = {_WHAT[w] for t in said for w in re.findall(r"[A-Z]+", str(t or "").upper()) if w in _WHAT}
+    return frozenset(got | ({"pump", "conditioner"} if "pump" in got and any(re.search(r"\bHEAT PUMP", str(t or ""), re.I) for t in said) else set()))
+
+
+def scheduled_as(name: Any, row: Any) -> frozenset:
+    """What a schedule says the item of a row is: what the schedule is of ("ROOF DRAIN SCHEDULE"), or else the row's own description, its
+    first cell with words. A schedule of connections, motors or loads lists other trades' items and says of none what it is."""
+    if re.search(r"\b(?:EQUIP|CONNECT|DISCONNECT|MOTOR|LOAD|POWER|PANEL|CIRCUIT|WIRING|FEEDER|CONTROL)", str(name or ""), re.I):
+        return frozenset()
+    said = next((c for c in map(str, row[1:]) if re.search(r"[A-Za-z]{3}", c)), "")
+    own, there = what_it_is(name), what_it_is(*row[1:])
+    return own | there if own else what_it_is(said) and there
+
+
+#: said of the thing itself, and all that is said: it is there already, comes out, or is another's
+_OF_ITSELF = re.compile(r"(?:E\.?T\.?R|EXIST(?:'G|G|ING)?\.?|NOT NEW)(?: TO REMAIN| TO BE REMOVED)?|(?:TO BE )?REMOVED?(?: BY OTHERS)?|BY OTHERS")
+
+
+def not_a_new_one(line: Any, tag: str) -> bool:
+    """The whole line, with the tag's own name taken out of it, says of the thing that it is existing, removed or by others. A line
+    with any other word is about something else, or may be ("CONNECT TO EXISTING DUCT", "POWER BY OTHERS")."""
+    t = re.sub(rf"(?<![A-Z0-9-]){re.escape(tag.upper())}(?![A-Z0-9-])", " ", re.sub(r"\(E\)", " EXISTING ", str(line or "").upper()))
+    return bool(_OF_ITSELF.fullmatch(re.sub(r"[()\s]+", " ", t).strip(" .,:;-*")))
 
 
 _SYSTEMS = {"DUCT": "duct", "DUCTS": "duct", "DUCTWORK": "duct", "PIPING": "piping"}
@@ -112,6 +183,24 @@ def head_ok(line: Any, tags: Iterable[str] = ()) -> bool:
 
 # ── the lines of a sheet, and the ones that belong to a tag ────────────────
 
+class Near:
+    """Which of many boxes stand near one: a sheet has a thousand pieces of print and a hundred tags"""
+
+    def __init__(self, boxes: Iterable[Sequence[float]], cell: float = 60.0):
+        self.cell, self.at = cell, {}
+        for i, b in enumerate(boxes):
+            for k in self._cells(b, 0.0):
+                self.at.setdefault(k, []).append(i)
+
+    def _cells(self, b: Sequence[float], reach: float) -> Iterable[Tuple[int, int]]:
+        x0, y0, x1, y1 = (int((v + d) // self.cell) for v, d in zip(b[:4], (-reach, -reach, reach, reach)))
+        return ((x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1))
+
+    def __call__(self, b: Sequence[float], reach: float) -> List[int]:
+        """the numbers, in their order, of every box no further than `reach` from `b` (and of some that are)"""
+        return sorted({i for k in self._cells(b, reach) for i in self.at.get(k, ())})
+
+
 def lines(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box]]:
     """[(text, letter height, box)] of the sheet's words ((text, x0, top, x1, bottom, direction)), each way they are written:
     a word is on another's line when it is lettered at its size, stands level with it and no further than a space or two off."""
@@ -124,13 +213,17 @@ def lines(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box]]:
     out: List[Tuple[str, float, Box]] = []
     for ws in by.values():
         rows: List[List[Any]] = []
+        level: Dict[int, List[int]] = {}                    # the rows by where the top of their last word is
         for v, t, b in sorted(ws, key=lambda x: (x[0][0], x[0][1])):
             h = max(v[3] - v[1], 0.1)
-            r = next((r for r in reversed(rows[-400:]) if -h <= v[0] - r[2][2] <= 1.2 * max(h, r[1]) and max(h, r[1]) <= 1.2 * min(h, r[1])
+            near = sorted({i for k in range(int((v[1] - 0.6 * h) // 4), int((v[1] + 0.6 * h) // 4) + 1) for i in level.get(k, ()) if i >= len(rows) - 400}, reverse=True)
+            i = next((i for i in near for r in [rows[i]] if -h <= v[0] - r[2][2] <= 1.2 * max(h, r[1]) and max(h, r[1]) <= 1.2 * min(h, r[1])
                       and abs(v[1] - r[2][1]) + abs(v[3] - r[2][3]) <= 0.6 * h), None)
-            if r is None:
+            level.setdefault(int(v[1] // 4), []).append(len(rows) if i is None else i)
+            if i is None:
                 rows.append([t, h, v, b])
             else:
+                r = rows[i]
                 r[0], r[2] = f"{r[0]} {t}", v
                 r[3] = (min(r[3][0], b[0]), min(r[3][1], b[1]), max(r[3][2], b[2]), max(r[3][3], b[3]))
         out += [(r[0], r[1], r[3]) for r in rows]
@@ -158,12 +251,16 @@ def belongs(tag: Box, others: Sequence[Tuple[str, float, Box]]) -> List[Tuple[st
         along, off = _gaps(tag, ln[2], across)
         if along <= REACH * h and off <= REACH * h or along <= LEVEL_REACH * h and off <= -0.3 * h:
             got.append(ln)
-    i = 0
+    i, has = 0, {id(ln) for ln in got}
+    near = [ln for ln in near if ln[1] <= 1.2 * h]
     while i < len(got):
         for ln in near:
+            if id(ln) in has:
+                continue
             along, off = _gaps(got[i][2], ln[2], across)
-            if not any(ln is g for g in got) and along <= 0 and off <= NEXT_LINE * min(ln[1], got[i][1]) and ln[1] <= 1.2 * h:
+            if along <= 0 and off <= NEXT_LINE * min(ln[1], got[i][1]):
                 got.append(ln)
+                has.add(id(ln))
         i += 1
     return got
 
@@ -181,13 +278,17 @@ def _sentences(rows: Sequence[Tuple[str, float, Box]]) -> List[str]:
     """the sentences of a sheet's print, a note that goes on over several lines read as one"""
     left = sorted((r for r in rows if r[2][2] - r[2][0] >= r[2][3] - r[2][1]), key=lambda r: (r[2][1], r[2][0]))
     notes: List[List[Any]] = []
+    at: Dict[int, List[int]] = {}                           # the notes by where their last line begins
     for t, h, b in left:
-        n = next((n for n in reversed(notes[-200:]) if -0.5 * h <= b[1] - n[2][3] <= 1.2 * h and abs(b[0] - n[2][0]) <= 4 * h
-                  and max(h, n[1]) <= 1.2 * min(h, n[1]) and not re.match(r"\s*\(?(?:\d{1,2}|[A-Z])[.)]", t)), None)
-        if n is None:
+        near = () if re.match(r"\s*\(?(?:\d{1,2}|[A-Z])[.)]", t) else sorted(
+            {i for k in range(int((b[0] - 4 * h) // 40), int((b[0] + 4 * h) // 40) + 1) for i in at.get(k, ()) if i >= len(notes) - 200}, reverse=True)
+        i = next((i for i in near for n in [notes[i]] if -0.5 * h <= b[1] - n[2][3] <= 1.2 * h and abs(b[0] - n[2][0]) <= 4 * h
+                  and max(h, n[1]) <= 1.2 * min(h, n[1])), None)
+        at.setdefault(int(b[0] // 40), []).append(len(notes) if i is None else i)
+        if i is None:
             notes.append([t, h, b])
         else:
-            n[0], n[2] = f"{n[0]} {t}", b
+            notes[i][0], notes[i][2] = f"{notes[i][0]} {t}", b
     return [x for n in notes for x in re.split(r"[.;]\s+", re.sub(r"\bTYP\.", "TYP", re.sub(r"\s+", " ", n[0].upper()))) if x]
 
 

@@ -155,7 +155,7 @@ class _Read:
                 self.unread.append((sheet, self.sheets[sheet][0] if sheet in self.sheets else levels_in(h.get("sheet_title"))))
             elif h.get("kind") in _OPEN_SHEET:
                 self.shut.add((sheet, ""))
-            elif h.get("kind") == unlisted:
+            elif h.get("kind") == unlisted and not h.get("said_no"):      # (what a person said is no door's tag)
                 self.strange[sheet].append(str(h.get("family") or h.get("noun") or ""))
             elif h.get("kind") == check:
                 if h.get("open", len(h.get("places") or [])):

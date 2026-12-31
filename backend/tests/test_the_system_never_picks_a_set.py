@@ -618,7 +618,7 @@ class TheAnswerIsRecordedAuditedAndApplied(unittest.TestCase):
         seen = []
 
         def fake_pass(pages, open_page, schedules, door_pages, track="filed", sweeps=None,
-                      plan_only=None, opening_schedules=(), set_answers=None):
+                      plan_only=None, opening_schedules=(), set_answers=None, set_pages=()):
             seen.append(set_answers)
             return {"rows": [], "summary": {}, "opening_rows": [], "opening_health": [],
                     "set_questions": []}
@@ -666,7 +666,7 @@ class NothingIsSentButByTheOperator(unittest.TestCase):
                                                  "rows": []}})
 
         def fake_pass(pages, open_page, schedules, door_pages, track="filed", sweeps=None,
-                      plan_only=None, opening_schedules=(), set_answers=None):
+                      plan_only=None, opening_schedules=(), set_answers=None, set_pages=()):
             return {"rows": [], "summary": {}, "opening_rows": [], "opening_health": [],
                     "set_questions": _detected() if track == "filed" else []}
 

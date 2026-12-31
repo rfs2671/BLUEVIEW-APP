@@ -392,6 +392,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return raw          # lib.plan_light_said writes it whole: where the lights are, and that they are not counted
     if _pcq.is_own(raw):
         return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
+    if m := re.match(r"((?:type )?\S+ is drawn on the plans \(sheets [^)]*\) like a .+ tag and .+, so it is not counted: .+)", raw, re.S):
+        return m.group(1)[:1].upper() + m.group(1)[1:]      # a mark that may be another thing's (lib.plan_mark_questions): why, and who is asked or said so
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -455,6 +457,10 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
     m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the app could not read the marks of the (.+), so it is not counted$", raw)
     if m:
         return f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, but the app could not read the marks of the {m.group(2).lower()}, so it is not counted"
+    m = re.match(r"((?:type )?\S+) is drawn on the plans \(sheets ([^)]*)\), and a row of the (.+) on sheet (\S+) that was not read may list it, so it is not counted$", raw)
+    if m:
+        return (f"{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans (sheets {m.group(2)}), but a row of the {m.group(3).lower()} on sheet "
+                f"{m.group(4)} that was not read may list it, so it is not counted")
     m = re.match(r'((?:type )?\S+) is drawn on the plans \(sheets [^)]*\), and the (.+) lists it only together with others \("(.+)"\), so it is not counted$', raw)
     if m:
         return (f'{m.group(1)[:1].upper()}{m.group(1)[1:]}: drawn on the plans, and the {m.group(2).lower()} lists it only together with '
@@ -737,6 +743,10 @@ def _exact_why(lns) -> str:
 _ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 
 
+#: printed tags that are in no number: which sheet has them, and why not (lib.plan_printed_count)
+_PRINTED_TOO = re.compile(r"at least this many: (sheet \S+ prints \d+ (?:more )?\S+ tags?\b.*)")
+
+
 def _at_least_why(lns) -> str:
     """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
     rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
@@ -746,6 +756,10 @@ def _at_least_why(lns) -> str:
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}"
+    # the building's line, which is last, names every sheet; a floor's its own
+    printed = [m.group(1) for c in checks[::-1] for m in [_PRINTED_TOO.search(c)] if m]
+    if printed:
+        return f"At least this many - {printed[0]}"
     several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")
     blind = next((m.group(1) for c in (checks[::-1] if several else checks) for m in [re.search(r"at least this many: (the app could not check for tags it missed on [^;(]+)", c)] if m), "")
     if blind:
@@ -1574,6 +1588,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                 continue
             # (a floor that counts none of it and left some out has no number, and is not an empty box)
             none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
+            short = tuple(f for f in floors if any(floor_key(ln.level) == f and _PRINTED_TOO.search(str(getattr(ln, "check", "") or "")) for ln in lns
+                                                   if getattr(ln, "minimum", False) and ln.scope == "Floor"))
+            if short:
+                more["least_floors"] = short
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
                              tuple((f, _r(v)) for f, v in floors.items() if f not in none), minimum=mn, caveat=cav, not_counted=none,
                              minimum_why=_at_least_why(lns) if mn else "", **by, **more))
@@ -1811,6 +1829,16 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             names = [w for w, _k in who]
             nc[(sk, tn, f"{', '.join(names[:-1])} and {names[-1]} are in the {noun} schedule, but no {noun} tag of any of them was "
                         f"found on {floors_}")] = sum(nc.pop(k) for _w, k in who)
+    # and so is a reason that is the same on several sheets: the tags on them are part of a picture
+    pictures: Dict[Tuple[str, str, str], List[Tuple[str, Tuple[str, str, str]]]] = OrderedDict()
+    for key in list(nc):
+        if m := re.match(r"(.*: the (?:door )?tags on )this sheet( are part of a picture.*) on the plan \(sheet ([^()]+)\)$", key[2]):
+            pictures.setdefault((key[0], key[1], f"{m.group(1)}{{}}{m.group(2)} on the plans"), []).append((m.group(3), key))
+    for (sk, tn, why), on in pictures.items():
+        if len(on) > 1:
+            names = sorted(w for w, _k in on)
+            key = (sk, tn, why.format(f"sheets {', '.join(names[:-1])} and {names[-1]}").replace("Count this sheet's", "Count these sheets'"))
+            nc[key] = sum(nc.pop(k) for _w, k in on)
     full = {str(tag) for t in (getattr(takeoff, "deck", None) or {}).get("types") or [] for tag in t.get("tags") or []}
     for sk in sf_types:
         why_ = _no_area_why(sf_types[sk], full)

@@ -70512,7 +70512,7 @@ async def _glyph_inputs(pid: str, *, text: bool = True, opens: bool = True) -> T
         {"file_id": 1, "file_hash": 1, "file_name": 1, "page_number": 1,
          "sheet_number": 1, "sheet_number_sure": 1, "sheet_number_doubt": 1, "sheet_title": 1, "discipline": 1,
          "company_id": 1, "superseded_by": 1, "revision_date": 1, "sheet_position": 1, "indexed_at": 1, "floor": 1,
-         "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1,
+         "title_read": 1, "index_state": 1, "kept_reading": 1, "is_spec_page": 1, "text_source": 1,
          # what tells a letter from a drawing (lib.plan_sheet_ledger._paper)
          **({"raw_text": 1, "sheet_type": 1, "spaces": 1, "notes": 1, "summary": 1} if text else {})},
     ).to_list(5000)
@@ -70808,8 +70808,9 @@ async def _schedules_and_notes(pid: str, page_ids: List[str]):
          "page_id": {"$in": page_ids},
          "sheet_number": {"$regex": _derive.EQUIPMENT_SCHEDULE_SHEET}},
         {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1, "payload.missing_ids": 1, "page_id": 1},
+         "payload.rows": 1, "payload.missing_ids": 1, "payload.bbox": 1, "page_id": 1},
     ).to_list(2000)
+    sched = await _whole_schedules(pid, sched)
     pages: set = {str(s["page_id"]) for s in sched if s.get("page_id")}
     # DOORS AND WINDOWS (lib.plan_openings): the door/window schedules, read
     # on the same floors; their rows follow every equipment row, so the
@@ -71052,6 +71053,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 extra["set_answers"] = set_answers
             if layer_by_track.get(track):
                 extra["layer_answers"] = layer_by_track[track]
+            if opening_schedules and len(by_track) > 1:     # the other drawing sets: a mark no door schedule lists is looked for there too
+                extra["set_pages"] = [p for t_, ps_ in by_track if t_ != track for p in ps_]
             if progress is not None:
                 extra["progress"] = progress.callback(track)
             try:
@@ -77734,7 +77737,7 @@ def _symbols_written_after(raw: List[dict], tracks, files: Dict[str, dict], read
                for _t, ps in tracks for p in ps)
 
 
-async def _read_after_counts(pid: str) -> bool:
+async def _read_after_counts(pid: str, here: Optional[dict] = None) -> bool:
     """The counts are no longer the building's: today's sheets (_symbol_sheets)
     hold one the reading did not use, or symbols it found on a page whose
     content is still in use are no longer counted.
@@ -77759,6 +77762,8 @@ async def _read_after_counts(pid: str) -> bool:
                 return False
         raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
         tracks = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+        if here is not None:
+            here["sheets"] = tracks                 # (for the caller, who would read them again)
         if kept.get("sheets") is not None and (
                 await asyncio.to_thread(_symbol_sheets, tracks) - {tuple(s) for s in kept["sheets"]}):
             return True
@@ -77779,6 +77784,72 @@ async def _read_after_counts(pid: str) -> bool:
         return False
 
 
+async def _stored_print(pid: str, page_ids: List[str], notes: bool = False) -> List[dict]:
+    """The print of these sheets as it was stored when they were uploaded, each piece with its place (lib.plan_printed_count)."""
+    kinds = ["text", "note"] if notes else ["text"]
+    return await db[PLAN_RECORDS].find(
+        {"project_id": str(pid), "page_id": {"$in": list(page_ids)}, "record_type": {"$in": kinds}, "source": "text_layer"},
+        {"_id": 0, "page_id": 1, "record_type": 1, "quote": 1, "bbox": 1, "read_by": 1}).to_list(200000) if page_ids else []
+
+
+async def _whole_schedules(pid: str, sched: List[dict]) -> List[dict]:
+    """The stored equipment schedules, with the rows their sheets print and the stored table lost. When the print cannot be
+    read they are what is stored."""
+    from lib import plan_printed_count as _pc
+    try:
+        on = sorted({str(s["page_id"]) for s in sched if s.get("page_id") and s.get("tier") == "schedule_cell"})
+        return _pc.whole_schedules(sched, await _stored_print(pid, on))
+    except Exception as e:
+        logger.exception("lost schedule rows could not be looked for on %s", pid)
+        _could_not_read("schedule rows", e)
+        return sched
+
+
+#: project -> (what its counts were made of, the counts with the printed tags in them)
+_PRINTED_COUNTS: "OrderedDict[str, tuple]" = OrderedDict()
+
+
+async def _with_printed_tags(pid: str, rows: List[dict], census: List[dict], places: List[dict], schedules: List[dict],
+                             now: Optional[List[Tuple[str, List[dict]]]] = None) -> Tuple[List[dict], List[dict]]:
+    """The located symbols with every tag the plans print and the reading left out (lib.plan_printed_count.complete), from what
+    is stored; nothing is written. `rows`, `census`: of EVERY equipment schedule, also where only one is asked about, or a question
+    would get another number than the take-off gives. `places`: every located symbol of the project's sheets; `schedules`: every stored
+    schedule of theirs, all trades; `now`: the drawing sets' sheets as they stand (_glyph_track_pages), where they are already read. The first schedule's census also says which printed tags are not counted, and
+    why (lib.plan_count_questions). Made once for the same rows, sheets and print. When this cannot be read the reading's own rows
+    and counts stand."""
+    from lib import plan_printed_count as _pc
+    if not any(c.get("kind") == "family" and c.get("scope") is None and c.get("plan_only") is None and c.get("tags") for c in census):
+        return rows, census
+    try:
+        if now is None:
+            raw, files, live = await _glyph_inputs(pid, text=False, opens=False)
+            now = _glyph_track_pages(raw, files, live, await _set_decisions(pid))
+        places = [r for r in places if r.get("label") not in (None, "")]
+        # each drawing set's sheets as they stand today; a reading that names no set is the first one's
+        sets = {c.get("track"): next((ps for t, ps in now if t == c.get("track")), now[0][1] if c.get("track") is None and now else [])
+                for c in census if c.get("kind") == "family"}
+        on = _pc.sheets_to_read(sets, places)
+        read = {str(p["_id"]): str(p.get("indexed_at")) for ps in sets.values() for p in ps if p.get("text_source") in (None, "vector")}
+        read = sorted((i, read[i]) for i in set(on) & set(read))
+        on = [i for i, _at in read]
+        n = await db[PLAN_RECORDS].count_documents({"project_id": pid, "page_id": {"$in": on}, "record_type": {"$in": ["text", "note"]}, "source": "text_layer"})
+        look = ("sheet_number", "sheet_title", "title_read", "discipline", "file_id", "file_hash", "file_name", "page_number", "floor")
+        key = hashlib.sha1(repr((read, n, rows, census, places, schedules, [(t, [[str(p["_id"]), *(p.get(k) for k in look)] for p in ps]) for t, ps in sets.items()]
+                                 )).encode("utf-8", "replace")).hexdigest()
+        held = _PRINTED_COUNTS.get(pid)
+        if held is None or held[0] != key:
+            got, cs, left = await asyncio.to_thread(_pc.complete, rows, census, await _stored_print(pid, on, notes=True), (), places, sets, schedules)
+            if left:
+                next(c for c in cs if c.get("kind") == "family")["left"] = left
+            held = (key, got, cs)
+            _lru_put(_PRINTED_COUNTS, pid, held, 4)
+        return [dict(r, payload=dict(r["payload"])) if isinstance(r.get("payload"), dict) else dict(r) for r in held[1]], [dict(c) for c in held[2]]
+    except Exception as e:
+        logger.exception("printed tags could not be looked at for %s", pid)
+        _could_not_read("printed tags", e)
+        return rows, census
+
+
 async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = False) -> List[dict]:
     """Every located-symbol row a count question about `subject` could rest
     on, and an independent census of each (plan_search, "Located symbols").
@@ -77788,7 +77859,9 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     the rows in hand that satisfy the filter number exactly the census, so a
     fetch cut short here - or rows dropped by any caller downstream - is a
     refusal, never a smaller number. Neither read is cached or carried from
-    the pass.
+    the pass. The filter is the job's located symbols; each schedule's are
+    picked out of them, and one the database counted and the fetch did not
+    bring is missing from every schedule's census.
 
     WHOLE PROJECT, NOT THE SEARCH'S NARROWED SCOPE: a floor or discipline
     filter on the question must not shrink the evidence a building total is
@@ -77803,12 +77876,13 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     page_ids = await _glyph_page_ids(pid)
     if not page_ids:
         return []
-    sched = await db[PLAN_RECORDS].find(
-        {"project_id": pid, "record_type": "schedule",
-         "page_id": {"$in": page_ids}, "sheet_number": {"$regex": EQUIPMENT_SCHEDULE_SHEET}},
+    # EVERY TRADE'S: a mark on another trade's sheet is that trade's own item where its schedule has it (lib.plan_printed_count)
+    all_sched = await db[PLAN_RECORDS].find(
+        {"project_id": pid, "record_type": "schedule", "page_id": {"$in": page_ids}},
         {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1, "payload.contested_cells": 1},
-    ).to_list(2000)
+         "payload.rows": 1, "payload.contested_cells": 1, "payload.bbox": 1, "page_id": 1},
+    ).to_list(5000)
+    sched = await _whole_schedules(pid, [s for s in all_sched if re.search(EQUIPMENT_SCHEDULE_SHEET, str(s.get("sheet_number") or ""))])
     fams = _families([{"name": (s.get("payload") or {}).get("name"),
                        "columns": (s.get("payload") or {}).get("columns"),
                        "rows": (s.get("payload") or {}).get("rows"),
@@ -77830,8 +77904,11 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         # (lib.plan_tag_ends), and is then one of the PTHP-1
         asked = {str(t) for tags in want.values() for t in tags}
         for n, f in fams.items():
-            if n not in want and any(str(x) != t and (str(x).endswith(t) or t.endswith(str(x))) for x in f.get("tags") or [] for t in asked):
+            if n not in want and any(str(x).endswith(t) or t.endswith(str(x)) for x in f.get("tags") or [] for t in asked):
                 want[n] = f.get("tags") or []
+    # a mark no schedule lists, of the letters of marks one does ("HP-7" beside HP-1): the plans may print it (lib.plan_printed_count)
+    from lib import plan_printed_count as _printed
+    maybe = [] if everything else [n for n, f in fams.items() if n not in want and _printed.may_name_one(subject, f.get("tags") or [])]
     # DOORS AND WINDOWS (lib.plan_openings): their schedules' families, wanted
     # the same way; censused apart (scope OPENING), never mixed with the above.
     from lib import plan_openings as _openings
@@ -77862,7 +77939,8 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     from lib import plan_set_health as _health
     health = [dict(h, record_type="set_health") for h in
               _health.unreconciled(fams) + _health.unreconciled(ofams_all)]
-    if await _read_after_counts(pid):
+    here: Dict[str, Any] = {}
+    if await _read_after_counts(pid, here):
         health.append({"kind": plan_search.READ_AFTER_COUNTS, "subject": "the drawings", "sheet": "",
                        "record_type": "set_health",
                        "detail": "the drawings changed after these counts were made, so they are not a "
@@ -77898,25 +77976,33 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         except Exception as e:
             logger.warning("plan set questions unreadable for %s: %r", pid, e)
             _could_not_read("set questions", e)
-    if not want and not owant:
+    if not want and not owant and not maybe:
         unrec = plan_search.unreconciled_families_for(
             subject, [h["subject"] for h in health if h["kind"] == _health.FAMILY_NOT_RECONCILED])
         return [h for h in health if (h["kind"] == _health.FAMILY_NOT_RECONCILED
                                       and h["subject"] in unrec)
                 or h["kind"] == "opening_schedules_unread"]
-    proj = {"_id": 0, "embedding": 0}
+    # ONE TRIP FOR THEM ALL, and one more that counts them: a trip for each schedule and each set of drawings was forty on a job with
+    # two sets (2026-12-30). What a schedule's filter would have brought is picked out below (plan_search.glyphs_of).
+    await _let_people_go_first()
+    glyphs, n_glyphs = await asyncio.gather(
+        db[PLAN_RECORDS].find(plan_search.glyph_filter(pid), {"_id": 0, "embedding": 0}).to_list(GLYPH_EVIDENCE_MAX),
+        db[PLAN_RECORDS].count_documents(plan_search.glyph_filter(pid)))
     # A CENSUS PER DRAWING TRACK (ruling 2026-10-24): each track's rows are
     # checked against the database on their own. Rows written before
     # EMIT_VERSION 7 carry no track: one census over all of them, as before.
-    tracks = sorted({(r.get("payload") or {}).get("track") for r in
-                     await db[PLAN_RECORDS].find(
-                         {"project_id": pid, "record_type": "glyph"},
-                         {"payload.track": 1}).to_list(GLYPH_EVIDENCE_MAX)} - {None}) or [None]
+    tracks = sorted({(r.get("payload") or {}).get("track") for r in glyphs} - {None}) or [None]
+    glyphs, not_fetched = plan_search.glyphs_on(glyphs, page_ids), abs(n_glyphs - len(glyphs))
     # WHAT EACH TRACK READS (item 18, 2026-10-28): a track whose pass does
     # not read a sheet does not veto that sheet's family total (SAF-1 on
     # M-106.00, read by the filed track alone). Unread here, no census says
     # it, and the gate refuses as before (plan_search._unread_by_other_tracks).
     reads: Dict[Optional[str], dict] = {}
+    # EVERY SCHEDULE IS COUNTED, WHATEVER IS ASKED: whose a printed tag is, and whether a sheet's print is what a person sees on it,
+    # is decided with all of them, so that a question and the take-off say one number. What was not asked is left out below.
+    asked_for = set(want)
+    if want or maybe:
+        want = {**{n: f.get("tags") or [] for n, f in fams.items()}, **want}
     if want and len(tracks) > 1:
         try:
             now = (await _glyph_pages(pid, opens=False))[0]
@@ -77935,17 +78021,12 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     checks = []
     for track in tracks:
         if want:
-            checks += [(plan_search.glyph_family_filter(pid, page_ids, name, tags, track=track, also_named=also.get(name, ())),
-                        ("family", name, tags, track, None)) for name, tags in sorted(want.items())]
-            checks.append((plan_search.glyph_refusal_filter(pid, page_ids, track=track),
-                           ("refusals", None, [], track, None)))
+            checks += [("family", name, tags, track, None) for name, tags in sorted(want.items())]
+            checks.append(("refusals", None, [], track, None))
         if owant:
             op = plan_search.OPENING
-            checks += [(plan_search.glyph_family_filter(pid, page_ids, name, tags, track=track,
-                                                        scope=op),
-                        ("family", name, tags, track, op)) for name, tags in sorted(owant.items())]
-            checks.append((plan_search.glyph_refusal_filter(pid, page_ids, track=track, scope=op),
-                           ("refusals", None, [], track, op)))
+            checks += [("family", name, tags, track, op) for name, tags in sorted(owant.items())]
+            checks.append(("refusals", None, [], track, op))
     # THE SCHEDULE'S QTY, per tag, from the same best-tier reading the
     # families come from - so a building total can be checked against what
     # the schedule prints (plan_search._qty_check).
@@ -77972,11 +78053,12 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
                 obest[nm] = r
     rows: List[dict] = []
     census: List[dict] = []
-    for flt, (kind, name, tags, track, scope) in checks:
-        await _let_people_go_first()
-        # the rows and their number asked together: one trip to the database a family, not two
-        got, n = await asyncio.gather(db[PLAN_RECORDS].find(flt, proj).to_list(GLYPH_EVIDENCE_MAX),
-                                      db[PLAN_RECORDS].count_documents(flt))
+    picked = await asyncio.to_thread(lambda: [plan_search.glyphs_of(
+        glyphs, kind, name, tags, track=track, scope=scope, also_named=also.get(name, ()) if kind == "family" and scope is None else ())
+        for kind, name, tags, track, scope in checks])
+    for (kind, name, tags, track, scope), got in zip(checks, picked):
+        # what the database counted and the fetch did not bring may be any schedule's: no census of it is met, and nothing binds
+        n = len(got) + not_fetched
         rows += got
         # A door/window schedule's QTY (none on A-400.00) is a cross-check
         # only: a located total that disagrees refuses (_building_count), and
@@ -78006,6 +78088,23 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
         # are not simply absent from it.
         if kind == "family" and scope is not None and (ofams_all.get(name) or {}).get("ambiguous"):
             census[-1]["ambiguous"] = list(ofams_all[name]["ambiguous"])
+    # THE TAGS THE PLANS PRINT AND THE READING LEFT OUT, from the stored print (lib.plan_printed_count)
+    ours = [c for c in census if c.get("scope") is None and c.get("plan_only") is None]
+    if want:
+        once: Dict[tuple, dict] = {}                # (a mark two schedules list comes with each)
+        for r in rows:
+            if any(plan_search.glyph_in_census(r, c) for c in ours):
+                once.setdefault((str(r.get("page_id")), r.get("ordinal"), str((r.get("payload") or {}).get("track"))), r)
+        own = {id(r) for r in once.values()}
+        rest = [r for r in rows if id(r) not in own and not any(plan_search.glyph_in_census(r, c) for c in ours)]
+        got, ours = await _with_printed_tags(pid, list(once.values()), ours, glyphs, all_sched, here.get("sheets"))
+        if not everything:
+            asked_for |= {str(c["family"]) for c in ours if c.get("family") in maybe and plan_search._named_tags(subject, [*(c.get("tags") or []), *(c.get("short") or {})])}
+            ours = [{k: v for k, v in c.items() if k != "left"} for c in ours if c.get("kind") != "family" or c.get("family") in asked_for]
+            got = [r for r in got if any(plan_search.glyph_in_census(r, c) for c in ours)]
+        rows, census = got + rest, ours + [c for c in census if not (c.get("scope") is None and c.get("plan_only") is None)]
+    from lib.plan_printed_count import health_now
+    health = health_now(health, fams, rows)
     ends = plan_search.ends_of_others(rows)
     if ends:
         texts = await db.document_page_index.find(
@@ -78043,9 +78142,9 @@ async def _pages_added_since_the_pass(pid: str, tracks: List[Tuple[str, List[dic
     return out
 
 
-#: Rows fetched per filter. NOT a silent cap: a family with more rows than
-#: this reads short against its census and binds nothing.
-GLYPH_EVIDENCE_MAX = 5000
+#: Located symbols fetched of a job, in one trip (_glyph_evidence). NOT a
+#: silent cap: a job with more reads short against its census and binds nothing.
+GLYPH_EVIDENCE_MAX = 50000
 
 
 async def _ranked_for_subject(project_id: str, page_ids: list, subject: str,
@@ -78502,7 +78601,7 @@ async def _takeoff_says(project_id: str, subject: str, located: List[dict]) -> L
         if await asyncio.to_thread(cc.in_doubt, located, subject):
             model = await _count_model_now(str(project_id), CHAT_COUNT_WAIT_S)
             out += await asyncio.to_thread(cc.settled, located, model, await _count_answers(str(project_id)) if model else {}, subject)
-        return out
+        return out + await asyncio.to_thread(cc.also_printed, located, subject, {r["mark"] for r in out})
     except Exception as e:                       # (then the marks are answered as before: no number)
         logger.warning(f"take-off counts unavailable for {subject!r}: {e!r}")
         return []
@@ -79097,8 +79196,9 @@ async def plan_count_families(project_id: str) -> Dict[str, List[str]]:
         {"project_id": pid, "record_type": "schedule",
          "page_id": {"$in": page_ids}, "sheet_number": {"$regex": EQUIPMENT_SCHEDULE_SHEET}},
         {"sheet_number": 1, "tier": 1, "payload.name": 1, "payload.columns": 1,
-         "payload.rows": 1},
+         "payload.rows": 1, "payload.bbox": 1, "page_id": 1},
     ).to_list(2000)
+    sched = await _whole_schedules(pid, sched)
     found = [_families([{"name": (s.get("payload") or {}).get("name"),
                          "columns": (s.get("payload") or {}).get("columns"),
                          "rows": (s.get("payload") or {}).get("rows"),
@@ -93623,7 +93723,8 @@ async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict])
         pages = await _spot_pages_now(str(pid), page_ids)
 
         def applied():
-            out = psq.apply_to_records(records, groups, pages)[0] if groups else records
+            from lib.plan_mark_questions import no_at_a_place
+            out = no_at_a_place(psq.apply_to_records(records, groups, pages)[0] if groups else records, checks)
             return sc.mark_open(sc.apply(out, checks, pages, groups))
         return await asyncio.to_thread(applied)
     except Exception as e:
@@ -94416,6 +94517,24 @@ async def _spot_within_cap(pid: str, questions: List[dict], ledger_ids: Dict[str
     return kept, left_over
 
 
+async def _spot_looks_worth_asking(pid: str, questions: List[dict], docs: List[dict], blockers: dict) -> Tuple[List[dict], set]:
+    """(the questions without the looks at a floor whose answer the app knows, or that would settle nothing; the sheets it knows
+    the answer of) - lib.plan_sheet_check.looks_worth_asking, from the door and window rows as they are counted now. What was
+    counted cannot be read: every look stays."""
+    from lib import plan_sheet_check as sc
+    if not any(q.get("kind") in sc._FLOOR_KINDS and q.get("answer") not in ("yes", "no") for q in questions) and not any(
+            d.get("unlearned") and sc.open_places(d) for d in docs):
+        return questions, set()
+    try:
+        # (what the takeoff counts from, whole: an answer joins a count only beside the census that is read with the rows)
+        counted = await _glyph_evidence(pid, "", everything=True)
+        return (sc.looks_worth_asking(questions, {str(d["_id"]): d for d in docs}, counted, blockers or await _spot_blockers(pid)),
+                sc.known_short(counted))
+    except Exception as e:
+        logger.warning("spot questions: the counted doors are unreadable for %s: %r", pid, e)
+        return questions, set()
+
+
 @api_router.get("/projects/{project_id}/spot-questions",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
 async def list_spot_questions(project_id: str, current_user=Depends(get_project_admin_user)):
@@ -94502,13 +94621,16 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
     copies, of_every_set = set(await asyncio.to_thread(sc.twins, checks)), checks
+    from lib.plan_mark_questions import no_at_a_place
+    health_now = no_at_a_place(health_now, checks)
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
     with_group = {(str(g.get("track") or "filed"), str(g.get("sheet_number"))) for g in live
                   if g.get("status") == psq.READY and psq.needs_completeness(g)
                   and (g.get("completeness") or {}).get("answer") != psq.YES}
-    questions = sc.questions(checks) + questions + sc.floor_questions(checks, with_group)
+    questions, known_short = await _spot_looks_worth_asking(pid, sc.questions(checks) + questions + sc.floor_questions(checks, with_group),
+                                                            live + checks, blockers)
     # the doors whose width only the drawing gives, one question a width (lib.plan_width_questions), and the types the schedule and
     # the plan give two widths (lib.plan_size_questions). They are door questions like the others: at most three of ALL of them a
     # drawing set (_spot_within_cap)
@@ -94546,9 +94668,10 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     whole = not (preparing or pending or unbuilt)
     place_of = {(str(d["_id"]), str(p_["id"])): (d, p_) for d in list(by_id.values()) for p_ in d.get("spots") or []}
     place_of.update({(str(d["_id"]), str(p_["id"])): (d, p_) for d in checks for p_ in d.get("places") or []})
+    looked = lambda d_: (str(d_.get("track") or "filed"), str(d_.get("sheet_number"))) not in known_short       # noqa: E731
     later = {track_by[str(g["_id"])] for g in live if g.get("status") == psq.READY and psq.state(g) != "complete"
-             and not g.get("outlines_reconciled")} | {track_by[str(d["_id"])] for d in checks
-                                                      if d.get("unlearned") and d.get("reads") and sc.open_places(d)}
+             and not g.get("outlines_reconciled") and looked(g)} | {track_by[str(d["_id"])] for d in checks
+                                                      if d.get("unlearned") and d.get("reads") and sc.open_places(d) and looked(d)}
     waits = {track_by[str(g["_id"])] for g in live if g.get("status") == psq.READY and any(
         s_.get("answer") not in psq.ANSWERS for s_ in g.get("spots") or [])} | {t_ for t_, _s in held}
     questions, left_over = await _spot_within_cap(pid, questions, ledger_ids, track_of, lambda g_, s_: place_of[(str(g_), str(s_))],
@@ -96610,12 +96733,15 @@ class ColumnAnswer(BaseModel):
     # question's evidence hash; a missing or stale one is 409 naming who answered
     rev: Optional[int] = None
     evidence_hash: Optional[str] = None
-    # "Does every one have a ring?" (lib.plan_count_questions), a No: the places to put a ring on or take one off
+    # "Does every one have a ring?" (lib.plan_count_questions): the plans whose pictures were up (`plans`, all of the look, or the
+    # answer is refused), and on a No the places to put a ring on or take one off, and the plan they were tapped on (`plan`)
+    plans: Optional[List[str]] = Field(default=None, max_length=40)
+    plan: Optional[str] = Field(default=None, max_length=120)
     taps: Optional[List[WallTap]] = Field(default=None, max_length=24)
 
 
 # ── DOES EVERY ONE OF THEM HAVE A RING? (lib.plan_count_questions; 2026-12-28) ────────────────────────────────────────
-# A count two sources disagree on, or nothing confirms: one picture a plan, every counted place ringed. They come in the column
+# A count two sources disagree on, or nothing confirms: one question a kind of thing, every counted place ringed. They come in the column
 # questions' list and through its routes (an id that begins with cnt_), so the screen, its order and its undo are the same.
 
 #: project -> (the takeoff's fingerprint without the answers, the marks in doubt and the plans asked about)
@@ -96637,9 +96763,11 @@ async def _count_answers(pid: str) -> Dict[str, dict]:
 def _count_model_of(pid: str, records, plumbing, sources, pages) -> dict:
     from lib import plan_count_questions as nq
     items = nq.equipment_items(records, sources) + nq.plumbing_items(plumbing, sources)
+    kin, live = nq.equipment_kin(records) + nq.plumbing_kin(plumbing), [(p.get("file_id"), p.get("page_number"), p.get("file_hash")) for p in pages]
     nq.printed_titles(items, pages)
-    nq.drop_gone(items, [(p.get("file_id"), p.get("page_number"), p.get("file_hash")) for p in pages])
-    return nq.questions(items, pid)
+    nq.drop_gone(items, live)
+    nq.drop_gone(kin, live)
+    return nq.questions(items, pid, kin)
 
 
 async def _takeoff_with_counts(pid: str, takeoff, records, plumbing, sources, pages):
@@ -96651,7 +96779,7 @@ async def _takeoff_with_counts(pid: str, takeoff, records, plumbing, sources, pa
         logger.exception("count questions could not be built for %s", pid)
         _could_not_read("count questions", e)
         return takeoff
-    return nq.apply(takeoff, model, await _count_answers(pid)) if model["items"] else takeoff
+    return nq.apply(takeoff, model, await _count_answers(pid)) if model["kinds"] else takeoff
 
 
 #: how long the list of questions waits for these when they are not built yet; then it opens without them ("coming")
@@ -96730,7 +96858,7 @@ async def _count_model(pid: str, key: str) -> dict:
 
 
 async def _count_page(pid: str, u: dict):
-    """The plan of one question, opened (503 when it cannot be fetched). The caller closes it."""
+    """One plan of a question, opened (503 when it cannot be fetched). The caller closes it."""
     _items, _page_of, files = await _spot_current_items(pid)
     try:
         path = await _spot_pdf(files, u["file_id"], u.get("file_hash"))
@@ -96740,7 +96868,74 @@ async def _count_page(pid: str, u: dict):
     return await asyncio.to_thread(_open_page, path, int(u["page_number"]))
 
 
-async def _count_crop(pid: str, question_id: str) -> dict:
+#: how long an answer waits for a closer look; what is not reached by then is shown as it is
+COUNT_LOOK_S = 12.0
+#: (project, question) -> the look at the other plans: {"places": of which places, "named": {(plan, place): the size read there, and where}, "there": {plan: what was read}, "task"}
+_COUNT_LOOKS: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+async def _count_reads(pid: str, u: dict, answers: dict, pg: dict, page: Any, points: List[Tuple[float, float]], reach: float) -> dict:
+    """{tap: (the size a closer look reads there, where its tag stands)}, for the places nothing stored says the size of. Reads pictures of the drawings
+    on this server and nothing else; what it cannot do in time leaves the place as "size not read"."""
+    from lib import plan_count_questions as nq
+    reads: Dict[int, str] = {}
+    end = _monotonic() + COUNT_LOOK_S
+    try:
+        for i in nq.unread(u, answers, pg["key"], points, reach):
+            if _monotonic() > end:
+                break
+            got = await asyncio.to_thread(nq.read_tag, page, *points[i], u["marks"])
+            if got:
+                reads[i] = got
+    except Exception:
+        logger.exception("a closer look at the places a person showed on %s failed", pid)
+    return reads
+
+
+def _look_at_the_others(pid: str, u: dict, answers: dict) -> Optional[dict]:
+    """The look at the places whose size there was no time to read, and at the same places of the question's other plans, begun behind
+    the answer that showed them, so that it is done when the person comes to those plans. None when there is nothing to look for."""
+    from lib import plan_count_questions as nq
+    places = nq.read_places(u, answers)
+    if not places:
+        return None
+    k = (pid, u["id"])
+    had = _COUNT_LOOKS.get(k)
+    if had and had["task"].get_loop() is not asyncio.get_running_loop():
+        had = None
+    if had and had["places"] == places:
+        return had
+    if had:
+        had["task"].cancel()                               # (other places were shown since: this look is begun again)
+    look: Dict[str, Any] = {"places": places, "named": {}, "there": {}}
+
+    async def go():
+        unread = {key for key, _p, read in places if not read}
+        for q in [q for q in u["pages"] if q["key"] in unread] + [q for q in u["pages"] if q["key"] not in unread]:
+            try:
+                page = await _count_page(pid, q)
+                try:
+                    for key, p, read in places:
+                        if key == q["key"] and not read:
+                            got = await asyncio.to_thread(nq.read_tag, page, *p, u["marks"])
+                            if got:
+                                look["named"][(key, p)] = got
+                    for key, (x, y), read in places:
+                        if key == q["key"] or not read and (key, (x, y)) not in look["named"] or nq.is_counted(q, x, y):
+                            continue
+                        got = await asyncio.to_thread(nq.read_tag, page, x, y, u["marks"], nq.AGAIN)
+                        if got and not nq.is_counted(q, got[1], got[2]):
+                            look["there"].setdefault(q["key"], []).append({"mark": got[0], "x": got[1], "y": got[2]})
+                finally:
+                    page.close()
+            except Exception:
+                logger.exception("the other plans of %s could not be looked at", pid)
+    look["task"] = asyncio.create_task(go())
+    _lru_put(_COUNT_LOOKS, k, look, 64)
+    return look
+
+
+async def _count_crop(pid: str, question_id: str, plan: Optional[str] = None) -> dict:
     from lib import plan_count_questions as nq
     inp = await _count_inputs(pid)
     if inp.get("failed"):
@@ -96748,18 +96943,21 @@ async def _count_crop(pid: str, question_id: str) -> dict:
     u = question_links.find(inp["units"], question_id)
     if u is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
+    pg = nq.page_of(u, inp["answers"], plan)
+    if pg is None:
+        raise HTTPException(status_code=404, detail="no such plan in this question")
     shown = nq.geometry_hash(u, inp["answers"])
-    ck = (pid, u["id"], shown)
+    ck = (pid, u["id"], pg["key"], shown)
     if ck in _COLUMN_CROPS:
         _COLUMN_CROPS.move_to_end(ck)
         return _COLUMN_CROPS[ck]
-    page = await _count_page(pid, u)
+    page = await _count_page(pid, pg)
     try:
-        png, w, h, clip = await asyncio.to_thread(nq.render, page, u, inp["answers"])
+        png, w, h, clip = await asyncio.to_thread(lambda: nq.render(page, u, inp["answers"], key=pg["key"]))
     finally:
         page.close()
     out = {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"), "width": w, "height": h, "geometry_hash": shown,
-           "ring": nq.ring_share(u, inp["answers"], clip[2] - clip[0])}
+           "ring": nq.ring_share(u, inp["answers"], clip[2] - clip[0], pg["key"])}
     _lru_put(_COLUMN_CROPS, ck, out, 64)
     return out
 
@@ -96779,34 +96977,50 @@ async def _answer_count(pid: str, question_id: str, body: ColumnAnswer, current_
     def saved(doc):
         now = {**answers, uid: doc}
         return {"id": question_links.link_id(uid), "answer": body.answer, "provenance": nq.provenance(doc), "rev": doc["rev"],
-                "evidence_hash": nq.evidence_hash(u, now), "again": bool(doc.get("showed")),
+                "evidence_hash": nq.evidence_hash(u, now), "again": bool(doc.get("showed")) or body.answer == nq.YES and nq.state(u, now)[0] is None,
                 "question": question_links.linked([nq.person_question(u, now)])[0]}
     if body.rev is None or body.evidence_hash is None or int(body.rev) != cur_rev or body.geometry_hash != nq.geometry_hash(u, answers) \
             or body.evidence_hash != nq.evidence_hash(u, answers):
-        if nq.of_this_picture(cur, u) and _same_save_again(cur, body.rev, who, answer=body.answer,
-                                                                               geometry_hash=body.geometry_hash, showed=bool(body.taps)):
+        if nq.of_this_picture(cur, u) and _same_save_again(cur, body.rev, who, answer=body.answer, geometry_hash=body.geometry_hash, showed=bool(body.taps)):
             return saved(cur)
         raise HTTPException(status_code=409, detail=_answered_since(
             cur if body.rev is not None and int(body.rev) != cur_rev else None, "question", who))
+    on = [p["key"] for p in nq.shown(u, answers)]
+    # A YES IS ABOUT PICTURES THAT WERE UP: a look at several plans says which were, and a screen that knows of one plan only is refused
+    if len(on) > 1 and not body.plans and (body.answer == nq.YES or body.taps):     # (an installed app from before it: it says these words)
+        raise HTTPException(status_code=409, detail={"message": "This question shows several plans, and this version of the app shows only the first one. "
+                                                                "Your answer was not saved. Close the app and open it again to get the new version, then answer."})
+    if len(on) > 1 and body.answer == nq.YES and set(body.plans or ()) != set(on) or body.taps and len(on) > 1 and body.plan not in on:
+        raise HTTPException(status_code=409, detail="this question shows several plans. Look at each of them, then answer")
     points: List[Tuple[float, float]] = []
-    reach = 0.0
+    reach, reads, there, named = 0.0, {}, {}, {}
     if body.answer == nq.NO and body.taps:
-        page = await _count_page(pid, u)
+        pg = nq.page_of(u, answers, body.plan) or nq.page_of(u, answers)
+        page = await _count_page(pid, pg)
         try:
             b = floor_box(page)
+            points, reach = [(b[0] + t.x * (b[2] - b[0]), b[1] + t.y * (b[3] - b[1])) for t in body.taps], nq.REACH * (b[2] - b[0])
+            reads = await _count_reads(pid, u, answers, pg, page, points, reach)
         finally:
             page.close()
-        points, reach = [(b[0] + t.x * (b[2] - b[0]), b[1] + t.y * (b[3] - b[1])) for t in body.taps], nq.REACH * (b[2] - b[0])
+    elif body.answer == nq.YES and any(k not in on and v["state"] != nq.YES for k, v in nq.looks(u, answers).items()):
+        look = _look_at_the_others(pid, u, answers)
+        if look:
+            await asyncio.wait({look["task"]}, timeout=COUNT_LOOK_S)
+            there, named = {k: list(v) for k, v in look["there"].items()}, dict(look["named"])
     name = (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"
     doc = nq.make_answer(pid, await _project_company_id(pid), u, answers, body.answer, points=points, reach=reach, user_id=who, name=name,
-                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc))
+                         role=str((current_user or {}).get("role") or ""), now=datetime.now(timezone.utc), key=body.plan if points else None,
+                         reads=reads, same_place=there, named=named)
     ok, now_ = await _store_answer(db[nq.COLLECTION], nq.answer_doc_id(pid, uid), cur_rev, doc)
     if not ok and not _same_save_again(now_, body.rev, who, answer=body.answer, geometry_hash=body.geometry_hash, showed=bool(body.taps)):
         raise HTTPException(status_code=409, detail=_answered_since(now_, "question", who))
     if ok:
         await audit_log("plan_count_confirmed", who, nq.COLLECTION, uid,
-                        {"project_id": pid, "answer": body.answer, "mark": u["mark"], "sheet": u.get("sheet_number"),
-                         "rings": nq.ring_count(u, {uid: now_}), "taps": len(points), "rev": now_["rev"]})
+                        {"project_id": pid, "answer": body.answer, "kind": u["kind"], "plans": on,
+                         "rings": nq.ring_count(u, {**answers, uid: now_}), "taps": len(points), "rev": now_["rev"]})
+        if points:
+            _look_at_the_others(pid, u, {**answers, uid: now_})
     return saved(now_)
 
 
@@ -96859,14 +97073,14 @@ async def list_column_questions(project_id: str, current_user=Depends(get_projec
 
 @api_router.get("/projects/{project_id}/column-questions/{question_id:printed}/crop",
                 dependencies=[Depends(require_approved), Depends(require_project_access)])
-async def column_question_crop(project_id: str, question_id: str, current_user=Depends(get_project_admin_user)):
+async def column_question_crop(project_id: str, question_id: str, plan: Optional[str] = None, current_user=Depends(get_project_admin_user)):
     """The picture of one question: the structural sheet round the outline beside the architect's sheet at the same
-    place, the outline boxed in red on both. Base64 in JSON like the other question crops."""
+    place, the outline boxed in red on both. Base64 in JSON like the other question crops. `plan`: which plan of a count question."""
     from lib import plan_column_questions as cq
     from lib import plan_count_questions as nq
     pid = str(project_id)
     if nq.is_count_id(question_id):
-        return await _count_crop(pid, question_id)
+        return await _count_crop(pid, question_id, plan)
     inp = await _column_inputs(pid)
     u = question_links.find(inp["units"], question_id)
     if u is None:
