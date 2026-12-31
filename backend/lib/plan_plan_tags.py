@@ -2176,6 +2176,8 @@ def legend_item(page) -> List[Dict[str, Any]]:
 def _on_each(it: Dict[str, Any], levels: Sequence[str]) -> Dict[str, Any]:
     """A line that leaves something out of the count of a sheet drawn for several floors: it is left out on each."""
     k = len(levels)
+    if not k and it.get("confirm_width_in"):               # (a Yes would add to no floor's number: lib.plan_width_questions._waiting)
+        return dict(it, detail=re.sub(r"\(one answer settles [^)]*\)", "(which floor this sheet is for is not read, so it is not asked)", str(it["detail"])))
     if k < 2 or it.get("counted") or it.get("in_the_count") or not it.get("count") \
             or it["class"] not in ("untagged", "unread_door", "removal", "tag_no_door", "may_hold"):
         return it

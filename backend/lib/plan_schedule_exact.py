@@ -327,7 +327,7 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
         words = done.get(id(r))
         px = r.get("payload") or {}
         if words and (px.get("open") or px.get("open_any")):
-            r = dict(r, payload=dict({k: v for k, v in px.items() if k not in ("unlooked", "unlooked_any")},
+            r = dict(r, payload=dict({k: v for k, v in px.items() if k not in ("unlooked", "unlooked_any", "alone", "alone_any")},
                                      open=False, open_any=False, **{EXACT: words[0], EXACT_ANY: words[1]}))
         out.append(r)
     return _kept(out, numbers) if numbers else out

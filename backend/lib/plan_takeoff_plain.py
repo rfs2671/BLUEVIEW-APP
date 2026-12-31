@@ -827,7 +827,8 @@ def _why_at_least(lns) -> str:
             if marker in c:
                 parts.append(text)
                 break
-    parts = list(dict.fromkeys(parts))
+    alone = "only the plans say it, no second drawing gives the number"             # (said where the number itself says it, and nothing else is)
+    parts = list(dict.fromkeys(parts)) or [alone for c in checks[-1:] if alone in c]
     return "At least this many - " + "; ".join(parts) if parts else AT_LEAST_WHY
 
 

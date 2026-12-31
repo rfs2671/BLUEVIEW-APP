@@ -147,6 +147,8 @@ def _large(kind="pill", extra=1):
 def test_tags_drawn_larger_stroke_by_stroke_are_looked_for():
     items = _checks(_large(), _large(extra=0))
     assert [i["unlearned"] for i in items] == [[], []]
+    assert [i["alone"] for i in items] == [["DOOR SCHEDULE"]] * 2           # (that every one holds a tag is only the plans' own word)
+    assert [i["alone"] for i in _checks(_sheet("pill", "D3", 4, 1.0))] == [[]]
     assert [[(round(p["x"]), round(p["y"])) for p in i["places"]] for i in items] == [[(400, 300)], []]
 
 
@@ -154,6 +156,7 @@ def test_a_schedule_of_one_tag_in_the_shape_of_another_schedules_tags():
     windows, one = _sheet("hex", "W1", 4, 1.0), _sheet("hex", "D3", 1, 1.0, extra=[O.outline("hex", 400, 300)])
     items = _checks(windows, one)
     assert [i["unlearned"] for i in items] == [[], []] and [len(i["places"]) for i in items] == [0, 1]
+    assert [i["alone"] for i in items] == [["DOOR SCHEDULE"]] * 2
     for other in ("rect", "pill", "circle"):                        # in a shape of its own: not known, and the look stays
         assert _checks(windows, _sheet(other, "D3", 1, 1.0))[1]["unlearned"] == ["DOOR SCHEDULE"], other
 
@@ -170,6 +173,7 @@ def _printed(word, kind="pill", x=400, y=300, tag=None):
 def test_a_tag_that_prints_a_mark_no_schedule_lists_is_named_and_not_asked_about_place_by_place():
     asked, named, item = _printed("C01")
     assert (asked, named) == ([], {"C01": 0}) and item["unlearned"] == [] and "no readable tag" not in item["detail"]
+    assert item["named_at"] == [[400.0, 300.0]] and _printed("DOE")[2]["named_at"] == []
 
 
 def test_what_a_person_has_to_look_at_is_still_asked():

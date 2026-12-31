@@ -3366,6 +3366,7 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
     scheduled = in_a_schedule(every or fams) | {_spelled(t) for t in listed}
     unread = unread_schedules(every or fams)
     shapes = learned_shapes(learn)
+    first = set(shapes)
     shapes.update(shared_shapes(reads_on, learn, shapes))
     if larger_outlines(sheets, reads_on, learn, shapes):
         shapes = learned_shapes(learn)
@@ -3441,7 +3442,8 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
                                   excused=excused, reach=reach, doubted=odd_on.get(i) or (), mark_shapes=mark_shapes if got.get("tag_symbols") else None,
                                   drawing=drawing_print(pg) if unlearned else "", tagged=tagged, unlisted=unlisted,
                                   doubts=doubts_of(pg, sheet, got, here, family_of, drawn, scheduled, title, unread, tagged),
-                                  not_counted=sc.kinds_with_no_marks(every or fams)))
+                                  not_counted=sc.kinds_with_no_marks(every or fams), alone=set(shapes) - first,
+                                  named=[p for ps in (printed or {}).get(sheet, {}).values() for p in ps["places"]]))
     return out, changed
 
 
@@ -4390,15 +4392,16 @@ def _by_shape(mark: str, found: Dict[str, Any], page: Dict[str, Any], fams: Dict
 def _of_the_other_kind(health: List[Dict[str, Any]], fams: Dict[str, Dict[str, Any]]) -> None:
     """THE OUTLINE OF THE WINDOWS' TAGS SAYS NOTHING OF A DOOR'S where no door schedule was read, nor the other way round: one office
     draws both in one outline (review, 2026-12-31: D-1 to D-11 in the windows' box). A mark that is told, and counted, as the other
-    kind's by its own tag (lib.plan_plan_tags: "no door schedule was read") is no mark a schedule leaves out: its item goes. Any other
-    mark in an outline the two kinds are seen to share is said, and nobody is asked: which kind it is of is not known."""
+    kind's by its own tag ON THAT SHEET OF THAT SET (lib.plan_plan_tags: "no door schedule was read") is no mark a schedule leaves out: its
+    item goes. Any other mark in an outline the two kinds are seen to share is said, and nobody is asked: which kind it is of is not known."""
     from lib import plan_mark_questions as pmq
     from lib.plan_plan_tags import KIND as COUNTED
     read = {f.get("kind") for f in fams.values() if any(f.get(k) for k in ("tags", "numeric", "unproven", "ambiguous"))}
-    told = {_spelled(str(h.get("subject"))): str(h.get("kind_of")) for h in health if h.get("kind") == COUNTED and h.get("class") not in ("untagged", "width")
+    at = lambda h: (str(h.get("track") or "filed"), str(h.get("sheet")), _spelled(str(h.get("subject"))))           # noqa: E731
+    told = {at(h): str(h.get("kind_of")) for h in health if h.get("kind") == COUNTED and h.get("class") not in ("untagged", "width")
             and h.get("kind_of") in ("door", "window") and h.get("kind_of") not in read}
     mine = [h for h in health if told and h.get("kind") == "plan_tag_not_in_schedule" and h.get(FOUND_BY_SHAPE)]
-    other = lambda h: told.get(_spelled(str(h["subject"]))) not in (None, pmq.noun(h))                      # noqa: E731
+    other = lambda h: told.get(at(h)) not in (None, pmq.noun(h))                      # noqa: E731
     gone = [h for h in mine if other(h)]
     health[:] = [h for h in health if not any(h is g for g in gone)]
     for h in mine:
