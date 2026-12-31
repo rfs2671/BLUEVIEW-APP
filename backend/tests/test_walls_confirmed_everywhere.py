@@ -92,9 +92,9 @@ class App(Harness):
         return next(x for x in self.questions(who) if name in [c["name"] for c in x["covers"]])
 
     def answer(self, who, question, value):
-        # (the card about the corridor of several plans: a yes names its pictures, a no the plan it is about, here the first)
+        # (the card about the corridor of several plans: a yes names the picture of every plan that was up, a no the plan it is about, here the first)
         keys = [p["key"] for p in question.get("plans") or [] if question["unit"] == "core"]
-        more = {} if not keys or value == "not_sure" else {"plans": keys} if value == "yes" else {"marks": [{"plan": keys[0]}]}
+        more = {} if not keys or value == "not_sure" else {"plans": [{"plan": p["key"], "picture": p["picture"]} for p in question["plans"]]} if value == "yes" else {"marks": [{"plan": keys[0]}]}
         return run(self.send(who, "POST", f"wall-questions/{question['id']}/answer",
                              json={"answer": value, "geometry_hash": question["geometry_hash"], "rev": question["rev"],
                                    "evidence_hash": question["evidence_hash"], **more}))
@@ -186,10 +186,10 @@ def finished_words(how):
 
 
 def number(v):
-    """A cell of the order sheets: 117, "at least 12", "1,234.50", None / "not finished" / "not counted" (0)."""
+    """A cell of the order sheets: 117, "at least 12", "12 so far, not settled", "1,234.50", None / "not finished" / "not counted" (0)."""
     if v is None or v in ("not finished", "not counted"):
         return 0.0
-    return float(str(v).replace("at least ", "").replace(",", ""))
+    return float(str(v).replace("at least ", "").replace(" so far, not settled", "").replace(",", ""))
 
 
 def sheet_rows(wb, name):
@@ -274,7 +274,8 @@ def identity(t, h, where=None):
     t.assertEqual(finished_words(sure), finished, (where, sure))
     t.assertEqual(all(b["finished"] for b in summ.values()), finished, where)
     if not finished:
-        t.assertTrue(sure.startswith("Not finished. At least "), (where, sure))
+        doubt = any(b.get("doubt") for b in h.get("wall-takeoff").json()["building"].values())      # (a No whose meaning nobody knows)
+        t.assertRegex(sure, r"^Not finished\. " + (r"[\d,.]+ feet counted so far, not settled: " if doubt and not none_yet else "At least "), (where, sure))
         for f in screen:
             if f["status"] == "not_finished":
                 t.assertIn(f["name"], sure, where)
@@ -375,12 +376,12 @@ class ANoStands(unittest.TestCase):
             self.assertEqual((f["status"], f["lf_total"], f["counted_lf"]), ("not_finished", None, 20.0), name)
             qs = h.questions()
             self.assertEqual(len(qs), 1, name)
-            for words in (f"Pm_Full (Project Manager) said No on {_today()}", "read these walls anew since"):
-                self.assertIn(words, qs[0].get("callout", ""), name)
+            self.assertIn(f"Pm_Full (Project Manager) said No on {_today()}: walls are missing or wrong", qs[0].get("callout", ""), name)
+            self.assertNotIn("app has read these walls anew", "".join(qs[0]["callout"]), name)     # they are the walls of that day
             self.assertEqual(h.answer("admin", old, "yes").status_code, 409, name)     # proof status is evidence
             identity(self, h, name)
             told = str([c for r in h.workbook()["Takeoff"].values for c in r if c])
-            self.assertIn("that walls are missing; the app has read these walls anew since", told, name)
+            self.assertIn("that walls are missing or wrong", told, name)
             self.assertNotIn("not asked", "".join(told), name)     # it IS asked
             self.assertEqual(h.answer("admin", qs[0], "yes").status_code, 200, name)
             f = h.screen()[0]
@@ -494,7 +495,7 @@ class Identity(unittest.TestCase):
                 screen = h.screen()
                 done = all(f["status"] != "not_finished" for f in screen)
                 seen["finished" if done else "partial"] += 1
-                seen["dispute"] += any("that walls are missing" in f["reason"] and "read these walls anew" in f["reason"]
+                seen["dispute"] += any("that walls are missing or wrong" in f["reason"] and f["counted"]
                                        for f in screen)
                 seen["not shown"] += any(e["type"] == "type not shown" for f in screen for e in f["counted"])
         self.assertTrue(all(seen.values()), seen)
@@ -867,6 +868,13 @@ class SlabThenWallsThenSquareFeet(unittest.TestCase):
             before = self.rows_of(h, "Wall type P1A framing wall area")
             self.assertEqual(before["Wall type P1A framing wall area"][1], 116)                    # 12 ft x 9'-8"
             self.assertTrue(str(before["Wall type P1A framing wall area"][3]).startswith("Not finished. At least 116 SF"), before)
+            # a No whose meaning nobody knows (2026-12-31): the square feet can be too many as well as too few
+            for wq in h.questions():
+                self.assertEqual(h.answer("admin", wq, "no").status_code, 200)
+            server._DECK_BUILT.clear()
+            for name, r in self.rows_of(h, "Wall type P1A").items():
+                self.assertNotIn("at least", "".join(str(c) for c in r).lower(), name)
+            self.assertIn("116 SF counted so far, not settled", str(self.rows_of(h, "Wall type P1A framing wall area")))
             for wq in h.questions():
                 self.assertEqual(h.answer("admin", wq, "yes").status_code, 200)
             server._DECK_BUILT.clear()

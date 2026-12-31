@@ -1283,7 +1283,7 @@ def wall_lines(wall_rows: Sequence[dict], opening_rows: Sequence[dict],
     lines = each
     lines = _beside_checks(lines, wall_rows, sources)         # (after the floors are split: a check is said once, on the first)
     refused = [l._replace(typical=typ_of[(l.track, l.sheet, l.level)]) if typ_of.get((l.track, l.sheet, l.level)) else l for l in refused]
-    totals = _wall_totals(lines, refused, track_missing, sf_short)
+    totals = _wall_totals(lines, refused, track_missing, sf_short, wall_result)
     return Result(lines, refused, totals, openings)
 
 
@@ -1323,7 +1323,7 @@ def _confirm_question(why: Any) -> str:
         return ""
     if why in (wc.REASON[wc.NOT_CONFIRMED], wc.REASON[wc.DISPUTED]):
         return "question open"
-    return "answered" if why == wc.REASON[wc.MISSING] else "not asked"
+    return "answered" if str(why or "").startswith("a person said") else "not asked"
 
 
 def _materials(p: Dict[str, Any], legend: Optional[Dict[str, Any]]) -> Tuple[List[str], List[str], str]:
@@ -1538,8 +1538,14 @@ def _deck_lines(deck_height: dict, k, a) -> List[TLine]:
 
 
 def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[str, Dict[Tuple[str, str], float]],
-                 sf_short: Optional[Dict[tuple, str]] = None) -> List[Total]:
+                 sf_short: Optional[Dict[tuple, str]] = None, wall_result: Optional[dict] = None) -> List[Total]:
     out = []
+    # A PERSON'S NO THAT STANDS is named on every wall total of its set, in the words of the first page (2026-12-31)
+    from lib.plan_takeoff_plain import which_set
+    said_no: Dict[str, List[str]] = defaultdict(list)
+    doubt = {which_set(f["track"]) for f in (wall_result or {}).get("floors") or [] if f.get("doubt")}
+    for f in (wall_result or {}).get("floors") or []:
+        said_no[which_set(f["track"])] += [f"{f['name']} ({why})" for why in f.get("no_open") or []]
     by: Dict[Tuple[str, str, str], List[TLine]] = defaultdict(list)
     for ln in lines:
         if ln.trade == WALLS:
@@ -1551,7 +1557,9 @@ def _wall_totals(lines: List[TLine], refused: List[TLine], track_missing: Dict[s
         note = ("not in it (walls this type's figure cannot say, per sheet): " + "; ".join(parts)) if parts else ""
         short = (sf_short or {}).get((track, item)) if ls[0].unit == "SF" else None
         if short:
-            note = "; ".join(x for x in (f"at least - {short}", note) if x)
+            note = "; ".join(x for x in (short if which_set(track) in doubt else f"at least - {short}", note) if x)
+        if said_no.get(which_set(track)):
+            note = "; ".join(x for x in (note, "not settled: " + "; ".join(said_no[which_set(track)])) if x)
         # a typical-floor sheet counts once per floor it is titled for
         out.append(Total(WALLS, item, basis, track, _r2(sum((l.qty or 0) * (len(l.typical) or 1) for l in ls)), ls[0].unit, len(ls),
                          note))

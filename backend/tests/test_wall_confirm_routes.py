@@ -151,7 +151,8 @@ class Refusals(unittest.TestCase):
         h = Harness()
         q = run(h.send("admin", "GET", "wall-questions")).json()["questions"][2]
         r = run(h.send("admin", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "no", "geometry_hash": q["geometry_hash"], **ver(h, "admin", q["id"])}))
-        self.assertEqual((r.status_code, r.json()["reason"]), (200, "a person said walls are missing"))
+        self.assertEqual(r.status_code, 200)
+        self.assertRegex(r.json()["reason"], r"^a person said on \w{3} \d+ that walls are missing or wrong$")
         r = run(h.send("pm_full", "POST", f"wall-questions/{q['id']}/answer", json={"answer": "not_sure", "geometry_hash": q["geometry_hash"], **ver(h, "pm_full", q["id"])}))
         self.assertEqual(r.json()["reason"], "not confirmed")
         self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)                           # one answer per question: the last one
@@ -175,7 +176,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text[:200])
         self.assertEqual(h.db[wc.COLLECTION].docs[0]["missing_taps"], [[0.25, 0.5], [1.0, 0.0]])
         # counts nothing: the state, the reason and the takeoff are what a bare No gives
-        self.assertEqual(r.json()["reason"], "a person said walls are missing")
+        self.assertRegex(r.json()["reason"], "that walls are missing or wrong$")
         self.assertEqual((run(h.send("admin", "GET", "wall-takeoff")).json(), qs_()), before)
         # skippable: a No without taps stores an empty list (the new answer replaces the old taps)
         run(h.send("admin", "POST", url, json={**base, **ver(h, "admin", q["id"]), "answer": "no"}))

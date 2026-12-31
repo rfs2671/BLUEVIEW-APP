@@ -2064,6 +2064,7 @@ function apiHandler(req, res) {
   // HOW TALL ARE THE FULL-HEIGHT WALLS (backend lib/plan_deck_height.py): one question per floor, the drawings' own heights.
   // DO THE BLUE LINES COVER EVERY WALL (backend lib/plan_wall_confirm.py): one question per apartment, its picture, an answer.
   // (local look only: SMOKE_WALL_IMAGE=<a png> shows a real picture of an apartment instead of the stub)
+  else if (current.pt === 'wallcard' && /\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) body = { image: WALL_PNG, ...PLAN_TOOLS.wall_card_pictures[Number((url.match(/plan=(\d+)/) || [])[1] || 0)] };
   else if (/\/wall-questions\/[^/]+\/crop(\?|$)/.test(url)) {
     body = process.env.SMOKE_WALL_IMAGE
       // the size the server would say: the picture's own, read from the PNG's header
@@ -2594,23 +2595,37 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           const up = () => page.waitForFunction(() => [...document.querySelectorAll('img')].some((i) => (i.src || '').startsWith('data:image') && i.getBoundingClientRect().height > 40), null, { timeout: 20000 }).catch(() => errors.push('the corridor card has no picture'));
           const push = async (re) => { await page.waitForTimeout(700); await page.getByRole('button', { name: re }).first().click({ timeout: 8000 }).catch(() => errors.push(`the corridor card has no working button ${re}`)); };
           await says('on all 3 plans?'); await up();
-          await says('1 of the 2 places marked then still has no wall'); await says('Plan 1 of 3: A-22');      // the plan with an open place is first
+          await says('of 1 of the 2 places marked then'); await says('Plan 1 of 3: A-22');      // the plan with an open place is first
+          // A YES IS FOR THE PLANS THAT WERE LOOKED AT: it is not on the screen until each one was
+          await says('Next plan (1 of 3 looked at)');
+          if (await page.getByRole('button', { name: /^Yes, on all/ }).count()) errors.push('the corridor card offers Yes with one plan of three looked at');
           if (PLAN_TOOLS_NEVER.test(await page.evaluate(() => document.body.innerText || ''))) errors.push('the corridor card shows jargon');
           // the picture and every answer are on the first screen
-          const m = await page.evaluate(() => ({ h: window.innerHeight, foot: [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Yes|No|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim())).map((b) => Math.round(b.getBoundingClientRect().bottom)),
+          const m = await page.evaluate(() => ({ h: window.innerHeight, foot: [...document.querySelectorAll('[role="button"]')].filter((b) => /^(Next plan \(|No|Not sure)/.test((b.getAttribute('aria-label') || b.innerText || '').trim())).map((b) => Math.round(b.getBoundingClientRect().bottom)),
             img: Math.max(...[...document.querySelectorAll('img')].filter((i) => (i.src || '').startsWith('data:image')).map((i) => Math.round(i.getBoundingClientRect().bottom))) }));
           if (m.foot.length < 3 || m.foot.some((b) => b > m.h) || m.img > m.h) errors.push(`the corridor card does not fit one screen: ${JSON.stringify(m)}`);
           await push(/^No, one of them/); await says('Which plan isn');
           if ((seen.wallPosts || []).length) errors.push('the corridor card saved a No before its plan was marked');
           await push(/^Next plan/); await says('Plan 2 of 3: A-21'); await up(); await page.waitForTimeout(500);
-          const spot = await page.evaluate(() => { const b = [...document.querySelectorAll('[aria-label^="The plan. Tap"]')].pop(); let r = b && b.getBoundingClientRect(); for (let e = b && b.parentElement; e; e = e.parentElement) { const q = e.getBoundingClientRect(); if (getComputedStyle(e).overflow !== 'visible') r = { left: Math.max(r.left, q.left), right: Math.min(r.right, q.right), top: Math.max(r.top, q.top), bottom: Math.min(r.bottom, q.bottom) }; } return r && [(r.left + r.right) / 2, (r.top + r.bottom) / 2]; });
+          // a finger on one of its lines: what is wrong there is asked, and the line is drawn round before anything can be saved
+          const line = PLAN_TOOLS.wall_card_pictures[1].walls.find((w) => w.lf === 59);
+          const spot = await page.evaluate(([x0, y0, x1, y1]) => { const b = [...document.querySelectorAll('[aria-label^="The plan. Tap"]')].pop(); const r = b && b.getBoundingClientRect(); return r && [r.left + r.width * (x0 + x1) / 2, r.top + r.height * (y0 + y1) / 2]; }, line.at);
           if (spot) await page.mouse.click(spot[0], spot[1]);
-          await says('1 place marked'); await push(/^Save this place/); await says('Now the other plans');
+          await says('1 place marked'); await says('What is wrong there?');
+          const saves = async () => page.getByRole('button', { name: /^Save this place/ }).first().isEnabled().catch(() => false);
+          if (await saves()) errors.push('the corridor card saves a place without what is wrong there');
+          await push(/^This line isn't a wall/); await says('This line, 59.0 ft, P1A, comes out of the total.');
+          const drawn = await page.evaluate(() => [...document.querySelectorAll('[data-testid="line-picked"]')].map((e) => { const r = e.getBoundingClientRect(); return [r.width, r.height]; }));
+          if (drawn.length !== 1 || drawn[0][0] < 60) errors.push(`the line that comes out is not shown: ${JSON.stringify(drawn)}`);
+          const fit = await page.evaluate(() => ({ h: window.innerHeight, foot: Math.max(...[...document.querySelectorAll('[role="button"]')].filter((b) => /^(A wall is missing|This line|Save this)/.test((b.getAttribute('aria-label') || '').trim())).map((b) => b.getBoundingClientRect().bottom)) }));
+          if (fit.foot > fit.h) errors.push(`what is wrong at a mark does not fit one screen: ${JSON.stringify(fit)}`);
+          await push(/^Save this place/); await says('Now the other plans');
+          await says('Next plan (2 of 3 looked at)'); await push(/^Next plan \(/); await says('Plan 3 of 3');
           await push(/^Yes, on all 3/); await page.waitForTimeout(900);
           const [no, yes] = seen.wallPosts || [];
-          const keys = PLAN_TOOLS.wall_card_questions.questions[0].plans.map((p) => p.key);
-          if (!(no && no.answer === 'no' && no.marks && no.marks.length === 1 && no.marks[0].plan === keys[1] && no.marks[0].taps.length === 1)) errors.push(`the corridor card's No is not about the plan it was marked on: ${JSON.stringify(no)}`);
-          if (!(yes && yes.answer === 'yes' && JSON.stringify(yes.plans) === JSON.stringify(keys))) errors.push(`the corridor card's Yes does not name its plans: ${JSON.stringify(yes)}`);
+          const keys = PLAN_TOOLS.wall_card_questions.questions[0].plans.map((p) => p.key), shown = PLAN_TOOLS.wall_card_questions.questions[0].plans.map((p) => ({ plan: p.key, picture: p.picture }));
+          if (!(no && no.answer === 'no' && no.marks && no.marks.length === 1 && no.marks[0].plan === keys[1] && no.marks[0].taps.length === 1 && no.marks[0].taps[0].says === 'not_wall' && no.marks[0].taps[0].wall === line.key)) errors.push(`the corridor card's No is not about the plan it was marked on: ${JSON.stringify(no)}`);
+          if (!(yes && yes.answer === 'yes' && JSON.stringify(yes.plans) === JSON.stringify(shown))) errors.push(`the corridor card's Yes does not name its plans and their pictures: ${JSON.stringify(yes)}`);
         } else if (route === '/projects/p1/plan-questions?pt=walltype') {
           const ASKED = '4 in walls with no tag: 1,059 ft on 3 floor plans. What type are they?';
           await page.waitForFunction((q) => (document.body.innerText || '').includes(q)
@@ -2832,22 +2847,22 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-question-${theme}.png`), fullPage: false });
           }
-          // "No" -> the optional follow-up: tap where a wall is missing (big markers), or skip. Counts nothing.
+          // "No" -> the follow-up: tap the place that is wrong (big markers) and say what is wrong there, or skip.
           seen.wallPosts = [];
           await ready();
           await page.getByText('No, some are missing or wrong', { exact: true }).first().click();
-          await page.waitForFunction(() => (document.body.innerText || '').includes('Tap where a wall is missing'), null, { timeout: 8000 }).catch(() => null);
+          await page.waitForFunction(() => (document.body.innerText || '').includes('Tap the place that is wrong'), null, { timeout: 8000 }).catch(() => null);
           const tt = await page.evaluate(() => document.body.innerText || '');
           if (process.env.SMOKE_SHOT_DIR) {
             await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
           }
           if (!/2 questions left/.test(tt)) errors.push(`the follow-up after No lost the count (it must say 2 questions left: the No is already saved): ${(tt.match(/\d+ questions? left/) || ['no count'])[0]}`);
-          for (const w of ['Tap where a wall is missing', 'optional', 'No places marked yet.', 'Skip']) {
+          for (const w of ['Tap the place that is wrong', 'You can skip this', 'No places marked yet.', 'Skip']) {
             if (!tt.includes(w)) errors.push(`the follow-up after No did not show: ${w}`);
           }
           if (!(seen.wallPosts.length === 1 && seen.wallPosts[0].answer === 'no' && !('missing_taps' in seen.wallPosts[0]))) errors.push(`the No was not saved first, alone: ${JSON.stringify(seen.wallPosts)}`);
           await page.waitForTimeout(700);   // let the picture settle at its size before it is measured and tapped
-          const box = await page.locator('[aria-label="The drawing. Tap on a wall the blue lines miss."]').first().boundingBox();
+          const box = await page.locator('[aria-label="The drawing. Tap the place that is wrong."]').first().boundingBox();
           if (!box) errors.push('the follow-up has no picture to tap');
           else {
             await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.5);
@@ -2857,11 +2872,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             const mk = await page.locator('[aria-label^="Place 1."]').first().boundingBox();
             if (!mk || mk.width < 44 || mk.height < 44) errors.push(`the marker is not a big target: ${JSON.stringify(mk)}`);
             if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `wall-tap-${theme}.png`), fullPage: false });
-            await page.getByText('Send these places and go on', { exact: true }).first().click();
+            await page.getByRole('button', { name: 'A wall is missing here' }).first().click();
+            await page.getByText('Save and go on', { exact: true }).first().click();
             await page.waitForTimeout(700);
             const sent = seen.wallPosts[1];
             if (!(sent && sent.answer === 'no' && Array.isArray(sent.missing_taps) && sent.missing_taps.length === 1
-                  && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5)) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
+                  && sent.missing_taps[0].x > 0.3 && sent.missing_taps[0].x < 0.5 && sent.missing_taps[0].says === 'missing')) errors.push(`the tap was not sent as a fraction of the picture: ${JSON.stringify(sent)}`);
             // it moved on by itself to question 2, and says so
             const nx = await page.evaluate(() => document.body.innerText || '');
             if (!/2 questions left/.test(nx)) errors.push('after the places were sent the number did not stay at 2 questions left (the No was counted once, when it was given)');
@@ -3053,12 +3069,12 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
             await grab('ends-2-change-lost');
             // 3. the way back works; the places tapped are refused: said there, not over the next question
             await press('^Change it now$'); await until('Are the walls of W4 covered?'); await pictureUp();
-            await press('^No,'); await until('Tap where a wall is missing');
+            await press('^No,'); await until('Tap the place that is wrong');
             const pic = await page.locator('[aria-label^="The drawing. Tap"]').first().boundingBox();
             if (pic) await page.mouse.click(pic.x + pic.width / 2, pic.y + pic.height / 2);
             v.noPlaces = true;
-            await until('1 place marked.'); await press('^Send these places'); await until('The places were not saved. Your No is saved.');
-            if (!(await body()).includes('Tap where a wall is missing')) errors.push('ends: the places were refused, and another screen came up under it');
+            await until('1 place marked.'); await press('^A wall is missing here'); await press('^Save and go on'); await until('The places were not saved. Your No is saved.');
+            if (!(await body()).includes('1 place marked')) errors.push('ends: the places were refused, and another screen came up under it');
             await grab('ends-3-places');
             await press('^Skip$'); await until('All done. Thank you.');
             await says('all saved', /not saved|skipped/);
@@ -3085,7 +3101,7 @@ const ignored = (t) => IGNORE.some((re) => re.test(t));
           await press('^Yes,'); await page.waitForTimeout(200);
           await press('^Skip this one$'); await until('Are the walls of W3 covered?');
           await press('^Go back one question$'); await until('Are the walls of W2 covered?'); await pictureUp();
-          await press('^No,'); await until('Tap where a wall is missing');
+          await press('^No,'); await until('Tap the place that is wrong');
           await press('^Skip$'); await until('Are the walls of W3 covered?'); await pictureUp();
           if (v.saved.w2 !== 'no') errors.push(`visit: the corrected No is ${v.saved.w2} on the server (${v.sent.join()})`);
           await press('^Go back one question$'); await until('No: only the walls the drawings prove are counted.');
