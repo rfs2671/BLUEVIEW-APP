@@ -374,13 +374,14 @@ class AProvenCountIsNotAsked(unittest.TestCase):
         m, tk = self.out(printed_world())
         self.assertEqual(m["units"], [])
         got = [ln for ln in tk.lines if ln.tag == "WH-1"]
-        self.assertEqual([(ln.scope, ln.qty, ln.check) for ln in got], [("Floor", 3.0, nq.PRINTED), ("Floor", 2.0, nq.PRINTED)])
+        self.assertEqual([(ln.scope, ln.qty, ln.check) for ln in got], [("Floor", n, nq.PRINTED + "; at least this many: the schedule says 7") for n in (3.0, 2.0)])
+        self.assertTrue(all(ln.minimum for ln in got))
         said_ = [ln for ln in tk.refused if ln.tag == "WH-1"]
-        self.assertEqual([(ln.counted, ln.reason) for ln in said_], [(True, "WH-1: the plans show 5, but the schedule says 7. Ask the engineer which one is right")])
+        self.assertEqual([(ln.counted, ln.reason) for ln in said_], [(True, "WH-1: 5 counted; the schedule says 7. The app may have missed 2. Look for them on the plans")])
         s = PL.summary(plain(tk))
         self.assertIn("the schedule says 7", str(s["to_check"]))
-        self.assertNotIn("WH-1", str(s["left_out"]))
-        self.assertNotIn("person", str([x for x in s["to_check"] if "WH-1" in str(x)]))
+        self.assertNotIn("WH-1", "".join(map(str, s["left_out"])))
+        self.assertNotIn("a person", "".join(str(x) for x in s["to_check"] if "WH-1" in str(x)))
 
     def test_one_place_that_is_not_proven_and_a_reading_from_before_are_asked_as_now(self):
         recs = printed_world()
@@ -510,7 +511,7 @@ class EachFloorOnce(unittest.TestCase):
             self.assertIn("The same floor is also on sheet M-105.00: it is counted once, from this sheet.", nq.person_question(m["units"][0], {})["help"])
             self.assertEqual([q for _l, q in self.lines(tk)], [3.0])
             self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "WH-1"],
-                             ["WH-1: a person counted 3 on the plans, but the schedule says 4. Ask the engineer which one is right"])
+                             ["WH-1: a person counted 3 on the plans, but the schedule says 4. Check with the engineer"])
         _m, tk, _a = self.go((self.DUCT, self.PIPE), (three, three), qty="4", say=())
         (why,) = [ln.reason for ln in tk.refused if ln.tag == "WH-1"]
         self.assertIn("M-105.00 shows the same ones as M-100.00", why)
@@ -693,7 +694,7 @@ class WhatAnAnswerDoes(unittest.TestCase):
         self.assertFalse(any("WH-1" in n.what and n.kind == "gap" for n in p.not_checked), p.not_checked)
         flags = [l for l in tk.refused if l.tag == "WH-1"]
         self.assertEqual([(l.counted, l.reason) for l in flags],
-                         [(True, "WH-1: a person counted 5 on the plans, but the schedule says 7. Ask the engineer which one is right")])
+                         [(True, "WH-1: a person counted 5 on the plans, but the schedule says 7. Check with the engineer")])
         self.assertTrue(any("the schedule says 7" in x["what"] for x in PL.summary(p)["to_check"]), PL.summary(p)["to_check"])
 
     def test_a_no_with_places_moves_the_rings_and_only_a_yes_on_the_new_picture_counts(self):

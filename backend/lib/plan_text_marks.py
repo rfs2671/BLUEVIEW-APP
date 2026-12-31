@@ -311,22 +311,53 @@ def _paragraph(i: int, rest: Sequence[Tuple[str, float, Box]], near: Callable[..
     return out
 
 
-#: how a note begins, and a block of them: said of the job, and no label on the plan
-_NOTE = re.compile(r"\s*(?:(?:[A-Z]+ ){0,2}NOTES?\b|\(?\d{1,2}[.)](?:\s|$))", re.I)
+#: how a line of the notes column begins ("3.", "3)", "B."), and what stands over such a column
+_ITEM = re.compile(r"\s*(\d{1,2}|[A-Z])[.)](?:\s|$)", re.I)
+_NOTES = re.compile(r"\s*(?:[A-Z&]+ ){0,3}NOTES?\s*:?\s*$", re.I)
+#: the lines of one item of the notes, and how far apart two items begin (in letter heights)
+ITEM_LINES, ITEM_REACH = 12, 20.0
 
 
-def in_a_note(i: int, rest: Sequence[Tuple[str, float, Box]], near: Callable[..., List[int]]) -> bool:
-    """The line is numbered or headed as a note, or stands in a block that is. A few lines at a leader, with neither, may be a unit's
-    own label ("AC-7 ON THE ROOF, / ON A CURB WITH / ISOLATORS")."""
-    if _NOTE.match(rest[i][0]):
-        return True
-    if not _in_paragraph(i, rest, near):
+def in_the_notes(i: int, rest: Sequence[Tuple[str, float, Box]], near: Callable[..., List[int]]) -> bool:
+    """The line lies in the notes column itself: it is an item of it, or goes on under one. A column is two items or more, numbered one
+    after the other from one left edge, or lines under the head NOTES. A number or a bracket right before a tag is no proof of one ("(2)
+    AC-7", "1. AC-7"), and neither is a note that stands beside the line."""
+    h = rest[i][1]
+
+    def number(k: int) -> Optional[Tuple[str, int]]:
+        """the item's number, on this line or in a column of its own beside it, and the line that has it"""
+        o = rest[k][2]
+        for j in [k, *near(o, 6 * h)]:
+            m, q = _ITEM.match(rest[j][0]), rest[j][2]
+            if m and (j == k or not rest[j][0][m.end():].strip() and abs(q[1] - o[1]) + abs(q[3] - o[3]) <= h and 0 <= o[0] - q[0] <= 6 * h):
+                return m.group(1).upper(), j
+        return None
+
+    def over(k: int) -> Optional[int]:
+        o = rest[k][2]
+        got = [j for j in near(o, 6 * h) if j != k and -0.5 * h <= o[1] - rest[j][2][3] <= 1.5 * h and -6 * h <= rest[j][2][0] - o[0] <= h
+               and max(rest[j][1], h) <= 1.3 * min(rest[j][1], h)]
+        return max(got, key=lambda j: (rest[j][2][3], -abs(rest[j][2][0] - o[0])), default=None)
+    at: Optional[int] = i
+    for _ in range(ITEM_LINES):
+        if at is None:
+            return False
+        if at != i and _NOTES.match(rest[at][0]):
+            return True
+        got = number(at)
+        if got:
+            break
+        at = over(at)
+    else:
         return False
-    block = _paragraph(i, rest, near)
-    h, top = rest[i][1], min(rest[k][2][1] for k in block)
-    return any(_NOTE.match(rest[k][0]) for k in block) or any(
-        _NOTE.match(rest[j][0]) and rest[j][2][0] <= o[0] + h and (rest[j][2][3] <= top + h or abs(rest[j][2][1] - o[1]) <= h)
-        for k in block for o in [rest[k][2]] for j in near(o, 4 * h) if j not in block)
+    said, line = got
+    o = rest[line][2]
+    beside = {str(int(said) + d) for d in (-1, 1)} if said.isdigit() else {chr(ord(said) + d) for d in (-1, 1)}
+    for j in near(o, ITEM_REACH * h):
+        q, m = rest[j][2], _ITEM.match(rest[j][0])
+        if j != line and abs(q[0] - o[0]) <= h and (m and m.group(1).upper() in beside or _NOTES.match(rest[j][0]) and 0 <= o[1] - q[3] <= 4 * h):
+            return True
+    return False
 
 
 def _whole(i: int, rest: Sequence[Tuple[str, float, Box]], near: Callable[..., List[int]]) -> str:
@@ -509,9 +540,13 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
     words = list(getattr(page, "directed_word_boxes", None) or [])
     no_ink = getattr(page, "no_ink", False)     # a sheet's stored print (lib.plan_printed_count), which asks for the picture's own reads instead
     if not words:
-        return {"blind": "the sheet has no text", "printed": {}, "bad": {}}
+        return {"blind": "the sheet has no text", "printed": {}, "bad": {}, "whys": {}}
     bad: Dict[str, str] = {}
-    fail = lambda t, why: bad.setdefault(plain_tag(t), why)  # noqa: E731
+    whys: Dict[str, set] = {}
+
+    def fail(t: Any, why: str) -> None:
+        bad.setdefault(plain_tag(t), why)
+        whys.setdefault(plain_tag(t), set()).add(why)
     marks = [(t, r[3]) for r in reads for t in [str(r[0]).upper()] if _tags_in(t)]
     good, real = printed(page, right_edge), _real(known, page)
     at = {b for _t, b in good}
@@ -592,7 +627,29 @@ def census(reads: Sequence[Any], page: Any, right_edge: float, known: Iterable[s
         if not blind:
             note = _once(page, ("note", right_edge), lambda: TW.note_against(rest, tags))
             blind = f"a note on the sheet says of its equipment: {note[:80]}" if note else ""
-    return {"blind": blind, "printed": on, "bad": bad}
+    return {"blind": blind, "printed": on, "bad": bad, "whys": whys}
+
+
+#: what census() says of a mark because of other print of it, and not of its tags on the plan
+ELSEWHERE = frozenset(("it is printed in a note, a list or the title block", "it is printed in pieces"))
+
+
+def each_printed(rows: Iterable[Dict[str, Any]], sheets: Dict[Any, Any]) -> None:
+    """payload["each_printed"] = True on every located row of a mark whose every place has its own tag printed, on sheets that prove
+    tags, whatever else is printed of the mark: there are at least so many."""
+    of: Dict[Tuple[str, str], Dict[Any, List[Dict[str, Any]]]] = {}
+    for r in rows:
+        if r.get("label"):
+            of.setdefault((str((r.get("payload") or {}).get("family")), str(r["label"])), {}).setdefault(r.get("page_id"), []).append(r)
+    for (_family, tag), by in of.items():
+        k, sure = plain_tag(tag), True
+        for p, rs in by.items():
+            c, left = getattr(sheets.get(p), "census", None) or {"blind": "not read"}, [r.get("bbox") for r in rs]
+            for b in c.get("printed", {}).get(k, ()):
+                left = left[:(i := next((i for i, o in enumerate(left) if o and _over(b, o)), len(left)))] + left[i + 1:]
+            sure = sure and not c["blind"] and not left and c["whys"].get(k, set()) <= ELSEWHERE
+        for r in (r for rs in by.values() for r in rs) if sure else ():
+            r["payload"]["each_printed"] = True
 
 
 def _same_box(a: Box, b: Box) -> bool:

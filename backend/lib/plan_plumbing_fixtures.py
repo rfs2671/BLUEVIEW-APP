@@ -1055,6 +1055,13 @@ def _ask(lc, levels: Sequence[str], m: str) -> List[Dict[str, Any]]:
     return list(got.values())
 
 
+def as_said_now(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored row in today's words: "the plans show N" was said of what the app had counted, which is not the same where it missed a tag."""
+    old = str(row.get("refused") or "")
+    new = re.sub(r"\bthe plans show (\d+ \S+ tags?) in all, but\b", r"\1 counted on the plans in all, but", re.sub(r"\band the plans show (\d+): which of them\b", r"and \1 are counted on the plans: which of them", old))
+    return row if new == old else {**row, "refused": new}
+
+
 def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> List[Dict[str, Any]]:
     """The rows of one fixture mark: one per level it is printed on, or one refusal for the mark."""
     room = (FIXTURES.get(m) or {}).get("rooms", "")
@@ -1080,7 +1087,7 @@ def _mark_rows(base, m, lc, labels, risers, untold, all_d, read, missing=()) -> 
             f"{_mark_said(m)}: the plans draw {floors_words(bad)} more than once and do not show the {m} tags at the same places, "
             "so whether they are the same ones is not said and no count is given")
     elif rs and (len(set(rs.values())) > 1 or set(rs.values()) != {plan_total}):
-        conflict_why = (f"{_mark_said(m)}: the plans show {_n(plan_total, m + ' tag')} in all, but {_riser_words(rs)}: "
+        conflict_why = (f"{_mark_said(m)}: {_n(plan_total, m + ' tag')} counted on the plans in all, but {_riser_words(rs)}: "
                         "they disagree, so no count is given")
     places_all = _places_of([d for lv in levels for d in lc[lv][m]["drawings"] if d["marks"].get(m)])
     if conflict_why:
@@ -1290,7 +1297,7 @@ def _heater_rows(base, sched, sched_page, all_d, read, missing=()) -> List[Dict[
         if said:
             rows.append(dict(base, scope="building", status="refused", mark=tag, item=item, level=None, places=places, check="",
                              refused=f"{tag}: the {table} has {len(said)} lines marked {tag} "
-                                     f"({' and '.join('no readable quantity' if q is None else str(q) for q in said)}), and the plans show {total}: "
+                                     f"({' and '.join('no readable quantity' if q is None else str(q) for q in said)}), and {total} are counted on the plans: "
                                      "which of them the tag means is not said, so no count is given"))
             continue
         if qty is None and not levels:

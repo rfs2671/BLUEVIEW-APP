@@ -44,7 +44,7 @@ def floor_title(title: Any) -> List[str]:
 #: a sheet, or a part of one, that lists things, explains signs or shows how something is made: a tag there is no more units
 _LISTS = frozenset("""SCHEDULE SCHEDULES LEGEND LEGENDS SYMBOL SYMBOLS ABBREVIATION ABBREVIATIONS""".split())
 _NO_PLAN = _LISTS | frozenset("""RISER RISERS DIAGRAM DIAGRAMS SCHEMATIC SCHEMATICS DETAIL DETAILS NOTE NOTES SPECIFICATION SPECIFICATIONS INDEX
-COVER TITLE""".split())
+COVER TITLE ELEVATION ELEVATIONS""".split())
 #: ... and what else such a title may say. A word that is not here may name a part of the building ("MECHANICAL ROOM", "PART B")
 _BESIDE = frozenset("""MECHANICAL MECH HVAC PLUMBING SPRINKLER STANDPIPE ELECTRICAL FIRE ALARM PROTECTION VENTILATION HEATING COOLING AND GENERAL
 STANDARD TYPICAL TYP DRAWING DRAWINGS SHEET SHEETS LIST LISTS NO NUMBER OF CONT CONTINUED EQUIPMENT DUCT DUCTS DUCTWORK PIPE PIPES PIPING DOMESTIC
@@ -52,6 +52,8 @@ WATER SANITARY STORM GAS REFRIGERANT CONDENSATE CONTROL CONTROLS WIRING AIR SYST
 HEATERS PUMP PUMPS PTAC FIXTURE FIXTURES INSTALLATION HANGER HANGERS SUPPORT SUPPORTS SEISMIC ENERGY SPLIT GRILLE GRILLES REGISTER REGISTERS
 DIFFUSER DIFFUSERS LOUVER LOUVERS TAG TAGS THE FOR VRF VRV VAV RTU ERV DOAS AHU""".split())
 _TAKEN_OUT = frozenset("DEMOLITION DEMO REMOVAL REMOVALS".split())
+#: ... beside which these leave it a plan like any other: the sheet shows new work too, or may
+_WORK = frozenset("""HVAC MECHANICAL MECH PLUMBING DUCT DUCTS DUCTWORK PIPING VENTILATION HEATING COOLING EQUIPMENT PROPOSED NEW""".split())
 
 
 def _all_known(title: Any, kind: frozenset, beside: Iterable[str] = ()) -> bool:
@@ -62,11 +64,30 @@ def _all_known(title: Any, kind: frozenset, beside: Iterable[str] = ()) -> bool:
 
 def no_plan(title: Any) -> bool:
     """The sheet's title says that it is no plan: schedules, riser diagrams, details, a legend, notes, a list of drawings, or a floor as
-    it is before things are taken out. Every word of it is known, so a title with any other word may be a plan's."""
+    it is before things are taken out and nothing else. Every word of it is known, so a title with any other word may be a plan's."""
     ws = set(re.findall(r"[A-Z]+", str(title or "").upper()))
     if ws & _TAKEN_OUT:
-        return not ws & {"NEW", "PROPOSED"} and _all_known(re.sub(r"\b\d{1,2}(?:ST|ND|RD|TH)\b", " ", str(title).upper()), _TAKEN_OUT, _TITLE_WORDS)
+        return not ws & _WORK and _all_known(re.sub(r"\b\d{1,2}(?:ST|ND|RD|TH)\b", " ", str(title).upper()), _TAKEN_OUT, _TITLE_WORDS)
     return _all_known(title, _NO_PLAN)
+
+
+def lists_only(title: Any) -> bool:
+    """The sheet is the schedules themselves, a legend or the list of drawings, and nothing else: no tag on it is a unit"""
+    return _all_known(title, _LISTS | {"INDEX"})
+
+
+def kind_of_sheet(title: Any) -> str:
+    """what a sheet that is no plan (no_plan) is called"""
+    ws = set(re.findall(r"[A-Z]+", str(title or "").upper()))
+    return next((said for of, said in ((_TAKEN_OUT, "a demolition plan"), ({"RISER", "RISERS"}, "a riser diagram"), ({"DIAGRAM", "DIAGRAMS", "SCHEMATIC", "SCHEMATICS"}, "a diagram"),
+                                       ({"DETAIL", "DETAILS"}, "a sheet of details"), ({"ELEVATION", "ELEVATIONS"}, "an elevation"), ({"NOTE", "NOTES", "SPECIFICATION", "SPECIFICATIONS"}, "a sheet of notes"),
+                                       ({"COVER", "TITLE"}, "the cover sheet")) if ws & set(of)), "a sheet of schedules")
+
+
+def drawn_again(title: Any) -> str:
+    """What a sheet is called that shows the units of the plans once more: a riser diagram, a diagram, details or an elevation, by a title
+    that has nothing else to be a plan of (no_plan); "" for any other sheet"""
+    return {"a riser diagram": "riser diagram", "a diagram": "diagram", "a sheet of details": "detail sheet", "an elevation": "elevation"}.get(kind_of_sheet(title), "") if no_plan(title) else ""
 
 
 def list_head(line: Any, tags: Iterable[str] = ()) -> bool:
@@ -202,7 +223,12 @@ class Near:
 
 
 def lines(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box]]:
-    """[(text, letter height, box)] of the sheet's words ((text, x0, top, x1, bottom, direction)), each way they are written:
+    """[(text, letter height, box)] of the sheet's words, as rows_of() puts them together"""
+    return [r[:3] for r in rows_of(words)]
+
+
+def rows_of(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box, List[Tuple[str, Box]]]]:
+    """[(text, letter height, box, its words)] of the sheet's words ((text, x0, top, x1, bottom, direction)), each way they are written:
     a word is on another's line when it is lettered at its size, stands level with it and no further than a space or two off."""
     turn = {"btt": lambda b: (-b[3], b[0], -b[1], b[2]), "ttb": lambda b: (b[1], -b[2], b[3], -b[0])}
     by: dict = {}
@@ -210,7 +236,7 @@ def lines(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box]]:
         b = tuple(float(v) for v in w[1:5])
         d = str(w[5]) if len(w) > 5 else "ltr"
         by.setdefault(d, []).append((turn[d](b) if d in turn else b, str(w[0]), b))
-    out: List[Tuple[str, float, Box]] = []
+    out: List[Tuple[str, float, Box, List[Tuple[str, Box]]]] = []
     for ws in by.values():
         rows: List[List[Any]] = []
         level: Dict[int, List[int]] = {}                    # the rows by where the top of their last word is
@@ -221,12 +247,13 @@ def lines(words: Iterable[Sequence[Any]]) -> List[Tuple[str, float, Box]]:
                       and abs(v[1] - r[2][1]) + abs(v[3] - r[2][3]) <= 0.6 * h), None)
             level.setdefault(int(v[1] // 4), []).append(len(rows) if i is None else i)
             if i is None:
-                rows.append([t, h, v, b])
+                rows.append([t, h, v, b, [(t, b)]])
             else:
                 r = rows[i]
                 r[0], r[2] = f"{r[0]} {t}", v
+                r[4].append((t, b))
                 r[3] = (min(r[3][0], b[0]), min(r[3][1], b[1]), max(r[3][2], b[2]), max(r[3][3], b[3]))
-        out += [(r[0], r[1], r[3]) for r in rows]
+        out += [(r[0], r[1], r[3], r[4]) for r in rows]
     return out
 
 

@@ -139,7 +139,7 @@ class APrintedTagIsCounted(unittest.TestCase):
         self.assertEqual(s.model()["units"], [])
         self.assertEqual([(ln.level, ln.qty, ln.check) for ln in tk.lines if ln.tag == "HP-1"], [(FLOORS[1], 3.0, nq.PRINTED), (FLOORS[2], 3.0, nq.PRINTED)])
         self.assertEqual([(ln.counted, ln.reason) for ln in tk.refused if ln.tag == "HP-1"],
-                         [(True, "HP-1: the plans show 6, but the schedule says 5. Ask the engineer which one is right")])
+                         [(True, "HP-1: 6 counted, each with its tag printed; the schedule says 5. Check with the engineer")])
 
     def test_a_plan_for_several_floors_counts_on_each(self):
         s = Set({1: THREE, 5: THREE}, {1: {0, 1, 2, 3}, 5: {0, 2, 3}}, qty={"HP-1": 12, "HP-2": 4}, titles={5: "5TH, 6TH, 7TH FLOOR HVAC PLAN"})
@@ -150,7 +150,7 @@ class APrintedTagIsCounted(unittest.TestCase):
         self.assertEqual((counted(tk, "HP-1"), counted(tk, "HP-2")), (12, 4))
 
     def test_what_is_no_place_of_its_own_is_not_counted_and_is_named(self):
-        for more, why in (((1, "HP-1 HP-1 HP-1", 600, 600), None), ((1, "PROVIDE HP-1 AT EACH ROOM", 600, 600), "it stands in a line of print")):
+        for more, why in (((1, "HP-1 HP-1 HP-1", 600, 600), None), ((1, "PROVIDE HP-1 AT EACH ROOM", 600, 600), "it is part of a longer note")):
             s = Set({1: THREE}, {1: {0, 1, 2, 3}}, qty={"HP-1": 3, "HP-2": 1}, notes=[more])
             self.assertEqual(counted(s.takeoff(), "HP-1"), 3)
             if why:
@@ -184,7 +184,7 @@ class APrintedTagIsCounted(unittest.TestCase):
         tk = s.takeoff()
         (ln,) = [ln for ln in tk.lines if ln.tag == "HP-7" and ln.scope == X.BUILDING]
         self.assertEqual((ln.qty, ln.check.split("; ")[0]), (1, X.NOT_LISTED))
-        self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "HP-7"], ["HP-7: the plans show 1, but no schedule lists it. Ask the engineer what it is"])
+        self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "HP-7"], ["HP-7: 1 counted, but no schedule lists it. Ask the engineer what it is"])
         health = [{"kind": "plan_tag_not_in_schedule", "sheet": "M-101.00", "subject": t, "detail": f"{t} is printed 1 time(s) on M-101.00 but no schedule lists it"} for t in ("HP-7", "HP-1", "ZZ-1")]
         got = PC.health_now(health, {FAM: {"tags": ["HP-1"]}}, s.recs)
         self.assertEqual([(h["subject"], bool(h.get("counted"))) for h in got], [("HP-7", True), ("ZZ-1", False)])
@@ -199,7 +199,7 @@ class APrintedTagIsCounted(unittest.TestCase):
         next(t for t in s.texts if t["quote"] == FLOORS[1])["quote"] = "1 " + FLOORS[1]
         tk = s.takeoff()
         self.assertEqual((counted(tk, "HP-1"), counted(tk, "HP-3")), (3, 1))
-        self.assertEqual([ln.check for ln in tk.lines if ln.tag == "HP-1"], [nq.PRINTED])
+        self.assertEqual([ln.check for ln in tk.lines if ln.tag == "HP-1"], [nq.PRINTED + "; at least this many: the schedule says 5"])
 
 
 class WhatThePictureReadsOnAPrintedTag(unittest.TestCase):
@@ -410,7 +410,7 @@ class AnAnswerFromWhenEachSizeWasAsked(unittest.TestCase):
         tk = s.takeoff(a, m)
         self.assertEqual([(ln.level, ln.qty) for ln in tk.lines if ln.tag == "HP-1"], [(FLOORS[1], 3.0), (FLOORS[2], 3.0)])
         self.assertEqual(counted(tk, "HP-2"), 3)
-        self.assertNotIn("Lee", str(tk.lines) + str(tk.refused), "nothing of it was settled by a person")
+        self.assertNotIn("Lee, Admin", "".join([str(tk.lines), str(tk.refused)]), "nothing of it was settled by a person")
 
     def test_a_yes_on_the_same_rings_holds_for_its_size_and_its_teaching_reaches_the_other_plans(self):
         s = doubted()

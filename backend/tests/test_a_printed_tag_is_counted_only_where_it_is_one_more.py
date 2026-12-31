@@ -63,21 +63,23 @@ class TheSheetsOfTheTradeThatCountsIt(unittest.TestCase):
             n, least, said = building(tk, "HP-1")
             self.assertEqual((n, least), (6, True))
             self.assertIn("at least this many: sheet A-103.00 prints 2 more HP-1 tags for the 3rd floor, and no sheet that HP-1 is counted on shows that floor", said)
-            self.assertNotIn("A-103", building(tk, "HP-2")[2], "it prints no HP-2")
+            self.assertNotIn("A-103", "".join(building(tk, "HP-2")[2]), "it prints no HP-2")
             (one,) = CC.at_least(s.recs, "HP-1")
             self.assertIn("at least 6: sheet A-103.00 prints 2 more HP-1 tags for the 3rd floor", one["payload"]["says"][0])
-        _s, tk = self.both({"HP-1": 9, "HP-2": 2}, "A-103.00", "3RD FLOOR PLAN")
-        self.assertIsNone(building(tk, "HP-1"))
-        self.assertIn("we found 6 on the plans but the schedule says 9, so no number is given. Sheet A-103.00 prints 2 more HP-1 tags", str(tk.refused))
+        # (fewer than the schedule's, each printed: "at least" since the rule of 2026-12-30, and no question a tap on these plans cannot settle)
+        s, tk = self.both({"HP-1": 9, "HP-2": 2}, "A-103.00", "3RD FLOOR PLAN")
+        self.assertEqual([(ln.qty, ln.minimum) for ln in tk.lines if ln.tag == "HP-1"], [(3, True)] * 2)
+        self.assertIn("HP-1: 6 counted; the schedule says 9. The app may have missed 3. Look for them on the plans. Sheet A-103.00 prints 2 more HP-1 tags for the 3rd floor", str(tk.refused))
+        self.assertEqual(s.model()["units"], [])
 
     def test_a_person_who_confirms_the_plans_there_are_does_not_make_the_missing_floor_go_away(self):
-        s, _tk = self.both({"HP-1": 9, "HP-2": 2}, "A-103.00", "3RD FLOOR PLAN")
+        s, _tk = self.both({"HP-1": 5, "HP-2": 2}, "A-103.00", "3RD FLOOR PLAN")
         m, a = s.model(), {}
         (u,) = m["units"]
         while nq.state(u, a)[0] != "yes":
             a = say(u, a, "yes")
         (said,) = [r for r in flags(s.takeoff(a, m), "HP-1")]
-        self.assertIn("a person counted 6 on the plans, but the schedule says 9. Sheet A-103.00 prints 2 more HP-1 tags for the 3rd floor", said)
+        self.assertIn("a person counted 6 on the plans, but the schedule says 5. Sheet A-103.00 prints 2 more HP-1 tags for the 3rd floor", said)
 
     def test_a_demolition_plan_says_nothing_of_a_floor(self):
         _s, tk = self.both({"HP-1": 6, "HP-2": 2}, "A-003.00", "3RD FLOOR DEMOLITION PLAN")
@@ -95,7 +97,12 @@ class TheSheetsOfTheTradeThatCountsIt(unittest.TestCase):
         s = Set({1: THREE}, {1: {0, 1, 2, 3}}, tags=("HP-1", "HP-2"), titles={1: "1ST FLOOR DUCT PLAN"})
         more_sheet(s, "pg9", "M-201.00", "1ST FLOOR PIPING PLAN", THREE)
         self.assertEqual(building(s.takeoff(), "HP-1")[0], 3)
-        self.assertNotIn("M-201", building(s.takeoff(), "HP-1")[2])
+        # (named where the schedule has no number, since the one list of 2026-12-30, and silent beside the schedule's own number)
+        self.assertIn("sheet M-201.00 prints 3 more HP-1 tags, not counted (sheet M-101.00 shows the same ones)", building(s.takeoff(), "HP-1")[2])
+        s = Set({1: THREE}, {1: {0, 1, 2, 3}}, tags=("HP-1", "HP-2"), titles={1: "1ST FLOOR DUCT PLAN"}, qty={"HP-1": 3, "HP-2": 1})
+        more_sheet(s, "pg9", "M-201.00", "1ST FLOOR PIPING PLAN", THREE)
+        tk = s.takeoff()
+        self.assertEqual((building(tk, "HP-1")[:2], tk.refused), ((3, False), []))
 
     def test_a_plan_of_the_trade_for_a_floor_that_has_none_is_counted(self):
         _s, tk = self.both({"HP-1": 8, "HP-2": 2}, "M-103.00", "3RD FLOOR HVAC PLAN")
@@ -132,11 +139,14 @@ class ATagThatIsNoMoreUnits(unittest.TestCase):
             self.assertEqual(len([x for x in s.left if x["mark"] == "HP-1"]), 1, name)
             self.assertEqual(building(on_sheet(*near, qty={"HP-1": 4, "HP-2": 2}).takeoff(), "HP-1")[:2], (4, False), name)
 
-    def test_one_that_is_known_to_be_none_is_no_reason_and_one_nobody_can_tell_is_said(self):
+    def test_one_that_is_known_to_be_none_is_silent_beside_the_schedules_number_only(self):
+        """(where the schedule gives no number every one is named but a legend's: the one list, 2026-12-30; they were silent before)"""
         for name, near in {**KNOWN, **UNSURE}.items():
             n, least, said = building(on_sheet(*near).takeoff(), "HP-1")
             self.assertEqual((n, least), (4, True), name)
-            self.assertEqual("sheet M-101.00 prints 1 more HP-1 tag, not counted" in said, name in UNSURE, (name, said))
+            self.assertEqual("sheet M-101.00 prints 1 more HP-1 tag, not counted" in said, name != "legend", (name, said))
+            tk = on_sheet(*near, qty={"HP-1": 4, "HP-2": 2}).takeoff()
+            self.assertEqual("1 more HP-1 tag" in str(tk.refused), name in UNSURE, name)
 
     def test_a_word_beside_another_tag_and_a_detail_far_off_say_nothing_of_this_one(self):
         s = on_sheet(("EXISTING", [1228, 330, 1268, 337]), ("HP-2", box(1200, 330)))
@@ -238,7 +248,7 @@ class APersonsWordIsNeverLost(unittest.TestCase):
         a = old_answer(s, 1, added=[(400 + 30, 112)])
         tk = s.takeoff(a)
         self.assertEqual([ln.qty for ln in tk.lines if ln.tag == "HP-1"], [3.0])
-        self.assertNotIn("Lee", str(tk.lines) + str(tk.refused))
+        self.assertNotIn("Lee, Admin", "".join([str(tk.lines), str(tk.refused)]))
         self.assertEqual(s.model()["units"], [])
 
     def test_a_place_is_shown_under_the_name_of_who_showed_it(self):
@@ -246,12 +256,12 @@ class APersonsWordIsNeverLost(unittest.TestCase):
         m = s.model()
         tk = s.takeoff({**old_answer(s, 1, added=[(900, 300)]), **old_answer(s, 1, mark="HP-2", name="Max")}, m)
         (ln,) = [ln for ln in tk.lines if ln.tag == "HP, size not read"]
-        self.assertIn("Lee", ln.check)
-        self.assertNotIn("Max", ln.check)
+        self.assertIn("Lee, Admin", ln.check)
+        self.assertNotIn("Max, Admin", "".join(ln.check))
         (u,) = m["units"]
         a = say(u, say(u, {}, "no", [(900, 300)], name="Lee"), "yes", name="Max")
         (ln,) = [ln for ln in s.takeoff(a, m).lines if ln.tag == "HP, size not read"]
-        self.assertIn("Lee", ln.check)
+        self.assertIn("Lee, Admin", ln.check)
 
     def test_a_number_that_becomes_the_schedules_is_no_contradiction(self):
         s = Set({1: THREE + [("HP-2", 700, 300)]}, {1: {0, 1, 2, 3, 4}}, tags=("HP-1", "HP-2"), qty={"HP-1": 99, "HP-2": 2}, notes=[(1, NOTE, 700, 600), (1, "PROVIDE HP-2 HERE", 700, 700)])
@@ -262,7 +272,7 @@ class APersonsWordIsNeverLost(unittest.TestCase):
         tk = s.takeoff(a, m)
         n, said = building(tk, "HP-2")[0], flags(tk, "HP-2")
         self.assertEqual((n, len(said)), (2, 1), said)                               # (the schedule agrees: only the tag in the line is named)
-        self.assertIn("1 more HP-2 tag, not counted (it stands in a line of print)", said[0])
+        self.assertIn("1 more HP-2 tag, not counted (it is part of a longer note: \"PROVIDE HP-2 HERE\")", said[0])
         s2 = Set({1: THREE}, {1: {0, 1, 2, 3}}, tags=("HP-1", "HP-2"), qty={"HP-1": 99, "HP-2": 1}, notes=[(1, NOTE, 700, 600), (1, "PROVIDE HP-2 HERE", 700, 700)])
         m = s2.model()
         for k in m["kin"]:
@@ -457,7 +467,7 @@ class AnySheet(unittest.TestCase):
             if true["HP-1"] and lost:
                 got = building(tk, "HP-1")
                 self.assertTrue(got[1] if got else True, n)
-                self.assertIn("A-107.00 prints 1 more HP-1 tag", str([ln for ln in [*tk.lines, *tk.refused] if ln.tag == "HP-1"]), n)
+                self.assertRegex(str([ln for ln in [*tk.lines, *tk.refused] if ln.tag == "HP-1"]), r"A-107\.00 prints 1 more HP-1 tag|1 on A-107\.00 \(the 7th floor, which no sheet", n)
 
     def test_what_older_answers_say_is_kept_or_listed_and_the_printed_count_stands(self):
         rnd = random.Random(77)

@@ -72299,9 +72299,9 @@ async def _light_fixture_evidence(project_id: str) -> List[dict]:
 async def _plumbing_evidence(project_id: str) -> List[dict]:
     """Every stored plumbing count of the project (lib.plan_plumbing_fixtures, its own
     collection): fixtures per floor, water heaters, roof drains, and what the pass refused."""
-    from lib.plan_plumbing_fixtures import COLLECTION
-    return await db[COLLECTION].find({"project_id": str(project_id)},
-                                     {"_id": 0, "created_at": 0}).to_list(5000)
+    from lib.plan_plumbing_fixtures import COLLECTION, as_said_now
+    return [as_said_now(r) for r in await db[COLLECTION].find({"project_id": str(project_id)},
+                                                              {"_id": 0, "created_at": 0}).to_list(5000)]
 
 
 def _finding_kinds(pd) -> tuple:
@@ -77986,13 +77986,13 @@ async def _glyph_evidence(project_id: str, subject: str, *, everything: bool = F
     # two sets (2026-12-30). What a schedule's filter would have brought is picked out below (plan_search.glyphs_of).
     await _let_people_go_first()
     glyphs, n_glyphs = await asyncio.gather(
-        db[PLAN_RECORDS].find(plan_search.glyph_filter(pid), {"_id": 0, "embedding": 0}).to_list(GLYPH_EVIDENCE_MAX),
-        db[PLAN_RECORDS].count_documents(plan_search.glyph_filter(pid)))
+        db[PLAN_RECORDS].find(plan_search.glyph_filter(pid, page_ids), {"_id": 0, "embedding": 0}).to_list(GLYPH_EVIDENCE_MAX),
+        db[PLAN_RECORDS].count_documents(plan_search.glyph_filter(pid, page_ids)))
     # A CENSUS PER DRAWING TRACK (ruling 2026-10-24): each track's rows are
     # checked against the database on their own. Rows written before
     # EMIT_VERSION 7 carry no track: one census over all of them, as before.
     tracks = sorted({(r.get("payload") or {}).get("track") for r in glyphs} - {None}) or [None]
-    glyphs, not_fetched = plan_search.glyphs_on(glyphs, page_ids), abs(n_glyphs - len(glyphs))
+    not_fetched = abs(n_glyphs - len(glyphs))
     # WHAT EACH TRACK READS (item 18, 2026-10-28): a track whose pass does
     # not read a sheet does not veto that sheet's family total (SAF-1 on
     # M-106.00, read by the filed track alone). Unread here, no census says
@@ -78142,7 +78142,7 @@ async def _pages_added_since_the_pass(pid: str, tracks: List[Tuple[str, List[dic
     return out
 
 
-#: Located symbols fetched of a job, in one trip (_glyph_evidence). NOT a
+#: Located symbols fetched of a job's sheets in use, in one trip (_glyph_evidence). NOT a
 #: silent cap: a job with more reads short against its census and binds nothing.
 GLYPH_EVIDENCE_MAX = 50000
 
