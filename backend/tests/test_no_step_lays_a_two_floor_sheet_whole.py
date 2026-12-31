@@ -69,6 +69,25 @@ def test_a_sheet_titled_for_one_floor_that_draws_two_is_not_laid_either(monkeypa
     assert rows and not any(r.get("footprint_arch") or r.get("segments") for r in rows) and any(WHY in str(r.get("placement_refused")) for r in rows)
 
 
+def test_the_clash_list_says_the_true_reason_at_the_sheet_the_floor_and_the_open_rooms(monkeypatch):
+    from types import SimpleNamespace as NS
+    from lib import plan_clash_floors as CF, plan_clash_pages as CP, plan_clash_rooms as CR
+    said = f"sheet P-202 {WHY}"
+    assert CP.plain_reason(f"sheet P-202.00 {WHY}") == CP.plain_reason(f"the stack has no footprint on an architectural plan: sheet P-202.00 {WHY}") == said
+    pages = {**N.ARCH, "P-202": N.plan(("3", ONE, None), ("2", TWO, None))}
+    row = {"record_type": "stack", "track": "filed", "plumbing_page_id": "P-202", "plumbing_sheet": "P-202.00", "stack_at": [300.0, 150.0], "placement_refused": f"sheet P-202.00 {WHY}",
+           "drawn_apart": {"sheet": "P-202.00", "why": WHY, "floors": ["2", "3"]}, "a_sheet": page_of("A-102", "SECOND FLOOR PLAN")}
+    # its scale is that of the architect's plan it is laid on, and it is laid on none: "the scale could not be read" is not the reason
+    ctx = NS(pages=[page_of("P-202", N.BOTH)], open_page=lambda p: pages[p["page_id"]], scales={}, page_scale={}, facts={}, gated={}, plumbing=[])
+    monkeypatch.setattr("lib.plan_structural_concrete.sheet_pt_per_in", lambda pg: None)
+    monkeypatch.setattr(CR, "scale_from_doors", lambda d: None)
+    assert CR.read_sheet(page_of("P-202", N.BOTH), [row], ctx)["why"] == said
+    assert CR.read_sheet(page_of("P-202", N.BOTH), [{k: v for k, v in row.items() if k not in ("drawn_apart", "placement_refused")}], ctx)["why"] == CR.NO_SCALE
+    floors = CF.floor_statuses(structure=[], plumbing=[row], sleeves=[], sleeve_sheets=[], pages=[page_of("A-102", "SECOND FLOOR PLAN"), page_of("P-202", N.BOTH)], coverage=[], not_checked=[], reads=[], pair_refusals=[])
+    two = next(f for f in floors if f["floor"] == "2")
+    assert said in two["reasons"] and not any("lined up" in w for w in two["reasons"])
+
+
 # ── the takeoff's riser list ────────────────────────────────────────────────
 
 def on_two_floors(tag, note, xs=(100.0,), floors=(2, 3)):

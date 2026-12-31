@@ -282,10 +282,19 @@ def of_sheet(sheet: Any, why: str) -> str:
     return f"sheet {sheet} {why}"
 
 
+_OF_A_SHEET = re.compile(r"\bsheet (\S+) ((?:draws the plans of|may draw the plans of) .*)$", re.S)
+
+
+def told(why: Any) -> Optional[str]:
+    """What a refusal says of a sheet that draws, or may draw, several plans, with the sheet's number as it is spoken; None of any other refusal."""
+    m = _OF_A_SHEET.search(str(why or ""))
+    return f"sheet {re.sub(r'[.]00$', '', m.group(1))} {m.group(2)}" if m else None
+
+
 def after_its_name(sheet: Any, why: Any) -> str:
     """The same reason behind the name of its own sheet: "P-200.00 was not used: it draws the plans of two floors"."""
     lead = f"sheet {sheet} "
     return "it " + str(why)[len(lead):] if str(why).startswith(lead) else str(why)
 
 
-__all__ = ["Piece", "pieces", "of_several_floors", "look", "named", "of_sheet", "after_its_name"]
+__all__ = ["Piece", "pieces", "of_several_floors", "look", "named", "of_sheet", "told", "after_its_name"]
