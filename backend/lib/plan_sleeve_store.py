@@ -684,7 +684,9 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
                         "can_place": bool(d["frame"].get("ppi") and d["frame"].get("a_page_id")), "drawn": bool(d["frame"].get("ppi") and _has_holes(d))} for d in docs],
             "electric": next(({"status": d["electric"]["status"], "head": AS.NOT_IN, "text": f"{AS.seen_words(d['electric']['status'], d['electric'])} The electrician must give the place and size of each."} for d in docs if d.get("electric")), None),
             "trades": [{"key": k, "one": t.one, "many": t.many} for k, t in AS.TRADES.items()],
-            "sheets_not_used": [DU.unused_said(u) for u in unnamed]}
+            "sheets_not_used": [DU.unused_said(u) for u in unnamed],
+            # a phone that still runs the screen of before knows the list by this name, and says itself that their titles name no floor
+            "sheets_without_a_floor": [f"{u['sheet']}, {u['title']}" if str(u["title"] or "").strip() else DU.unused_said(u) for u in unnamed]}
 
 
 def _has_holes(doc: dict) -> bool:
