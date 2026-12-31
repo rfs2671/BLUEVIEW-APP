@@ -208,12 +208,16 @@ class TwoPlansOfOneFloor(unittest.TestCase):
                          ("2ND FLOOR PLAN", "2ND-5TH FLOOR PLAN"), ("PROPOSED 1ST FLOOR PLAN", "EXISTING 1ST FLOOR PLAN"), ("1ST FLOOR DUCTWORK PLAN", "1ST FLOOR PIPING PLAN"),
                          ("1ST FLOOR MECHANICAL PLAN", "1ST FLOOR MECHANICAL PIPING PLAN"), ("1ST FLOOR SANITARY PLAN", "1ST FLOOR WATER AND GAS PLAN"),
                          ("1ST FLOOR MECHANICAL PLAN", "1ST FLOOR PLUMBING PLAN"), ("1ST FLOOR PLAN AREA B", "1ST FLOOR PLAN AREA C"),
+                         ("1ST FLOOR PLAN A", "1ST FLOOR PLAN B"), ("1ST FLOOR - PLAN A", "1ST FLOOR PLAN"), ("1ST FLOOR PLAN 1 OF 2", "1ST FLOOR PLAN 2 OF 2"),
+                         ("1ST FLOOR PLAN (1 OF 2)", "1ST FLOOR PLAN (2 OF 2)"), ("1ST FLOOR PLAN - LOT 12", "1ST FLOOR PLAN - LOT 13"),
+                         ("1ST FLOOR FIRE PROTECTION PLAN", "1ST FLOOR PLAN"), ("1ST FLOOR COLOR PLAN", "1ST FLOOR PLAN"), ("1ST FLOOR AMENITY PLAN", "1ST FLOOR PLAN"),
                          ("1ST FLOOR PLAN", "1ST FLOOR REFLECTED CEILING PLAN"), ("1ST FLOOR PLAN", "ENLARGED 1ST FLOOR PLAN")):
             self.assertEqual((self.asked(old, new), self.asked(new, old)), (0, 0), (old, new))
 
     def test_other_words_in_a_title_do_not_hide_that_it_is_the_same_plan(self):
         for old in ("PROPOSED 1ST FLOOR PLAN", "1ST FLOOR PLAN - REVISED", "1ST FLOOR PLAN REV. 2", "FLOOR PLAN - 1ST FLOOR", "1ST FLOOR CONSTRUCTION PLAN", "1ST FL. PLAN",
-                    "1ST FLOOR PLANS", "1ST FLOOR PLAN SCALE 1/4\"=1'-0\"", "1 ST FLOOR PLAN", "1ST FLOOR PLAN (ISSUED FOR PERMIT)", "1ST FLOOR ARCHITECTURAL PLAN"):
+                    "1ST FLOOR PLANS", "1ST FLOOR PLAN SCALE 1/4\"=1'-0\"", "1 ST FLOOR PLAN", "1ST FLOOR PLAN (ISSUED FOR PERMIT)", "1ST FLOOR ARCHITECTURAL PLAN",
+                    "1ST FLOOR PLAN SHEET 2 OF 9", "1ST FLOOR PLAN A-101", "1ST FLOOR PLAN 1/4\"=1'-0\"", "1ST FLOOR PLAN - 1ST ISSUE"):
             self.assertEqual((self.asked(old, "FIRST FLOOR PLAN"), self.asked("FIRST FLOOR PLAN", old)), (1, 1), old)
         for old, new in (("2ND THRU 5TH FLOOR PLAN", "2ND-5TH FLOOR PLAN"), ("2ND TO 5TH FLOOR PLAN", "TYPICAL FLOOR PLAN (2ND-5TH)"), ("CELLAR FLOOR PLAN", "CELLAR PLAN"),
                          ("BUILDING A 1ST FLOOR PLAN", "1ST FLOOR PLAN - BLDG. A REVISED"), ("1ST FLOOR PLAN 1/4", "1ST FLOOR PLAN 1/8")):

@@ -93734,10 +93734,20 @@ async def _apply_tag_answers(pid: str, page_ids: List[str], records: List[dict])
         return sc.mark_open(records)
 
 
+async def _health_with_noes(pid: str, health: List[dict]) -> List[dict]:
+    """The set-health items, a mark no schedule lists with every "not a tag" said on a floor's picture: the question a person sees, the
+    answer to it and the count (_apply_tag_answers) read the same ones."""
+    from lib import plan_mark_questions as pmq
+    from lib import plan_sheet_check as sc
+    if not pmq.items_of(health):
+        return health
+    return pmq.no_at_a_place(health, sc.with_twins(await db[sc.COLLECTION].find({"project_id": str(pid)}).to_list(2000)))
+
+
 async def _width_answers(pid: str) -> Dict[str, dict]:
     """{question id: the stored answer} for the "about W" door questions (lib.plan_width_questions)."""
     from lib import plan_width_questions as wq
-    return {d["_id"]: d for d in await db[wq.COLLECTION].find({"project_id": str(pid)}).to_list(500)}
+    return {d["_id"]: d for d in await db[wq.COLLECTION].find({"project_id": str(pid)}).to_list(20000)}       # (no answer is ever left out)
 
 
 async def _size_answers(pid: str) -> Dict[str, dict]:
@@ -93762,9 +93772,8 @@ async def _apply_width_answers(pid: str, page_ids: List[str], records: List[dict
     out = await _apply_tag_answers(pid, page_ids, records)
     from lib import plan_width_questions as wq
     try:
-        if not wq.items_of(out):
-            return out
-        return wq.apply(str(pid), out, await _width_answers(pid))
+        answers = await _width_answers(pid)
+        return wq.apply(str(pid), out, answers) if answers or wq.items_of(out) else out
     except Exception as e:
         logger.warning("door width answers unreadable for %s: %r", pid, e)
         _could_not_read("door widths", e)
@@ -94620,8 +94629,7 @@ async def list_spot_questions(project_id: str, current_user=Depends(get_project_
     ranked = psq.rank(live, {**blockers, **finish["blocked"]}, batch=psq.BATCH_ASK_ONCE)
     checks, unbuilt = await _sheet_checks_now(pid, health_now)
     copies, of_every_set = set(await asyncio.to_thread(sc.twins, checks)), checks
-    from lib.plan_mark_questions import no_at_a_place
-    health_now = no_at_a_place(health_now, checks)
+    health_now = await _health_with_noes(pid, health_now)
     checks = [d for d in checks if str(d["_id"]) not in copies]
     held = {(d["track"], d["sheet_number"]) for d in checks if sc.open_places(d)}
     questions: List[dict] = psq.questions_for(ranked["ordered"], in_batch=ranked["batch"], hold=held)
@@ -94838,7 +94846,8 @@ async def _width_question_crop(pid: str, group_id: str) -> dict:
     """One of the doors an "about W" question is about, cut from its sheet."""
     from lib import plan_width_questions as wq
     from lib.plan_page import open_page
-    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid)), await _width_answers(pid)) if x["group_id"] == group_id), None)
+    items = wq.items_of(await _health_with_noes(pid, await _spot_health_docs(pid)))
+    q = next((x for x in wq.every(pid, items, await _width_answers(pid)) if x["group_id"] == group_id), None)
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     _items, page_of, files = await _spot_current_items(pid)
@@ -95555,9 +95564,8 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
     else since the screen was loaded. Kept with who, their role and the time; audit-logged."""
     from lib import plan_width_questions as wq
     from pymongo.errors import DuplicateKeyError
-    answers = await _width_answers(pid)
-    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid)), answers)
-              if x["group_id"] == group_id), None)
+    answers, items = await _width_answers(pid), wq.items_of(await _health_with_noes(pid, await _spot_health_docs(pid)))
+    q = next((x for x in wq.every(pid, items, answers) if x["group_id"] == group_id), None)
     if q is None:
         raise HTTPException(status_code=409, detail="that question is no longer open")
     if not body.shown or not body.verdict:
@@ -95573,10 +95581,17 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
     doc = {"project_id": pid, "answer": answer, "verdict": body.verdict, "shown": body.shown, "answered_by": who,
            "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
            "answered_by_role": str((current_user or {}).get("role") or ""),
-           "answered_at": datetime.now(timezone.utc).isoformat(),
-           **({"asked": q["asked"]} if q.get("asked") else {})}          # (what the person was shown: lib.plan_mark_questions)
-    before = answers.get(group_id)
-    if before is None:
+           "answered_at": datetime.now(timezone.utc).isoformat()}
+    before, seen = answers.get(group_id), None
+    if q.get("asked"):          # ONE ROW FOR EACH MARK the person was shown, added to what was said before (lib.plan_mark_questions.docs_of)
+        rows = wq.docs_of(pid, q, doc, answers)
+        for row in rows:
+            try:
+                await db[wq.COLLECTION].insert_one(dict(row))
+            except DuplicateKeyError:
+                raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+        seen = next((x["seen"] for x in wq.every(pid, items, {**answers, **{r["_id"]: r for r in rows}}) if x["group_id"] == group_id), "")
+    elif before is None:
         try:
             await db[wq.COLLECTION].insert_one(dict(doc, _id=group_id))
         except DuplicateKeyError:
@@ -95589,7 +95604,7 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
     await audit_log("plan_spot_answered", who, "plan_width_answer", group_id,
                     {"project_id": pid, "answer": answer, "doors": q["count"], "width": q["tag"], "track": q["track"]})
     return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": answer,
-            "seen": wq.stamp({group_id: doc}, group_id), "reset_completeness": False}
+            "seen": wq.stamp({group_id: doc}, group_id) if seen is None else seen, "reset_completeness": False}
 
 
 async def _size_write_answer(pid: str, group_id: str, spot_id: str, body: "SpotAnswer", current_user: dict) -> dict:

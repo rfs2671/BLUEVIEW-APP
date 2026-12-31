@@ -11,7 +11,7 @@ the other door and window questions of the set (lib.plan_sheet_check.within_cap)
 The question has the shape of the shared picture-question screen (lib.plan_spot_questions) for one place: kind
 "spot", group_id, spot_id, question, where, help, buttons, verdicts, shown, seen. Pure: no database, no network.
 "Is C01 a door tag?" (lib.plan_mark_questions) is asked, stored and answered the same way, with ids of its own under PREFIX.
-server.py stores the answers (COLLECTION) and applies them where the person-confirmed tag counts are applied."""
+One answer to it is a row for each mark (docs_of). server.py stores the answers (COLLECTION) and applies them where the person-confirmed tag counts are applied."""
 from __future__ import annotations
 
 import hashlib
@@ -114,7 +114,12 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]],
                     "answered_by": str(prev.get("answered_by_name") or "") if current and prev.get("answer") else "",
                     "building_blocked_by": [],
                     "finishes": f"Answering this counts {k} door{'s' if k > 1 else ''}."})
-    return out + pmq.every(project_id, items, answers, sets, prefix=PREFIX, stamp=stamp)
+    return out + pmq.every(project_id, items, answers, sets, prefix=PREFIX)
+
+
+def docs_of(project_id: Any, q: Dict[str, Any], said: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """the rows an answer `said` to the question `q` writes (lib.plan_mark_questions.docs_of); none for a width, which is one row of its own"""
+    return pmq.docs_of(project_id, q, said, answers, prefix=PREFIX) if q.get("asked") else []
 
 
 def questions(project_id: Any, items: Sequence[Dict[str, Any]],

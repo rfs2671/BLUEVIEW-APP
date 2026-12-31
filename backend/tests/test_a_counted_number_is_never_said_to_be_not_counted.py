@@ -82,6 +82,12 @@ def scenarios():
     doors = {"record_type": "set_health", "kind": "tags_counted_from_plans", "class": "untagged", "subject": '36" doors', "sheet": "A-101.00", "count": 1, "track": "filed", "floor": "1ST FLOOR PLAN",
              "levels": ["1"], "counted": False, "in_the_count": True, "detail": "1 door is counted by its tag and drawn wider than it says: look at it"}
     yield X.build([*with_print(qty=FIVE).records(), doors], [], {})
+    # a No whose place is gone, of a mark that is counted now
+    mark = {"record_type": "set_health", "kind": "plan_tag_not_in_schedule", "subject": "C01", "sheet": "A-101.00", "track": "filed", "found_by_shape": True, "family": "DOOR SCHEDULE",
+            "proven": {"count": 1, "size": None}}
+    aside = {"record_type": "set_health", "kind": "mark_answer_set_aside", "subject": "C01", "sheet": "", "track": "filed", "noun": "door", "answer": "no",
+             "said": "Maria on 30 Dec 2026 said C01 on sheet A-102.00 is not a door tag"}
+    yield X.build([*with_print(qty=FIVE).records(), mark, aside], [], {})
 
 
 class ACountedNumber(unittest.TestCase):

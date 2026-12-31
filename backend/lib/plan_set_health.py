@@ -630,16 +630,19 @@ _OTHER_PLAN = frozenset("""EXISTING PARTITION DIMENSION DIMENSIONED SIGNAGE SLAB
     DRAINAGE STANDPIPE ALARM FRAMING FOUNDATION REINFORCING REINFORCEMENT REBAR SHORING FORMWORK COLUMN WALL INSULATION WATERPROOFING FLOORING TILE MILLWORK
     DOOR WINDOW HARDWARE SECURITY DATA TELECOM ACOUSTIC GROUNDING LANDSCAPE PLANTING PAVING LAYOUT FIXTURE
     EAST WEST NORTH SOUTH FRONT REAR LEFT RIGHT PARTIAL HALF CORE MATCHLINE STAIR ELEVATOR LOBBY APARTMENT RETAIL GARAGE PARKING COMMERCIAL RESIDENTIAL
-    PODIUM ANNEX COURTYARD TERRACE""".split())
+    PODIUM ANNEX COURTYARD TERRACE COLOR COLOUR AMENITY AMENITIES""".split())
 _TRADE_PLAN = {"MECHANICAL": "ME", "HVAC": "ME", "PLUMBING": "PL", "SPRINKLER": "SP", "ELECTRICAL": "EL", "STRUCTURAL": "ST"}
-#: "BUILDING A", "PART 2", "AREA C", "SITE 1"
+#: "BUILDING A", "PART 2", "AREA C", "SITE 1", "LOT 12"; "PLAN A" ("PLAN A-101" is a sheet, "PLAN 1/4" a scale); "1 OF 2" (of a plan: the
+#: sheets of a set are numbered the same way); a fire protection plan
 _PART_OF = re.compile(r"\b(BUILDING|BLDG|TOWER|WING|PART|AREA|ZONE|SECTOR|SEGMENT|SITE|PHASE|OPTION|ALTERNATE|TYPE|UNIT|SIDE)S?\b\.?(?:\s*(?:NO\b\.?|#))?(?:\s*([A-Z]|\d{1,2}|I{2,3})\b)?")
+_MORE_PARTS = (re.compile(r"\b(LOT)S?\b\.?\s*(?:NO\b\.?|#)?\s*(\d{1,4})\b"), re.compile(r"\b(PLAN)(?:\s*[-–—]\s*|\s+)(?:NO\b\.?|#)?\s*([A-Z]|\d)\b(?![-.]?\w|\s*[/:=\"'’])"),
+               re.compile(r"(?<!\bSHEET )(?<!\bPAGE )(?<!\bDWG )(?<!\bDRAWING )\b(\d{1,2})\s+(OF\s+\d{1,2})\b"), re.compile(r"\b(FIRE)[\s-]+(PROTECTION)\b"))
 
 
 def _which_plan(title: str) -> Tuple[frozenset, frozenset]:
     """(what the title says of the plan that another plan of the same floor would not say, the trades it names)"""
     words = {w for t in re.findall(r"[A-Z]+", title) for w in (t, t[:-1] if t.endswith("S") else t)}
-    parts = {("BUILDING" if m[1] == "BLDG" else m[1], m[2] or "") for m in _PART_OF.finditer(title)}
+    parts = {("BUILDING" if m[1] == "BLDG" else m[1], m[2] or "") for m in _PART_OF.finditer(title)} | {m.groups() for r in _MORE_PARTS for m in r.finditer(title)}
     return frozenset(words & _OTHER_PLAN | parts), frozenset(v for k, v in _TRADE_PLAN.items() if k in words)
 
 

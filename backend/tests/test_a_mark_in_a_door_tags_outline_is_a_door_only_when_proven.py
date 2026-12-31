@@ -16,6 +16,7 @@ import test_a_look_is_asked_only_when_it_settles_something as L  # noqa: E402
 from lib import plan_mark_questions as mq  # noqa: E402
 from lib import plan_openings as op  # noqa: E402
 from lib import plan_takeoff_plain as plain  # noqa: E402
+from lib import plan_width_questions as wq  # noqa: E402
 
 O, C, T = L.O, L.C, L.T
 FAMS = {"DOOR SCHEDULE": {"kind": "door", "sheet": "A-900", "tags": ["D1", "D3", "D4"]}}
@@ -60,11 +61,12 @@ def _text(*lines):
     return O.page([O.word(w, 50 + 40 * j, 50 + 20 * i, 80 + 40 * j, 58 + 20 * i) for i, ln in enumerate(lines) for j, w in enumerate(ln.split())], [])
 
 
-def _read(plans, others=None, schedules=(), other_sets=(), also=()):
-    """the marks as the reading leaves them, from {sheet: (page, what was read)} and the set's other pages {sheet: page}"""
+def _read(plans, others=None, schedules=(), other_sets=(), also=(), page_of=None):
+    """the marks as the reading leaves them, from {sheet: (page, what was read)} and the set's other pages {sheet: page}; `page_of`:
+    {sheet: (the file's hash, its page)}, where they matter"""
     said = {}
     op.sheet_checks([(s, "1", pg, got) for s, (pg, got) in plans.items()], C.FAMS, "filed", None, None, said)
-    row = lambda s: {"file_id": "f", "page_number": s, "sheet_number": s}          # noqa: E731
+    row = lambda s: {"file_id": "f", **dict(zip(("file_hash", "page_number"), (page_of or {}).get(s, (None, s)))), "sheet_number": s}      # noqa: E731
     health = [{"kind": "plan_tag_not_in_schedule", "record_type": "set_health", "project_id": T.PID, "sheet": s, "subject": m, "track": "filed",
                op.FOUND_BY_SHAPE: True, "detail": "x", **op._by_shape(m, f, row(s), FAMS), "family": f["family"]}
               for s, marks in sorted(said.items()) for m, f in sorted(marks.items())]
@@ -79,7 +81,7 @@ def _counted(health):
 
 
 def _questions(health):
-    return mq.every("p", health, {}, prefix="wq-", stamp=lambda a, g: "")
+    return mq.every("p", health, {}, prefix="wq-")
 
 
 def _asked(health):
@@ -239,6 +241,16 @@ def _lines(w, tag):
     return [ln for ln in list(tk.lines) + list(tk.refused) if str(ln.tag).replace("Type ", "").startswith(tag)]
 
 
+def _page(w):
+    return str(plain.plain(T.TX.build(w.run(lambda: L.C.server._glyph_evidence(T.PID, "", everything=True)), [], {})))
+
+
+def _cards(w):
+    """every question of the set, those that have their answer too"""
+    health = w.run(lambda: L.C.server._spot_health_docs(T.PID))
+    return [q for q in wq.every(T.PID, wq.items_of(health), {d["_id"]: d for d in w.db[wq.COLLECTION].docs}) if q["group_id"].startswith("wq-k-")]
+
+
 def _reason(w, tag):
     return {ln.reason for ln in _lines(w, tag) if ln.reason}
 
@@ -267,8 +279,8 @@ def test_a_no_leaves_them_out_on_every_floor_and_says_who_said_it():
     assert _qs(w) == [] and "said C01 and C02 are not door tags, and C07 is the same kind of mark" in r
 
 
-def _add(w, sheet, marks, kind="pill"):
-    w.db["plan_set_health"].docs += _read({sheet: _plan(kind, marks, [0] * len(marks))}, SCHEDULE)
+def _add(w, sheet, marks, kind="pill", doors=1):
+    w.db["plan_set_health"].docs += _read({sheet: _plan(kind, marks, [doors] * len(marks))}, SCHEDULE)
 
 
 def _checks(w, tag, scope):
@@ -285,9 +297,7 @@ def test_a_yes_holds_on_every_floor_and_the_line_says_so():
     (n, said, _m), = _checks(w, "C07", "Building")
     assert n == 1 and "on sheet A-102.00, counted because Maria Lopez on " in said and "said C01 and C02 are door tags, and C07 is the same kind of mark" in said
     # the plain page says it too
-    tk = T.TX.build(w.run(lambda: L.C.server._glyph_evidence(T.PID, "", everything=True)), [], {})
-    page = str(plain.plain(tk))
-    assert "said it is a door tag; also on sheet A-102.00, counted because Maria Lopez on " in page
+    assert "said it is a door tag; also on sheet A-102.00, counted because Maria Lopez on " in _page(w)
 
 
 def test_a_yes_goes_with_the_sheet_to_its_new_name():
@@ -364,7 +374,15 @@ def test_a_yes_for_a_mark_stands_when_another_trades_sheet_is_found_to_print_it_
     w.answer(_qs(w)[0], "these_are_tags")
     w.db["plan_set_health"].docs = [h for h in w.db["plan_set_health"].docs if h.get("subject") != "EF-1"] + _read(
         {"A-101.00": _plan("pill", ["EF-1", "EF-2"], [1, 1])}, dict(SCHEDULE, **{"M-600": _text("FAN SCHEDULE", "EF-1 & EF-2")}))
-    assert _checks(w, "EF-1", "Building")[0][0] == 1 and _checks(w, "EF-2", "Building") == [] and _qs(w) == []
+    (n, said, _m), = _checks(w, "EF-1", "Building")
+    assert n == 1 and _checks(w, "EF-2", "Building") == [] and _qs(w) == []
+    # what came to light since is said, on the plain page too, and goes when the person has seen it
+    assert "said it is a door tag; now sheet M-600 prints EF-1 too, please look again" in said
+    assert "now sheet M-600 prints EF-1 too, please look again" in _page(w)
+    again, = _cards(w)
+    assert again["answer"] == "yes" and again["asked"]["marks"] == ["EF-1"]
+    w.answer(again, "these_are_tags")
+    assert "look again" not in _checks(w, "EF-1", "Building")[0][1]
 
 
 def test_a_door_table_that_was_not_read_is_not_said_to_leave_it_out_and_a_yes_still_counts():

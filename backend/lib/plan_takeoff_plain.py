@@ -402,6 +402,8 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
     if m := re.match(r"((?:type )?\S+ is drawn on the plans \(sheets [^)]*\) like a .+ tag and .+, so it is not counted: .+)", raw, re.S):
         return m.group(1)[:1].upper() + m.group(1)[1:]      # a mark that may be another thing's (lib.plan_mark_questions): why, and who is asked or said so
+    if re.search(r" said \S+ on sheets? .+ is (?:not )?a (?:door|window) tag; now .+, please look again$|^(?:type )?\S+ is drawn on the plans .+ said .+; it is not counted: ", raw, re.I) or " in a tag that this set's doors and windows share, " in raw:
+        return raw          # an answer whose places are gone, one that could not be added up, and a mark of no known kind (lib.plan_mark_questions, plan_openings): each is whole
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -1591,7 +1593,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             cav = "; ".join(x for x in [cav] + [u.rstrip(".") for u in unl] if x)
         # ... by a person's answer, on the sheets they were shown and on the ones it holds for too (lib.plan_mark_questions)
         yes = list(dict.fromkeys(m for ln in lns if ln.scope == "Building" for m in re.findall(
-            r"(?:^|; )((?:(?:also )?on sheet [^;]+, counted because )?[^;]+ said [^;]+ (?:is a|are) (?:door|window) tags?(?:, and [^;]+ is the same kind of mark)?)(?=;|$)",
+            r"(?:^|; )((?:(?:also )?(?:at a new place )?on sheet [^;]+, counted because )?[^;]+ said [^;]+ (?:is a|are) (?:door|window) tags?(?:, and [^;]+ is the same kind of mark)?"
+            r"|now [^;]+, please look again|at least this many: [^;]+ the floor of which is not known)(?=;|$)",
             str(getattr(ln, "check", "") or ""))))
         if yes:
             cav = "; ".join(x for x in [cav] + yes if x)

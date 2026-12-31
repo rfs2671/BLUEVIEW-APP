@@ -1225,7 +1225,7 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
         return False
     note = _unlisted_note(items, kind)
     item = f"{kind.capitalize()}s " + ("left out of the list" if note == UNLISTED_NOTE.format(kind=kind) else "counted from the plans")
-    who = "; ".join(dict.fromkeys(w for _s, w in sorted(asked_of.items(), key=lambda e: (e[1].startswith(("also on ", "on sheet ")), e[0])))) if asked_of else (
+    who = "; ".join(dict.fromkeys(w for _s, w in sorted(asked_of.items(), key=lambda e: (e[1].startswith(("also ", "on sheet ")), e[0])))) if asked_of else (
         f"{sum(int(h['proven'].get('named') or 0) for h in items)} of them named by {', '.join(named)}" if named else "")
     shown = f"{S._type_name(tag)} ({size} in)" if printed_size else f"{S._type_name(tag)} ({size})"
     for lvl, n, rows, why in floors:
@@ -1239,6 +1239,13 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
                         _join_check(f"counted from the plans: {', '.join(f'{_plain_floor(lv)} {n}' for lv, n, _r, _w in floors)}", who, beside, note, open_any),
                         f"{S._type_name(tag)}, {size}, {'at least ' if open_any else ''}{total}, counted from the plans. {note}", "", bool(open_any)))
     return True
+
+
+def _on_a_known_floor(records: Sequence[Dict[str, Any]], t: str, sheet: str) -> bool:
+    """can a count on this sheet be given to a floor (as _unlisted_counted needs)"""
+    rows = [r for r in records if r.get("record_type") == "glyph" and r.get("sheet_number") == sheet and isinstance(r.get("payload"), dict)
+            and r["payload"].get("kind") == "opening" and str(r["payload"].get("track") or S._FILED) == t]
+    return bool(rows) and bool(_typical_of(rows) or S._row_floor(rows[0]))
 
 
 def _level_words(levels) -> str:
@@ -1434,15 +1441,26 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         # A PERSON'S YES IS FOR THE OUTLINE THEY WERE SHOWN: the same mark in another one is said beside the number
         yes = [h for h in mine if (h.get("proven") or {}).get("said")]
         rest = [h for h in mine if not (h.get("proven") or {}).get("said")]
-        if yes and rest:
-            on = ", ".join(sorted({str(h.get("sheet")) for h in rest if h.get(_pmq.ASK)}))
-            if _unlisted_counted(ctx, records, ob, t, tag, yes, kind, label, f"at least this many: {shown} in another outline on sheet {on} waits for an answer" if on else "",
-                                 "; ".join(dict.fromkeys(f"{shown} in another outline on sheet {h.get('sheet')} is not in the number: " + str(
-                                     h.get(_pmq.SAID_NO) or h.get(_pmq.ANOTHER) or _pmq.listed_words(h)) for h in rest if not h.get(_pmq.ASK)))):
+        # ... and what they said yes to on a sheet whose floor is not known is said too: it takes nothing from the floors that are
+        beside: Tuple[str, str] = ("", "")
+        lost = [h for h in yes if not _on_a_known_floor(records, t, str(h.get("sheet")))]
+        if yes and (rest or lost):
+            waits, out = beside = _pmq.beside(shown, rest)
+            if lost:
+                waits = (waits + " and " if waits else "at least this many: ") + _pmq.no_floor(shown, lost)
+            if _unlisted_counted(ctx, records, ob, t, tag, [h for h in yes if h not in lost], kind, label, waits, out):
                 continue
         if _unlisted_counted(ctx, records, ob, t, tag, mine, kind, label):
             continue
         sh = ", ".join(dict.fromkeys(sorted(sheets)))
+        if yes:
+            why = _pmq.no_floor(shown, lost) if lost else "its number could not be added up from these sheets"
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}) like a {kind} tag and {_pmq.listed_words(yes[0])}: "
+                + "; ".join(dict.fromkeys(str(h["proven"]["said"]) for h in yes)) + f"; it is not counted: {why}"
+                + "".join(f"; {w.replace('at least this many: ', '', 1)}" for w in beside if w)))
+            continue
         written = next((h for h in items_of.get((t, tag), []) if h.get("written_in")), None)
         if written:
             ctx.refused.append(Line(
@@ -1453,16 +1471,24 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         # A MARK IN A DOOR TAG'S OUTLINE THAT MAY BE ANOTHER THING'S (lib.plan_mark_questions): waiting for a person, or settled by one
         maybe = [h for h in items_of.get((t, tag), []) if h.get(_pmq.ASK) or h.get(_pmq.SAID_NO) or h.get(_pmq.ANOTHER)]
         if maybe:
-            said = list(dict.fromkeys([h["said_no"] for h in maybe if h.get("said_no")]))
+            said = _pmq.said_once([h["said_no"] for h in maybe if h.get("said_no")])
             ask, thing = [h for h in maybe if h.get(_pmq.ASK)], next((h for h in maybe if h.get(_pmq.ANOTHER)), None)
             if ask:
-                said.append(_pmq.in_words(dict(ask[0], **{_pmq.HELD: {"count": sum(int(h[_pmq.HELD]["count"]) for h in ask)}})))
+                first = next((h for h in ask if h.get(_pmq.BEFORE)), ask[0])
+                said.append(_pmq.in_words(dict(first, **{_pmq.HELD: {"count": sum(int(h[_pmq.HELD]["count"]) for h in ask)}})))
             elif thing:
                 said.append(_pmq.in_words(thing))
             ctx.refused.append(Line(
                 DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
                 f"{shown} is drawn on the plans (sheets {sh}) like a {kind} tag and {_pmq.listed_words(maybe[0])}, so it is not counted: "
                 + "; ".join(said)))
+            continue
+        both = next((h["no_schedule_read"] for h in items_of.get((t, tag), []) if h.get("no_schedule_read")), None)
+        if both:
+            ctx.refused.append(Line(
+                DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
+                f"{shown} is drawn on the plans (sheets {sh}) in a tag that this set's doors and windows share, and no {both} schedule was "
+                f"read, so what it is is not known and it is not counted"))
             continue
         row = next((h for h in items_of.get((t, tag), []) if h.get("row_not_read")), None)
         if row:
@@ -1483,6 +1509,14 @@ def _unscheduled_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.G
         ctx.refused.append(Line(
             DOORS_WINDOWS, item, shown, BUILDING, "", None, "ea", label, sh, "", "", "",
             _unlisted_words(shown, sh, kind, records)))
+    # AN ANSWER WHOSE PLACES ARE NOT ON THE DRAWINGS ANY MORE is named with what the drawings say now, never dropped in silence
+    listed = {(str(r["payload"].get("track") or S._FILED), str(r.get("label"))) for r in records if r.get("record_type") == "glyph"
+              and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"}
+    for h in [h for h in records if h.get("record_type") == "set_health" and h.get("kind") == _pmq.SET_ASIDE]:
+        at = (str(h.get("track") or S._FILED), str(h.get("subject")))
+        if said := _pmq.set_aside(h, items_of.get(at, []), at in listed):
+            ctx.refused.append(Line(DOORS_WINDOWS, "Door and window tags", S._type_name(at[1]), BUILDING, "", None, "ea", ob.labels.get(at[0]) or S._FILED_LABEL,
+                                    "", "", "", "", said, counted=at in listed or any(i.get("proven") for i in items_of.get(at, []))))
 
 
 def _unread_page_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBooks) -> None:
