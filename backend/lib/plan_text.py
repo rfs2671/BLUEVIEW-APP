@@ -1359,11 +1359,14 @@ def looks_like_a_sheet_number(value: Optional[str]) -> bool:
 # larger than its own. So nothing is proven where
 #   - another sheet's number stands alone in a title block of the page too (a list of drawings in the running text is none);
 #   - words beside the number say it is another sheet's (REFERENCE, SEE, SUPERSEDES, MATCH LINE, CONT. ON ...);
-#   - something of a sheet number's look that is no number this app knows ("A101", "A-1", "1/A-101") stands there, more
-#     than half as large;
+#   - something of a sheet number's look that is no number this app knows ("A101", "A-1", "1/A-101") stands there. Two or three
+#     characters ("R-2", "W15") are a door, a wall or a zone as often: they say nothing where they are small and the page's number
+#     stands in the cell the other sheets have theirs in;
 #   - the same number is proven for two pages of the file: neither has it;
 #   - the model read another number off the sheet (plan_extract).
-# Anything that is not proven is numbered as it was before, and where something stood in the way the number is not sure.
+# Anything that is not proven is numbered as it was before, and where something stood in the way the number is not sure. Whatever
+# number a page is stored under is looked at once more (number_doubt): against what stands in its title block, and against the
+# proven numbers of the file, which run in order and are of one trade.
 # Nothing is ever put together that is not printed: a number set in two pieces ("A-" over "101.00") is read only when the
 # pieces are set as one.
 
@@ -1382,6 +1385,10 @@ _PIECE_TAIL = re.compile(r"[-.]?\d{1,3}(?:\.\d{1,2})*[A-Z]?")
 #: words beside a number that say it is another sheet's
 _ANOTHERS = re.compile(
     r"\b(?:REFERENCES?|REFER(?:RED)?|REF|SEE|SUPERSED(?:ES?|ED|ING)|REPLAC(?:ES?|ED|ING|EMENT)|REVISES|VOIDS?|FORMERLY|PREVIOUS(?:LY)?|"
+    r"REVISING|AMEND(?:S|ED|ING|MENTS?)?|ISSUED\s+(?:TOGETHER\s+|ALONG\s+)?WITH|(?:READ|USED?)\s+(?:TOGETHER\s+|ALONG\s+)?WITH|IN\s+CONJUNCTION|"
+    r"ACCOMPAN(?:Y|IES|IED|YING)|SUPPLEMENT(?:S|ED|ING|AL|ARY)?|ADDEND(?:UM|A)|ATTACH(?:ED|MENT)|MODIF(?:Y|IES|YING)|CORRECT(?:S|ING)|CLARIF(?:Y|IES|YING)|"
+    r"CANCEL(?:S|L?ED|L?ING)|WITHDRAWS|DELETES|CHANGES|IN\s+(?:LIEU|PLACE)\s+OF|INSTEAD\s+OF|PART\s+OF|COORDINATED?\s+WITH|RELATED|ASSOCIATED|COMPANION|"
+    r"ORIGINALLY|EXCERPTS?|EXTRACT(?:ED|S)?|ADJACENT|ADJOINING|(?:NEXT|PRIOR|LAST|OLD|EARLIER|OTHER)\s+(?:SHEET|DRAWING|DWG)|"
     r"MATCH\s*-?\s*LINES?|CONT(?:INUED|INUES|INUATION|'?D)?\b\.?\s*(?:ON|FROM|AT)|CONTINUED|CONT'?D|COPIED|COPY\s+OF|BASED\s+ON|"
     r"BACKGROUND|OVERLAY|(?:FOR|FROM|ON|AT|TO|PER)\s+(?:SHEET|DRAWING|DWG)S?|ALSO)\b")
 #: what looks like a sheet's number and is none this app knows: "A101", "A1.01", "A-1", "A-101.1", "A-1001", "SK-1", "1/A-101"
@@ -1392,6 +1399,10 @@ _OTHER_SHAPE = re.compile(
 _NEVER_ONE = re.compile(r"(?:ALT|NB|PAGE|PG|REV|NO|LOT|BLK|BIN|APT|UNIT|TYPE|LEV|LVL|FL|PH|OF)[-.]?\d")
 _LABELLED = re.compile(r"\b(?:SHEET|DRAWING|DWG)\.?\s*(?:NO|NUMBER|NUM|#)[.:\s]*$")
 _OTHER_AS_LARGE = 0.65      # x: an unknown number this much of a sheet's size may be the sheet's own (a door or room tag is smaller)
+#: ... and one written so is no door, wall or zone: three digits, two groups of them, or a detail's number before it
+_SHEET_SHAPE = re.compile(r"[A-Z0-9]{1,2}/.+|[A-Z]{1,4}[-.]?(?:\d{3,4}|\d{1,3}(?:[-.]\d{1,3})+)[A-Z]?")
+#: "A-1", no larger than the running text: a sheet's number only where nothing better says what the page's number is
+_SHORT_SHEET = re.compile(r"[AMPSE]-\d{1,2}")
 _LISTED = 3                 # numbers one under the other in the running text: a list of drawings
 _LIST_TEXT = 1.35           # x the running text: the letters of such a list, and of the marks of a drawing
 _MARKS_OWN = re.compile(r"[A-Z]?\d{1,2}[A-Z]?|[A-Z](?:-[A-Z])?")     # what a section mark holds beside the sheet: "3", "7C", "B-B"
@@ -1451,9 +1462,9 @@ def _set_together(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
 
 def printed_numbers(page: Dict[str, Any]) -> Dict[str, Any]:
     """Every sheet number one page prints, from its lines (plan_title_block.page_text): {"text": the size of its running text,
-    "numbers": [{"n", "size", "x", "y" (of the page, 0..1), "alone", "titled", "said", "drawn"}], "others": [the same, of what
+    "numbers": [{"n", "size", "x", "y" (of the page, 0..1), "alone", "titled", "said", "worded", "drawn"}], "others": [the same, of what
     looks like a sheet's number and is none the app knows]}. `alone`: it is the whole of its line and no mark's; `titled`:
-    title-block words stand round it; `said`: words beside it say it is another sheet's; `drawn`: it belongs to the drawing or
+    title-block words stand round it; `said`: words beside it say it is another sheet's (`worded`: also where no title-block words stand round it); `drawn`: it belongs to the drawing or
     to a list of drawings, not to a title block."""
     W, H, lines = page.get("w") or 0, page.get("h") or 0, page.get("lines") or []
     out: List[Dict[str, Any]] = []
@@ -1502,8 +1513,9 @@ def printed_numbers(page: Dict[str, Any]) -> Dict[str, Any]:
         # a title block is a column or a band along an edge
         titled = alone and len(set().union(*(w for cx, cy, w in captions if min(abs(cx - x * W), abs(cy - y * H)) <= 0.12 * span
                                              and max(abs(cx - x * W), abs(cy - y * H)) <= 0.6 * span))) >= 2
-        out.append({"n": n, "size": float(size), "x": x, "y": y, "alone": bool(alone), "titled": bool(titled),
-                    "said": bool(titled and said(ln, size)), "drawn": bool(titled and in_the_drawing(ln, box, size))})
+        words_say = said(ln, size) if alone else bool(_ANOTHERS.search(ln["text"].upper()))
+        out.append({"n": n, "size": float(size), "x": x, "y": y, "alone": bool(alone), "titled": bool(titled), "worded": words_say,
+                    "said": bool(titled and alone and words_say), "drawn": bool(titled and in_the_drawing(ln, box, size))})
 
     taken = set()
     for i, a in enumerate(lines):
@@ -1535,7 +1547,8 @@ def printed_numbers(page: Dict[str, Any]) -> Dict[str, Any]:
                 add(m.group(0), ln, ln["box"], ln["size"], own)
     others: List[Dict[str, Any]] = []
     for i, ln in enumerate(lines):
-        if i not in taken and ln["size"] >= 1.2 * words and len(squashed[i]) <= 24 and not _own_line(ln["text"]) \
+        plain = re.sub(r"\s*([-./])\s*", r"\1", ln["text"].strip().upper())
+        if i not in taken and (ln["size"] >= 1.2 * words or _SHEET_SHAPE.fullmatch(plain) or _SHORT_SHEET.fullmatch(plain)) and len(squashed[i]) <= 24 and not _own_line(ln["text"]) \
                 and _OTHER_SHAPE.fullmatch(squashed[i]) and not names_no_sheet(squashed[i]) and not _NEVER_ONE.match(squashed[i]):
             add(squashed[i], ln, ln["box"], ln["size"], True, others)
     small = [o for o in out if o["alone"] and o["size"] <= _LIST_TEXT * words]
@@ -1564,11 +1577,21 @@ def _near_an_edge(o: Dict[str, Any]) -> bool:
     return min(o["x"], 1 - o["x"], o["y"], 1 - o["y"]) <= _OWN_EDGE
 
 
+def _strangers(found: Dict[str, Any], size: Optional[float] = None) -> List[str]:
+    """What a title block of the page prints that looks like a sheet's number and is none this app knows. `size`: the number of the
+    page is proven, or stands where the other sheets have theirs, this large; a small "R-2" says nothing against it, nor does what
+    is no larger than the running text (a code's section, "ZR 23-22")."""
+    return list(dict.fromkeys(
+        re.sub(r"^(?:SHEET|DRAWING|DWG)\.?(?:NO|NUMBER|NUM|#)?[.:]*(?=.*\d)|\(?\d*OF\d+\)?$", "", o["n"])
+        for o in sorted(found.get("others") or [], key=lambda o: -o["size"]) if o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o)
+        and (size is None or o["size"] >= _OTHER_AS_LARGE * size or o["size"] >= 1.2 * found["text"] and _SHEET_SHAPE.fullmatch(o["n"]))))
+
+
 def _contested(found: Dict[str, Any], own: Dict[str, Any]) -> bool:
     """Whether something on the page stands in the way of `own` being the sheet's number."""
     return (own["drawn"] or any(o["said"] for o in found["numbers"] if o["alone"] and _same_sheet(o["n"], own["n"]) and o["size"] >= 0.8 * own["size"])
             or any(o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o) and not _same_sheet(o["n"], own["n"]) for o in found["numbers"])
-            or any(o["alone"] and o["titled"] and _near_an_edge(o) and o["size"] >= _OTHER_AS_LARGE * own["size"] for o in found.get("others") or []))
+            or bool(_strangers(found, own["size"])))
 
 
 def _own_by_size(found: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1620,10 +1643,83 @@ def own_numbers(pages: Sequence[Optional[Dict[str, Any]]], unsure: Optional[Dict
                 unsure[i] = SEVERAL_NUMBERS
             else:
                 out[i] = dict(here[0], how="place")
+    # by its size alone a number is the sheet's own only where nothing else there may be one, however small
+    for i, o in list(out.items()):
+        if o["how"] == "size" and not any(at(o, c) for _k, c in cells) and _strangers(pages[i - 1]):
+            del out[i]
+            unsure[i] = SEVERAL_NUMBERS
     # one number, two pages: neither has it
     twice = {i for i, a in out.items() for j, b in out.items() if i != j and _same_sheet(one_trade(a["n"]), one_trade(b["n"]))}
     unsure.update(dict.fromkeys(twice, ONE_NUMBER_TWICE))
     return {i: o for i, o in out.items() if i not in twice}
+
+
+def number_facts(pages: Sequence[Optional[Dict[str, Any]]], page: int, proven: Dict[int, str]) -> Dict[str, Any]:
+    """What number_doubt holds a page's number against: {"strangers", "said", "stand": what its title block prints (printed_numbers of
+    the file's `pages`), "page", "proven": {page: the number proven for it} of the whole file, "unknown": three other sheets of it and
+    more have a number this app does not know, and fewer than three one it does}."""
+    found = pages[page - 1]
+    alone = [o for o in (found or {}).get("numbers") or [] if o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o)]
+    every = [o for o in (found or {}).get("numbers") or [] if o["worded"] or o["alone"] and not o["drawn"]]
+    return {"strangers": _strangers(found or {}), "said": sorted({o["n"] for o in every} - {o["n"] for o in every if not o["worded"]}), "stand": sorted({o["n"] for o in alone}),
+            "page": page, "proven": proven,
+            "unknown": len(proven) < _OWN_PLACE_PAGES <= sum(bool(p and _strangers(p)) for i, p in enumerate(pages, 1) if i != page)}
+
+
+def _order_key(number: Any) -> Tuple[str, tuple]:
+    n = one_trade(re.sub(r"\s+", "", str(number or "")).upper())
+    return sheet_letters(n), (tuple(int(d) for d in re.findall(r"\d+", n)), re.sub(r"^.*\d", "", n))
+
+
+def _out_of_place(number: str, page: int, proven: Dict[int, str]) -> Optional[str]:
+    """Why `number` is no number for this page among the proven numbers of the file's other pages, or None: they run in order and it
+    does not, or they are of one trade and it is of another. Fewer than three of them, or numbers in no order, say nothing."""
+    letters, own = _order_key(number)
+    others = {p: n for p, n in proven.items() if p != page}
+    run = sorted([(p, _order_key(n)[1], n) for p, n in others.items() if _order_key(n)[0] == letters] + [(page, own, number)])
+    if len(run) > _OWN_PLACE_PAGES:
+        up, down = [1] * len(run), [1] * len(run)
+        for i in range(len(run)):
+            up[i] += max((up[j] for j in range(i) if run[j][1] < run[i][1]), default=0)
+        for i in reversed(range(len(run))):
+            down[i] += max((down[j] for j in range(i + 1, len(run)) if run[j][1] > run[i][1]), default=0)
+        most, me = max(u + d - 1 for u, d in zip(up, down)), next(i for i, r in enumerate(run) if r[0] == page)
+        # the longest run of numbers in order: a page that is in none of them, or could be left out for another, is out of order
+        in_all = up[me] + down[me] - 1 == most and sum(u == up[me] and u + d - 1 == most for u, d in zip(up, down)) == 1
+        if not in_all and most >= max(_OWN_PLACE_PAGES, 0.75 * (len(run) - 1)):
+            by = [r[2] for i, r in enumerate(run) if i != me and (i < me) != (r[1] < own)]
+            if by:
+                return f"the sheets of its file run in order, and {number} is out of order beside {by[0]}"
+    def trade_of(n):                                    # letters the app has no trade for ("SK") are a kind of their own
+        return discipline_from_sheet_number(sheet_letters(n)) or sheet_letters(n)
+    trade, trades = trade_of(number), [trade_of(n) for n in others.values()]
+    main = max(sorted(set(trades) - {"GN"}), key=trades.count, default=None)
+    if main and len(run) == 1 and trades.count(main) >= _OWN_PLACE_PAGES:
+        before, after = (next((sheet_letters(others[p]) for p in order if p in others), None)
+                         for order in (range(page - 1, 0, -1), range(page + 1, max(others) + 1)))
+        if trade != "GN" and trade not in trades or before == after:
+            return f"it is the only {letters} sheet among the {next(sheet_letters(n) for n in others.values() if trade_of(n) == main)} sheets of its file"
+    return None
+
+
+def number_doubt(number: str, facts: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Why the number a page is stored under is not sure, going by what its title block prints and by the file's other sheets
+    (number_facts), or None."""
+    if not facts:
+        return None
+    own = one_trade(re.sub(r"\s+", "", str(number or "")).upper())
+    proven = _same_sheet(one_trade(facts["proven"].get(facts["page"])), own)
+    if not proven:
+        strange = [s for s in facts["strangers"] if s != own]
+        if strange:
+            return f"its title block prints {strange[0]} too"
+        if any(_same_sheet(one_trade(n), own) for n in facts["said"]):
+            return "the words beside it on the page say it is another sheet's"
+        if any(not _same_sheet(one_trade(n), own) for n in facts["stand"]):
+            return SEVERAL_NUMBERS
+    if facts["unknown"] and looks_like_a_sheet_number(own) and _OWN_LINE.fullmatch(own):
+        return "the other sheets of its file have numbers of another kind"
+    return _out_of_place(number, facts["page"], facts["proven"])
 
 
 def _id_beside_position(title_text: str) -> Optional[str]:
@@ -2859,7 +2955,7 @@ __all__ = [
     "normalize_glyphs", "split_stacked_fraction", "rebuild_line", "layout_from_dict",
     "page_layouts", "page_dict_from_chars", "drawing_list_index", "file_context", "page_layout_at",
     "SHEET_ID_RE", "sheet_ids", "title_region", "validate_sheet_number",
-    "sheet_position", "looks_like_a_sheet_number", "printed_numbers", "own_numbers", "one_trade", "sheet_pattern",
+    "sheet_position", "looks_like_a_sheet_number", "printed_numbers", "own_numbers", "number_facts", "number_doubt", "one_trade", "sheet_pattern",
     "filing_id", "document_type", "issue_date",
     "headings", "classify_block", "notes_from_blocks", "legend_from_blocks",
     "callouts_from_text", "elements_from_evidence", "dimensions_from_text", "material_lines",

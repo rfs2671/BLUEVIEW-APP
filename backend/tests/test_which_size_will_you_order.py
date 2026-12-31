@@ -400,6 +400,21 @@ def _lines(items, counts):
     return ctx
 
 
+def test_a_mark_with_no_line_of_its_own_never_says_both_none_and_once(tmp_path):
+    """The schedule was replaced: the finding is of the old one, and the doors stand under another heading, or under none."""
+    items, _ = _census(tmp_path, TWO_ROWS, {FIRST: [("D-2", 36, '36"')]})
+    (doubt,) = _doubts(sq.apply("p", items, {}))
+    assert "Counted once" in doubt["detail"]
+    said = {}
+    for where, line in (("none", []), ("other", [export.Line(export.DOORS_WINDOWS, "Door tags", export.S._type_name("D-2"), export.BUILDING, "", 4, "ea", "set", "A-101", "src", "", "")])):
+        ctx = export._Ctx([], None, {}, line, [])
+        sq.order_lines(ctx, sq.apply("p", items, {}))
+        (said[where],) = [ln.reason for ln in ctx.refused]
+    assert "no door is counted by this mark" in said["none"] and "ounted once" not in said["none"], said
+    assert "its doors are counted under Door tags" in said["other"] and "no door is counted" not in said["other"] and "ounted once" not in said["other"], said
+    assert all("3'-2\"" in s and '36"' in s for s in said.values()), said         # the two sizes are said all the same
+
+
 # ── the reading itself, and the whole order list ───────────────────────────
 
 def _pass(tmp_path, rows, plans):
