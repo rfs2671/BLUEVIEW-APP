@@ -25,13 +25,13 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def written():
-    """{(file, first line, last line)} of every call that writes a line with `counted`"""
+    """{(file, first line, last line)} of every call that writes a line with `counted` (one that takes the mark away, counted=False, writes a refusal)"""
     out = set()
     for p in [*sorted((BACKEND / "lib").glob("*.py")), BACKEND / "server.py"]:
         text = p.read_text(encoding="utf-8")
         for n in ast.walk(ast.parse(text)) if "counted=" in text else ():
             name = getattr(getattr(n, "func", None), "id", "") or getattr(getattr(n, "func", None), "attr", "")
-            if isinstance(n, ast.Call) and name in ("Line", "_replace") and any(k.arg == "counted" for k in n.keywords):
+            if isinstance(n, ast.Call) and name in ("Line", "_replace") and any(k.arg == "counted" and getattr(k.value, "value", None) is not False for k in n.keywords):
                 out.add((p.name, n.lineno, n.end_lineno))
     return out
 
