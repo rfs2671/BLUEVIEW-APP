@@ -111,6 +111,37 @@ def test_nothing_is_laid_on_an_architects_sheet_with_two_floors():
     assert any(n["sheet"] == "SP-202" and "A-100 draws the plans of two floors" in n["reason"] for n in d["duct_info"]["not_placed"])
 
 
+def roof_sheet(lots=0, small=True):
+    """An architect's roof plan that fills the sheet, and (when `small`) a bulkhead in the corner beside it; a section line runs through both."""
+    p = E.Page()
+    x0, y0, x1, y1 = 480.0, 40.0, 1150.0, 640.0
+    for i in range(24):
+        p.line((x0 + i * (x1 - x0) / 23, y0), (x0 + i * (x1 - x0) / 23, y1), layer="A-WALL")
+    for i in range(20):
+        p.line((x0, y0 + i * (y1 - y0) / 19), (x1, y0 + i * (y1 - y0) / 19), layer="A-WALL")
+    p.titled("ROOF PLAN", x0, y1 + 20)
+    if small:
+        for i in range(9):
+            p.line((60 + 40 * i, 150), (60 + 40 * i, 300), layer="A-WALL")
+        for i in range(6):
+            p.line((60, 150 + 30 * i), (380, 150 + 30 * i), layer="A-WALL")
+        p.line((40, 220), (1170, 220), layer="A-SECT")
+        p.titled("BULKHEAD PLAN", 60, 320)
+    return p
+
+
+def test_an_architects_roof_plan_with_its_bulkhead_in_the_corner_is_one_plan_and_two_under_each_other_are_not():
+    assert PC.of_several_floors(roof_sheet(), "PROPOSED ROOF PLAN", trade=False) is None
+    # a trade's sheet with the same drawings has pipes on both
+    assert PC.of_several_floors(roof_sheet(), "ROOF PLUMBING PLAN", trade=True)
+    # two plans of a size, whatever the sheet is called, and with lot lines through both
+    p = plan(("1", ONE, "FIRST FLOOR PLAN"), ("2", TWO, "SECOND FLOOR PLAN"))
+    for x in (150.0, 1050.0):
+        p.line((x, 20.0), (x, 880.0), layer="C-LOT")
+    for title in ("FIRST FLOOR PLAN", "FIRST AND SECOND FLOOR PLANS"):
+        assert PC.of_several_floors(p, title, trade=False), title
+
+
 # ── mechanical and sprinkler: the title and the line-up ─────────────────────
 
 def sprinkler(*drawn, **size):

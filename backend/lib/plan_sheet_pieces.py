@@ -228,6 +228,22 @@ def look(open_page, title: Any, trade: bool, what: str) -> Optional[Dict[str, An
         return {"why": UNSURE, "pieces": [], "floors": []}
 
 
+#: lines of one drawing that run on past the title of another: a plan that stands beside it. A lot line or a section line may run through two plans under each other
+RUN_ON, RUN_ON_LINES = 60.0, 12
+
+
+def _small_beside(page, bodies: Sequence[Box], titles: Sequence[Title]) -> bool:
+    """Whether the sheet draws one large plan with smaller ones beside it, all in one body of ink (a roof, and its bulkheads in the corner of the sheet): the
+    large plan's lines run on past the titles of the others. Plans that stand under each other have only paper at the height of a title."""
+    if len(_large(bodies)) != 1:
+        return False
+    b = _large(bodies)[0]
+    inside = [t.box for t in titles if t.scaled and t.floors and b[0] - ASIDE * (b[2] - b[0]) <= t.box[0] <= b[2] and b[1] + INTO_PT < t.box[1] and t.box[3] < b[3] + INTO_PT]
+    lines = [(p, q) for d in page.drawings for it in d.get("items") or () if it[0] == "l" for p, q in [(it[1], it[2])] if abs(p[1] - q[1]) > 2 * RUN_ON and abs(p[1] - q[1]) < 0.9 * page.height]
+    past = lambda t: sum(min(p[1], q[1]) < t[1] - RUN_ON and max(p[1], q[1]) > t[3] + RUN_ON and b[0] <= min(p[0], q[0]) and max(p[0], q[0]) <= b[2] for p, q in lines)
+    return any(past(t) >= RUN_ON_LINES for t in inside)
+
+
 def of_several_floors(page, title: Any, ink=None, trade: bool = True, what: str = "their holes") -> Optional[Dict[str, Any]]:
     """{"why", "pieces", "floors"} of a sheet that draws, or may draw, the plans of several floors, and None for one that draws one plan: that of a floor, or one plan for
     all the floors its title names, whatever stands beside it (a detail, a riser diagram, a key plan). `pieces`: the plans, each with its title, its floors
@@ -237,11 +253,11 @@ def of_several_floors(page, title: Any, ink=None, trade: bool = True, what: str 
     from lib.plan_stacks import below_slab_title
     own = named(title)
     printed = _printed(page)
+    bodies = lambda: [tuple(map(float, v.drawing_bbox)) for v in SC.read_sheet(page).viewports if not str(v.refusal or "").startswith("no drawing found")]
     if below_slab_title(title) or any(t.scaled and below_slab_title(t.text) for t in printed):
         # what runs under the slab and the floor on it are two plans, though one floor is named for both
         found = [t for t in printed if t.scaled and (t.floors or below_slab_title(t.text))]
-        bodies = [tuple(map(float, v.drawing_bbox)) for v in SC.read_sheet(page).viewports if not str(v.refusal or "").startswith("no drawing found")]
-        if len({bool(below_slab_title(t.text)) for t in found}) > 1 or len(_large(bodies)) > 1 and len(found) != 1:
+        if len({bool(below_slab_title(t.text)) for t in found}) > 1 or len(_large(bodies())) > 1 and len(found) != 1:
             return {"why": UNSURE, "pieces": [], "floors": sorted(set(own).union(*(t.floors for t in found)))}
     titles = [t for t in printed if t.floors]
     sets = {frozenset(t.floors) for t in titles}
@@ -250,6 +266,8 @@ def of_several_floors(page, title: Any, ink=None, trade: bool = True, what: str 
         return None                                  # (nothing on it speaks of a second floor)
     got, why = pieces(page, ink, own)
     of = {frozenset(q.floors) for q in got}
+    if not trade and len(own) == 1 and sum(t.scaled and t.floors == own for t in titles) == 1 and _small_beside(page, bodies(), titles):
+        return None                                  # the sheet is named for its large plan, and what is laid on it lies on that one
     if len(of) > 1:
         return {"why": drawn_apart(len(frozenset().union(*of)) if all(len(f) == 1 for f in of) else len(of), what if trade else "them"), "floors": sorted(frozenset().union(*of)),
                 "pieces": [{"title": q.title, "floors": list(q.floors), "box": [round(float(v), 1) for v in q.box]} for q in got]}
