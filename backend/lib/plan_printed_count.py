@@ -514,11 +514,8 @@ def complete(rows: Sequence[Dict[str, Any]], censuses: Sequence[Dict[str, Any]],
         left = [x if x["track"] != track else {**{k: v for k, v in x.items() if k != "open"}, "why": NEVER[2], "never": True} if _in_table(x, tables)
                 else dict(x, away=True) if x["page_id"] not in done else x for x in left]
         said = _named([x for x in left if x["track"] == track], page, {str(r["label"]).upper() for r in rows if _is_place(r) and of_track(r)})
-        # (a survey or a contract, which the index files under no trade, is not where such a unit is drawn)
-        blank = [i for i in {*sample, *bare, *no_floor} if i in own and (_trades(own[i]) or own[i].get("discipline") != "other") and prints_nothing(own[i], by_text.get(i) or ())]
-        if blank:
-            said = {t: [dict(x, unread=True) for x in xs] for t, xs in said.items()}
-        # A PLAN OF THE TRADE THE APP COULD READ NO TAG ON: no number is known to be the whole one
+        # A PLAN OF THE TRADE THE APP COULD READ NO TAG ON: nobody but the schedule says that a number is the whole one
+        blank = [i for i in {*sample, *bare, *no_floor} if i in own and prints_nothing(own[i], by_text.get(i) or ())]
         for i in sorted(set(blank) - done):
             p = own[i]
             if not _is_no_plan(p) and _trades(p) & trades and (_floors(p) or not _titles(p) or re.search(r"\bPLANS?\b", " ".join(_titles(p)).upper())):
@@ -647,7 +644,7 @@ def _and(xs: Sequence[str]) -> str:
 
 #: the sheets that show the units of the plans once more (plan_tag_words.drawn_again), and what is said of the marks on them
 _AGAIN = r"(?:riser diagram|diagram|detail sheet|elevation)"
-AGAIN = rf"(?:{_AGAIN}s? \S+ [^;:]*?prints? [^;:]+ too: (?:it draws|they draw) the units |[A-Z][^.;:]*? (?:is|are) printed (?:only )?on {_AGAIN}s? )"
+AGAIN = rf"(?:{_AGAIN}s? \S+ [^;:]*?prints? [^;:]+? (?:too: (?:it draws|they draw) the units |(?:once|\d+ times), )|The app found [^.;:]+ only on {_AGAIN}s? )"
 BLANK = r"the app could read no tags on (?:sheet )?\S+"
 #: a sentence of said_of(), of again_of(), or of blank_of()
 SAID = rf"(?:{BLANK}|sheet \S+ prints \d+ (?:more )?\S+ tags?(?:, not counted| for the )|\d+ (?:more )?\S+ tags are printed and not counted: |{AGAIN})"
@@ -666,21 +663,41 @@ def marks_said(marks: Sequence[str]) -> str:
     return _and([s for r in runs for s in ([f"{r[0]} to {r[-1]}"] if len(r) > 2 else r)])
 
 
-def again_of(marks: Sequence[str], parts: Sequence[Dict[str, Any]], only: bool, unread: bool = False) -> str:
-    """What is said of marks on the sheets that show the units of the plans once more. No number: they are no more units.
-    `only`: they are printed nowhere else; `unread`: a sheet of the trade has no print the app can read, so nobody knows that."""
+def _again_on(parts: Sequence[Dict[str, Any]]) -> Tuple[str, bool]:
+    """(the sheets that show the units of the plans once more, whether there are several)"""
     of: Dict[str, List[str]] = {}
     for x in sorted(parts, key=lambda x: x["sheet"]):
         if x["again"] and x["sheet"] not in of.setdefault(x["again"], []):
             of[x["again"]].append(x["sheet"])
-    if not of:
+    return _and([f"{k}{'s' if len(on) > 1 else ''} {_and(on)}" for k, on in of.items()]) if of else "", sum(map(len, of.values())) > 1
+
+
+def again_of(marks: Sequence[str], parts: Sequence[Dict[str, Any]], only: bool) -> str:
+    """What is said of marks on the sheets that show the units of the plans once more. No number: they are no more units.
+    `only`: the app found them nowhere else."""
+    sheets, many = _again_on(parts)
+    if not sheets:
         return ""
-    sheets, many = _and([f"{k}{'s' if len(on) > 1 else ''} {_and(on)}" for k, on in of.items()]), sum(map(len, of.values())) > 1
-    names, some = marks_said(marks), len(set(marks)) > 1
+    names = marks_said(marks)
     if only:
-        return (f"{names} {'are' if some else 'is'} printed {'' if unread else 'only '}on {sheets}, "
-                + (f"which draw{'' if many else 's'} the units of the plans again, " if unread else "") + f"so {'they are' if some else 'it is'} not counted")
+        return f"The app found {names} only on {sheets}, so {'they are' if len(set(marks)) > 1 else 'it is'} not counted"
     return f"{sheets} print{'' if many else 's'} {names} too: {'they draw' if many else 'it draws'} the units of the plans again, so these are not added"
+
+
+def again_times(parts: Sequence[Dict[str, Any]]) -> int:
+    """how often those sheets print the mark (a sheet that two drawing sets have is one)"""
+    of: Dict[str, Dict[str, int]] = {}
+    for x in {(x["page"], x["why"], x["floor"], x["open"]): x for x in parts if x["again"]}.values():
+        of.setdefault(x["sheet"], {}).setdefault(x["page"], 0)
+        of[x["sheet"]][x["page"]] += x["n"]
+    return sum(max(c.values()) for c in of.values())
+
+
+def again_more(mark: str, parts: Sequence[Dict[str, Any]], have: int) -> str:
+    """... where they print it more often than it is counted, so that they do not only draw the same units"""
+    (sheets, many), n = _again_on(parts), again_times(parts)
+    return (f"{sheets} print{'' if many else 's'} {mark} {'once' if n == 1 else f'{n} times'}, "
+            + (f"{n - have} more than the app counted on the plans" if have else "and the app counted none on the plans") + f". Check {'it' if n - have == 1 else 'them'}")
 
 
 def blank_of(parts: Sequence[Dict[str, Any]]) -> str:
@@ -693,14 +710,14 @@ def short_of(parts: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """What is said of the printed tags of a mark that are not in its number. "why": of those that nobody knows to be no units, all that is
     said where the number is the schedule's; "all": of every one, said where it is not; "away", "away_all": the same two of those on sheets
     nothing is counted on; "floor": whether a floor is missing. Those on a sheet that shows the units of the plans once more are no more
-    units, and are in "again" alone (again_of), with "only": whether the mark is printed nowhere else; "blank": the plans the app could read
-    no tag on (blank_of), with which no number is the whole one."""
+    units, and are in "again" alone (again_of), with "only": whether the app found the mark nowhere else; "blank": the plans the app could
+    read no tag on (blank_of): only the schedule's own number stands beside them."""
     blank, parts, whole = blank_of(parts), [x for x in parts if not x.get("blank")], list(parts)
     open_, again = [x for x in parts if x["open"]], [x for x in parts if x["again"]]
     every, only = [x for x in parts if not x["again"]], bool(again) and len(again) == len(parts) and not any(x["more"] for x in parts)
     return {"why": said_of(open_), "all": said_of(every), "away": said_of([x for x in open_ if x["away"]]), "away_all": said_of([x for x in every if x["away"]]),
-            "again": again_of([x["mark"] for x in again], again, only, any(x.get("unread") for x in again)), "only": only,
-            "floor": bool(blank) or any(x["floor"] for x in open_), "blank": blank, "parts": whole}
+            "again": again_of([x["mark"] for x in again], again, only), "only": only,
+            "floor": any(x["floor"] for x in open_), "blank": blank, "parts": whole}
 
 
 def _their_schedules(schedules: Sequence[Dict[str, Any]], own: Dict[str, Dict[str, Any]]) -> List[Tuple[Set[str], Dict[str, frozenset]]]:

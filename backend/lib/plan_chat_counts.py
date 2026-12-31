@@ -151,7 +151,7 @@ def also_printed(rows: Sequence[Dict[str, Any]], subject: str, said: Iterable[st
             out.append(_record(t, [f"{t}: {f'{n}, as the schedule says' if n else 'no number is given'}. {also[:1].upper()}{also[1:]}."]))
         for sentence, marks in together:
             here = [it["mark"] for it in _asked([{"mark": t} for t in marks], subject)]
-            once = [(here[0], sentence)] if len(here) >= X.ONCE_FROM else [(t, fam.short[t]["again"]) for t in here]
+            once = [(here[0], sentence)] if len(here) >= X.ONCE_FROM else [(t, X._own_again(fam, t)) for t in here]
             out += [_record(t, [f"{s[:1].upper()}{s[1:]}."]) for t, s in once]
         blank = X.blank_once(fam)
         asked = [it["mark"] for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in fam.short and X._has_a_line(fam, t)], subject)] if blank else []

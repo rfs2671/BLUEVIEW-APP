@@ -548,14 +548,13 @@ MECH_COUNT_NOTE = ("count confirmed from tag symbols; placement not proven "
 MECH_MINIMUM_CHECK = "at least this many: the schedule gives no number to check this count against"
 MECH_MINIMUM_SEE_PLAN = ("at least this many: the schedule only says to see the plans, so it gives no number "
                          "to check this count against")
-#: ... and one the schedule does confirm, where a plan could not be read (said once for the schedule: said_once)
-MECH_MINIMUM_BLANK = "at least this many: a plan could not be read"
 MECH_MINIMUM_UNREADABLE = ("at least this many: the schedule prints no readable number for it, so this count "
                            "cannot be checked")
 
 
 #: a mark of a schedule's letters that the schedule itself does not have
 NOT_LISTED = "no schedule lists it"
+MECH_MINIMUM_NOT_LISTED = f"at least this many: {NOT_LISTED}. Ask the engineer what it is"
 
 
 def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
@@ -565,9 +564,16 @@ def _mech_minimum_check(fam: S.GlyphFamily, tag: str) -> str:
     if also and also != _again(fam, tag):       # a tag of it is printed and is not in the count (lib.plan_printed_count)
         return f"at least this many: {also}"
     cell = str((fam.qty or {}).get(tag) or "")
-    why = (MECH_MINIMUM_BLANK if (getattr(fam, "short", None) or {}).get(tag) and _agrees(fam, tag) else MECH_MINIMUM_CHECK if S._qty_check(fam, [tag], 0)[0] != "unreadable" else
+    why = (MECH_MINIMUM_NOT_LISTED if _unlisted(fam, tag) is True else MECH_MINIMUM_CHECK if S._qty_check(fam, [tag], 0)[0] != "unreadable" else
            MECH_MINIMUM_SEE_PLAN if re.search(r"\bSEE\b|\bPLANS?\b", cell, re.I) else MECH_MINIMUM_UNREADABLE)
     return _and_then(why, also)                 # (a riser diagram draws the same units again: no reason for "at least")
+
+
+def _unlisted(fam: S.GlyphFamily, tag: str) -> Any:
+    """True for a mark the plans print and the schedule does not list (lib.plan_printed_count); how the schedule has it, where it has it
+    another way; None for any other"""
+    how = {(r.get("payload") or {}).get("unlisted") for r in getattr(fam, "rows", None) or () if r.get("label") == tag}
+    return how.pop() if len(how) == 1 else None
 
 
 def left_out(fam: S.GlyphFamily, tag: str, of: str = "all") -> str:
@@ -588,16 +594,17 @@ ONCE_FROM = 5
 
 def said_once(fam: S.GlyphFamily) -> List[Tuple[str, List[str]]]:
     """[(the sentence, its marks)]: what is said once for a schedule of the sheets that show the units of the plans once more, where it
-    would stand on ONCE_FROM marks or more"""
+    would stand on ONCE_FROM marks or more. A mark they print more often than it is counted, or that the schedule has a number for and the
+    plans have none of, keeps its own line."""
     from lib.plan_printed_count import again_of
     short = getattr(fam, "short", None) or {}
     of: Dict[bool, List[str]] = {}
     for t in map(str, fam.tags):
         if t in short and short[t]["again"]:
             of.setdefault(short[t]["only"], []).append(t)
-    of = {only: [t for t in ts if not _agrees(fam, t)] for only, ts in of.items() if len(ts) >= ONCE_FROM}
+    of = {only: [t for t in ts if not _agrees(fam, t) and _own_again(fam, t) == short[t]["again"]] for only, ts in of.items()}
     parts = {only: [x for t in ts for x in short[t]["parts"] if x["again"]] for only, ts in of.items()}
-    return [(again_of(ts, parts[only], only, any(x.get("unread") for x in parts[only])), ts) for only, ts in sorted(of.items()) if len(ts) >= ONCE_FROM]
+    return [(again_of(ts, parts[only], only), ts) for only, ts in sorted(of.items()) if len(ts) >= ONCE_FROM]
 
 
 def blank_once(fam: S.GlyphFamily) -> str:
@@ -615,11 +622,25 @@ def _blank(fam: S.GlyphFamily, tag: str) -> str:
     return "" if not _has_a_line(fam, tag) or blank_once(fam) else fam.short[tag]["blank"]
 
 
+def _own_again(fam: S.GlyphFamily, tag: str) -> str:
+    """what is said of one mark on the sheets that show the units of the plans once more: how often, where that is more than are counted,
+    and the schedule's number, where the app found none on a plan"""
+    from lib.plan_printed_count import again_more, again_times
+    short = (getattr(fam, "short", None) or {}).get(tag) or {}
+    if not short.get("again"):
+        return ""
+    if short["only"]:
+        q = str((fam.qty or {}).get(tag) or "")
+        return short["again"] + (f". The schedule says {int(q)}. Look for {'it' if int(q) == 1 else 'them'} on the plans" if re.fullmatch(r"\d+", q) and int(q) else "")
+    have = S._resolved_n(fam, [tag])
+    return again_more(tag, short["parts"], have) if again_times(short["parts"]) > have else short["again"]
+
+
 def _again(fam: S.GlyphFamily, tag: str) -> str:
     """what is said of the mark itself on such sheets: nothing where it is said once for its schedule. Marks that are printed nowhere else
     have no number, and the one sentence is the reason of each (the page puts lines of one reason together)."""
     short = (getattr(fam, "short", None) or {}).get(tag) or {}
-    said = short.get("again", "")
+    said = _own_again(fam, tag)
     return next((s if short["only"] else "" for s, ts in said_once(fam) if tag in ts), said) if said else ""
 
 
@@ -881,8 +902,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
             if why and also:            # (that it is printed on a riser diagram and nowhere else is the whole reason)
                 why = also if fam.short[tag]["only"] and re.match("nothing located|no located symbols", why) else _and_then(why, also)
             # a mark the plans print and the schedule does not list (lib.plan_printed_count): its own row, and it says so
-            how = {(r.get("payload") or {}).get("unlisted") for r in rows_t}
-            unlisted = how.pop() if len(how) == 1 else None
+            unlisted = _unlisted(fam, tag)
             _put(ctx, trade=trade, item=name, tag=S._type_name(tag) if opening else tag,
                  scope=BUILDING, level="", n=n, unit="ea", set_label=label_of(rows_t),
                  rows=rows_t,

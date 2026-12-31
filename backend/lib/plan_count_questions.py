@@ -982,7 +982,7 @@ def render(page: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, 
 
 #: how a number got here that the plans prove by themselves. It is said of the places that are counted, and not that there are no others
 PRINTED = "each one counted has its tag printed"
-_OWN = re.compile(r"^\S+: \d+ counted(?:, each with its tag printed)?; the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
+_OWN = re.compile(r"^\S+: \d+ counted(?:, each with its tag printed)?; the schedule says |^\S+: \d+ counted, but no schedule lists it|\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
                   rf"^(?:\S+: )?(?i:{SAID})")
 
 
@@ -1065,6 +1065,9 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
                 + _then(it))))
         elif done and it.get("short_floor"):              # (confirmed on the plans there are, and a floor has none)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}, and that is the least there are. {_cap(it['short_floor'])}"))
+        elif done and it.get("blank"):                    # (... and the app could not read one more: the schedule's own number stands)
+            least = "" if it["says"] is not None and total == int(it["says"]) else ", and that is the least there are"
+            refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}{least}. {_cap(it['blank'])}"))
         elif done and it.get("away"):                     # (the plans that were shown are settled, and another sheet prints more)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}. {_cap(it['away'])}"))
         elif whole and not total:                         # (never gone without a word)

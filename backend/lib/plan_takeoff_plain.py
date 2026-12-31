@@ -773,7 +773,7 @@ def _why_at_least(lns) -> str:
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}{tail}"
-    fewer = next((m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (the schedule says \d+|a plan could not be read)", c)] if m), "")
+    fewer = next((m.group(1) for c in checks[::-1] for m in [re.search(r"at least this many: (the schedule says \d+|no schedule lists it[.] Ask the engineer what it is)", c)] if m), "")
     if fewer:                       # (fewer than the schedule's are counted: lib.plan_count_questions.number_said)
         return f"At least this many - {fewer}"
     if printed:
@@ -1534,8 +1534,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
         rl = refused_for.get((sk, trade, item, tag), []) + (refused_for.get((sk, trade, item, ALL_TAGS), []) if tag != ALL_TAGS else [])
         # (a sheet whose every print of the mark stands in no tag of it has none of them: that is said, and holds no total)
         rl = [r for r in rl if not _ELSEWHERE.search(str(r.reason or ""))]
-        # (what a person counted is in the number; that the schedule says another is listed beside it, and holds nothing back)
-        rl = [r for r in rl if not (getattr(r, "counted", False) and _pcq.is_own(r.reason))]
+        # (a line about things that ARE in the number is listed beside it, whatever its words are, and holds nothing back)
+        rl = [r for r in rl if not getattr(r, "counted", False)]
         floors: Dict[str, float] = OrderedDict()
         building = None
         other = 0.0
@@ -1859,7 +1859,7 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
                        minimum_why=f"No, at least {_fmt(r.qty)} - not finished: " + short_walls[r.set_key][1].split("not finished: ", 1)[-1])
             if r.trade == TRADE_NAME["Walls"] and r.set_key in short_walls and r.qty is not None and not r.minimum else r
             for r in rows]
-    notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) and not re.match(r"[A-Z][^.;:]*? (?:is|are) printed ", w) else w, n, "gap",
+    notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) and not w.startswith("The app found ") else w, n, "gap",
                        nouns.get((sk, t, w), ())) for (sk, t, w), n in sorted(
         nc.items(), key=lambda kv: (rank[kv[0][0]], order.get(kv[0][1], 99), -kv[1]))]
     for (sk, item, tag, why), h in held.items():

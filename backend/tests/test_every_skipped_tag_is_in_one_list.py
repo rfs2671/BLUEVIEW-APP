@@ -151,8 +151,8 @@ class TheCountIsNotTheSchedules(unittest.TestCase):
         more_sheet(s, "pg8", "M-502.00", "HVAC RISER DIAGRAM NO.2", TWO)
         more_sheet(s, "pg7", "M-503.00", "MECHANICAL DETAILS", TWO[:1])
         tk = s.takeoff()
-        self.assertEqual(flags(tk, "HP-1"), ["HP-1: 3 counted; the schedule says 6. The app may have missed 3. Look for them on the plans. Riser diagrams M-501.00 and M-502.00 and detail sheet M-503.00 print HP-1 too: they draw the units of the "
-                                             "plans again, so these are not added"])
+        self.assertEqual(flags(tk, "HP-1"), ["HP-1: 3 counted; the schedule says 6. The app may have missed 3. Look for them on the plans. Riser diagrams M-501.00 and M-502.00 and detail sheet M-503.00 print HP-1 5 times, "
+                                             "2 more than the app counted on the plans. Check them"])
         self.assertEqual({v[1:] for v in floor_lines(tk, "HP-1").values()}, {(True, "each one counted has its tag printed; at least this many: the schedule says 6")})
         self.assertEqual(flags(tk, "HP-2"), [])
         (one,) = CC.settled(s.recs, s.model(), {}, "how many HP-1")
@@ -224,28 +224,46 @@ class ASheetThatDrawsTheUnitsAgain(unittest.TestCase):
                 more_sheet(s, "pg9", "M-501.00", title, TWO)
                 tk = s.takeoff()
                 for said in (named(tk, "HP-1"), on_the_page(tk, "HP-1"), in_the_chat(s, "HP-1")):
-                    self.assertRegex(said, rf"HP-1 is printed only on [a-z ]*{kind} M-501\.00, so it is not counted", (title, qty))
-                self.assertEqual(named(tk, "HP-1").count("."), 1, "that is all of it")
+                    self.assertRegex(said, rf"The app found HP-1 only on [a-z ]*{kind} M-501\.00, so it is not counted" + (r"\. The schedule says 2\. Look for them on the plans" if qty.get("HP-1") == 2 else r"(?!\. The)"), (title, qty))
+                self.assertEqual(named(tk, "HP-1").count(". "), 2 if qty.get("HP-1") == 2 else 0, "that is all of it")
                 self.assertNotIn("HP-1: HP-1", "".join(on_the_page(tk, "HP-1")))
 
-    def test_only_is_not_said_with_a_sheet_the_app_has_no_print_of(self):
+    def test_it_claims_no_more_than_what_the_app_found(self):
         s = Set({1: [("HP-2", 100, 100)]}, {1: {0}}, tags=("HP-1", "HP-2"))
         more_sheet(s, "pg9", "M-501.00", "HVAC RISER DIAGRAM", TWO)
         more_sheet(s, "pg8", "M-102.00", "2ND FLOOR HVAC PLAN", [])
         s.texts = [t for t in s.texts if t["page_id"] != "pg8"]
-        self.assertIn("HP-1 is printed on riser diagram M-501.00, which draws the units of the plans again, so it is not counted", named(s.takeoff(), "HP-1"))
-        s.pages = [dict(p, sheet_number="1", sheet_title="SURVEY", discipline="other") if p["_id"] == "pg8" else p for p in s.pages]
-        self.assertIn("HP-1 is printed only on riser diagram", named(s.takeoff(), "HP-1"), "a survey draws no units")
+        self.assertIn("he app could read no tags on M-102.00. The app found HP-1 only on riser diagram M-501.00, so it is not counted", named(s.takeoff(), "HP-1"))
+
+    def test_the_units_are_drawn_again_only_where_no_more_are_printed_than_counted(self):
+        for on_riser in range(1, 7):
+            for qty in ({}, {"HP-1": 5, "HP-2": 1}):
+                s = Set({1: THREE}, {1: {0, 1, 2, 3}}, tags=("HP-1", "HP-2"), qty=qty)
+                more_sheet(s, "pg8", "M-500.00", "HVAC RISER DIAGRAM", [("HP-1", 60 + 110 * i, 300) for i in range(on_riser - on_riser // 2)])
+                more_sheet(s, "pg9", "M-501.00", "HVAC RISER DIAGRAM NO.2", [("HP-1", 60 + 110 * i, 300) for i in range(on_riser // 2)])
+                tk = s.takeoff()
+                for said in (named(tk, "HP-1"), on_the_page(tk, "HP-1"), in_the_chat(s, "HP-1")):
+                    self.assertEqual("the units of the plans again" in said, on_riser <= 3, said)
+                    more = f" HP-1 {on_riser} times, {on_riser - 3} more than the app counted on the plans. Check {'it' if on_riser == 4 else 'them'}"
+                    self.assertEqual("iser diagrams M-500.00 and M-501.00 print" + more in said, on_riser > 3, said)
+                self.assertEqual(counted(tk, "HP-1"), 3)
+
+    def test_a_mark_with_more_on_the_risers_keeps_its_own_line(self):
+        marks = [t for t, _x, _y in EIGHT]
+        s = eight({"M-501.00": marks, "M-502.00": ["HP-4"]})
+        tk = s.takeoff()
+        self.assertEqual([ln.reason for ln in tk.refused if ln.tag == "(all)"], ["Riser diagram M-501.00 prints HP-1 to HP-3 and HP-5 to HP-8 too: it draws the units of the plans again, so these are not added"])
+        self.assertEqual([t for t in marks if "Riser diagrams M-501.00 and M-502.00 print HP-4 2 times, 1 more than the app counted on the plans. Check it" in named(tk, t)], ["HP-4"])
 
     def test_it_stands_once_for_a_schedule_where_five_marks_have_it(self):
         marks = [t for t, _x, _y in EIGHT]
         for k in range(1, 9):
-            s = eight({"M-501.00": marks[:k], "M-502.00": marks[:1]})
+            s = eight({"M-501.00": marks[:k]})
             tk = s.takeoff()
             each = [t for t in marks if "too:" in named(tk, t)]
             whole = [ln.reason for ln in tk.refused if ln.tag == "(all)"]
             self.assertEqual((each, whole), (marks[:k], []) if k < 5 else ([], [
-                f"Riser diagrams M-501.00 and M-502.00 print HP-1 to HP-{k} too: they draw the units of the plans again, so these are not added"]), k)
+                f"Riser diagram M-501.00 prints HP-1 to HP-{k} too: it draws the units of the plans again, so these are not added"]), k)
             self.assertEqual([counted(tk, t) for t in marks], [1] * 8)
             from lib import plan_takeoff_plain as PL
             page = PL.plain(tk)
@@ -263,13 +281,13 @@ class ASheetThatDrawsTheUnitsAgain(unittest.TestCase):
         marks = [t for t, _x, _y in EIGHT]
         s = eight({"M-501.00": marks}, on_plan=EIGHT[:3])
         tk = s.takeoff()
-        one = "HP-4 to HP-8 are printed only on riser diagram M-501.00, so they are not counted"
+        one = "The app found HP-4 to HP-8 only on riser diagram M-501.00, so they are not counted"
         self.assertEqual([(ln.tag, ln.reason, ln.counted) for ln in tk.refused], [(t, one, False) for t in marks[3:]])
         from lib import plan_takeoff_plain as PL
         page = PL.plain(tk)
         self.assertEqual(([x.what for x in page.not_checked], page.to_check, [r.qty for r in page.rows if r.what.startswith("HP-")]), ([one], (), [1, 1, 1]), "once on the page")
         self.assertEqual([x for r in CC.also_printed(s.recs, "how many heat pumps", marks[:3]) for x in r["payload"]["says"] if "only" in x], [one + "."])
-        self.assertEqual([x for r in CC.also_printed(s.recs, "how many HP-5") for x in r["payload"]["says"]], ["HP-5 is printed only on riser diagram M-501.00, so it is not counted."])
+        self.assertEqual([x for r in CC.also_printed(s.recs, "how many HP-5") for x in r["payload"]["says"]], ["The app found HP-5 only on riser diagram M-501.00, so it is not counted."])
         self.assertEqual([t for t in marks if "too:" in named(tk, t)], marks[:3])
 
     def test_the_assistant_says_it_of_the_marks_asked_about(self):
@@ -444,15 +462,15 @@ class AMissedTagMakesNoSentenceFalse(unittest.TestCase):
         s.texts = [t for t in s.texts if t["page_id"] != "pg9"] + [{"record_type": "text", "page_id": "pg9", "quote": t, "bbox": b, "read_by": None} for t, b in print_]
         return s, s.takeoff()
 
-    def test_a_plan_the_app_could_read_no_tags_on_is_named_and_no_number_is_exact(self):
+    def test_a_plan_the_app_could_read_no_tags_on_is_named_and_only_the_schedules_number_is_exact(self):
         title = [("M-102.00", [1500, 1000, 1580, 1030]), ("2ND FLOOR HVAC PLAN", [400, 900, 640, 914]), ("SCALE: 1/4\" = 1'-0\"", [400, 920, 500, 927])]
         for print_ in ((), title[:1], title):
             for qty in ({}, {"HP-1": 3, "HP-2": 2}, {"HP-1": 4, "HP-2": 2}, FIVE):
                 s, tk = self.blank(qty, print_)
                 for said in (named(tk, "HP-1"), on_the_page(tk, "HP-1"), in_the_chat(s, "HP-1"), every_word(tk)):
                     self.assertIn("he app could read no tags on M-102.00", said, qty)
-                    self.assertNotRegex(said, f"{ENGINEER}|as the schedule says", qty)
-                self.assertTrue(any(ln.minimum for ln in tk.lines if ln.tag == "HP-1"), qty)
+                    self.assertNotRegex(said, ENGINEER, qty)
+                self.assertEqual({ln.minimum for ln in tk.lines if ln.tag == "HP-1"} - {qty.get("HP-1") != 4}, set() if qty else {False}, qty)
                 self.assertEqual(s.model()["units"], [])
 
     def test_a_plan_with_print_and_a_sheet_that_is_no_plan_are_not(self):
@@ -471,12 +489,12 @@ class AMissedTagMakesNoSentenceFalse(unittest.TestCase):
             self.assertEqual(whole, [] if k == 4 else ["The app could read no tags on M-102.00"])
             for t in s.tags:
                 n, least, said = building(tk, t)
-                self.assertEqual((n, least, "could read no tags on M-102.00" in said), (1, True, k == 4), said)
+                self.assertEqual((n, least, "could read no tags on M-102.00" in said), (1, t != "HP-1", k == 4 and t != "HP-1"), said)
+            self.assertEqual("could read no tags on M-102.00" in "".join(flags(tk, "HP-1")), k == 4, "beside the schedule's number")
             for asked in ("how many heat pumps", "how many HP-2"):
                 chat = CC.at_least(s.recs, asked)
                 chat += CC.also_printed(s.recs, asked, {r["mark"] for r in chat})
                 self.assertEqual(sum("could read no tags on M-102.00" in x for r in chat for x in r["payload"]["says"]), (k if "pumps" in asked else 1) if k == 4 else 1, asked)
-            self.assertIn("at least this many: " + ("a plan could not be read" if k == 5 else "the app could read"), building(tk, "HP-1")[2])
 
     def test_a_stored_plumbing_count_is_said_in_the_same_words(self):
         from lib.plan_plumbing_fixtures import as_said_now
@@ -513,7 +531,7 @@ class AMissedTagMakesNoSentenceFalse(unittest.TestCase):
                 seen[kind, blank] += 1
                 if kind == "none":
                     continue
-                self.assertEqual(least, blank or kind in ("fewer", "no number"), at)
+                self.assertEqual(least, blank and kind == "more" or kind in ("fewer", "no number"), at)
                 self.assertEqual(ENGINEER in said, kind == "more" and not blank, at)
                 self.assertEqual(f"{have} counted; the schedule says {says}. The app may have missed {int(says or 0) - have}" in said, kind == "fewer", at)
                 self.assertEqual("could read no tags on M-103.00" in said, blank, at)
@@ -605,7 +623,7 @@ class PrintedIsCountedPlusNamed(unittest.TestCase):
                         self.assertEqual(here + how_many(where, t), printed[t], (*at, where))
                     for sheet, on in again.items():
                         for where in (said, on_the_page(tk, t), in_the_chat(s, t)):
-                            self.assertEqual(bool(re.search(rf"\b{sheet}[^:;(]* prints? {t} too: |\b{t} is printed (?:only )?on [^:;(]*\b{sheet}", where)), bool(on[t]), (*at, sheet, where))
+                            self.assertEqual(bool(re.search(rf"\b{sheet}[^:;(]* prints? {t} too: |\bfound {t} only on [^:;(]*\b{sheet}|\b{sheet}[^:;(]* prints? {t} (?:once|\d+ times), ", where)), bool(on[t]), (*at, sheet, where))
                         redrawn += bool(on[t])
                     self.assertNotRegex(" ".join((said, on_the_page(tk, t), in_the_chat(s, t))), PROVEN, at)
                     if printed[t] > here or says.isdigit() and int(says) > here:
