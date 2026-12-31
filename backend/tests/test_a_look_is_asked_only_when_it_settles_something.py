@@ -181,26 +181,27 @@ def test_what_a_person_has_to_look_at_is_still_asked():
 def _unlisted(**more):
     from lib import plan_openings as op
     return dict({"record_type": "set_health", "kind": "plan_tag_not_in_schedule", "sheet": "A-101.00", "subject": "C01", "track": "filed",
-                 op.FOUND_BY_SHAPE: True, "detail": "x", "proven": {"count": 2, "size": None, "basis": "b", "places": [
+                 op.FOUND_BY_SHAPE: True, "detail": "x", "family": "DOOR SCHEDULE", "is_it_a_door": True, "unlisted_why": None, "held": {"count": 2, "size": None, "basis": "b", "places": [
                      {"x": 10.0, "y": 10.0, "box": [1, 1, 20, 20]}, {"x": 90.0, "y": 10.0, "box": [80, 1, 100, 20]}]}}, **more)
 
 
-def test_it_has_its_own_counted_row_and_a_row_that_was_not_read_is_never_called_missing():
+def test_it_has_its_own_row_and_a_row_that_was_not_read_is_never_called_missing():
     from lib import plan_openings as op
     w = _world()
     pages = [{"sheet_number": "A-900"}]
     fams = {"DOOR SCHEDULE": {"kind": "door", "sheet": "A-900", "tags": ["D1"]}}
-    for printed, counted in ((["D1", "D2"], [2]), (["D1", "C01"], [])):
+    for printed, unread in ((["D1", "D2"], False), (["D1", "C01"], True)):
         h = [_unlisted()]
         op.on_its_schedule(h, fams, pages, lambda p: O.page([O.mark_word(t, 50 + 60 * i, 50) for i, t in enumerate(printed)], []))
         docs = w.db["plan_set_health"].docs
         docs[:] = [d for d in docs if d.get("subject") != "C01"] + [dict(x, project_id=T.PID) for x in h]
         mine = [ln for ln in w.lines() if str(ln.tag).startswith("C01")]
-        assert [ln.qty for ln in mine if ln.qty and ln.scope == "Floor"] == counted, [(ln.scope, ln.qty) for ln in mine]
-        assert bool(h[0].get("row_not_read")) == (not counted)
+        # (counted by nobody but a person: test_a_mark_in_a_door_tags_outline_is_a_door_only_when_proven)
+        assert mine == [] and bool(h[0].get("row_not_read")) == unread and bool(h[0].get("is_it_a_door")) != unread
+        assert ("that was not read may list it" in h[0]["detail"]) == unread and ("no door schedule lists it" in h[0]["detail"]) != unread
     h = [_unlisted()]
     op.on_its_schedule(h, fams, pages, lambda p: 1 / 0)
-    assert "proven" not in h[0] and "may list it" in h[0]["detail"]
+    assert "held" not in h[0] and "is_it_a_door" not in h[0] and "may list it" in h[0]["detail"]
 
 
 if __name__ == "__main__":

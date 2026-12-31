@@ -93764,8 +93764,7 @@ async def _apply_width_answers(pid: str, page_ids: List[str], records: List[dict
     try:
         if not wq.items_of(out):
             return out
-        answers = await _width_answers(pid)
-        return wq.apply(str(pid), out, answers) if answers else out
+        return wq.apply(str(pid), out, await _width_answers(pid))
     except Exception as e:
         logger.warning("door width answers unreadable for %s: %r", pid, e)
         _could_not_read("door widths", e)
@@ -94839,7 +94838,7 @@ async def _width_question_crop(pid: str, group_id: str) -> dict:
     """One of the doors an "about W" question is about, cut from its sheet."""
     from lib import plan_width_questions as wq
     from lib.plan_page import open_page
-    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid))) if x["group_id"] == group_id), None)
+    q = next((x for x in wq.every(pid, wq.items_of(await _spot_health_docs(pid)), await _width_answers(pid)) if x["group_id"] == group_id), None)
     if q is None:
         raise HTTPException(status_code=404, detail="no such question on this project")
     _items, page_of, files = await _spot_current_items(pid)
@@ -95574,7 +95573,8 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
     doc = {"project_id": pid, "answer": answer, "verdict": body.verdict, "shown": body.shown, "answered_by": who,
            "answered_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member",
            "answered_by_role": str((current_user or {}).get("role") or ""),
-           "answered_at": datetime.now(timezone.utc).isoformat()}
+           "answered_at": datetime.now(timezone.utc).isoformat(),
+           **({"asked": q["asked"]} if q.get("asked") else {})}          # (what the person was shown: lib.plan_mark_questions)
     before = answers.get(group_id)
     if before is None:
         try:

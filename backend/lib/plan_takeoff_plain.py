@@ -1564,6 +1564,12 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             r'|Listed in the [^;(]+ only together with others \("[^;]+"\): see that row for the type\.', str(getattr(ln, "check", "") or ""))))
         if unl:
             cav = "; ".join(x for x in [cav] + [u.rstrip(".") for u in unl] if x)
+        # ... by a person's answer, on the sheets they were shown and on the ones it holds for too (lib.plan_mark_questions)
+        yes = list(dict.fromkeys(m for ln in lns if ln.scope == "Building" for m in re.findall(
+            r"(?:^|; )((?:(?:also )?on sheet [^;]+, counted because )?[^;]+ said [^;]+ (?:is a|are) (?:door|window) tags?(?:, and [^;]+ is the same kind of mark)?)(?=;|$)",
+            str(getattr(ln, "check", "") or ""))))
+        if yes:
+            cav = "; ".join(x for x in [cav] + yes if x)
         if trade == "Plumbing":      # the basis and the cross-check, in the line's own words (lib.plan_plumbing_fixtures)
             cav = "; ".join(dict.fromkeys(seg for ln in lns if ln.check for seg in str(ln.check).split("; ") if seg)) or cav
         if rl:

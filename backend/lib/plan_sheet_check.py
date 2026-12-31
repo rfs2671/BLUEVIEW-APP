@@ -556,7 +556,7 @@ def known_short(records: Sequence[Dict[str, Any]]) -> set:
             out.add((str(px.get("track") or "filed"), str(r.get("sheet_number"))))
         elif r.get("record_type") == "set_health" and (r.get("kind") == "tag_outline_unread" or (
                 # (one that is counted from the plans has its circle; one no outline was read round is a word on the sheet)
-                r.get("kind") == UNLISTED and not r.get("proven") and not r.get("said_no") and not str(r.get("unlisted_why") or "").endswith("no tag outline read"))):
+                r.get("kind") == UNLISTED and not r.get("proven") and not r.get("said_no") and not r.get("another_thing") and not str(r.get("unlisted_why") or "").endswith("no tag outline read"))):
             out.add((str(r.get("track") or "filed"), str(r.get("sheet"))))
     return out
 
@@ -877,14 +877,15 @@ def within_cap(questions: Sequence[Dict[str, Any]], chosen: Dict[str, List[List[
                most: Optional[int] = None, floor_later: Sequence[str] = (), floor_waits: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[str]]], List[Dict[str, Any]]]:
     """(the questions to show, what is now chosen per set, the ones not asked). The three most valuable questions of a set
     are chosen once: a place in dispute first, then the answers that settle the most places; a question about which size to
-    order comes after every question a count waits for (its type is counted either way). A chosen question stays (its
+    order comes after every question a count waits for (its type is counted either way), and one about marks with no door drawn at
+    them (`unproven`, lib.plan_mark_questions) after the others. A chosen question stays (its
     places opened one at a time are the same question); a place the person tapped follows from their own "No" and is free.
     THE FLOOR LOOK KEEPS A SLOT (`floor_later`: it comes once the places are answered): without it no answer settles a floor. It
     is ONE look, after the last place shown is answered (`floor_waits`: the sets with a floor that has one), never one look now
     and another for the next floor."""
     most = MAX_QUESTIONS if most is None else most
     chosen = {t: [list(s) for s in slots] for t, slots in chosen.items()}
-    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"), questions[i].get("kind") == "size",
+    order = sorted(range(len(questions)), key=lambda i: (not questions[i].get("dispute"), questions[i].get("kind") == "size", bool(questions[i].get("unproven")),
                                                          -int(questions[i].get("count") or len(questions[i].get("members") or [1])), i))
     keep, dropped = set(), []
     looks = set(floor_later) | {track_of(_first(q)) for q in questions if q.get("kind") in _FLOOR_KINDS and _unanswered(q)}
@@ -1058,7 +1059,8 @@ def _named_otherwise(recs: List[Dict[str, Any]], key: Tuple[str, str], said: Seq
             mine = str(h.get("subject"))
             key_ = next((k for k in ("proven", "held") if h.get(k)), None)    # (held: the count a yes would give, lib.plan_mark_questions)
             places = h[key_].get("places") or [] if key_ else [{"x": x, "y": y} for x, y in h.get("printed_at") or []]
-            left = [q for q in places if not any(m != mine and not p.get("mark_no") and _speaks_of(p, q) for p, m in said)]
+            # (a no to a mark that waits for a person is weighed against the answer for its kind there)
+            left = [q for q in places if not any(m != mine and not p.get("mark_no") and not (m is None and h.get("place_no")) and _speaks_of(p, q) for p, m in said)]
             if places and not left:
                 continue
             if key_ and len(left) < len(places):

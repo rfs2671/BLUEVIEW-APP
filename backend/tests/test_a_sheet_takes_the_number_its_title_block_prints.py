@@ -313,6 +313,19 @@ class ALargerNumberIsNotTheSheetsOwn(unittest.TestCase):
         self.assertEqual([w for _n, w in got], [pt.ONE_NUMBER_TWICE, pt.ONE_NUMBER_TWICE, None])
         self.assertEqual(shown([drawing() + right("Q-101.00"), drawing() + right("Q-102.00", size=12) + beside("Q-101.00", 22)], ["", "Q-102.00"])[1][0], "Q-102.00")
 
+    def test_a_page_stored_under_the_number_of_another_page(self):
+        # page 3 has its own number drawn as lines, and prints only another sheet's: that one is stated on two pages of one file
+        def six(ref):
+            return [drawing() + (right("") + [(ref, 1050, 560, 14)] if k == 2 else right(f"Q-{101 + k}.00")) for k in range(6)]
+        for ref, own in (("Q-104.00", 3), ("Q-102.00", 1), ("Q-106.00", 5)):
+            got = shown(six(ref))
+            self.assertEqual([i for i, (_n, why) in enumerate(got) if why], sorted((2, own)), ref)
+            self.assertEqual({got[2][0], got[own][0]}, {ref})
+            self.assertEqual(got[own][1], pt.ONE_NUMBER_TWICE)
+        # a reference on a page that prints its own number too takes nothing away from the sheet it names
+        got = shown([drawing() + right(f"Q-10{k}.00") + ([("Q-104.00", 1050, 560, 9)] if k == 2 else []) for k in range(1, 6)])
+        self.assertEqual(got[3], ("Q-104.00", None))
+
     def test_a_reference_where_the_other_sheets_have_their_number(self):
         four = [drawing() + right(f"Q-10{k}.00") for k in range(1, 5)]
         odd = drawing() + [t for t in right("") if t[0]] + [("Q-105.00", 1050, 700, 12), ("Q-301.00", 1050, 765, 26)]

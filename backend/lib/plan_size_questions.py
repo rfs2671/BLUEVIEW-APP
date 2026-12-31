@@ -2451,6 +2451,11 @@ def order_lines(ctx: Any, records: Sequence[Dict[str, Any]], labels: Optional[Di
             # what the finding says of the count was true where its doors had a line; here that is said first, and once
             under = sorted({str(ln.item) for ln in ctx.out if ln.tag == shown and ln.qty and _of_its_set(ln, h, labels)})
             counted = f"its {noun_of}s are counted under {' and '.join(under)}" if under else f"no {noun_of} is counted by this mark"
+            # (nor is one of them said to be counted by its tag beside it: lib.plan_plan_tags)
+            for i, ln in enumerate(ctx.refused if not under else []):
+                if ln.counted and ln.tag in (shown, str(h.get("subject"))) and _of_its_set(ln, h, labels):
+                    ctx.refused[i] = ln._replace(counted=False, reason=ln.reason.replace("it is counted by its tag", "it is not counted").replace(
+                        "they are counted by their tags", "they are not counted"))
             told = re.sub(r"\s*\bCounted once\.", "", _clean(_said_for(h, labels))) if h.get("by_width") else _look_words(marks)
             ctx.refused.append(Line(DOORS_WINDOWS, families[0], shown, BUILDING, "", None, "ea", (labels or {}).get(h.get("track")) or "", ", ".join(where), "", "", "",
                                     f"{shown}: {counted}. {told}"))

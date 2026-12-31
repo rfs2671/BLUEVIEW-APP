@@ -1,16 +1,19 @@
 """IS C01 A DOOR TAG? - a mark in the shape of the set's door tags that no door schedule lists.
 
 The shape alone proves nothing: EF-1 (a fan), P1 (a partition) and R101 (a room) stand in the same outlines (review,
-2026-12-30). Such a mark is counted by itself only when BOTH are proven:
+2026-12-30). THE APP NEVER COUNTS SUCH A MARK BY ITSELF: ONLY A PERSON'S YES DOES. A proof that nothing else of the set has the
+mark is a search for a spelling, and the next office spells it another way. What the app finds out only says
 
-  1  a door or window is drawn at every one of its tags, and is no other tag's (drawn_at);
-  2  nothing else of the set has the mark: no page of any trade prints it outside those tags - a schedule, a legend, a
-     column bubble, a room, a sheet's own number, a list or a range that holds it - no schedule read from a picture holds
-     it, no room's name stands over it, and no page is a picture nobody could look through (printed_in, elsewhere, room_at).
+  1  whether to ask: where the mark is plainly another trade's thing (elsewhere: a schedule of something else lists it, or a sheet
+     of another trade prints it that shows none of the set's doors), nobody is asked, and the line names where it is;
+  2  in what order, and which place the picture shows: one with a door drawn at it (drawn_at) comes first.
 
-If either is not proven nothing is counted and a person is asked ONCE for the kind of mark, not for each place, floor or
-number (operator, 2026-12-30): C01, C02 and C07 are one kind, what stands before the number. A yes counts all of them, on
-every floor. A no settles them on every floor, and so does "not a tag" said of a single one of them on a floor's own picture.
+A person is asked ONCE for the kind of mark, not for each place, floor or number (operator, 2026-12-30): C01, C02 and C07 in one
+outline are one kind, what stands before the number. AN ANSWER BELONGS TO WHAT WAS SHOWN: the same letters, in the same outline, of
+a door or of a window. For that it holds on every floor, the ones drawn later and the sheets named anew too, and the line quotes the
+person only for the marks and sheets they were asked about. "Not a tag" said of one place on a floor's own picture is a no for the
+kind only where the place has exactly one of its marks, in its outline; where the kind has a yes, the newer of the two counts for
+that mark, and the other is named.
 
 The questions are asked, stored and answered beside the door widths' (lib.plan_width_questions), one answer for many doors.
 Pure: no database, no network."""
@@ -24,6 +27,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 UNLISTED = "plan_tag_not_in_schedule"
 #: on an UNLISTED item: it is not known whether the mark is a door's; `HELD` is the count a yes gives
 ASK, HELD, SAID_NO = "is_it_a_door", "held", "said_no"
+#: ... or it is plainly another trade's thing (where, in words), and nobody is asked; what a person said of one of its places; the
+#: outlines it is drawn in; whether a door or window of its own is drawn at each of its places
+ANOTHER, PLACE_NO, SHAPES, DRAWN = "another_thing", "place_no", "drawn_in", "door_drawn"
 VERDICTS = {"yes": "these_are_tags", "no": "these_are_not_tags", "not_sure": "not_sure"}
 YES, NO = "yes", "no"
 
@@ -95,8 +101,10 @@ def drawn_at(page, tags: Sequence[Dict[str, Any]], others: Sequence[Dict[str, An
 
 # ── 2: nothing else has it ─────────────────────────────────────────────────
 _PART = re.compile(r"([A-Z]{1,5})([-. ]?)0*(\d{1,3})([A-Z]?)(?![A-Z0-9])")
+#: what may stand between the letters of a mark and its number: "EF-1", "EF - 1", "EF.1", "EF#1", "EF NO. 1", nothing
+_BETWEEN = r"(?:[^A-Z0-9,;]{0,3}(?:NO\b[^A-Z0-9,;]{0,3})?)"
 #: what follows a mark in a list or a range of them: "EF-1, 2 & 3", "EF-1 THRU EF-4", "EF-1/EF-2"
-_MORE = r"\s*(?P<how>,|&|/|\+|\bAND\b|\bOR\b|\bTO\b|\bTHRU\b|\bTHROUGH\b|-|–|—)\s*(?:{0}[-. ]?)?0*(?P<n>\d{{1,3}})(?![\dA-Z\"'/])"
+_MORE = r"\s*(?P<how>,|&|/|\+|\bAND\b|\bOR\b|\bTO\b|\bTHRU\b|\bTHROUGH\b|-|–|—)\s*(?:{0}" + _BETWEEN.replace("{", "{{").replace("}", "}}") + r"|-)?0*(?P<n>\d{{1,3}})(?![\dA-Z\"'/])"
 
 
 def _mark(m: str) -> Optional[Tuple[str, int, str]]:
@@ -110,10 +118,11 @@ def said_in(text: Any, marks: Sequence[str]) -> Dict[str, str]:
     want = {m: k for m in marks if (k := _mark(m))}
     out: Dict[str, str] = {}
     for head in sorted({k[0] for k in want.values()}):
-        if head not in text:
+        if not all(c in text for c in head):
             continue
-        more = re.compile(_MORE.format(re.escape(head)))
-        for at in re.finditer(rf"(?<![A-Z0-9]){re.escape(head)}[-. ]?0*(\d{{1,3}})([A-Z]?)(?![A-Z0-9])", text):
+        spelled = r"[. ]{0,2}".join(head)               # "E.F."
+        more = re.compile(_MORE.format(spelled))
+        for at in re.finditer(rf"(?<![A-Z0-9])(?<![A-Z]\.){spelled}{_BETWEEN}0*(\d{{1,3}})([A-Z]?)(?![A-Z0-9])", text):
             named = {(int(at.group(1)), at.group(2))}
             last, end = int(at.group(1)), at.end()
             while m := more.match(text, end):
@@ -178,34 +187,63 @@ def page_key(p: Dict[str, Any]) -> Tuple[str, str]:
     return str(p.get("file_id")), str(p.get("page_number"))
 
 
+def _things(schedule: Dict[str, Any]) -> bool:
+    """is it a schedule of something else than doors and windows"""
+    return bool(schedule.get("name")) and not re.search(r"DOOR|WINDOW|OPENING|HARDWARE", str(schedule["name"]).upper())
+
+
+def _another_trades(p: Dict[str, Any], words: Sequence[Any], doors: Sequence[str]) -> bool:
+    """is the page another trade's and shows none of the architect's plan: it is no plan by its title, and prints no mark of the set's
+    doors and windows"""
+    from lib.plan_text import discipline_from_sheet_number
+    trade = discipline_from_sheet_number(str(p.get("sheet_number") or ""))
+    return trade not in (None, "AR", "ID", "GN") and not re.search(r"\bPLANS?\b", str(p.get("sheet_title") or "").upper()) \
+        and not {str(w[0]).strip().upper() for w in words} & {str(d).upper() for d in doors}
+
+
 def elsewhere(marks: Sequence[str], mine: Dict[Tuple[str, str], List[Sequence[float]]], pages: Sequence[Dict[str, Any]],
-              words_of: Callable[[Dict[str, Any]], Any], schedules: Sequence[Dict[str, Any]] = ()) -> Dict[str, str]:
-    """{mark: where else the set has it, in words}. `mine`: {page_key: the outlines of the counted tags there}; `words_of` raises for a
-    page that cannot be read."""
-    out: Dict[str, str] = {}
+              words_of: Callable[[Dict[str, Any]], Any], schedules: Sequence[Dict[str, Any]] = (), doors: Sequence[str] = ()
+              ) -> Dict[str, Tuple[str, bool]]:
+    """{mark: (where else the set has it, in words; is it plainly another trade's thing there)}. `mine`: {page_key: the outlines of
+    the marks' tags there}; `doors`: the marks the door and window schedules list; `words_of` raises for a page that cannot be read.
+
+    One letter and a number ("C1", "P 2") stand on every trade's sheets for many things: only a schedule's own cell is plain."""
+    out: Dict[str, Tuple[str, bool]] = {}
+
+    def say(m, words, plain=False, as_=""):
+        plain = plain and not re.search(r"\d\s*[-–—]\s*0*\d", as_)       # ("EF-1 - 20 CFM" is no range of fans)
+        if m not in out or plain and not out[m][1]:
+            out[m] = (words, plain)
     for s in schedules:
         for t in _texts(s.get("rows")):
+            cell = re.sub(r"\s+", " ", t.strip().upper())
             for m, as_ in said_in(t, marks).items():
-                out.setdefault(m, f"the {s.get('name') or 'schedule'} on sheet {s.get('sheet_number')} has {as_} too")
+                say(m, f"the {s.get('name') or 'schedule'} on sheet {s.get('sheet_number')} has {as_} too",
+                    _things(s) and (cell == as_ or len(kind_of(m)) > 1 and cell.startswith(as_)), as_)
+    unread: Dict[str, Tuple[str, bool]] = {}
     for p in pages:
-        left = [m for m in marks if m not in out]
+        left = [m for m in marks if not out.get(m, ("", False))[1]]
         if not left:
             break
         sheet = str(p.get("sheet_number") or "")
         for m in said_in(sheet, left):
-            out[m] = f"there is a sheet {sheet}"
+            say(m, f"there is a sheet {sheet}")
         try:
             words = words_of(p)
         except Exception:                               # noqa: BLE001 - what a page that cannot be opened prints is not known
             words = None
         if not words:
-            unread = f"sheet {sheet} could not be searched for it" if sheet else "a page could not be searched for it"
-            out.update({m: unread for m in left if m not in out})
-            break
+            why = f"sheet {sheet} could not be searched for it" if sheet else "a page could not be searched for it"
+            for m in left:
+                unread.setdefault(m, (why, False))
+            continue
         here = page_key(p) in mine
-        for m, as_ in printed_in(words, left, mine.get(page_key(p)) or ()).items():
-            out.setdefault(m, f"{f'sheet {sheet}' if sheet else 'a page without a number'} prints {as_} {'outside such a tag ' if here else ''}too")
-    return out
+        found = printed_in(words, left, mine.get(page_key(p)) or ())
+        trades = bool(found) and not here and _another_trades(p, words, doors)
+        for m, as_ in found.items():
+            say(m, f"{f'sheet {sheet}' if sheet else 'a page without a number'} prints {as_} {'outside such a tag ' if here else ''}too",
+                trades and len(kind_of(m)) > 1, as_)
+    return {**unread, **out}
 
 
 # ── the question ───────────────────────────────────────────────────────────
@@ -215,8 +253,8 @@ def kind_of(mark: Any) -> str:
 
 
 def items_of(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """the marks that wait for a person"""
-    return [r for r in records if r.get("kind") == UNLISTED and r.get(ASK) and r.get(HELD)]
+    """the marks only a person can settle, those nobody is asked about too: a yes may have been given before"""
+    return [r for r in records if r.get("kind") == UNLISTED and r.get(HELD) and (r.get(ASK) or r.get(ANOTHER))]
 
 
 def listed_words(it: Dict[str, Any], one: bool = True) -> str:
@@ -232,24 +270,66 @@ def noun(it: Dict[str, Any]) -> str:
     return "window" if "WINDOW" in str(it.get("family") or "").upper() and "DOOR" not in str(it.get("family") or "").upper() else "door"
 
 
-def _groups(items: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str, str], List[Dict[str, Any]]]:
-    out: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
-    for it in items_of(items):
-        out.setdefault((str(it.get("track") or "filed"), noun(it), kind_of(it.get("subject"))), []).append(it)
-    return out
+def in_words(it: Dict[str, Any]) -> str:
+    """what a line says of a mark that waits, behind "so it is not counted: " """
+    if it.get(ANOTHER):
+        return f"{it[ANOTHER]}, so it is taken for that"
+    n = int(it[HELD]["count"])
+    why = f"{it['unlisted_why']}. A person has to say if " if it.get("unlisted_why") else "a person has to say if "
+    return why + (f"it is a {noun(it)} tag" if n == 1 else f"these {n} are {noun(it)} tags")
 
 
-def _key(project_id: Any, key: Tuple[str, str, str], prefix: str) -> str:
-    return prefix + "k-" + hashlib.sha1("|".join([str(project_id), *key]).encode()).hexdigest()[:20]
+# ── one kind of mark, and what was answered about it ───────────────────────
+def _alike(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> bool:
+    """are all the outlines `a` among the outlines `b`"""
+    from lib.plan_openings import same_shape
+    return (not a) == (not b) and all(any(same_shape(x, y) for y in b) for x in a)
+
+
+def _groups(items: Sequence[Dict[str, Any]]) -> List[Tuple[Tuple[str, str, str], List[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """[((set, door or window, letters), outlines, items)]: one entry for each kind of mark"""
+    out: List[Tuple[Tuple[str, str, str], List[Dict[str, Any]], List[Dict[str, Any]]]] = []
+    for it in sorted(items_of(items), key=lambda it: (-len(it.get(SHAPES) or []), str(it.get("sheet")), str(it.get("subject")))):
+        key, shapes = (str(it.get("track") or "filed"), noun(it), kind_of(it.get("subject"))), list(it.get(SHAPES) or [])
+        got = next((g for g in out if g[0] == key and _alike(shapes, g[1])), None)
+        if got is None:
+            out.append((key, shapes, got_ := []))
+            got = (key, shapes, got_)
+        got[2].append(it)
+    return sorted(out, key=lambda g: g[0])
+
+
+def _time(a: Optional[Dict[str, Any]]) -> str:
+    return str((a or {}).get("answered_at") or "").replace(" ", "T")[:19]
+
+
+def _answer(key: Tuple[str, str, str], shapes: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]]) -> Dict[str, Any]:
+    """the newest answer given for this kind of mark, whichever of its marks and sheets were shown then; {} where there is none"""
+    mine = [dict(a, _id=i) for i, a in (answers or {}).items() if (q := a.get("asked")) and tuple(q.get("kind") or ()) == key
+            and _alike(shapes, q.get(SHAPES) or [])]
+    return max(mine, key=lambda a: (_time(a), str(a["_id"])), default={})
+
+
+def _id(project_id: Any, key: Tuple[str, str, str], shapes: Sequence[Dict[str, Any]], prefix: str, taken: Any) -> str:
+    """an id of its own: the outline is part of it, and one that another outline's answer has is not used again"""
+    drawn = sorted(f"{[round(c, -1) for c in s['corners']]} {round(s['long'])} {round(s['short'])} {round(s['fill'], 1)}" for s in shapes)
+    made = "|".join([str(project_id), *key, *drawn])
+    while True:
+        gid = prefix + "k-" + hashlib.sha1(made.encode()).hexdigest()[:20]
+        if gid not in taken:
+            return gid
+        made += "|"
 
 
 def _places(got: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return sorted(({"sheet": str(it.get("sheet") or ""), "mark": str(it.get("subject")), "box": [round(float(b), 1) for b in p["box"]]}
-                   for it in got for p in it[HELD].get("places") or []), key=lambda p: (p["sheet"], p["mark"], p["box"]))
+    """every place of the kind; one with a door drawn at it comes first, and the picture shows the first"""
+    return sorted(({"sheet": str(it.get("sheet") or ""), "mark": str(it.get("subject")), "box": [round(float(b), 1) for b in p["box"]],
+                    **({"door": True} if p.get("door") else {})}
+                   for it in got for p in it[HELD].get("places") or []), key=lambda p: (not p.get("door"), p["sheet"], p["mark"], p["box"]))
 
 
 def _shown(places: Sequence[Dict[str, Any]]) -> str:
-    return hashlib.sha1("|".join(f"{p['sheet']}:{p['mark']}:{round(p['box'][0])},{round(p['box'][1])}" for p in places).encode()).hexdigest()[:20]
+    return hashlib.sha1("|".join(sorted(f"{p['sheet']}:{p['mark']}:{round(p['box'][0])},{round(p['box'][1])}" for p in places)).encode()).hexdigest()[:20]
 
 
 def _and(names: Sequence[str], most: int = 4) -> str:
@@ -259,26 +339,55 @@ def _and(names: Sequence[str], most: int = 4) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _place_no(got: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """the newest "not a tag" said of a place of one of these marks"""
+    return max((it[PLACE_NO] for it in got if it.get(PLACE_NO)), key=_time, default=None)
+
+
+def _settled(it: Dict[str, Any], got: Sequence[Dict[str, Any]], a: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """(yes, no or None: what holds for this mark; the answer that says so; the one it overrules) from the answer for the kind and
+    what was said of single places"""
+    own = it.get(PLACE_NO)
+    if a.get("answer") not in (YES, NO):
+        said = own or _place_no(got)
+        return (NO, said, None) if said else (None, None, None)
+    if a["answer"] == NO:
+        return NO, a, None
+    asked = str(it.get("subject")) in a["asked"].get("marks", ())
+    if own and (not asked or _time(own) > _time(a)):
+        return NO, own, a if asked else None
+    return (YES, a, own) if asked or it.get(ASK) else (None, None, None)       # (another trade's thing by all that is known: only a yes for itself)
+
+
 def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None,
           sets: Optional[Dict[str, str]] = None, *, prefix: str, stamp: Callable[[Any, str], str]) -> List[Dict[str, Any]]:
-    """One question for each kind of mark, answered or not, in the shape of the shared picture question"""
+    """One question for each kind of mark, answered or not, in the shape of the shared picture question. Those with a door drawn at
+    every place come first."""
     from lib.plan_search import _track_label
-    out = []
+    out: List[Dict[str, Any]] = []
     groups = _groups(items)
-    many = len({k[0] for k in groups} | set(sets or {})) > 1
-    for key, got in sorted(groups.items()):
+    many = len({k[0] for k, _s, _g in groups} | set(sets or {})) > 1
+    taken = set(answers or {})
+    for key, shapes, all_ in groups:
         track, tag, _kind = key
+        prev = _answer(key, shapes, answers)
+        # what "not a tag" on a floor's picture settled is not asked again
+        got = [it for it in all_ if it.get(ASK) and (_settled(it, all_, prev)[1] or prev) is prev]
         places = _places(got)
         if not places:
             continue
-        gid, marks = _key(project_id, key, prefix), sorted({str(it["subject"]) for it in got})
-        prev, shown = (answers or {}).get(gid) or {}, _shown(places)
-        current = prev.get("answer") == NO or prev.get("shown") == shown        # (a no is of the kind, wherever it stands)
+        gid = prev.get("_id") or _id(project_id, key, shapes, prefix, taken)
+        taken.add(gid)
+        marks, shown = sorted({str(it["subject"]) for it in got}), _shown(places)
+        current = prev.get("answer") in (YES, NO) or prev.get("shown") == shown        # (a yes and a no are of the kind, wherever it stands)
         sheets, n = sorted({p["sheet"] for p in places}), len(places)
         one, one_place = len(marks) == 1, n == 1
         their = f"{'It is' if one else 'They are'} drawn like this set's {tag} tags, and {listed_words(got[0], one)}"
         whys = {str(it.get("unlisted_why") or "") for it in got}
         why = whys.pop() if len(whys) == 1 else ""
+        drawn = all(it.get(DRAWN) for it in got)
+        if drawn and not why:
+            why = f"a {tag} is drawn at {'it' if one_place else 'each of them'}"
         out.append({
             "kind": "spot", "group_id": gid, "spot_id": gid, "tag": ", ".join(marks), "track": track, "sheet": places[0]["sheet"],
             "floor": ", ".join(sheets), "callout": "", "hidden": False,
@@ -286,14 +395,15 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Di
             + (f" ({(sets or {}).get(track) or _track_label(track, [])})" if many else "") + "?",
             "where": (f"One place, on sheet {sheets[0]}." if one_place else
                       f"{n} places, on sheet{'s' if len(sheets) > 1 else ''} {', '.join(sheets)}. The picture shows one of them, {places[0]['mark']}."),
-            "help": f"{their}" + (f"; {why}" if why and one else "") + f". One answer settles {'it' if one_place else f'all {n}'}.",
+            "help": f"{their}" + (f"; {why}" if why and (one or drawn) else "") + f". One answer settles {'it' if one_place else f'all {n}'}.",
             "buttons": {"yes": f"Yes, {'a ' if one else ''}{tag} tag{'' if one else 's'}", "no": "No, something else", "not_sure": "Not sure"},
-            "verdicts": dict(VERDICTS), "places": places, "count": n, "shown": shown,
+            "verdicts": dict(VERDICTS), "places": places, "count": n, "shown": shown, "unproven": not drawn,
+            "asked": {"kind": list(key), "marks": marks, "sheets": sorted({(p["mark"], p["sheet"]) for p in places}), SHAPES: shapes},
             "answer": prev.get("answer") if current else None, "seen": stamp(answers, gid),
             "answered_by": str(prev.get("answered_by_name") or "") if current and prev.get("answer") else "", "building_blocked_by": [],
             "finishes": f"Yes counts {'it' if one_place else 'them'} as {'a ' if one_place else ''}{tag}{'' if one_place else 's'}. "
                         f"No leaves {'it' if one_place else 'them'} out{'' if one_place else ' on every floor'}."})
-    return out
+    return sorted(out, key=lambda q: q["unproven"])
 
 
 def _who(a: Dict[str, Any]) -> str:
@@ -301,44 +411,89 @@ def _who(a: Dict[str, Any]) -> str:
     return str(a.get("answered_by_name") or "A team member") + (f" on {when(a['answered_at'])}" if a.get("answered_at") else "")
 
 
-def _refused(it: Dict[str, Any], a: Dict[str, Any]) -> Dict[str, Any]:
-    it = {k: v for k, v in it.items() if k not in (ASK, HELD, "proven")}
-    return dict(it, **{SAID_NO: f"{_who(a)} said it is not a {noun(it)} tag"},
-                detail=f"{it.get('subject')} on {it.get('sheet')} ({it.get('track') or 'filed'} set) is not a {noun(it)} tag: {_who(a)} said so")
+def _said(a: Dict[str, Any], it: Dict[str, Any], yes: bool) -> Tuple[str, bool]:
+    """(what the person said, in words that hold for what they were asked; was this mark on this sheet among it)"""
+    what = f"{'' if yes else 'not '}a {noun(it)} tag"
+    mark, sheet = str(it.get("subject")), str(it.get("sheet"))
+    asked = a.get("asked") or {"marks": [a.get("mark")], "sheets": [(a.get("mark"), a.get("sheet"))]}
+    if mark in asked["marks"]:
+        on = sorted({str(s) for m, s in asked["sheets"] if m == mark})
+        if sheet in on:
+            return f"{_who(a)} said it is {what}", True
+        return f"{_who(a)} said {mark} on sheet{'s' if len(on) > 1 else ''} {', '.join(on)} is {what}", False
+    marks = list(asked["marks"])
+    return f"{_who(a)} said {_and(marks)} " + (f"is {what}" if len(marks) == 1 else f"are {'' if yes else 'not '}{noun(it)} tags"), False
+
+
+def _same_kind(a: Dict[str, Any], it: Dict[str, Any]) -> str:
+    """what a line adds where the person was asked about other marks of the kind"""
+    asked = (a.get("asked") or {}).get("marks") or [a.get("mark")]
+    return "" if str(it.get("subject")) in asked else f", and {it.get('subject')} is the same kind of mark"
+
+
+def _refused(it: Dict[str, Any], a: Dict[str, Any], over: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    said = _said(a, it, False)[0] + _same_kind(a, it)
+    if over:
+        said += f"; before that {_said(over, it, True)[0]}"
+    it = {k: v for k, v in it.items() if k not in (ASK, HELD, ANOTHER, PLACE_NO, "proven")}
+    return dict(it, **{SAID_NO: said}, detail=f"{it.get('subject')} on {it.get('sheet')} ({it.get('track') or 'filed'} set) is not counted as a {noun(it)}: {said}")
+
+
+def _yes(it: Dict[str, Any], a: Dict[str, Any], over: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    n = int(it[HELD]["count"])
+    said, same = _said(a, it, True)
+    if not same:
+        alike = _same_kind(a, it)
+        said = f"{'' if alike else 'also '}on sheet {it.get('sheet')}, counted because {said}{alike}"
+    if over:
+        said += f"; before that {_said(over, it, False)[0]}"
+    return dict({k: v for k, v in it.items() if k not in (ASK, HELD, ANOTHER, PLACE_NO, "unlisted_why")}, proven=dict(
+        it[HELD], named_by=[str(a.get("answered_by_name") or "a person")], named=n, basis="a person said these are tags", said=said),
+        detail=f"{it.get('subject')} on {it.get('sheet')} ({it.get('track') or 'filed'} set) is counted as a {noun(it)}, {said}, and {listed_words(it)}")
 
 
 def apply(project_id: Any, records: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]], *, prefix: str) -> List[Dict[str, Any]]:
-    """The records with every answered kind settled: a yes gives the marks their count, for the places it was given on; a no leaves
-    them out wherever they stand. Neither: they are as they were."""
+    """The records with every answered kind settled: a yes gives the marks their count, a no leaves them out, wherever they stand.
+    Neither: they are as they were."""
     out = list(records)
     at = {id(r): i for i, r in enumerate(out)}
-    for key, got in _groups(out).items():
-        a = answers.get(_key(project_id, key, prefix)) or {}
-        if a.get("answer") == NO:
-            for it in got:
-                out[at[id(it)]] = _refused(it, a)
-        elif a.get("answer") == YES and a.get("shown") == _shown(_places(got)):
-            for it in got:
-                n = int(it[HELD]["count"])
-                out[at[id(it)]] = dict({k: v for k, v in it.items() if k not in (ASK, HELD, "unlisted_why")}, proven=dict(
-                    it[HELD], named_by=[str(a.get("answered_by_name") or "a person")], named=n, basis="a person said these are tags", said=True),
-                    detail=f"{it.get('subject')} on {it.get('sheet')} ({it.get('track') or 'filed'} set) is a {noun(it)} tag, as {_who(a)} said, and {listed_words(it)}")
+    for key, shapes, got in _groups(out):
+        a = _answer(key, shapes, answers)
+        for it in got:
+            holds, by, over = _settled(it, got, a)
+            if holds and by and (it.get(ASK) or holds == YES):
+                out[at[id(it)]] = _yes(it, by, over) if holds == YES else _refused(it, by, over)
     return out
 
 
 def no_at_a_place(records: Sequence[Dict[str, Any]], checks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """A NO FOR ONE PLACE SETTLES THE KIND: "not a tag", said on a floor's own picture of a place that prints one of the marks (before
-    the kind had a question of its own), holds for the kind on every floor. The latest is the one that is said."""
-    said: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    """The records, each mark with the newest "not a tag" a person said of a place that prints EXACTLY it, in its outline, on a
+    floor's own picture (PLACE_NO); `every` and `apply` hold it against the answer for the kind. A circle round column C1 says nothing
+    of the door tag C01."""
+    said = []
     for d in checks:
         for p in d.get("places") or []:
             word = re.sub(r"\s+", "", str(p.get("words") or "")).upper()
-            if p.get("answer") != NO or not _mark(word):
-                continue
-            k = (str(d.get("track") or "filed"), kind_of(word))
-            if str(p.get("answered_at") or "") >= str((said.get(k) or {}).get("answered_at") or ""):
-                said[k] = p
+            if p.get("answer") == NO and _mark(word):
+                said.append((d, p, word))
     if not said:
         return list(records)
+
+    def of(it, d, p):
+        if str(d.get("track") or "filed") != str(it.get("track") or "filed"):
+            return False
+        if str(d.get("sheet_number")) == str(it.get("sheet")) and any(
+                q["box"][0] - 1 <= float(p["x"]) <= q["box"][2] + 1 and q["box"][1] - 1 <= float(p["y"]) <= q["box"][3] + 1 for q in it[HELD].get("places") or []):
+            return True
+        families = p.get("families") or []
+        drawn = [s for f in families for s in (d.get("shapes") or {}).get(f) or []]
+        return bool(families) and {noun({"family": f}) for f in families} == {noun(it)} and bool(drawn) and any(
+            _alike([s], it.get(SHAPES) or []) for s in drawn)
+    out = list(records)
     asked = {id(r) for r in items_of(records)}
-    return [_refused(r, a) if id(r) in asked and (a := said.get((str(r.get("track") or "filed"), kind_of(r.get("subject"))))) else r for r in records]
+    for i, r in enumerate(out):
+        mine = [(d, p, w) for d, p, w in said if w == str(r.get("subject")).upper() and of(r, d, p)] if id(r) in asked else []
+        if mine:
+            d, p, w = max(mine, key=lambda e: _time(e[1]))
+            out[i] = dict(r, **{PLACE_NO: {**{k: p.get(k) for k in ("answered_by_name", "answered_at")}, "mark": w, "sheet": str(d.get("sheet_number") or "")}})
+    return out

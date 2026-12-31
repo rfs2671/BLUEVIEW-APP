@@ -3420,6 +3420,7 @@ def sheet_checks(sheets: Sequence[Tuple[str, str, Any, Dict[str, Any]]], fams: D
                     {"x": float(r["x"]), "y": float(r["y"]), "rect": (r["outline"] or {}).get("rect")} for r in here], reach)
             for p in places:
                 p.pop("known_shape", None)
+                p.pop("shape", None)
         except Exception as e:
             log.exception("tag outlines of %s not checked: %r", sheet, e)
             places, present_ok = [], set()
@@ -3780,7 +3781,7 @@ def run_openings(floors: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str
                                      f"{_not_listed(mark, fams, found['family'])[0]}",
                            **_not_listed(mark, fams, found["family"])[1],
                            "printed_at": [[round(float(x), 2), round(float(y), 2)] for x, y, _b in found["places"]],
-                           **_by_shape(mark, found, arch_of.get(sheet) or {}, run), "family": found["family"]})
+                           **_by_shape(mark, found, arch_of.get(sheet) or {}, run), "family": found["family"]})     # (on_its_schedule looks at the whole set)
     if doubted:
         rows = _without_doubted(rows, doubted)
     twice = _read_twice(floors, sheets)
@@ -4337,8 +4338,8 @@ FOUND_BY_SHAPE = "found_by_shape"
 
 def _counted_tags(page, tags: Sequence[Dict[str, Any]], others: Sequence[Dict[str, Any]] = (), reach: Optional[Dict[str, float]] = None
                   ) -> Dict[str, Dict[str, Any]]:
-    """{mark: what plan_unlisted_tags says of one} for the tags printed_mark named: counted when every place the sheet prints the
-    mark at is one of them and has a door or window of its own (`others`: the sheet's other tags), else named with why it is not."""
+    """{mark: its tags on this sheet, the outlines they are drawn in, which of them have a door or window of their own (`others`: the
+    sheet's other tags), and what speaks against a door} for the tags printed_mark named. None of it counts one: a person does."""
     from lib import plan_mark_questions as pmq
     from lib import plan_tag_symbols as pts
     try:
@@ -4359,19 +4360,25 @@ def _counted_tags(page, tags: Sequence[Dict[str, Any]], others: Sequence[Dict[st
         why = "it is printed outside such a tag too" if not whole else (
             "no door or window of its own is drawn at " + ("it" if len(mine) == 1 else f"{without} of its {len(mine)} places" if without < len(mine) else "any of them")
             if without else "a room's name stands at it" if any(pmq.room_at(words, t["rect"]) for t in mine) else None)
-        out[mark] = {"family": sorted(mine[0]["families"])[0], "proven": 0 if why else len(mine), "size": None,
+        shapes: List[Dict[str, Any]] = []
+        for t in mine:
+            if t.get("shape") and not any(same_shape(t["shape"], s) for s in shapes):
+                shapes.append(t["shape"])
+        out[mark] = {"family": sorted(mine[0]["families"])[0], "proven": 0, "size": None, "shapes": shapes, "at_a_door": [id(t) in has for t in mine],
                      "places": [(float(t["x"]), float(t["y"]), tuple(t["rect"])) for t in mine], "why": why, "outside": not whole}
     return out
 
 
 def _by_shape(mark: str, found: Dict[str, Any], page: Dict[str, Any], fams: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """What the item of a mark found by its tags' shape carries: its count, or, where it is not proven to be a door's, why not and the
-    count a person's yes gives it (lib.plan_mark_questions)."""
+    """What the item of a mark found by its tags' shape carries: the count a person's yes gives it, its outlines, whether each of its
+    places has a door, and what speaks against one (lib.plan_mark_questions). The app never counts it by itself."""
     from lib import plan_mark_questions as pmq
     got = _unlisted_fields({"unlisted": {mark: dict(found, why=None, proven=len(found["places"]))}}, mark, page, fams)
-    if found["why"]:
-        got.update({pmq.HELD: got.pop("proven"), pmq.ASK: True, "unlisted_why": found["why"]}, **({"outside": True} if found["outside"] else {}))
-    return got
+    held = got.pop("proven")
+    held["places"] = [dict(p, **({"door": True} if door else {})) for p, door in zip(held["places"], found["at_a_door"])]
+    return dict(got, **{pmq.HELD: held, pmq.ASK: True, "unlisted_why": found["why"], pmq.DRAWN: all(found["at_a_door"]),
+                        pmq.SHAPES: [{"corners": list(s["corners"]), **{k: round(float(s[k]), 3) for k in ("long", "short", "fill", "sym") if k in s}}
+                                     for s in found["shapes"]]}, **({"outside": True} if found["outside"] else {}))
 
 
 def on_its_schedule(health: List[Dict[str, Any]], fams: Dict[str, Dict[str, Any]], pages: Sequence[Dict[str, Any]],
@@ -4380,8 +4387,9 @@ def on_its_schedule(health: List[Dict[str, Any]], fams: Dict[str, Dict[str, Any]
     """NO TAG IS SAID TO BE IN NO SCHEDULE WHEN THE SCHEDULE'S OWN SHEET PRINTS IT: a row the app did not read lists it. The item says
     so and counts nothing. A sheet that cannot be opened is said the same way: whether it lists the mark is not known.
 
-    AND NO MARK IS A DOOR'S BY ITS OUTLINE WHEN THE SET HAS IT FOR ANOTHER THING (lib.plan_mark_questions): with `schedules`, what
-    was read of every trade's, and `other_sets`, the pages of the project's other drawing sets, looked through as well."""
+    WHERE ELSE THE SET HAS THE MARK (lib.plan_mark_questions): with `schedules`, what was read of every trade's, and `other_sets`, the
+    pages of the project's other drawing sets, looked through as well. It is said beside the question; where the mark is plainly
+    another trade's thing nobody is asked, and the item names where that is."""
     from lib import plan_mark_questions as pmq
     asked = [h for h in health if h.get("kind") == "plan_tag_not_in_schedule" and h.get(FOUND_BY_SHAPE)]
     sheets = {str(f.get("sheet")): n for n, f in sorted(fams.items()) if f.get("sheet") and f.get("kind") in ("door", "window")}
@@ -4393,37 +4401,36 @@ def on_its_schedule(health: List[Dict[str, Any]], fams: Dict[str, Dict[str, Any]
             words = None
         for h in asked:
             if words is None or _spelled(str(h["subject"])) in words:
-                for k in ("proven", pmq.HELD, pmq.ASK, "unlisted_why", "outside"):
+                for k in (pmq.HELD, pmq.ASK, "unlisted_why", "outside", pmq.DRAWN, pmq.SHAPES):
                     h.pop(k, None)
                 h.update(row_not_read=sheets[str(p["sheet_number"])], row_on=str(p["sheet_number"]))
                 h["detail"] = (f"{h['subject']} is printed in a door/window tag on {h['sheet']} ({h['track']} set); a row of the "
                                f"{h['row_not_read']} on {h['row_on']} that was not read may list it")
-    mine: set = set()
+    asked = [h for h in asked if h.get(pmq.HELD)]
+    if not asked:
+        return
     boxes: Dict[Any, List[Any]] = {}
     for h in asked:
-        got = h.get("proven") or h.get(pmq.HELD)
-        if got:
-            boxes.setdefault(pmq.page_key(got), []).extend(p["box"] for p in got["places"])
-        if h.get("proven") and not h.get("written_in"):     # (a door schedule lists that one together with others)
-            mine.add(str(h["subject"]))
+        boxes.setdefault(pmq.page_key(h[pmq.HELD]), []).extend(p["box"] for p in h[pmq.HELD]["places"])
     # (another set's own copy of a plan prints the same tags again)
     own, on = {pmq.page_key(p) for p in pages}, {str(h["sheet"]) for h in asked}
     more = [p for p in other_sets if pmq.page_key(p) not in own and str(p.get("sheet_number")) not in on]
-    why = pmq.elsewhere(sorted(mine), boxes, [*pages, *more], lambda p: _words_of(open_page(p)), schedules) if mine else {}
-    # one mark is one thing on every floor: where one of its sheets does not prove it, none of them counts it
+    where = pmq.elsewhere(sorted({str(h["subject"]) for h in asked}), boxes, [*pages, *more], lambda p: _words_of(open_page(p)), schedules,
+                          [t for f in fams.values() if f.get("kind") in ("door", "window") for t in f.get("tags") or []])
+    # one mark is one thing on every floor: what speaks against a door on one of its sheets is said on all of them
+    why = {str(h["subject"]): f"{h['unlisted_why']} on sheet {h['sheet']}" for h in reversed(asked) if h["unlisted_why"]}
     for h in asked:
-        if h.get(pmq.ASK):
-            why.setdefault(str(h["subject"]), f"{h['unlisted_why']} on sheet {h['sheet']}")
-    for h in asked:
-        if h.get("proven") and str(h["subject"]) in why:
-            h[pmq.HELD], h[pmq.ASK] = h.pop("proven"), True
-            h["unlisted_why"] = why[str(h["subject"])]
-        if h.get(pmq.ASK):
-            tables = sorted({str(q["sheet"]) for q in health if q.get("kind") == "schedule_table_not_read" and q.get("sheet") and str(q.get("kind_of")) == pmq.noun(h)})
-            if tables and not h.get("written_in") and not h.get("unread_schedule"):
-                h["unread_schedule"] = f"table on sheet {', '.join(tables)}"
-            h["detail"] = (f"{h['subject']} on {h['sheet']} ({h['track']} set) is drawn like a door/window tag and {pmq.listed_words(h)}: "
-                           f"{h['unlisted_why']}, so it is not known what it is")
+        mark = str(h["subject"])
+        said, anothers = where.get(mark) or (None, False)
+        h["unlisted_why"] = h["unlisted_why"] or said or why.get(mark)
+        tables = sorted({str(q["sheet"]) for q in health if q.get("kind") == "schedule_table_not_read" and q.get("sheet") and str(q.get("kind_of")) == pmq.noun(h)})
+        if tables and not h.get("written_in") and not h.get("unread_schedule"):
+            h["unread_schedule"] = f"table on sheet {', '.join(tables)}"
+        if anothers and not h.get("written_in"):        # (a door schedule lists that one together with others)
+            h[pmq.ANOTHER] = said
+            del h[pmq.ASK]
+        h["detail"] = (f"{h['subject']} on {h['sheet']} ({h['track']} set) is drawn like a door/window tag and {pmq.listed_words(h)}: "
+                       f"{h.get(pmq.ANOTHER) or h['unlisted_why'] or 'only a person can say what it is'}, so it is not counted")
 
 
 def unaccounted_outlines(page, shapes: Dict[str, List[Dict[str, Any]]], family_of: Dict[str, str],
@@ -4457,7 +4464,7 @@ def unaccounted_outlines(page, shapes: Dict[str, List[Dict[str, Any]]], family_o
                 l["box"][0] - 3 <= o["x"] <= l["box"][2] + 3 and l["box"][1] - 3 <= o["y"] <= l["box"][3] + 3
                 for l in legend) or _is_legend_key(page, o["x"], o["y"]):
             continue
-        out.append({"x": o["x"], "y": o["y"], "rect": o["rect"], "families": fams_, "words": [str(w[0]) for w in inside],
+        out.append({"x": o["x"], "y": o["y"], "rect": o["rect"], "shape": o["shape"], "families": fams_, "words": [str(w[0]) for w in inside],
                     "known_shape": bool(shapes_of(o, shapes)), "plain": bool(shapes_of(o, shapes)) and all(s["plain"] for f in fams_ for s in shapes[f]
                                                                 if same_shape(o["shape"], s["shape"]))})
     return out

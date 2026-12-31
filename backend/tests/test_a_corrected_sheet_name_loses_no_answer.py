@@ -204,8 +204,20 @@ class TwoPlansOfOneFloor(unittest.TestCase):
                          ("FIRST FLOOR PARTITION PLAN", "FIRST FLOOR PLAN"), ("FIRST FLOOR DIMENSION PLAN", "FIRST FLOOR PLAN"),
                          ("FIRST FLOOR SIGNAGE PLAN", "FIRST FLOOR PLAN"), ("FIRST FLOOR SLAB EDGE PLAN", "FIRST FLOOR PLAN"),
                          ("PARTIAL FIRST FLOOR PLAN", "FIRST FLOOR PLAN"), ("FIRST FLOOR PLAN PART 1", "FIRST FLOOR PLAN PART 2"),
-                         ("FIRST FLOOR PLAN - SITE 1", "FIRST FLOOR PLAN - SITE 2"), ("1ST FLOOR PLAN 1/4", "1ST FLOOR PLAN 1/8"), ("FIRST FLOOR PLAN", "SECOND FLOOR PLAN")):
+                         ("FIRST FLOOR PLAN - SITE 1", "FIRST FLOOR PLAN - SITE 2"), ("FIRST FLOOR PLAN", "SECOND FLOOR PLAN"),
+                         ("2ND FLOOR PLAN", "2ND-5TH FLOOR PLAN"), ("PROPOSED 1ST FLOOR PLAN", "EXISTING 1ST FLOOR PLAN"), ("1ST FLOOR DUCTWORK PLAN", "1ST FLOOR PIPING PLAN"),
+                         ("1ST FLOOR MECHANICAL PLAN", "1ST FLOOR MECHANICAL PIPING PLAN"), ("1ST FLOOR SANITARY PLAN", "1ST FLOOR WATER AND GAS PLAN"),
+                         ("1ST FLOOR MECHANICAL PLAN", "1ST FLOOR PLUMBING PLAN"), ("1ST FLOOR PLAN AREA B", "1ST FLOOR PLAN AREA C"),
+                         ("1ST FLOOR PLAN", "1ST FLOOR REFLECTED CEILING PLAN"), ("1ST FLOOR PLAN", "ENLARGED 1ST FLOOR PLAN")):
             self.assertEqual((self.asked(old, new), self.asked(new, old)), (0, 0), (old, new))
+
+    def test_other_words_in_a_title_do_not_hide_that_it_is_the_same_plan(self):
+        for old in ("PROPOSED 1ST FLOOR PLAN", "1ST FLOOR PLAN - REVISED", "1ST FLOOR PLAN REV. 2", "FLOOR PLAN - 1ST FLOOR", "1ST FLOOR CONSTRUCTION PLAN", "1ST FL. PLAN",
+                    "1ST FLOOR PLANS", "1ST FLOOR PLAN SCALE 1/4\"=1'-0\"", "1 ST FLOOR PLAN", "1ST FLOOR PLAN (ISSUED FOR PERMIT)", "1ST FLOOR ARCHITECTURAL PLAN"):
+            self.assertEqual((self.asked(old, "FIRST FLOOR PLAN"), self.asked("FIRST FLOOR PLAN", old)), (1, 1), old)
+        for old, new in (("2ND THRU 5TH FLOOR PLAN", "2ND-5TH FLOOR PLAN"), ("2ND TO 5TH FLOOR PLAN", "TYPICAL FLOOR PLAN (2ND-5TH)"), ("CELLAR FLOOR PLAN", "CELLAR PLAN"),
+                         ("BUILDING A 1ST FLOOR PLAN", "1ST FLOOR PLAN - BLDG. A REVISED"), ("1ST FLOOR PLAN 1/4", "1ST FLOOR PLAN 1/8")):
+            self.assertEqual((self.asked(old, new), self.asked(new, old)), (1, 1), (old, new))
 
     def test_one_plan_but_for_a_sheet_number_and_a_date_is_asked_about(self):
         for old in ("FIRST FLOOR PLAN", "1ST FLOOR PLAN", "Q-300.00 FIRST FLOOR PLAN", "FIRST FLOOR PLAN - SHEET NO. Q-300.00", "FIRST FLOOR PLAN 1/2/26",

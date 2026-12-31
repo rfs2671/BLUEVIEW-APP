@@ -1,6 +1,6 @@
 """EF-1 (a fan), P1 (a partition) and R101 (a room) stand in the same outlines as the door tags. A mark no door schedule lists is
-counted as a door only where a door is drawn at its tag and nothing else of the set has the mark; otherwise one question for the
-kind of mark settles it on every floor. Made-up drawings and rows only."""
+never counted by the app: a person is asked once for the kind of mark, and only a yes counts it, on every floor. Where the mark is
+plainly another trade's thing nobody is asked and the line names where it is. Made-up drawings and rows only."""
 import math
 import random
 import sys
@@ -78,51 +78,88 @@ def _counted(health):
     return {(h["subject"], h["sheet"]): h["proven"]["count"] for h in health if h.get("proven")}
 
 
+def _questions(health):
+    return mq.every("p", health, {}, prefix="wq-", stamp=lambda a, g: "")
+
+
 def _asked(health):
-    return [q["question"] for q in mq.every("p", health, {}, prefix="wq-", stamp=lambda a, g: "")]
+    return [q["question"] for q in _questions(health)]
+
+
+def _why(health):
+    return {h.get("another_thing") or h.get("unlisted_why") for h in health}
 
 
 SCHEDULE = {"A-900": _text("DOOR SCHEDULE", "D1 36", "D3 32")}
 
 
 @pytest.mark.parametrize("kind", SHAPES)
-def test_a_mark_is_a_door_where_its_door_is_drawn_and_nothing_else_has_it(kind):
-    got = _read({"A-101": _plan(kind, ["C01", "C01"], [1, 1])}, SCHEDULE)
-    assert _counted(got) == {("C01", "A-101"): 2} and _asked(got) == []
+def test_a_door_drawn_at_every_tag_is_no_count_only_a_better_question(kind):
+    got = _read({"A-101": _plan(kind, ["C01", "K05", "C01", "C02"], [0, 1, 1, 1])}, SCHEDULE)
+    assert _counted(got) == {}
+    # the kind with a door at each place comes first, and the picture is of a place that has one
+    qs = _questions(got)
+    assert [q["question"] for q in qs] == ["Is K05 a door tag?", "Are C01 and C02 door tags?"] and "a door is drawn at it" in qs[0]["help"]
+    assert qs[1]["places"][0]["mark"] == "C01" and qs[1]["places"][0]["box"][0] > 200 and [bool(p.get("door")) for p in qs[1]["places"]] == [True, True, False]
 
 
-@pytest.mark.parametrize("kind", SHAPES)
-def test_no_door_at_one_of_its_places_is_no_proof_for_any_floor(kind):
-    got = _read({"A-101": _plan(kind, ["C01", "C01"], [1, 1]), "A-102": _plan(kind, ["C01"], [0])}, SCHEDULE)
-    assert _counted(got) == {} and _asked(got) == ["Is C01 a door tag?"]
+@pytest.mark.parametrize("print_", ["EF-1", "EF - 1", "EF -1", "EF\u20131", "EF\u20111", "EF_1", "EF#1", "EF NO.1", "EF: 1", "E.F.-1", "EF-1(TYP)", "EF-1/2",
+                                    "EF-1,-2", "EF-01", "EF-001", "EF-1.", "TYPE-EF1", "(2)EF-1", "2-EF-1", "EF-3 TO EF-1", "EF-4 THRU 1", "EF-1 THRU EF-4", "EF-1, 2 & 3"])
+def test_another_trades_mark_is_named_and_nobody_is_asked_however_it_is_spelled(print_):
+    got = _read({"A-101": _plan("hex", ["EF-1", "EF-1"], [1, 1])}, dict(SCHEDULE, **{"M-600": _text("FAN SCHEDULE", print_ + " 75 CFM")}))
+    assert _counted(got) == {} and _asked(got) == [] and [w[:17] for w in _why(got)] == ["sheet M-600 print"]
 
 
-@pytest.mark.parametrize("print_,as_", [("EF-2 EXHAUST FAN 75 CFM", "EF-2"), ("EF-1, 2 & 3", "EF-1, 2 & 3"), ("EF-1 THRU EF-4", "EF-1 THRU EF-4"),
-                                        ("EF 2 BATH", "EF 2"), ("FANS EF-1/EF-2", "EF-1/EF-2"), ("(EF-2)", "EF-2"), ("EF-02", "EF-02")])
-def test_any_other_page_that_has_the_mark_takes_the_proof_away(print_, as_):
-    got = _read({"A-101": _plan("hex", ["EF-2"], [1])}, dict(SCHEDULE, **{"M-600": _text("SCHEDULE", print_)}))
-    assert _counted(got) == {} and got[0]["unlisted_why"] == f"sheet M-600 prints {as_} too" and _asked(got) == ["Is EF-2 a door tag?"]
+@pytest.mark.parametrize("print_", ["EF-1A&B", "EF-1X", "FAN 1 (EXH.)", "EF, 1"])
+def test_a_spelling_nobody_thought_of_is_asked_about_and_never_counted(print_):
+    got = _read({"A-101": _plan("hex", ["EF-1", "EF-1"], [1, 1])}, dict(SCHEDULE, **{"M-600": _text("FAN SCHEDULE", print_ + " 75 CFM")}))
+    assert _counted(got) == {} and _asked(got) == ["Is EF-1 a door tag?"]
 
 
-def test_what_only_looks_like_the_mark_takes_nothing_away():
-    others = dict(SCHEDULE, **{"M-600": _text("EF-10 AEF-1 EF-1A EF 11 OF 1", "EF-2 THRU EF-9")})
-    assert _counted(_read({"A-101": _plan("hex", ["EF-1"], [1])}, others)) == {("EF-1", "A-101"): 1}
-
-
-def test_a_schedule_read_from_a_picture_a_picture_and_another_sets_page_are_looked_through_too():
+def test_what_is_not_plainly_another_trades_is_asked_about_with_what_was_found():
     plan = {"A-101": _plan("hex", ["EF-1"], [1])}
+    ask = lambda *a, **k: (lambda got: (_asked(got), _why(got)))(_read(*a, **k))              # noqa: E731
     fans = {"name": "FAN SCHEDULE", "sheet_number": "M-601", "rows": [{"cells": ["EF-1", "75"]}, ["EF-2", 80]]}
-    assert _read(plan, SCHEDULE, [fans])[0]["unlisted_why"] == "the FAN SCHEDULE on sheet M-601 has EF-1 too"
-    assert _read(plan, dict(SCHEDULE, **{"M-601": _text()}))[0]["unlisted_why"] == "sheet M-601 could not be searched for it"
-    assert _read(plan, SCHEDULE, (), [("M-601", _text("EF-1 FAN"))])[0]["unlisted_why"] == "sheet M-601 prints EF-1 too"
+    assert ask(plan, SCHEDULE, [fans]) == ([], {"the FAN SCHEDULE on sheet M-601 has EF-1 too"})
+    # a remark in another mark's row, a door schedule, the architect's own sheet, a trade's plan that shows the set's doors: a person says
+    assert ask(plan, SCHEDULE, [dict(fans, rows=[["AC-1", "OVER EF-1"]])]) == (["Is EF-1 a door tag?"], {"the FAN SCHEDULE on sheet M-601 has EF-1 too"})
+    assert ask(plan, SCHEDULE, [dict(fans, name="DOOR HARDWARE")])[0] == ["Is EF-1 a door tag?"]
+    assert ask(plan, dict(SCHEDULE, **{"A-200": _text("EF-1 FAN")})) == (["Is EF-1 a door tag?"], {"sheet A-200 prints EF-1 too"})
+    assert ask(plan, dict(SCHEDULE, **{"M-101": _text("D3 EF-1")})) == (["Is EF-1 a door tag?"], {"sheet M-101 prints EF-1 too"})
+    assert ask(plan, dict(SCHEDULE, **{"M-601": _text()})) == (["Is EF-1 a door tag?"], {"sheet M-601 could not be searched for it"})
+    # a sheet nobody could look through hides nothing of what the others print
+    assert ask(plan, dict(SCHEDULE, **{"M-600": _text(), "M-601": _text("EF-1 FAN")})) == ([], {"sheet M-601 prints EF-1 too"})
+    assert ask(plan, SCHEDULE, (), [("M-601", _text("EF-1 FAN"))]) == ([], {"sheet M-601 prints EF-1 too"})
     # another set's copy of the same plan prints the same tags: nothing is learned from it
-    assert _counted(_read(plan, SCHEDULE, (), [("A-101", plan["A-101"][0])])) == {("EF-1", "A-101"): 1}
-    assert _read({"A-101": _plan("hex", ["S-201"], [1])}, dict(SCHEDULE, **{"S-201.00": _text("FRAMING")}))[0]["unlisted_why"] == "there is a sheet S-201.00"
+    assert ask(plan, SCHEDULE, (), [("A-101", plan["A-101"][0])]) == (["Is EF-1 a door tag?"], {None})
+    assert ask({"A-101": _plan("hex", ["S-201"], [1])}, dict(SCHEDULE, **{"S-201.00": _text("FRAMING")})) == (["Is S-201 a door tag?"], {"there is a sheet S-201.00"})
+    # one letter and a number stand on every trade's sheets for many things
+    assert ask({"A-101": _plan("hex", ["C1"], [1])}, dict(SCHEDULE, **{"S-600": _text("C1 12X12")})) == (["Is C1 a door tag?"], {"sheet S-600 prints C1 too"})
+    assert ask({"A-101": _plan("hex", ["C1"], [1])}, SCHEDULE, [{"name": "COLUMN SCHEDULE", "sheet_number": "S-600", "rows": [["C1", "12X12"]]}])[0] == []
+
+
+def test_a_number_behind_a_dash_is_no_range_that_settles_a_mark():
+    got = _read({"A-101": _plan("hex", ["EF-7"], [1])}, dict(SCHEDULE, **{"M-600": _text("EF-1 - 20 CFM")}))
+    assert _asked(got) == ["Is EF-7 a door tag?"]
+
+
+def test_the_question_about_a_mark_with_its_door_drawn_is_asked_before_the_others():
+    from lib import plan_sheet_check as sc
+    qs = _questions(_read({"A-101": _plan("hex", ["K05", "C01", "C01"], [1, 0, 0])}, SCHEDULE))
+    kept, _chosen, left = sc.within_cap(qs, {}, lambda g: "filed", most=1)
+    assert [q["tag"] for q in kept] == ["K05"] and [q["tag"] for q in left] == ["C01"]
+
+
+def test_a_trades_plan_by_its_title_is_never_plain():
+    words = [("EF-1", 50.0, 50.0, 80.0, 58.0)]
+    row = {"file_id": "f", "page_number": 9, "sheet_number": "M-101"}
+    where = lambda **more: mq.elsewhere(["EF-1"], {}, [dict(row, **more)], lambda p: words, (), ["D3"])["EF-1"][1]          # noqa: E731
+    assert where(sheet_title="MECHANICAL SCHEDULES") and not where(sheet_title="1ST FLOOR MECHANICAL PLAN")
 
 
 def test_a_rooms_name_over_the_mark_and_a_door_that_is_another_tags():
     name = O.word("OFFICE", 88, 284, 112, 291)
-    assert _read({"A-101": _plan("pill", ["R101"], [1], [name])}, SCHEDULE)[0]["unlisted_why"] == "a room's name stands at it"
+    assert _why(_read({"A-101": _plan("pill", ["R101"], [1], [name])}, SCHEDULE)) == {"a room's name stands at it"}
     # EF-1 beside D3's own door: the nearest door is D3's
     ws, dr, reads = [], [], []
     for i in range(4):
@@ -131,7 +168,7 @@ def test_a_rooms_name_over_the_mark_and_a_door_that_is_another_tags():
         reads.append({"x": 100 + 80 * i, "y": 100})
     pg = O.page(ws + [O.mark_word("EF-1", 100, 136)], dr + [_outline("hex", 100, 136)])
     got = _read({"A-101": (pg, {"census": {"D3": {"read_at": reads}}, "legend": []})}, SCHEDULE)
-    assert _counted(got) == {} and got[0]["unlisted_why"] == "no door or window of its own is drawn at it"
+    assert _counted(got) == {} and _why(got) == {"no door or window of its own is drawn at it"} and not got[0]["door_drawn"]
 
 
 def test_a_row_of_the_door_schedule_that_was_not_read_is_said_and_nobody_is_asked():
@@ -146,8 +183,8 @@ OTHERS = [(["EF-1", "EF-2", "EF-7"], "FAN SCHEDULE"), (["P1", "P2", "P4A"], "PLU
 
 @pytest.mark.parametrize("seed", range(120))
 def test_other_trades_wall_and_room_marks_in_every_outline_are_never_counted(seed):
-    """marks of other things at random in the door tags' outline, some beside a drawn door, on several floors; each is in its own
-    schedule or legend, read or a picture, or has no door drawn at it. Door marks among them are counted."""
+    """marks of other things at random in the door tags' outline, some beside a drawn door, on several floors, whatever the rest of the
+    set says of them; door marks among them are not counted either. Every one is in a question or named as another trade's."""
     r = random.Random(seed)
     kind, floors = r.choice(SHAPES), r.randint(1, 3)
     marks, title = r.choice(OTHERS)
@@ -176,13 +213,13 @@ def test_other_trades_wall_and_room_marks_in_every_outline_are_never_counted(see
     elif proof == "picture":
         others["X-900"] = _text()
     got = _read(plans, others, cells)
-    counted = {m: n for (m, _s), n in _counted(got).items()}
-    assert not set(counted) & set(strange), (proof, counted)
-    assert sum(n for (m, _s), n in _counted(got).items() if m == "K05") == (0 if proof == "picture" else mine)
+    assert _counted(got) == {}, proof
     # one question for the kind, whatever its numbers, places and floors
-    kinds = {mq.kind_of(m) for m in strange if where[m]} | ({"K"} if proof == "picture" and mine else set())
-    qs = mq.every("p", got, {}, prefix="wq-", stamp=lambda a, g: "")
-    assert len(qs) == len(kinds) and sum(q["count"] for q in qs) == sum(where.values()) + (mine if proof == "picture" else 0)
+    asks = [h for h in got if h.get("is_it_a_door")]
+    qs = _questions(got)
+    assert len(qs) == len({mq.kind_of(h["subject"]) for h in asks}) and all(h.get("another_thing") for h in got if h not in asks)
+    assert sum(q["count"] for q in qs) + sum(h["held"]["count"] for h in got if h not in asks) == sum(where.values()) + mine
+    assert not mine or any("K05" in q["tag"] for q in qs)
 
 
 # ── the question, its answer and the report ──
@@ -224,16 +261,55 @@ def test_a_no_leaves_them_out_on_every_floor_and_says_who_said_it():
     w.answer(_qs(w)[0], "these_are_not_tags")
     assert _qs(w) == [] and not any(ln.qty for ln in _lines(w, "C0")) and {ln.tag: ln.qty for ln in w.lines()} == before
     assert all("said it is not a door tag" in r for r in _reason(w, "C0"))
-    # and one more of them, on a floor drawn later, is not asked about again
-    w.db["plan_set_health"].docs += _read({"A-102.00": _plan("pill", ["C07"], [0])}, SCHEDULE)
-    assert _qs(w) == [] and all("said it is not a door tag" in r for r in _reason(w, "C07"))
+    # and one more of them, on a floor drawn later, is not asked about again; the person is quoted for what they were asked
+    w.db["plan_set_health"].docs += _read({"A-102.00": _plan("pill", ["C07"], [1])}, SCHEDULE)
+    r, = _reason(w, "C07")
+    assert _qs(w) == [] and "said C01 and C02 are not door tags, and C07 is the same kind of mark" in r
 
 
-def test_a_yes_holds_for_the_places_it_was_given_on():
+def _add(w, sheet, marks, kind="pill"):
+    w.db["plan_set_health"].docs += _read({sheet: _plan(kind, marks, [0] * len(marks))}, SCHEDULE)
+
+
+def _checks(w, tag, scope):
+    return [(ln.qty, str(ln.check), ln.minimum) for ln in _lines(w, tag) if ln.scope == scope and ln.qty]
+
+
+def test_a_yes_holds_on_every_floor_and_the_line_says_so():
     w = _world()
     w.answer(_qs(w)[0], "these_are_tags")
-    w.db["plan_set_health"].docs += _read({"A-102.00": _plan("pill", ["C07"], [0])}, SCHEDULE)
-    assert [q["count"] for q in _qs(w)] == [4] and not any(ln.qty for ln in _lines(w, "C0"))
+    _add(w, "A-102.00", ["C01", "C07"])
+    assert _qs(w) == [] and _reason(w, "C0") <= {""}
+    (n, said, _m), = _checks(w, "C01", "Building")
+    assert n == 3 and "said it is a door tag; also on sheet A-102.00, counted because Maria Lopez on " in said and "said C01 on sheet A-101.00 is a door tag" in said
+    (n, said, _m), = _checks(w, "C07", "Building")
+    assert n == 1 and "on sheet A-102.00, counted because Maria Lopez on " in said and "said C01 and C02 are door tags, and C07 is the same kind of mark" in said
+    # the plain page says it too
+    tk = T.TX.build(w.run(lambda: L.C.server._glyph_evidence(T.PID, "", everything=True)), [], {})
+    page = str(plain.plain(tk))
+    assert "said it is a door tag; also on sheet A-102.00, counted because Maria Lopez on " in page
+
+
+def test_a_yes_goes_with_the_sheet_to_its_new_name():
+    w = _world()
+    w.answer(_qs(w)[0], "these_are_tags")
+    w.db["plan_set_health"].docs = [h for h in w.db["plan_set_health"].docs if not str(h.get("subject")).startswith("C0")]
+    _add(w, "A-102.00", ["C01", "C02", "C01"])
+    assert _qs(w) == [] and [n for n, _s, _m in _checks(w, "C01", "Building") + _checks(w, "C02", "Building")] == [2, 1]
+
+
+def test_it_is_asked_again_for_another_outline_and_the_yes_stands():
+    w = _world()
+    w.answer(_qs(w)[0], "these_are_tags")
+    _add(w, "A-102.00", ["C01"], "diamond")
+    q, = _qs(w)
+    assert (q["question"], q["count"], q["answer"]) == ("Is C01 a door tag?", 1, None) and "sheet A-102.00" in q["where"]
+    (n, said, least), = _checks(w, "C01", "Building")
+    assert n == 2 and least and "C01 in another outline on sheet A-102.00 waits for an answer" in said
+    # each outline has the answer it was given
+    w.answer(q, "these_are_not_tags")
+    (n, said, least), = _checks(w, "C01", "Building")
+    assert (n, least) == (2, False) and _qs(w) == [] and "C01 in another outline on sheet A-102.00 is not in the number: Maria Lopez on " in said
 
 
 def test_not_sure_counts_nothing_and_stays_asked():
@@ -242,11 +318,53 @@ def test_not_sure_counts_nothing_and_stays_asked():
     assert [q["answer"] for q in _qs(w)] == ["not_sure"] and not any(ln.qty for ln in _lines(w, "C0"))
 
 
-def test_not_a_tag_said_of_one_place_before_settles_the_kind():
+def _place(w, word, at="2026-12-29T10:00:00+00:00", family=T.FAMILY, x=100.0, y=300.0):
+    w.doc()["places"] = [{"id": "x", "x": x, "y": y, "words": word, "families": [family], "answer": "no", "answered_by_name": "Tom", "answered_at": at}]
+
+
+def test_not_a_tag_said_of_one_place_before_settles_the_kind_in_that_outline():
     w = _world()
-    w.doc()["places"] = [{"id": "x", "x": 100.0, "y": 300.0, "words": "C01", "families": [T.FAMILY], "answer": "no", "answered_by_name": "Maria",
-                          "answered_at": "2026-12-29T10:00:00+00:00"}]
-    assert _qs(w) == [] and all("Maria" in r and "said it is not a door tag" in r for r in _reason(w, "C02"))
+    _place(w, "C01")
+    assert _qs(w) == [] and all("Tom" in r and "said it is not a door tag" in r for r in _reason(w, "C01"))
+    assert all("said C01 on sheet A-101.00 is not a door tag" in r or "said C01 is not a door tag, and C02 is the same kind of mark" in r for r in _reason(w, "C02"))
+
+
+def test_not_a_tag_said_of_something_else_settles_nothing():
+    for more in ({"word": "C1", "family": "WINDOW SCHEDULE", "x": 500.0, "y": 500.0}, {"word": "C1", "x": 500.0, "y": 500.0},
+                 {"word": "C01", "family": "WINDOW SCHEDULE", "x": 500.0, "y": 500.0}):
+        for at in ("2026-12-29T10:00:00+00:00", "2099-01-01T10:00:00+00:00"):
+            w = _world()
+            _place(w, at=at, **more)
+            assert [q["question"] for q in _qs(w)] == ["Are C01 and C02 door tags?"], more
+            w.answer(_qs(w)[0], "these_are_tags")
+            assert _checks(w, "C01", "Building")[0][0] == 2 and "Tom" not in str(_checks(w, "C0", "Building")), more
+
+
+def test_a_yes_and_a_no_about_the_same_mark_the_newer_counts_and_the_older_is_named():
+    w = _world()
+    w.answer(_qs(w)[0], "these_are_tags")
+    _place(w, "C01", at="2099-01-01T10:00:00+00:00")
+    r, = {r for r in _reason(w, "C01")}
+    assert "Tom on 1 Jan 2099 said it is not a door tag; before that Maria Lopez on " in r and r.endswith("said it is a door tag")
+    assert _checks(w, "C02", "Building")[0][0] == 1                                  # (it says nothing of C02, which the person was shown)
+    w = _world()
+    w.answer(_qs(w)[0], "these_are_tags")
+    _place(w, "C01", at="2020-01-01T10:00:00+00:00")
+    (n, said, _m), = _checks(w, "C01", "Building")
+    assert n == 2 and "said it is a door tag; before that Tom on 1 Jan 2020 said it is not a door tag" in said
+
+
+def test_a_yes_for_a_mark_stands_when_another_trades_sheet_is_found_to_print_it_later():
+    fan = dict(SCHEDULE, **{"M-600": _text("FAN SCHEDULE", "EF-1 75 CFM")})
+    w = L._world()
+    w.db["plan_set_health"].docs += _read({"A-101.00": _plan("pill", ["EF-1"], [1])}, fan)
+    r, = _reason(w, "EF")
+    assert _qs(w) == [] and r.endswith("so it is not counted: sheet M-600 prints EF-1 too, so it is taken for that")
+    w = _world(("EF-1",), (1,))
+    w.answer(_qs(w)[0], "these_are_tags")
+    w.db["plan_set_health"].docs = [h for h in w.db["plan_set_health"].docs if h.get("subject") != "EF-1"] + _read(
+        {"A-101.00": _plan("pill", ["EF-1", "EF-2"], [1, 1])}, dict(SCHEDULE, **{"M-600": _text("FAN SCHEDULE", "EF-1 & EF-2")}))
+    assert _checks(w, "EF-1", "Building")[0][0] == 1 and _checks(w, "EF-2", "Building") == [] and _qs(w) == []
 
 
 def test_a_door_table_that_was_not_read_is_not_said_to_leave_it_out_and_a_yes_still_counts():

@@ -78,7 +78,7 @@ import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from lib.plan_text import SEVERAL_NUMBERS, SHEET_ID_RE, looks_like_a_sheet_number, one_trade
+from lib.plan_text import SEVERAL_NUMBERS, looks_like_a_sheet_number, one_trade
 
 COLLECTION = "plan_set_health"
 
@@ -581,8 +581,8 @@ def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[di
     """TWO FILES' PLANS OF ONE FLOOR, BOTH IN USE, because a new issue replaces a sheet by its NUMBER and the older page's number
     is not its own: it is printed under a number that other pages of its file carry too, or that is not sure. Which of the two
     counts is not known, so both sheets are named; nothing is dropped. Two plans of one floor also belong together (its east and
-    its west half, building A and building B, the partition plan and the dimension plan): only two titles that name the same plan,
-    word for word but for a sheet number and a date, are asked about."""
+    its west half, building A and building B, the partition plan and the dimension plan): two titles are asked about when they name
+    the same FLOORS, read by the one reader of titles, and neither has a word for a part or for another plan that the other lacks."""
     from lib import plan_sheet_ledger as ledger
     from lib.plan_sheet_roles import title_levels
 
@@ -594,19 +594,19 @@ def floors_on_two_plans(tracks: Iterable[Tuple[str, Sequence[dict]]]) -> List[di
             named[k] = named.get(k, 0) + 1
         plans = []
         for p in pages:
-            title = _DATED.sub(" ", str(p.get("sheet_title") or "").upper())      # "2026-01-02" names no floor
+            title = re.sub(r"\bFLR?\b\.?", "FLOOR", _DATED.sub(" ", str(p.get("sheet_title") or "").upper()))      # "2026-01-02" names no floor
             floors = frozenset(title_levels(title))
-            if not floors or not re.search(ledger._FLOOR_PLAN, title.upper()) or ledger.not_its_floors_plan(title):
+            if not floors or not re.search(ledger._FLOOR_PLAN, title) or ledger.not_its_floors_plan(title):
                 continue
             number = str(p.get("sheet_number") or "")
             loose = p.get("sheet_number_sure") is False or not looks_like_a_sheet_number(number) \
                 or named[(str(p.get("file_id")), sheet_stem(number) or number)] > 1
-            plans.append((p, floors, loose))
-        for i, (a, fa, la) in enumerate(plans):
-            for b, fb, lb in plans[:i]:
+            plans.append((p, floors, loose, _which_plan(title)))
+        for i, (a, fa, la, (wa, ta)) in enumerate(plans):
+            for b, fb, lb, (wb, tb) in plans[:i]:
                 if not (fa & fb and (la or lb)) or str(a.get("file_id")) == str(b.get("file_id")) or a.get("discipline") != b.get("discipline"):
                     continue
-                if fa != fb or _plan_named(a) != _plan_named(b):
+                if fa != fb or wa != wb or ta and tb and ta != tb:
                     continue
                 told = " and ".join(f"{p.get('sheet_number') or 'a sheet with no number'} ({p.get('file_name')} p{p.get('page_number')})" for p in (b, a))
                 what = (f"Two plans of {floors_said(sorted(fa & fb))} are in use, and it is not sure which one counts: {told}. "
@@ -623,13 +623,24 @@ _DATED = re.compile(r"(?:\b(?:DATED?|AS\s+OF)\b[:.\s]*)?(?:\b\d{1,2}([./-])\d{1,
                     r"\b" + _MONTH + r"\s*\d{1,2}(?:ST|ND|RD|TH)?,?\s*(?:19|20)\d\d\b|\b\d{1,2}\s+" + _MONTH + r",?\s*(?:19|20)\d\d\b)")
 
 
-def _plan_named(p: dict) -> tuple:
-    """The words of a plan's title in their order, without a sheet number and a date: what plan it names. A floor written "1ST",
-    "FIRST" or "FL." is one word."""
-    from lib.plan_title_block import _ORDINALS
-    text = _DATED.sub(" ", str(p.get("sheet_title") or "").upper())
-    text = re.sub(r"(?:\b(?:SHEET|DRAWING|DWG)\.?\s*(?:NO\.?|#)?\s*:?\s*)?" + SHEET_ID_RE.pattern, " ", text)
-    return tuple({"FL": "FLOOR", "FLR": "FLOOR"}.get(w, _ORDINALS.get(w, w)) for w in re.findall(r"[A-Z0-9]+", text))
+#: words that make a plan another plan of the same floor, or a part of it: two titles are asked about only when they have the same of them.
+#: Every other word ("REVISED", "ISSUED FOR PERMIT", "CONSTRUCTION") leaves it the same plan: asked once too often is better than two
+#: plans of one floor in silence.
+_OTHER_PLAN = frozenset("""EXISTING PARTITION DIMENSION DIMENSIONED SIGNAGE SLAB EDGE EQUIPMENT DUCT DUCTWORK PIPING SANITARY WASTE VENT WATER GAS STORM
+    DRAINAGE STANDPIPE ALARM FRAMING FOUNDATION REINFORCING REINFORCEMENT REBAR SHORING FORMWORK COLUMN WALL INSULATION WATERPROOFING FLOORING TILE MILLWORK
+    DOOR WINDOW HARDWARE SECURITY DATA TELECOM ACOUSTIC GROUNDING LANDSCAPE PLANTING PAVING LAYOUT FIXTURE
+    EAST WEST NORTH SOUTH FRONT REAR LEFT RIGHT PARTIAL HALF CORE MATCHLINE STAIR ELEVATOR LOBBY APARTMENT RETAIL GARAGE PARKING COMMERCIAL RESIDENTIAL
+    PODIUM ANNEX COURTYARD TERRACE""".split())
+_TRADE_PLAN = {"MECHANICAL": "ME", "HVAC": "ME", "PLUMBING": "PL", "SPRINKLER": "SP", "ELECTRICAL": "EL", "STRUCTURAL": "ST"}
+#: "BUILDING A", "PART 2", "AREA C", "SITE 1"
+_PART_OF = re.compile(r"\b(BUILDING|BLDG|TOWER|WING|PART|AREA|ZONE|SECTOR|SEGMENT|SITE|PHASE|OPTION|ALTERNATE|TYPE|UNIT|SIDE)S?\b\.?(?:\s*(?:NO\b\.?|#))?(?:\s*([A-Z]|\d{1,2}|I{2,3})\b)?")
+
+
+def _which_plan(title: str) -> Tuple[frozenset, frozenset]:
+    """(what the title says of the plan that another plan of the same floor would not say, the trades it names)"""
+    words = {w for t in re.findall(r"[A-Z]+", title) for w in (t, t[:-1] if t.endswith("S") else t)}
+    parts = {("BUILDING" if m[1] == "BLDG" else m[1], m[2] or "") for m in _PART_OF.finditer(title)}
+    return frozenset(words & _OTHER_PLAN | parts), frozenset(v for k, v in _TRADE_PLAN.items() if k in words)
 
 
 def unpaired_mechanical(track: str, unpaired: Sequence[dict]) -> List[dict]:

@@ -1663,6 +1663,10 @@ def number_facts(pages: Sequence[Optional[Dict[str, Any]]], page: int, proven: D
     every = [o for o in (found or {}).get("numbers") or [] if o["worded"] or o["alone"] and not o["drawn"]]
     return {"strangers": _strangers(found or {}), "said": sorted({o["n"] for o in every} - {o["n"] for o in every if not o["worded"]}), "stand": sorted({o["n"] for o in alone}),
             "page": page, "proven": proven,
+            # the numbers that stand by themselves on a page of the file with no number of its own: it is stored under that one
+            "elsewhere": sorted({o["n"] for i, p in enumerate(pages, 1) if p and i != page and i not in proven
+                                 for o in [o for o in p["numbers"] if o["alone"] and o["titled"] and not o["drawn"] and _near_an_edge(o)]
+                                 if len({x["n"] for x in p["numbers"] if x["alone"] and x["titled"] and not x["drawn"] and _near_an_edge(x)}) == 1}),
             "unknown": len(proven) < _OWN_PLACE_PAGES <= sum(bool(p and _strangers(p)) for i, p in enumerate(pages, 1) if i != page)}
 
 
@@ -1717,6 +1721,10 @@ def number_doubt(number: str, facts: Optional[Dict[str, Any]]) -> Optional[str]:
             return "the words beside it on the page say it is another sheet's"
         if any(not _same_sheet(one_trade(n), own) for n in facts["stand"]):
             return SEVERAL_NUMBERS
+    # one number, two pages of the file: neither is sure
+    if any(p != facts["page"] and _same_sheet(one_trade(n), own) for p, n in facts["proven"].items()) or proven and any(
+            _same_sheet(one_trade(n), own) for n in facts.get("elsewhere") or []):
+        return ONE_NUMBER_TWICE
     if facts["unknown"] and looks_like_a_sheet_number(own) and _OWN_LINE.fullmatch(own):
         return "the other sheets of its file have numbers of another kind"
     return _out_of_place(number, facts["page"], facts["proven"])

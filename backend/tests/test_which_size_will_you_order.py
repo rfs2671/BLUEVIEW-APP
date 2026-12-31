@@ -410,6 +410,13 @@ def test_a_mark_with_no_line_of_its_own_never_says_both_none_and_once(tmp_path):
         ctx = export._Ctx([], None, {}, line, [])
         sq.order_lines(ctx, sq.apply("p", items, {}))
         (said[where],) = [ln.reason for ln in ctx.refused]
+    # nor does the line of its unread doors say that they are counted by their tags; where they are counted it does
+    for line, words in (([], "they are not counted"), ([export.Line(export.DOORS_WINDOWS, "Door tags", export.S._type_name("D-2"), export.BUILDING, "", 4, "ea", "set", "A-101", "src", "", "")],
+                                                       "they are counted by their tags")):
+        ctx = export._Ctx([], None, {}, line, [export.Line(export.DOORS_WINDOWS, "Door tags whose door could not be read", "D-2", export.FLOOR, "", None, "ea", "set", "A-101", "", "", "",
+                                                           "D-2 (2): the doors drawn at these marks could not be read; they are counted by their tags", counted=True)])
+        sq.order_lines(ctx, sq.apply("p", items, {}))
+        assert words in ctx.refused[0].reason and ctx.refused[0].counted == bool(line)
     assert "no door is counted by this mark" in said["none"] and "ounted once" not in said["none"], said
     assert "its doors are counted under Door tags" in said["other"] and "no door is counted" not in said["other"] and "ounted once" not in said["other"], said
     assert all("3'-2\"" in s and '36"' in s for s in said.values()), said         # the two sizes are said all the same
