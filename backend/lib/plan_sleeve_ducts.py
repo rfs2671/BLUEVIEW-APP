@@ -659,6 +659,7 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
     maybe = {trade: got for trade in (MECHANICAL, SPRINKLER) if not T.used.get((f, trade)) and not T.unused.get((f, trade)) for got in [_maybe(T, f, trade)] if got}
     info = {"sheets": sheets, **({"maybe": maybe} if maybe else {}), "not_placed": no, "notes": notes, "unnamed": [{"sheet": sh["sheet"], "title": sh["title"], "why": sh["why_not"]} for sh in T.sheets if not sh["floors"]],
             "counts": {"placed": len(rows), "ducts": sum(1 for r in rows if r["kind"] == "duct"), "risers": sum(1 for r in rows if r["kind"] != "duct"), "sized": sum(1 for r in rows if r["hole"]["text"]),
+                       "no_size": sum(1 for r in rows if not r["size"].get("text")), "no_hole": sum(1 for r in rows if r["size"].get("text") and not r["hole"]["text"]),
                        "not_placed": sum(n["count"] for n in no if not n["settled"]), "settled": sum(1 for n in no if n["settled"])}}
     return E.decided(dict(doc, ducts=rows, duct_info=info, questions=list(doc["questions"]) + ask, not_read=_not_read(doc, f, T, rows, info)))
 

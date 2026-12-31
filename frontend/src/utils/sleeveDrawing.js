@@ -60,7 +60,8 @@ export function ductNote(floors) {
 }
 export function ductLine(c) {
   if (!c) return '';
-  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
+  // the size of the duct and the size of its hole are two things: a duct with its size printed may wait for the rule alone
+  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.no_size ? `${c.no_size} of them with no duct or pipe size on the plans` : '', c.no_hole ? `${c.no_hole} with the size known and the size of the hole not yet` : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
 }
 
 /** The holes people put in, on one floor: "1 electric riser and 2 other holes put in by a person". */

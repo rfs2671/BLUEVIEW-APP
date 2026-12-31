@@ -103,11 +103,11 @@ def test_a_drop_whose_diagram_could_not_be_read_is_one_question_to_the_engineer_
 
 def test_the_question_of_one_riser_is_said_of_one_and_none_is_asked_where_the_diagram_answers():
     d = one("HW DROP", "hot water", sheets=[unread("P-1")])
-    assert [t["text"].split(": ", 1)[1] for t in d["trouble"]] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 shows this riser, but the app could not read where the hot water ends. Does it go through the floor?']
+    assert [t["text"].split(": ", 1)[1] for t in d["trouble"] if t["kind"] != "size"] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 shows this riser, but the app could not read where the hot water ends. Does it go through the floor?']
     assert not one("HW DROP", "hot water", sheets=[ended("hot water")])["trouble"] and not one("HW DROP", "hot water", sheets=[])["trouble"]
     two = diagram(("P-1", "hot water", ["3"], [("2", "one")]))
-    assert [t["text"].split(": ", 1)[1] for t in one("HW DROP", "hot water", sheets=[two])["trouble"]] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 draws two pipes side by side at this riser, one that ends there and one that goes on, and the app could not read which is the hot water. Does it go through the floor?']
-    assert not one("HW DROP TO CELLAR", "hot water", sheets=[unread("P-1")])["trouble"]                                 # the note itself says where it goes
+    assert [t["text"].split(": ", 1)[1] for t in one("HW DROP", "hot water", sheets=[two])["trouble"] if t["kind"] != "size"] == ['P-102 says "HW DROP" at riser P-1 (the 2nd floor); riser diagram P-501 draws two pipes side by side at this riser, one that ends there and one that goes on, and the app could not read which is the hot water. Does it go through the floor?']
+    assert not [t for t in one("HW DROP TO CELLAR", "hot water", sheets=[unread("P-1")])["trouble"] if t["kind"] != "size"]                                 # the note itself says where it goes
 
 
 def test_one_riser_that_ends_is_not_called_open_for_another_of_the_same_words():

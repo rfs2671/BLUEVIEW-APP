@@ -27,6 +27,7 @@ from lib import plan_floor_names as FN
 from lib import plan_grid_lines as G
 from lib import plan_grid_sheets as GS
 from lib import plan_note_wraps as NW
+from lib import plan_drain_marks as DM
 from lib import plan_open_rings as OR
 from lib import plan_pipe_lists as PL
 from lib import plan_pipe_names as PN
@@ -44,6 +45,7 @@ from lib import plan_sleeve_outlets as O
 from lib import plan_sleeve_rows as R
 from lib import plan_sleeve_rule_words as W
 from lib import plan_sleeve_said as SD
+from lib import plan_sleeve_size_asks as SA
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_tails as T
 from lib import plan_sleeve_titles as N
@@ -187,7 +189,7 @@ def of_a_sleeve_sheet(row: dict) -> bool:
 class _Mark:
     """One pipe or drain as one plan draws it."""
     __slots__ = ("floor", "page", "at", "sheet_at", "service", "group", "group_at", "tags", "ways", "rows", "kind", "sheet", "reg", "through_roof", "through", "size_text", "shared", "some",
-                 "aside", "aside_how", "unsure", "row", "named", "ids", "also", "own", "scupper", "left", "read_tag", "shown", "list_tag")
+                 "aside", "aside_how", "unsure", "row", "named", "ids", "also", "own", "scupper", "left", "read_tag", "shown", "list_tag", "drawn_on")
 
     def __init__(self, **k):
         for n in self.__slots__:
@@ -467,7 +469,7 @@ class _Set:
                 self.loose[f].append({"row": dict(r, tag_id=None, stack_at=(s.get("x"), s.get("y"))), "service": s.get("system"), "ids": [enter(s.get("x"), s.get("y"), "ring")],
                                       "why": r.get("not_laid") or "the plan could not be lined up with the architect's plan: " + str(r.get("placement_refused") or "no line-up")})
                 continue
-            self.marks[f].append(_Mark(floor=f, page=pid, ids=[enter(s["x"], s["y"], "drain mark" if "drain" in str(s.get("kind")) else "ring")], at=tuple(s["at_arch"]), sheet_at=(s["x"], s["y"]), service=s.get("system"), tags=[], ways=ways, rows=[said] if ways else [], kind="riser" if Z.UP in (ways or ()) else s.get("kind") or "pipe",
+            self.marks[f].append(_Mark(floor=f, page=pid, ids=[enter(s["x"], s["y"], "drain mark" if "drain" in str(s.get("kind")) else "ring")], at=tuple(s["at_arch"]), sheet_at=(s["x"], s["y"]), drawn_on=str(r.get("plumbing_page_id")), service=s.get("system"), tags=[], ways=ways, rows=[said] if ways else [], kind="riser" if Z.UP in (ways or ()) else s.get("kind") or "pipe",
                                        sheet=r.get("plumbing_sheet"), reg=r.get("registration"), through=s.get("through"), size_text=s.get("size"), scupper=s.get("label") or "SCUPPER" if s.get("kind") == "scupper" else None,
                                        through_roof=bool(ways) and any(p.get("through_roof") for p in Z.note_lines(said))))
 
@@ -1895,7 +1897,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
                  rules: Sequence[dict] = (), rule: Optional[dict] = None, answers: Optional[Dict[str, Any]] = None, page_sizes: Optional[Dict[str, Any]] = None,
                  proofs: Optional[Dict[str, List[dict]]] = None, others: Optional[Dict[str, Any]] = None, named: Sequence[str] = (), unnamed: Sequence[dict] = (), unused: Optional[Sequence[dict]] = None, several: Optional[Dict[str, dict]] = None, beams: Optional[Dict[str, dict]] = None,
                  opening_notes: Optional[Dict[str, List[str]]] = None, scale_notes: Optional[Dict[str, dict]] = None, more_marks: Optional[Dict[str, dict]] = None, crossed: Optional[Dict[str, list]] = None, fixtures: Optional[Dict[str, dict]] = None,
-                 riser_sheets: Optional[Sequence[dict]] = None, pipe_names: Optional[Dict[str, dict]] = None, walls: Optional[Dict[str, Any]] = None, project_id: Any = None, company_id: Any = None, track: str = "filed", made_at: Any = None) -> List[Dict[str, Any]]:
+                 riser_sheets: Optional[Sequence[dict]] = None, pipe_names: Optional[Dict[str, dict]] = None, drain_marks: Optional[Dict[str, list]] = None, walls: Optional[Dict[str, Any]] = None, project_id: Any = None, company_id: Any = None, track: str = "filed", made_at: Any = None) -> List[Dict[str, Any]]:
     """One `sleeve_floor` document for each floor the plumbing plans name, lowest first.
 
     `plumbing`: the stack pass's rows. `structure`: the structural pass's. `scales`: {architect's page id: points per real inch}. `titles`: {plumbing page id:
@@ -1906,6 +1908,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     lib.plan_open_rings.read}, the pipes the stored reading has no place for. `crossed`: {framing page id: lib.plan_sleeve_open.crossed}.
     `fixtures`: {page id: lib.plan_sleeve_outlets.look}; None when the reading did not look for them. `riser_sheets`: lib.plan_riser_sizes.read of each riser
     diagram, None when the reading did not open them. `pipe_names`: {plumbing page id: lib.plan_pipe_names.read}.
+    `drain_marks`: {plumbing page id: lib.plan_drain_marks.beside}.
     `walls`: {architect's page id: lib.plan_sleeve_walls.Page}, by whose outer walls a drain in the yard is known where no framing plan shows it.
     A floor without a plumbing plan of its own is in the list too, without a drawing, with the reason. A row of a sleeve sheet is dropped."""
     S = _Set(list(plumbing), list(structure), scales, dict(titles or {}), shifts, proofs, named, unnamed, beams, more_marks, several)
@@ -1914,6 +1917,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     S.opening_notes, S.scale_notes = dict(opening_notes or {}), dict(scale_notes or {})
     S.crossed = None if crossed is None else dict(crossed)
     S.pipe_names = dict(pipe_names or {})
+    S.drain_marks = dict(drain_marks or {})
     S.riser_sheets = None if riser_sheets is None else list(riser_sheets)
     S.corner_said = str((answers or {}).get("riser_corner") or "").lower()
     S.risers = RS.Sizes(riser_sheets, corner=S.corner_said == "yes")
@@ -1969,8 +1973,10 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
                 m.left = [m.group[n] for n in left]
     hole = Z.rule_for(rules, rule)
     base = dict(project_id=project_id, company_id=company_id, track=track, made_at=made_at)
-    return [_floor(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) if f in S.sheets else _no_plan(S, f, hole, proofs or {}, others, base) for f in S.storeys
+    docs = [_floor(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) if f in S.sheets else _no_plan(S, f, hole, proofs or {}, others, base) for f in S.storeys
             if f in S.sheets or f in S.missing]
+    SA.by_the_floors(S.risers, docs)
+    return [E.decided(dict(d, size_asks=asks)) if asks else d for d in docs for asks in [SA.asks(d)]]
 
 
 def _no_plan(S: _Set, floor: str, rule: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
@@ -2091,9 +2097,9 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         parts = [3 * p_rms if p_rms is not None else 3.0, 3 * g_rms if g_rms is not None else 0.0, 3 * DRAWN_PT / ppi, max(moved_err, S.step_in.get(floor, 0.0))]
         tol = _up_eighth(math.sqrt(sum(v * v for v in parts)))
         tols.append((parts, tol))
-        size = _by_riser(S, m, q, floor, _size(m, q, floor), rule)
+        size = _by_mark(S, x, floor, _by_riser(S, m, q, floor, _size(m, q, floor), rule))
         dims, why = dims_at(x["at"], grid, ppi)
-        doubt = _doubts(m, q, x)
+        doubt = _doubts(m, q, x) + ([size["unsure"]] if size.get("unsure") else [])
         ended = DR.ended(S.diagram_ends, x["m"].tags or ([x["m"].read_tag] if x["m"].read_tag else []) or (q.tags if q else []), m.service, floor)
         doubt += [DR.ended_words(ended, m.service, [t for t in dict.fromkeys((m.sheet, q.sheet if q else None)) if t])] if ended else []
         gone = next((t for sheet, areas in void or () for t in [OF.said(x["at"], areas, sheet, ppi)] if t), None)
@@ -2143,7 +2149,7 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
                                   + " with the architect's plan, and what the scale of the plan can show" + (", and how far the plumbing plans of two floors stand apart" if S.step_in.get(floor) else "") + ", added as squares",
                                   "text": f"Places are read from the drawings to within {Z.said(worst[1])}."}
     refused = [s for s in S.sheets[floor].values() if s["why_not"]]
-    status = "refused" if not sleeves and refused else "ready" if sleeves and not refused and grid["status"] == "proven" and not ask and not outlets["outlet_counts"]["not_placed"] and all(s["hole"]["d_in"] for s in sleeves) else "partial"
+    status = "refused" if not sleeves and refused else "ready" if sleeves and not refused and grid["status"] == "proven" and not ask and not outlets["outlet_counts"]["not_placed"] and all(s["hole"]["d_in"] and not s["pipe_size"].get("unsure") for s in sleeves) else "partial"
     why = []
     if refused:
         why.append("; ".join(f"{s['sheet']} was not used: " + PC.after_its_name(s['sheet'], str(s['why_not']).removeprefix(f"{s['sheet']}: ")) for s in refused))
@@ -2323,7 +2329,7 @@ def _size(m: _Mark, q: Optional[_Mark], floor: str) -> Dict[str, Any]:
     if out["status"] == "printed" and _named_apart(m, q):          # two names at one place: the size must stand on both plans
         own = sorted({p["inches"] for r in m.rows for p in Z.note_lines(r) if p["inches"] and Z.DOWN in p["ways"]})
         if own != [out["inches"]]:
-            return dict(out, status="to_confirm", inches=None, text=None, why=(f"{m.sheet} prints {' and '.join(map(Z.said, own))} at {'/'.join(m.tags)}, and " if own else "")
+            return dict(out, status="to_confirm", inches=None, text=None, differ=True, why=(f"{m.sheet} prints {' and '.join(map(Z.said, own))} at {'/'.join(m.tags)}, and " if own else "")
                         + f"{q.sheet}, the floor below, {Z.said(out['inches'])} at {'/'.join(q.tags)}")
     return out
 
@@ -2343,22 +2349,26 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
         say = [f"{s} {g['text'] or (Z.said(g['maybe']) + ' to confirm' if g['maybe'] else 'no size')}" for s, g in got]
         ok = [g for _s, g in got if g["status"] == "printed"]
         words = f"riser {tags[0]} is drawn on {', '.join(sorted({g['sheet'] for g in ok}))} with " + ", ".join(say) if ok else None
+        most = [g["inches"] or g["maybe"] for _s, g in got]
         if len(ok) == len(got):
             if len({g["inches"] for g in ok}) == 1:
-                return dict(ok[0], on_plan=False, riser=f"{ok[0]['says']}: the same for each pipe it can be", sheet=ok[0]["sheet"], maybe=None)
+                one = next((g for g in ok if g.get("unsure_kind") == "shared"), None) or next((g for g in ok if g.get("unsure")), ok[0])
+                return dict(one, on_plan=False, riser=f"{ok[0]['says']}: the same for each pipe it can be, {'so neither the size nor the pipe is sure' if one.get('unsure') else 'so the size is sure and the pipe is not'}", sheet=ok[0]["sheet"], maybe=None)
             holes = [Z.hole_for(g, rule) for g in ok]
             if len({h["d_in"] for h in holes}) == 1 and holes[0]["d_in"]:
                 return dict(size, why=f"{words}; which of them this one is, the plan does not say. One hole fits them all", riser=words, hole=holes[0])
         if words:
-            return dict(size, why=f"{words}, and the plan does not say which of them this one is", riser=words)
+            return dict(size, why=f"{words}, and the plan does not say which of them this one is" + (f": {'at most' if len(ok) == len(got) else 'the largest of them is'} {Z.said(max(most))}" if all(most) else ""), riser=words, **({"at_most": max(most)} if all(most) else {}))
         return size
     got = [g for t in tags for g in [S.risers.through(t, m.service, floor)] if g]
     if not got:
         return size if size["status"] == "printed" else dict(size, why=f"{size['why']}, and the riser diagrams that were read do not draw a {m.service} pipe of riser {'/'.join(tags)} at this floor")
     ok = [g for g in got if g["status"] == "printed"]
+    if size["status"] == "printed":                          # a size that is not sure says nothing against one the plan prints
+        ok = [g for g in ok if not g.get("unsure")]
     if len({g["inches"] for g in ok}) > 1:
         return size if size["status"] == "printed" else dict(size, why=f"{size['why']}, and the riser diagrams print different sizes for {' and '.join(tags)}")
-    g = ok[0] if ok else got[0]
+    g = next((g for g in ok if not g.get("unsure")), ok[0]) if ok else got[0]
     if size["status"] == "printed":
         if not ok:
             return size
@@ -2371,8 +2381,23 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
     if not changes and (len(own) > 1 or own and ok and own != [g["inches"]]):         # the plans do not agree among themselves: the diagram is said beside them and settles nothing
         return dict(size, why=f"{size['why']}. {g['sheet']} prints {g['text']} for the riser") if ok else size
     if ok:
+        return {"status": "printed", "inches": g["inches"], "text": g["text"], "quote": g["quote"], "why": None, "sheet": g["sheet"], "on_plan": False, "riser": g["says"],
+                **({"unsure": g["unsure"], "unsure_kind": g["unsure_kind"]} if g.get("unsure") else {})}
+    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), **({"not_through": True} if g.get("not_through") else {}), **({"differ": True} if g.get("clash") else {}), corner=g.get("on") if g.get("corner") else None, **({"corner_at": g["at"]} if g.get("corner") else {}))
+
+
+def _by_mark(S: _Set, x: dict, floor: str, size: Dict[str, Any]) -> Dict[str, Any]:
+    """The outlet of a drain whose plan prints no size: what the riser diagrams print in front of the drain's own mark on this floor."""
+    m = x["m"]
+    if x["basis"] != "drain" or size["status"] == "printed" or m.floor != floor:
+        return size
+    marks = next((d["marks"] for d in (S.drain_marks or {}).get(str(m.drawn_on)) or () if math.dist(d["at"], m.sheet_at) <= 1.0), None)
+    g = DM.size_of(S.riser_sheets, marks, floor) if marks else None
+    if not g:
+        return size
+    if g["status"] == "printed":
         return {"status": "printed", "inches": g["inches"], "text": g["text"], "quote": g["quote"], "why": None, "sheet": g["sheet"], "on_plan": False, "riser": g["says"]}
-    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), corner=g.get("on") if g.get("corner") else None, **({"corner_at": g["at"]} if g.get("corner") else {}))
+    return dict(size, why=g["why"], quote=g["quote"], maybe=g["maybe"], **({"differ": True} if g.get("differ") else {}))
 
 
 def _size_in_a_row(m: _Mark) -> str:
@@ -2513,12 +2538,13 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
     `progress(done, of, text)` after each page. `mine`: the page ids of the set being drawn, when `pages` holds another set's too: a grid sheet of another
     set is not this set's."""
     from lib import plan_sleeve_beams as B
+    from lib.plan_sleeves import sheet_dates
     from lib.plan_structural_concrete import printed_scales, sheet_pt_per_in
     refs = {str(p.get("page_id")): p for p in pages}
     titles = {k: str(p.get("sheet_title") or "") for k, p in refs.items()}
     S = _Set(list(plumbing), list(structure), scales, titles)
     out: Dict[str, Any] = {"scales": dict(S.scales), "titles": {}, "grids": {}, "rules": [], "proofs": {}, "shifts": {}, "page_sizes": {}, "others": other_sheets(pages),
-                           "named": named_floors(pages), "unnamed": unnamed_sheets(pages), "unused": unused_sheets(pages), "beams": {}, "opening_notes": {}, "scale_notes": {}, "more_marks": {}, "crossed": {}, "fixtures": {}, "risers": [], "pipe_names": {}, "several": {}}
+                           "named": named_floors(pages), "unnamed": unnamed_sheets(pages), "unused": unused_sheets(pages), "beams": {}, "opening_notes": {}, "scale_notes": {}, "more_marks": {}, "crossed": {}, "fixtures": {}, "risers": [], "pipe_names": {}, "drain_marks": {}, "dates": {}, "several": {}}
 
     def several(pid, pg, ref, trade):
         """A sheet with the plans of several floors is laid on none of them. One that could not be looked at for it is not either."""
@@ -2582,6 +2608,9 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                     sh = p_sheets[pid][1]
                     several(pid, pg, ref, True)
                     out["rules"] += Z.rules_in(Z.text_of_words(pg.directed_word_boxes), ref.get("sheet_number"))
+                    day = sheet_dates(pg.words)             # sorted: the last is the latest
+                    if day:
+                        out["dates"][pid] = day[-1]
                     if pid in titles:
                         out["titles"][pid] = titles[pid]
                     k_ = _one_scale(pg)
@@ -2601,6 +2630,12 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                             got = None
                         if got and any(got.values()):
                             out["more_marks"][pid] = got
+                    try:
+                        got = DM.beside(pg, [(s["x"], s["y"], s.get("r") or 3.0) for s in (marks or {}).get("symbols") or () if "drain" in str(s.get("kind")) and not s.get("size")])
+                        if got:
+                            out["drain_marks"][pid] = got
+                    except Exception:
+                        logger.exception("the marks beside the drains of a plan could not be read")
                     try:
                         got = PN.read(pg, [r for r in S.plumbing if r.get("record_type") == "stack" and str(r.get("plumbing_page_id")) == pid])
                         if any(got.values()):

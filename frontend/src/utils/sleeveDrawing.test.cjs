@@ -75,6 +75,8 @@ ok(S.ductNote([{ placed: 5 }]) === 'Plumbing only: no ducts, no sprinkler.' && S
 ok(S.ductNote([{ ducts: D }, { ducts: { placed: 1 } }, {}]) === 'Pipes, and 25 holes for ducts and sprinkler risers.' && /No hole for a duct/.test(S.ductNote([{ ducts: { placed: 0 } }])), 'the card names them apart, and says when none could be placed');
 ok(S.ductLine(D) === '24 duct and riser holes, 1 duct or riser not placed' && S.ductLine({ placed: 0, not_placed: 0 }) === '' && S.ductLine(null) === '', 'their count in words');
 ok(S.floorLine({ drawn: true, placed: 7, ducts: D }) === '7 sleeves, 24 duct and riser holes, 1 duct or riser not placed.' && S.floorLine({ drawn: true, placed: 7 }) === '7 sleeves.' && /^No sleeve, 24 duct/.test(S.floorLine({ drawn: true, placed: 0, ducts: D })), 'the floor counts the sleeves as before, and the ducts beside them');
+ok(S.ductLine({ placed: 5, no_size: 2, no_hole: 3 }) === '5 duct and riser holes, 2 of them with no duct or pipe size on the plans, 3 with the size known and the size of the hole not yet', 'a duct whose own size is printed is not counted as one without a size');
+ok(/s\.beside \?/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.comparison\.older/.test(read('src/components/SleeveDrawing.jsx')), 'the job\'s own sleeve sheet stands on each line, and whether it is older than the plans');
 ok(/doc\.ducts \? <Ducts/.test(read('src/components/SleeveDrawing.jsx')), 'the screen shows their list');
 
 const own = [S.DRAFT_LINE, S.RULE_TITLE, S.ruleWhy({}), card(FIX.ready.list).badge, S.ruleLine(FIX.ready.list.rule), read('src/components/SleeveDrawing.jsx').replace(/\/\/.*$/gm, '')].join(' ');

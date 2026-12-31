@@ -408,7 +408,7 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               {doc.sleeves.map((s) => (
                 <Text key={s.no} selectable style={[styles.small, text]}>
                   <Text style={styles.strong}>{`${s.no}. ${s.riser ? `${s.riser}, ` : ''}${s.service}. `}</Text>
-                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.{s.moved ? ` Moved ${s.moved} from the plan: suggested, not on the plans.` : ''}
+                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.{s.moved ? ` Moved ${s.moved} from the plan: suggested, not on the plans.` : ''}{s.beside ? ` Second look: ${s.beside}.` : ''}
                 </Text>
               ))}
             </Fold>
@@ -438,6 +438,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           {doc.comparison ? (
             <Fold title="Next to the job's own sleeve sheet">
               <Text style={[styles.body, text]}>{comparisonLine(doc.comparison)}</Text>
+              {doc.comparison.older ? <Text selectable style={[styles.body, text]}>{`${doc.comparison.older}.`}</Text> : null}
+              {(doc.comparison.disagree || []).map((t) => <Text key={t} selectable style={[styles.small, text]}>{`${t}.`}</Text>)}
               <Text style={[styles.small, quiet]}>This draft was made without looking at that sheet. The comparison stays on this screen: it is in none of the files.</Text>
               <FloorPicture projectId={projectId} floor={floor} set={set} view="beside" page={1} rev={rev} label={`${name}, this draft over the job's own sleeve sheet`} bigName="Make it bigger" maxHeight={tall} />
             </Fold>

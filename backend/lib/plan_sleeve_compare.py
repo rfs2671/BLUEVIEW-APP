@@ -7,13 +7,16 @@ it. Each of the app's sleeves is matched with one hole of the sheet at most, so 
     a toilet's hole would be called moved to it. Without a service or a size the app says that it could not compare;
   - the outlets of fixtures (F-) are held against the holes that are left, by place alone: a hole where the app draws a toilet's outlet is not missing;
   - a hole near a sleeve that could not be compared is said apart: it may be that sleeve's;
+  - every sleeve gets one line on what that sheet has at its place ("rows"), and what the two do not agree on is one list ("disagree"). The sheet never gives a pipe
+    its size or a hole its place: it is a second look. When it is older than the plans the drawing is made from, that is said first;
   - the openings for ducts and other trades are never held against a pipe; those that stand where the app draws a duct or a sprinkler riser (D-) are counted.
 
 Pure: rows in, plain data out."""
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence
+import re
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -71,9 +74,75 @@ def _moves(s: dict, h: dict) -> bool:
     return not str(s["service"]).startswith("one of ") and bool(a) and isinstance(b, (int, float)) and abs(a - b) <= SIZE_IN
 
 
-def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+def _day(t: Any) -> Tuple[int, int, int]:
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(t).strip())
+    return (int(m.group(3)), int(m.group(1)), int(m.group(2))) if m else (0, 0, 0)
+
+
+def _dated(doc: dict, holes: Sequence[dict], sh: dict, dates: Dict[str, str]) -> Tuple[str, Optional[str], Optional[str]]:
+    """(the sheet by its number or title with its date, that date, how it is older than the plumbing plans of this floor)."""
+    day = max((d for h in holes for d in h.get("revision_dates") or ()), key=_day, default=None)
+    name = "the job's own sleeve drawing" + (f" {sh['sheet_number']}" if sh.get("sheet_number") else f" \u201c{sh['sheet_title']}\u201d" if sh.get("sheet_title") else "") + (f", dated {day}," if day else "")
+    plans = [(dates[str(u.get("page_id"))], str(u.get("sheet_number") or u.get("sheet"))) for u in doc.get("sheets_used") or () if dates.get(str(u.get("page_id")))]
+    late = [(d, s) for d, s in plans if day and _day(d) > _day(day)]
+    if not late:
+        return name, day, None
+    return name, day, (f"The job's own sleeve drawing is dated {day} and is older than the plans of this floor ({', '.join(f'{s}, {d}' for d, s in late)}): "
+                       "where the two do not agree, the plans may have changed since")
+
+
+def _lines(doc: dict, mine: Sequence[dict], pair: Dict[int, int], same_in: float, near: Dict[int, Tuple[float, int]], at: Sequence, ppi: float, name: str, other: Dict[int, dict]) -> Dict[str, str]:
+    """{a sleeve's number: what that sheet has at its place}. `other`: {sleeve: a hole there that is for something else}."""
+    out = {}
+    for i, s in enumerate(doc["sleeves"]):
+        j = pair.get(i)
+        if j is None and i in other:
+            size = _size(other[i])
+            out[str(s["no"])] = f"{name} has a {size + ' ' if size else ''}hole here, for {other[i].get('system') or 'something it does not name'}"
+            continue
+        if j is None and i not in near:
+            out[str(s["no"])] = f"{name} has no hole here"
+            continue
+        d, j = (math.dist(s["at_pt"], at[j]) / ppi, j) if j is not None else near[i]
+        size, ours = _size(mine[j]), s["hole"].get("d_in")
+        v = mine[j].get("printed_size_in")
+        t = f"{name} has a {size + ' ' if size else ''}hole {'here' if d <= same_in and i in pair else feet(d) + ' from here'}" + ("" if size else " and no size could be read at it")
+        if i not in pair:
+            t += ": nothing shows whether it is this pipe's"
+        elif ours and isinstance(v, (int, float)) and abs(ours - v) > SIZE_IN:
+            t += f", and this drawing a {ours:g}\" one"
+        out[str(s["no"])] = t
+    return out
+
+
+def _disagree(doc: dict, size: Sequence[dict], moved: Sequence[dict], extra: Sequence[Any], missing: Sequence[dict], other: Dict[Any, dict]) -> List[Dict[str, Any]]:
+    """[{"kind", "sleeves", "text"}]: what the two drawings do not agree on, one line for each kind and size."""
+    from lib import plan_sleeve_engineer as E
+    out: List[Dict[str, Any]] = []
+    by: Dict[tuple, List[Any]] = {}
+    for x in size:
+        by.setdefault((x["ours_in"], x["sheet_in"]), []).append(x["no"])
+    for (a, b), nos in sorted(by.items()):
+        out.append({"kind": "size", "sleeves": nos, "text": f"{E.names(nos)}: {a:g}\" here, {b:g}\" on that sheet"})
+    if moved:
+        out.append({"kind": "moved", "sleeves": [x["no"] for x in moved], "text": f"{E.names([x['no'] for x in moved])}: that sheet has the hole at another place, " + ", ".join(f"{x['no']} by {feet(x['by_in'])}" for x in moved)})
+    of: Dict[str, List[Any]] = {}
+    for no, h in other.items():
+        of.setdefault(str(h.get("system") or "something it does not name"), []).append(no)
+    for word, nos in sorted(of.items()):
+        out.append({"kind": "service", "sleeves": nos, "text": f"{E.names(nos)}: the hole of that sheet there is for {word}"})
+    extra = [n for n in extra if n not in other]
+    if extra:
+        out.append({"kind": "extra", "sleeves": list(extra), "text": f"{E.names(extra)}: that sheet has no hole there"})
+    for g in by_group(missing, "service", "size_text"):
+        n = g["count"]
+        out.append({"kind": "missing", "sleeves": [], "text": f"{n} hole{'s' if n > 1 else ''} of that sheet for {g['service'] or 'a pipe it does not name'}{', ' + g['size_text'] if g['size_text'] else ''}, {'have' if n > 1 else 'has'} no sleeve in this drawing"})
+    return out
+
+
+def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = None, dates: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
     """The `comparison` of one `sleeve_floor` document with the rows lib.plan_sleeves read from the job's sleeve sheet of the same floor; None when there is
-    none or the two are not on one plan."""
+    none or the two are not on one plan. `dates`: {plumbing page id: the latest date printed on it}."""
     ppi, page = doc["frame"].get("ppi"), doc["frame"].get("a_page_id")
     all_ = [h for h in holes if str(h.get("floor")) == doc["floor"]["key"] and _centre(h) and (h.get("a_sheet") or {}).get("page_id") in (None, page)]
     if not all_ or not ppi:
@@ -88,6 +157,7 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
     pair: Dict[int, int] = {}
     near: Dict[int, float] = {}                          # a sleeve that may be a hole of the sheet near it, and that nothing shows to be
     may: Dict[int, set] = {}                             # and those holes
+    by_it: Dict[int, Tuple[float, int]] = {}             # the nearest of them
     if S and mine:
         far = 1e6
         cost = np.full((len(S), len(mine)), far)
@@ -101,6 +171,7 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
                     if str(s["service"]).startswith("one of ") or not s["hole"]["d_in"] or not h.get("printed_size_in"):
                         near[i] = min(d, near.get(i, far))
                         may.setdefault(i, set()).add(j)
+                        by_it[i] = min((d, j), by_it.get(i, (far, 0)))
                 else:
                     cost[i, j] = d - MOVED_MAX_IN * 4          # one more pair is worth more than any shorter distance
         from scipy.optimize import linear_sum_assignment
@@ -133,7 +204,13 @@ def compare(doc: Dict[str, Any], holes: Sequence[dict], sheet: Optional[dict] = 
     extra = [s["no"] for i, s in enumerate(S) if i not in pair and i not in near]
     unsaid = [s["no"] for i, s in enumerate(S) if i not in pair and i in near]
     sh = (sheet or all_[0]).get("sheet") or {}
-    return {"sheet": {"sheet_number": sh.get("sheet_number"), "title": sh.get("sheet_title"), "file_name": sh.get("file_name"), "page_number": sh.get("page_number"), "page_id": sh.get("page_id")},
+    name, day, older = _dated(doc, all_, sh, dates or {})
+    free_ = [h for j, h in enumerate(mine) if j not in used and j not in out_at] + rest
+    alone = [i for i in range(len(S)) if i not in pair and i not in near]
+    other = {alone[a]: free_[b] for a, b in _nearest([S[i]["at_pt"] for i in alone], [_centre(h) for h in free_], lambda _i, _j: same_in * ppi).items()}
+    return {"date": day, "older": older, "rows": _lines(doc, mine, pair, same_in, by_it, at, ppi, name, other),
+            "disagree": _disagree(doc, size, moved, extra, missing, {S[i]["no"]: h for i, h in other.items()}),
+            "sheet": {"sheet_number": sh.get("sheet_number"), "title": sh.get("sheet_title"), "file_name": sh.get("file_name"), "page_number": sh.get("page_number"), "page_id": sh.get("page_id")},
             "on_sheet": len(all_), "pipes_on_sheet": len(mine), "other_trades": [{"service": h.get("system"), "size_text": _size(h), "at_pt": [round(v, 2) for v in _centre(h)]} for h in rest], "not_compared": unsaid, "outlets": [dict(row(j), no=o["no"]) for j, o in sorted(out_at.items())], "perhaps": [row(j) for j in sorted(perhaps)], "ducts": [D[j]["no"] for _i, j in sorted(of_ducts.items())],
             "same": same, "place_only": place, "moved": moved, "missing": missing, "extra": extra, "wrong_size": size, "tolerance_in": same_in,
             "text": f"The job's sleeve sheet has {len(mine)} round holes for pipes" + (f" (and {len(rest)} for ducts and other trades: {len(of_ducts)} of them stand where the app draws a duct or a sprinkler riser, D-)" if rest else "")

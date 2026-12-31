@@ -681,7 +681,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
                           shifts={(a, b): v for a, b, v in held.get("shifts") or ()}, rules=held["rules"], rule=person.get("rule"),
                           answers=said, page_sizes=held["page_sizes"], proofs=held["proofs"], others=held.get("others"), named=held.get("named") or (),
                           unnamed=held.get("unnamed") or (), unused=held.get("unused"), several=held.get("several"), beams=held.get("beams"), opening_notes=held.get("opening_notes"), scale_notes=held.get("scale_notes"), more_marks=held.get("more_marks"), crossed=held.get("crossed"), fixtures=held.get("fixtures"),
-                          riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), walls=walls, **base)
+                          riser_sheets=held.get("risers"), pipe_names=held.get("pipe_names"), drain_marks=held.get("drain_marks"), walls=walls, **base)
     docs = AD.add(SF.add(DU.add(docs, held, said), held, walls), held, person, electric)
     for d in docs if held.get("two_titles") else ():
         its = {str(s.get("page_id")): s for s in [*d["sheets_used"], *((d.get("duct_info") or {}).get("sheets") or ())]}
@@ -693,7 +693,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     if holes:
         from lib import plan_sleeve_compare as C
         for d in docs:
-            d["comparison"] = C.compare(d, holes)
+            d["comparison"] = C.compare(d, holes, dates=held.get("dates"))
     return docs
 
 
@@ -773,9 +773,10 @@ def floor_payload(doc: dict, person: Optional[dict]) -> Dict[str, Any]:
             "ducts": DS.payload(doc), "not_placed": H.not_placed_groups(doc), "questions": asked, "answered": said,
             "sleeves": [{"no": s["no"], "service": H.service_word(s["service"]), "code": H.code_of(s["service"]), "riser": s.get("tag") or s.get("tag_list") or ("tag not read" if s.get("tag_unread") else None), "pipe": H.pipe_words(s), "pipe_from": H.size_from(s), "hole": H.hole_words(s),
                          "x": H.dim_words((s.get("dims") or {}).get("x"), s["tolerance_in"], datum), "y": H.dim_words((s.get("dims") or {}).get("y"), s["tolerance_in"], datum),
-                         "decide": s["trouble"], "confirm": s.get("doubt") or [], **({"moved": s["moved"]["text"]} if s.get("moved") else {})} for s in doc["sleeves"]],
+                         "decide": s["trouble"], "confirm": s.get("doubt") or [], **({"moved": s["moved"]["text"]} if s.get("moved") else {}),
+                         **({"beside": c["rows"][str(s["no"])]} if c and str(s["no"]) in (c.get("rows") or {}) else {})} for s in doc["sleeves"]],
             **O.screen(doc), **AS.payload(doc),
-            "comparison": None if not c else {"text": c["text"], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
+            "comparison": None if not c else {"text": c["text"], "older": c.get("older"), "disagree": [x["text"] for x in c.get("disagree") or ()], "same": len(c["same"]), "place_only": len(c.get("place_only") or ()), "moved": len(c["moved"]), "missing": len(c["missing"]), "extra": len(c["extra"]), "wrong_size": len(c["wrong_size"]),
                                                       "not_compared": len(c.get("not_compared") or ()), "other_trades": len(c.get("other_trades") or ()),
                                                       "outlets": len(c.get("outlets") or ()), "perhaps": len(c.get("perhaps") or ()), "ducts": len(c.get("ducts") or ())}}
 

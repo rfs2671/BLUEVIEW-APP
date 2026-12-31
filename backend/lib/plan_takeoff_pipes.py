@@ -332,16 +332,21 @@ def _diagram_size(d: dict, f: str, g: str, under: Dict[str, Optional[str]]) -> T
 def _size(diagram: Sequence[dict], plan: Dict[str, dict], f: str, g: str, under: Dict[str, Optional[str]]) -> Dict[str, Any]:
     """{"inches" (None when not settled), "why", "said": [(inches, sheets), ...]} of a riser between floor f and floor g."""
     said: Dict[float, set] = defaultdict(set)
+    maybe: Dict[float, set] = defaultdict(set)              # sizes whose every print stands by a stack and its vent: whose it is, is to confirm
     whys: List[str] = []
     for d in diagram:
         got, why = _diagram_size(d, f, g, under)
         for v in got:
-            said[v].add(d["sheet"])
+            (maybe if all(z.get("unsure") for z in d["sizes"] if z.get("inches") == v) else said)[v].add(d["sheet"])
         if why:
             whys.append(why)
     for fl, k in ((f, "up"), (g, "down")):
         for v in (plan.get(fl) or {}).get(k) or ():
             said[float(v)] |= plan[fl]["sheets"]
+    if not said and len(maybe) == 1:                        # it says nothing against a size that is sure
+        v, on = next(iter(maybe.items()))
+        return {"inches": v, "why": None, "said": [(v, sorted(on))], "unsure": "the size stands by the drain and its vent side by side"}
+    said = said or maybe
     both = [(v, sorted(s)) for v, s in sorted(said.items())]
     if len(both) == 1:
         return {"inches": both[0][0], "why": None, "said": both}
@@ -867,9 +872,11 @@ def _feet(sv: str, both: List[Riser], h: Dict[str, Any], order: List[str], feet:
             if hi is None:
                 no_height[(f, g)].add(r.tag)
                 continue
-            d = by.setdefault(s["inches"], {"floors": {}, "risers": set(), "why": set(), "person": False})
+            d = by.setdefault(s["inches"], {"floors": {}, "risers": set(), "why": set(), "person": False, "unsure": set()})
             d["floors"][label_of(f)] = d["floors"].get(label_of(f), 0.0) + hi[0] / 12.0
             d["risers"].add(r.tag)
+            if s.get("unsure"):
+                d["unsure"].add(r.tag)
             d["person"] = d["person"] or hi[1] == "person"
             if s["why"]:
                 d["why"].add("different sizes are printed" if s["said"] else "no size is printed at the riser" if "stands as near" not in s["why"] else "the size on the diagram stands as near to a branch as to the riser")
@@ -887,6 +894,8 @@ def _feet(sv: str, both: List[Riser], h: Dict[str, Any], order: List[str], feet:
         why = ["only whole storeys that both drawings show are in it"] + short
         if size is None:
             why.insert(0, "size not settled: " + "; ".join(sorted(d["why"])))
+        if d["unsure"]:
+            why.insert(0, f"size to confirm at {tags_said(sorted(d['unsure'], key=_key))}: on the riser diagram it stands by the drain and its vent side by side")
         fl = OrderedDict(sorted(d["floors"].items(), key=lambda kv: labels.index(kv[0])))
         feet.append({"service": sv, "size": None if size is None else said(size), "lf": sum(fl.values()), "floors": fl, "risers": sorted(d["risers"], key=_key),
                      "why": "; ".join(why), "by": h["person"] if d["person"] else None})
@@ -963,7 +972,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
                 no.append(TLine(**line, qty=None, status=REFUSED, reason=_no_height(h, f, g)))
             else:
                 out.append(TLine(**line, qty=round(hi[0] / 12.0 + 1e-9, 2), status=VERIFIED,
-                                 note=f"floor to floor {'on sheet ' + str(h.get('sheet')) if hi[1] == 'sheet' else 'entered by ' + str(h['person'].get('by'))}"))
+                                 note=f"floor to floor {'on sheet ' + str(h.get('sheet')) if hi[1] == 'sheet' else 'entered by ' + str(h['person'].get('by'))}" + (f"; size to confirm: {s['unsure']}" if s.get("unsure") else "")))
     # a number that only a sheet with the plans of several floors shows, and no pipe of a diagram: a line of its own, with both reasons
     for tag, sv, on, floors, why in _on_no_floor(got):
         level = "" if None in floors else " or ".join(_floor(f) for f in sorted(floors, key=lambda f: order.index(f) if f in order else len(order)))
