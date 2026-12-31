@@ -764,8 +764,11 @@ def _plan_marks(sheet: str, page: Dict[str, Any], open_page, rows: Sequence[Dict
         if str(h.get("sheet")) != sheet:
             continue
         if h.get("kind") == "plan_tag_not_in_schedule" and (h.get("proven") or {}).get("count"):
-            for x, y in h.get("printed_at") or []:
-                put(h["subject"], noun(h.get("family")) if h.get("family") else str(h.get("noun") or "door"), x, y)
+            # (every counted place of it, which each of the sheet's items has: `printed_at` is the item's own)
+            every = [(p["x"], p["y"]) for p in h["proven"].get("places") or [] if isinstance(p, dict)] or h.get("printed_at") or []
+            for x, y in every:
+                if not any(m["mark"] == str(h["subject"]) and math.dist((m["x"], m["y"]), (x, y)) < 2 for m in out):
+                    put(h["subject"], noun(h.get("family")) if h.get("family") else str(h.get("noun") or "door"), x, y)
         elif h.get("kind") == "tags_counted_from_plans" and h.get("class") == "mark" and h.get("counted"):
             at = [t for t in tag_symbols_of(open_page(page))["symbols"] if t["text"] == h["subject"] and not t["table"]]
             if len(at) == int(h.get("count") or 0):
@@ -803,6 +806,9 @@ def put(health: List[Dict[str, Any]], got: Optional[List[Dict[str, Any]]], found
 #: a row's own words: why its count is not exact, as the elevations have it (its sheet's, its set's), and whether the two drawings say two things
 SECOND, SECOND_ANY, DIFFERS, DIFFERS_ANY = "second", "second_any", "differs", "differs_any"
 _APART = "the app could not match every one of them with the elevations"
+_UNEVEN = "the elevations do not show the same number on each floor of this sheet"
+#: what they say where they were compared and it did not come out: the plans' number does not stand on its own either (lib.plan_counted_on_plans)
+UNCLEAR = (_APART, _UNEVEN)
 _INSIDE = "no elevation can show inside doors, and the schedule gives no number"
 
 
@@ -867,7 +873,7 @@ class _Said:
                "ok": whole and flat not in self.adrift and not self.closed(sheet, mark)}
         why, differs = _why_open(flat, e["floors"][:1], flat in self.adrift, flat in self.inside, False)
         if any(not _alike(f, e["floors"][0]) for f in e["floors"]):
-            why, differs = "the elevations do not show the same number on each floor of this sheet", any(f["differs"] for f in e["floors"])
+            why, differs = _UNEVEN, any(f["differs"] for f in e["floors"])
         out.update(why=why if same or differs or self.absent(flat, e["floors"]) else _APART, differs=differs)
         return out
 

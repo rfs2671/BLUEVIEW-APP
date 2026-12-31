@@ -133,7 +133,9 @@ def _on_floors(r: P.Item, floors: Sequence[str], beside: Set[Tuple[str, str]] = 
     open_ = tuple(f for f in floors if f in gone or f in r.unfinished or f in r.least_floors)
     at = " and ".join(P.floor_label(f) for f in open_)
     # a building number that is "at least" for a reason no floor carries: the floor's own cannot be called finished either
-    least = bool(open_) or bool(r.minimum and not r.least_floors) or bool(r.qty is not None and not r.checked and not (r.unfinished or r.least_floors))
+    stand = dict(r.stands_on)
+    own = bool(mine) and all(f in stand for f, _q in mine)                  # (each of these floors has a number of its own that stands)
+    least = bool(open_) or bool(r.minimum and not r.least_floors and not own) or bool(r.qty is not None and not r.checked and not (r.unfinished or r.least_floors or own))
     if not mine:
         return r._replace(qty=None, checked=False, minimum=False, floors=(), not_counted=gone, why=f"Not counted on {at}: " + _lower(r.why or r.minimum_why), caveat="",
                           exact="", sizes="", numbers="")
@@ -143,10 +145,18 @@ def _on_floors(r: P.Item, floors: Sequence[str], beside: Set[Tuple[str, str]] = 
         return r._replace(qty=None, checked=False, minimum=False, floors=(), unfinished=(), least_floors=(), why=f"Not counted on {at}: nothing of it is settled there yet", caveat="", exact="", sizes="",
                           numbers="") if open_ else None
     return r._replace(qty=qty, floors=mine, not_counted=gone, unfinished=unf, least_floors=tuple(f for f in r.least_floors if f in floors), minimum=least and not unf,
-                      checked=not least and r.checked or bool(not least and (r.unfinished or r.least_floors)), exact="" if least else r.exact, sizes="", numbers="",
+                      checked=not least and r.checked or bool(not least and (r.unfinished or r.least_floors or own)),
+                      exact="" if least else _why_they_stand([stand[f] for f, _q in mine]) if own else r.exact, stands_on=tuple((f, w) for f, w in r.stands_on if f in floors), sizes="", numbers="",
                       what=r.what if least or not r.what.endswith(P.AT_LEAST_NAME) else r.what[: -len(P.AT_LEAST_NAME)],
                       minimum_why=(f"{at}: " if at else "") + (r.minimum_why or r.why or P.AT_LEAST_WHY) if least and not unf else "",
                       why=f"At least this much on {at}: some walls there are still open" if unf else "")
+
+
+def _why_they_stand(whys: Sequence[str]) -> str:
+    """Why the number of several floors stands: the weakest of what each of them rests on."""
+    if any(w.startswith(P._pcp.WORDS) for w in whys):
+        return P._pcp.WORDS
+    return whys[0] if len(whys) == 1 else "the number of every floor is exact" if all(whys) else ""
 
 
 def _item_of(r: P.Item) -> str:
@@ -246,6 +256,17 @@ def choices(src: Source) -> Dict[str, Any]:
     return {"jobs": [{"key": j, "label": t} for j, t in JOBS if j in have], "floors": [{"key": f, "label": P.floor_label(f)} for f in sorted(floors, key=P._floor_order)]}
 
 
+def _why_shown(r: P.Item) -> str:
+    """The line under a row's number. A number that stands on the plans says so with its own name in it: the app's versions on phones that
+    do not know that state show this line as it is, and one sentence many rows share they put under "Why many of these are not finished"."""
+    if not r.checked:
+        return r.checked_text
+    name = re.sub(r"\s*\(.*$", "", r.what).strip()
+    # (they cut a line at its first full stop with a plain space behind it)
+    also = P.caveat_said(r.caveat) if r.caveat else ""
+    return f"{name}: {r.on_plans[0].lower()}{r.on_plans[1:]}{' ' if also else ''}{also}".replace(". ", ".\u00a0") if r.on_plans else also
+
+
 def view(got: Picked) -> Dict[str, Any]:
     """What the screen lists: the rows with their numbers, then what is not in them."""
     p, sets = got.plain, P._sets(got.plain, None)
@@ -254,7 +275,7 @@ def view(got: Picked) -> Dict[str, Any]:
         for r in p.rows:
             if r.set_key == k:
                 out.append({"set": P.SET_NAME[k] if len(sets) > 1 else "", "trade": r.trade, "what": r.what, "qty": r.qty, "unit": P.shown_unit(r.unit), "at_least": r.qty is not None and bool(r.minimum or r.unfinished),
-                            "checked": r.checked, "why": P.caveat_said(r.caveat) if r.checked and r.caveat else "" if r.checked else r.checked_text, "sum": r.what == P.WALL_TOTAL or P.is_sum_row(r)})
+                            "checked": r.checked, "why": _why_shown(r), "on_plans": r.on_plans if r.checked else "", "beside": P.caveat_said(r.caveat) if r.checked and r.on_plans and r.caveat else "", "sum": r.what == P.WALL_TOTAL or P.is_sum_row(r)})
         for a in ([] if not any(x.set_key == k for x in p.areas) else P.area_table(p, k)[1]):
             out.append({"set": P.SET_NAME[k] if len(sets) > 1 else "", "trade": "Room areas", "what": f"{P.floor_label(str(a[0]))}: rooms with a printed area", "qty": a[-2], "unit": "rooms",
                         "at_least": False, "checked": True, "why": f"{P._fmt(a[-1])} sq ft in all, as printed on the drawings", "sum": False})

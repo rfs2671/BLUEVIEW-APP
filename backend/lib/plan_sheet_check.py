@@ -1210,11 +1210,13 @@ def _unasked(here: bool, any_: bool) -> Dict[str, bool]:
 
 def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """`_opened`, and then what a second drawing settles: a count that is "at least" only because the plans alone say it is exact when a
-    schedule says the same number (lib.plan_schedule_exact) or the elevations show the same ones (lib.plan_elevation_marks)."""
+    schedule says the same number (lib.plan_schedule_exact) or the elevations show the same ones (lib.plan_elevation_marks). One that no
+    second drawing gives stands on the plans where every sheet, tag and title it needs is proven (lib.plan_counted_on_plans)."""
+    from lib import plan_counted_on_plans as pcp
     from lib import plan_elevation_marks as pem
     from lib import plan_schedule_exact as pse
     how = dict(check=HEALTH, refused=psq.KIND, unlisted=UNLISTED)
-    return pem.settle(pse.settle(_opened(records), **how), **how)
+    return pcp.settle(pem.settle(pse.settle(_opened(records), **how), **how), **how)
 
 
 def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

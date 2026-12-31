@@ -198,14 +198,24 @@ def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
     """Why a count is "at least": what holds it open, and what the elevations say of it (lib.plan_elevation_marks): where they
     contradict the plan that is said first; where they only do not settle it, it is the reason in place of "only the plans say it"."""
     px = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    from lib import plan_counted_on_plans as _pcp
     from lib import plan_elevation_marks as _pem
     second = next((str(p[k]) for k in [_pem.SECOND_ANY if whole else _pem.SECOND] for p in px if p.get(k)), "")
     differs = second and any(p.get(_pem.DIFFERS_ANY if whole else _pem.DIFFERS) for p in px)
     other = any(p.get("open_any" if whole else "open") and not p.get("alone_any" if whole else "alone") for p in px)
+    if not other and not differs and _pcp.why_not(px, whole):      # (only a second drawing is missing, and the plans do not prove it either)
+        return "at least this many: " + _pcp.why_not(px, whole)
     why = _held_open_check(px, whole) if other or not second else ""
     if second and (differs or why in ("", ONE_DRAWING_CHECK)):
         return "; ".join(x for x in ("at least this many: " + second, why if why != ONE_DRAWING_CHECK else "") if x)
     return why
+
+
+def _stands(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
+    """Why a count is not "at least": two drawings give it (lib.plan_schedule_exact), or it stands on the plans (lib.plan_counted_on_plans)."""
+    from lib import plan_counted_on_plans as _pcp
+    from lib import plan_schedule_exact as _pse
+    return _pcp.said(rows, whole) or _pse.said(rows, whole)
 
 
 def _held_open_check(px: Sequence[Dict[str, Any]], whole: bool) -> str:
@@ -802,8 +812,7 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
     if n and not minimum:
-        from lib import plan_schedule_exact as _pse
-        check = _join_check(check, _pse.said(rows, scope == BUILDING))
+        check = _join_check(check, _stands(rows, scope == BUILDING))
     if minimum:
         whole = scope == BUILDING
         mc = (_untagged_check(rows, whole) if _is_open(rows, "open_any" if whole else "open")
@@ -909,8 +918,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 from lib import plan_door_ledger as _pdl
                 least = (_pdl.held_words(on, "held") or (_untagged_check(on, False) if _is_open(on, "open") else MINIMUM_CHECK)) if _is_minimum(on) else ""
                 for level in [_floor_word(lv) for lv in typ] if typ else [str(on[0].get("sheet_title") or sheet)]:
-                    from lib import plan_schedule_exact as _pse
-                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least or _pse.said(on, False))
+                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least or _stands(on, False))
                     ctx.out.append(Line(trade, name, S._type_name(tag), FLOOR, level, len(on), "ea", label_of(on), sheet,
                                         "", said, f"{len(on)} on {level}", minimum=_is_minimum(on)))
             n = S._building_count(book, fam, [tag])
@@ -1211,8 +1219,8 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     per_sheet: Dict[str, int] = {}
     said_on: Dict[str, str] = {}                           # per sheet: why its number is "at least", "" when it is exact
     # (and what says that an exact one is)
-    exact_on = {str(h.get("sheet")): str(h.get("exact") or "") for h in items if not h.get("open")}
-    exact_any = next((str(h["exact_any"]) for h in items if h.get("exact_any") and not any(x.get("open_any") for x in items)), "")
+    exact_on = {str(h.get("sheet")): _stands([{"payload": h}], False) for h in items if not h.get("open")}
+    exact_any = _stands([{"payload": h} for h in items], True)
     for h in items:
         per_sheet[str(h.get("sheet"))] = int(h["proven"]["count"])
         said_on[str(h.get("sheet"))] = _unlisted_check([h], False)
@@ -1693,7 +1701,7 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         if h.get("counted") and levels:
             floors = _each_floor(levels)
             # (a count of the plans alone is "at least", unless the elevations show the same ones or a person looked at them)
-            once = _counted_once(sheet, levels) or (_untagged_check([{"payload": h}], False) if h.get("open") else str(h.get("exact") or ""))
+            once = _counted_once(sheet, levels) or (_untagged_check([{"payload": h}], False) if h.get("open") else _stands([{"payload": h}], False))
             least = bool(_counted_once(sheet, levels)) or bool(h.get("open"))
             for lv in floors or levels[:1]:
                 ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, _floor_word(lv) if floors else level,

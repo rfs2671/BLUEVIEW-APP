@@ -3855,6 +3855,13 @@ def _said(n: int, rows: Sequence[Dict[str, Any]], tags: Sequence[str], key: str)
     return f"at least {n}" if _open(rows, tags, key) else str(n)
 
 
+def _on_plans(rows: Sequence[Dict[str, Any]], shown: Sequence[Tuple[str, int]], whole: bool) -> str:
+    """What the numbers shown rest on, where that is the plans alone (lib.plan_counted_on_plans); the types are named where not all do."""
+    from lib import plan_counted_on_plans as pcp
+    mine = [t for t, _n in shown if pcp.said([r for r in rows if r.get("label") == t], whole)]
+    return "" if not mine else f". {pcp.WORDS}" + ("" if len(mine) == len(shown) else f" of {', '.join(_type_name(t) for t in mine)}")
+
+
 _AT_LEAST = re.compile(r"(?i)\b(?:at\s+least|no\s+fewer\s+than|a\s+minimum\s+of|or\s+more)\b")
 
 
@@ -3897,7 +3904,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
         text = f"{label}: " + ", ".join(f"{_type_name(t)} {_said(n, here, [t], 'open')}" for t, n in per_tag)
         if len(per_tag) > 1:
             text += f"; {_said(sum(n for _t, n in per_tag), here, fam.tags, 'open')} in all"
-        text += _person_text([r for r in fam.rows if _row_floor(r) == k])
+        text += _person_text([r for r in fam.rows if _row_floor(r) == k]) + _on_plans(here, per_tag, False)
         out.append((f"floor {k}", text))
     units: List[str] = []
     for k in sorted(book.units):
@@ -3938,7 +3945,7 @@ def _opening_items(book: GlyphBook, fam: GlyphFamily) -> List[Tuple[str, str]]:
             n = _building_count(book, fam, fam.tags)
             if n and len(parts) > 1:
                 text += f"; {_said(n, fam.rows, fam.tags, 'open_any')} in all"
-            text += _person_text(fam.rows)
+            text += _person_text(fam.rows) + _on_plans(fam.rows, parts, True)
             out.append(("building", text))
     return out
 

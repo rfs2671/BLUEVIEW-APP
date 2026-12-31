@@ -43,6 +43,7 @@ function Rows({ list }) {
           {why.said.map((t) => <Text key={t} selectable style={[styles.small, { color: colors.text.secondary }]}>{t}</Text>)}
         </View>
       ) : null}
+      {why.plans ? <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{why.plans}</Text> : null}
       {groups.map((g) => {
         const rows = g.rows.slice(0, Math.max(0, left));
         left -= rows.length;
