@@ -34,20 +34,35 @@ export function rowName(row) {
   return String(row.what || '').replace(/ \(at least\)$/, '');
 }
 
-/** Why a row is not finished, as one short sentence; the long story is in the files. */
+/** What else is to be known of a number that stands on the plans, before its line. */
+function beside(row) {
+  const t = String(row.beside || '').trim();
+  return t ? `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? ' ' : '. '}` : '';
+}
+
+/** Why a row is not finished, as one short sentence; the long story is in the files. A number that stands on the plans alone is finished:
+ *  its line (`on_plans`) is shown whole, and `why` holds the same for the versions of the app that do not know it. */
 export function rowWhy(row) {
+  if (row.on_plans) return `${beside(row)}${row.on_plans}`;
   const t = String(row.why || '').replace(/^Not finished\.\s*/, '').replace(/^At least [\d,.]+ [a-z ]+ - (?=\S)/i, '').trim();
   const first = t.split(/(?<=[a-z)\]]{2})[.;] (?=[A-Z0-9])/)[0].trim();
   const short = first.length > 170 ? `${first.slice(0, 160).replace(/\s+\S*$/, '')}...` : first;
   return short ? `${short.charAt(0).toUpperCase()}${short.slice(1)}${/[.!?]$/.test(short) ? '' : '.'}` : '';
 }
 
-/** What several rows give as their reason is said once, over the list: { said: [..], of(row): what is left to say under this row }. */
+/** What several rows give as their reason is said once, over the list: { said: [..], plans: the line of the numbers that stand on the
+ *  plans or '', of(row): what is left to say under this row }. */
 export function reasons(rows) {
   const n = new Map();
-  (rows || []).forEach((r) => { const w = rowWhy(r); if (w) n.set(w, (n.get(w) || 0) + 1); });
+  const calm = (rows || []).filter((r) => r.on_plans);
+  (rows || []).filter((r) => !r.on_plans).forEach((r) => { const w = rowWhy(r); if (w) n.set(w, (n.get(w) || 0) + 1); });
   const said = [...n].filter(([, k]) => k >= 3).map(([w]) => w);
-  return { said, of: (r) => { const w = rowWhy(r); return said.includes(w) ? '' : w; } };
+  const plans = calm.length >= 3 ? calm[0].on_plans : '';
+  return { said, plans, of: (r) => {
+    const w = rowWhy(r);
+    if (plans && r.on_plans) return `${beside(r)}${plans.split('. ')[0]}.`;
+    return said.includes(w) ? '' : w;
+  } };
 }
 
 /** [{ trade, rows }] in the order they came; a row with no number goes after those that have one. */

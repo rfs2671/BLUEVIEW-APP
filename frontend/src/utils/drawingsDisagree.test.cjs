@@ -18,6 +18,8 @@ const data = { state: 'found', count: 3, compared: { size_labels_paired: 469, li
 ok(M.sectionTitle(data) === 'Drawings that disagree (3)', 'the heading carries the count');
 ok(M.sectionTitle(null) === 'Drawings that disagree (0)', 'no answer: a count of 0, never a guess');
 ok(M.orderedFindings(data).map((f) => f.key).join('') === 'abc', 'a real disagreement first, the rounding-sized note last');
+ok(M.KIND_ORDER.includes('drawings_disagree_elevation') && M.orderedFindings({ findings: [{ kind: 'drawings_disagree_light_air', key: 'b' }, { kind: 'drawings_disagree_elevation', key: 'a' }] }).map((f) => f.key).join('') === 'ab',
+  'the plans against the elevations stand with the real disagreements');
 ok(M.sectionIntro({ state: 'found' }).includes('Check them with the architect'), 'found: says who to ask');
 ok(M.sectionIntro({ state: 'none' }) === 'We compared the drawings with each other and found nothing that disagrees.', 'compared and none: says so');
 ok(/could not be compared/.test(M.sectionIntro({ state: 'unread' })), 'a failed check is said, never read as "nothing disagrees"');

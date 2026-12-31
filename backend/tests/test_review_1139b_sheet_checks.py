@@ -16,6 +16,7 @@ import test_a_person_confirms_what_the_drawing_read_cannot_settle as T  # noqa: 
 import test_review_1139b_tag_outlines as O  # noqa: E402
 import server  # noqa: E402
 import spot_post  # noqa: E402
+from drawn_plan_world import held_open  # noqa: E402
 from lib import plan_openings as op  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
@@ -88,7 +89,7 @@ def test_the_question_offers_the_schedules_marks_and_a_named_mark_is_counted():
     after = w.lines()
     name = next(k for k in before if k.replace("Type ", "") == mark)
     assert {ln.tag: ln.qty for ln in after}[name] == before[name] + 1, (before, after)
-    assert not any(ln.minimum or "waiting for" in ln.check for ln in after)
+    assert after and not any(held_open(ln) for ln in after)
 
 
 def test_not_a_tag_clears_the_floor_and_counts_nothing():
@@ -96,13 +97,13 @@ def test_not_a_tag_clears_the_floor_and_counts_nothing():
     before = {ln.tag: ln.qty for ln in w.lines()}
     w.answer(_outline_q(w), "not_a_tag")
     after = w.lines()
-    assert {ln.tag: ln.qty for ln in after} == before and not any(ln.minimum or "waiting for" in ln.check for ln in after)
+    assert {ln.tag: ln.qty for ln in after} == before and not any(held_open(ln) for ln in after)
 
 
 def test_not_sure_keeps_the_floor_unconfirmed():
     w = World(_item())
     w.answer(_outline_q(w), "not_sure")
-    assert all(ln.minimum for ln in w.lines())
+    assert w.lines() and all(held_open(ln) for ln in w.lines())
 
 
 @pytest.mark.parametrize("kw,code", [
@@ -126,7 +127,7 @@ def test_plain_rectangles_are_asked_about_together():
                                                              "seen": m["seen"], "verdict": "not_a_tag"}
                                                             for m in q["members"]])
     w.run(lambda: server.answer_spot_questions_many(T.PID, body, current_user=T.MARIA))
-    assert [p["answer"] for p in w.doc()["places"]] == ["no"] * 3 and not any(ln.minimum for ln in w.lines())
+    assert [p["answer"] for p in w.doc()["places"]] == ["no"] * 3 and w.lines() and not any(held_open(ln) for ln in w.lines())
 
 
 def test_a_floor_with_no_learnable_shape_is_asked_about_and_unconfirmed_until_yes():
@@ -155,7 +156,7 @@ def test_a_tapped_place_becomes_a_doubtful_place_once():
     with patch("lib.plan_page.open_page", lambda *a, **k: Pg()), patch.object(server, "_spot_pdf", pdf):
         out = w.run(lambda: server.tap_missing_tags(T.PID, body, current_user=T.MARIA))
     assert out == {"added": 1, "reopened": 0, "already": 1} and [p["tapped"] for p in w.doc()["places"]] == [True]
-    assert _outline_q(w)["marks"] and w.lines() and all(ln.minimum for ln in w.lines())
+    assert _outline_q(w)["marks"] and w.lines() and all(held_open(ln) for ln in w.lines())
 
 
 # ── the pass ───────────────────────────────────────────────────────────────
@@ -210,14 +211,14 @@ def test_no_door_line_disappears_and_an_open_one_says_at_least_in_takeoff_and_ch
     b = {(ln.tag, ln.scope, ln.level): ln for ln in T._dw(T.TX.build(opened, [], {}).lines)}
     assert a and set(a) <= set(b), sorted(set(a) - set(b))
     assert all(b[k].qty == a[k].qty for k in a)
-    # the building total, and each floor whose sheet is waiting; a floor with nothing open stays confirmed
+    # the building total, and each floor whose sheet is waiting; on a floor with nothing open only the plan's word is missing a second
     waiting = {T.FLOORS[lv][1] for lv, tag, *_ in T.REFUSED if tag == "D36"}
     d36 = [ln for k, ln in b.items() if "D36" in k[0]]
-    assert d36 and all(ln.minimum == (ln.scope == "Building" or ln.level in waiting) for ln in d36), d36
+    assert d36 and all(held_open(ln) == (ln.scope == "Building" or ln.level in waiting) for ln in d36), d36
     assert all("at least" in ln.sentence for ln in d36 if ln.minimum)
-    assert not any(ln.minimum for ln in a.values())
+    assert all(ln.minimum for ln in a.values()) and not any(held_open(ln) for ln in a.values())
     said = S.render_opening_evidence(opened)
-    assert "D36 at least " in said and "at least" not in S.render_opening_evidence(shut), said
+    assert "D36 at least " in said and "D36 at least " in S.render_opening_evidence(shut), said
 
 
 def test_the_chat_gate_binds_an_open_figure_only_when_it_is_said_as_at_least():

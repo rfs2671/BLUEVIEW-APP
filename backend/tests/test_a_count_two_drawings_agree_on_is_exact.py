@@ -293,12 +293,14 @@ def test_that_every_outline_holds_a_tag_takes_away_a_reason_and_never_the_at_lea
     recs = _no_facts(the_set(item=item))
     assert open_marks(recs) == ALL_DOORS | ALL_WINDOWS == open_marks(recs, True)
     for whole in (False, True):
-        assert _said(recs, "W5", whole) == "at least this many: only the plans say it, no second drawing gives the number"
+        assert _said(recs, "W5", whole) == "at least this many: only the plans say it, the app found no second drawing that gives the number"
 
 
-def test_only_the_kind_of_tag_whose_outline_was_learned_that_way():
-    recs = _no_facts(the_set(item={"unlearned": [], "alone": [WINDOWS]}))
-    assert open_marks(recs) == ALL_WINDOWS == open_marks(recs, True)
+@pytest.mark.parametrize("alone", [[], [WINDOWS], [DOORS, WINDOWS]])
+def test_however_the_outline_was_learned_the_plans_are_one_drawing(alone):
+    """ruling 2026-12-31: the rule is one for every way a plan is read"""
+    recs = _no_facts(the_set(item={"unlearned": [], "alone": alone}))
+    assert open_marks(recs) == ALL_DOORS | ALL_WINDOWS == open_marks(recs, True)
 
 
 def test_a_schedule_with_the_same_number_makes_it_exact_and_one_with_another_does_not():
@@ -338,7 +340,7 @@ def test_a_person_who_says_every_tag_has_a_circle_settles_the_floor_as_before():
 def test_a_mark_a_person_said_is_a_tag_is_counted_from_the_plans_alone():
     odd = {"record_type": "set_health", "kind": sc.UNLISTED, "sheet": "A-101", "subject": "C09", "track": "filed", "family": DOORS,
            "found_by_shape": True, "proven": {"count": 2, "places": [{"x": 1, "y": 1}, {"x": 90, "y": 1}]}}
-    for more, least in ((odd, True), ({k: v for k, v in odd.items() if k != "found_by_shape"}, False)):
+    for more, least in ((odd, True), ({k: v for k, v in odd.items() if k != "found_by_shape"}, True), (dict(odd, found_by_shape=False, looked=True), False)):
         h, = [r for r in sc.mark_open(the_set(item={"unlearned": []}, more=[more])) if r.get("kind") == sc.UNLISTED]
         assert bool(h.get("open")) is least and bool(h.get("open_any")) is least
         assert ("only the plans say it" in pte._unlisted_check([h], True)) is least

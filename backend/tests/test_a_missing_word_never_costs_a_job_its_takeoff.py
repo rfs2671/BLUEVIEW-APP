@@ -177,6 +177,18 @@ def test_a_number_on_the_diagram_and_on_two_such_sheets_is_there_and_not_said_to
     assert row.minimum and "S-7" in row.minimum_why
 
 
+@pytest.mark.parametrize("n, said", [(2, "two"), (3, "three"), (4, "four")])
+def test_a_number_on_several_such_sheets_is_said_with_the_number_of_them(n, said):
+    rows = W2.on_two_floors("S-1", '4" S UP&DN')
+    for k in range(1, n):
+        sheet = f"P-19{k}.00"
+        rows = [dict(r, plumbing_page_id=f"p0{k}", plumbing_sheet=sheet, tag_at=[60.0, 60.0], drawn_apart={"sheet": sheet, "why": W2.WHY, "floors": ["1", "4"]},
+                     placement_refused=f"sheet {sheet} {W2.WHY}") for r in W2.on_two_floors("S-1", '4" S UP&DN', floors=(1, 4))] + rows
+    t = takeoff(rows, [R.diagram("P-300", ["sanitary"], [R.drawn("S-1", "sanitary", ["2"])])])
+    (line,) = [x for x in t.trades.lines if x.basis == T.COUNT_BASIS]
+    assert line.sheet.count("P-19") == n - 1 and f"the plans of {said} sheets" in line.method
+
+
 def test_a_plan_of_a_known_floor_that_the_diagram_contradicts_is_no_riser_of_both():
     rows = on_two_sheets("S-1", '4" S UP&DN') + [R.pipe(5, "S-1", '4" S DN')]
     t = takeoff(rows, [R.diagram("P-300", ["sanitary"], [R.drawn("S-1", "sanitary", ["2"])])])

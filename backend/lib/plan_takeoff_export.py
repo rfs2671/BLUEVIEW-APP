@@ -191,12 +191,35 @@ UNLOOKED_CHECK = "at least this many: the app could not check for tags it missed
 IN_PICTURE_CHECK = "at least this many: the plan is a picture, and not all of its door and window tags could be read"
 UNLOOKED_SET_CHECK = "at least this many: the app could not check for tags it missed on the plans"
 #: every tag outline on the plans holds a tag, and that is one drawing agreeing with itself (lib.plan_sheet_check._opened)
-ONE_DRAWING_CHECK = "at least this many: only the plans say it, no second drawing gives the number"
+ONE_DRAWING_CHECK = "at least this many: only the plans say it, the app found no second drawing that gives the number"
 
 
 def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
-    """what is drawn with no tag the app can read, when that is all that keeps the count open"""
+    """Why a count is "at least": what holds it open, and what the elevations say of it (lib.plan_elevation_marks): where they
+    contradict the plan that is said first; where they only do not settle it, it is the reason in place of "only the plans say it"."""
     px = [r["payload"] for r in rows if isinstance(r.get("payload"), dict)]
+    from lib import plan_counted_on_plans as _pcp
+    from lib import plan_elevation_marks as _pem
+    second = next((str(p[k]) for k in [_pem.SECOND_ANY if whole else _pem.SECOND] for p in px if p.get(k)), "")
+    differs = second and any(p.get(_pem.DIFFERS_ANY if whole else _pem.DIFFERS) for p in px)
+    other = any(p.get("open_any" if whole else "open") and not p.get("alone_any" if whole else "alone") for p in px)
+    if not other and not differs and _pcp.why_not(px, whole):      # (only a second drawing is missing, and the plans do not prove it either)
+        return "at least this many: " + _pcp.why_not(px, whole)
+    why = _held_open_check(px, whole) if other or not second else ""
+    if second and (differs or why in ("", ONE_DRAWING_CHECK)):
+        return "; ".join(x for x in ("at least this many: " + second, why if why != ONE_DRAWING_CHECK else "") if x)
+    return why
+
+
+def _stands(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
+    """Why a count is not "at least": two drawings give it (lib.plan_schedule_exact), or it stands on the plans (lib.plan_counted_on_plans)."""
+    from lib import plan_counted_on_plans as _pcp
+    from lib import plan_schedule_exact as _pse
+    return _pcp.said(rows, whole) or _pse.said(rows, whole)
+
+
+def _held_open_check(px: Sequence[Dict[str, Any]], whole: bool) -> str:
+    """what is drawn with no tag the app can read, when that is all that keeps the count open"""
     doubt = next((d for p in px for d in p.get("doubt_any" if whole else "doubt") or []), None)
     if doubt:
         return "at least this many" + doubt
@@ -789,8 +812,7 @@ def _put(ctx: _Ctx, *, trade, item, tag, scope, level, n, unit, set_label, rows,
     if minimum is None:
         minimum = bool(n) and _is_minimum(rows)
     if n and not minimum:
-        from lib import plan_schedule_exact as _pse
-        check = _join_check(check, _pse.said(rows, scope == BUILDING))
+        check = _join_check(check, _stands(rows, scope == BUILDING))
     if minimum:
         whole = scope == BUILDING
         mc = (_untagged_check(rows, whole) if _is_open(rows, "open_any" if whole else "open")
@@ -896,8 +918,7 @@ def _book_lines(ctx: _Ctx, book: S.GlyphBook, *, set_label: str, sets: int,
                 from lib import plan_door_ledger as _pdl
                 least = (_pdl.held_words(on, "held") or (_untagged_check(on, False) if _is_open(on, "open") else MINIMUM_CHECK)) if _is_minimum(on) else ""
                 for level in [_floor_word(lv) for lv in typ] if typ else [str(on[0].get("sheet_title") or sheet)]:
-                    from lib import plan_schedule_exact as _pse
-                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least or _pse.said(on, False))
+                    said = _join_check(typical_check(typ) if typ else "", _symbol_count_note(on), _person_note(on), least or _stands(on, False))
                     ctx.out.append(Line(trade, name, S._type_name(tag), FLOOR, level, len(on), "ea", label_of(on), sheet,
                                         "", said, f"{len(on)} on {level}", minimum=_is_minimum(on)))
             n = S._building_count(book, fam, [tag])
@@ -1197,6 +1218,9 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
         return False
     per_sheet: Dict[str, int] = {}
     said_on: Dict[str, str] = {}                           # per sheet: why its number is "at least", "" when it is exact
+    # (and what says that an exact one is)
+    exact_on = {str(h.get("sheet")): _stands([{"payload": h}], False) for h in items if not h.get("open")}
+    exact_any = _stands([{"payload": h} for h in items], True)
     for h in items:
         per_sheet[str(h.get("sheet"))] = int(h["proven"]["count"])
         said_on[str(h.get("sheet"))] = _unlisted_check([h], False)
@@ -1236,12 +1260,12 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
     for lvl, n, rows, why in floors:
         sheets, src = _source(rows, ctx.sources)
         ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, lvl, n, "ea", label, sheets, src,
-                            _join_check("counted from the plans", asked_of.get(str(rows[0].get("sheet_number")), ""), note, why),
+                            _join_check("counted from the plans", asked_of.get(str(rows[0].get("sheet_number")), ""), note, why or exact_on.get(str(rows[0].get("sheet_number")), "")),
                             f"{S._type_name(tag)}, {size}, {'at least ' if why else ''}{n}, counted from the plans. {note}", "", bool(why)))
     allrows = [r for _l, _n, rs, _w in floors for r in rs]
     sheets, src = _source(allrows, ctx.sources)
     ctx.out.append(Line(DOORS_WINDOWS, item, shown, BUILDING, "", total, "ea", label, sheets, src,
-                        _join_check(f"counted from the plans: {', '.join(f'{_plain_floor(lv)} {n}' for lv, n, _r, _w in floors)}", who, beside, note, open_any),
+                        _join_check(f"counted from the plans: {', '.join(f'{_plain_floor(lv)} {n}' for lv, n, _r, _w in floors)}", who, beside, note, open_any or exact_any),
                         f"{S._type_name(tag)}, {size}, {'at least ' if open_any else ''}{total}, counted from the plans. {note}", "", bool(open_any)))
     return True
 
@@ -1676,14 +1700,16 @@ def _plan_tag_lines(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphBoo
         level = str(h.get("floor") or "") or sheet
         if h.get("counted") and levels:
             floors = _each_floor(levels)
-            once = _counted_once(sheet, levels)
+            # (a count of the plans alone is "at least", unless the elevations show the same ones or a person looked at them)
+            once = _counted_once(sheet, levels) or (_untagged_check([{"payload": h}], False) if h.get("open") else _stands([{"payload": h}], False))
+            least = bool(_counted_once(sheet, levels)) or bool(h.get("open"))
             for lv in floors or levels[:1]:
                 ctx.out.append(Line(DOORS_WINDOWS, item, shown, FLOOR, _floor_word(lv) if floors else level,
                                     n, "ea", label, sheet, sheet, _join_check(once, said),
                                     f'{n} drawn on {sheet}' if h.get("kind_of") == "elevator door"
                                     else f'{n} drawn with no tag on {sheet}' if h.get("class") == "untagged"
                                     else f'{n} drawn on {sheet}' if h.get("class") == "sliding"
-                                    else f'{n} tag{"" if n == 1 else "s"} reading {tag} on {sheet}', minimum=bool(once)))
+                                    else f'{n} tag{"" if n == 1 else "s"} reading {tag} on {sheet}', minimum=least))
         elif h.get("counted"):
             ctx.refused.append(Line(DOORS_WINDOWS, item, shown, FLOOR, level, None, "ea", label, sheet, "", "",
                                     "", f"{n} tag(s) reading {tag} on {sheet}, not added up: which floor the sheet "

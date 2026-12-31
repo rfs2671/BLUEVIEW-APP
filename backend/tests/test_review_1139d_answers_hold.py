@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import server  # noqa: E402
+from drawn_plan_world import held_open  # noqa: E402
 import test_a_person_confirms_what_the_drawing_read_cannot_settle as T  # noqa: E402
 from lib import plan_sheet_check as sc  # noqa: E402
 from lib import plan_spot_questions as Q  # noqa: E402
@@ -145,7 +146,7 @@ class World:
         with_ = self.run(lambda: server._glyph_evidence(T.PID, "", everything=True))
         t = T.TX.build(with_, [], {})
         a = T._line(t.lines, tag, scope, level)
-        return (a.qty, "at least" if a.minimum else "exact") if a else None
+        return (a.qty, "at least" if held_open(a) else "exact") if a else None        # (the building's other floors nobody was asked about)
 
     def groups(self):
         return self.db[Q.COLLECTION].docs

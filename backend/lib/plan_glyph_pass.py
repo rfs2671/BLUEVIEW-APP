@@ -561,6 +561,23 @@ def run_pass(pages: Sequence[Dict[str, Any]], open_page: Callable[[Dict[str, Any
             ofams, opening_schedules, opening.get("read") or [], [p for p, _why in unpaired_arch], pages), plan_sheet_check.HEALTH)
     except Exception as e:                          # without them a count stays "at least"
         log.exception("the schedules' own counts were not compared with the plans: %r", e)
+    from lib import plan_elevation_marks            # what the elevations show of the same doors and windows
+    try:
+        plans_read = {id(p): (s, p) for s, p in [(f["a_sheet"], f["arch_p"]) for f in floors_in]
+                      + [(str(f.get("sheet") or ""), f["arch_p"]) for f in opening.get("also_read") or []]}
+        plan_elevation_marks.put(opening["health"], *plan_elevation_marks.read(
+            list(plans_read.values()), pages, open_page, opening["rows"], opening["health"], [*schedules, *opening_schedules],
+            plan_sheet_check.HEALTH, track), plan_sheet_check.HEALTH)
+    except Exception as e:                          # without them a count stays "at least"
+        log.exception("the elevations were not compared with the plans: %r", e)
+    from lib import plan_counted_on_plans           # what is proven of the plans themselves, for a count no second drawing gives
+    try:
+        also = {id(f["arch_p"]) for f in opening.get("also_read") or []}
+        plan_counted_on_plans.put(opening["health"], plan_counted_on_plans.facts(
+            list(plans_read.values()), [p for p, _why in unpaired_arch if id(p) not in also], pages, open_page, opening["rows"], opening["health"]),
+            plan_sheet_check.HEALTH)
+    except Exception as e:                          # without them a count stays "at least"
+        log.exception("the plans' own counts were not proven: %r", e)
 
     summary["mech_scales"] = []
     for i, f in enumerate(floors_in, 1):

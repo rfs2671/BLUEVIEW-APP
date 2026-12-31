@@ -21,6 +21,7 @@ from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_count_questions as _pcq
+from lib import plan_counted_on_plans as _pcp
 from lib.plan_printed_count import AGAIN as _DRAWN_AGAIN, SAID as _SAID
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
@@ -135,9 +136,10 @@ class Item(NamedTuple):
 
     checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
     part_checked_by: Tuple[str, ...] = ()   # ... only some of it
-    exact: str = ""         # why the number is exact, in plain words: a schedule on another sheet says the same number
+    exact: str = ""         # why the number is exact, in plain words: a schedule or the elevations say the same number
     sizes: str = ""         # one line for every numbered door of a type: how many of each size
     numbers: str = ""       # ... and the doors' own numbers
+    stands_on: Tuple[Tuple[str, str], ...] = ()   # (floor, why) of the floors whose own number is not "at least", for doors and windows
 
     @property
     def how(self) -> str:
@@ -145,8 +147,15 @@ class Item(NamedTuple):
         return _W.read_words(self.checked_by, self.part_checked_by)
 
     @property
+    def on_plans(self) -> str:
+        """The line of a number that stands on the plans alone (lib.plan_counted_on_plans), "" for every other."""
+        return f"{_pcp.WORDS}." if self.exact.startswith(_pcp.WORDS) else ""
+
+    @property
     def how_exact(self) -> str:
         """... with why the number is exact, where a schedule on another sheet says the same."""
+        if self.on_plans:
+            return f"{self.how}. {self.on_plans}" if self.checked_by or self.part_checked_by else self.on_plans
         return f"{self.how}: {self.exact}" if self.exact else self.how
 
     @property
@@ -732,7 +741,8 @@ def _mark_of(l) -> str:
 
 
 _SAME = re.compile(r"the (?:door|window) schedule (?:lists (?:this one|the same \d+) (?:doors?|windows?) (?:for the floor|of this type|of the type), (?:each )?read once on "
-                   r"(?:its|its floor's) plan|gives the same quantity: \d+(?: in the whole building)?)")
+                   r"(?:its|its floor's) plan|gives the same quantity: \d+(?: in the whole building)?)|the plans? [^;]*elevations? [^;]* show the same number: \d+"
+                   r"|the number of every floor is exact|" + re.escape(_pcp.WORDS))
 _DRAWN_MORE = re.compile(r"\d+ more (?:is|are) drawn with no tag the app can read and (?:is|are) not in this number")
 
 
@@ -770,6 +780,11 @@ def _at_least_why(lns) -> str:
     return f"{said.rstrip('.')}. {again}" if again and again not in said else said
 
 
+#: what the elevations say of a count (lib.plan_elevation_marks._why_open): a contradiction, and why they do not settle it
+_ASK_ARCHITECT = re.compile(r"at least this many: ((?:the plans? |the elevations? |where the plans? )[^;]*, ask the architect)")
+_ELEVATIONS_SAY = re.compile(r"at least this many: ((?:the elevations |no elevation |the app could not match |the app found none of them )[^;]*)")
+
+
 def _why_at_least(lns) -> str:
     """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
     rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
@@ -779,6 +794,10 @@ def _why_at_least(lns) -> str:
     tail = f". {printed[0][:1].upper()}{printed[0][1:]}" if printed else ""
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY.rstrip(".") + tail if tail else AT_LEAST_WHY
+    asked = next((m.group(1) for c in checks[::-1] for m in [_ASK_ARCHITECT.search(c)] if m), "")
+    if asked:                       # (the plans and the elevations say two things: lib.plan_elevation_marks)
+        return f"At least this many - {asked}{tail}"
+    mine = next((m.group(1) for c in checks[-1:] for m in [_pcp.REASON.search(c)] if m), "")
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}{tail}"
@@ -827,8 +846,9 @@ def _why_at_least(lns) -> str:
             if marker in c:
                 parts.append(text)
                 break
-    alone = "only the plans say it, no second drawing gives the number"             # (said where the number itself says it, and nothing else is)
-    parts = list(dict.fromkeys(parts)) or [alone for c in checks[-1:] if alone in c]
+    alone = "only the plans say it, the app found no second drawing that gives the number"             # (said where the number itself says it, and nothing else is)
+    shown = [m.group(1) for c in checks[-1:] for m in [_ELEVATIONS_SAY.search(c)] if m]
+    parts = list(dict.fromkeys(parts)) or [x for x in [mine] if x] or shown or [alone for c in checks[-1:] if alone in c]
     return "At least this many - " + "; ".join(parts) if parts else AT_LEAST_WHY
 
 
@@ -1625,6 +1645,10 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
             none = tuple(f for f, v in floors.items() if not v and any(getattr(ln, "minimum", False) and floor_key(ln.level) == f for ln in lns))
             short = tuple(f for f in floors if any(floor_key(ln.level) == f and _PRINTED_TOO.search(str(getattr(ln, "check", "") or "")) for ln in lns
                                                    if getattr(ln, "minimum", False) and ln.scope == "Floor"))
+            if trade == "Doors & windows" and not short:       # (each floor's own number: it may stand where the building's does not)
+                its = {f: [ln for ln in lns if ln.scope == "Floor" and floor_key(ln.level) == f] for f in floors}
+                stands = tuple((f, _exact_why(ls) if len(ls) == 1 else "") for f, ls in its.items() if ls and not any(ln.minimum for ln in ls))
+                more.update({"stands_on": stands} if stands else {}, **({"least_floors": tuple(f for f in floors if f not in dict(stands))} if mn and stands and len(stands) < len(floors) else {}))
             if short:
                 more["least_floors"] = short
             rows.append(Item(sk, tname, name + (AT_LEAST_NAME if mn else ""), _r(tot), _unit(unit), not mn, "",
@@ -2100,8 +2124,11 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
             total = len(rows) + tgaps
             if total:
                 line = f"{label}: {len(exact)} of {_plural(total, 'type', 'types')} counted"
+                calm = sum(1 for r in exact if r.on_plans)       # (no second drawing gives these numbers: they are counted, not called exact)
+                if calm:
+                    line += ", on the plans only" if calm == len(exact) else f", {calm} of them on the plans only"
                 if least:
-                    line += f" exactly; {len(least)} more " + ("is an \"at least\" count" if len(least) == 1 else "are \"at least\" counts")
+                    line += f"{'' if calm else ' exactly'}; {len(least)} more " + ("is an \"at least\" count" if len(least) == 1 else "are \"at least\" counts")
                 if none:
                     line += f". Not counted: {_names([_not_counted_name(r) for r in none])}"
                 if pl_refused:

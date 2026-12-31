@@ -110,7 +110,7 @@ HEALTHY = frozenset({"set_health_clean", "set_health_not_assessed",
 #: is a failed check.
 SET_HEALTH_INFO = frozenset({"mentioned_unlocated", "schedule_tag_not_located",
                              # the drawings contradict themselves (lib.plan_disagree): for the architect, not an app failure
-                             "drawings_disagree_size", "drawings_disagree_light_air", "light_air_short",
+                             "drawings_disagree_size", "drawings_disagree_elevation", "drawings_disagree_light_air", "light_air_short",
                              "light_air_marginal", "light_air_apt_missing"})
 
 # ── WHY AN ITEM IS QUEUED (reason), and its priority ───────────────────────

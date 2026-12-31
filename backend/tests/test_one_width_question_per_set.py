@@ -47,6 +47,12 @@ def test_an_answer_does_not_cover_a_door_it_was_not_shown():
     assert [x for x in wq().questions("p", more, _answer(q)) if x["group_id"] == q["group_id"]]
 
 
+def test_two_leaves_in_one_opening_are_said_as_a_pair():
+    says = lambda k, n: wq()._adds([_item("A-101", 18, k, n=n)], k)          # noqa: E731
+    assert says(33, 2) == "A Yes adds 33 pairs of doors to the takeoff." and says(1, 2) == "A Yes adds 1 pair of doors to the takeoff."
+    assert says(33, 1) == "A Yes adds 33 doors to the takeoff." and says(1, 1) == "A Yes adds 1 door to the takeoff."
+
+
 def test_nothing_waiting_asks_nothing():
     assert wq().questions("p", [_item("A-101", 36, 4, counted=True)]) == []
 

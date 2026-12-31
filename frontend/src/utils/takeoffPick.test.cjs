@@ -22,6 +22,13 @@ ok(T.rowWhy({ why: 'Not finished. At least 74 feet - two walls are open. A-101 i
 const rows = [1, 2, 3].map(() => ({ why: 'the plan is not clear' })).concat([{ why: 'its tag could not be read' }]);
 const said = T.reasons(rows);
 ok(said.said.join() === 'The plan is not clear.' && said.of(rows[0]) === '' && said.of(rows[3]) === 'Its tag could not be read.', 'the same reason under three rows is said once, over them; another stays with its row');
+// a number that stands on the plans: calm, not among what is not finished
+const LINE = 'Counted on the plans. The app found no second drawing that gives the number.';
+const calm = ['W-1', 'W-2', 'W-3'].map((m) => ({ what: `Window ${m}`, qty: 4, unit: 'each', at_least: false, checked: true, on_plans: LINE, beside: '', why: `Window ${m}: counted` }));
+const two = T.reasons(calm.slice(0, 2)), many = T.reasons([...calm, ...rows, { ...calm[0], beside: 'the size is not shown' }]);
+ok(T.amount(calm[0]) === '4' && T.rowWhy(calm[0]) === LINE && two.plans === '' && two.of(calm[0]) === LINE, 'counted on the plans: the number without "at least", and its line whole');
+ok(many.plans === LINE && many.said.join() === 'The plan is not clear.' && many.of(calm[1]) === 'Counted on the plans.', 'many of them: the line once over the list, apart from what is not finished');
+ok(many.of({ ...calm[0], beside: 'the size is not shown' }) === 'The size is not shown. Counted on the plans.', 'what else is to be known of the row stays with it');
 const g = T.byTrade([{ trade: 'Walls', qty: null, what: 'a' }, { trade: 'Doors', qty: 1, what: 'b' }, { trade: 'Walls', qty: 5, what: 'c' }]);
 ok(g.map((x) => `${x.trade}:${x.rows.map((r) => r.what).join('')}`).join() === 'Walls:ca,Doors:b', 'by trade, the numbers first, no row lost');
 
