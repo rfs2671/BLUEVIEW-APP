@@ -162,9 +162,17 @@ ok(M.bannerFor(null, null, { columns: { questions: [RQ('r1', null), CQ('c1', nul
 ok(M.bannerFor(null, null, { columns: { questions: [CQ('c1', null)] } }).words === '1 quick question about columns', 'a column question alone reads as before');
 ok(M.pictureKey(RQ('r1')) !== M.pictureKey({ ...RQ('r1'), geometry_hash: 'h2' }), 'with other rings it is another picture');
 ok(/rings are the number/.test(M.COUNT_ANSWER_NOTES.yes) && /no number/.test(M.COUNT_ANSWER_NOTES.no), 'Yes and No say what they do to the number');
-ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id\)/.test(read('src/utils/questionsAhead.js'))
+ok(/columnAnswer\(projectId, q\.id, value, q\.geometry_hash, versionOf\(q\), null, answerPlans\(q\)\)/.test(scr) && /columnCrop\(projectId, q\.id, planKey\(q\)\)/.test(read('src/utils/questionsAhead.js'))
   && M.QUESTION_LISTS.columns === 'columnQuestions' && /listsAhead\(who, projectId\)/.test(scr) && /planToolsAPI\[call\]\(projectId\)/.test(read('src/utils/questionsAhead.js')) && /column-questions/.test(read('src/utils/api.js')),
   'the screen loads, shows and answers a column question against the outline its picture showed, through its own endpoints');
+// one question for a kind of thing: one plan first, then its other plans in one last look, turned like the wall plans
+const KQ = { ...RQ('k1', null), plans: [{ key: 'h:1', sheet: 'M-1', name: '2nd floor' }, { key: 'h:2', sheet: 'M-2', name: '3rd floor' }] };
+ok(M.planKey(KQ) === 'h:1' && M.planKey({ ...KQ, plan_n: 1 }) === 'h:2' && M.planKey({ ...KQ, plan_n: 9 }) === 'h:1' && M.planKey(CQ('c1')) === undefined && M.planKey(RQ('r1')) === undefined, 'the picture asked for is of the plan on the screen');
+ok(JSON.stringify(M.answerPlans({ ...KQ, plan_n: 1 })) === '{"plans":["h:1","h:2"],"plan":"h:2"}' && M.answerPlans(CQ('c1')) === undefined, 'an answer says every plan it is about, and the one that was tapped');
+ok(M.imageKey(KQ) !== M.imageKey({ ...KQ, plan_n: 1 }) && M.pictureKey(KQ) === M.pictureKey({ ...KQ, plan_n: 1 }), 'each plan has its own picture, and it is one question');
+ok(M.stillAsked([RQ('r1', null), { ...KQ, geometry_hash: 'h2' }], KQ) === 1 && M.stillAsked([{ ...KQ, answer: 'yes' }], KQ) === -1 && M.stillAsked(null, KQ) === -1, 'after a Yes the same question comes back for its other plans, until it is answered');
+ok(/isCountQuestion\(listed\)\) && listed\.plans/.test(scr) && /const others = isCountQuestion\(q\) && value === 'yes' && !!q\.more_plans;/.test(scr) && /!again && !others && /.test(scr)
+  && /taps \? f\.taps : null, answerPlans\(q\)\)/.test(scr) && /last look at the other plans/.test(M.OTHER_PLANS), 'the screen turns its plans, waits for the last look, and says where the places were tapped');
 
 // ── "Are these walls?" (backend lib/plan_layer_questions.py): one yes / no question per layer per set ──
 const LQ = (id, answer) => ({ kind: 'layer_confirm', id, group_id: 'layers', spot_id: id, answer, geometry_hash: 'h', layer: 'INT-PTN' });

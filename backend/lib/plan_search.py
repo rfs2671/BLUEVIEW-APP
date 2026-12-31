@@ -1843,7 +1843,7 @@ def render_set_health(records: Sequence[Dict[str, Any]]) -> str:
             detail = f"{h.get('subject')}: {detail}"
         if kind == "family_not_reconciled":
             lines.append(f"- {detail} - state no count of these.")
-        elif kind == "plan_tag_not_in_schedule":
+        elif kind == "plan_tag_not_in_schedule" and not h.get("counted"):      # (one that has its own counted row: lib.plan_printed_count)
             lines.append(f"- {detail} - state no count of {h.get('subject')}.")
         elif kind == "missing_referenced_sheet":
             lines.append(f"- warning: {detail}.")
@@ -1865,6 +1865,19 @@ def _row_kind(r: Dict[str, Any]) -> Optional[str]:
 
 def _kind_clause(scope: Optional[str]) -> Any:
     return OPENING if scope == OPENING else {"$ne": OPENING}
+
+
+def glyph_filter(project_id: str, page_ids: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """every located symbol of a job, of every pass; `page_ids`: on these sheets, so that those of replaced ones take no room"""
+    return {"project_id": str(project_id), "record_type": "glyph", **({"page_id": {"$in": list(page_ids)}} if page_ids is not None else {})}
+
+
+def glyphs_of(rows: Sequence[Dict[str, Any]], kind: str, family: Optional[str], tags: Sequence[str], track: Optional[str] = None,
+              scope: Optional[str] = None, also_named: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """What glyph_family_filter (or glyph_refusal_filter, `kind` "refusals") brings, out of the job's symbols on its current pages: each
+    a copy of its own, as a fetch gives it"""
+    of = {"project_id": None, "page_ids": (), "kind": kind, "family": family, "tags": set(tags), "track": track, "scope": scope, "also_named": also_named}
+    return [dict(r, payload=dict(r["payload"])) if isinstance(r.get("payload"), dict) else dict(r) for r in rows if _glyph_matches(r, of)]
 
 
 def glyph_family_filter(project_id: str, page_ids: Sequence[str],
@@ -1993,9 +2006,14 @@ def glyph_in_census(row: Dict[str, Any], census: Dict[str, Any]) -> bool:
     """`row` satisfies the filter `census` counted. The Python twin of
     glyph_family_filter / glyph_refusal_filter, clause for clause."""
     if (str(row.get("project_id")) != census.get("project_id")
-            or str(row.get("page_id")) not in set(census.get("page_ids") or ())
-            or row.get("record_type") != "glyph"
-            or row.get("tier") != _GLYPH_TIER):
+            or str(row.get("page_id")) not in set(census.get("page_ids") or ())):
+        return False
+    return _glyph_matches(row, census)
+
+
+def _glyph_matches(row: Dict[str, Any], census: Dict[str, Any]) -> bool:
+    """the filter's clauses but for the job and its pages"""
+    if row.get("record_type") != "glyph" or row.get("tier") != _GLYPH_TIER:
         return False
     if census.get("track") is not None and _row_track(row) != census["track"]:
         return False
@@ -2068,6 +2086,8 @@ class GlyphFamily(NamedTuple):
     cut: Dict[str, Tuple[List[str], Dict[str, str]]] = {}
     #: tag -> (why another schedule's same mark leaves it without a number, the sheets): plan_count_blocks.shared_marks
     shared: Dict[str, Tuple[str, set]] = {}
+    #: tag -> what is printed of it and not counted, and of which floors: plan_printed_count.short_of
+    short: Dict[str, Dict[str, Any]] = {}
 
 
 class GlyphBook(NamedTuple):
@@ -2162,9 +2182,9 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         if len(cs) != 1:
             why = "two censuses for one schedule"
         elif len(mine) != c.get("count"):
-            why = f"{len(mine)} of {c.get('count')} rows in hand"
+            why = "the app could not load all the tags it read for this schedule"
         elif not refusals_complete:
-            why = "the sheets the pass refused are not all in hand"
+            why = "the drawings changed after these counts were made" if _read_since(records) else "the app could not load the list of the sheets it did not count"
         elif any(r.get("glyph_status") == _tally.RESOLVED
                  and (r.get("label") not in tags
                       or (r.get("payload") or {}).get("family") != name)
@@ -2182,7 +2202,8 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         located, again = _each_floor_once(located)
         families[name] = GlyphFamily(name, tags, located, why,
                                      dict(c.get("qty") or {}), po, again,
-                                     _cut_short(tags, [r for r in located if id(r) not in settled], rows) if equipment else {}, shared)
+                                     _cut_short(tags, [r for r in located if id(r) not in settled], rows) if equipment else {}, shared,
+                                     dict(c.get("short") or {}))
 
     levels: Dict[str, set] = {}
     titles: Dict[str, str] = {}
@@ -2505,6 +2526,10 @@ def glyph_books(records: Sequence[Dict[str, Any]]) -> GlyphBooks:
             continue                    # one per kind and family, as counted below
         c2 = {k: v for k, v in c.items() if k != "track"}
         c2["count"] = sum(1 for r in chosen if glyph_in_census(r, c2))
+        short = [x for o in censuses if (o.get("kind"), o.get("family")) == (c.get("kind"), c.get("family")) for x in (o.get("short") or {}).items()]
+        if short:
+            from lib.plan_printed_count import short_of
+            c2["short"] = {t: short_of([y for u, x in short if u == t for y in x["parts"]]) for t, _x in short}
         synth.append(c2)
     totals = glyph_book(chosen + synth)
     fams = {}
@@ -3524,6 +3549,7 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
         held, low = plan_chat_counts.doubt(book, fam)
         floors = sorted({_row_floor(r) for r in fam.rows if _row_floor(r)} | refused_k)
         for k in floors:
+            low_k = {t for t in low if plan_chat_counts.low_on(fam, t, k)}
             where = " / ".join(sorted(book.sheets.get(k) or [])) or k
             title = book.titles.get(k) or ""
             label = f"{title} [{where}]" if title else f"[{where}]"
@@ -3540,8 +3566,8 @@ def render_glyph_evidence(records: Sequence[Dict[str, Any]]) -> str:
             per_tag = [(t, _floor_count(book, fam, [t], k)) for t in fam.tags]
             per_tag = [(t, n) for t, n in per_tag if n]
             doubtful = [t for t, _n in per_tag if t in held]        # the take-off gives no number for these, on no floor (lib.plan_chat_counts)
-            per_tag, least = [(t, n) for t, n in per_tag if t not in held], any(t in low for t, _n in per_tag)
-            line = f"- {label}: " + ", ".join([f"{t} {_least(n, t in low)}" for t, n in per_tag] + [f"{t}: state no number" for t in doubtful])
+            per_tag, least = [(t, n) for t, n in per_tag if t not in held], any(t in low_k for t, _n in per_tag)
+            line = f"- {label}: " + ", ".join([f"{t} {_least(n, t in low_k)}" for t, n in per_tag] + [f"{t}: state no number" for t in doubtful])
             if len(per_tag) > 1 and not doubtful:
                 line += f"; {_least(total, least)} in all"
             line += ("" if doubtful else _tracks_apartment_text(books, name, k, least) if two

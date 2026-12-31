@@ -8,8 +8,10 @@ So a count question brings, beside the located symbols, one record a mark (RECOR
 the take-off's own code (lib.plan_count_questions.apply) from the asker's project. The answer repeats a sentence word for word: that
 is the only way its numbers pass the gate (`without`). "There are 132 PTAC-7", with the schedule's other number left out, does not.
 
-A FLOOR'S FIGURE IS NO SURER THAN THE BUILDING'S. Where the take-off says "at least", so does every figure of the mark: the floors' and
-the apartments' too, as the model is shown them (`doubt`, `figure`) and as they are sent (`overstated`). Where the schedule has another
+A FLOOR'S FIGURE IS NO SURER THAN THE BUILDING'S. Where the take-off says "at least" and nobody knows where one may be missing, so does
+every figure of the mark: the floors' and the apartments' too, as the model is shown them (`doubt`, `figure`) and as they are sent
+(`overstated`). Where the drawing prints a tag that is not counted, only the floors it may be on say it (`low_on`), as the take-off's own
+lines do. Where the schedule has another
 number and nothing proves the plans', the take-off gives none, and neither does the assistant, for a floor either: tags the reading
 missed are missing on some floor, and nobody knows on which.
 """
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 RECORD_TYPE = "takeoff_count"
 
@@ -49,6 +51,15 @@ def doubt(book: Any, fam: Any) -> Tuple[Set[str], Set[str]]:
         elif X._mech_minimum(rows, fam, t, n):
             low.add(t)
     return held, low
+
+
+def low_on(fam: Any, tag: str, floor: Any) -> bool:
+    """whether the number of a mark the take-off gives as "at least" is "at least" on this floor too"""
+    from lib import plan_search as S
+    from lib import plan_takeoff_export as X
+    if not (getattr(fam, "short", None) or {}).get(tag) or not X._agrees(fam, tag):
+        return True                                       # (no number of the schedule says that none was missed)
+    return bool(X.short_on(fam, tag, [r for r in S._resolved(fam, [tag]) if S._row_floor(r) == floor]))
 
 
 def figure(n: Any, least: bool) -> str:
@@ -90,12 +101,13 @@ def settled(rows: Sequence[Dict[str, Any]], model: Optional[Dict[str, Any]], ans
         whose = f" ({it['set_label']})" if sum(i["mark"] == it["mark"] for i in items) > 1 else ""       # two sets or two schedules: each named
         head = X.Line(it["trade"], it["item"], it["mark"], X.BUILDING, "", None, "ea", it["set_label"], "", "", "", "", it["base"])
         done = nq.apply(X.Takeoff([], [head]), dict(model, items=[it]), answers) if model else X.Takeoff([], [head])
+        done = X.Takeoff([ln for ln in done.lines if ln.tag == it["mark"]], [ln for ln in done.refused if ln.tag == it["mark"]])
         if any(not ln.counted for ln in done.refused) and (it["item"], it["mark"]) not in held:
             continue                                                              # (the symbols of both sets together are the schedule's number)
         total = f"{sum(ln.qty for ln in done.lines):g}"
-        whole = [ln.reason.rstrip(".") for ln in done.refused] or [f"{it['mark']}: the plans show {total}, {done.lines[0].check}"]
+        whole = [ln.reason.rstrip(".") for ln in done.refused] or [f"{it['mark']}: {total}, {done.lines[0].check}"]
         whole = [w if w.startswith(it["mark"]) else f"{it['mark']}: {w}" for w in whole]
-        floors = [f"{it['mark']}, {_floor(ln.level)}: {ln.qty:g}, {ln.check}" for ln in done.lines]
+        floors = [f"{it['mark']}, {_floor(ln.level)}: " + (f"at least {ln.qty:g}" if ln.minimum else f"{ln.qty:g}, {ln.check}") for ln in done.lines]
         out.append(_record(it["mark"], [f"{s}{whose}." for s in whole + floors]))
     return out
 
@@ -112,11 +124,38 @@ def at_least(rows: Sequence[Dict[str, Any]], subject: str) -> List[Dict[str, Any
             t = it["mark"]
             n, why = S._building_count(book, fam, [t]), X._mech_minimum_check(fam, t)
             says = [f"{t}: {why.replace('at least this many', f'at least {n}', 1)}."] if n else []
-            by = [(_floor(book.titles.get(k) or k), S._floor_count(book, fam, [t], k)) for k in sorted({S._row_floor(r) for r in S._resolved(fam, [t])} - {None, ""})]
-            by = [f"{lv} at least {m}" for lv, m in by if m]
+            by = [(_floor(book.titles.get(k) or k), S._floor_count(book, fam, [t], k), low_on(fam, t, k))
+                  for k in sorted({S._row_floor(r) for r in S._resolved(fam, [t])} - {None, ""})]
+            by = [f"{lv} {figure(m, low)}" for lv, m, low in by if m]
             text = says + ([f"{t} by floor: {'; '.join(by)}."] if by else [])
             if text:
                 out.append(_record(t, says, "\n".join(text)))
+    return out
+
+
+def also_printed(rows: Sequence[Dict[str, Any]], subject: str, said: Iterable[str] = ()) -> List[Dict[str, Any]]:
+    """The marks asked about with printed tags that are not counted, but those with a record already (`said`): the number the schedule
+    agrees with, and a mark that has no number. In the take-off's words. And what the take-off says once for a schedule, for the marks
+    asked about: of each where they are few."""
+    from lib import plan_search as S
+    from lib import plan_takeoff_export as X
+    book = S.glyph_books(rows).totals
+    out = []
+    for name, fam in sorted(book.families.items()) if book is not None else ():
+        together = X.said_once(fam)
+        nowhere = {t for _s, ts in together for t in ts if fam.short[t]["only"]}
+        for it in _asked([{"mark": t} for t in sorted(fam.short or {}) if t not in said and t not in nowhere and X.left_out(fam, t)], subject):
+            t = it["mark"]
+            n = S._building_count(book, fam, [t]) if t in fam.tags and X._agrees(fam, t) else None
+            also = X.left_out(fam, t)
+            out.append(_record(t, [f"{t}: {f'{n}, as the schedule says' if n else 'no number is given'}. {also[:1].upper()}{also[1:]}."]))
+        for sentence, marks in together:
+            here = [it["mark"] for it in _asked([{"mark": t} for t in marks], subject)]
+            once = [(here[0], sentence)] if len(here) >= X.ONCE_FROM else [(t, X._own_again(fam, t)) for t in here]
+            out += [_record(t, [f"{s[:1].upper()}{s[1:]}."]) for t, s in once]
+        blank = X.blank_once(fam)
+        asked = [it["mark"] for it in _asked([{"mark": t} for t in map(str, fam.tags) if t in fam.short and X._has_a_line(fam, t)], subject)] if blank else []
+        out += [_record(t, [f"{blank[:1].upper()}{blank[1:]}."]) for t in asked[:1]]
     return out
 
 
@@ -241,7 +280,15 @@ def _checked(text: str, records: Sequence[Dict[str, Any]], intent: str = "count"
     figures = [(f, f.owner & ours or (asked if not f.owner else set()))
                for f in F.read(bare, [F.Mark(t, t, frozenset(v)) for t, v in known.items()], kind_of, others - mine, [*elsewhere, *quotes])]
     unsure = {t.upper() for t in held}
-    proven = [(f, bool(of and not of & unsure and (f.least or f.soft) and _is_the_figure(book, of, f.value, f.where))) for f, of in figures]
+
+    def sure_there(of: Set[str], where: str) -> bool:
+        """nothing printed of these marks is left out on the floors that are said (low_on)"""
+        said = F.place(where)
+        if said is None:
+            return False
+        floors = {*S._clause_floors(said, book)[0], *S._clause_units(said, book)[0].values()} - {None, ""}
+        return bool(floors) and not any(low_on(fam, t, k) for name, fam in book.families.items() for t in marks[name][1] if t.upper() in of for k in floors)
+    proven = [(f, bool(of and not of & unsure and (f.least or f.soft or sure_there(of, f.where)) and _is_the_figure(book, of, f.value, f.where))) for f, of in figures]
     counted = any(f.least and of & asked and any(f.value in known[t] for t in of) for f, of in figures)
     for (f, of), (_f, right) in zip(figures, proven):
         if not of or not f.named and not asked and not f.goes_on:

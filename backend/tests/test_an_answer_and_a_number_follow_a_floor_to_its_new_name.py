@@ -346,9 +346,10 @@ def count_item(title, printed):
 def test_a_count_a_person_gave_holds_when_its_floor_gets_a_number():
     ask = lambda t, p: Q.questions([count_item(t, p)], "p")["units"][0]                          # noqa: E731
     old, new, other = ask("LEVEL 2 MECHANICAL PLAN", None), ask("2ND FLOOR MECHANICAL PLAN", "LEVEL 2 MECHANICAL PLAN"), ask("2ND FLOOR MECHANICAL PLAN", "2ND FLOOR MECHANICAL PLAN")
-    assert old["id"] == new["id"] and old["base_hash"] != new["base_hash"]
+    assert old["id"] == new["id"] and old["pages"][0]["base_hash"] != new["pages"][0]["base_hash"]
     a = {old["id"]: Q.make_answer("p", "c", old, {}, Q.YES, user_id="u", name="Ann", role="admin", now="x")}
     assert Q.state(new, a) == (Q.YES, False)
+    assert Q.of_this_picture(a[old["id"]], new) and not Q.of_this_picture(a[old["id"]], other)
     assert Q.state(other, a) == (None, True)                                                    # another title's floor: asked again
 
 

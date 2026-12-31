@@ -33,7 +33,7 @@ import {
   NOTHING_TO_ASK, NOT_READ_YET, SAVE_NOTE, failWords, isDeckQuestion, sameAsFor, newQuestionWords, noSlabRows, NO_SLAB_TITLE, questionForFloors,
   withSaved, answeredRows, answerWords, sheetWords, picCaption, leftUnsure,
   isWallQuestion, WALL_ANSWER_NOTES, wallSend, typeButtons, typeAnswerNote, wallNoAsksWhere,
-  isColumnQuestion, COLUMN_ANSWER_NOTES, isCountQuestion, COUNT_ANSWER_NOTES, RINGS_CHANGED, isPickQuestion, isLayerQuestion, isRoomQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
+  isColumnQuestion, COLUMN_ANSWER_NOTES, isCountQuestion, COUNT_ANSWER_NOTES, RINGS_CHANGED, OTHER_PLANS, planKey, answerPlans, stillAsked, isPickQuestion, isLayerQuestion, isRoomQuestion, LAYER_ANSWER_NOTES, withVersion, answeredSince,
   TAP_TITLE, TAP_HELP, toggleTap, tapWords,
   TAG_TAP_TITLE, tagTapHelp, markValue, markOf, answersMany, notCountedVerdict, tappedWords, markColumns, WHICH_MARK, NO_MARK_THERE,
   isGroupQuestion, expandGroup, keepSingles, leftWords, unreadWords, dropReadByApp, readByAppLines,
@@ -523,10 +523,10 @@ export default function PlanQuestionsScreen() {
 
   const questions = (data && data.questions) || [];
   const listed = questions[index] || null;
-  // a "these walls have no tag" question is for walls on several floor plans: one picture each, turned by swipe or button. Turning
+  // a "these walls have no tag" question is for walls on several floor plans, and a ring question's last look for all the other plans: one picture each, turned by swipe or button. Turning
   // changes the picture only: it is the same question (pictureKey), so nothing that is kept about its answer moves.
   const [planAt, setPlanAt] = useState({ key: '', n: 0 });
-  const plans = (isWallQuestion(listed) && listed.plans) || [];
+  const plans = ((isWallQuestion(listed) || isCountQuestion(listed)) && listed.plans) || [];
   const planN = plans.length > 1 && planAt.key === pictureKey(listed) && planAt.n < plans.length ? planAt.n : 0;
   const q = plans.length > 1 ? { ...listed, plan_n: planN } : listed;
   const turnPlan = (by) => setPlanAt({ key: pictureKey(listed), n: (planN + by + plans.length) % plans.length });
@@ -851,7 +851,7 @@ export default function PlanQuestionsScreen() {
   const deliver = useCallback((q, value, { sameAs, sent, verdict, mark }, now) => {
     // the revision and evidence the screen saw go with it (one answer document per place: a stale one is refused, naming who answered)
     const send = (q) => (isWallQuestion(q) ? planToolsAPI.wallAnswer(projectId, q.id, sent.answer, q.geometry_hash, null, versionOf(q), sent.choice)
-      : isColumnQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, versionOf(q))
+      : isColumnQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, value, q.geometry_hash, versionOf(q), null, answerPlans(q))
       : isLayerQuestion(q) ? planToolsAPI.layerAnswer(projectId, q.id, sent.answer, q.geometry_hash, versionOf(q), sent.choice)
       : isDeckQuestion(q) ? planToolsAPI.deckAnswer(projectId, q.id, value, sameAs, q.evidence, q.floor_revs)
         // ASK ONCE: one answer, stored on every place of the group with who and when
@@ -1028,9 +1028,11 @@ export default function PlanQuestionsScreen() {
     // takes one off while the list also holds the look at that floor: the list is read again before the next question, so the look
     // is answered about the circles as they are now.
     const again = !isWallQuestion(q) && !isColumnQuestion(q) && !isLayerQuestion(q) && !isDeckQuestion(q) && !size && (answersMany(q) || (!isFloorQuestion(q) && questions.some(isFloorQuestion)));
+    // a Yes to the first plan of a ring question brings the look at its other plans: that is what is shown next, not another question
+    const others = isCountQuestion(q) && value === 'yes' && !!q.more_plans;
     const how = { sameAs, sent, verdict, mark };
     // (a size, a mark and one answer for several places wait too: what the server says of them is shown, or changes the list)
-    if (at >= 0 && !isDeckQuestion(q) && !(isWallQuestion(q) && value === 'no') && !size && !mark && !again && !answersMany(q)) {
+    if (at >= 0 && !isDeckQuestion(q) && !(isWallQuestion(q) && value === 'no') && !size && !mark && !again && !others && !answersMany(q)) {
       const to = nextOpen(withAnswer(list, at, sent.answer, false), at + 1, visit.skipped, new Map(visit.seen).set(key, sent.answer));
       if (to >= 0 && to !== at) { goOnAtOnce(q, choice, how, turn, at, to); return; }
     }
@@ -1070,6 +1072,12 @@ export default function PlanQuestionsScreen() {
         setFollow({ id: q.id, name: nameOf(q), key, hash: q.geometry_hash, taps: [], rev: res && res.rev, evidence_hash: res && res.evidence_hash });
         return;
       }
+      if (others) {
+        const d = await load({ quiet: true, turn });
+        if (passed()) return;
+        const same = stillAsked(d && d.questions, q);
+        if (same >= 0) { setIndex(same); toTop(); setSaved({ text: OTHER_PLANS, n: Date.now(), long: true }); return; }
+      }
       if (again) { await load({ quiet: true, turn }); if (passed()) return; }
       await goOn(key);
     } catch (e) {
@@ -1085,7 +1093,7 @@ export default function PlanQuestionsScreen() {
     } finally {
       if (!passed()) { setSaving(false); setSavingKey(''); }
     }
-  }, [q, questions, saving, checking, load, visit, change, deliver, taken, refused, goOnAtOnce, place, goOn, redraw, settled]);
+  }, [q, questions, saving, checking, load, visit, change, deliver, taken, refused, goOnAtOnce, place, goOn, redraw, settled, toTop]);
 
   // "Skip this one": on to the next open question. Nothing is sent, so it works when the server refuses, when the line is
   // lost and while an answer is still on its way. The question stays open; the end screen says so.
@@ -1137,7 +1145,7 @@ export default function PlanQuestionsScreen() {
       const taps = send && f.taps.length;
       const gone = () => turn !== sending.current;
       try {
-        const res = await sendAnswer(() => inOrder(queue, f.name, () => (isCountQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, 'no', q.geometry_hash, versionOf(q), taps ? f.taps : null)
+        const res = await sendAnswer(() => inOrder(queue, f.name, () => (isCountQuestion(q) ? planToolsAPI.columnAnswer(projectId, q.id, 'no', q.geometry_hash, versionOf(q), taps ? f.taps : null, answerPlans(q))
           : taps ? planToolsAPI.spotMissing(projectId, f.id, f.taps, f.seen)
           : answersMany(q) ? planToolsAPI.spotAnswerMany(projectId, q.members, q.verdicts.no, q.shown)
             : planToolsAPI.spotAnswer(projectId, q.group_id, q.spot_id, q.verdicts.no, q.shown, q.seen))));
@@ -1151,7 +1159,11 @@ export default function PlanQuestionsScreen() {
         const d = await load({ quiet: true, turn });
         if (gone()) return;
         const same = taps && d && isCountQuestion(q) ? d.questions.findIndex((x) => nameOf(x) === f.name) : -1;
-        if (same >= 0) { visit.seen.delete(f.key); setIndex(same); return; }      // the same plan, with the rings as they are now
+        if (same >= 0) {                                 // the same plan, with the rings as they are now
+          const at = d.questions[same];
+          visit.seen.delete(f.key); setIndex(same); setPlanAt({ key: pictureKey(at), n: Math.max(0, (at.plans || []).findIndex((p) => p.key === planKey(q))) });
+          return;
+        }
         if (taps && d) { place(d, 0); return; }          // which mark is each one? asked next
         if (taps) visit.skipped.add(f.key);              // no list came: the floor is open until the places are answered
         await goOn(f.key);
@@ -1454,7 +1466,7 @@ export default function PlanQuestionsScreen() {
     : deck && q.pictures && q.pictures.length ? `Sheet ${sheetWords(q.pictures[0])}. The yellow box is the slab thickness note.`
     : deck ? 'No picture of the slab note.'
     : sizeQ ? q.alt
-      : isCountQuestion(q) ? `The plan, sheet ${q.sheet}. Every ${q.tag} the app counted has a ring with a number.`
+      : isCountQuestion(q) ? `The plan, sheet ${plans.length > 1 ? plans[planN].sheet : q.sheet}. Every ${q.tag} the app counted has a ring with its size or a number.${plans.length > 1 && plans[planN].new ? ' The ones found because of what you showed say NEW.' : ''}`
       : isColumnQuestion(q) ? 'Left: the structural drawing. Right: the architect\'s drawing of the same place. The red box is the outline asked about.'
       : isRoomQuestion(q) ? q.alt
       : thick && q.kind === 'tag_wall' ? `The floor plan ${q.where || ''}: each picture shows in red one wall tag ${q.tag || ''}'s leader reaches, the tag boxed.`
