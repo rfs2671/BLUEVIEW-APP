@@ -1680,29 +1680,49 @@ async function dropChecks(page, errors, { tag, waits, tap, theme, phone }) {
   await page.waitForTimeout(200);
   if (!asked(1)) errors.push(`${tag}: the picture of the first drop was not fetched`);
   if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-drops-${phone ? 'phone-' : ''}${theme}.png`) });
-  if (phone) {
+  const many = q.pages.length;
+  const yes = page.getByRole('button', { name: /^Yes: no hole\. / });
+  const oneScreen = async (labels) => {
+    if (!phone) return;
     const at = await page.evaluate(([text, words]) => {
       const top = [...document.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent === text);
       const box = (e) => { const r = e && e.getBoundingClientRect(); return r ? { top: r.top, bottom: r.bottom, h: r.height } : null; };
       const near = (list) => list.map((e) => [e, e.getBoundingClientRect().top]).filter(([, t]) => t >= top.getBoundingClientRect().top - 2).sort((a, b) => a[1] - b[1]).map(([e]) => e)[0];
       return { high: window.innerHeight, ask: box(top), img: box(near([...document.querySelectorAll('img')])), answers: words.map((w) => box(near([...document.querySelectorAll('[role="button"]')].filter((e) => e.innerText.trim() === w)))) };
-    }, [q.text, ['Yes, all', 'Not all', 'Not sure', 'Next']]).catch((e) => ({ why: String(e) }));
+    }, [q.text, labels]).catch((e) => ({ why: String(e) }));
     const all = at.answers ? [at.ask, at.img, ...at.answers] : [null];
     if (all.some((b) => !b || b.top < -1 || b.bottom > at.high + 1)) errors.push(`${tag}: the question, its picture and all its answers are not on one screen of a phone: ${JSON.stringify(at)}`);
     if (at.img && at.img.h < 140) errors.push(`${tag}: the picture of a drop is only ${Math.round(at.img.h)} high`);
-  }
+  };
+  // yes to all of them only when each was on the screen: until then the main button goes to the next one
+  await waits(`Next place (1 of ${many} looked at)`);
+  if (await yes.count()) errors.push(`${tag}: yes to all the drops is offered with one place of ${many} looked at`);
+  await oneScreen([`Next place (1 of ${many} looked at)`, 'Not all', 'Not sure']);
   await waits(`1 of ${q.pages.length}. Riser ${q.pages[0].name}, ${q.pages[0].floor}, ${q.pages[0].sheet}`);
-  await tap(/^The next picture$/);
+  await tap(/^Next place \(1 of/);
   await waits(`2 of ${q.pages.length}. Riser ${q.pages[1].name}`);
+  await waits(`Next place (2 of ${many} looked at)`);
   await page.waitForTimeout(400);
   if (!asked(2)) errors.push(`${tag}: the next drop has no picture of its own`);
   await tap(/^Not all: mark the ones that go through/);
   await waits('Tap the numbers that go through the floor');
+  await waits('The place you did not open stays open and is asked again.');
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-drops-notall-${phone ? 'phone-' : ''}${theme}.png`) });
+  await page.getByRole('button', { name: /^Back$/ }).last().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: no way back from marking`));      // (the first is the page's own)
+  for (let n = 3; n <= many; n += 1) { await tap(new RegExp(`^Next place \\(${n - 1} of`)); await waits(`${n} of ${many}. Riser`); }
+  await yes.first().waitFor({ timeout: 8000 }).catch(() => errors.push(`${tag}: every place was looked at, and there is no yes to all of them`));
+  for (let n = 0; n < 40 && await yes.count() && await yes.first().isDisabled(); n += 1) await page.waitForTimeout(200);              // its picture is still coming
+  if (await yes.count() && await yes.first().isDisabled()) errors.push(`${tag}: every place was looked at, and yes to all of them cannot be tapped`);
+  await oneScreen(['Yes, all', 'Not all', 'Not sure', 'Next']);
+  if (process.env.SMOKE_SHOT_DIR) await page.screenshot({ path: path.join(process.env.SMOKE_SHOT_DIR, `sleeves-drops-seen-${phone ? 'phone-' : ''}${theme}.png`) });
+  await tap(/^The picture before$/);
+  await waits(`2 of ${many}. Riser`);
+  await tap(/^Not all: mark the ones that go through/);
   await page.getByRole('button', { name: new RegExp(`^Number 2, ${q.choices[1].service}`) }).last().click({ timeout: 8000 }).catch(() => errors.push(`${tag}: could not mark the second drop`));
   await tap(new RegExp(`^1 of ${q.choices.length} goes through`));
   await page.waitForTimeout(500);
   const sent = seen.sleevePuts[seen.sleevePuts.length - 1];
-  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: q.id, value: [q.choices[1].id], shown: q.shown }])) errors.push(`${tag}: marking one drop sent ${JSON.stringify(sent)}`);
+  if (JSON.stringify(sent) !== JSON.stringify(['/2/answer', { id: q.id, value: [q.choices[1].id], shown: q.shown, looked: q.choices.map((c) => c.id) }])) errors.push(`${tag}: marking one drop sent ${JSON.stringify(sent)}`);
 }
 
 async function sleeveChecks(page, errors, theme, phone) {

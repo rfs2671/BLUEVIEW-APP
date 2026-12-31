@@ -56,6 +56,8 @@ SUGGESTED_IN, DUCT_RULE = 2.0, "duct_rule"
 ON_PT, AROUND = 1.5, 0.12
 #: a crossed outline this wide or wider is no small register (real inches)
 SHAFT_IN = 12.0
+#: of two marks side by side the one this much nearer (inches) is the pipe's own
+NEAREST_IN = 1.0
 #: a duct of one size that one plan ends and the next begins within this is likely one duct drawn at two places (real inches)
 STEP_IN = 120.0
 #: where the numbers of the holes an entry speaks of are written in, once they have numbers
@@ -736,13 +738,16 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         if D.DOWN not in m.says or D.UP in m.says or len(S.storeys) < 2:
             return None
         g, size = S.storeys[1], m.says[D.DOWN]
-        # one that says UP too is the riser's own word of every floor (see above): under it, a mark that says DN alone does go down
-        same = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and D.UP not in o.says and o.says[D.DOWN] == size]
+        # one that says UP too is the riser's own word of every floor (see above): under it, a mark that says DN alone does go down. Of two risers side by side the nearest counts, and where
+        # none is clearly the nearest the hole stays
+        every = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and o.says[D.DOWN] == size]
         a, b_ = S.page_of.get(f), S.page_of.get(g)
         lay = S.shift(a, b_) if a and b_ and ppi else None
         if lay:
-            return next((o for o in same if math.dist(m.at, (o.at[0] - lay["dx"], o.at[1] - lay["dy"])) / ppi <= P.SAME_PIPE_IN + lay["err_in"]), None)
-        return same[0] if len(same) == 1 and sum(o.says.get(D.DOWN) == size for o in here) == 1 else None
+            near = sorted(((math.dist(m.at, (o.at[0] - lay["dx"], o.at[1] - lay["dy"])) / ppi, i) for i, o in enumerate(every)))
+            near = [every[i] for d, i in near if d <= P.SAME_PIPE_IN + lay["err_in"] and d < near[0][0] + NEAREST_IN]
+            return near[0] if near and not any(D.UP in o.says for o in near) else None
+        return every[0] if len(every) == 1 and D.UP not in every[0].says and sum(o.says.get(D.DOWN) == size for o in here) == 1 else None
 
     asked_here: List[dict] = []
 

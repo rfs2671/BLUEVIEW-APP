@@ -214,6 +214,12 @@ export function questionPages(q) {
 }
 /** "2 of 15. Riser P-2, 2nd floor, P-302.00" under a picture. */
 export const pageWords = (p, i, of) => `${of > 1 ? `${i + 1} of ${of}. ` : ''}${[p.name ? `Riser ${p.name}` : '', p.floor, p.sheet].filter(Boolean).join(', ')}`;
+/** The pictures of a question as utils/lookedAt knows them. `made`: when the drawings were read; after another reading each is looked at again. */
+export const pagesToLook = (q, made) => ({ plans: questionPages(q).map((_p, i) => ({ key: `${q.id}|${q.shown || ''}|${i}`, picture: String(made || 'now') })) });
+/** The choices whose picture was up. */
+export const lookedChoices = (q, plans, looked) => questionPages(q).flatMap((p, i) => (looked[plans[i].key] === plans[i].picture ? p.choices.map((c) => c.id) : []));
+/** What is said beside the numbers while some of the places were not opened. */
+export const leftOpen = (n) => (n ? ` ${n === 1 ? 'The place you did not open stays open and is asked again.' : `The ${n} places you did not open stay open and are asked again.`}` : '');
 /** What is sent when some go through: their ids, in the order of the question. */
 export const dropsThrough = (choices, picked) => (choices || []).filter((c) => picked.has(c.id)).map((c) => c.id);
 /** One drop in the list. */
@@ -259,7 +265,7 @@ export function saveLine({ onBusy, onDone }) {
 }
 export function answeredLine(a) {
   const v = a.value;
-  const said = Array.isArray(v) && /^drops(:|$)/.test(a.id || '') ? `Not all: ${v.length}${a.of ? ` of ${a.of}` : ''} ${v.length === 1 ? 'goes' : 'go'} through` : Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
+  const said = Array.isArray(v) && /^drops(:|$)/.test(a.id || '') ? `Not all: ${v.length}${a.of ? ` of ${a.of}` : ''} ${v.length === 1 ? 'goes' : 'go'} through${a.open ? `, ${a.open} not looked at and still open` : ''}` : Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
   return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.`;
 }
 

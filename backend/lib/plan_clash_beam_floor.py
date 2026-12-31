@@ -55,12 +55,25 @@ def way_of(t: dict) -> str:
 def called_drop(t: dict) -> Optional[str]:
     """What is said of a pipe whose note calls it a DROP, where it stands at a beam: it stays in the list, as what it is."""
     from lib import plan_drops as DR
+    from lib.plan_drops_told import proven
     row = t.get("row") or {}
+    sure = proven(row)
     line = (row.get("drop") or {}).get("line") or DR.only_drop(row)
     if not line:
         return None
-    return f"The pipe is called a drop on the plan ({line}): " + ("it is shown to end at its fixture on this floor, so it may not reach the beam." if row.get("drop") else
-                                                                  "a drop ends at its fixture. If this one goes on through this floor, it passes where the beam is: look at the riser diagram.")
+    return drop_words(line, "ends" if sure else "open")
+
+
+CALLED = "The pipe is called a drop on the plan ("
+
+
+def drop_words(line: str, state: str, by: Optional[str] = None) -> str:
+    """`state`: as the sleeve drawing has it (lib.plan_drops_told)."""
+    stays = " its fixture on this floor, so it may not reach the beam."
+    return f"{CALLED}{line}): " + {
+        "ends": "it is shown to end at" + stays, "called": "it is taken to end, to be checked, at" + stays, "person": f"{by} said that it ends at{stays}",
+        "through": f"{by} said that it goes on through this floor, so it passes where the beam is.",
+    }.get(state, "a drop ends at its fixture. If this one goes on through this floor, it passes where the beam is: look at the riser diagram.")
 
 
 def crosses(prow: dict, poly: Sequence[Sequence[float]]) -> bool:

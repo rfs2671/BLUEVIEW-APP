@@ -1504,6 +1504,17 @@ class Sizes:
         if len({z["inches"] for z in nxt}) == 1 and not (service == "vent" and floor == "roof"):
             z = nxt[0]
             words = _of_storey(z["from"], z["to"])
+            # what is printed on the other side of the slab is of the same pipe: it changes its size somewhere between, and nobody can say on which side
+            side = lambda w: "over" if w["from"] in fl and fl.index(w["from"]) <= i else "under" if w["to"] in fl and fl.index(w["to"]) >= i else None                      # noqa: E731
+            other = [w for w in [*sizes, *q["doubt"]] if w["inches"] != z["inches"] and {side(w), side(z)} == {"over", "under"}]
+            if other:
+                w = min(other, key=lambda w: min(abs(fl.index(w[k]) - i) for k in ("from", "to") if w[k] in fl))
+                return self._no(f"{sheet} prints {Z.said(z['inches'])} for riser {tag} in the next storey ({words}) and {Z.said(w['inches'])} on the other side of the slab ({_of_storey(w['from'], w['to'])}): "
+                                f"which of the two passes the {N.said(floor)} is not printed", f"{z['text']}; {w['text']}", differ=sorted({z["inches"], w["inches"]}))
+            y = q["lines"][floor]
+            if any(min(z["y"], y) < j < max(z["y"], y) for j in q["joints"]):
+                return self._no(f"{sheet} prints {Z.said(z['inches'])} for riser {tag} in the next storey ({words}), and something joins the pipe between that print and the {N.said(floor)}: "
+                                "the pipe may have another size there", z["text"], maybe=z["inches"])
             return ok(z["inches"], f"size from {sheet}, printed in the next storey ({words}), not at this floor", nxt[:1],
                       f"{sheet} prints {Z.said(z['inches'])} for riser {tag} in the next storey ({words}) and nothing right under or over the {N.said(floor)}; no other size is printed between")
         up = [z for z in sizes if i >= 2 and (z["from"], z["to"]) == (fl[i - 1], fl[i - 2])] if not passes else []          # of the part of the pipe over this floor

@@ -27,7 +27,9 @@ ANSWERS = "plan_sleeve_answers"
 R_INPUT, R_UNDER, R_BESIDE, R_FAILED = "sleeve_input", "sleeve_underlay", "sleeve_beside", "sleeve_failed"
 #: the numbers the holes were given, one document a set of drawings: a new reading never deletes it (lib.plan_sleeve_numbers)
 R_NUMBERS = "sleeve_numbers"
-VERSION = 1
+VERSION = 2
+#: said on the sleeve screen of a job whose drawings were read by an app that read less of them
+READ_AGAIN = "The app reads more pipe sizes now. Read the drawings again to get them."
 #: no measured set took a quarter of this
 CEILING_S = 1800.0
 #: the ducts and sprinkler pipes of the 3D view, read after it: the longest one sheet may take, all of them, and how long past that a process without news is
@@ -585,8 +587,10 @@ def with_ask(doc: Optional[dict], by: str, at: str, suggest: bool = False) -> Di
 NOT_SURE = "not_sure"
 
 
-def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None) -> Dict[str, Any]:
-    """The answers document with one question answered, changed, or (None) open again. `question`: as the floor asks it now, None when it is answered already."""
+def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None, looked: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """The answers document with one question answered, changed, or (None) open again. `question`: as the floor asks it now, None when it is answered already.
+    `looked`: of the pipes marked DROP, those whose picture was on the screen. A yes to them all needs every one; what is said of some is not said of one
+    that nobody opened: it is not among the places of the answer, and is asked about again."""
     d = dict(doc or {})
     held = {a["id"]: a for a in d.get("answers") or ()}
     old = held.get(qid)
@@ -610,12 +614,20 @@ def with_answer(doc: Optional[dict], question: Optional[dict], qid: str, value: 
                 raise ValueError("The answer is yes, not sure, or the numbers of the pipes that go through the floor")
         elif str(value).lower() not in ("yes", "no", NOT_SURE):
             raise ValueError("The answer is yes, no or not sure")
+        unseen: List[str] = []
+        if qid.split(":")[0] == "drops" and looked is not None and value != NOT_SURE:
+            ids = [c["id"] for c in choices]
+            unseen = [i for i in ids if i not in {*map(str, looked), *(value if isinstance(value, list) else ())}]
+            if unseen and not isinstance(value, list):
+                raise ValueError(f"{len(ids) - len(unseen)} of {len(ids)} looked at. Look at the others before you say yes to all of them")
         held[qid] = {"id": qid, "value": value if isinstance(value, list) else str(value).lower(), "text": (question or old).get("text"), "choices": choices, "floor": (old or {}).get("floor") if question is None else str(floor), "by": by, "at": at}
         places = (old or {}).get("places") if question is None else question.get("places")
         if (old or {}).get("first_floor"):                          # its id is made of the key the floor had then (lib.plan_floor_names)
             held[qid]["first_floor"] = old["first_floor"]
         if places:                                                  # what the answer is about: a place that comes later is not (lib.plan_sleeve_said)
-            held[qid]["places"] = places
+            held[qid]["places"] = [p for p in places if p.get("id") not in unseen] if unseen else places
+        if unseen:
+            held[qid]["not_looked_at"] = len(unseen)
         # one look on several floors is answered for each of the floors its question names
         for s in (question or {}).get("same") or () if str(value).lower() in ("yes", "no", NOT_SURE) else ():
             if s["id"] != qid:
@@ -653,11 +665,12 @@ def first_words(held: Optional[dict]) -> str:
     return f"{who} answered this just before you. Look at it, then change it if you need to." if held else "Somebody else just changed this. Look again and answer once more."
 
 
-def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None, more: Optional[dict] = None) -> Dict[str, Any]:
+def with_answer_of_set(doc: Optional[dict], track: str, question: Optional[dict], qid: str, value: Any, by: str, at: str, floor: Any = None, more: Optional[dict] = None,
+                       looked: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """`with_answer` for one set of drawings; what was said of the others stays as it is. `more`: kept with the answer (who by his account, and the mark of what
     the screen showed), so that a second tap is known as one."""
     others = [a for a in (doc or {}).get("answers") or () if a.get("set") != track]
-    d = with_answer(of_set(doc, track), question, qid, value, by, at, floor)
+    d = with_answer(of_set(doc, track), question, qid, value, by, at, floor, looked)
     d.pop("added_elsewhere", None)                                  # counted when it is asked for, never kept
     if more:
         mine = {qid, *(s["id"] for s in (question or {}).get("same") or ())}
@@ -772,7 +785,7 @@ def floor_payload(doc: dict, person: Optional[dict], docs: Sequence[dict] = ()) 
                           for i, x in enumerate(q.get("choices") or (), 1)],
               "pages": LK.listed(LK.pages(q, docs, doc))}
              for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
-    said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ())}
+    said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ()), **({"open": a["not_looked_at"]} if a.get("not_looked_at") else {})}
             for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or _drops(a) or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
             "reason": doc.get("reason") if not _has_holes(doc) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),

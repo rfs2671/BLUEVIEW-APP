@@ -102,6 +102,11 @@ def test_a_tag_that_ends_at_another_tags_pipe_has_no_pipe_there(names):
     assert d["ledger"]["marks"] == d["ledger"]["holes"] + d["ledger"]["outlets"] + d["ledger"]["asked"] + d["ledger"]["named"]
 
 
+def test_the_pipes_that_come_after_such_a_tag_are_still_looked_at():
+    rows = [*_beside(), riser("1", "P-9", "gas", 300, 100, '1" GAS UP', tag_at=(700.0, 300.0)), riser("2", "P-9", "gas", 300, 100, '1" GAS UP&DN', tag_at=(700.0, 300.0))]
+    assert sorted(s["service"] for s in build(rows, floors="12")["2"]["sleeves"]) == ["cold water", "gas"]
+
+
 def test_a_yes_draws_one_hole_and_says_how_far_the_circle_stands():
     rows = _beside()
     q = next(q for q in build(rows, floors="12")["2"]["questions"] if q["id"].startswith("pass:"))

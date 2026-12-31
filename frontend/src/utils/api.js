@@ -2350,8 +2350,9 @@ export const planToolsAPI = {
   },
   // value: 'yes' | 'no' | 'all' | 'none' | [ids] | null (ask again)
   // `shown`: the question's own mark of what it showed; the server refuses an answer to a question that has changed since (409)
-  sleeveAnswer: async (projectId, floor, id, value, set, shown) => {
-    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value, ...(value != null && shown ? { shown } : {}) }, { params: set ? { set } : {} });
+  // `looked`: of a question with a picture for each place, the ids of the places whose picture was on the screen
+  sleeveAnswer: async (projectId, floor, id, value, set, shown, looked) => {
+    const response = await apiClient.put(`/api/projects/${projectId}/sleeve-drawings/${encodeURIComponent(floor)}/answer`, { id, value, ...(value != null && shown ? { shown } : {}), ...(value != null && looked ? { looked } : {}) }, { params: set ? { set } : {} });
     return response.data;
   },
   // THE RISERS NO DRAWING SHOWS (backend lib/plan_sleeve_added.py): the plan to put one on, { image, width, height, corner_pt, pt_per_dot, ppi, page_pt, rulers, shown }

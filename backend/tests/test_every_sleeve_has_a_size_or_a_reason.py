@@ -119,6 +119,33 @@ def test_the_next_storeys_size_is_to_confirm_and_only_of_a_pipe_that_goes_on_wit
     assert through(_five({260: '4"', 500: '6"'}), "S-1", s, "2")["inches"] == 6.0
 
 
+def _printed(*sizes, joints=(), service="sanitary", doubt=()):
+    """A riser S-1 through seven floors with these sizes: (from floor, to floor, inches)."""
+    floors = list("7654321")
+    ys = {f: 100.0 * (i + 1) for i, f in enumerate(floors)}
+    of = lambda zs: [{"from": a, "to": b, "inches": v, "text": f'{v:g}"', "y": (ys[a] + ys[b]) / 2} for a, b, v in zs]                    # noqa: E731
+    riser = {"tag": "S-1", "service": service, "at": [0, 0], "sizes": of(sizes), "doubt": [dict(z, why="it stands apart", at=[0, 0]) for z in of(doubt)], "passes": floors, "joints": list(joints), "lines": ys, "why": None}
+    return through({"sheet": "P-501", "why": None, "diagrams": [{"title": "X", "services": [service], "floors": floors, "risers": [riser]}]}, "S-1", service, "4")
+
+
+@pytest.mark.parametrize("sizes, more, words", [
+    ([("5", "6", 2.0), ("1", "2", 4.0)], {}, ('2"', '4"', "on the other side of the slab")),              # it grows somewhere between, and nothing says on which side of this slab
+    ([("5", "6", 0.75), ("1", "2", 2.0)], {"service": "cold water"}, ('3/4"', '2"', "on the other side of the slab")),
+    ([("2", "3", 3.0), ("6", "7", 2.0)], {}, ('3"', '2"', "on the other side of the slab")),
+    ([("5", "6", 2.0)], {"doubt": [("1", "2", 4.0)]}, ('2"', '4"', "on the other side of the slab")),
+    ([("5", "6", 2.0)], {"joints": [350.0]}, ('2"', "something joins the pipe between that print and the 4th floor")),
+    ([("2", "3", 2.0)], {"joints": [450.0]}, ('2"', "something joins the pipe between that print and the 4th floor"))])
+def test_no_size_is_carried_from_the_next_storey_against_a_sign(sizes, more, words):
+    got = _printed(*sizes, **more)
+    assert got["status"] == "to_confirm" and got["inches"] is None and all(w in got["why"] for w in words), got["why"]
+
+
+def test_a_size_is_carried_from_the_next_storey_where_nothing_speaks_against_it():
+    for sizes, more in (([("5", "6", 2.0)], {}), ([("5", "6", 2.0)], {"joints": [250.0, 550.0]}), ([("5", "6", 2.0), ("6", "7", 1.5)], {})):
+        got = _printed(*sizes, **more)
+        assert got["inches"] == 2.0 and got["unsure_kind"] == "next", got
+
+
 # ── a size in front of a fixture's mark ─────────────────────────────────────
 
 @pytest.mark.parametrize("text, mark, inches", [('3"AD-1', "AD-1", 3.0), ('4" C.F.R.D', "CFRD", 4.0), ('2 1/2" QX-7', "QX-7", 2.5), ('3" CW', None, None), ('3"', None, None), ("AD-1", None, None), ('33"AD-1', None, None)])
@@ -156,6 +183,27 @@ def test_the_mark_of_a_drain_is_the_nearest_and_one_that_sends_elsewhere_is_none
     assert got(D.word("AD-1", 110, 100), D.word("FD-2", 150, 100)) == [["AD-1"]]
     assert got(D.word("AD-1", 110, 100), D.word("FD-2", 70, 100)) == [["AD-1", "FD-2"]]
     assert got(D.word("UP", 110, 100), D.word("TO", 125, 100), D.word("AD-1", 140, 100)) == [["UP"]] and got(D.word("AD-1", 190, 100)) == []
+
+
+AD, FD = lambda x, y=100: D.word("AD-1", x, y), lambda x, y=100: D.word("FD-2", x, y)
+
+
+@pytest.mark.parametrize("words, drains, others, want", [
+    ([AD(110)], [(100, 100, 6), (160, 100, 6)], [], {100: (["AD-1"], [])}),                                               # nearer to the first: the second has none
+    ([AD(110), FD(210, 130)], [(100, 100, 6), (160, 100, 6)], [], {100: (["AD-1"], [])}),
+    ([AD(110), FD(170)], [(100, 100, 6), (160, 100, 6)], [], {100: (["AD-1"], []), 160: (["FD-2"], [])}),
+    ([AD(120)], [(100, 100, 6), (164, 100, 6)], [], {100: (["AD-1"], ["AD-1"]), 164: (["AD-1"], ["AD-1"])}),              # between the two
+    ([AD(110)], [(160, 100, 6)], [(100, 100, 6)], {}),                                                                    # the other drain prints its own size, and the mark is its mark all the same
+    ([AD(110), FD(70)], [(100, 100, 6)], [], {100: (["AD-1", "FD-2"], [])})])
+def test_each_mark_is_of_one_drain_and_each_drain_has_one_mark(words, drains, others, want):
+    page = SimpleNamespace(width=600.0, height=600.0, drawings=[], directed_word_boxes=words, letters=lambda: [], rotation=0)
+    got = DM.beside(page, drains, others)
+    assert {int(g["at"][0]): (g["marks"], g.get("shared") or []) for g in got} == want
+    r = _marked(("AD-1", 3.0, "2"), ("FD-2", 3.0, "2"))
+    for g in got:
+        z = DM.size_of(r, g["marks"], "2", g.get("shared") or ())
+        sure = len(g["marks"]) == 1 and not g.get("shared")
+        assert (z["status"] == "printed") == sure and (sure or z["maybe"] == 3.0 and all(m in z["why"] for m in g["marks"]) and ("another drain" in z["why"]) == bool(g.get("shared"))), z
 
 
 # ── a row of pipes that are not told apart ──────────────────────────────────

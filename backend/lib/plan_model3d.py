@@ -1474,6 +1474,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                             if (s.get("attrs") or {}).get("drawn_elsewhere") else {}),
                          "label": s.get("label") or kind, "ppf": ppf})
     # stacks ---------------------------------------------------------------
+    from lib.plan_drops_told import Told
+    drops = Told(f for r in riser_rows if r.get("record_type") == RECORD_RISERS for f in r.get("floors") or ())
     stood: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)          # {(sheet, level, tag): the upright pipes drawn from it}
     for s in stacks:
         if s.get("status") != "located":
@@ -1492,7 +1494,9 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
         if s.get("drawn_elsewhere"):
             refused.add("stack", _rid(s), _sheet_of(s), _level_of(s), str(s["drawn_elsewhere"]), "stack")
             continue
-        for lvl in _levels_of(s):
+        whole = s
+        for lvl in _levels_of(whole):
+            s = drops.row(whole, lvl)                        # a pipe marked DROP: as the sleeve drawing has it on this floor
             got = place(s, "stack", level=lvl)
             if not got:
                 continue
@@ -1521,6 +1525,8 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             if s.get("drop"):                                # it comes down from the ceiling and ends at the fixture (lib.plan_drops): the floor is not reached
                 foot = min(li["bottom"] + LINES.DROP_ENDS_FT, li["top"])
                 said["height_said"] = f"{s['drop']['why']}. How high the fixture takes it is not drawn: it is shown ending {LINES.DROP_ENDS_FT:g} ft over the floor."
+            elif s.get("drop_open") or s.get("drop_goes_on"):
+                said["height_said"] = f"{s.get('drop_open') or s['drop_goes_on']}. It is shown going on through the floor."
             elements.append({"row": s, "kind": "stack", "shapes": [("circle", fp["x"] - dx, fp["y"] - dy, float(fp["r"]))],
                              "z0": foot, "z1": li["top"], "level": level, "sheet": _sheet_of(s),
                              "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
