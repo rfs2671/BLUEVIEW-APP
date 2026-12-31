@@ -104,6 +104,55 @@ def test_each_plan_gives_its_holes_to_its_own_floor():
     assert "app can't yet tell" not in N.said(d["2"]) + N.said(d["3"])
 
 
+# ── the numbers of the sheets, and which plan is drawn over which ───────────
+
+def numbered(code, trade, groups, over):
+    """The plan sheets of a trade, one for each group of floors, as the plans they draw. `over`: the higher floor is drawn above the lower one."""
+    out = []
+    for i, g in enumerate(groups):
+        p = {"page_id": f"{code}{i}", "sheet_number": f"{code}-{101 + i}.00", "discipline": code}
+        title = lambda f: f"{WORD[str(f)]} FLOOR {trade}PLAN"                                          # noqa: E731
+        out += [dict(p, sheet_title=title(g[0]))] if len(g) == 1 else [
+            dict(p, page_id=f"{code}{i}~{f}", sheet_title=title(f), piece={"of": p["page_id"], "title": title(f), "floors": [str(f)], "box": [0, 0, 1, 1], "others": [], "note": None}) for f in (g[::-1] if over else g)]
+    return out
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_the_order_of_the_plans_on_one_sheet_is_no_sign_that_titles_changed_places(seed):
+    from lib import plan_stacks as ST
+    r = random.Random(seed)
+    n, over = r.randint(2, 8), seed % 2 == 0
+
+    def groups():
+        out, f = [], 1
+        while f <= n:
+            k = min(r.choice([1, 2, 2, 3]), n - f + 1)
+            out.append(list(range(f, f + k)))
+            f += k
+        return out
+    arch = numbered("A", "", groups() if r.random() < 0.4 else [[f] for f in range(1, n + 1)], r.random() < 0.5)
+    pipes = numbered("P", "PLUMBING ", groups(), over)
+    ducts = numbered("M", "MECHANICAL ", [[f] for f in range(1, n + 1)], False)
+    got = ST.pair_by_title_level(pipes + ducts, arch)
+    assert [w for _p, w in got["refused"]] == []
+    assert {(p["sheet_title"].split()[0], a["sheet_title"].split()[0]) for p, a, _o in got["pairs"]} == {(WORD[str(f)],) * 2 for f in range(1, n + 1)}
+
+
+def test_separate_sheets_whose_titles_changed_places_are_refused_as_before():
+    from lib import plan_stacks as ST
+    arch, ducts = (numbered(c, t, [[f] for f in range(1, 6)], False) for c, t in (("A", ""), ("M", "MECHANICAL ")))
+    for groups in ([[4, 5], [1, 2, 3]], [[5], [3, 4], [1, 2]]):
+        got = ST.pair_by_title_level(numbered("P", "PLUMBING ", groups, True) + ducts, arch)
+        assert got["refused"] and not [1 for p, _a, _o in got["pairs"] if p["sheet_number"] in ("P-101.00", f"P-{100 + len(groups)}.00")]
+
+
+def test_a_floor_a_sheet_of_several_draws_again_on_another_sheet_is_no_ones():
+    from lib import plan_stacks as ST
+    arch, ducts = (numbered(c, t, [[f] for f in range(1, 6)], False) for c, t in (("A", ""), ("M", "MECHANICAL ")))
+    got = ST.pair_by_title_level(numbered("P", "PLUMBING ", [[1], [2, 3], [3], [4], [5]], True) + ducts, arch)
+    assert sorted(p["sheet_title"].split()[0] for p, _w in got["refused"]) == ["3RD", "3RD"] and all("one title may be wrong" in w for _p, w in got["refused"])
+
+
 def test_a_job_keeps_the_sheets_themselves_for_the_3d():
     from lib import plan_sheet_split as SP
     pages, refs, rows = N.two_plans()

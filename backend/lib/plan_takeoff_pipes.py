@@ -169,7 +169,9 @@ def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dic
             ways = {w for p in ls for w in p["ways"]}
             at["ways"] |= ways
             if any(p.get("ends") for p in ls):              # it comes down to a fixture and ends there: no pipe through the slab (lib.plan_drops)
-                at["drops"] = True
+                at["drops"] = "called a drop on the plan" if set(r.get("drops_called") or ()) & {p["text"] for p in ls if p.get("ends")} else "ends at the fixture"
+            if any(p["text"] in (r.get("drops_open") or ()) for p in ls):
+                at["drops"] = "called a drop on the plan, to confirm"
             pipes[(tag, s)] |= {(f, str(sheet or ""), w, tuple(r.get("tag_at") or ())) for w in ways}
             for way, k in ((Z.UP, "up"), (Z.DOWN, "down")):
                 if way in ways:
@@ -938,7 +940,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
         level = level[:1].upper() + level[1:]
         sheets = ", ".join(r.plan_sheets + [s for s in r.diagram_sheets if s not in r.plan_sheets])
         seen = "; ".join(x for x in (
-            "plans: " + ", ".join(f"{label_of(f)} {'/'.join([*sorted(v['ways']), *(['ends at the fixture'] if v.get('drops') else [])]) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
+            "plans: " + ", ".join(f"{label_of(f)} {'/'.join([*sorted(v['ways']), *([v['drops']] if v.get('drops') else [])]) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
             "also on " + _apart_said(got, r.apart) if r.apart else "",
             "; ".join(f"riser diagram {d['sheet']} goes through " + (", ".join(label_of(f) for f in reversed(d["passes"])) or "no floor") for d in r.diagram)) if x)
         item = f"Riser {r.tag}"

@@ -1,13 +1,18 @@
 """A PIPE THAT DROPS TO ITS FIXTURE AND ENDS THERE: one answer for the sleeves, the takeoff, the clash check and the 3D view.
 
 HW DROP or CW DROP beside a riser: the pipe runs in the ceiling of that floor and drops inside the wall to the fixture. It ends there and needs no hole in the
-slab. DN is a pipe that goes on through the slab. Some notes say DROP of a pipe that does go on; then another drawing shows it:
-  - the plan of the floor below, where the same riser (by its tag, or at the same place) has a pipe of that service going UP;
-  - a riser diagram, where the pipe of that tag and service is drawn through the line of this floor.
+slab. DN is a pipe that goes on through the slab. Some notes say DROP of a pipe that does go on. So a drop is one of four things:
+  "through"   another drawing shows it going on: the plan of the floor below has a pipe of that service going UP at the same riser (by its tag, or its place), or a
+              riser diagram takes it through the line of this floor. It has its hole, and the engineer is told of the label;
+  "ends"      a riser diagram ends it on this floor, or the plan of the floor below was read whole and draws nothing of it there (water only). No hole;
+  "called"    a plain water drop, and no riser diagram was found that shows its end. No hole, and it stands in the list to be checked;
+  "open"      everything else: its hole stays as it was and is marked to confirm. A note that says any more than a plain drop (`plain`: only words that are
+              known), a gas drop no diagram ends, a riser whose diagram is there and could not be read, and every drop of a reading that was made before the
+              riser diagrams were kept with it.
 Only water and gas come to a fixture from above. The DROP of a drain runs from the fixture down, through the slab, and is left as it was.
 
-    settle(S)  -> the rows of the set take the answer with them: "drops_end" (the lines that end here: lib.plan_sleeve_sizes reads no way in them) and "drops_on"
-                  (the lines whose pipe goes on, and what shows it). Returns every drop, with what was looked at.
+    settle(S)  -> the rows of the set take the answer with them: "drops_end" (the lines without a hole: lib.plan_sleeve_sizes reads no way in them), "drops_said"
+                  ({line: the words for it}) and "drops_open" ({line: why its hole is to be confirmed}). Returns every drop, with what was looked at.
 
 Pure: a set of rows in, plain data out."""
 from __future__ import annotations
@@ -15,15 +20,33 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_sleeve_sizes as Z
+from lib.plan_sleeve_tails import FIXTURES, tail
 
 #: what comes to its fixtures from the ceiling
 SUPPLY = ("cold water", "hot water", "hot water return", "gas")
 _DROP = re.compile(r"\bDROPS?\b")
-#: words behind which a drop is said to go on
-_ON = re.compile(r"\b(?:DN|DOWN|UP|BELOW|ABOVE|RISE)\b")
+GAS = "gas"
+#: what a drop without a hole is called
+NO_HOLE = ("ends", "called")
+#: the plan of the ground under the lowest slab, as lib.plan_stacks names it
+BELOW_SLAB = "BELOW_SLAB"
+#: every word a plain drop is made of: its size, what it carries, DROP, a fixture it goes to, a count, TYP.
+_SIZE = r"(?:(?:\d{1,2}\s*[-\s]\s*)?\d{1,2}/\d{1,2}|\d{1,2})\s*(?:\"|''|IN\b\.?|INCH(?:ES)?\b)\s*[\u00d8\u00f8\u03a6]?"
+_CARRIES = r"(?:" + "|".join(sorted((r"\.?\s?".join(w) for w in Z._SERVICE), key=len, reverse=True)) + r")\b\.?"
+_AND = r"\s*(?:&|/|\+|,|\bAND\b)\s*"
+_FIXTURE = (r"(?:THE\s+)?(?:KITCHEN SINKS?|WATER CLOSETS?|WASHING MACHINES?|CLOTHES WASHERS?|HOSE BIBB?S?|ICE MAKERS?|(?:MOP|SERVICE|SLOP|UTILITY|LAUNDRY|BAR|HAND) SINKS?|BATH TUBS?|"
+            + "|".join(sorted((r"\.?".join(w) + r"\.?" if len(w) < 4 else w for w in FIXTURES - {"BATH", "LAUNDRY", "CLOSET", "MOP", "SLOP", "FIX"}), key=len, reverse=True)) + r")(?![A-Z])\.?")
+_COUNT = r"\(\d{1,2}\)"
+_TYP = r"\(?\s*TYP(?:ICAL|\b)\.?(?:\s*(?:(?:OF|FOR)\s*)?\(?\d{1,2}\)?)?\s*\)?"
+_PIPES = rf"(?:{_SIZE}\s*)?{_CARRIES}(?:{_AND}(?:{_SIZE}\s*)?{_CARRIES})*"
+_PLAIN = re.compile(rf"[-\u2013\s]*(?:{_COUNT}\s*)?(?:(?:{_PIPES}|{_SIZE})\s*)?(?:{_SIZE}\s*)?DROPS?\b\.?(?:\s*(?:(?:DN|DOWN)\.?\s+)?TO\s+{_FIXTURE}(?:{_AND}{_FIXTURE})*)?(?:\s*{_COUNT})?(?:\s*{_TYP})?[\s.]*")
+#: a line of the note for another pipe, or for a size alone
+_ONE_WAY = r"(?:UP|DN|DOWN|RISE|VTR|(?:FROM|TO)\s+(?:ABOVE|BELOW)|THRU\s+ROOF)\b\.?"
+_OTHER = re.compile(rf"[-\u2013\s]*(?:{_COUNT}\s*)?{_PIPES}\s*(?:RISERS?\b|STACKS?\b)?\s*(?:{_ONE_WAY}(?:(?:{_AND}|\s+){_ONE_WAY})*)?(?:\s*{_TYP})?[\s.]*")
+_BESIDE = re.compile(rf"[-\u2013\s]*(?:{_SIZE}|{_TYP})[\s.]*")
 #: "CW & HW DROP": two pipes on one line, that go the same way
 _TWO = re.compile(r"^\s*([A-Z]{1,5})\s*(?:&|/|\+|\bAND\b)\s*([A-Z]{1,5})\s+((?:UP|DN|DOWN|RISE|DROP)\b.*)$")
 #: "(2) HW DROP": so many of one pipe
@@ -56,18 +79,52 @@ def _one_each(ls: Sequence[str]) -> List[str]:
 
 
 def lines_of(row: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """[(the line as it is known again, the service)]: the lines of a note that say DROP of a water or gas pipe, and nothing of where it goes on to."""
+    """[(the line as it is known again, the service)]: the lines of a note that say DROP of a water or gas pipe, whatever else they say."""
     out = []
     for p in Z.note_lines({k: v for k, v in row.items() if k != "drops_end"}):
         sv = p["service"] or row.get("tag_system")
-        if sv in SUPPLY and tuple(p["ways"]) == (Z.DOWN,) and _DROP.search(p["text"]) and not _ON.search(p["text"]):
+        if sv in SUPPLY and Z.DOWN in p["ways"] and _DROP.search(p["text"]):
             out.append((p["text"], sv))
     return list(dict.fromkeys(out))
+
+
+def note_of(row: Dict[str, Any]) -> List[str]:
+    """Every line printed beside the tag, read or not."""
+    sides = [str(x) for _s, ls in sorted((row.get("note_strokes") or {}).items()) for x in ls or ()]
+    return [t for t in [*sides, *map(str, row.get("note_printed") or row.get("note_lines") or ())] if t.strip()]
+
+
+def plain(row: Dict[str, Any]) -> bool:
+    """Whether the note says nothing but a drop: every one of its lines is a plain drop, or the line of another pipe, in known words only. A line of a second
+    pipe of the same service stands for a pipe of its own only where a circle is drawn for each."""
+    ls = [Z._plain(t) for t in note_of(row)]
+    drops = [t for t in ls if _PLAIN.fullmatch(t)]
+    others = [t for t in ls if t not in drops and _OTHER.fullmatch(t)]
+    if not drops or any(t not in drops and t not in others and not _BESIDE.fullmatch(t) for t in ls):
+        return False
+    of = lambda ts: {p["service"] for t in ts for p in [Z.parse_line(t) or Z.group_line(t)] if p}                      # noqa: E731
+    ocr = re.findall(r"[A-Z]{2,}", " ".join(str(v) for v in (row.get("note_ocr") or {}).values() if v).upper())
+    known = set(re.findall(r"[A-Z]{2,}", " ".join(ls)))
+    if any(w in _GOES_ON and w not in known for w in ocr):                       # the letters' other reading has a word of a pipe that goes on
+        return False
+    return not of(drops) & of(others) or int(row.get("row_size") or 1) >= len(drops) + len(others)
+
+
+_GOES_ON = frozenset("DN DOWN BELOW THRU THROUGH CONT CONTINUE CONTINUED CONTINUES CELLAR BASEMENT SLAB SEE FLOOR FLR FL".split())
 
 
 def _up(row: Dict[str, Any], service: str) -> Optional[str]:
     """The line of a note that sends a pipe of this service up."""
     return next((p["text"] for p in Z.note_lines(row) if Z.UP in p["ways"] and (p["service"] or row.get("tag_system")) == service), None)
+
+
+def together(said: Sequence[str]) -> List[str]:
+    """What is said of more drops of one note, once where it is the same for them: "CW DROP and HW DROP on P-1: called a drop ..."."""
+    by: Dict[str, List[str]] = defaultdict(list)
+    for t in dict.fromkeys(said):
+        line, _on, rest = t.partition(" on ")
+        by[rest].append(line)
+    return [f"{_and(ls)} on {rest}" for rest, ls in by.items()]
 
 
 class Diagrams:
@@ -76,11 +133,14 @@ class Diagrams:
     def __init__(self, readings: Optional[Sequence[dict]]):
         self.by: Dict[Tuple[str, str], List[Tuple[str, dict]]] = defaultdict(list)
         self.bare: List[Tuple[str, List[str], List[str]]] = []
+        self.unread: Dict[str, List[Tuple[str, List[str], List[str]]]] = defaultdict(list)            # a diagram prints the riser's number, and its pipe there was not read
         for r in readings or ():
             for d in r.get("diagrams") or ():
                 for q in d.get("risers") or ():
                     if q.get("service"):
                         self.by[(str(q["tag"]), q["service"])].append((str(r.get("sheet")), q))
+                    else:
+                        self.unread[str(q["tag"])].append((str(r.get("sheet")), list(d.get("services") or ()), list(d.get("floors") or ())))
                 if not d.get("risers"):
                     self.bare.append((str(r.get("sheet")), list(d.get("services") or ()), list(d.get("floors") or ())))
 
@@ -96,6 +156,18 @@ class Diagrams:
 
     def passes(self, tag: Optional[str], service: str, floor: str) -> List[str]:
         return [] if self.stops(tag, service, floor) else sorted({s for s, q in self.by.get((str(tag), service), ()) if floor in (q.get("passes") or ())})
+
+    def none_for(self, tags: Sequence[str], service: str, floor: str) -> str:
+        """Why no diagram answers for a pipe: none was found for it, or the one that draws it does not show its end here."""
+        drawn = sorted({s for t in tags for s, _q in self.by.get((str(t), service), ())})
+        bare = self.without_numbers(service, floor)
+        if drawn:
+            return f"riser diagram {_and(drawn)} does not show where it ends"
+        return "no riser diagram was found for it" + (f" ({_and(bare)} print{'' if len(bare) > 1 else 's'} no riser numbers)" if bare else "")
+
+    def not_read(self, tags: Sequence[str], service: str, floor: str) -> List[str]:
+        """The diagrams of this service that print the riser's number, and whose pipe there the app could not read."""
+        return sorted({s for t in tags for s, sv, fl in self.unread.get(str(t), ()) if service in sv and floor in fl})
 
     def without_numbers(self, service: str, floor: str) -> List[str]:
         return sorted({s for s, sv, fl in self.bare if service in sv and floor in fl})
@@ -127,9 +199,71 @@ def _below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_i
     return min(found, key=lambda f: f["by"] != "tag", default=None)
 
 
+def _nothing_below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_in: float, tag_of) -> Optional[str]:
+    """The sheets of the floor below, when they were read whole, draw the pipes of water, and draw nothing at this riser or at its place that could be this pipe."""
+    low = S.below(floor)
+    sheets = S.sheets.get(low) if low and low != BELOW_SLAB else None
+    if not sheets or not mates or any(sh["why_not"] or pid not in S.looked.get(low, ()) for pid, sh in sheets.items()):
+        return None
+    alike = {service} | ({"hot water", "hot water return"} if service.startswith("hot water") else set())
+    may_be = lambda sv, group: not alike.isdisjoint(group or ()) or not group and (sv is None or sv in alike)          # noqa: E731
+    marks = S.marks.get(low, ())
+    if not any(m.service in SUPPLY[:3] or set(m.group or ()) & set(SUPPLY[:3]) for m in marks):
+        return None
+
+    def near(page, at):
+        for m in mates:
+            ppi, sh = S.scales.get(str(m.page)), S.shift(m.page, page) if page else None
+            if not ppi or not sh or not at:
+                return None
+            if math.dist(m.at, (at[0] - sh["dx"], at[1] - sh["dy"])) <= (reach_in + sh["err_in"]) * ppi:
+                return True
+        return False
+    for q in marks:
+        if may_be(q.service, q.group) and (tags & set(tag_of(q)) or near(q.page, q.at) is not False):
+            return None
+    for x in S.loose.get(low, ()):
+        r = x["row"]
+        if may_be(x.get("service") or r.get("tag_system"), r.get("group_systems")) and (not r.get("tag_id") or r["tag_id"] in tags) \
+                and not (x.get("at_arch") and near(_arch_page(r), x["at_arch"]) is False):
+            return None
+    return _and(sorted({str(sh["sheet"]) for sh in sheets.values()}))
+
+
+def _arch_page(row: Dict[str, Any]) -> Optional[str]:
+    v = row.get("arch_page_id") or (row.get("a_sheet") or {}).get("page_id")
+    return str(v) if v else None
+
+
+def _judged(x: Dict[str, Any], row: Dict[str, Any], D: "Diagrams", kept: bool, below: Callable[[], Optional[str]]) -> Dict[str, Any]:
+    """{"state", "said"}: the one rule (see the head of this file). `kept`: whether the reading opened the riser diagrams. `below()`: _nothing_below."""
+    sheet, line = x["sheet"], x["line"]
+    if x["shown"]["plan"] or x["shown"]["diagrams"]:
+        return {"state": "through", "said": None}
+    if not x["plain"]:
+        return {"state": "open", "said": f"the note on {sheet} says \"{' / '.join(note_of(row)[:6])}\": more than a plain drop to a fixture, so whether the pipe ends on this floor or goes on through the slab is not certain"}
+    if x["stops"]:
+        return {"state": "ends", "said": f"{line} on {sheet}: ends at the fixture, so no hole; riser diagram {_and(x['stops'])} ends it on this floor"}
+    if not kept and (tail(line) or ("",))[0] == "fixture":                        # such a note named its fixture before there was a rule for drops: as it was
+        return {"state": "as_before", "said": None}
+    if not kept:
+        return {"state": "open", "said": f"{line} on {sheet}: called a drop on the plan, and the riser diagrams were not kept with this reading: whether it ends at the fixture is not known"}
+    unread = D.not_read(x["tags"], x["service"], x["floor"])
+    if unread:                                                                    # the diagram decides, and it is there: nothing is taken away before it was read
+        return {"state": "open", "said": f"{line} on {sheet}: called a drop on the plan. Riser diagram {_and(unread)} shows this riser, and the app could not read its pipe there: look at it, whether the pipe ends on this floor or goes on"}
+    none = D.none_for(x["tags"], x["service"], x["floor"])
+    if x["service"] == GAS:
+        return {"state": "open", "said": f"{line} on {sheet}: a gas pipe called a drop on the plan; {none}, so whether it ends on this floor is not known"}
+    low = below()
+    if low:
+        return {"state": "ends", "said": f"{line} on {sheet}: ends at the fixture, so no hole; {low}, the floor below, draws no {x['service']} pipe there"}
+    return {"state": "called", "said": f"{line} on {sheet}: called a drop on the plan; {none}, so check"}
+
+
 def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: float = 6.0) -> List[Dict[str, Any]]:
-    """Every DROP of the set S (lib.plan_sleeve_places._Set): [{"floor", "sheet", "page", "note_at", "tags", "service", "line", "ends", "shown", "stops", "no_numbers"}].
-    `readings`: lib.plan_riser_sizes.read of the riser sheets. `tag_of(mark)`: the numbers a riser is known by."""
+    """Every DROP of the set S (lib.plan_sleeve_places._Set): [{"floor", "sheet", "page", "note_at", "tags", "service", "line", "plain", "state", "said", "shown",
+    "stops", "no_numbers"}]. `readings`: lib.plan_riser_sizes.read of the riser sheets, None when the reading did not keep them. `tag_of(mark)`: the numbers a riser
+    is known by."""
     D = Diagrams(readings)
     tag_of = tag_of or (lambda m: list(m.tags or ()) or ([m.read_tag] if getattr(m, "read_tag", None) else []))
     out: List[Dict[str, Any]] = []
@@ -138,19 +272,22 @@ def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: 
     def of_row(floor, r, mates, tags):
         k = (floor, str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or r.get("stack_at") or ()), tuple(sorted(tags)))
         if k not in done:
-            ends, on = [], {}
+            ends, said_, called, open_ = [], {}, [], {}
             for line, sv in lines_of(r):
                 low = _below(S, floor, mates, tags, sv, reach_in, tag_of)
                 through = sorted({s for t in tags for s in D.passes(t, sv, floor)})
                 x = {"floor": floor, "sheet": r.get("plumbing_sheet"), "page": str(r.get("plumbing_page_id")), "note_at": list(r.get("tag_at") or ()), "tags": sorted(tags), "service": sv, "line": line,
-                     "ends": not low and not through, "shown": {"plan": low, "diagrams": through}, "stops": sorted({s for t in tags for s, _h in D.stops(t, sv, floor)}),
+                     "plain": plain(r), "shown": {"plan": low, "diagrams": through}, "stops": sorted({s for t in tags for s, _h in D.stops(t, sv, floor)}),
                      "no_numbers": D.without_numbers(sv, floor), "at": [list(m.at) for m in mates if m.at]}
+                x.update(_judged(x, r, D, readings is not None, lambda: _nothing_below(S, floor, mates, tags, sv, reach_in, tag_of)))
                 out.append(x)
-                if x["ends"]:
+                if x["state"] in NO_HOLE:
                     ends.append(line)
-                else:
-                    on[line] = x
-            done[k] = {**({"drops_end": ends} if ends else {}), **({"drops_on": on} if on else {})}
+                    said_[line] = x["said"]
+                    called += [line] if x["state"] == "called" else []
+                elif x["state"] == "open":
+                    open_[line] = x["said"]
+            done[k] = {**({"drops_end": ends, "drops_said": said_, "drops_called": called} if ends else {}), **({"drops_open": open_} if open_ else {})}
         return done[k]
 
     for floor, ms in S.marks.items():
@@ -163,7 +300,6 @@ def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: 
                 continue
             m.rows = [dict(r, **of_row(floor, r, rows[(str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ()))] if r.get("tag_at") else [m], set(tag_of(m)))) for r in m.rows]
             if any(r.get("drops_end") for r in m.rows):
-                m.drop_stops = sorted({s for x in out if x["ends"] and x["floor"] == floor and x["sheet"] == m.sheet and set(x["tags"]) == set(tag_of(m)) for s in x["stops"]})
                 ways = [Z.ways_of(r, m.service) for r in m.rows]
                 m.ways = next((w for w in ways if w), None)
                 if m.group:
@@ -176,48 +312,68 @@ def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: 
     return out
 
 
+def floors_of(row: Dict[str, Any]) -> List[str]:
+    """The floors a stored row of the pipe step is of, as the floors are named everywhere: "2", "cellar", "below_slab". The row itself has no level but the ground's: it
+    says the floors of a typical plan it is for, and else its architect's plan is titled for its floor."""
+    from lib import plan_sleeve_titles as N
+    if row.get("level"):
+        return [BELOW_SLAB] if row["level"] == BELOW_SLAB else [re.sub(r"^FLOOR_", "", str(row["level"])).lower()]
+    of = row.get("floors") or row.get("typical_floors")
+    return [re.sub(r"^FLOOR_", "", str(f)).lower() for f in of] if of else list(N.floor_keys((row.get("a_sheet") or {}).get("sheet_title")))
+
+
 def _pure(row: Dict[str, Any]) -> List[Tuple[str, str]]:
     """The drop a placed circle is by itself: a pipe of its own, whose whole note is one DROP."""
+    one = row.get("record_type") == "stack" and row.get("footprint_arch") and row.get("tag_id")
+    return lines_of(row) if one and only_drop(row) and plain(row) else []
+
+
+def only_drop(row: Dict[str, Any]) -> Optional[str]:
+    """The DROP line of a circle that stands alone, when no other line of its note says a way: a note of more pipes does not tell which of them the circle is."""
     ls = Z.note_lines({k: v for k, v in row.items() if k != "drops_end"})
     got = lines_of(row)
-    one = row.get("record_type") == "stack" and row.get("footprint_arch") and row.get("tag_id") and int(row.get("row_size") or 1) == 1
-    return got if one and len(got) == 1 and all(p["text"] == got[0][0] or not p["ways"] for p in ls) else []
+    return got[0][0] if len(got) == 1 and int(row.get("row_size") or 1) == 1 and all(p["text"] == got[0][0] or not p["ways"] for p in ls) else None
 
 
 def stamp(rows: Sequence[Dict[str, Any]], risers: Any = None) -> List[Dict[str, Any]]:
     """The rows of the pipe step, with "drop" on a circle that is SHOWN to end at its fixture: {"line", "service", "why"}. The clash check and the 3D view go by it:
-    such a pipe runs from the ceiling of its floor to the fixture, and through no slab. Nothing is stamped for want of proof: the plan of the floor below was read
-    and has the riser there without a pipe of this service going up, or a riser diagram ends it here; and no diagram takes it through.
+    such a pipe runs from the ceiling of its floor to the fixture, and through no slab. Shown on every floor the row is for: a riser diagram ends it there, or (water)
+    the plan of the floor below has this riser, with a note that was read whole and names no pipe of this service. No diagram takes it through or shows it without being read, no plan sends it up.
     `risers()`: lib.plan_riser_sizes.read of the riser sheets, asked for only when a drop is there."""
     from lib import plan_floor_order as FO
     todo = [(i, r, d[0]) for i, r in enumerate(rows) for d in [_pure(r)] if d]
     if not todo:
         return list(rows)
     D = Diagrams(risers() if callable(risers) else risers)
-    stacks = [r for r in rows if r.get("record_type") == "stack" and r.get("tag_id")]
-    key = lambda r: str(r.get("level") or "").replace("FLOOR_", "").lower()                         # noqa: E731
+    stacks = [(r, floors_of(r)) for r in rows if r.get("record_type") == "stack" and r.get("tag_id")]
     out = list(rows)
     for i, r, (line, sv) in todo:
-        f, tr = key(r), r.get("track")
-        order = FO.ordered([k for k in {key(q) for q in stacks if q.get("track") == tr} if k and k != "below_slab"])
-        n = order.index(f) if f in order else 0
-        low = order[n - 1] if n and all(FO.placed(k) for k in order) and not (f.isdigit() and order[n - 1].isdigit() and int(f) - int(order[n - 1]) != 1) else None
-        under = [q for q in stacks if low and q.get("track") == tr and key(q) == low and q["tag_id"] == r["tag_id"]]
-        if D.passes(r["tag_id"], sv, f) or any(_up(q, sv) for q in under):
-            continue
-        ends = [s for s, _h in D.stops(r["tag_id"], sv, f)]
-        read = bool(under) and all(Z.note_lines(q) for q in under)
-        if ends or read:
-            by = [f"{under[0].get('plumbing_sheet')}, the floor below, has no {sv} going up at this riser"] if read else []
-            by += [f"{_and(sorted(set(ends)))} ends it on this floor"] if ends else []
-            out[i] = dict(r, drop={"line": line, "service": sv, "why": f"{r.get('plumbing_sheet')} says \"{line}\", and {' and '.join(by)}: it comes down from the ceiling and ends at the fixture"})
+        tr, own, by = r.get("track"), floors_of(r), []
+        order = FO.ordered([k for k in {f for q, fs in stacks if q.get("track") == tr for f in fs} if k != BELOW_SLAB])
+        for f in own:
+            n = order.index(f) if f in order else 0
+            low = order[n - 1] if n and all(FO.placed(k) for k in order) and not (f.isdigit() and order[n - 1].isdigit() and int(f) - int(order[n - 1]) != 1) else None
+            under = [q for q, fs in stacks if low and q.get("track") == tr and low in fs and q["tag_id"] == r["tag_id"]]
+            ends = sorted({s for s, _h in D.stops(r["tag_id"], sv, f)})
+            if D.passes(r["tag_id"], sv, f) or any(_up(q, sv) for q in under):
+                break
+            if ends:
+                by.append(f"riser diagram {_and(ends)} ends it on this floor")
+            elif sv != GAS and under and not D.not_read([r["tag_id"]], sv, f) and not any(_may_name(q, sv) for q in under):
+                by.append(f"{under[0].get('plumbing_sheet')}, the floor below, has no {sv} pipe at this riser")
+            else:
+                break
+        if own and len(by) == len(own):
+            out[i] = dict(r, drop={"line": line, "service": sv, "why": f"{r.get('plumbing_sheet')} says \"{line}\", and {' and '.join(dict.fromkeys(by))}: it comes down from the ceiling and ends at the fixture"})
     return out
 
 
-def said(x: Dict[str, Any]) -> str:
-    """Why a drop has no hole."""
-    more = f"; {' and '.join(x['stops'])} ends it on this floor too" if x["stops"] else ""
-    return f"{x['line']} on {x['sheet']}: ends at the fixture, so no hole" + more
+def _may_name(row: Dict[str, Any], service: str) -> bool:
+    """Whether the note of a riser names a pipe of this service, or was not read whole."""
+    ls = [Z._plain(t) for t in note_of(row)]
+    ps = [Z.parse_line(t) or Z.group_line(t) for t in ls if not _BESIDE.fullmatch(t)]
+    alike = {service} | ({"hot water", "hot water return"} if service.startswith("hot water") else set())
+    return not ps or any(p is None or not p["service"] or alike & {p["service"], *(p.get("also") or ())} for p in ps) or any(not _OTHER.fullmatch(t) and not _PLAIN.fullmatch(t) for t in ls if not _BESIDE.fullmatch(t))
 
 
 def mislabeled(x: Dict[str, Any]) -> str:
@@ -283,7 +439,7 @@ def for_the_engineer(drops: Sequence[dict], D: "Diagrams", sleeves: Sequence[dic
             text += f". At {_and(half)} the diagram ends one of the pipes side by side here and takes the other on: which one is the {sv} could not be read"
         out.append({"ids": [s["id"] for s in ss], "kind": "diagram", "text": text})
     for x in drops:
-        if x["ends"] or x["floor"] != floor:
+        if x["state"] != "through" or not x["plain"] or x["floor"] != floor:
             continue
         near = [s for s in sleeves if s["source"]["sheet"] == x["sheet"] and (set(str(s.get("tag") or "").split("/")) & set(x["tags"]) or any(math.dist(s["at_pt"], p) <= 0.5 for p in x["at"]))]
         mine = [s for s in near if s["service"] == x["service"]] or [s for s in near if x["service"] in str(s["service"])]
@@ -292,4 +448,4 @@ def for_the_engineer(drops: Sequence[dict], D: "Diagrams", sleeves: Sequence[dic
     return out
 
 
-__all__ = ["settle", "stamp", "Diagrams", "ended", "ended_words", "for_the_engineer", "apart", "lines_of", "said", "mislabeled", "SUPPLY"]
+__all__ = ["settle", "stamp", "Diagrams", "ended", "ended_words", "for_the_engineer", "apart", "lines_of", "plain", "note_of", "floors_of", "mislabeled", "SUPPLY", "NO_HOLE"]

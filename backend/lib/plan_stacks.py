@@ -2322,7 +2322,7 @@ def pair_by_title_level(others: Iterable[dict], arch: Iterable[dict], *,
     series: Dict[str, Dict[str, Any]] = {}
     every = [r for _key, rows in sorted(cand.items()) for r in rows]
     crossed = {(id(p), id(a)): w for (p, a, _l), w in zip(every, K.crossed_pairs(
-        [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs) for p, a, lvs in every]))}
+        [(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs, (p.get("piece") or {}).get("of")) for p, a, lvs in every]))}
     for key, rows in sorted(cand.items()):
         offs, counted = K.series_offsets([(p["sheet_number"], p.get("sheet_title"), a["sheet_number"], a.get("sheet_title"), lvs[0])
                                           for p, a, lvs in rows], saved, own)
