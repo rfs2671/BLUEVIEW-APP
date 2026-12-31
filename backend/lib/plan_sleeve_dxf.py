@@ -19,6 +19,7 @@ from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
 from lib import plan_sleeve_spread as SP
+from lib import plan_sleeve_under as U
 
 DRAFT = H.DRAFT
 #: AutoCAD's colour numbers, as near the sheet's as they come
@@ -62,6 +63,13 @@ class _File:
 
     def line(self, layer: str, a, b, colour: Optional[int] = None):
         self.put((0, "LINE"), (8, layer), *(((62, colour),) if colour else ()), (10, float(a[0])), (20, float(a[1])), (30, 0.0), (11, float(b[0])), (21, float(b[1])), (31, 0.0))
+
+    def path(self, layer: str, pts: Sequence[Sequence[float]]):
+        """A run of lines of the background, to a hundredth of an inch."""
+        q = [(round(x, 2), round(y, 2)) for x, y in pts]
+        for a, b in zip(q, q[1:]):
+            if a != b:
+                self.out.append(f"  0\r\nLINE\r\n  8\r\n{layer}\r\n 10\r\n{a[0]:.2f}\r\n 20\r\n{a[1]:.2f}\r\n 30\r\n0.0\r\n 11\r\n{b[0]:.2f}\r\n 21\r\n{b[1]:.2f}\r\n 31\r\n0.0\r\n")
 
     def circle(self, layer: str, c, r: float, colour: Optional[int] = None, line: Optional[str] = None):
         self.put((0, "CIRCLE"), (8, layer), *(((6, line),) if line else ()), *(((62, colour),) if colour else ()), (10, float(c[0])), (20, float(c[1])), (30, 0.0), (40, float(r)))
@@ -120,13 +128,17 @@ def _zero(plan) -> Tuple[Tuple[float, float], str]:
 SUGGESTED = "-SUGGESTED-NOT-ON-PLANS"
 
 
-def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
-    """One floor. A floor without a plan gives a file that says so."""
+#: the architect's own plan under a floor whose walls were not read: a layer that can be turned off and is not to be measured
+ORIENT = "ARCHITECT-PLAN-ORIENTATION-ONLY"
+
+
+def dxf(doc: dict, meta: Optional[dict] = None, under: Optional[Dict[str, bytes]] = None) -> bytes:
+    """One floor. A floor without a plan gives a file that says so. `under`: the kept lines that may lie under it (plan_sleeve_store.under_ids)."""
     f = _File()
     f.layer("DRAFT-NOTE", RED)
     meta = meta or {}
     head = [f"{DRAFT}. Do not build from this drawing.", *([f"{H.sketch_words(doc)}."] if H.sketch_words(doc) else []), *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
-    made = H.plan_alone(doc)
+    made = H.plan_alone(doc, under)
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"
         from lib.plan_sleeve_pdf import wrap
@@ -143,6 +155,11 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
 
     def on(p):
         return at(plan.at(p))
+    if plan.arch_words:
+        x0, y0, x1, y1 = plan.on
+        for r in U.inside([r + np.array([plan.dx, plan.dy]) for r in plan.arch or ()], (x0 - 34, y0 - 34, x1 + 34, y1 + 34)):
+            f.path(f.layer(ORIENT, 9), [at(p) for p in r.tolist()])
+        head.append(plan.arch_words + (" It is a scan, so it is in the PDF alone." if plan.arch_picture else " They are in the PDF alone." if plan.rooms and not plan.arch else ""))
     for m in doc["frame_members"]:
         name = f.layer("STRUCTURE-" + ("UNDER-THIS-SLAB-" if m.get("under") else "") + str(m["kind"]).upper().replace("_", "-"), 8, "DASHED" if "beam" in m["kind"] or m.get("under") else "CONTINUOUS")
         f.ring(name, [on(p) for p in m["polygon_pt"]])

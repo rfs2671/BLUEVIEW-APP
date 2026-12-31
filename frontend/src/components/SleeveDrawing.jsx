@@ -10,10 +10,12 @@ import useProblemAnswers from '../hooks/useProblemAnswers';
 import useAnswersInTurn, { usePictureRoom } from '../hooks/useAnswersInTurn';
 import { isAnswered, normalizeSaid, saidLine, toldTogether } from '../utils/problemAnswers';
 import { planToolsAPI } from '../utils/api';
+import { keepLast, lastKey, readLast } from '../utils/lastKnown';
+import { everyPlan, lookedPlan, lookedWords, nextToLook, withLooked } from '../utils/lookedAt';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, DROPS_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, dropLine, dropPages, dropsThrough, ductLine, ductTables, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, spreadBox, stillAsked,
+  DRAFT_LINE, DROPS_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, dropLine, dropsThrough, ductLine, ductTables, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, leftOpen, lookedChoices, noFloorSheets, outletLine, ownSheets, pageWords, pagesToLook, questionPages, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, shownOnPlan, spreadBox, stillAsked,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -23,39 +25,52 @@ import {
 const FEW = 6;
 const EMPTY = { state: 'loading', uri: '', width: 0, height: 0, pages: 1, title: '' };
 
-// `opened`: goes up when a button elsewhere on the page opens this one.
-function Fold({ title, children, start = false, opened = 0 }) {
+// `opened`: goes up when a button elsewhere on the page opens this one. `onShow(node)`: brings what is inside to the top of the screen when it opens.
+function Fold({ title, children, start = false, opened = 0, onShow }) {
   const { colors } = useTheme();
   const wash = useWash();
   const [open, setOpen] = useState(start);
   useEffect(() => { if (opened) setOpen(true); }, [opened]);
+  const body = useRef(null);
+  useEffect(() => {
+    if (!open || !onShow) return undefined;
+    const t = setTimeout(() => { if (body.current) onShow(body.current); }, 80);
+    return () => clearTimeout(t);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <View style={[styles.fold, { backgroundColor: wash }]}>
       <Pressable onPress={() => setOpen((o) => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.foldHead}>
         <Text style={[styles.label, styles.grow, { color: colors.text.primary }]}>{title}</Text>
         {open ? <ChevronUp size={22} color={colors.text.secondary} /> : <ChevronDown size={22} color={colors.text.secondary} />}
       </Pressable>
-      {open ? <View style={styles.foldBody}>{children}</View> : null}
+      {open ? <View ref={body} style={styles.foldBody}>{children}</View> : null}
     </View>
   );
 }
 
 // One picture of the floor. The sharp one is fetched only when somebody opens it.
-function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, onPages, maxHeight, line, small }) {
+function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, onPages, maxHeight, line, small, next, onShown }) {
   const { colors } = useTheme();
-  const [img, setImg] = useState(EMPTY);
+  const [img, setImg] = useState(small ? { ...EMPTY, width: 270, height: 200 } : EMPTY);       // the room of a question's picture is kept while it comes: the page does not jump
   const [sharp, setSharp] = useState('');
   const [tries, setTries] = useState(0);
   const live = useRef(0);
+  const ahead = useRef({});
   useEffect(() => {
     const mine = (live.current += 1);
-    setImg(EMPTY);
+    setImg((o) => ({ ...EMPTY, width: o.width, height: o.height }));
     setSharp('');
-    planToolsAPI.sleevePicture(projectId, floor, { set, view, page, line })
-      .then((r) => { if (mine === live.current) { setImg({ state: 'ok', uri: r.image, width: r.width, height: r.height, title: r.title }); if (onPages) onPages(r.pages || 1); } })
-      .catch(() => { if (mine === live.current) setImg({ ...EMPTY, state: 'failed' }); });
+    const get = (n) => { const k = `${floor}:${set}:${view}:${line}:${rev}:${n}`; if (ahead.current.k !== k) ahead.current = { k, r: planToolsAPI.sleevePicture(projectId, floor, { set, view, page: n, line }) }; return ahead.current.r; };
+    get(page)
+      .then((r) => {
+        if (mine !== live.current) return;
+        setImg({ state: 'ok', page, uri: r.image, width: r.width, height: r.height, title: r.title });
+        if (onPages) onPages(r.pages || 1);
+        if (next) get(next).catch(() => { ahead.current = {}; });                        // the next one is there when it is asked for
+      })
+      .catch(() => { ahead.current = {}; if (mine === live.current) setImg({ ...EMPTY, state: 'failed' }); });
     return () => { live.current += 1; };
-  }, [projectId, floor, set, view, page, rev, tries, onPages, line]);
+  }, [projectId, floor, set, view, page, rev, tries, onPages, line]); // eslint-disable-line react-hooks/exhaustive-deps
   const wanted = useRef('');
   const getSharp = () => {
     const mine = live.current;
@@ -74,7 +89,8 @@ function FloorPicture({ projectId, floor, set, view, page, rev, label, bigName, 
   }
   return (
     <ZoomPicture uri={img.uri} bigUri={sharp} onOpen={getSharp} state={img.state} width={img.width} height={img.height} maxHeight={maxHeight} startZoom={small ? 1 : 2} startMiddle noBigButton={small}
-                 label={label} bigName={bigName} waiting="Drawing the sheet..." title={label} />
+                 label={label} bigName={bigName} waiting="Drawing the sheet..." title={label}
+                 onShown={onShown ? (uri) => { if (img.page === page && uri === img.uri) onShown(); } : undefined} />
   );
 }
 
@@ -101,54 +117,94 @@ function RuleBox({ rule, busy, onPick, onCancel }) {
   );
 }
 
-// "12 pipes on floors 2 to 4 are marked DROP. Do they end at the fixtures?": one answer for the whole set, with every place to page through.
-function DropsQuestion({ q, picture, busy, onAnswer }) {
+// A question about places, with the drawing itself round each of them: one place, one riser or a few pipe ends to a page. The words, the picture and every answer are
+// on a phone's screen together. One answer holds for all of its places ("Do they end at the fixtures?"), or the numbers of those it is true for.
+const AROUND = 68 + 2 * spacing.md + 5 * spacing.sm;         // Back and the page's name; the edges of the card and the room between its parts
+export function PlaceQuestion({ q, picture, busy, onAnswer, made, looked, onLooked }) {
   const { colors } = useTheme();
+  const { height } = useWindowDimensions();
   const [at, setAt] = useState(0);
   const [marking, setMarking] = useState(false);
+  const [why, setWhy] = useState(false);
   const [picked, setPicked] = useState(() => new Set());
+  const [high, setHigh] = useState({});
   useEffect(() => { setPicked(new Set()); setMarking(false); setAt(0); }, [q.shown]);
-  const say = (value) => onAnswer(q.id, value, q.shown);
+  const text = { color: colors.text.primary };
   const flip = (id) => setPicked((s) => { const t = new Set(s); if (t.has(id)) t.delete(id); else t.add(id); return t; });
-  const pages = dropPages(q.choices);
-  const p = pages[Math.min(at, pages.length - 1)];
+  const measure = (k) => (e) => { const h = Math.round(e.nativeEvent.layout.height); setHigh((o) => (Math.abs((o[k] || 0) - h) > 2 ? { ...o, [k]: h } : o)); };
+  const pages = questionPages(q);
+  const i = Math.min(at, pages.length - 1);
+  const p = pages[i];
+  const ends = q.kind === 'ends', drops = q.kind === 'drops';
+  const cards = pagesToLook(q, made);
+  const seen = lookedChoices(q, cards.plans, looked);
+  const say = (value) => onAnswer(q.id, value, q.shown, drops ? seen : undefined);
+  // one answer for all of them only when each was on the screen: until then the main button goes to the next one nobody looked at
+  const strict = drops || pages.length > 1;
+  const unseen = strict ? nextToLook(cards, looked, i) : -1;
+  const allSeen = !strict || everyPlan(cards, looked);
+  const unopened = q.choices.filter((c) => !seen.includes(c.id) && !picked.has(c.id)).length;
+  const guided = unseen >= 0 && !marking;
+  const tap = p.choices.length > 0 && (ends || marking);
+  const room = Math.max(150, Math.min(420, height - AROUND - (high.over || 80) - (high.under || 260)));
+  const third = styles.third;
   return (
     <View style={styles.gap}>
-      <Text style={[styles.strong, { color: colors.text.primary }]}>{q.text}</Text>
-      {q.why ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`Why we ask: ${q.why}.`}</Text> : null}
-      <View style={styles.wrap}>
-        <PlanButton title="Before" disabled={at <= 0} onPress={() => setAt(at - 1)} hint="The floor before" />
-        <Text style={[styles.body, { color: colors.text.primary }]}>{`${cap(p.floor)}: numbers ${p.choices[0].n}${p.choices.length > 1 ? ` to ${p.choices[p.choices.length - 1].n}` : ''} (${at + 1} of ${pages.length})`}</Text>
-        <PlanButton title="Next" disabled={at >= pages.length - 1} onPress={() => setAt(at + 1)} hint="The next floor" />
+      <View onLayout={measure('over')} style={styles.gap}>
+        <Text style={[styles.strong, text]}>{q.text}</Text>
       </View>
-      {picture(p.page, p.floor)}
-      {p.choices.map((c) => <Text key={c.id} selectable style={[styles.small, { color: colors.text.primary }]}>{`${c.n}. ${c.riser ? `${c.riser}, ` : ''}${c.note} on ${c.sheet}`}</Text>)}
-      {marking ? (
-        <>
-          <Text style={[styles.body, { color: colors.text.primary }]}>Tap the numbers that go through the floor. The others end at their fixtures.</Text>
-          <View style={styles.chips}>
-            {p.choices.map((c) => (
-              <PlanButton key={c.id} title={String(c.n)} hint={`Number ${c.n}, ${c.service}${picked.has(c.id) ? ', goes through' : ''}`} selected={picked.has(c.id)}
-                          variant={picked.has(c.id) ? 'primary' : 'tonal'} onPress={() => flip(c.id)} style={styles.chip} disabled={busy} />
-            ))}
-          </View>
-          <View style={styles.wrap}>
-            <PlanButton big variant="primary" title={picked.size ? `${picked.size} of ${q.choices.length} ${picked.size === 1 ? 'goes' : 'go'} through` : 'Tap the ones that go through'} disabled={!picked.size} busy={busy} onPress={() => say(dropsThrough(q.choices, picked))} />
-            <PlanButton big title="Back" disabled={busy} onPress={() => setMarking(false)} />
-          </View>
-        </>
-      ) : (
-        <View style={styles.wrap}>
-          <PlanButton big title={q.choices.length > 1 ? 'Yes, all of them' : 'Yes'} busy={busy} onPress={() => say('yes')} hint={`Yes: no hole. ${q.text}`} />
-          <PlanButton big title={q.choices.length > 1 ? 'Not all' : 'No'} disabled={busy} onPress={() => (q.choices.length > 1 ? setMarking(true) : say([q.choices[0].id]))} hint={`Not all: mark the ones that go through. ${q.text}`} />
-          <PlanButton big title="Not sure" disabled={busy} onPress={() => say('not_sure')} hint={`Not sure, leave them to confirm. ${q.text}`} />
+      {picture(i + 1, `${p.sheet}, ${p.floor}`, room, i + 1 < pages.length ? i + 2 : null, () => onLooked(cards.plans[i]))}
+      <View onLayout={measure('under')} style={styles.gap}>
+        <View style={styles.pager}>
+          {pages.length > 1 ? <PlanButton title="Before" disabled={i <= 0} onPress={() => setAt(i - 1)} hint="The picture before" style={styles.turn} /> : null}
+          <Text style={[styles.small, styles.grow, pages.length > 1 && styles.middle, text]}>{pageWords(p, i, pages.length)}</Text>
+          {pages.length > 1 && !guided ? <PlanButton title="Next" disabled={i >= pages.length - 1} onPress={() => setAt(i + 1)} hint="The next picture" style={styles.turn} /> : null}
         </View>
-      )}
+        {tap ? (
+          <>
+            <Text style={[styles.small, text]}>{ends ? 'Tap the numbers that go through the slab.' : 'Tap the numbers that go through the floor. The others end at their fixtures.'}{marking ? leftOpen(unopened) : ''}</Text>
+            <View style={styles.chips}>
+              {p.choices.map((c) => (
+                <PlanButton key={c.id} title={String(c.n)} hint={`Number ${c.n}, ${c.service}${picked.has(c.id) ? (ends ? ', picked' : ', goes through') : ''}`} selected={picked.has(c.id)}
+                            variant={picked.has(c.id) ? 'primary' : 'tonal'} onPress={() => flip(c.id)} style={styles.chip} disabled={busy} />
+              ))}
+            </View>
+          </>
+        ) : p.choices.length && p.choices[0].note ? <Text selectable style={[styles.small, text]}>{p.choices.map((c) => `${c.n}: ${c.service}`).join(', ')}</Text> : null}
+        {guided ? <PlanButton variant="primary" title={`Next place (${lookedWords(cards, looked)})`} disabled={busy} onPress={() => setAt(unseen)} /> : null}
+        {!guided && !marking && !allSeen && pages.length > 1 ? <Text style={[styles.small, text]}>{lookedWords(cards, looked)}</Text> : null}
+        {ends && guided ? null : ends ? (
+          <View style={styles.answers}>
+            {picked.size ? <PlanButton variant="primary" title={`Draw these ${picked.size}`} busy={busy} disabled={!allSeen} onPress={() => say(endsAnswer(q.choices, picked))} style={third} />
+              : <PlanButton title="All of them" disabled={busy || !allSeen} onPress={() => say('all')} style={third} />}
+            <PlanButton title="None of them" disabled={busy || !allSeen} onPress={() => say('none')} style={third} />
+          </View>
+        ) : marking ? (
+          <View style={styles.answers}>
+            <PlanButton variant="primary" title={picked.size ? `${picked.size} of ${q.choices.length} ${picked.size === 1 ? 'goes' : 'go'} through` : 'None picked yet'} disabled={!picked.size} busy={busy} onPress={() => say(dropsThrough(q.choices, picked))} style={third} />
+            <PlanButton title="Back" disabled={busy} onPress={() => setMarking(false)} style={third} />
+          </View>
+        ) : drops ? (
+          <View style={styles.answers}>
+            {guided ? null : <PlanButton title={q.choices.length > 1 ? 'Yes, all' : 'Yes'} busy={busy} disabled={!allSeen} onPress={() => say('yes')} hint={`Yes: no hole. ${q.text}`} style={third} />}
+            <PlanButton title={q.choices.length > 1 ? 'Not all' : 'No'} disabled={busy} onPress={() => (q.choices.length > 1 ? setMarking(true) : say([q.choices[0].id]))} hint={`Not all: mark the ones that go through. ${q.text}`} style={third} />
+            <PlanButton title="Not sure" disabled={busy} onPress={() => say('not_sure')} hint={`Not sure, leave them to confirm. ${q.text}`} style={third} />
+          </View>
+        ) : (
+          <View style={styles.answers}>
+            {guided ? null : <PlanButton title="Yes" disabled={busy || !allSeen} onPress={() => say('yes')} style={third} hint={`Yes. ${q.text}`} />}
+            {guided ? null : <PlanButton title="No" disabled={busy || !allSeen} onPress={() => say('no')} style={third} hint={`No. ${q.text}`} />}
+            <PlanButton title="Not sure" disabled={busy} onPress={() => say('not_sure')} style={third} hint={`Not sure, leave it to confirm. ${q.text}`} />
+          </View>
+        )}
+      </View>
+      {q.why ? <PlanButton variant="plain" title={why ? 'Close' : 'Why we ask'} hint={`Why we ask. ${q.text}`} onPress={() => setWhy((w) => !w)} style={styles.left} /> : null}
+      {why ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`${cap(q.why)}.`}</Text> : null}
     </View>
   );
 }
 
-// "Which of these pipe ends go through the slab?" with the numbered picture, or one yes / no about one numbered place.
+// A question with no place on a plan to show (a rule for the whole set, the size on a riser diagram), or one from a server that does not send its pictures.
 function Question({ q, picture, busy, onAnswer }) {
   const { colors } = useTheme();
   const [picked, setPicked] = useState(() => new Set());
@@ -258,6 +314,21 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const [change, setChange] = useState(false);
   const [all, setAll] = useState(false);
   const [tries, setTries] = useState(0);
+  // the pictures of questions that were on the screen, also on the last visit
+  const [looked, setLooked] = useState({});
+  const lookedKey = lastKey(who, projectId, 'sleeve-places-looked-at');
+  useEffect(() => {
+    let live = true;
+    setLooked({});
+    readLast(lookedKey).then((l) => { if (live && l && typeof l.data === 'object') setLooked((now) => ({ ...l.data, ...now })); });
+    return () => { live = false; };
+  }, [lookedKey]);
+  const onLooked = useCallback((p) => setLooked((now) => {
+    if (lookedPlan(p, now)) return now;
+    const next = withLooked(now, p.key, p.picture);
+    keepLast(lookedKey, next);
+    return next;
+  }), [lookedKey]);
 
   useEffect(() => { setPage(1); setPages(1); setAll(false); setError(''); setGiven({}); setAsked(0); }, [floor, set, data.made_at]);
   useEffect(() => {
@@ -283,11 +354,11 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
     setError('');
     return line.save('spread', () => planToolsAPI.sleeveSpread(projectId, on, set), (e) => setError(saveErrorText(e)));
   };
-  const answer = (id, value, shown) => {
+  const answer = (id, value, shown, seen) => {
     setError('');
     const drop = () => setGiven(({ [id]: _gone, ...rest }) => rest);
     if (value == null) drop(); else setGiven((g) => ({ ...g, [id]: shown || '' }));
-    return line.save(`${floor}:${id}`, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown), (e) => { drop(); setError(saveErrorText(e)); });
+    return line.save(`${floor}:${id}`, () => planToolsAPI.sleeveAnswer(projectId, floor, id, value, set, shown, seen), (e) => { drop(); setError(saveErrorText(e)); });
   };
 
   const text = { color: colors.text.primary };
@@ -299,13 +370,14 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
   const asks = doc ? stillAsked(doc.questions, given) : [];
   const saving = busy.some((k) => !k.startsWith('rule:') && !k.startsWith('riser:') && k !== 'spread');
   const ruleBusy = busy.find((k) => k.startsWith('rule:')) || null;
-  const placed = asks.some((q) => q.kind !== 'ends' && q.n);
+  const placed = asks.some((q) => q.kind !== 'ends' && q.n && !shownOnPlan(q));
   const name = at ? cap(at.label) : '';
 
   return (
     <View style={styles.gapBig}>
       <StatusPill tone="warn">{DRAFT_LINE}</StatusPill>
       {from ? <Text style={[styles.body, text]}>{`From: ${from}`}</Text> : null}
+      {data.read_again ? <StatusPill tone="warn">{data.read_again}</StatusPill> : null}
       {data.last_reading_failed ? <Text style={[styles.body, text]}>The last reading could not make this drawing. This one is from the reading before it.</Text> : null}
       {ownSheets(data).length ? <Text style={[styles.body, text]}>{`This job also has its own: ${ownSheets(data).join('; ')}.`}</Text> : null}
       {noFloorSheets(data) ? <Text style={[styles.body, text]}>{noFloorSheets(data)}</Text> : null}
@@ -405,11 +477,11 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
 
           {saving ? <StatusPill tone="wait">Saving your answer...</StatusPill> : null}
           {asks.length ? (
-            <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`} opened={asked}>
+            <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`} opened={asked} onShow={onShow}>
               {placed ? <FloorPicture projectId={projectId} floor={floor} set={set} view="yes_no" page={1} rev={one.rev} label={`${name}, the places we ask about`} bigName="Make it bigger" maxHeight={tall} /> : null}
-              {asks.map((q) => (q.kind === 'drops' ? (
-                <DropsQuestion key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer}
-                               picture={(page, where) => <FloorPicture projectId={projectId} floor={floor} set={set} view="drops" page={page} rev={one.rev} label={`${cap(where)}, the pipes marked DROP`} bigName="Make it bigger" maxHeight={tall} />} />
+              {asks.map((q) => (shownOnPlan(q) ? (
+                <PlaceQuestion key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer} made={data.made_at} looked={looked} onLooked={onLooked}
+                               picture={(page, where, room, next, onShown) => <FloorPicture onShown={onShown} projectId={projectId} floor={floor} set={set} view={q.kind} line={q.id} page={page} next={next} rev={one.rev} small maxHeight={room} label={`${where}: ${q.text}`} />} />
               ) : (
                 <Question key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer}
                           picture={q.picture === 'riser' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="riser" page={1} rev={one.rev} label={`${name}, the size we ask about on the riser diagram`} bigName="Make it bigger" maxHeight={tall} />
@@ -624,6 +696,11 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: { minWidth: 56, paddingHorizontal: 8 },
   yes: { minWidth: 120 },
+  answers: { flexDirection: 'row', gap: spacing.sm },
+  third: { flexGrow: 1, flexBasis: 90, minWidth: 0, minHeight: 60, paddingHorizontal: 6, maxWidth: 260 },
+  pager: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  turn: { minWidth: 84, paddingHorizontal: 8 },
+  middle: { textAlign: 'center' },
   file: { gap: 4, flexGrow: 1, flexBasis: 200, maxWidth: 340 },
   decideBox: { borderRadius: 14, padding: spacing.md, gap: spacing.sm },
   cols: { flexDirection: 'row', gap: spacing.lg, alignItems: 'flex-start' },

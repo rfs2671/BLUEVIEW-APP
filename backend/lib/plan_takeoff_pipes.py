@@ -353,9 +353,9 @@ def _size(diagram: Sequence[dict], plan: Dict[str, dict], f: str, g: str, under:
     return {"inches": None, "said": both, "why": "different sizes are printed" if both else (whys[0] if whys else "no size is printed at it")}
 
 
-def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, Any]]:
+def read(held: Dict[str, Any], plumbing: Sequence[dict], told=None) -> Optional[Dict[str, Any]]:
     """The risers of one drawing set, from what the sleeve step kept, or None when that reading is from before riser diagrams were kept with it.
-    {"risers", "unread", "loose", "lost", "diagrams", "of", "under"}."""
+    {"risers", "unread", "loose", "lost", "diagrams", "of", "under"}. `told`: what the finished sleeve drawing says of the pipes marked DROP (lib.plan_drops_told.Told)."""
     from lib import plan_drops as DR, plan_sleeve_places as P
     if held.get("risers") is None:
         return None
@@ -365,7 +365,7 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
     tags_of = lambda m: list(m.tags or ()) or [t for r in (m.rows or ())[:1] for t in [read_tags.get((str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ())))] if t]      # noqa: E731
     more = held.get("others") or {}
     S.unused, S.titled = held.get("unused"), more.get("plumbing")
-    DR.settle(S, DR.with_unopened(held["risers"], more.get("diagrams") or (), more.get("diagram_titles")), tags_of, P.SAME_PIPE_IN)                              # as the sleeve drawing settles them (lib.plan_sleeve_places.build_floors)
+    DR.settle(S, DR.with_unopened(held["risers"], more.get("diagrams") or (), more.get("diagram_titles")), tags_of, P.SAME_PIPE_IN, told)                              # as the sleeve drawing settles them (lib.plan_sleeve_places.build_floors)
     plan, pipes, unread, apart = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
     diag, lost = _diagram_risers(held["risers"])
     # which floor stands under which: by every floor the plans or a diagram name

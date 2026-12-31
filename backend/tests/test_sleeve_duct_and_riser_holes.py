@@ -506,6 +506,17 @@ def test_a_sprinkler_pipe_that_comes_down_to_the_lowest_floor_makes_no_hole_in_i
         assert any("comes down to the 1st floor" in t and '4" DN' in t for t in reasons(got["1"])) and len(got["2"]["ducts"]) == 1
 
 
+@pytest.mark.parametrize("over, holes", [
+    ([(300, "UP/DN"), (303, "DN")], 1),                       # the riser itself stands over it, and the other is another pipe
+    ([(303, "UP/DN"), (300, "DN")], 0),
+    ([(300.4, "UP/DN"), (300, "DN")], 1),                     # which of the two is its own is not clear: the hole stays
+    ([(298, "UP/DN"), (302, "DN")], 1)])
+def test_of_two_risers_side_by_side_the_nearest_mark_is_the_pipes_own(over, holes):
+    sp = lambda f, *ms: sheet(f, [mark(x, 60, f'4" SPR RISER {w}', d=4) for x, w in ms], trade="sprinkler")                      # noqa: E731
+    got = floors([sp("1", (300, "DN")), sp("2", *over)])
+    assert len(got["1"]["ducts"]) == holes and got["2"]["ducts"]
+
+
 def test_a_row_of_plain_marks_is_one_question_and_the_answer_places_them():
     low = sheet("1", [mark(300, 60, "4Ø UP", d=4, alike=[[300 * PPI, (60 + 6 * k) * PPI] for k in (1, 2, 3)])])
     d = floors([low, sheet("2", [mark(300, 60, "4Ø DN", d=4)])])["2"]

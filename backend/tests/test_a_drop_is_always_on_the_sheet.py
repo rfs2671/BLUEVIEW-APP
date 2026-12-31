@@ -69,6 +69,34 @@ def test_yes_draws_them_all_as_drops_with_the_name_and_the_day():
     assert docs["2"]["counts"]["drops"] == 2 and docs["2"]["counts"]["not_placed"] == build()["2"]["counts"]["not_placed"] and docs["2"]["counts"]["placed"] == 0
 
 
+def test_yes_to_all_of_them_needs_every_place_on_the_screen():
+    docs = build()
+    q = asked(docs)["2"]
+    ids = [c["id"] for c in q["choices"]]
+    for looked in ([], ids[:2]):
+        with pytest.raises(ValueError, match=f"^{len(looked)} of 3 looked at"):
+            SV.with_answer(None, q, q["id"], "yes", "Pat", AT, "2", looked)
+    said = SV.with_answer(None, q, q["id"], "yes", "Pat", AT, "2", ids)
+    assert not asked(build(said)) and "not_looked_at" not in said["answers"][0]
+    assert SV.with_answer(None, q, q["id"], "not_sure", "Pat", AT, "2", [])["answers"][0]["value"] == "not_sure"
+
+
+def test_not_all_says_nothing_of_a_place_that_nobody_opened():
+    """The second pipe is marked as going on, the first was looked at, the one on the next floor was not: that one keeps its hole and is asked about again."""
+    docs = build()
+    q = asked(docs)["2"]
+    ids = [c["id"] for c in q["choices"]]
+    said = SV.with_answer(None, q, q["id"], [ids[1]], "Pat", AT, "2", ids[:1])
+    got = build(said)
+    assert [rings(got[f]) for f in "23"] == [[("P-1", "person")], []] and [len(got[f]["sleeves"]) for f in "23"] == [1, 1]
+    again = asked(got)
+    assert {f: [(c["floor"], c["tag"]) for c in a["choices"]] for f, a in again.items()} == {"3": [("3", "P-1")]}
+    line, = SV.floor_payload(got["2"], said, list(got.values()))["answered"]
+    assert (line["value"], line["of"], line["open"]) == ([ids[1]], 3, 1)
+    then = SV.with_answer(said, again["3"], again["3"]["id"], "yes", "Sam", AT, "3", [c["id"] for c in again["3"]["choices"]])
+    assert not asked(build(then)) and rings(build(then)["3"]) == [("P-1", "person")] and rings(build(then)["2"]) == [("P-1", "person")]
+
+
 def test_not_all_keeps_the_holes_of_the_marked_ones_and_not_sure_keeps_every_hole():
     docs = build()
     ids = [c["id"] for c in asked(docs)["2"]["choices"]]
@@ -109,6 +137,18 @@ def test_a_pipe_over_another_riser_is_told_to_the_engineer_with_both_numbers():
                                            "If they are, it goes through this slab, and the note should say DN.")
 
 
+@pytest.mark.parametrize("over", [[drop("3", "P-7", 400)], []])                                      # with a plan of the floor over it, and with none
+def test_a_drop_that_ends_is_not_told_again_on_the_floor_over_it(over):
+    """It hangs from the ceiling of its own floor: nothing of it comes up through the slab above."""
+    rows = [*D.LOW, D.WATER, drop("2", "P-1", 100), *over, *(T.columns("3") if not over else [])]
+    told = lambda docs, f: [n["reason"] for n in docs[f]["not_placed"] if n["tag"] == "P-1" and "the floor below" in n["reason"]] if f in docs else []             # noqa: E731
+    more = {} if over else {"floors": "123", "named": ["3"]}
+    for sheets, person in (([D.ended("cold water")], None), (LOST, answer(build(rows=rows, **more), "yes"))):
+        docs = build(person, rows=rows, sheets=sheets, **more)
+        assert rings(docs["2"])[0][0] == "P-1" and "3" in docs and not told(docs, "3"), told(docs, "3")
+        assert not (docs["3"].get("ledger") or {}).get("open")
+
+
 def test_a_drop_stands_in_every_file_and_on_a_layer_of_its_own():
     import io
 
@@ -137,13 +177,15 @@ def test_a_floor_with_drops_alone_has_a_sheet_and_a_floor_without_has_nothing_of
     assert "DROP" not in " ".join(p.get_text() for p in fitz.open(stream=H.pdf([bare], {}), filetype="pdf")) and not SV.floor_payload(bare, {})["drops"]
 
 
-def test_the_screen_pages_through_the_question_floor_by_floor():
+def test_the_screen_pages_through_the_question_riser_by_riser():
     docs = build()
-    q, = [q for q in SV.floor_payload(docs["3"], {})["questions"] if q["kind"] == "drops"]
-    assert [(c["n"], c["page"], c["floor"], c["riser"]) for c in q["choices"]] == [(1, 1, "2nd floor", "P-1"), (2, 1, "2nd floor", "P-2"), (3, 2, "3rd floor", "P-1")]
-    of = lambda page: SV.drop_places(list(docs.values()), docs["3"], page)                                             # noqa: E731
-    assert [(d["floor"]["key"], [c["n"] for c in cs]) for d, cs in (of(1), of(2))] == [("2", [1, 2]), ("3", [3])] and of(3) is None
-    assert H.ends_page(of(2)[0], {}, of(2)[1])
+    all_ = list(docs.values())
+    q, = [q for q in SV.floor_payload(docs["3"], {}, all_)["questions"] if q["kind"] == "drops"]
+    assert [(c["n"], c["floor"], c["riser"]) for c in q["choices"]] == [(1, "2nd floor", "P-1"), (2, "2nd floor", "P-2"), (3, "3rd floor", "P-1")]
+    assert [(p["n"], p["floor"], p["sheet"], p["name"]) for p in q["pages"]] == [([1], "2nd floor", "P-102", "P-1"), ([2], "2nd floor", "P-102", "P-2"), ([3], "3rd floor", "P-103", "P-1")]
+    for view, qid in (("drops", ""), ("drops", q["id"])):
+        ps = SV.pages_of(all_, docs["3"], view, qid)
+        assert [(p["page_id"], [x["n"] for x in p["places"]], p["note"] and p["lines"]) for p in ps] == [("P-102", [1], ["CW DROP"]), ("P-102", [2], ["CW DROP"]), ("P-103", [3], ["CW DROP"])]
 
 
 def test_the_jobs_own_sleeve_sheet_with_a_hole_where_a_drop_ends_is_named_and_changes_nothing():

@@ -32,10 +32,12 @@ from lib import plan_grid_lines as G
 from lib import plan_sheet_kind as K
 from lib import plan_sheet_pieces as PC
 from lib import plan_sleeve_engineer as E
+from lib import plan_sleeve_looks as LK
 from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_places as P
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_titles as N
+from lib.plan_align import to_sheet_point
 from lib.plan_lineup import scale_of
 from lib.plan_stacks import to_arch
 from lib.plan_text import sheet_letters
@@ -54,6 +56,8 @@ SUGGESTED_IN, DUCT_RULE = 2.0, "duct_rule"
 ON_PT, AROUND = 1.5, 0.12
 #: a crossed outline this wide or wider is no small register (real inches)
 SHAFT_IN = 12.0
+#: of two marks side by side the one this much nearer (inches) is the pipe's own
+NEAREST_IN = 1.0
 #: a duct of one size that one plan ends and the next begins within this is likely one duct drawn at two places (real inches)
 STEP_IN = 120.0
 #: where the numbers of the holes an entry speaks of are written in, once they have numbers
@@ -714,7 +718,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
             return
         if places[0] is not None:
             ask.append({"id": ident, "text": f"Do the {many} in the row go through the {doc['floor']['slab']} too, {'each ' if n > 1 else ''}{_say(size)}?" if size else f"Do the {many} in the row go through the {doc['floor']['slab']} too?", "why": said_, "sleeve_nos": [],
-                        "choices": None, "at_pt": [round(v, 2) for v in places[len(places) // 2]], "at_pts": [[round(v, 2) for v in p] for p in places], "answer": None})
+                        "choices": None, "at_pt": [round(v, 2) for v in places[len(places) // 2]], "at_pts": [[round(v, 2) for v in p] for p in places], "answer": None, "looks": _shown(T, m, [m.at, *m.alike])})
         out(None, what(m), m.sheet, None, places[0], said_ + ": whether they go through this slab too is asked" + (f" (this floor's plan draws a mark at {spots_} of them)" if spots_ else ""), False, n)
     down_to = lambda q: (q.at[0] - sh["dx"], q.at[1] - sh["dy"])
 
@@ -734,13 +738,16 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
         if D.DOWN not in m.says or D.UP in m.says or len(S.storeys) < 2:
             return None
         g, size = S.storeys[1], m.says[D.DOWN]
-        # one that says UP too is the riser's own word of every floor (see above): under it, a mark that says DN alone does go down
-        same = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and D.UP not in o.says and o.says[D.DOWN] == size]
+        # one that says UP too is the riser's own word of every floor (see above): under it, a mark that says DN alone does go down. Of two risers side by side the nearest counts, and where
+        # none is clearly the nearest the hole stays
+        every = [o for o in T.marks.get((g, trade), ()) if D.DOWN in o.says and o.says[D.DOWN] == size]
         a, b_ = S.page_of.get(f), S.page_of.get(g)
         lay = S.shift(a, b_) if a and b_ and ppi else None
         if lay:
-            return next((o for o in same if math.dist(m.at, (o.at[0] - lay["dx"], o.at[1] - lay["dy"])) / ppi <= P.SAME_PIPE_IN + lay["err_in"]), None)
-        return same[0] if len(same) == 1 and sum(o.says.get(D.DOWN) == size for o in here) == 1 else None
+            near = sorted(((math.dist(m.at, (o.at[0] - lay["dx"], o.at[1] - lay["dy"])) / ppi, i) for i, o in enumerate(every)))
+            near = [every[i] for d, i in near if d <= P.SAME_PIPE_IN + lay["err_in"] and d < near[0][0] + NEAREST_IN]
+            return near[0] if near and not any(D.UP in o.says for o in near) else None
+        return every[0] if len(every) == 1 and D.UP not in every[0].says and sum(o.says.get(D.DOWN) == size for o in here) == 1 else None
 
     asked_here: List[dict] = []
 
@@ -757,7 +764,7 @@ def _cross(doc, S, T, f, trade, go, no, ask, notes, answers) -> None:
             out(x.tag, what(x), x.sheet, x.sheet_at, at, f"{says}: a person said that it does not go through this slab here", True)
         else:
             ask.append({"id": ident, "text": f"Does the {_say(size) + ' ' if size else ''}{what(x)} come up through the {doc['floor']['slab']} here?", "why": says + rest, "sleeve_nos": [], "choices": None,
-                        "at_pt": [round(v, 2) for v in at], "answer": None})
+                        "at_pt": [round(v, 2) for v in at], "answer": None, "looks": _shown(T, x, [x.at])})
             out(x.tag, what(x), x.sheet, x.sheet_at, at, says + rest)
             if m is x:
                 asked_here.append({"tag": x.tag, "size": size, "sheet": x.sheet, "at": at, "place": x.sheet_at})
@@ -942,8 +949,17 @@ def _shafts(doc, T, f, b, sh, go, ask, answers, out) -> None:
             out(None, "duct", sheet, None, at[0], f"{say}: a person said that {'they do' if n > 1 else 'it does'} not go through this slab", True, n)
         else:
             ask.append({"id": ident, "text": f"Do these {n} crossed outlines ({w} x {h} in) go through the {doc['floor']['slab']}?" if n > 1 else f"Does the {w} x {h} in duct or shaft drawn here go through the {doc['floor']['slab']}?",
-                        "why": say + ": a duct in its shaft is drawn so, and so is a register or a fan in a ceiling (a name such as EF-1 or a grille size beside it says which)", "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at[0]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None})
+                        "why": say + ": a duct in its shaft is drawn so, and so is a register or a fan in a ceiling (a name such as EF-1 or a grille size beside it says which)", "sleeve_nos": [], "choices": None, "at_pt": [round(v, 2) for v in at[0]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None, "looks": [LK.look(sheet, at, LK.THING)]})
             out(None, "duct", sheet, None, at[0], say + ": whether it is a duct through this slab, or a register or a fan in the ceiling, was not read. Asked", False, n)
+
+
+def _shown(T, x: _Duct, at: Sequence[Tuple[float, float]]) -> List[dict]:
+    """What a question about a mark shows: the mark on the sheet that draws it, which may be the floor below's, with its note. `at`: on the plan its sheet was laid on."""
+    s = next((s for s in T.sheets if s["sheet"] == x.sheet and s["trade"] == x.trade and (s.get("regs") or {}).get(x.page)), None)
+    if s is None or not x.reg:
+        return []
+    on = [to_sheet_point(*p, x.reg) for p in at]
+    return [LK.look(x.sheet, on, LK.PIPE if x.trade == SPRINKLER else LK.THING, {"at": [round(v, 1) for v in x.sheet_at], "lines": [x.note]} if x.note else None, page=s["page_id"], title=s.get("title"))]
 
 
 def _back_on(reg, p) -> Tuple[float, float]:
@@ -1226,7 +1242,7 @@ def _bare(doc, T, f, b, sh, go, ask, answers, out) -> None:
             end = "" if many == 1 else ", at the end marked here" + (f" ({len(at)} of them drawn at two ends)" if n > 1 else "")
             ask.append({"id": ident, "text": f"Do {'the ' + str(n) + ' ducts' if n > 1 else 'the duct'} in the row go through the {doc['floor']['slab']}{end}, {'each ' if n > 1 else ''}{_say(size)}?" if n > 1 else f"Does the {_say(size)} duct go through the {doc['floor']['slab']} here{end}?",
                         "why": f"{both}, and neither says there whether {'they go' if n > 1 else 'it goes'} up or down" + (f"; a line joins two marks of each, so {'they' if n > 1 else 'it'} may come up at either end" if many > 1 else ""), "sleeve_nos": [], "choices": None,
-                        "at_pt": [round(v, 2) for v in at[len(at) // 2]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None,
+                        "at_pt": [round(v, 2) for v in at[len(at) // 2]], "at_pts": [[round(v, 2) for v in p] for p in at], "answer": None, "looks": [LK.look(two, at, LK.THING)],
                         "look": ("row", root.sheet, root.note, tuple(round(v, 1) for v in root.at), str(size), n, len(at), k, many)})
             out(None, "duct", one, None, at[len(at) // 2], f"{both}, and neither says there whether {'they go' if n > 1 else 'it goes'} up or down: asked", False, n)
             done = True
