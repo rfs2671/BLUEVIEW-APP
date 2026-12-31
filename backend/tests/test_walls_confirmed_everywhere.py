@@ -92,9 +92,12 @@ class App(Harness):
         return next(x for x in self.questions(who) if name in [c["name"] for c in x["covers"]])
 
     def answer(self, who, question, value):
+        # (the card about the corridor of several plans: a yes names its pictures, a no the plan it is about, here the first)
+        keys = [p["key"] for p in question.get("plans") or [] if question["unit"] == "core"]
+        more = {} if not keys or value == "not_sure" else {"plans": keys} if value == "yes" else {"marks": [{"plan": keys[0]}]}
         return run(self.send(who, "POST", f"wall-questions/{question['id']}/answer",
                              json={"answer": value, "geometry_hash": question["geometry_hash"], "rev": question["rev"],
-                                   "evidence_hash": question["evidence_hash"]}))
+                                   "evidence_hash": question["evidence_hash"], **more}))
 
     def stored(self, name):
         return next((d for d in self.db[wc.COLLECTION].docs if d["name"] == name), None)
@@ -368,15 +371,17 @@ class ANoStands(unittest.TestCase):
                 r["payload"].update(change)
             h.read(again)
             f = h.screen()[0]
-            self.assertEqual((f["status"], f["lf_total"], f["counted_lf"]), ("not_finished", None, 0.0), name)
+            # (a No never hides a wall the drawings prove: 2026-12-31)
+            self.assertEqual((f["status"], f["lf_total"], f["counted_lf"]), ("not_finished", None, 20.0), name)
             qs = h.questions()
             self.assertEqual(len(qs), 1, name)
-            for words in (f"Pm_Full (Project Manager) said No on {_today()}", "drawings now read"):
+            for words in (f"Pm_Full (Project Manager) said No on {_today()}", "read these walls anew since"):
                 self.assertIn(words, qs[0].get("callout", ""), name)
             self.assertEqual(h.answer("admin", old, "yes").status_code, 409, name)     # proof status is evidence
             identity(self, h, name)
             told = str([c for r in h.workbook()["Takeoff"].values for c in r if c])
-            self.assertIn("a person said walls are missing, question open", told, name)     # it IS asked: never "not asked"
+            self.assertIn("that walls are missing; the app has read these walls anew since", told, name)
+            self.assertNotIn("not asked", "".join(told), name)     # it IS asked
             self.assertEqual(h.answer("admin", qs[0], "yes").status_code, 200, name)
             f = h.screen()[0]
             self.assertEqual((f["status"], f["lf_total"]), ("confirmed", 20.0), name)
@@ -489,7 +494,7 @@ class Identity(unittest.TestCase):
                 screen = h.screen()
                 done = all(f["status"] != "not_finished" for f in screen)
                 seen["finished" if done else "partial"] += 1
-                seen["dispute"] += any("a person said walls are missing" in f["reason"] and "drawings now read" in f["reason"]
+                seen["dispute"] += any("that walls are missing" in f["reason"] and "read these walls anew" in f["reason"]
                                        for f in screen)
                 seen["not shown"] += any(e["type"] == "type not shown" for f in screen for e in f["counted"])
         self.assertTrue(all(seen.values()), seen)
@@ -796,7 +801,8 @@ class RandomSequences(unittest.TestCase):
                     value = rng.choice(["yes", "yes", "yes", "no", "not_sure"])
                     seen["grouped"] += len(q["covers"]) > 1
                     seen["disputed"] += bool(q.get("disputed"))
-                    blue = h.blue(q, who)
+                    card = q["unit"] == "core" and q.get("plans") or [None]
+                    blue = set().union(*[h.blue(q, who, plan=n) for n in range(1 if value == "no" else len(card))])
                     units = {u["id"]: u for u in wc.questions(h.db["plan_walls"].docs, {})["units"]}
                     before = {d["question_id"]: copy.deepcopy(d) for d in h.db[wc.COLLECTION].docs}
                     self.assertEqual(h.answer(who, q, value).status_code, 200, where)
@@ -807,7 +813,7 @@ class RandomSequences(unittest.TestCase):
                     for d in wrote:                 # a No is replaced only from a screen that named who said it
                         old = before.get(d["question_id"])
                         if old and old["answer"] == "no" and value != "no":
-                            self.assertIn("said No", q.get("callout", ""), where)
+                            self.assertRegex(" ".join([q.get("callout", "")] + [p["say"] for p in card if p]), "said (No )?on ", where)
                 ever_no = self.check(h, ever_no, where)
                 seen["finished"] += sum(f["status"] == "confirmed" for f in h.screen())
         self.assertTrue(all(seen.values()), seen)

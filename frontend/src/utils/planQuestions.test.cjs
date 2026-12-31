@@ -143,9 +143,21 @@ ok(M.wallProgressWords([{ kind: 'spot' }]) === '', 'no wall questions says nothi
 const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1, of: 1 }] }, { questions: wl });
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
-ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
+ok(/No: only the walls the drawings prove are counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
 ok(/wallAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, null, versionOf\(q\), sent\.choice\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id, q\.plan_n \|\| 0\)/.test(read('src/utils/questionsAhead.js')),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
+
+// ONE CARD FOR THE CORRIDOR, STAIRS AND OUTER WALLS OF A SET: a picture for every plan, one Yes for all, a No about the plan it was marked on
+const CARD = { ...WQ('core', null), unit: 'core', plans: [{ key: 'a', sheet: 'A-1', name: '1st floor' }, { key: 'b', sheet: 'A-2', name: '2nd floor' }, { key: 'c', sheet: 'A-3', name: '3rd floor' }] };
+ok(M.isWallCard(CARD) && !M.isWallCard({ ...CARD, plans: undefined }) && !M.isWallCard({ ...CARD, plans: [CARD.plans[0]] }) && !M.isWallCard({ ...CARD, unit: 'wall_type' }) && !M.isWallCard(KQ0()), 'the card is told by its unit and its plans');
+function KQ0() { return { kind: 'count_ringed', unit: 'core', plans: CARD.plans }; }
+ok(JSON.stringify(M.cardAbout(CARD, 'yes')) === '{"plans":["a","b","c"]}' && M.cardAbout(CARD, 'not_sure') === undefined && M.cardAbout(wl[0], 'yes') === undefined, 'a Yes names every plan whose picture was in the card');
+ok(JSON.stringify(M.cardMarks(CARD, { c: [{ x: 0.1, y: 0.2 }], a: [] }, 1)) === '{"marks":[{"plan":"c","taps":[{"x":0.1,"y":0.2}]}]}', 'a No is about the plan the places were tapped on, not the one that is up');
+ok(JSON.stringify(M.cardMarks(CARD, {}, 1)) === '{"marks":[{"plan":"b","taps":[]}]}' && M.cardSaveWords(CARD, {}, 1) === 'Save: A-2 isn\'t right', 'with no place tapped it is about the plan on the screen, and the button says which');
+ok(M.cardSaveWords(CARD, { a: [1], c: [1, 2] }, 1) === 'Save these 3 places' && M.cardSaveWords(CARD, { a: [1] }, 1) === 'Save this place', 'the button says how many places');
+ok(/isWallCard\(q\) \? planToolsAPI\.wallAnswer\(projectId, q\.id, value, q\.geometry_hash, null, versionOf\(q\), null, cardAbout\(q, value\)\)/.test(scr)
+  && /if \(isWallCard\(q\) && value === 'no'\) \{[^}]*setNoteFor/.test(scr) && /if \(f\.card && !send\) \{ setFollow\(null\); setNoteFor\(''\); return; \}/.test(scr)
+  && /if \(about\) Object\.assign\(body, about\)/.test(read('src/utils/api.js')), 'a No to the card saves nothing before its plan is marked, and there is a way back');
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
 const CQ = (id, answer) => ({ kind: 'column_confirm', id, group_id: 'columns', spot_id: id, answer, geometry_hash: 'h' });

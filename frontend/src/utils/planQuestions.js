@@ -344,6 +344,26 @@ export function dropReadByApp(questions, summary) {
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
 
+// ── ONE CARD FOR THE CORRIDOR, STAIRS AND OUTER WALLS OF A SET (backend lib/plan_wall_confirm._one_card): a picture for every plan, one
+// Yes for all of them, and a No about the plan it was marked on ──
+export const isWallCard = (q) => isWallQuestion(q) && q.unit === 'core' && Array.isArray(q.plans) && q.plans.length > 1;
+/** What a Yes to the card is about: every plan whose picture was in it. */
+export const cardAbout = (q, value) => (isWallCard(q) && value === 'yes' ? { plans: q.plans.map((p) => p.key) } : undefined);
+/** What a No is about: the plans with places marked on them, else the plan on the screen. `marks`: { plan key: taps }. */
+export const cardMarks = (q, marks, n = 0) => {
+  const on = q.plans.filter((p) => (marks[p.key] || []).length).map((p) => ({ plan: p.key, taps: marks[p.key] }));
+  return { marks: on.length ? on : [{ plan: q.plans[n].key, taps: [] }] };
+};
+export const CARD_TAP_TITLE = 'Which plan isn\'t right? Tap where a wall is missing';
+export const CARD_TAP_HELP = 'Turn to that plan with the buttons above it. Nothing is saved yet, and the other plans are asked once more.';
+export const CARD_NEXT = 'Saved. Now the other plans.';
+/** The button that saves the No: how many places, or only which plan. */
+export const cardSaveWords = (q, marks, n = 0) => {
+  const on = q.plans.filter((p) => (marks[p.key] || []).length);
+  const places = on.reduce((k, p) => k + marks[p.key].length, 0);
+  return places ? `Save ${places === 1 ? 'this place' : `these ${places} places`}` : `Save: ${q.plans[n].sheet} isn't right`;
+};
+
 /** A button's value as what is sent: 'type:P2' is a yes with the type P2 (a "these walls have no tag" question). */
 export const wallSend = (value) => (String(value).startsWith('type:')
   ? { answer: 'yes', choice: String(value).slice(5) } : { answer: value, choice: null });
@@ -486,7 +506,7 @@ export function wallProgressShare(questions) {
 /** What a button leaves behind, said in plain words under it, so nobody wonders what "No" does. */
 export const WALL_ANSWER_NOTES = {
   yes: 'Yes: these walls are counted. A person confirmed them.',
-  no: 'No: these walls are not counted. The takeoff says a person said walls are missing.',
+  no: 'No: only the walls the drawings prove are counted. The takeoff says a person said walls are missing.',
   not_sure: 'Not sure: these walls are not counted. The takeoff says they are not confirmed.',
 };
 

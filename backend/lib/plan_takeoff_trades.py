@@ -1321,7 +1321,7 @@ def _confirm_question(why: Any) -> str:
     from lib import plan_wall_confirm as wc
     if str(why or "").startswith(wc.WALLS_NOT_ASKED):
         return ""
-    if why in (wc.REASON_NO_STANDS, wc.REASON[wc.NOT_CONFIRMED], wc.REASON[wc.DISPUTED]):
+    if why in (wc.REASON[wc.NOT_CONFIRMED], wc.REASON[wc.DISPUTED]):
         return "question open"
     return "answered" if why == wc.REASON[wc.MISSING] else "not asked"
 
