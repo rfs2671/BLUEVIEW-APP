@@ -9,7 +9,8 @@ sleeve step's reading. Here they are laid beside each other, and nothing is read
                as a fact; where the floors and the ends only fit, it is said as "may be", with how many pipes the numbers are then.
   ONE DRAWING  only the plans, or only the diagram, show it: it is not in the count, the count is "at least", and the reason names it.
   TWO FLOORS   a plumbing sheet that draws the plans of several floors says which risers there are and not on which floor. A number the diagram
-               takes through every floor of that sheet is counted; the count is "at least", and none of its feet or sizes come from the sheet.
+               takes through every floor of that sheet is counted, and so is one that stands on the diagram and on two such sheets: it is there,
+               whichever floors they are. The count is "at least", and none of its feet or sizes come from the sheets.
   UNREAD       a count is exact only when nothing that was not read could be one of its risers: an upright pipe without a readable number, a
                number on the diagram with no pipe tied to it, a tag on a plan with no readable service. Each takes the exactness from every
                service it could be of, and is named once.
@@ -374,7 +375,7 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
         at = tuple(f for f in floors if f in on and f in shown)
         # whichever floor's plan of a sheet the number stands on, the diagram has it there
         two = apart.get((tag, sv), {"sheets": {}, "floors": set()})
-        same = bool(at) or bool(two["floors"]) and two["floors"] <= shown
+        same = bool(at) or bool(two["floors"]) and two["floors"] <= shown or not on and len(two["sheets"]) > 1 and any(d["passes"] for d in ds)
         letter, nums = P._names(tag)
         # V-13-17 is the pipe V-13 to V-17 run together into: a pipe, and no riser more
         joined = len(nums) > 1 and len(nums & alone[letter]) > 1
@@ -483,7 +484,7 @@ def _apart_said(got: Dict[str, Any], sheets: Iterable[str]) -> str:
     by: "OrderedDict[str, List[str]]" = OrderedDict()
     for s in sorted(set(sheets), key=_key):
         by.setdefault(str(whys.get(s) or "").replace("their pipes", "their risers"), []).append(s)
-    return _names([f"{sheets_said(ss)}, which {w}" if len(ss) == 1 else f"{sheets_said(ss)}, each of which {w}" for w, ss in by.items()])
+    return "; and ".join([f"{sheets_said(ss)}, which {w}" if len(ss) == 1 else f"{sheets_said(ss)}, each of which {w}" for w, ss in by.items()])
 
 
 def _why_one(r: Riser, got: Dict[str, Any], others: Dict[str, set]) -> str:
@@ -698,9 +699,10 @@ def _bare_diagrams(got: Dict[str, Any], sv: Optional[str] = None) -> List[str]:
 def _not_read(got: Dict[str, Any], sv: str, have: set) -> List[str]:
     """What was not read and could be one more riser of this service: short, for its row (`_left_unread` names each once). `have`: its known numbers."""
     out = []
+    have = have | {t for t, s_ in got.get("apart") or () if s_ == sv}
     on = {s for (_t, s_), v in (got.get("apart") or {}).items() if s_ == sv for s in v["sheets"]}
     if on:
-        out.append(_apart_said(got, on).replace(", which ", " ", 1).replace(", each of which ", " each ", 1))
+        out.append(_apart_said(got, on).replace(", which ", " ", 1).replace(", each of which draws ", " each draw ", 1).replace(", each of which ", " each ", 1))
     n = sum(k for s, _sheet, k in _unnumbered(got) if sv in s or not s)
     if n:
         out.append(f"{n} {_is(n, 'pipe', 'pipes')} without a readable number may be more of them")
@@ -806,7 +808,9 @@ def figures(got: Dict[str, Any], h: Dict[str, Any]) -> Dict[str, Any]:
                 for w, t, s in _alike((_why_one(r, got, others), r.tag, r.plan_sheets) for r in one)]
         # (the count says which, the list of what was left out says why)
         alone = [r for r in one if not r.apart]
-        whys = [f"{tags_said(r.tag for r in alone) if len(alone) <= 3 else f'{len(alone)} more'} {_is(len(alone))} on " + ("the plans only" if not both else "one of the two drawings only")] if alone else []
+        nowhere = [tag for tag, s, *_x in _on_no_floor(got) if s == sv]        # (each has its own entry in `left`)
+        named = [r.tag for r in alone] + nowhere
+        whys = [f"{tags_said(named) if len(named) <= 3 else f'{len(named)} more'} {_is(len(named))} on " + ("the plans only" if not both else "one of the two drawings only")] if named else []
         whys += _not_read(got, sv, {r.tag for r in mine})
         two = [r for r in both if r.twice]
         if two:
@@ -940,6 +944,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
             no.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, None, "ea", "riser number on the plan and on the riser diagram", sheets, seen, REFUSED, "", why))
             continue
         out.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, 1.0, "ea", "the plan and the riser diagram both show this number and service at these floors" if r.at else
+                         "the riser diagram and the plans of two sheets show this number and service; on which of their floors is not known" if len(r.apart) > 1 else
                          "the riser diagram takes this number and service through every floor the plan sheet draws", sheets, seen, VERIFIED,
                          "one riser number, whatever the number of floors it runs through" + same.get((r.tag, r.service), "")))
         for f, g, s in r.storeys:
