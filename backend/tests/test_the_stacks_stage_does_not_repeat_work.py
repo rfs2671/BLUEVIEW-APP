@@ -359,6 +359,7 @@ class TheRegistrationSearchFindsTheSameOffsetFaster(unittest.TestCase):
 class _CountedPage(_Page):
     """A page whose text is counted: `words` is a parse, not an attribute."""
     rotation = 0
+    directed_word_boxes = ()
 
     def __init__(self, drawings, reads):
         super().__init__(drawings)

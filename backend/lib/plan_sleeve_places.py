@@ -2425,12 +2425,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
 
     def several(pid, pg, ref, trade):
         """A sheet with the plans of several floors is laid on none of them. One that could not be looked at for it is not either."""
-        from lib import plan_duct_marks as D
-        try:
-            got = PC.of_several_floors(pg, titles.get(pid) or ref.get("sheet_title"), lambda: D._Page(pg), trade)
-        except Exception:
-            logger.exception("whether a sheet draws the plans of several floors could not be told")
-            got = {"why": PC.UNSURE, "pieces": []}
+        got = PC.look(lambda: pg, titles.get(pid) or ref.get("sheet_title"), trade, "their holes")
         if got:
             out["several"][pid] = {**got, "text": PC.of_sheet(ref.get("sheet_number"), got["why"])}
     frames = {pid: ref for pid, ref in S.pages.items()}
