@@ -1,6 +1,7 @@
 """A NO WAS SAID OF THE PICTURE SHOWN THEN (2026-12-31), through the real app (tests/test_walls_confirmed_everywhere.App).
 
-  a wall the drawings prove today counts, whatever a person said of an older picture; the floor stays "at least" and says who said what, when
+  a wall the drawings prove today counts, whatever a person said of an older picture; the floor is "counted so far, not settled" and says who said
+  what, when (nobody knows whether that No meant a wall too few or one too many: tests/test_a_no_says_what_it_means.py)
   the places marked with that No are checked against the walls read now; one where still no wall is read is named and ringed
   the corridor, stairs and outer walls of a set are ONE card: every plan in it, one Yes for all, a No about the plan it was marked on
   each floor keeps its own answer; a floor whose walls change afterwards is asked again alone
@@ -82,7 +83,7 @@ def reply(h, q, value, who="admin", **extra):
 
 
 def yes_to_all(h, q):
-    return reply(h, q, "yes", plans=[p["key"] for p in q["plans"]])
+    return reply(h, q, "yes", plans=[{"plan": p["key"], "picture": p["picture"]} for p in q["plans"]])
 
 
 def cores(h):
@@ -90,21 +91,21 @@ def cores(h):
 
 
 class AProvenWallCounts(unittest.TestCase):
-    def test_every_screen_counts_it_as_at_least_with_the_dated_reason(self):
+    def test_every_screen_counts_it_so_far_with_the_dated_reason(self):
         h = App(rows())
         whole = {f["name"]: f["counted_lf"] for f in h.screen()}
         old_no(h, 22)
         third = next(f for f in h.screen() if f["name"] == "3rd floor")
         self.assertEqual({f["name"]: f["counted_lf"] for f in h.screen()}, whole)
         self.assertEqual((third["open_lf"], third["status"], third["lf_total"]), (0, "not_finished", None))
-        self.assertEqual(third["why_not"], "a person said on Dec 21 that walls are missing; the app has read these walls anew since")
+        self.assertEqual(third["why_not"], "a person said on Dec 21 that walls are missing or wrong; the app has read these walls anew since")
         line = next(f["line"] for f in h.summary() if f["name"] == "3rd floor")
-        self.assertIn("at least 307.0 LF of wall", line)
-        self.assertIn("a person said on Dec 21 that walls are missing", line)
+        self.assertIn("307.0 LF of wall counted so far, not settled", line)
+        self.assertIn("a person said on Dec 21 that walls are missing or wrong", line)
         self.assertNotIn("no wall length yet", "".join(line))
         identity(self, h)                                    # order pages, workbook, PDF, 3D: one figure
         self.assertAlmostEqual(model_wall_lf(h), 3 * 307.0, delta=0.05)
-        self.assertIn("at least", h.pdf())
+        self.assertIn("921 so far, not settled", h.pdf())
 
     def test_what_the_drawings_do_not_prove_stays_out(self):
         h = App(rows(corridor="unproven"))
@@ -133,14 +134,15 @@ class ThePlacesMarkedThen(unittest.TestCase):
         q = cores(h)[0]
         return h, q, next(p for p in q["plans"] if p["sheet"] == "A-22")
 
-    def test_all_of_them_are_walls_now(self):
+    def test_all_of_them_have_a_wall_near_them_now(self):
         _h, _q, plan = self.say([at(700, 503), at(900, 520), at(206, 600), at(1000, 215)])
-        self.assertIn("the 4 places marked then are walls in the list now", plan["say"])
+        self.assertIn("There is a wall in the list within about 1.5 ft of each of the 4 places marked then", plan["say"])
         self.assertEqual(plan["open_places"], 0)
 
     def test_one_that_is_still_no_wall_is_named_and_its_plan_comes_first(self):
         h, q, plan = self.say([at(700, 503), at(700, 750)])
-        self.assertIn("1 of the 2 places marked then still has no wall", plan["say"])
+        self.assertIn("There is a wall in the list within about 1.5 ft of 1 of the 2 places marked then", plan["say"])
+        self.assertIn("No wall is read within about 1.5 ft of", plan["say"])
         self.assertEqual((plan["open_places"], q["plans"][0]["sheet"]), (1, "A-22"))
         got = wc.questions(h.rows, {a["question_id"]: a for a in h.db[wc.COLLECTION].docs})
         unit = next(u for u in got["units"] if u["id"] == core_id(22))
@@ -209,7 +211,8 @@ class OneCardForTheSet(unittest.TestCase):
 
     def test_a_yes_counts_only_with_every_picture_of_the_card(self):
         q = cores(self.h)[0]
-        for plans in (None, [q["plans"][0]["key"]], [p["key"] for p in q["plans"]] + ["pg99:filed:X"]):
+        seen = [{"plan": p["key"], "picture": p["picture"]} for p in q["plans"]]
+        for plans in (None, seen[:1], [*seen, {"plan": "pg99:filed:X", "picture": "0"}]):
             r = reply(self.h, q, "yes", **({} if plans is None else {"plans": plans}))
             self.assertEqual(r.status_code, 409, plans)
         self.assertEqual({d["answer"] for d in self.docs().values()}, {"no"})
@@ -277,11 +280,12 @@ class AMarkIsKeptAsAPlaceOnThePage(unittest.TestCase):
         server._WALL_PAGES[("H", u["page_number"])] = (1400.0, 1100.0)
         fr = wc.picture_frame({**u, "covers": []}, 1400.0, 1100.0)
         tap = lambda x, y: {"x": (x - fr["clip"][0]) * fr["scale"] / fr["width"], "y": ((y - fr["clip"][1]) * fr["scale"] + fr["top"]) / fr["height"]}  # noqa: E731
-        r = reply(h, q, "no", marks=[{"plan": key, "taps": [tap(700, 700), tap(700, 510), {"x": 0.5, "y": 0.001}]}])
+        missing = {"says": "missing"}
+        r = reply(h, q, "no", marks=[{"plan": key, "taps": [{**tap(700, 700), **missing}, {**tap(700, 510), **missing}, {"x": 0.5, "y": 0.001, **missing}]}])
         self.assertEqual(r.status_code, 200, r.text[:300])
         doc = next(d for d in h.db[wc.COLLECTION].docs if d.get("missing_taps"))
-        self.assertEqual(([[round(v) for v in p] for p in doc["missing_at"]], len(doc["missing_taps"])), ([[700, 700], [700, 510]], 3))
-        self.assertEqual([len(x) for x in doc["near_then"]], [0, 1])
+        self.assertEqual(([p and [round(v) for v in p] for p in doc["missing_at"]], len(doc["missing_taps"])), ([[700, 700], [700, 510], None], 3))
+        self.assertEqual([len(x) for x in doc["near_then"]], [0, 1, 0])
         # the walls are read anew: the first place has a wall now, the second only the one it had
         page = u["page_number"]
         h.read([r for p in FLOORS for r in (floor(p, corridor="unproven", more=[wall(p, 600, 696, 800, 702, 15.0)] if p == page else ()))])

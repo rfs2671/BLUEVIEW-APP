@@ -17,6 +17,8 @@ ok(T.flipped(C.floors, ['3'], '1').join() === '1,3' && T.flipped(C.floors, ['1',
 ok(T.pickedWords(C, ['sheetrock'], ['3']) === 'Sheetrock, Floor 3' && T.pickedWords(C, C.jobs.map((j) => j.key), []) === '4 trades', 'the file\'s name says what it holds, and stays short');
 ok(T.amount({ qty: null, unit: 'each' }) === 'Not counted' && T.amount({ unit: 'LF' }) === 'Not counted', 'no number is never a zero');
 ok(T.amount({ qty: 0, unit: 'each' }) === '0' && T.amount({ qty: 1234.56, unit: 'LF', at_least: true }) === 'At least 1,234.6 LF', 'a number as the server sent it, "at least" and all');
+ok(T.amount({ qty: 177, unit: 'LF', so_far: true }) === '177 LF so far, not settled'
+  && T.rowWhy({ why: 'Not finished. 177 feet counted so far, not settled: 3rd floor (a person said on Dec 21 that walls are missing or wrong)' }).startsWith('3rd floor (a person said'), 'walls a person said are missing or wrong are not "at least"');
 ok(T.rowName({ what: 'Door A (at least)' }) === 'Door A', '"at least" is said once, at the number');
 ok(T.rowWhy({ why: 'Not finished. At least 74 feet - two walls are open. A-101 is unclear' }) === 'Two walls are open.', 'one short sentence for the reason');
 const rows = [1, 2, 3].map(() => ({ why: 'the plan is not clear' })).concat([{ why: 'its tag could not be read' }]);

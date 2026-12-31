@@ -1484,6 +1484,12 @@ export function quantitiesCard({ load, reading, now, takeoff }) {
     const anyCounted = d.by_trade.some((t) => t && Number(t.counted) > 0);
     // a count that is "at least" is still a count: the list above shows it
     const atLeast = d.by_trade.some((t) => t && Number(t.at_least) > 0);
+    const soFar = d.by_trade.some((t) => t && Number(t.so_far) > 0);        // a person said walls are missing or wrong: it can go up or down
+    if (!anyCounted && soFar && !atLeast) {
+      return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
+               badge: 'No count is final yet. The ones that say "not settled" are what is counted so far.'
+                 + `${left > 0 ? ' Open "What was left out" to see what is missing and why.' : ''}` };
+    }
     if (!anyCounted && atLeast) {
       return { tone: 'warn', canOpen: true, note, leftOut, lines, wallLines,
                badge: 'No count is final yet. The ones that say "at least" are what could be read so far.'

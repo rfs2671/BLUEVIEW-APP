@@ -89,6 +89,8 @@ def _png() -> bytes:
 
 
 class _Page:
+    width, height = 1700.0, 1100.0
+
     def close(self):
         pass
 
@@ -242,7 +244,8 @@ KINDS = {
                  answer=lambda q: f"wall-questions/{seg(q['id'])}/answer",
                  body=lambda q: {"answer": "yes", **version(q)},
                  answered=lambda q: q["answer"] == "yes",
-                 routes=("wall-questions/{question_id}/crop", "wall-questions/{question_id}/answer")),
+                 # (put-back is walked by test_a_wall_taken_out_is_put_back)
+                 routes=("wall-questions/{question_id}/crop", "wall-questions/{question_id}/answer", "wall-questions/{question_id}/put-back")),
     "column": Kind("column-questions", "questions",
                    picture=lambda q: f"column-questions/{seg(q['id'])}/crop",
                    answer=lambda q: f"column-questions/{seg(q['id'])}/answer",
@@ -386,6 +389,23 @@ class EveryKindIsWalked(unittest.TestCase):
 
     def test_wall_questions(self):
         self._walk("wall")
+
+    def test_a_wall_taken_out_is_put_back(self):
+        kind = KINDS["wall"]
+        for word in HARD:
+            with self.subTest(printed=word):
+                w = World(word)
+                q = next(q for q in w.questions(kind) if q["unit"] == "core")
+                line = w.ask("GET", kind.picture(q)).json()["walls"][0]
+                x0, y0, x1, y1 = line["at"]
+                tap = {"x": (x0 + x1) / 2, "y": (y0 + y1) / 2, "says": "not_wall", "wall": line["key"]}
+                r = w.ask("POST", kind.answer(q), {"answer": "no", "missing_taps": [tap], **version(q)})
+                self.assertEqual(r.status_code, 200, r.text[:200])
+                out = next(q for q in w.questions(kind) if q.get("taken_out"))["taken_out"][0]
+                self.assertRegex(out["place"], PLAIN)
+                r = w.ask("POST", f"wall-questions/{seg(out['place'])}/put-back", {"wall": out["key"]})
+                self.assertEqual(r.status_code, 200, r.text[:200])
+                self.assertEqual([q for q in w.questions(kind) if q.get("taken_out")], [])
 
     def test_column_questions(self):
         self._walk("column")
