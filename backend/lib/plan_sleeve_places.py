@@ -2064,6 +2064,9 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     docs = [_floor(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) if f in S.sheets else _no_plan(S, f, hole, answers, proofs or {}, others, base) for f in S.storeys
             if f in S.sheets or f in S.missing]
     _ask_of_drops(S, docs, answers)
+    aside = DR.set_aside(S, answers)
+    for d in docs if aside else ():
+        d["drops_aside"] = aside
     SA.by_the_floors(S.risers, docs)
     return [E.decided(dict(d, size_asks=asks)) if asks else d for d in docs for asks in [SA.asks(d)]]
 

@@ -93,8 +93,37 @@ def test_not_all_says_nothing_of_a_place_that_nobody_opened():
     assert {f: [(c["floor"], c["tag"]) for c in a["choices"]] for f, a in again.items()} == {"3": [("3", "P-1")]}
     line, = SV.floor_payload(got["2"], said, list(got.values()))["answered"]
     assert (line["value"], line["of"], line["open"]) == ([ids[1]], 3, 1)
+    assert [a["open"] for a in SV.floor_payload(got["3"], said)["answered"]] == [1]
+    left = SV.with_answer(said, again["3"], again["3"]["id"], "not_sure", "Sam", AT, "3", [])
+    settled = build(said, sheets=[*LOST, dict(D.ended("cold water"), sheet="P-502")])                    # a diagram that was read since takes P-1 through the 3rd floor: nobody is asked
+    assert not asked(settled) and "open" not in SV.floor_payload(settled["2"], said, list(settled.values()))["answered"][0]
     then = SV.with_answer(said, again["3"], again["3"]["id"], "yes", "Sam", AT, "3", [c["id"] for c in again["3"]["choices"]])
     assert not asked(build(then)) and rings(build(then)["3"]) == [("P-1", "person")] and rings(build(then)["2"]) == [("P-1", "person")]
+    for person in (then, left):                                                                       # that place has its answer: it is not open any more
+        now = build(person)
+        assert ["open" in a for a in SV.floor_payload(now["2"], person, list(now.values()))["answered"]] == [False, False]
+
+
+SAID = [("ends", [*ROWS, drop("1", "P-1", 100, "CW DN")], LOST, ["No longer counts for P-1 on the 2nd floor and P-1 on the 3rd floor: P-101 below draws this riser too."]),
+        ("ends", ROWS, [*LOST, D.diagram(("P-2", "cold water", ["3", "2"], []), services=("cold water",), sheet="P-502")], ["No longer counts for P-2 on the 2nd floor: P-502 takes it through this floor.",
+                                                                                                                                                    "No longer counts for P-1 on the 3rd floor: P-502 also has P-2, not on this plan."]),
+        ("ends", [*ROWS[:-2], drop("2", "P-2", 200, "CW DN"), ROWS[-1]], LOST, ['No longer counts for P-2 on the 2nd floor: the plan now says "CW DN" there.']),
+        ("ends", [*ROWS[:-2], ROWS[-1]], LOST, ["No longer counts for cold water on the 2nd floor: no pipe marked DROP stands there now."]),
+        ("ends", ROWS, [D.unread("P-2", service="cold water"), D.diagram(("P-1", "cold water", [], [("3", "above")]), services=("cold water",), sheet="P-502")], ["No longer counts for P-1 on the 2nd floor: P-502 does not show its end."]),
+        ("ends", ROWS, LOST, None), ("through", ROWS, LOST, None),
+        ("through", ROWS, [D.unread("P-1", service="cold water"), D.ended("cold water", "P-2")], ["No longer counts for P-2 on the 2nd floor: riser diagram P-501 ends it on this floor.",
+                                                                                                                          "No longer counts for P-1 on the 3rd floor: P-501 also has P-2, not on this plan."])]
+
+
+@pytest.mark.parametrize("said, rows, sheets, aside", SAID)
+def test_an_answer_that_a_new_reading_sets_aside_says_so_in_the_list(said, rows, sheets, aside):
+    docs = build()
+    ids = [c["id"] for c in asked(docs)["2"]["choices"]]
+    person = answer(docs, "yes" if said == "ends" else [ids[1]])
+    new = build(person, rows=rows, sheets=sheets)
+    for f in "23":
+        line = SV.floor_payload(new[f], person, list(new.values()))["answered"][0]
+        assert line.get("aside") == aside and line["value"] == person["answers"][0]["value"], line.get("aside")
 
 
 def test_not_all_keeps_the_holes_of_the_marked_ones_and_not_sure_keeps_every_hole():
@@ -197,6 +226,104 @@ def test_the_jobs_own_sleeve_sheet_with_a_hole_where_a_drop_ends_is_named_and_ch
     got = C.compare(d, [hole])
     assert [x["text"] for x in got["disagree"] if x["kind"] == "drop"] == ["DR-1 P-1: that sheet has a 3\" hole where this drawing ends the pipe marked DROP: check it"] and repr(d["sleeves"]) == was
     assert not [x for x in C.compare(d, [dict(hole, footprint_arch={"x": at[0] + 60 * T.PPI, "y": at[1]})])["disagree"] if x["kind"] == "drop"]
+
+
+# ── what was not read hides no sign ─────────────────────────────────────────
+
+CW, THREE_ONE = "cold water", {"3": 100.0, "1": 300.0}
+UP_1, DN_1 = drop("1", "P-1", 100, "CW UP"), drop("1", "P-1", 100, "CW DN")
+FAR = dict(T.riser("1", "P-8", "sanitary", 40, 40, "S UP"), placement_refused="no walls")
+TWO = [*D.LOW, D.WATER, drop("2", "P-1", 100)]
+LOST_1 = [D.unread("P-1", service=CW)]
+
+
+def dia(*risers, sheet="P-501", **k):
+    return D.with_(D.diagram(*risers, services=(CW,), sheet=sheet), **k)
+
+
+SIGNS = {
+    "its riser, whose service was not read, on the floor under a line that was not read": (TWO, [dia(("P-1", None, ["3", "1"], []), lines=THREE_ONE)], "2", "riser diagram P-501 draws a pipe of this riser on the 1st floor"),
+    "a number no plan has, over and under a line that was not read": (TWO, [*LOST_1, dia(("P-7X", CW, ["3", "1"], []), sheet="P-502", lines=THREE_ONE)], "2",
+                                                                       "riser diagram P-502 takes the cold water of P-7X past this floor, and no plan of the floor has that number"),
+    "no end, and on under another number": (TWO, [dia(("P-1", CW, ["3"], []), goes_on=["P-3"])], "2", "riser diagram P-501 takes this pipe on under P-3"),
+    "no end at a line that was read": (TWO, [dia(("P-1", CW, ["3"], []))], "2", "riser diagram P-501 shows this riser, and not where its cold water ends"),
+    "no end at a line that was read, and it is drawn on the floor below": (TWO, [dia(("P-1", CW, ["3", "1"], []))], "2", "riser diagram P-501 draws this pipe on the 1st floor"),
+    "two ends, and it is drawn on the floor below": (TWO, [dia(("P-1", CW, ["3", "1"], []), stops=[{"floor": "2", "how": "above", "pipes": 2}])], "2", "riser diagram P-501 draws this pipe on the 1st floor"),
+    "two ends": (TWO, [dia(("P-1", CW, ["3"], []), stops=[{"floor": "2", "how": "above", "pipes": 2}])], "2", "riser diagram P-501 draws 2 pipes of this riser side by side there"),
+    "a size of it under this floor": (TWO, [dia(("P-1", CW, ["3"], []), sizes=[{"from": "1", "to": "2", "inches": 2.0, "text": '2"', "y": 250.0}])], "2",
+                                      'riser diagram P-501 prints 2" at this riser between the 1st floor and the 2nd floor'),
+    "a size of it under a line that was not read": (TWO, [dia(("P-1", None, ["3"], []), lines=THREE_ONE, sizes=[{"from": None, "to": "1", "inches": 2.0, "text": '2"', "y": 350.0}])], "2",
+                                                    'riser diagram P-501 prints 2" at this riser under the 1st floor'),
+    "DN on a plan that could not be laid": ([*TWO, dict(DN_1, placement_refused="no walls")], LOST_1, "2", 'the 1st floor plan on P-101 draws this riser ("CW DN")'),
+    "DN on a plan that has another mark that could not be laid": ([*TWO, FAR, DN_1], LOST_1, "2", 'the 1st floor plan on P-101 draws this riser ("CW DN")'),
+    "DN on a plan nobody searched": ([D.LOW[0], D.WATER, TWO[-1], DN_1], LOST_1, "2", 'the 1st floor plan on P-101 draws this riser ("CW DN")'),
+    "another riser at the place, on a plan nobody searched": ([D.LOW[0], D.WATER, TWO[-1], T.riser("1", "P-8", CW, 101, 100, "CW DN")], LOST_1, "2", 'the 1st floor plan on P-101 draws riser P-8 at this place ("CW DN")'),
+    "drawn far from it on a plan nobody searched": ([D.LOW[0], D.WATER, TWO[-1], T.riser("1", "P-1", CW, 250, 100, None)], LOST_1, "2", "the 1st floor plan on P-101 draws this riser"),
+    "UP two floors down, and no plan between": ([drop("3", "P-1", 100), UP_1, D.LOOKED], LOST_1, "3", 'the 1st floor plan on P-101 sends this riser up ("CW UP")'),
+    "UP two floors down, no plan between and no diagram": ([drop("3", "P-1", 100), UP_1, D.LOOKED], [], "3", 'the 1st floor plan on P-101 sends this riser up ("CW UP")'),
+    "UP two floors down, and nothing on the plan between": ([drop("3", "P-1", 100), T.riser("2", "P-9", CW, 300, 200, "CW UP & DN"), UP_1, D.LOOKED], LOST_1, "3", 'the 1st floor plan on P-101 sends this riser up ("CW UP")'),
+    "UP and DN two floors down, and the diagrams were not kept": ([drop("3", "P-1", 100), drop("1", "P-1", 100, "CW UP & DN"), D.LOOKED, D.WATER], None, "3", 'the 1st floor plan on P-101 sends this riser up ("CW UP & DN")')}
+
+
+@pytest.mark.parametrize("name", list(SIGNS))
+def test_a_sign_that_a_drop_goes_on_is_seen_whatever_else_was_not_read(name):
+    """It is asked of nobody together with the others; its hole stays, to confirm, and the sign is named once."""
+    rows, sheets, floor, sign = SIGNS[name]
+    docs = build(rows=rows, sheets=sheets)
+    assert not asked(docs), name
+    s, = [s for s in docs[floor]["sleeves"] if s["tag"] == "P-1"]
+    said = " | ".join(D.whole(s))
+    assert said.count(sign) == 1 and any("may end here" in c and len(c.split()) <= 13 for c in s["doubt"]) and not rings(docs[floor]), said
+
+
+def test_what_was_not_read_alone_is_asked_and_a_drop_of_its_own_on_a_lower_floor_is_no_sign():
+    for sheets in (LOST_1, [], None):
+        assert asked(build(rows=[*TWO[:-1], FAR, TWO[-1]], sheets=sheets)), sheets
+        assert "3" in asked(build(rows=[drop("3", "P-1", 100), drop("1", "P-1", 100), D.LOOKED, D.WATER], sheets=sheets)), sheets
+
+
+def test_a_riser_of_its_number_that_comes_up_on_a_plan_that_could_not_be_laid_goes_through():
+    docs = build(rows=[*TWO, dict(drop("1", "P-1", 100, "CW UP & DN"), placement_refused="no walls")], sheets=LOST_1)
+    assert not asked(docs) and T.tags(docs["2"]) == ["P-1"] and not rings(docs["2"])
+
+
+@pytest.mark.parametrize("seed", range(150))
+def test_a_sign_at_any_place_with_anything_else_unread_is_never_asked(seed):
+    """A sign at a random place of a set of four floors, and random parts of the rest that were not read."""
+    r = random.Random(seed)
+    order, at = "4321", r.randint(0, 2)
+    floor, lower, upper = order[at], order[at + 1:], order[:at]
+    ys = {f: 100.0 * (i + 1) for i, f in enumerate(order)}
+    bad = D.unread("P-1", service=CW)
+    clean = lambda f: [T.riser(f, "P-9", "sanitary", 300, 100, '4" S UP'), T.riser(f, "P-7", CW, 400, 200, "CW UP & DN"), T.ends(f, (500, 200, "sanitary", {}))]            # noqa: E731
+
+    def sheet(q, name):
+        s = D.diagram(("P-1", CW, [], []), services=(CW,), sheet=name)
+        s["diagrams"][0]["floors"] = list(order)
+        return D.with_(s, **{"lines": dict(ys), **q})
+    f = r.choice(lower)
+    blind = {k: v for k, v in ys.items() if k != floor and r.random() < 0.8}
+    kinds = [("lower", {"passes": [f], "service": r.choice([CW, None]), "lines": blind}), ("size", {"passes": list(upper), "sizes": [{"from": r.choice([None, *order[at + 2:]]) if f == order[-1] else order[order.index(f) + 1],
+              "to": f, "inches": 1.0, "text": '1"', "y": ys[f] + 9}], "lines": blind}),
+             ("no end", {"passes": list(upper)}), ("two", {"passes": list(upper), "stops": [{"floor": floor, "how": "above", "pipes": r.choice([2, 3])}]}),
+             ("goes on", {"passes": list(upper), "goes_on": ["P-3"], "lines": blind}), ("through", {"passes": [floor], "service": None})]
+    if upper:
+        kinds.append(("stranger", {"tag": "P-7X", "passes": [r.choice(upper), f], "lines": blind}))
+    note = r.choice(["CW UP", "CW DN", "CW UP & DN", None, "2\" CW DN"])
+    plan = r.random() < 0.5
+    sheets = [] if plan else [sheet(r.choice(kinds)[1], "P-501")]
+    rows = [drop(floor, "P-1", 100)]
+    for g in lower:
+        have = r.choice([[], clean(g), clean(g)[:1], clean(g)[:2], [*clean(g), dict(T.riser(g, "P-8", "sanitary", 40, 40, "S UP"), placement_refused="no walls")]])
+        if plan and g == f:
+            have = [*have, T.riser(g, "P-1", CW, r.choice([100, 100, 250]), 100, note, **({"placement_refused": "no walls"} if r.random() < 0.4 else {}))]
+        rows += have
+    sheets += r.sample([dict(bad, sheet="P-502"), D.bare(CW), D.lost(CW, unread_tags=[{"read": "P-?", "services": [CW], "at": [1, 1]}]), {"sheet": "P-504", "title": None, "diagrams": [], "why": "it could not be opened"}], r.randint(0, 3))
+    r.shuffle(sheets)
+    r.shuffle(rows)
+    docs = build(rows=rows, sheets=None if plan and not sheets and r.random() < 0.5 else sheets, floors="1234")
+    assert floor in docs and not [c for q in asked(docs).values() for c in q["choices"] if c["floor"] == floor], (seed, plan, f, note)
+    assert [s for s in docs[floor]["sleeves"] if s["tag"] == "P-1"] and not rings(docs[floor]), (seed, plan, f, note)
 
 
 # ── a sheet that nobody read ────────────────────────────────────────────────

@@ -284,9 +284,14 @@ ASKED = {"note": ("plain",), "place": ("alone",), "diagram": ("absent", "not_kep
 AGAINST = {("note", "plain"): (2,),                         # the word reader does not read the same there
            ("place", "alone"): (3,),                       # a pipe of its service without a number stands beside it
            ("diagram", "unread"): (2, 4, 5),               # another riser of its service passes this floor under a number that no plan of the floor has
-           ("diagram", "partly"): (6, 7, 10),              # it goes on under another number; it is drawn on the floor below; a riser without a number passes
+           ("diagram", "partly"): (0, 4, 6, 7, 10),        # its line of this floor was read and no end is drawn there; two pipes end; it goes on under another number; it is drawn on the floor below; a riser without a number passes
            ("diagram", "not_on_it"): (1,),                 # a riser without a number passes
            ("below", "unknown"): (2, 3, 5), ("below", "there"): (0, 1, 2, 3)}          # something stands right under it on the floor below
+#: a sign that the sentence of its own sheet does not name yet, or that is named though another sheet decides
+SIGNS = {("diagram", "partly", 1, "hot water"): "riser diagram P-501 takes a pipe of this number through this floor",
+         **{("below", s, i, sv): f"the 1st floor plan on P-101 draws {t}" for sv in WORD for s, i, t in (
+             ("there", 0, f'this riser ("{WORD[sv]} DN")'), ("there", 1, "this riser"), ("there", 2, "a pipe without a number at this place"), ("there", 3, f'riser P-8 at this place ("{WORD[sv]} DN")'),
+             ("unknown", 2, "a round mark there that could not be told"), ("unknown", 3, "a mark that could not be read there"), ("unknown", 5, "a pipe without a number at this place"))}}
 
 
 def in_common(sv, states, k):
@@ -318,7 +323,8 @@ def case(sv, note, place, dia, low, k=(0, 0, 0, 0)):
         assert low == "up" or left or [q for q in doc["questions"] if q["id"].startswith("pass:")], here
     elif want == "hole":
         assert [s for s in doc["sleeves"] if s["tag"] == "P-1" or place == "other"] and not any("fixture" in x["reason"] for x in left), (here, left)
-        text = words and f"{line} on P-102: called a drop on the plan, and whether it ends on this floor or goes on through the slab is not certain: " + "; ".join(say[x] for x in words)
+        signs = [SIGNS[x] for x in (("diagram", dia, k[2], sv), ("below", low, k[3], sv)) if x in SIGNS and not (x[0] == "below" and (words and "below" in words or dia == "ends"))]
+        text = words and f"{line} on P-102: called a drop on the plan, and whether it ends on this floor or goes on through the slab is not certain: " + "; ".join([*(say[x] for x in words), *signs])
         assert said == ([text] if text else []), (here, said, text)
         assert not any("P-102 says DN" in c or "P-102 says DN" in s["passes"]["text"] for s in doc["sleeves"] for c in s["doubt"] if s["tag"] == "P-1") or note == "more" or place == "twice", here
         few = [c for s in doc["sleeves"] if s["tag"] == "P-1" for c in s["doubt"] if "may end here" in c]

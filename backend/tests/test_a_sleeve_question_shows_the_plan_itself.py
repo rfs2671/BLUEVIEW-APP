@@ -209,6 +209,12 @@ def test_both_files_have_it_over_http():
     assert SAYS in words(pdf.content) and len(paths(dxf.content)[1]) > 100 and (picture(png)[..., 0] < 250).mean() > 0.01
 
 
+def test_a_question_may_have_more_than_two_hundred_pictures():
+    """The 201st of a question that has fewer is not there (404); its number is never refused by itself."""
+    got = R.ask(R.db_with(held(structure=False)[0]), "admin", ("GET", "/2/picture?view=drops&page=201", None), ("GET", "/2/picture?view=drops&page=0", None))
+    assert [r.status_code for r in got] == [404, 422]
+
+
 def test_a_floor_with_its_walls_stays_as_it_was():
     from lib import plan_sleeve_dxf as X
     d = next(d for d in S.floors(held()[1]) if d["floor"]["key"] == "2")
@@ -237,20 +243,47 @@ def test_the_proof_holds_for_any_plan_and_any_step(seed):
         assert not U.lies_true([q + np.array([r * np.cos(a), r * np.sin(a)]) for q in own], own)
 
 
+class Scan:
+    """A scan of `rooms()`: thin lines, none of them quite black, on paper that is not quite white."""
+    width, height, drawings = 1000.0, 600.0, []
+
+    def __init__(self, dirt=0.0):
+        self.dirt = dirt
+
+    def render(self, clip, dpi):
+        from PIL import ImageDraw
+        im, k = Image.new("L", (1389, 833), 243), 1389 / 1000
+        for r in rooms():
+            ImageDraw.Draw(im).line([(x * k, y * k) for x, y in r], fill=40, width=1)
+        a = np.asarray(im).copy()
+        a[np.random.default_rng(3).random(a.shape) < self.dirt] = 90
+        return Image.fromarray(a)
+
+
+@pytest.mark.parametrize("off, there", [((0.0, 0.0), True), ((0.7, -0.7), True), ((9.0, 0.0), False), ((-6.0, 7.0), False), ((0.0, 30.0), False)])
+def test_a_scan_is_proven_by_the_copy_on_the_sheet_as_a_plan_of_lines_is(off, there):
+    for dirt in (0.0, 0.02):
+        under = {"A2": U.plan(Scan(dirt)), "P-102": U.pack([r + np.array(off) for r in rooms()])}
+        d, made = bare(under)
+        text = words(made["pdf"])
+        assert (SAYS in text) is there and ("do not fall on one another" in text) is not there
+        plan = H._Plan(d, under)
+        assert bool(plan.arch_picture) is there and (there or plan.rooms is None)
+
+
+def test_a_scan_that_nothing_proves_is_not_drawn_and_the_sheet_says_so():
+    d, made = bare({"A2": U.plan(Scan())})
+    assert SAYS not in words(made["pdf"]) and "it is a scan, and no sheet that draws them has a copy of it" in words(made["pdf"]) and H._Plan(d, {"A2": U.plan(Scan())}).arch_picture is None
+    dark = (np.zeros((833, 1389), np.uint8), (1000.0, 600.0))
+    assert not U.lies_true_on_picture(rooms(), dark) and not U.lies_true_on_picture(rooms(), (dark[0] + 255, dark[1])) and not U.lies_true_on_picture([], dark)
+
+
 def test_a_scan_is_a_picture_under_the_holes_and_is_said_to_be_in_the_pdf_alone():
     from lib import plan_sleeve_dxf as X
-
-    class Scan:
-        width, height, drawings = 1000.0, 600.0, []
-
-        def render(self, clip, dpi):
-            im = Image.new("L", (1389, 833), 255)
-            im.paste(0, (300, 200, 900, 210))
-            return im
-    data = U.plan(Scan())
+    data, copy = U.plan(Scan()), U.pack(rooms())
     grey, size = U.picture(data)
-    assert grey.shape == (833, 1389) and size == (1000.0, 600.0) and grey.min() < 60
-    d, made = bare({"A2": data})
+    assert grey.shape == (833, 1389) and size == (1000.0, 600.0) and grey.min() < 70
+    d, made = bare({"A2": data, "P-102": copy})
     import fitz
     pg = fitz.open(stream=made["pdf"], filetype="pdf")[0]
     assert SAYS in words(made["pdf"]) and len(pg.get_images()) == 1
@@ -258,7 +291,7 @@ def test_a_scan_is_a_picture_under_the_holes_and_is_said_to_be_in_the_pdf_alone(
     x, y = made["moved"][:2]
     k = made["moved"][2]
     assert abs(box.x0 - x) < 0.1 and abs(box.y0 - y) < 0.1 and abs(box.width - 1000 * k) < 0.2 and abs(box.height - 600 * k) < 0.2
-    assert "It is a scan, so it is in the PDF alone" in paths(X.dxf(d, None, {"A2": data}))[2]
+    assert "It is a scan, so it is in the PDF alone" in paths(X.dxf(d, None, {"A2": data, "P-102": copy}))[2]
 
     class Blank(Scan):
         def render(self, clip, dpi):

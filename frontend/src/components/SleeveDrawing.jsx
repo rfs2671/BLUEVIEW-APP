@@ -153,7 +153,7 @@ export function PlaceQuestion({ q, picture, busy, onAnswer, made, looked, onLook
       <View onLayout={measure('over')} style={styles.gap}>
         <Text style={[styles.strong, text]}>{q.text}</Text>
       </View>
-      {picture(i + 1, `${p.sheet}, ${p.floor}`, room, i + 1 < pages.length ? i + 2 : null, () => onLooked(cards.plans[i]))}
+      {picture(i + 1, `${p.sheet}, ${p.floor}`, room, i + 1 < pages.length ? i + 2 : null, () => onLooked(cards.plans[i], cards.plans))}
       <View onLayout={measure('under')} style={styles.gap}>
         <View style={styles.pager}>
           {pages.length > 1 ? <PlanButton title="Before" disabled={i <= 0} onPress={() => setAt(i - 1)} hint="The picture before" style={styles.turn} /> : null}
@@ -323,9 +323,9 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
     readLast(lookedKey).then((l) => { if (live && l && typeof l.data === 'object') setLooked((now) => ({ ...l.data, ...now })); });
     return () => { live = false; };
   }, [lookedKey]);
-  const onLooked = useCallback((p) => setLooked((now) => {
+  const onLooked = useCallback((p, plans) => setLooked((now) => {
     if (lookedPlan(p, now)) return now;
-    const next = withLooked(now, p.key, p.picture);
+    const next = withLooked(now, p.key, p.picture, plans);
     keepLast(lookedKey, next);
     return next;
   }), [lookedKey]);
