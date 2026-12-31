@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_sleeve_added_sheet as AS
+from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_engineer as E
 from lib import plan_sleeve_outlet_sheet as O
@@ -341,7 +342,7 @@ class _Plan:
 
     def _box(self) -> T.Box:
         d = self.doc
-        pts = [p for m in d["frame_members"] + d["openings"] for p in m["polygon_pt"]] + [s["at_pt"] for s in _all(d)] + O.points(d)
+        pts = [p for m in d["frame_members"] + d["openings"] for p in m["polygon_pt"]] + [s["at_pt"] for s in _all(d)] + O.points(d) + DP.points(d)
         pts += [n["at_pt"] for n in d["not_placed"] if n.get("mark") and n.get("at_pt")]
         if self.rooms:                                   # all of the building the background draws; a lot line or a stray note far out does not stretch the plan
             a = np.concatenate(self.rooms)
@@ -935,6 +936,7 @@ def annotate(plan: _Plan, taken: T.Taken) -> Dict[str, List[Any]]:
     for s in ss:
         taken.add(("sleeve", s["no"]), [_symbol_box(plan.at(s["at_pt"]), _radius_pt(s, plan.ppi))])
     O.hold(plan, taken)
+    DP.hold(plan, taken)
     groups = _clusters(plan.doc["sleeves"], plan.at) + _clusters(ss[len(plan.doc["sleeves"]):], plan.at)
     groups.sort(key=lambda g: (-len(g), DS.order(g[0]["no"])))
     things = [t for k, g in enumerate(groups) for t in [_tag_thing(k, g, plan)] + _dim_things(k, g, plan)]
@@ -987,13 +989,14 @@ def annotate(plan: _Plan, taken: T.Taken) -> Dict[str, List[Any]]:
             if t.at["conflicts"] >= T.THROUGH:
                 out["conflicts"].append((t.who, t.at["conflicts"]))
     out["outlets"], tight = O.tags(plan, taken)
-    out["conflicts"] += tight
+    out["drops"], more = DP.tags(plan, taken)
+    out["conflicts"] += tight + more
     return out
 
 
 def plan_alone(doc: dict, under: Optional[Dict[str, bytes]] = None) -> Optional[Tuple[_Plan, Dict[str, List[Any]]]]:
     """The plan of a floor with its tags and dimensions placed, without a sheet round it: for a drawing file. None when the floor has no plan."""
-    if not (doc["frame"].get("ppi") and doc["frame"].get("a_page_id") and (_all(doc) or doc["frame_members"] or O.points(doc))):
+    if not (doc["frame"].get("ppi") and doc["frame"].get("a_page_id") and (_all(doc) or doc["frame_members"] or O.points(doc) or DP.points(doc))):
         return None
     plan = _Plan(doc, under or {})
     plan.put(0.0, 0.0)
@@ -1022,14 +1025,16 @@ def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
         c = RED if s["no"] in red else colour_of(s["service"])
         page.line([p, e], c, 0.5)
     O.leaders(page, notes)
+    DP.leaders(page, notes)
     # a line that has to pass under words stops at them
     for d in notes["dims"]:
         page.rect(*d["box"], PAPER)
     for s, x, foot, w, _p, _e in notes["tags"]:
         page.rect(x - 1, foot - 0.86 * S_TAG, x + w + 1 + 14.0 * len(s["trouble"]), foot + 0.3 * S_TAG, PAPER)
     O.papers(page, notes)
+    DP.papers(page, notes)
     # every mark, the large ones first: a duct's hole does not hide the pipe or the outlet that stands in it
-    marks = [(5.2, lambda n=n: _unread_mark(page, *plan.at(n["at_pt"]))) for n in plan.doc["not_placed"] if n.get("mark") and n.get("at_pt")] + O.marks(page, plan)
+    marks = [(5.2, lambda n=n: _unread_mark(page, *plan.at(n["at_pt"]))) for n in plan.doc["not_placed"] if n.get("mark") and n.get("at_pt")] + O.marks(page, plan) + DP.marks(page, plan)
     for s in by_no.values():                               # under the holes: where the plan draws a pipe that a suggested spread moved
         if s.get("moved"):
             page.line([plan.at(s["plan_at_pt"]), plan.at(s["at_pt"])], GREY, 0.6)
@@ -1040,6 +1045,7 @@ def _draw_notes(page: Page, plan: _Plan, notes: Dict[str, List[Any]]):
     # and the words last: nothing is drawn over a word
     for d in notes["dims"]:
         page.text(*d["foot"], d["text"], S_DIM, INK, angle=d["angle"], anchor="middle" if d["kind"] == "line" else "end" if d["back"] else "start")
+    DP.words(page, notes)
     O.words(page, notes, lambda x, y, n: _triangle(page, x, y, n))
     for s, x, foot, w, _p, _e in notes["tags"]:
         c = RED if s["no"] in red else INK
@@ -1077,12 +1083,13 @@ def _legend(doc: dict, w: float, f: float) -> _Block:
 
     def head(trade, what=""):
         rows.extend(_para(trade + (f"   {what}" if what else ""), w, f, bold=True, gap=2.0))
-    kinds = [t for t, any_ in (("1, 2 ..  sleeves of pipes", doc["sleeves"]), ("F-1 ..  outlets of fixtures", O.rows_of(doc))) if any_]
+    kinds = [t for t, any_ in (("1, 2 ..  sleeves of pipes", doc["sleeves"]), ("F-1 ..  outlets of fixtures", O.rows_of(doc)), ("DR-1 ..  drops, no hole", DP.rows_of(doc))) if any_]
     if kinds:
         head("PLUMBING", ",  ".join(kinds))
     for sv, n in sorted(count.items(), key=lambda kv: (code_of(kv[0]) == "?", kv[0])):
         mark(dict(base, service=sv), f"{code_of(sv)}   {service_word(sv)}  ({n})")
     O.legend(doc, mark)
+    DP.legend(doc, mark)
     for trade, _t, ks, _one, _many in DS.TABLES:
         if DS.rows_of(doc, ks):
             head(trade)
@@ -1223,7 +1230,7 @@ def note_lines(doc: dict, listed: str = "NOT PLACED", left: Sequence[int] = ()) 
                "Do not cut or move reinforcing, stud rails or steel for a sleeve. Reinforcing was not checked.")
     out += list(doc.get("not_read") or ())
     out += [n for n in doc.get("notes") or () if isinstance(n, str)] + [n["text"] for n in doc.get("notes") or () if isinstance(n, dict) and n.get("text")]
-    n = sum(x.get("count") or 1 for x in doc["not_placed"] if not x.get("settled"))
+    n = sum(x.get("count") or 1 for x in doc["not_placed"] if not x.get("settled") and not x.get("drop"))
     if n:
         out.append(f"{n} pipe{'s' if n > 1 else ''} or pipe end{'s' if n > 1 else ''} the plans draw {'are' if n > 1 else 'is'} NOT on this plan. Each is listed {'under ' if listed == 'NOT PLACED' else 'on '}{listed} with the reason, and may still need a hole.")
     out.append("Fire stopping at each hole is by the contractor. The architect must review slab edges and openings.")
@@ -1274,11 +1281,11 @@ def clear_words(doc: dict) -> Tuple[str, bool]:
 
 
 def doubts(doc: dict) -> List[Tuple[List[int], str]]:
-    """[(sleeves, what is not sure of them)] beside the sizes, one line for each reason."""
+    """[(sleeves, what is not sure of them)] beside the sizes, one line for each reason: whole, where a few words of it stand at the hole ("whole")."""
     by: Dict[str, List[int]] = defaultdict(list)
     for s in doc["sleeves"]:
         for t in s.get("doubt") or ():
-            by[t].append(s["no"])
+            by[(s.get("whole") or {}).get(t, t)].append(s["no"])
     return sorted(((v, t) for t, v in by.items()), key=lambda x: x[0])
 
 
@@ -1417,8 +1424,8 @@ def count_words(doc: dict, where: str = "") -> str:
 def all_words(doc: dict) -> str:
     """The count of every trade by itself: PLUMBING: 20 sleeves (1 WITHOUT A PIPE SIZE) and 8 outlets of fixtures    MECHANICAL: 5 ducts    SPRINKLER AND STANDPIPE: 1 riser"""
     n = len(O.rows_of(doc))
-    pipes = [count_words(doc)] if doc["sleeves"] or not n else []
-    out = [("PLUMBING", " and ".join(pipes + ([f"{n} outlet of a fixture" if n == 1 else f"{n} outlets of fixtures"] if n else [])))] + DS.counted(doc) + AS.counted(doc)
+    pipes = [count_words(doc)] if doc["sleeves"] or not n and not DP.counted(doc) else []
+    out = [("PLUMBING", " and ".join(pipes + ([f"{n} outlet of a fixture" if n == 1 else f"{n} outlets of fixtures"] if n else []) + ([DP.counted(doc)] if DP.counted(doc) else [])))] + DS.counted(doc) + AS.counted(doc)
     return "   |   ".join(f"{head}: {t}" for head, t in out)
 
 
@@ -1436,7 +1443,7 @@ def not_placed_groups(doc: dict, settled: bool = False) -> List[Dict[str, Any]]:
     """The pipes that are not placed, those with one reason together, most first. `settled`: those the drawings show to have no hole of their own here."""
     g: Dict[tuple, List[dict]] = defaultdict(list)
     for n in doc["not_placed"]:
-        if bool(n.get("settled")) != settled:
+        if bool(n.get("settled")) != settled or n.get("drop"):         # (a drop without a hole is on the plan, and in a table of its own)
             continue
         g[(n["sheet"], n["reason"])].append(n)
     out = []
@@ -1476,6 +1483,15 @@ def _questions(doc: dict, w: float, f: float) -> Optional[_Block]:
 
 # ── the sheet itself ───────────────────────────────────────────────────────
 
+def sketch_words(doc: dict) -> Optional[str]:
+    """What stands beside the draft notice of a floor whose holes have no grid dimensions: it is a sketch of which pipes go through, and nothing to lay a hole out by."""
+    if (doc.get("grids") or {"status": "proven"})["status"] == "proven" or not (_all(doc) or O.rows_of(doc)):
+        return None
+    some = bool(doc["grids"].get("lines") or doc["grids"].get("left_out"))
+    return (f"SKETCH ONLY: {'the grid lines could not be proven' if some else 'no grid lines were read'}, so the holes have no grid dimensions"
+            + ("" if (doc.get("checked") or {}).get("framing") else "; not checked against beams and columns"))
+
+
 def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = True):
     """The frame, the band and the title block, the same on every sheet. The count of sheets is written last."""
     w, h = page.w, page.h
@@ -1487,6 +1503,10 @@ def _border(page: Page, meta: dict, doc: dict, sheet_title: str, plan: bool = Tr
     else:
         page.text((w) / 2, EDGE + 24, DRAFT, 20, PAPER, bold=True, anchor="middle")
     page.text(EDGE + 14, EDGE + 22, "Do not build from this sheet", 11, PAPER, bold=True)
+    if sketch_words(doc):
+        lines = wrap(sketch_words(doc), 9.5, w / 2 - EDGE - 14 - width(DRAFT, 20, True) / 2 - 24, True)
+        for i, ln in enumerate(lines[:3]):
+            page.text(w - EDGE - 14, EDGE + (21 if len(lines) == 1 else 14 if len(lines) == 2 else 10) + 11 * i, ln, 9.5, PAPER, bold=True, anchor="end")
     x = w - EDGE - STRIP
     page.line([(x, EDGE + BAND), (x, h - EDGE)], INK, 1.6)
     # title block, from the foot up
@@ -1578,7 +1598,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         titles.append(title)
         return p
     plan = _Plan(doc, under) if doc["frame"].get("ppi") and doc["frame"].get("a_page_id") else None
-    if plan and not (plan.rooms or plan.frame or _all(doc) or doc["frame_members"] or O.points(doc)):
+    if plan and not (plan.rooms or plan.frame or _all(doc) or doc["frame_members"] or O.points(doc) or DP.points(doc)):
         plan = None                                       # nothing of the floor could be read: a sheet that says so, not an empty plan
     paper = _paper(plan) if plan else PAPERS[0]
     first = new(title_of(doc), paper)
@@ -1625,7 +1645,7 @@ def sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None) -> D
         cw = _schedule_w(doc) * f / 8.4
         d = DS.blocks(doc, cw, f)
         o = O.blocks(doc, cw, f)
-        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], *d["schedules"], *AS.blocks(doc, cw, f), _to_confirm(doc, cw, f), _riser_sizes(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
+        return cw, [_schedule(doc, cw, f)] + [b for b in (o["schedule"], *d["schedules"], *AS.blocks(doc, cw, f), _to_confirm(doc, cw, f), DP.block(doc, cw, f), _riser_sizes(doc, cw, f), _not_placed(doc, cw, f), o["open"], d["open"], _questions(doc, cw, f), _settled(doc, cw, f), d["settled"], o["notes"]) if b]
 
     def spots(page, cw, y):
         n = max(int((right - left - 26) // (cw + 26)), 1)
@@ -1843,7 +1863,7 @@ def _ends(doc: dict, plan: "_Plan", choices: Sequence[dict], marks: bool = True)
             x, y = plan.at(p)
             page.circle(x, y, 3.4, PAPER, colour_of(c.get("service") or ""), 1.6)
     done: List[Tuple[float, float]] = []
-    for i, c in enumerate(choices, 1):
+    for i, c in ((c.get("n") or i, c) for i, c in enumerate(choices, 1)):
         x, y = plan.at(c["at_pt"])
         spots = [(x + r * math.cos(a), y + r * math.sin(a)) for r in (15, 26, 38, 52, 68) for a in (0, math.pi, -math.pi / 2, math.pi / 2, -math.pi / 4, math.pi / 4, 3 * math.pi / 4, -3 * math.pi / 4)]
         pts = [plan.at(p) for q in choices for p in q.get("at_pts") or [q["at_pt"]]]
@@ -1886,4 +1906,4 @@ def picture(data: bytes, page: int, wide: int, box: Optional[T.Box] = None, colo
 
 
 __all__ = ["unsized", "sheets", "pdf", "picture", "ends_page", "place_page", "dim_words", "hole_words", "pipe_words", "size_from", "from_riser", "tag_words", "rule_words", "note_lines", "not_placed_groups", "service_word", "code_of", "colour_of",
-           "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]
+           "number_of", "title_of", "plan_alone", "beside_page", "cover_page", "clear_words", "sketch_words", "not_held", "riser_words", "doubts", "day_words", "day_of", "in_plain_words", "service_short", "scale_words", "feet", "step_of", "KNOWN", "DRAFT", "SERVICES"]

@@ -60,7 +60,8 @@ export function ductNote(floors) {
 }
 export function ductLine(c) {
   if (!c) return '';
-  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
+  // the size of the duct and the size of its hole are two things: a duct with its size printed may wait for the rule alone
+  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.no_size ? `${c.no_size} of them with no duct or pipe size on the plans` : '', c.no_hole ? `${c.no_hole} with the size known and the size of the hole not yet` : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
 }
 
 /** The holes people put in, on one floor: "1 electric riser and 2 other holes put in by a person". */
@@ -113,7 +114,7 @@ export function wantedSet(data, picked) {
 export function floorLine(f) {
   if (!f) return '';
   if (!f.drawn) return ['No plan could be drawn', addedLine(f)].filter(Boolean).join(', ') + '.';
-  return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
+  return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.drops ? `${n(f.drops, 'drop')} without a hole` : '', f.not_placed ? `${f.not_placed} not placed` : '',
     ductLine(f.ducts), addedLine(f), f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
 }
 
@@ -202,6 +203,22 @@ export function endsAnswer(choices, picked) {
   if (!ids.length) return 'none';
   return ids.length === (choices || []).length ? 'all' : ids;
 }
+// Pipes the plans mark DROP: one question for the whole set, a page for each floor.
+export const DROPS_LINE = 'Pipes the plans mark DROP that end on this floor. No hole: they are drawn with a thin broken ring, so a mistake can be seen.';
+/** The floors of the question, in its order: [{ page, floor, choices }]. */
+export function dropPages(choices) {
+  const out = [];
+  (choices || []).forEach((c) => {
+    let p = out.find((x) => x.page === c.page);
+    if (!p) { p = { page: c.page, floor: c.floor, choices: [] }; out.push(p); }
+    p.choices.push(c);
+  });
+  return out;
+}
+/** What is sent when some go through: their ids, in the order of the question. */
+export const dropsThrough = (choices, picked) => (choices || []).filter((c) => picked.has(c.id)).map((c) => c.id);
+/** One drop in the list. */
+export const dropLine = (d) => `${d.note} on ${d.sheet}. No hole: ${d.why}.${d.check ? ' (?)' : ''}`;
 /** What the open floor and its pictures were made of: they are fetched again when the drawings were read again, or when something was saved here. */
 export function revisionOf(data, saved) {
   return `${(data && data.made_at) || ''}|${saved || 0}`;
@@ -243,7 +260,7 @@ export function saveLine({ onBusy, onDone }) {
 }
 export function answeredLine(a) {
   const v = a.value;
-  const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
+  const said = Array.isArray(v) && /^drops(:|$)/.test(a.id || '') ? `Not all: ${v.length}${a.of ? ` of ${a.of}` : ''} ${v.length === 1 ? 'goes' : 'go'} through` : Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
   return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.`;
 }
 

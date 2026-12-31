@@ -8,6 +8,7 @@ the pipes of a floor over that floor's slab, and the note at a pipe says which w
                                              the columns and walls the two floors' plans share
     no note read, or a note that does not tell    nobody knows which slab it passes. Where it stands at a beam it is a place to look at, never a finding
     UP, and the floor above has no framing plan here    the same: the place to look at is said, with the reason
+    a DROP that is shown to end at its fixture (lib.plan_drops)    it stays in the list where it stands at a beam, as a place to look at, and the place says that it is called a drop
 
 A sleeve is a hole in the slab of its own floor and needs none of this. Pure: stored rows in, plain data out."""
 from __future__ import annotations
@@ -49,6 +50,17 @@ def way_of(t: dict) -> str:
     sign = {"open": "down", "closed": "not down"}.get(row.get("pipe_drawn")) if row.get("_sign") else None
     w = R.way([dict(row, _sign=row.get("_sign") or sign)])
     return w if w in ("up", "down") else ""
+
+
+def called_drop(t: dict) -> Optional[str]:
+    """What is said of a pipe whose note calls it a DROP, where it stands at a beam: it stays in the list, as what it is."""
+    from lib import plan_drops as DR
+    row = t.get("row") or {}
+    line = (row.get("drop") or {}).get("line") or DR.only_drop(row)
+    if not line:
+        return None
+    return f"The pipe is called a drop on the plan ({line}): " + ("it is shown to end at its fixture on this floor, so it may not reach the beam." if row.get("drop") else
+                                                                  "a drop ends at its fixture. If this one goes on through this floor, it passes where the beam is: look at the riser diagram.")
 
 
 def crosses(prow: dict, poly: Sequence[Sequence[float]]) -> bool:
@@ -151,11 +163,13 @@ class Floors:
             s, why_up = self.shift(track, floor, g)
         out: List[dict] = []
         for t in own:
-            w = way_of(t)
+            w, called = way_of(t), called_drop(t)
             up = [c for c in came if _same_pipe(c, t, ppi)]
             if w == "down" or not w and up:                       # its own note, or the plan below that says the pipe comes up here
                 came = [c for c in came if not any(c is u for u in up)]
                 out.append(t)
+            elif called and not w:
+                out.append(dict(t, site_why=called))
             elif not w:
                 out.append(dict(t, site_why="The note at the pipe that says UP or DN was not read, so the app does not know if the pipe passes this floor, where the beam is."))
             elif why_up:

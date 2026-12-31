@@ -13,7 +13,7 @@ import { planToolsAPI } from '../utils/api';
 import { useTheme } from '../context/ThemeContext';
 import { spacing } from '../styles/theme';
 import {
-  DRAFT_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, ductLine, ductTables, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, spreadBox, stillAsked,
+  DRAFT_LINE, DROPS_LINE, HOLE_WORDS, LIST_COMING, OUTLETS_LINE, PLACE_WORDS, RULE_TITLE, answeredLine, cap, comparisonLine, dropLine, dropPages, dropsThrough, ductLine, ductTables, endsAnswer, fileErrorText, filePath, firstFloor, floorLine, floorOptions, noFloorSheets, outletLine, ownSheets, revisionOf, ruleChoices, ruleIs, ruleLine, ruleWhy, saveErrorText, saveLine, spreadBox, stillAsked,
 } from '../utils/sleeveDrawing';
 
 // Takeoff & Model -> "Sleeve drawing": pick a floor and its sheet is there, picture first; under it the one choice to make (how big the holes are),
@@ -97,6 +97,53 @@ function RuleBox({ rule, busy, onPick, onCancel }) {
         ))}
       </View>
       {onCancel ? <PlanButton title="Keep it as it is" variant="plain" onPress={onCancel} style={styles.left} /> : null}
+    </View>
+  );
+}
+
+// "12 pipes on floors 2 to 4 are marked DROP. Do they end at the fixtures?": one answer for the whole set, with every place to page through.
+function DropsQuestion({ q, picture, busy, onAnswer }) {
+  const { colors } = useTheme();
+  const [at, setAt] = useState(0);
+  const [marking, setMarking] = useState(false);
+  const [picked, setPicked] = useState(() => new Set());
+  useEffect(() => { setPicked(new Set()); setMarking(false); setAt(0); }, [q.shown]);
+  const say = (value) => onAnswer(q.id, value, q.shown);
+  const flip = (id) => setPicked((s) => { const t = new Set(s); if (t.has(id)) t.delete(id); else t.add(id); return t; });
+  const pages = dropPages(q.choices);
+  const p = pages[Math.min(at, pages.length - 1)];
+  return (
+    <View style={styles.gap}>
+      <Text style={[styles.strong, { color: colors.text.primary }]}>{q.text}</Text>
+      {q.why ? <Text style={[styles.small, { color: colors.text.secondary }]}>{`Why we ask: ${q.why}.`}</Text> : null}
+      <View style={styles.wrap}>
+        <PlanButton title="Before" disabled={at <= 0} onPress={() => setAt(at - 1)} hint="The floor before" />
+        <Text style={[styles.body, { color: colors.text.primary }]}>{`${cap(p.floor)}: numbers ${p.choices[0].n}${p.choices.length > 1 ? ` to ${p.choices[p.choices.length - 1].n}` : ''} (${at + 1} of ${pages.length})`}</Text>
+        <PlanButton title="Next" disabled={at >= pages.length - 1} onPress={() => setAt(at + 1)} hint="The next floor" />
+      </View>
+      {picture(p.page, p.floor)}
+      {p.choices.map((c) => <Text key={c.id} selectable style={[styles.small, { color: colors.text.primary }]}>{`${c.n}. ${c.riser ? `${c.riser}, ` : ''}${c.note} on ${c.sheet}`}</Text>)}
+      {marking ? (
+        <>
+          <Text style={[styles.body, { color: colors.text.primary }]}>Tap the numbers that go through the floor. The others end at their fixtures.</Text>
+          <View style={styles.chips}>
+            {p.choices.map((c) => (
+              <PlanButton key={c.id} title={String(c.n)} hint={`Number ${c.n}, ${c.service}${picked.has(c.id) ? ', goes through' : ''}`} selected={picked.has(c.id)}
+                          variant={picked.has(c.id) ? 'primary' : 'tonal'} onPress={() => flip(c.id)} style={styles.chip} disabled={busy} />
+            ))}
+          </View>
+          <View style={styles.wrap}>
+            <PlanButton big variant="primary" title={picked.size ? `${picked.size} of ${q.choices.length} ${picked.size === 1 ? 'goes' : 'go'} through` : 'Tap the ones that go through'} disabled={!picked.size} busy={busy} onPress={() => say(dropsThrough(q.choices, picked))} />
+            <PlanButton big title="Back" disabled={busy} onPress={() => setMarking(false)} />
+          </View>
+        </>
+      ) : (
+        <View style={styles.wrap}>
+          <PlanButton big title={q.choices.length > 1 ? 'Yes, all of them' : 'Yes'} busy={busy} onPress={() => say('yes')} hint={`Yes: no hole. ${q.text}`} />
+          <PlanButton big title={q.choices.length > 1 ? 'Not all' : 'No'} disabled={busy} onPress={() => (q.choices.length > 1 ? setMarking(true) : say([q.choices[0].id]))} hint={`Not all: mark the ones that go through. ${q.text}`} />
+          <PlanButton big title="Not sure" disabled={busy} onPress={() => say('not_sure')} hint={`Not sure, leave them to confirm. ${q.text}`} />
+        </View>
+      )}
     </View>
   );
 }
@@ -360,11 +407,14 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           {asks.length ? (
             <Fold title={`You can help: ${asks.length} ${asks.length === 1 ? 'question' : 'questions'} about this floor`} opened={asked}>
               {placed ? <FloorPicture projectId={projectId} floor={floor} set={set} view="yes_no" page={1} rev={one.rev} label={`${name}, the places we ask about`} bigName="Make it bigger" maxHeight={tall} /> : null}
-              {asks.map((q) => (
+              {asks.map((q) => (q.kind === 'drops' ? (
+                <DropsQuestion key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer}
+                               picture={(page, where) => <FloorPicture projectId={projectId} floor={floor} set={set} view="drops" page={page} rev={one.rev} label={`${cap(where)}, the pipes marked DROP`} bigName="Make it bigger" maxHeight={tall} />} />
+              ) : (
                 <Question key={`${floor}:${q.id}`} q={q} busy={busy.includes(`${floor}:${q.id}`)} onAnswer={answer}
                           picture={q.picture === 'riser' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="riser" page={1} rev={one.rev} label={`${name}, the size we ask about on the riser diagram`} bigName="Make it bigger" maxHeight={tall} />
                             : q.kind === 'ends' ? <FloorPicture projectId={projectId} floor={floor} set={set} view="ends" page={1} rev={one.rev} label={`${name}, the numbered pipe ends`} bigName="Make it bigger" maxHeight={tall} /> : null} />
-              ))}
+              )))}
             </Fold>
           ) : null}
           {doc.answered.length ? (
@@ -408,7 +458,17 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
               {doc.sleeves.map((s) => (
                 <Text key={s.no} selectable style={[styles.small, text]}>
                   <Text style={styles.strong}>{`${s.no}. ${s.riser ? `${s.riser}, ` : ''}${s.service}. `}</Text>
-                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.{s.moved ? ` Moved ${s.moved} from the plan: suggested, not on the plans.` : ''}
+                  {[`Pipe ${s.pipe}${s.pipe_from ? ` (${s.pipe_from})` : ''}`, `hole ${s.hole}`, s.x, s.y].filter(Boolean).join(', ')}.{s.moved ? ` Moved ${s.moved} from the plan: suggested, not on the plans.` : ''}{s.beside ? ` Second look: ${s.beside}.` : ''}
+                </Text>
+              ))}
+            </Fold>
+          ) : null}
+          {doc.drops && doc.drops.length ? (
+            <Fold title={`Drops that end on this floor: no hole (${doc.drops.length})`}>
+              <Text style={[styles.small, quiet]}>{DROPS_LINE}</Text>
+              {doc.drops.map((d) => (
+                <Text key={d.no} selectable style={[styles.small, text]}>
+                  <Text style={styles.strong}>{`${d.no}. ${d.riser ? `${d.riser}, ` : ''}${d.service}. `}</Text>{dropLine(d)}
                 </Text>
               ))}
             </Fold>
@@ -438,6 +498,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
           {doc.comparison ? (
             <Fold title="Next to the job's own sleeve sheet">
               <Text style={[styles.body, text]}>{comparisonLine(doc.comparison)}</Text>
+              {doc.comparison.older ? <Text selectable style={[styles.body, text]}>{`${doc.comparison.older}.`}</Text> : null}
+              {(doc.comparison.disagree || []).map((t) => <Text key={t} selectable style={[styles.small, text]}>{`${t}.`}</Text>)}
               <Text style={[styles.small, quiet]}>This draft was made without looking at that sheet. The comparison stays on this screen: it is in none of the files.</Text>
               <FloorPicture projectId={projectId} floor={floor} set={set} view="beside" page={1} rev={rev} label={`${name}, this draft over the job's own sleeve sheet`} bigName="Make it bigger" maxHeight={tall} />
             </Fold>

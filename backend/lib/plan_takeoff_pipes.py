@@ -153,7 +153,7 @@ def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dic
     seen, once = set(), set()
 
     def size_of(ls, way):                       # as lib.plan_sleeve_sizes.pipe_size says it: one size, on every line that speaks of this way
-        here = [p for p in ls if way in p["ways"] or not p["ways"]]
+        here = [p for p in ls if way in p["ways"] or not p["ways"] and not p.get("ends")]
         got = {p["inches"] for p in here}
         return got if len(got) == 1 and None not in got else set()
 
@@ -168,6 +168,10 @@ def _plan_risers(S, read_tags: Dict[tuple, str], lists: Optional[Dict[tuple, dic
             ls = Z.own_lines(r, s)
             ways = {w for p in ls for w in p["ways"]}
             at["ways"] |= ways
+            if any(p.get("ends") for p in ls):              # it comes down to a fixture and ends there: no pipe through the slab (lib.plan_drops)
+                at["drops"] = "called a drop on the plan" if set(r.get("drops_called") or ()) & {p["text"] for p in ls if p.get("ends")} else "ends at the fixture"
+            if any(p["text"] in (r.get("drops_open") or ()) for p in ls):
+                at["drops"] = "called a drop on the plan, to confirm"
             pipes[(tag, s)] |= {(f, str(sheet or ""), w, tuple(r.get("tag_at") or ())) for w in ways}
             for way, k in ((Z.UP, "up"), (Z.DOWN, "down")):
                 if way in ways:
@@ -328,16 +332,21 @@ def _diagram_size(d: dict, f: str, g: str, under: Dict[str, Optional[str]]) -> T
 def _size(diagram: Sequence[dict], plan: Dict[str, dict], f: str, g: str, under: Dict[str, Optional[str]]) -> Dict[str, Any]:
     """{"inches" (None when not settled), "why", "said": [(inches, sheets), ...]} of a riser between floor f and floor g."""
     said: Dict[float, set] = defaultdict(set)
+    maybe: Dict[float, set] = defaultdict(set)              # sizes whose every print stands by a stack and its vent: whose it is, is to confirm
     whys: List[str] = []
     for d in diagram:
         got, why = _diagram_size(d, f, g, under)
         for v in got:
-            said[v].add(d["sheet"])
+            (maybe if all(z.get("unsure") for z in d["sizes"] if z.get("inches") == v) else said)[v].add(d["sheet"])
         if why:
             whys.append(why)
     for fl, k in ((f, "up"), (g, "down")):
         for v in (plan.get(fl) or {}).get(k) or ():
             said[float(v)] |= plan[fl]["sheets"]
+    if not said and len(maybe) == 1:                        # it says nothing against a size that is sure
+        v, on = next(iter(maybe.items()))
+        return {"inches": v, "why": None, "said": [(v, sorted(on))], "unsure": "the size stands by the drain and its vent side by side"}
+    said = said or maybe
     both = [(v, sorted(s)) for v, s in sorted(said.items())]
     if len(both) == 1:
         return {"inches": both[0][0], "why": None, "said": both}
@@ -347,12 +356,16 @@ def _size(diagram: Sequence[dict], plan: Dict[str, dict], f: str, g: str, under:
 def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, Any]]:
     """The risers of one drawing set, from what the sleeve step kept, or None when that reading is from before riser diagrams were kept with it.
     {"risers", "unread", "loose", "lost", "diagrams", "of", "under"}."""
-    from lib import plan_sleeve_places as P
+    from lib import plan_drops as DR, plan_sleeve_places as P
     if held.get("risers") is None:
         return None
-    S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, None, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
+    S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, {(str(a), str(b)): v for a, b, v in held.get("shifts") or ()}, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
                held.get("more_marks"))
     read_tags = {(str(p), tuple(t["at"])): t["tag"] for p, v in (held.get("pipe_names") or {}).items() for t in v.get("tags") or ()}
+    tags_of = lambda m: list(m.tags or ()) or [t for r in (m.rows or ())[:1] for t in [read_tags.get((str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ())))] if t]      # noqa: E731
+    more = held.get("others") or {}
+    S.unused, S.titled = held.get("unused"), more.get("plumbing")
+    DR.settle(S, DR.with_unopened(held["risers"], more.get("diagrams") or (), more.get("diagram_titles")), tags_of, P.SAME_PIPE_IN)                              # as the sleeve drawing settles them (lib.plan_sleeve_places.build_floors)
     plan, pipes, unread, apart = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
     diag, lost = _diagram_risers(held["risers"])
     # which floor stands under which: by every floor the plans or a diagram name
@@ -861,9 +874,11 @@ def _feet(sv: str, both: List[Riser], h: Dict[str, Any], order: List[str], feet:
             if hi is None:
                 no_height[(f, g)].add(r.tag)
                 continue
-            d = by.setdefault(s["inches"], {"floors": {}, "risers": set(), "why": set(), "person": False})
+            d = by.setdefault(s["inches"], {"floors": {}, "risers": set(), "why": set(), "person": False, "unsure": set()})
             d["floors"][label_of(f)] = d["floors"].get(label_of(f), 0.0) + hi[0] / 12.0
             d["risers"].add(r.tag)
+            if s.get("unsure"):
+                d["unsure"].add(r.tag)
             d["person"] = d["person"] or hi[1] == "person"
             if s["why"]:
                 d["why"].add("different sizes are printed" if s["said"] else "no size is printed at the riser" if "stands as near" not in s["why"] else "the size on the diagram stands as near to a branch as to the riser")
@@ -881,6 +896,8 @@ def _feet(sv: str, both: List[Riser], h: Dict[str, Any], order: List[str], feet:
         why = ["only whole storeys that both drawings show are in it"] + short
         if size is None:
             why.insert(0, "size not settled: " + "; ".join(sorted(d["why"])))
+        if d["unsure"]:
+            why.insert(0, f"size to confirm at {tags_said(sorted(d['unsure'], key=_key))}: on the riser diagram it stands by the drain and its vent side by side")
         fl = OrderedDict(sorted(d["floors"].items(), key=lambda kv: labels.index(kv[0])))
         feet.append({"service": sv, "size": None if size is None else said(size), "lf": sum(fl.values()), "floors": fl, "risers": sorted(d["risers"], key=_key),
                      "why": "; ".join(why), "by": h["person"] if d["person"] else None})
@@ -935,7 +952,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
         level = level[:1].upper() + level[1:]
         sheets = ", ".join(r.plan_sheets + [s for s in r.diagram_sheets if s not in r.plan_sheets])
         seen = "; ".join(x for x in (
-            "plans: " + ", ".join(f"{label_of(f)} {'/'.join(sorted(v['ways'])) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
+            "plans: " + ", ".join(f"{label_of(f)} {'/'.join([*sorted(v['ways']), *([v['drops']] if v.get('drops') else [])]) or 'no direction read'}" for f, v in r.plan.items()) if r.plan else "",
             "also on " + _apart_said(got, r.apart) if r.apart else "",
             "; ".join(f"riser diagram {d['sheet']} goes through " + (", ".join(label_of(f) for f in reversed(d["passes"])) or "no floor") for d in r.diagram)) if x)
         item = f"Riser {r.tag}"
@@ -957,7 +974,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
                 no.append(TLine(**line, qty=None, status=REFUSED, reason=_no_height(h, f, g)))
             else:
                 out.append(TLine(**line, qty=round(hi[0] / 12.0 + 1e-9, 2), status=VERIFIED,
-                                 note=f"floor to floor {'on sheet ' + str(h.get('sheet')) if hi[1] == 'sheet' else 'entered by ' + str(h['person'].get('by'))}"))
+                                 note=f"floor to floor {'on sheet ' + str(h.get('sheet')) if hi[1] == 'sheet' else 'entered by ' + str(h['person'].get('by'))}" + (f"; size to confirm: {s['unsure']}" if s.get("unsure") else "")))
     # a number that only a sheet with the plans of several floors shows, and no pipe of a diagram: a line of its own, with both reasons
     for tag, sv, on, floors, why in _on_no_floor(got):
         level = "" if None in floors else " or ".join(_floor(f) for f in sorted(floors, key=lambda f: order.index(f) if f in order else len(order)))

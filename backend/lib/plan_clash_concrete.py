@@ -1649,10 +1649,11 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             elements = floor_real or [e for e in redraw_els if str(e.get("level")) == fl]
             using_redraw = bool(elements) and not floor_real
             in_struct: List[dict] = []
+            passing = [r for r in risers if not (r.get("row") or {}).get("drop")]        # a drop that is shown to end at its fixture needs no hole; what it is drawn in is said all the same
             n0f, n0t = len(flags), len(tol_items)
             my_sleeves = _sleeve_things([r for r in sl_by.get(key, []) if str(r.get("floor")) == fl])
             sheet_in = sorted({str(t["sheet"]) for t in my_sleeves if t.get("sheet")})
-            book = hole_book(risers, my_sleeves, [e["polygon_a"] for e in elements if e["element"] == "slab_opening"], ppi,
+            book = hole_book(passing, my_sleeves, [e["polygon_a"] for e in elements if e["element"] == "slab_opening"], ppi,
                              kinds_drawn.get(track), other_sizes.get(track),
                              [o for o in facts.get("holes_left_out") or [] if (o["track"], o["floor"], o["a_pid"]) == (track, str(fl), str(a_pid))],
                              (facts.get("hole_marks_unread") or {}).get(track) or ()) if my_sleeves else None
@@ -1747,6 +1748,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                        residual=res)
                             if t.get("site_why"):
                                 ent.update(within_tolerance=True, site_why=t["site_why"], tolerance_basis=t["site_why"].rstrip("."))
+                            if (t.get("row") or {}).get("drop"):
+                                ent["called_drop"] = f"{t['row']['drop']['line']} on {_plain_sheet_no({'sheet_number': t.get('plumbing_sheet')})}"
                             ent["_thing"] = t
                             # only a pipe drawn in or on the concrete is told there; one that merely stands near it still needs its hole
                             if source == "riser" and not (ent.get("size_unread") and not ent.get("symbol_overlap_in") and not ent.get("centre_inside")):
@@ -1837,8 +1840,8 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
             if over_beams:
                 nc.append(plan_clash_beam_floor.over_words(over_beams))
             # ── design risers against sleeves: differences, never clashes ──
-            if risers and my_sleeves:
-                rd = riser_sleeve_differences(risers, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct, book=book)
+            if passing and my_sleeves:
+                rd = riser_sleeve_differences(passing, my_sleeves, fl, typical, a_ref, track, ppi, in_structure=in_struct, book=book)
                 for row_ in rd["groups"]:
                     _attach_surroundings(row_, elements, (facts.get("labels") or {}).get(str(a_pid)) or [], ppi)
                     row_.pop("context", None)
@@ -2527,7 +2530,7 @@ def _geo_of(it: dict) -> dict:
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"), "laid": it.get("laid"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in", "site_why")}
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in", "site_why", "called_drop")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
@@ -3411,6 +3414,14 @@ def _one_place(cl: List[dict], floors_words) -> dict:
                 f"{_list_words(kinds).capitalize()}. The drawing does not say which circle is which."))})
         elif tags_:
             detail.append({"label": "Which pipes", "value": tags_.strip()})
+        dropped: Dict[str, List[str]] = defaultdict(list)
+        for m in base:
+            for e in m["_geo"].get("measures") or []:
+                if e.get("called_drop") and not e.get("site_why") and str(m.get("floor")) not in dropped[e["called_drop"]]:
+                    dropped[e["called_drop"]].append(str(m.get("floor")))
+        for said_drop, f_ in dropped.items():
+            story.append(on_floors(f"One of these pipes is called a drop on the plan ({said_drop}): it is shown to end at its fixture and may not reach the concrete." if n_hi > 1 else
+                                   f"This pipe is called a drop on the plan ({said_drop}): it is shown to end at its fixture and may not reach the concrete.", f_, floors, floors_words))
         if extra:
             detail.append({"label": "Extra circles", "value": extra})
         if inside and have:

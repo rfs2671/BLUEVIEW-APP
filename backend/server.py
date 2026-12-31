@@ -71159,12 +71159,18 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
         from lib import plan_stacks as _stacks
         if progress is not None:
             progress.server_stage("stacks")
+        door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
         try:
-            door_in = ((summary["tracks"].get("filed") or {}).get("door") or {}).get("inches")
             got = await asyncio.to_thread(_stacks.run_stacks, by_track, shown(), None, door_in,
                                           **({"tick": progress.substep("stacks")}
                                              if progress is not None else {}))
             stacks = got["rows"] + [_stacks.crosscheck_row(got)]
+            # A DROP THAT ENDS AT ITS FIXTURE goes through no slab: one answer for the clash check, the takeoff, the 3D and the sleeves (lib.plan_drops)
+            try:
+                from lib import plan_drops as _drops
+                stacks = await asyncio.to_thread(_drops.stamp, stacks, *_drops.sheets_of(by_track, shown()))
+            except Exception as e:
+                logger.exception("the drops of %s were not told from the risers: %r", pid, e)
         except Exception as e:
             logger.exception("plan stacks %s failed: %r", pid, e)
             stacks = [_stacks.unavailable(e, datetime.now(timezone.utc))]
@@ -71350,7 +71356,20 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             progress.server_stage("sleeves")
         try:
             _t_slv = _time.monotonic()
-            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read), open_page, tmp, look=look_at, saw=saw)
+            # A SHEET THAT DRAWS THE PLANS OF SEVERAL FLOORS, as the plans it draws (lib.plan_sheet_split): for the sleeve drawing alone. The clash check, the
+            # takeoff and the 3D lay such a sheet on no floor, and say so. A failure leaves the sheet whole, and the sleeve drawing says the same.
+            split = None
+            try:
+                from lib import plan_sheet_split as _split
+                pieces = await asyncio.to_thread(_split.split, [p for _t, ps in by_track for p in ps], shown(), {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input})
+                if pieces:
+                    split_rows, again = await asyncio.to_thread(_split.stack_rows, by_track, pieces, shown(), door_inches=door_in)
+                    from lib import plan_drops as _drops
+                    split_rows = await asyncio.to_thread(_drops.stamp, split_rows, *_drops.sheets_of(by_track, shown()))
+                    split = {"pieces": pieces, "rows": split_rows, "again": again}
+            except Exception as e:
+                logger.exception("the plans of the sheets with several floors of %s were not read: %r", pid, e)
+            slv_run = await _slv.make(_slv.job_of(by_track, stacks, clash_input, sleeve_read, split), open_page, tmp, look=look_at, saw=saw)
             sleeve_docs, run_lines, lines_failed = slv_run["docs"], list(slv_run.get("lines") or ()), bool(slv_run.get("lines_failed"))
             opened.update(slv_run.get("opened") or ())              # what its own process opened (_pages_used)
             unfetched.update(slv_run.get("unfetched") or ())
@@ -99734,22 +99753,26 @@ async def _sleeve_with_said(got: dict, docs: List[dict]) -> List[dict]:
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1, le=40),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the places a question asks about, numbered (`ends`,
-    `yes_no`), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
+    `yes_no`), the pipes marked DROP (`drops`, with a `page` for each floor of the question), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""
     from lib import plan_sleeve_sheet as _sheet, plan_sleeve_spread as _spread, plan_sleeve_store as _slv
     from lib.plan_sleeve_pdf import write as _write
     got, doc = await _sleeve_floor(project_id, floor, set)
     if view not in ("plan", "sheet", "decide"):                        # a question, and the job's own sheet beside the draft, are about the places the plans draw
         doc = _spread.as_drawn(doc)
-    ck = got["key"] + (floor, view, page if view == "sheet" else 1, large) + ((line,) if view == "decide" else ())
+    ck = got["key"] + (floor, view, page if view in ("sheet", "drops") else 1, large) + ((line,) if view == "decide" else ())
     if ck in _SLEEVE_PICTURES:
         _SLEEVE_PICTURES.move_to_end(ck)
         return _SLEEVE_PICTURES[ck]
     wide = 4200 if large else 1600
-    if view in ("ends", "yes_no"):
-        places = _slv.places_of(doc, view)
+    if view in ("ends", "yes_no", "drops"):
+        if view == "drops":                                            # one question for the set: each page is another floor
+            doc, places = _slv.drop_places(got["docs"], doc, page) or (doc, None)
+            doc = _spread.as_drawn(doc)
+        else:
+            places = _slv.places_of(doc, view)
         if not places:
             raise HTTPException(status_code=404, detail="There is nothing to show for this question")
         under = await _sleeve_under(got, doc)

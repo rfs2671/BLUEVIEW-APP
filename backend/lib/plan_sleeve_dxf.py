@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_sleeve_added_sheet as AS
+from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
@@ -124,7 +125,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     f = _File()
     f.layer("DRAFT-NOTE", RED)
     meta = meta or {}
-    head = [f"{DRAFT}. Do not build from this drawing.", *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
+    head = [f"{DRAFT}. Do not build from this drawing.", *([f"{H.sketch_words(doc)}."] if H.sketch_words(doc) else []), *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
     made = H.plan_alone(doc)
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"
@@ -203,6 +204,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
             f.circle(name, (x, y), 5.0 / k)
             f.text(name, (x, y - 2.4 / k), 5.6 / k, "?", side=1)
     O.dxf(f, doc, notes, on, at, k)
+    DP.dxf(f, doc, notes, on, at, k)
     trade = {s["no"]: _TRADE_OF.get(s["kind"]) or AS.LOOK[s["kind"]][2] if "rel" in s else "PLUMBING" for s in H._all(doc)}
     for s, x, foot, _w, p, e in notes["tags"]:             # the writing of each trade on a layer of its own: a trade is put out of sight with all it says
         c, name = RED if H.is_red(s) else None, f.layer(trade[s["no"]] + "-TAGS", 7)
@@ -224,6 +226,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     high = 9.0 / k
     say = head + [H.clear_words(doc)[0], *H.not_held(doc), *(f"{x['sheet']} says of openings: \"{x['text']}\"" for x in doc.get("opening_notes") or ()), *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
                   *(f"TO CONFIRM, {DS.nos(nos)}: {t}." for nos, t in DS.confirms(doc)),
+                  *DP.text_lines(doc),
                   *AS.text_lines(doc),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
         [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")] + [str(s["sheet"]) for s in (doc.get("duct_info") or {}).get("sheets") or () if s["used"]])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]
