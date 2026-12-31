@@ -96,6 +96,14 @@ def test_a_long_note_that_speaks_of_the_notes_is_still_a_note_of_a_riser():
         assert [m for m in _page(lines, False)["lost"] if m["lines"][0].startswith("12X8")], lines
 
 
+@pytest.mark.parametrize("line, kept", [
+    ("PROVIDE FLEXIBLE CONNECTIONS AT DUCTWORK OF 12X8 AND LARGER DOWN TO THE FIRST ELBOW", False), ("INSULATE ALL DUCTS OVER 12X8 UP TO THE ROOF", False), ("LINE DUCTS LARGER THAN 12X8 DOWN TO THE FAN", False),
+    ("12X8 EXHAUST DUCT DOWN TO THE FIRST ELBOW, INSULATE ALL DUCTS OVER 18X12", True), ("PROVIDE A 12X8 DUCT UP TO THE FAN", True), ("12X8 DUCT UP TO LARGER DUCT", True), ("12X8 OVER DOOR UP", True)])
+def test_the_size_of_a_class_of_ducts_is_no_ducts_own(line, kept):
+    got = _page([line], False)
+    assert any(line in m["lines"] for m in got["marks"] + got["lost"]) is kept
+
+
 def test_a_specification_that_has_a_size_here_and_a_direction_there_is_no_note_of_a_riser():
     text = ["AREA OF APPLICATION SHALL INCLUDE ALL SPRINKLERS WITHIN A", "COMPARTMENT, UP TO A MAXIMUM OF FOUR SPRINKLERS THAT", "REQUIRES THE GREATEST HYDRAULIC DEMAND.", "MAXIMUM COVERAGE PER SPRINKLER 256 SQ.FT.", 'K FACTOR 4.90 FOR A 1/2" ORIFICE.']
     assert not _page(text, False, trade=False)["lost"]

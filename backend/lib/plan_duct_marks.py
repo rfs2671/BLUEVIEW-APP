@@ -796,6 +796,20 @@ def _apart(said: Sequence[str], duct: bool) -> bool:
     return bool(size and way) and min(abs(a - b) for a in size for b in way) > 1
 
 
+#: ALL DUCTS OF 12X8 AND LARGER, PIPES OVER 4": the size speaks of a class of them and is no one's own
+_AND_LARGER = re.compile(r"\s*(?:(?:AND|OR|&)\s+)?(?:LARGER|SMALLER|GREATER|BIGGER|LESS)\b|\s*(?:AND|OR|&)\s+(?:OVER|UNDER)\b")
+_LARGER_THAN = re.compile(r"\b(?:OVER|UNDER|EXCEEDING|(?:LARGER|SMALLER|GREATER|BIGGER|LESS) THAN)\s*$")
+
+
+def _own_size(text: str, duct: bool) -> bool:
+    """Whether a text gives a size that is one duct's or pipe's own."""
+    s = _worded(text)
+    for kind, rx in _TOK:
+        if kind in _SIZES:
+            s = rx.sub(lambda m: " " if _AND_LARGER.match(m.string, m.end()) or _LARGER_THAN.search(m.string[:m.start()]) else m.group(0), s)
+    return any(k in _SIZES for k, _v in tokens(s, duct)[0])
+
+
 def _general(block: Sequence[Dict[str, Any]], lines: Sequence[Dict[str, Any]]) -> bool:
     """Whether a block of lines is one of the sheet's general notes: it, or what stands over it in its column, is numbered or headed so."""
     top = block[0]["box"]
@@ -854,7 +868,7 @@ def _whole(lines: Sequence[Dict[str, Any]], beside: Sequence[Dict[str, Any]], no
         parts = [short[k] for k in key if k in short]
         if parts and not size:
             continue                                            # it is held as it is
-        if led(note) or size and not _general(block, list(lines) + list(beside)) and not _apart(said, duct):
+        if led(note) or size and _own_size(text, duct) and not _general(block, list(lines) + list(beside)) and not _apart(said, duct):
             out.append(note)
             for n in parts:
                 n["part"] = True
@@ -1148,8 +1162,9 @@ def read(page, duct: bool, ink: Any = None) -> Dict[str, Any]:
         also = named_too(p, note["lines"], rest, duct)
         base.update({"also": also} if also else {}, **({"rest": rest} if rest else {}))
         starts, tag = _landings(pg, note, tags)
-        if not starts and not tag and _general([{"text": t, "box": q, "way": note["way"]} for t, q in zip(note["lines"], note["turned"])], lines + aside):
-            continue                                                # RUN THE 12X8 DUCT UP TO THE ROOF, item 2 of the general notes
+        if not starts and not tag and (_general([{"text": t, "box": q, "way": note["way"]} for t, q in zip(note["lines"], note["turned"])], lines + aside)
+                                       or any(s["size"] for s in p["says"]) and not _own_size(" ".join(note["lines"]), duct)):
+            continue                                                # RUN THE 12X8 DUCT UP TO THE ROOF, item 2 of the general notes; INSULATE ALL DUCTS OVER 12X8 UP TO THE ROOF
         base["tag"] = _tag_text(tag, lines) if tag else None
         why = None
         if p.get("unsized"):
