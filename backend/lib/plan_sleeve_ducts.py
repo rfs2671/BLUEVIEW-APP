@@ -434,7 +434,7 @@ def _one_floors(sh: dict, reg: dict, f: str) -> Tuple[Optional[str], Optional[Ca
     """(why nothing of the sheet is used on this floor, None), or (None, whether a place is on this floor's drawing) of a sheet that draws the plans of several
     floors: used where the title printed at a drawing gives the floor AND the line-up lies on that drawing."""
     said = lambda why: PC.of_sheet(sh["sheet"], why)
-    apart = sh["several"]
+    apart = PC.given(sh.get("several"))
     mine = [q for q in apart["pieces"] if f in q["floors"]]
     if len(mine) != 1:
         return said(apart["why"]), None
@@ -476,7 +476,8 @@ class _Trades:
             why, titled = _one_floors(sh, reg, f)
         if why:
             self.unused[key].append((sh, why))
-            on = _plan_of(sh) if not (sh.get("several") or {}).get("pieces") else lambda p: _nearest(sh["several"]["pieces"], p)["floors"]
+            drawn = PC.given(sh.get("several"))["pieces"]
+            on = _plan_of(sh) if not drawn else lambda p: _nearest(drawn, p)["floors"]
             for i, m in enumerate(list(sh["marks"]) + list(sh["lost"])):
                 says = _said_of(m["says"], f)
                 if says and f in (on(m["at"]) or (f,)):
@@ -490,7 +491,7 @@ class _Trades:
             says = _said_of(m["says"], f)
             if says and laid(m["at"]) is not None and bool(laid(m["at"])) != titled(m["at"]):
                 self.lost[key].append({"place": _place_of(m, w == "marks"), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": says, "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
-                                       "why": f"sheet {sh['sheet']} {sh['several']['why']}: here the title of the drawing and the place where the sheet lies on the architect's plan do not give the same floor"})
+                                       "why": f"{PC.of_sheet(sh['sheet'], PC.given(sh['several'])['why'])}: here the title of the drawing and the place where the sheet lies on the architect's plan do not give the same floor"})
         away = [(m, w) for w in ("marks", "lost") for m in sh[w] if here(m["at"]) is None and _said_of(m["says"], f)]
         for m, w in away:
             self.lost[key].append({"place": _place_of(m, w == "marks"), "sheet": sh["sheet"], "tag": m.get("tag"), "note": " / ".join(m["lines"]), "says": _said_of(m["says"], f), "at_sheet": m["at"], "at": None, "service": m.get("service"), "also": _named_too(m),
@@ -1413,7 +1414,7 @@ def _maybe(T: _Trades, f: str, trade: str) -> List[dict]:
 
 def unused_said(u: dict) -> str:
     """A plumbing sheet that no drawing was made from, and why, as the lists say it."""
-    return f"{', '.join(str(x) for x in (u['sheet'], u['title']) if x)}: {u.get('why') or why_no_floor(u['title'])}"
+    return f"{', '.join(str(x) for x in (u.get('sheet'), u.get('title')) if x) or 'a sheet without a number'}: {u.get('why') or why_no_floor(u.get('title'))}"
 
 
 def plumbing_maybe(S, f: str) -> List[str]:

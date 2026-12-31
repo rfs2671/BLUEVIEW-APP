@@ -291,7 +291,7 @@ class _Set:
 
     def __init__(self, plumbing, structure, scales, titles, shifts=None, proofs=None, named=(), unnamed=(), beams=None, more_marks=None, several=None):
         #: {page id: what is said of a sheet that draws, or may draw, the plans of several floors (lib.plan_sheet_pieces.of_several_floors)}
-        self.several = {str(k): str(v["text"]) for k, v in (several or {}).items()}
+        self.several = {str(k): str(v.get("text") or PC.of_sheet(None, PC.given(v)["why"])) for k, v in (several or {}).items()}
         self.titles, self.scales = titles, {str(k): float(v) for k, v in (scales or {}).items() if v}
         self.plumbing = _by_their_tag(NT.settle([_with_group(NW.of_row(r)) for r in _at_anothers_pipe(OR.joined(plumbing, more_marks)) if not of_a_sleeve_sheet(r)]))
         self.structure = [r for r in structure if not of_a_sleeve_sheet(r)]
@@ -2427,7 +2427,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
         """A sheet with the plans of several floors is laid on none of them. One that could not be looked at for it is not either."""
         got = PC.look(lambda: pg, titles.get(pid) or ref.get("sheet_title"), trade, "their holes")
         if got:
-            out["several"][pid] = {**got, "text": PC.of_sheet(ref.get("sheet_number"), got["why"])}
+            out["several"][pid] = {**got, "text": PC.of_sheet(ref.get("sheet_number"), got.get("why"))}
     frames = {pid: ref for pid, ref in S.pages.items()}
     framing = {str(r["s_sheet"]["page_id"]): r["s_sheet"] for r in S.structure if (r.get("s_sheet") or {}).get("page_id")}
     p_sheets = {pid: (f, sh) for f in S.sheets for pid, sh in S.sheets[f].items()}
