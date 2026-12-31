@@ -96728,14 +96728,15 @@ async def _wall_marks(pid: str, u: dict, units: list, taps: List[WallTap], by: d
             w = next((w for w in pic["walls"] if w["key"] == t.wall and w["place"] == p_["id"]), None)
             if pc is None or w is None or not wc.under(t.x, t.y, w, pic["reach"] + 0.002, pic["width"], pic["height"]):
                 raise HTTPException(status_code=422, detail="pick the line that isn't a wall: it is one of those at your mark")
-            mine["lines"].append(wc.not_a_wall(pc, p_.get("sheet"), [round(t.x, 4), round(t.y, 4)], **by))
+            mine["lines"].append(wc.not_a_wall(pc, p_.get("sheet"), [round(t.x, 4), round(t.y, 4)], plan=here, **by))
         mine["missing_taps"].append([round(t.x, 4), round(t.y, 4)])
         mine["missing_says"].append(t.says)
         mine["missing_at"].append(at if on_it else None)
         mine["near_then"].append(wc.walls_near(at, here, reach) if on_it else [])
+        mine["on_page"] = wc.page_of(here)                     # (by its walls the place is found again on a plan that moved)
     for m in got.values():
         if not any(m["missing_at"]):                           # nothing of it is a place on the drawing
-            m.pop("missing_at"), m.pop("near_then"), m.pop("reach", None)
+            m.pop("missing_at"), m.pop("near_then"), m.pop("reach", None), m.pop("on_page", None)
     # (a place whose picture was not marked: it is told of the marks, and that they are on another picture)
     return {i: m if m["missing_taps"] else asked for i, m in got.items() if m["missing_taps"] or not all(t.says == wc.NOT_A_WALL for t in taps)}
 
@@ -96785,6 +96786,9 @@ async def answer_wall_question(project_id: str, question_id: str, body: WallAnsw
             raise HTTPException(status_code=409, detail="this question shows several plans, and that one is not among them. Look at it again, then answer")
         if body.answer == wc.YES:                  # A YES IS FOR THE PICTURES THAT WERE UP, and for no other
             up = {p.plan: p.picture for p in body.plans if not isinstance(p, str)}
+            if set(on) < set(up):
+                raise HTTPException(status_code=409, detail={"message": "Your Yes names a plan that is not in this question, so it was not saved. Look at every "
+                                                                        "plan, then answer."})
             if set(up) != set(on):
                 raise HTTPException(status_code=409, detail={"message": f"{len(set(up) & set(on))} of its {len(on)} plans were on your screen, so your Yes "
                                                                         "was not saved. Look at every plan, then answer."})
@@ -99508,18 +99512,29 @@ async def _sleeve_arch_read(pid: str) -> str:
     """When the architect's walls and doors were read last: a drawing kept in memory is made again after that. Only the rows _sleeve_arch_rows takes: what the 3D
     keeps for itself beside them changes no sleeve."""
     from lib import plan_model3d as _m3
-    out = []
+    # (a line a person took out of the walls, or put back, changes them too)
+    out = [hashlib.sha1(repr(sorted((str(a.get("question_id")), e["key"], str(e.get("undone_at") or ""), str(e.get("closed_at") or ""))
+                                    for a in await _wall_lines_said(pid) for e in a["not_walls"])).encode()).hexdigest()[:16]]
     for name, only in (("plan_walls", {"payload.kind": "wall"}), (_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})):
         row = await db[name].find_one({"project_id": pid, **only}, {"created_at": 1}, sort=[("created_at", -1)])
         out.append(str((row or {}).get("created_at") or ""))
     return "|".join(out)
 
 
+async def _wall_lines_said(pid: str) -> List[dict]:
+    """The wall answers with a line that a person took out of the walls."""
+    from lib import plan_wall_confirm as wc
+    return [a for a in await db[wc.COLLECTION].find({"project_id": pid, "not_walls": {"$exists": True}}, {"question_id": 1, "not_walls": 1}).to_list(10000) if a.get("not_walls")]
+
+
 async def _sleeve_arch_rows(pid: str) -> tuple:
-    """(walls, doors) as the architect's plans were read, for the suggested spread (lib.plan_sleeve_walls). Without them its notes say that it was not held against them."""
+    """(walls, doors) as the architect's plans were read, for the suggested spread (lib.plan_sleeve_walls); a line a person said isn't a wall is none. Without them its notes say that it was not held against them."""
     from lib import plan_model3d as _m3
     try:
         walls = await db["plan_walls"].find({"project_id": pid, "payload.kind": "wall"}, {"page_id": 1, "payload.kind": 1, "payload.rect": 1, "payload.pieces": 1, "payload.quads": 1}).to_list(20000)
+        if await _wall_lines_said(pid):
+            from lib import plan_wall_confirm as wc
+            walls = wc.without_lines(walls, (await _wall_inputs(pid))["built"]["taken_out"])
         doors = await db[_m3.COLLECTION].find({"project_id": pid, "record_type": _m3.RECORD_DOORS}, {"page_id": 1, "pt_per_ft": 1, "doors": 1, "openings": 1, "windows": 1}).to_list(500)
         return walls, doors
     except Exception:

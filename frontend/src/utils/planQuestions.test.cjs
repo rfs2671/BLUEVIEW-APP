@@ -168,6 +168,11 @@ const T3 = [{ x: 0.3, y: 0.2 }, { x: 0.5, y: 0.21 }];
 const mine = M.withPick(T3, 0, 'not_wall', PIC), both = M.withPick(mine, 1, 'not_wall', PIC);
 ok(mine[0].wall === 'k1' && M.markDone(mine[0]) && !both[1].wall && !M.markDone(both[1]) && M.markDone(M.withLine(both, 1, 'k2')[1]) && M.markDone(M.withPick(both, 1, 'missing', PIC)[1]) && !M.withPick(mine, 0, 'missing', PIC)[0].wall, 'one line under the finger is taken, of two none is guessed');
 ok(M.markAt(T3) === 0 && M.markAt(mine) === 1 && M.markAt(M.withLine(both, 1, 'k2')) === 1 && M.markAt([]) === -1, 'the first mark not finished is asked, else the last one can be changed');
+ok(M.markWords(mine, 0, PIC, [5, 6, 7]) === 'This line, 12.4 ft, P1A, comes out of the total on each of floors 5, 6 and 7 (37.2 ft).'
+  && M.markWords(mine, 0, PIC, [3]) === 'This line, 12.4 ft, P1A, comes out of the total.', 'a line of a plan for several floors leaves the total of each, and it says so');
+ok(/^There is a wall in the list here, 12\.4 ft, P1A: is it the wrong one\? Then press "This line isn't a wall"\.$/.test(M.markWords([{ ...mine[0], says: 'missing', wall: undefined }], 0, PIC))
+  && /^A wall is missing there\./.test(M.markWords([{ x: 0.99, y: 0.01, says: 'missing' }], 0, PIC)), 'a wall said to be missing where one stands: that is said at once');
+ok(/^No: 1 line is taken out/.test(M.wallNote({ answer: 'no', taken_out: [{ key: 'a' }, { key: 'b', open: true }] })), 'a line that is not found in this reading is not called taken out');
 ok(M.lineWords(PIC.walls[0]) === '12.4 ft, P1A' && M.markWords(mine, 0, PIC) === 'This line, 12.4 ft, P1A, comes out of the total.' && /^Which line\?/.test(M.markWords(both, 1, PIC)) && /What is wrong at mark 2\?/.test(M.markWords(mine, 1, PIC)) && /No line/.test(M.markWords(M.withPick([{ x: 0.3, y: 0.5 }], 0, 'not_wall', PIC), 0, PIC)), 'and it is said in plain words, with its length and type');
 ok(M.cardUndone(CARD, { a: mine, c: [] }) === 0 && M.cardUndone(CARD, { a: M.withLine(both, 1, 'k2') }) === -1, 'the plan with a mark that is not finished');
 ok(JSON.stringify(M.cardMarks(CARD, { c: mine }, 0).marks[0].taps) === '[{"x":0.3,"y":0.2,"says":"not_wall","wall":"k1"},{"x":0.5,"y":0.21}]', 'what is sent is the place, what it says and the line');

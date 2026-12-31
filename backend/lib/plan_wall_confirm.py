@@ -704,40 +704,57 @@ def _said_no(a: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [e for e in list((a or {}).get("history") or []) + [a or {}] if e.get("answer") == NO]
 
 
-def standing_no(a: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The No nobody has answered since, or None: the newest one, when no Yes came after it. TAKING A LINE OUT ANSWERS NO OTHER COMPLAINT:
-    behind a No that only says which line isn't a wall, an earlier one stands that says a wall is missing, or one with a marked place at
-    which no line was taken out."""
-    if not a or last_verdict(a) != NO:
-        return None
-    said = list((a or {}).get("history") or []) + [a]
-    since = [e for e in said[max((n for n, e in enumerate(said) if e.get("answer") == YES), default=-1) + 1:] if e.get("answer") == NO]
-    for no in reversed(since):
-        said_ = meaning(no)
-        if said_ == NOT_A_WALL:
-            continue
-        taps, at = no.get("missing_taps") or [], no.get("missing_at")
-        if no is since[-1] or said_ or at and any(p and not _explained(p, no.get("reach"), a.get("not_walls")) for p in at) or taps and not at:
-            return no
-        break
-    return since[-1]
+def _same_page(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bool:
+    """True when two places were given on one page of one file (an answer from before that was kept: on the page it is held against)."""
+    return not a or not b or all(str(a.get(k) or "") == str(b.get(k) or "") for k in ("file_hash", "page_number"))
 
 
-def _explained(at: Sequence[float], reach: Any, lines: Optional[Iterable[Dict[str, Any]]]) -> bool:
+def open_noes(a: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every No nobody has answered since, oldest first. A YES ANSWERS THEM ALL, but for one said of another place that came here later (`of`; `also`
+    of a Yes names the places whose answers stood here when it was given: _carry). Short of it a No is answered place by place: a mark, by a later
+    mark of the same meaning at that place; one of which nobody knows the meaning, by any later mark there that says it, or by the line there
+    being taken out. A No without a mark is about the whole picture, so only a Yes answers it. One that only says which line isn't a wall
+    complains of nothing else: its lines are words of their own (open_words)."""
+    if not a:
+        return []
+    said = list(a.get("history") or []) + [a]
+
+    def by_a_yes(no, later):
+        return any(e.get("answer") == YES and ("also" not in e or no.get("of") in (None, e.get("of"), *e["also"])) for e in later)
+    since = [e for n, e in enumerate(said) if e.get("answer") == NO and not by_a_yes(e, said[n + 1:])]
+
+    def marks(no):
+        taps, says, at = no.get("missing_taps") or [], no.get("missing_says") or [], no.get("missing_at") or []
+        return [(at[n] if n < len(at) else None, says[n] if n < len(says) else None) for n in range(len(taps))]
+
+    def answered(at, says, no, later):
+        if says == NOT_A_WALL:
+            return True
+        if at is None:
+            return False
+        if not says and _explained(at, no.get("reach"), a.get("not_walls"), no.get("on_page")):
+            return True
+        return any(at2 and says2 != NOT_A_WALL and (says2 or None) in ({says} if says else {None, NOT_THERE}) and _same_page(no.get("on_page"), e.get("on_page"))
+                   and math.hypot(at[0] - at2[0], at[1] - at2[1]) <= float(no.get("reach") or 0.0) for e in later for at2, says2 in marks(e))
+    return [no for n, no in enumerate(since) if not marks(no) or not all(answered(at, says, no, since[n + 1:]) for at, says in marks(no))]
+
+
+def _explained(at: Sequence[float], reach: Any, lines: Optional[Iterable[Dict[str, Any]]], page: Optional[Dict[str, Any]] = None) -> bool:
     """True when a line was taken out at a place marked with a No of which nobody knows the meaning: that was the complaint."""
-    return any(_near_rect(at[0], at[1], e["rect"]) <= float(reach or 0.0) for e in _standing_lines(lines or []))
+    return any(_same_page(page, e) and _near_rect(at[0], at[1], e["rect"]) <= float(reach or 0.0) for e in _standing_lines(lines or []))
 
 
 def _with_places(u: Dict[str, Any], a: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """`a` with the places of its old marks worked out from their picture, where that can be put back: a line taken out since is held against
-    them (standing_no). Only for a place a line was taken out of; the stored answer itself is left as it is."""
+    them (open_noes). Only for a place a line was taken out of; the stored answer itself is left as it is."""
     if not a or not a.get("not_walls"):
         return a
 
     def known(no: Dict[str, Any]) -> Dict[str, Any]:
         taps = no.get("missing_taps") or []
         frame = _picture_then(u, no) if no.get("answer") == NO and taps and not no.get("missing_at") else None
-        return no if frame is None else {**no, "missing_at": [page_point(t, frame) for t in taps], "reach": TAP_REACH * frame["width"] / frame["scale"]}
+        return no if frame is None else {**no, "missing_at": [page_point(t, frame) for t in taps], "reach": TAP_REACH * frame["width"] / frame["scale"],
+                                         "on_page": {k: u.get(k) for k in ("file_hash", "page_number")}}
     return {**known(a), "history": [known(e) for e in a.get("history") or []]}
 
 
@@ -835,6 +852,13 @@ def mark_places(u: Dict[str, Any], no: Dict[str, Any], pieces: Sequence[Dict[str
         frame = _picture_then(u, no)
         if frame is not None:
             at, reach = [page_point(t, frame) for t in taps], TAP_REACH * frame["width"] / frame["scale"]
+    if at and no.get("on_page"):                              # (kept on the page as it stood then: they go along with a plan that moved)
+        by = moved_by(no["on_page"], pieces, u)
+        if by is None:
+            at = None
+        elif max(map(abs, by)) > SAME_PT:
+            at = [p and [p[0] + by[0], p[1] + by[1]] for p in at]
+            then = [[[r[0] + by[0], r[1] + by[1], r[2] + by[0], r[3] + by[1]] for r in had or []] for had in then or []]
     n_marks = sum(1 for n in range(len(taps)) if not says or says[n] == NOT_THERE)
     none = {"open_places": [], "rings": [], "marks": {}, "marked": []}
     if not at or not taps:
@@ -844,7 +868,7 @@ def mark_places(u: Dict[str, Any], no: Dict[str, Any], pieces: Sequence[Dict[str
     for n, p in enumerate(at):
         if p is None or says and n < len(says) and says[n] != NOT_THERE:          # (a tap on the words round the drawing is no place)
             continue
-        if not said and _explained(p, reach, u.get("not_walls")):                 # (the line there was taken out since)
+        if not said and _explained(p, reach, u.get("not_walls"), {k: u.get(k) for k in ("file_hash", "page_number")}):                 # (the line there was taken out since)
             continue
         here = [pc for pc in pieces if _near_rect(p[0], p[1], pc["rect"]) <= reach]
         had = then[n] if then and n < len(then) else None
@@ -877,11 +901,59 @@ def wall_key(pc: Dict[str, Any]) -> str:
                               [round(float(v), 1) for v in pc["rect"]])).encode()).hexdigest()[:12]
 
 
-def not_a_wall(pc: Dict[str, Any], sheet: Any, tap: Sequence[float], *, user_id: str, name: str, role: str, now: Any) -> Dict[str, Any]:
-    """The entry of a stretch a person says is no wall."""
+#: a page is told by its longest walls, this many
+PAGE_WALLS = 60
+#: a whole plan has MOVED when at least this many of the walls kept of it, and this share, stand one same step away, and no other step has half as many
+MOVE_LEAST, MOVE_SHARE = 4, 0.6
+
+
+def page_of(pieces: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """What is kept of a page with a place on it: its file, its number and where its longest walls stood. By them the place is found again when the
+    plan was drawn or read anew (moved_by)."""
+    pcs = sorted(pieces, key=lambda pc: (min(pc["rect"][0] - pc["rect"][2], pc["rect"][1] - pc["rect"][3]), pc["rect"]))
+    return {"file_hash": pcs[0].get("file_hash") if pcs else None, "page_number": pcs[0].get("page_number") if pcs else None,
+            "rects": [[round(float(v), 1) for v in pc["rect"]] for pc in pcs[:PAGE_WALLS]]}
+
+
+def moved_by(then: Dict[str, Any], pieces: Sequence[Dict[str, Any]], page: Dict[str, Any]) -> Optional[Tuple[float, float]]:
+    """How far the plan `then` (page_of) stands from where it stood, in points, or None when that cannot be told. On the same page it stands still
+    unless more of its walls say otherwise; any other step has to be proven by most of its walls (MOVE_LEAST, MOVE_SHARE)."""
+    same, rects = _same_page(then, page), then.get("rects") or []
+    if not rects:
+        return (0.0, 0.0) if same else None
+    steps: Dict[Tuple[int, int], List[Tuple[int, float, float]]] = defaultdict(list)
+    for n, r in enumerate(rects):
+        for pc in pieces:
+            q = pc["rect"]
+            dx, dy = q[0] - r[0], q[1] - r[1]
+            if abs(q[2] - r[2] - dx) <= 1.0 and abs(q[3] - r[3] - dy) <= 1.0:
+                steps[(round(dx / SAME_PT), round(dy / SAME_PT))].append((n, dx, dy))
+    every = [x for xs in steps.values() for x in xs]
+
+    def held(dx, dy):
+        return len({n for n, x, y in every if abs(x - dx) <= 2.0 and abs(y - dy) <= 2.0})
+    best = []
+    for xs in sorted(steps.values(), key=lambda xs: -len({n for n, _x, _y in xs}))[:12]:
+        mid = [sorted(x[k] for x in xs)[len(xs) // 2] for k in (1, 2)]
+        best.append((held(*mid), mid[0], mid[1]))
+    best.sort(key=lambda b: (-b[0], abs(b[1]) + abs(b[2])))
+    if same and held(0.0, 0.0) >= max(1, best[0][0] if best else 1):
+        return 0.0, 0.0
+    if not best or best[0][0] < max(MOVE_LEAST, MOVE_SHARE * len(rects)):
+        return None
+    n, dx, dy = best[0]
+    if any(2 * m > n for m, x, y in best[1:] if abs(x - dx) > 2 * SAME_PT or abs(y - dy) > 2 * SAME_PT):
+        return None
+    return round(dx, 1), round(dy, 1)
+
+
+def not_a_wall(pc: Dict[str, Any], sheet: Any, tap: Sequence[float], *, user_id: str, name: str, role: str, now: Any,
+               plan: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    """The entry of a stretch a person says is no wall. `plan`: every wall of its drawing, by which it is found again (page_of)."""
     return {"key": wall_key(pc), "rect": [float(v) for v in pc["rect"]], "axis": pc["axis"], "file_hash": pc.get("file_hash"),
             "page_number": pc.get("page_number"), "sheet": sheet, "lf": round(float(pc["lf"]), 2), "type": pc["type"], "thick_in": pc["thick_in"],
-            "tap": [float(v) for v in tap], "said_by": user_id, "said_by_name": name, "said_by_role": role, "said_at": now}
+            "tap": [float(v) for v in tap], "said_by": user_id, "said_by_name": name, "said_by_role": role, "said_at": now,
+            **({"on_page": page_of(plan)} if plan else {})}
 
 
 def _standing_lines(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -889,19 +961,65 @@ def _standing_lines(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [e for e in entries if not e.get("undone_at") and not e.get("closed_at")]
 
 
-def _lines_now(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    """({piece id: entry} taken out, {piece id: entry} read otherwise since). A line is taken out where the same stretch of the same
-    drawing is read; where that place now holds a longer, a shorter or a split wall, or the drawing is another one, that wall counts and
-    a person is asked again; where nothing is read there any more there is nothing to say."""
+def _lines_out(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """{piece id: entry}: the lines that are out. A line is out where the same stretch of the same page of the same file is read."""
     out: Dict[str, Dict[str, Any]] = {}
-    other: Dict[str, Dict[str, Any]] = {}
     for e in _standing_lines(entries):
-        same = [pc for pc in pieces if pc["axis"] == e.get("axis") and _same_stretch(pc["rect"], e["rect"])]
-        if same and all(str(same[0].get(k) or "") == str(e.get(k) or "") for k in ("file_hash", "page_number")):
+        same = [pc for pc in pieces if pc["axis"] == e.get("axis") and _same_page(pc, e) and _same_stretch(pc["rect"], e["rect"])]
+        if same:
             out[min(same, key=lambda pc: sum(abs(a - b) for a, b in zip(pc["rect"], e["rect"])))["id"]] = e
-        else:
-            other.update({pc["id"]: e for pc in pieces if _on_the_same_line(pc["rect"], e["rect"])})
-    return out, {i: e for i, e in other.items() if i not in out}
+    return out
+
+
+#: why a line a person took out isn't out now: its place holds a longer, a shorter or a split wall; the whole plan moved, or is another drawing, and
+#: the line went along; no wall is found where it stood
+OTHERWISE, MOVED, NOT_FOUND = "otherwise", "moved", "not_found"
+
+
+def _lines_open(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, Any]], out: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """[{"entry", "how", "ids", "keys"}]: the lines taken out that are not out in this reading (`out`: those that are, on the whole drawing). NONE OF
+    THEM IS LEFT UNSAID. The walls that stand there count (`ids`; `keys` are their wall_key), and a person is asked again; one whose every
+    wall was taken out by a later word is answered."""
+    got = []
+    for e in _standing_lines(entries):
+        if any(x is e or x["key"] == e["key"] for x in out.values()):
+            continue
+        page = {k: pieces[0].get(k) for k in ("file_hash", "page_number")} if pieces else {}
+        by = moved_by({"file_hash": e.get("file_hash"), "page_number": e.get("page_number"), **(e.get("on_page") or {})}, pieces, page)
+        if by is None and not e.get("on_page"):                       # (an entry without its page is held against the place itself)
+            by = (0.0, 0.0)
+        r = [v + (by or (0.0, 0.0))[n % 2] for n, v in enumerate(e["rect"])]
+        same = [] if by is None else [pc for pc in pieces if pc["axis"] == e.get("axis") and _same_stretch(pc["rect"], r)]
+        here = same or ([] if by is None else [pc for pc in pieces if _on_the_same_line(pc["rect"], r)])
+        left = [pc for pc in here if pc["id"] not in out or _line_when(out[pc["id"]]) < _line_when(e)]
+        if here and not left:
+            continue
+        how = NOT_FOUND if not here else MOVED if same and max(map(abs, by)) > SAME_PT else OTHERWISE
+        got.append({"entry": e, "how": how, "ids": [pc["id"] for pc in left if pc["id"] not in out], "keys": [wall_key(pc) for pc in left if pc["id"] not in out]})
+    return got
+
+
+def line_words(o: Dict[str, Any]) -> str:
+    """An open line in words: "59 ft P1A taken out on Dec 31 is not found in this reading"."""
+    e = o["entry"]
+    if o["how"] == OTHERWISE:
+        return f"{said_not_a_wall(e)}, and it is read differently now"
+    feet = f"{float(e['lf']):,.1f}".removesuffix(".0")
+    head = f"{feet} ft {e.get('type') or TYPE_NOT_SHOWN} taken out on {_when(e.get('said_at')).split(',')[0]}"
+    return f"{head} is not found in this reading" if o["how"] == NOT_FOUND else f"{head} stands elsewhere now, because the plan moved, and has to be looked at again"
+
+
+def open_words(a: Optional[Dict[str, Any]], lines: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """WHAT PEOPLE SAID OF A PLACE THAT NOBODY HAS ANSWERED, the one list of it: [{"text", "unsure", "no" | "line"}], the Nos first, oldest first.
+    `lines`: its lines that are not out in this reading (_lines_open). A word leaves this list by a Yes to the whole question from somebody who
+    saw it, by an answer about that same line or place, or by "Put it back"; no other answer, no new reading and no moved sheet takes it off.
+    A place is settled, and its floor final, only when the list is empty. `unsure`: the length can be too long as well as too short."""
+    return [{"text": said_no(no), "unsure": not meaning(no), "no": no} for no in open_noes(a)] + \
+        [{"text": line_words(o), "unsure": True, "line": o} for o in lines]
+
+
+def _texts(words: Iterable[Dict[str, Any]]) -> List[str]:
+    return list(OrderedDict.fromkeys(w["text"] for w in words))
 
 
 def said_not_a_wall(e: Dict[str, Any]) -> str:
@@ -955,14 +1073,17 @@ def _line_when(e: Dict[str, Any]) -> str:
     return max(_when_key({"answered_at": e.get(k)}) for k in ("said_at", "undone_at", "closed_at"))
 
 
-def _carried_answers(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def _carried_answers(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]],
+                     elsewhere: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Dict[str, Any]]:
     """{unit id: answer}. A STORED NO ALWAYS COUNTS: one given under an id the new reading no longer has (the drawing was
     titled differently, the apartment is gone) goes to the place that stands for it now - the same apartment, else the
-    corridor of the same floors - so somebody can settle it."""
+    corridor of the same floors, else of every plan with one of its floors - so somebody can settle it. One whose floors are on no plan of
+    this reading is added to `elsewhere`."""
     ids = {u["id"] for u in units}
     out = {u["id"]: answers[u["id"]] for u in units if u["id"] in answers}
     for qid, a in answers.items():
-        if qid in ids or not _said_no(a) or a.get("unit") in (FLOORS, WALL_TYPE):
+        # (a Yes that answered such words, or closed a line, goes along with them)
+        if qid in ids or not (_said_no(a) or a.get("not_walls") or a.get("also")) or a.get("unit") in (FLOORS, WALL_TYPE):
             continue
         bits = str(qid).split(":")
         track = bits[1] if len(bits) > 3 else "filed"
@@ -971,23 +1092,38 @@ def _carried_answers(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[st
         if u is None:
             on = [u for u in same if list(u["floors"]) == list(a.get("floors") or [])]
             u = next((u for u in on if u["kind"] == CORE), on[0] if on else None)
-        if u is None:
-            continue
-        entries = [e for x in (out.get(u["id"]), a) if x for e in list(x.get("history") or []) + [x]]
-        for e in entries:
-            if e.get("name") and e.get("name") != u["name"]:
-                e.setdefault("about", e.get("name"))
-        entries.sort(key=_when_key)
-        newest = dict(entries[-1])
-        # (the lines taken out go along; of one line the latest word counts)
-        lines: Dict[str, Dict[str, Any]] = OrderedDict()
-        for e in (e for x in (a, out.get(u["id"])) if x for e in x.get("not_walls") or []):
-            if e["key"] not in lines or _line_when(e) >= _line_when(lines[e["key"]]):
-                lines[e["key"]] = e
-        newest["not_walls"] = list(lines.values())
-        newest["history"] = [{k: v for k, v in e.items() if k != "history"} for e in entries[:-1]]
-        out[u["id"]] = newest
+        if u is not None:
+            to = [u]
+        else:
+            by_plan: Dict[str, List[Dict[str, Any]]] = OrderedDict()
+            for x in same:
+                if set(x["floors"]) & set(a.get("floors") or []):
+                    by_plan.setdefault(x["id"].rsplit(":", 2)[0], []).append(x)
+            to = [next((x for x in on if x["kind"] == CORE), on[0]) for on in by_plan.values()]
+        if not to and elsewhere is not None:
+            elsewhere.append({**a, "track": track})
+        for u in to:
+            _carry(out, u, a)
     return out
+
+
+def _carry(out: Dict[str, Dict[str, Any]], u: Dict[str, Any], a: Dict[str, Any]) -> None:
+    """The answer `a`, given under another id, joins what is said of `u` in `out`."""
+    entries = [{**e, "of": e.get("of") or (u["id"] if x is not a else a.get("question_id"))}
+               for x in (out.get(u["id"]), a) if x for e in list(x.get("history") or []) + [x]]
+    for e in entries:
+        if e.get("name") and e.get("name") != u["name"]:
+            e.setdefault("about", e.get("name"))
+    entries.sort(key=_when_key)
+    newest = {**entries[-1], "carried_from": list(OrderedDict.fromkeys([*((out.get(u["id"]) or {}).get("carried_from") or []), a.get("question_id")]))}
+    # (the lines taken out go along; of one line the latest word counts)
+    lines: Dict[str, Dict[str, Any]] = OrderedDict()
+    for e in (e for x in (a, out.get(u["id"])) if x for e in x.get("not_walls") or []):
+        if e["key"] not in lines or _line_when(e) >= _line_when(lines[e["key"]]):
+            lines[e["key"]] = e
+    newest["not_walls"] = list(lines.values())
+    newest["history"] = [{k: v for k, v in e.items() if k != "history"} for e in entries[:-1]]
+    out[u["id"]] = newest
 
 
 def _floor_words(floors: Sequence[int]) -> str:
@@ -1258,19 +1394,21 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
         read.append((d, us))
         for u in us:
             u.update({"id": f"{d['key']}:{u['kind']}:{u['name']}", "track": d["track"], "floors": u["floors"] if u["kind"] == APARTMENT else d["floors"]})
-    carried = _carried_answers([u for _d, us in read for u in us], answers)
+    elsewhere: List[Dict[str, Any]] = []
+    carried = _carried_answers([u for _d, us in read for u in us], answers, elsewhere)
     out_of: Dict[str, Dict[str, Dict[str, Any]]] = {}               # drawing -> the pieces a person took out
     marked: Dict[str, Dict[str, List[str]]] = defaultdict(lambda: defaultdict(list))        # drawing -> the pieces in doubt, and why
     for d, us in read:
         everywhere, lines = unique_pieces(us), {}
         gone: Dict[str, Dict[str, Any]] = {}
         for u in us:
-            out, other = _lines_now((carried.get(u["id"]) or {}).get("not_walls") or [], everywhere)
-            lines[u["id"]] = out
-            gone.update({i: {**e, "place": u["id"]} for i, e in out.items()})
-            u["lines_otherwise"] = list(OrderedDict((e["key"], e) for e in other.values()).values())
-            for i, e in other.items():
-                marked[d["key"]][i].append(f"{said_not_a_wall(e)}, and it is read differently now")
+            lines[u["id"]] = _lines_out((carried.get(u["id"]) or {}).get("not_walls") or [], everywhere)
+            gone.update({i: {**e, "place": u["id"]} for i, e in lines[u["id"]].items()})
+        for u in us:
+            u["lines_open"] = _lines_open((carried.get(u["id"]) or {}).get("not_walls") or [], everywhere, gone)
+            for o in u["lines_open"]:
+                for i in o["ids"]:
+                    marked[d["key"]][i].append(line_words(o))
         out_of[d["key"]] = gone
         for u in us:
             # A LINE TAKEN OUT IS IN NO QUESTION AND NO TOTAL, whoever's wall it was: it stays on the pictures, crossed out
@@ -1295,7 +1433,7 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
                    "wall_ids": [str(w.get("_id") or "") for w in ws], "walls": ws, "pieces": pcs, "geometry_hash": gh,
                    # (an answer given when the picture also drew the walls seen through a doorway holds: it only lost what the apartments have)
                    "hashes": seen | ({geometry_hash(pcs + u["through_a_door"])} if u.get("through_a_door") else set()),
-                   "out_pieces": mine, "not_walls": (carried.get(uid) or {}).get("not_walls") or [], "lines_otherwise": u["lines_otherwise"],
+                   "out_pieces": mine, "not_walls": (carried.get(uid) or {}).get("not_walls") or [], "lines_open": u["lines_open"], "carried_from": (carried.get(uid) or {}).get("carried_from") or [],
                    "taken_out": [{**e, "piece": i} for i, e in lines[uid].items()],
                    "rooms": u.get("rooms") or [], "windows": list(d.get("windows") or []) + list(d.get("window_openings") or []), "columns": d.get("columns") or [],
                    "pt_per_in": d.get("pt_per_in") or 1.125, "excluded": d.get("excluded") or [],
@@ -1312,12 +1450,13 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
         for pc in rec["pieces"]:
             on_plan[rec["drawing"]].setdefault(pc["id"], pc)
     for rec in units:
-        no = standing_no(rec.get("answer"))
-        if no is not None and rec["state"] not in (PROVEN, CONFIRMED):
-            got = mark_places(rec, no, list(on_plan[rec["drawing"]].values()))
+        rec["noes"] = [{"no": w["no"], **mark_places(rec, w["no"], list(on_plan[rec["drawing"]].values()))} for w in rec["open_words"] if w.get("no")]
+        for got in rec["noes"]:
             for i in got.pop("marked"):
-                marked[rec["drawing"]][i].append(f"{said_no(no)}, and marked a place at this wall")
-            rec.update(got)
+                marked[rec["drawing"]][i].append(f"{said_no(got['no'])}, and marked a place at this wall")
+        if rec["noes"]:                                        # (the newest speaks for the place; the rings are everybody's)
+            rec.update({k: v for k, v in rec["noes"][-1].items() if k != "no"})
+            rec.update({k: [p for got in rec["noes"] for p in got[k]] for k in ("rings", "open_places")})
     qs = group_questions(units)
     # WHAT THE ORDER PAGE COUNTS NOW of each drawing's pieces, and how many floors it counts them for (none, where the
     # title and the reading of the sheet name no floor in common): a type question asks in exactly these feet
@@ -1333,7 +1472,7 @@ def questions(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]]
     typed = type_questions(units, answers)
     asked, not_asked = _ask_at_most(asked_floors + qs + typed, units, rows, layer_answers)
     return {"units": units, "questions": asked, "not_asked": not_asked, "floor_questions": asked_floors, "type_questions": typed,
-            "drawings": len({u["drawing"] for u in units}), "taken_out": out_of, "marked": marked}
+            "drawings": len({u["drawing"] for u in units}), "taken_out": out_of, "marked": marked, "elsewhere": elsewhere}
 
 
 # -- IDENTICAL APARTMENTS ARE ASKED ONCE (Roy, 2026-12-21) ---------------------
@@ -1388,9 +1527,9 @@ def last_verdict(a: Optional[Dict[str, Any]]) -> Optional[str]:
 
 
 def _held(u: Dict[str, Any]) -> bool:
-    """A "no" nobody has answered on this place's own picture since (its walls changed, or "not sure" came after):
+    """A "no", or any other word nobody has answered on this place's own picture since (its walls changed, or "not sure" came after):
     no answer given on another place's picture is written over it."""
-    return u.get("state") not in (CONFIRMED, MISSING, PROVEN) and last_verdict(u.get("answer")) == NO
+    return u.get("state") not in (CONFIRMED, MISSING, PROVEN) and (last_verdict(u.get("answer")) == NO or bool(u.get("open_words")))
 
 
 def _situation(u: Dict[str, Any]) -> str:
@@ -1409,7 +1548,8 @@ def _cover(u: Dict[str, Any]) -> Dict[str, Any]:
             "walls": sorted(pc["id"] for pc in u["pieces"]), "lf": u.get("lf"), "doc": u.get("answer"), "stale": u.get("stale"),
             "proof": u.get("proof"), "no_stands": bool(u.get("no_stands")), "lf_unproven": u.get("lf_unproven"),
             "open_places": u.get("open_places") or [], "rings": u.get("rings") or [], "read_anew": bool(u.get("read_anew")), "doubt": u.get("doubt") or "",
-            "not_walls": u.get("not_walls") or [], "lines_otherwise": u.get("lines_otherwise") or [],
+            "not_walls": u.get("not_walls") or [], "lines_open": u.get("lines_open") or [], "out_n": len(u.get("taken_out") or []),
+            "noes": u.get("noes") or [], "carried_from": u.get("carried_from") or [],
             "crossed_out": sorted(wall_key(pc) for pc in u.get("out_pieces") or [])}
 
 
@@ -1452,7 +1592,7 @@ def group_questions(units: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for cl in clusters:
         if {CONFIRMED, MISSING} <= {m["state"] for m in cl}:
             for m in cl:                                       # COUNT NEITHER until somebody settles it
-                m["state"], m["reason"] = DISPUTED, REASON[DISPUTED]
+                m["state"], m["reason"] = DISPUTED, "; ".join([REASON[DISPUTED], *_texts(m["open_words"])])
         by: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
         for m in cl:
             by.setdefault(_situation(m), []).append(m)
@@ -1568,36 +1708,35 @@ def state_of(u: Dict[str, Any], answers: Dict[str, Dict[str, Any]]) -> Dict[str,
     since changed (`stale`). `no_stands`: the drawings read every wall here, all of them count, and a person's No stands:
     missing when it was said of this very picture, else disputed - somebody has to look once more. A No whose every mark is a line that
     isn't a wall is done with once those lines are out (`no_done`: the question stays on the list, so that a line can be put back).
-    `doubt`: why the walls that count here can be too many as well as too few, or ""."""
+    `open_words`: what nobody has answered (open_words): with any, the place is not settled, whatever else holds; `walls_said`: its walls count all the
+    same, by the Yes they were given. `doubt`: why the walls that count here can be too many as well as too few, or ""."""
     a = answers.get(u["id"])
-    same = bool(a) and a.get("geometry_hash") in (u.get("hashes") or {u["geometry_hash"]})
-    no, other = standing_no(a), u.get("lines_otherwise") or []
-    said = meaning(no) if no is not None else None
-    if said == NOT_A_WALL:                                     # every one of its lines is out, put back, or named in `other`
-        no = None
-    doubts = ([said_no(no)] if no is not None and not said else []) + \
-        list(OrderedDict.fromkeys(f"{said_not_a_wall(e)}, and it is read differently now" for e in other))
-    more = {"doubt": "; ".join(doubts), "said": said_no(no) if no is not None else "",
-            "read_anew": no is not None and no.get("geometry_hash") not in (u.get("hashes") or {u["geometry_hash"]})}
+    hashes = u.get("hashes") or {u["geometry_hash"]}
+    same = bool(a) and a.get("geometry_hash") in hashes
+    words = open_words(a, u.get("lines_open") or [])
+    noes, lines, texts = [w["no"] for w in words if w.get("no")], [w for w in words if w.get("line")], _texts(words)
+    more = {"open_words": words, "doubt": "; ".join(_texts(w for w in words if w["unsure"])),
+            "read_anew": bool(noes) and noes[-1].get("geometry_hash") not in hashes}
     if not u["needs_answer"]:
-        if no is not None or other:
+        if words:
             # (a line taken out under an old No leaves its other places to be looked at)
-            seen = no is not None and not other and same and a.get("answer") == NO and a.get("lf_unproven") == 0 and (no is a or bool(said))
-            why = ([said_no(no)] if no is not None and said else []) + doubts + ([READ_ANEW] if more["read_anew"] else [])
-            return {"state": MISSING if seen else DISPUTED, "reason": "; ".join(why), "answer": a,
+            seen = noes and not lines and same and a.get("answer") == NO and a.get("lf_unproven") == 0 and (noes[-1] is a or all(meaning(no) for no in noes))
+            return {"state": MISSING if seen else DISPUTED, "reason": "; ".join(texts + ([READ_ANEW] if more["read_anew"] else [])), "answer": a,
                     "stale": False, "no_stands": True, "needs_answer": True, **more}
         if _said_no(a) and a.get("answer") == YES and same:
             return {"state": CONFIRMED, "reason": "", "answer": a, "stale": False, "needs_answer": True, **more}
         done = bool(u.get("taken_out"))
         return {"state": PROVEN, "reason": paint_text(u), "answer": a if _said_no(a) else None, "stale": False, "needs_answer": done, "no_done": done, **more}
     if same:
+        if a.get("answer") == YES and words:
+            return {"state": DISPUTED, "reason": "; ".join(texts), "answer": a, "stale": False, "no_stands": True, "walls_said": True, **more}
         if a.get("answer") == YES:
             return {"state": CONFIRMED, "reason": "", "answer": a, "stale": False, **more}
-        if a.get("answer") == NO and no is not None:
-            return {"state": MISSING, "reason": said_no(no), "answer": a, "stale": False, **more}
-        return {"state": NOT_CONFIRMED, "reason": REASON[NOT_CONFIRMED], "answer": a, "stale": False, **more}
-    return {"state": NOT_CONFIRMED, "reason": ("the drawings were read again and these walls changed since the last answer"
-                                                if a else REASON[NOT_CONFIRMED]),
+        if a.get("answer") == NO and noes:
+            return {"state": MISSING, "reason": "; ".join(texts), "answer": a, "stale": False, **more}
+        return {"state": NOT_CONFIRMED, "reason": "; ".join(texts + [REASON[NOT_CONFIRMED]]), "answer": a, "stale": False, **more}
+    return {"state": NOT_CONFIRMED, "reason": "; ".join(texts + ["the drawings were read again and these walls changed since the last answer"
+                                                                  if a else REASON[NOT_CONFIRMED]]),
             "answer": a, "stale": bool(a), **more}
 
 
@@ -1728,7 +1867,7 @@ def person_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                 "answered_by": str(said.get("answered_by_name") or "") if said else "",
                 "provenance": provenance(said) if said else ""}
     callout = " ".join(earlier_words(u))
-    return {**({"callout": callout} if callout else {}), **({"taken_out": _lines_said(u)} if u.get("taken_out") else {}),
+    return {**({"callout": callout} if callout else {}), **({"taken_out": _lines_said(u)} if u.get("taken_out") or u.get("lines_open") else {}),
             "kind": "wall_confirm", "id": u["id"], "group_id": "walls", "spot_id": u["id"], "number": number, "of": of,
             "picture_hash": picture_hash(u), "disputed": st == DISPUTED,
             "name": u["name"], "unit": u["kind"], "title": u["title"], "floors": u["floors"], "typical": u["typical"],
@@ -1760,20 +1899,24 @@ def _lines_said(u: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The lines a person took out of this place, as the screen lists them, each with its "Put it back"."""
     return [{"key": e["key"], "place": link_id(u["id"]), "lf": round(float(e["lf"]), 2), "type": e["type"], "sheet": e.get("sheet"),
              "by": str(e.get("said_by_name") or ""), "on": _when(e.get("said_at")),
-             "text": f"{float(e['lf']):,.1f} ft, {e['type']}: taken out, not a wall. {e.get('said_by_name') or 'A person'}, {_when(e.get('said_at')).split(',')[0]}"}
-            for e in u.get("taken_out") or []]
+             "text": f"{float(e['lf']):,.1f} ft, {e['type']}: taken out, not a wall. {e.get('said_by_name') or 'A person'}, {_when(e.get('said_at')).split(',')[0]}"
+                     + ("" if how is None else f"; {_LINE_SAYS[how]}"), **({} if how is None else {"open": True})}
+            for e, how in [(e, None) for e in u.get("taken_out") or []] + [(o["entry"], o["how"]) for o in u.get("lines_open") or []]]
+
+
+_LINE_SAYS = {OTHERWISE: "read differently now", MOVED: "the plan moved since, so please look again", NOT_FOUND: "not found in this reading"}
 
 
 def places_words(u: Dict[str, Any]) -> str:
-    """What stands now at the places marked with the No, in no more than is known: a wall near a place is not yet the one that was missing.
-    "" when none was marked."""
+    """What stands now at the places marked with a No (one of a place's `noes`), in no more than is known: a wall near a place is not yet the one that
+    was missing, and a place with a wall at it is never said to have none. "" when none was marked."""
     n = int(u.get("places_marked") or 0)
     if not n:
         return ""
     if not u.get("places_known"):
         return f" {_plural(n, 'place')} {'was' if n == 1 else 'were'} marked then, on another picture: look at the whole plan."
     got, off = u.get("marks") or {}, f"within about {float(u.get('reach_ft') or 0):g} ft of"
-    asked = bool(u.get("doubt"))                       # nobody knows what the marks said
+    asked = not meaning(u["no"])                       # nobody knows what the marks said
 
     def at(k: int) -> str:
         return "the place marked then" if n == 1 else f"each of the {n} places marked then" if k == n else f"{k} of the {n} places marked then"
@@ -1788,32 +1931,41 @@ def places_words(u: Dict[str, Any]) -> str:
         out.append(f"{_cap(at(k))} {'is' if n == 1 or k in (1, n) else 'are'} at a wall that was in the list then. Look whether that line is a wall.")
     if asked and got.get(NONE):
         out.append(f"No wall is read {off} {at(got[NONE])}: see the ring{'' if got[NONE] == 1 else 's'}.")
-    still = 0 if asked else got.get(STOOD, 0) + got.get(NONE, 0)
+    if not asked and got.get(STOOD):
+        out.append(f"There is a wall in the list {off} {at(got[STOOD])}: is it the wrong one?")
+    still = 0 if asked else got.get(NONE, 0)
     if still:
         out.append(f"{_cap(at(still))} still {'has' if n == 1 or still in (1, n) else 'have'} no wall: see the ring{'' if still == 1 else 's'}.")
     return "".join(f" {x}" for x in out)
 
 
+def _noes_words(u: Dict[str, Any], head: Any) -> str:
+    """Every open No of a place, `head`(No) and what stands at its marks now."""
+    return " ".join(OrderedDict.fromkeys(f"{head(got['no'])}.{places_words(got)}" for got in u.get("noes") or []))
+
+
 def plan_words(u: Dict[str, Any]) -> str:
     """What a person should know of one plan of the card, in a line."""
-    a, no = u.get("answer"), standing_no(u.get("answer"))
-    other = "".join(f" {_cap(said_not_a_wall(e))}, and it is read differently now." for e in u.get("lines_otherwise") or [])
+    a, noes = u.get("answer"), u.get("noes") or []
+    other = "".join(f" {_cap(x)}." for x in _texts(w for w in u.get("open_words") or [] if w.get("line")))
+    rest = f" {_ft(u['lf_unproven'])} here is not proven by the drawing." if u["lf_unproven"] >= 0.5 else ""
     if u["state"] == CONFIRMED:
-        return f"{_said(a)}.{other}"
-    if no is not None and meaning(no) == NOT_A_WALL:
-        rest = f" {_ft(u['lf_unproven'])} here is not proven by the drawing." if u["lf_unproven"] >= 0.5 else ""
-        return (f"{_who(no)} said on {_when(no.get('answered_at')).split(',')[0]} which line isn't a wall.{rest}" if not other else other.strip() + rest)
-    if no is not None:
-        who, day = no.get("answered_by_name") or "A person", _when(no.get("answered_at")).split(",")[0]
-        n, head = int(u.get("places_marked") or 0), f"{who} said on {day} that {_NO_SAYS[meaning(no)]}"
-        if n and not u.get("places_known"):
-            return f"{head}, and marked {_plural(n, 'place')} on an older picture: look at the whole plan.{other}"
-        return f"{head}.{places_words(u) or (f' {_cap(READ_ANEW)}.' if u.get('read_anew') else '')}{other}"
+        return f"{_said(a)}."
+    if noes:
+        def head(no):
+            who, day = no.get("answered_by_name") or "A person", _when(no.get("answered_at")).split(",")[0]
+            return f"{who} said on {day} that {_NO_SAYS[meaning(no)]}"
+        if len(noes) == 1 and noes[0].get("places_marked") and not noes[0].get("places_known"):
+            return f"{head(noes[0]['no'])}, and marked {_plural(int(noes[0]['places_marked']), 'place')} on an older picture: look at the whole plan.{other}"
+        told = _noes_words(u, head)
+        return f"{told}{f' {_cap(READ_ANEW)}.' if u.get('read_anew') and not any(got.get('places_marked') for got in noes) else ''}{other}"
     if other:
-        return other.strip()
+        return other.strip() + rest
+    if a and a.get("answer") == NO and meaning(a) == NOT_A_WALL:
+        return f"{_who(a)} said on {_when(a.get('answered_at')).split(',')[0]} which line isn't a wall.{rest}"
     if a and u["stale"]:
         return f"{_said(a)}. These walls changed since."
-    return f"{_ft(u['lf_unproven'])} here is not proven by the drawing." if u["lf_unproven"] >= 0.5 else ""
+    return rest.strip()
 
 
 def _card_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
@@ -1829,7 +1981,8 @@ def _card_question(u: Dict[str, Any], number: int, of: int) -> Dict[str, Any]:
                        for c in u["covers"]],
             "plans": [{"n": i, "key": p["drawing"], "sheet": p["sheet"], "name": floor_name(p["floors"], p["floor"], p["sheet_title"]),
                        "walls": len(p["pieces"]), "say": plan_words(p), "open_places": len(p.get("open_places") or []),
-                       "picture": picture_hash(p), **({"taken_out": _lines_said(p)} if p.get("taken_out") else {})}
+                       "picture": picture_hash(p), "floors": list(p["floors"]),
+                       **({"taken_out": _lines_said(p)} if p.get("taken_out") or p.get("lines_open") else {})}
                       for i, p in enumerate(u["plans"])],
             "question": f"Do the blue lines cover every wall of the corridor, stairs and outside, on all {n} plans?",
             "where": "One picture for each plan",
@@ -1858,29 +2011,36 @@ def earlier_words(u: Dict[str, Any]) -> List[str]:
         if not a:
             continue
         where = f"{'Apartment ' + c['name'] if c['kind'] == APARTMENT else 'The corridor and outer walls'}: "
-        otherwise = "".join(f" {_cap(said_not_a_wall(e))}, and it is read differently now." for e in c.get("lines_otherwise") or [])
+        otherwise = "".join(f" {_cap(line_words(o))}." for o in c.get("lines_open") or [])
+        noes = c.get("noes") or []
+
+        def head(no):
+            return f"{_said(no)}: {_NO_SAYS[meaning(no)]}"
+        # (the same said twice by one person on one day is said once)
+        before = [f"Before that, {x}." for x in OrderedDict.fromkeys(head(got["no"]) for got in noes) if a.get("answer") != NO or x != head(a)]
         if c.get("no_stands") and c["state"] != MISSING:
-            no = standing_no(a)
-            head = f"{_said(no)}: {_NO_SAYS[meaning(no)]}." if no is not None and meaning(no) != NOT_A_WALL else ""
             read = f" {_cap(READ_ANEW)}, and it counts them." if c.get("read_anew") else " The app counts the walls it reads here."
-            out.append(where + (head + otherwise + read + (places_words(u) if c["id"] == u["id"] else "")).strip()
+            told = " ".join(OrderedDict.fromkeys(f"{head(got['no'])}." for got in noes))
+            out.append(where + (told + otherwise + read + ("".join(places_words(got) for got in noes) if c["id"] == u["id"] else "")).strip()
                        + (" The floor is not settled until somebody looks once more." if c.get("doubt") else
                           " The floor stays \"at least\" until somebody looks once more."))
             continue
         if a.get("answer") == NO and meaning(a) == NOT_A_WALL:
-            lines = _standing_lines(c.get("not_walls") or [])
-            out.append(f"{where}{_said(a)}: " + (f"{_plural(len(lines), 'line')} {'is' if len(lines) == 1 else 'are'} no wall, and out of the total."
-                                                 if lines else "a line isn't a wall. It was put back since.")
-                       + (f" Before that, {_said(no)}: {_NO_SAYS[meaning(no)]}." if (no := standing_no(a)) is not None and no is not a else "") + otherwise)
+            n = int(c.get("out_n") or 0)
+            out.append(f"{where}{_said(a)}: " + (f"{_plural(n, 'line')} {'is' if n == 1 else 'are'} no wall, and out of the total."
+                                                 if n else "a line isn't a wall." if otherwise else "a line isn't a wall. It was put back since.")
+                       + "".join(f" {x}" for x in before) + otherwise)
             continue
         if c.get("stale"):
             then = f" when this was {float(a['lf']):.1f} ft of wall" if a.get("lf") is not None else ""
             now = f" (now {float(c['lf']):.1f} ft)" if c.get("lf") is not None else ""
-            out.append(f"{where}{_said(a)}{then}{now}. The walls, their length, type or scale changed since, so you are asked again.")
+            out.append(f"{where}{_said(a)}{then}{now}. The walls, their length, type or scale changed since, so you are asked again.{otherwise}")
         else:
-            out.append(f"{where}{_said(a)}" + (f": {_NO_SAYS[meaning(a)]}." if a.get("answer") == NO else "."))
+            out.append(f"{where}{_said(a)}" + (f": {_NO_SAYS[meaning(a)]}." if a.get("answer") == NO else ".") + otherwise)
         older = next((e for e in reversed(a.get("history") or []) if e.get("answer") == NO), None)
-        if older is not None and a.get("answer") != NO:
+        if before:
+            out += before
+        elif older is not None and a.get("answer") != NO:
             out.append(f"Before that, {_said(older)}: {_NO_SAYS[meaning(older)]}.")
     for c in u.get("twins") or []:
         a = c.get("doc")
@@ -1897,7 +2057,7 @@ def _history_of(prev: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     if not prev:
         return []
     keep = ("answer", "answered_by", "answered_by_name", "answered_by_role", "answered_at", "geometry_hash", "lf", "from_group",
-            "lf_unproven", "missing_taps", "missing_says", "missing_at", "reach", "near_then")
+            "lf_unproven", "missing_taps", "missing_says", "missing_at", "reach", "near_then", "on_page", "of", "also")
     return list(prev.get("history") or []) + [{k: prev.get(k) for k in keep if k in prev}]
 
 
@@ -1905,16 +2065,19 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
                 role: str, now: Any, missing_taps: Optional[Sequence[Tuple[float, float]]] = None,
                 previous: Optional[Dict[str, Any]] = None, missing_at: Optional[Sequence[Sequence[float]]] = None,
                 reach: Optional[float] = None, near_then: Optional[Sequence[Any]] = None,
-                missing_says: Optional[Sequence[Optional[str]]] = None, lines: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+                missing_says: Optional[Sequence[Optional[str]]] = None, lines: Sequence[Dict[str, Any]] = (),
+                on_page: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The stored answer. `walls` are the pieces the picture drew blue for this place. `missing_taps` ((x, y) as
     fractions of the picture) is what a person who said No tapped as "a wall is missing here". It is kept and counted
     nowhere. `missing_at` are the same places on the page (None: on the words round the drawing), `reach` how far a finger is off there,
     `near_then` the walls each stood beside: the next reading is held against them (mark_places). `missing_says` is what the person said each
     mark means (NOT_THERE or NOT_A_WALL), `lines` the entries of the lines that are no walls (not_a_wall): they join those taken out before,
-    which every later answer carries on; one the drawings read otherwise since was looked at again with this answer, and is closed.
+    which every later answer carries on. One that is not out in this reading (`lines_open`) is closed by a Yes, or once every wall that stands there
+    now is taken out; by no other answer. `on_page` (page_of) is the page the places are on.
     `previous` is the place's answer this one replaces: it moves to `history`, never dropped."""
-    otherwise = {e["key"] for e in u.get("lines_otherwise") or []}
-    had = [({**e, "closed_at": now} if e["key"] in otherwise and answer != NOT_SURE else e)
+    said_now = {e["key"] for e in lines}
+    closed = {o["entry"]["key"] for o in u.get("lines_open") or [] if answer == YES or o["keys"] and set(o["keys"]) <= said_now}
+    had = [({**e, "closed_at": now} if e["key"] in closed and not e.get("undone_at") else e)
            for e in (u.get("not_walls") or (previous or {}).get("not_walls") or [])]
     lines = list(OrderedDict((e["key"], e) for e in lines).values())               # (two marks on one line are one line)
     had = [e for e in had if e["key"] not in {x["key"] for x in lines}] + lines
@@ -1922,12 +2085,13 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
             "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"], "floors": u["floors"],
             "walls": sorted(walls), "lf": u.get("lf"), "history": _history_of(previous),
+            "of": u["id"], **({"also": list(u.get("carried_from") or [])} if answer == YES else {}),
             "answered_by": user_id, "answered_by_name": name, "answered_by_role": role, "answered_at": now,
             "missing_taps": [[float(x), float(y)] for x, y in (missing_taps or [])],
             **({"missing_says": list(missing_says)} if missing_says and any(missing_says) else {}), **({"not_walls": had} if had else {}),
             **({"lf_unproven": u["lf_unproven"]} if u.get("lf_unproven") is not None else {}),
-            **({"missing_at": [p and [float(v) for v in p] for p in missing_at], "reach": reach, "near_then": list(near_then or [])}
-               if missing_at else {})}
+            **({"missing_at": [p and [float(v) for v in p] for p in missing_at], "reach": reach, "near_then": list(near_then or []),
+                **({"on_page": on_page} if on_page else {})} if missing_at else {})}
 
 
 def make_group_answers(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str, *, user_id: str, name: str,
@@ -1946,7 +2110,7 @@ def make_group_answers(project_id: Any, company_id: Any, u: Dict[str, Any], answ
     for c in cov:
         place = {"id": c["id"], "kind": c.get("kind") or u["kind"], "name": c["name"], "floors": c.get("floors") or u["floors"],
                  "geometry_hash": c["geometry_hash"], "walls": c.get("walls"), "lf": c.get("lf"), "lf_unproven": c.get("lf_unproven"),
-                 "not_walls": c.get("not_walls"), "lines_otherwise": c.get("lines_otherwise")}
+                 "not_walls": c.get("not_walls"), "lines_open": c.get("lines_open"), "carried_from": c.get("carried_from")}
         doc = make_answer(project_id, company_id, place, answer, user_id=user_id, name=name, role=role, now=now,
                           previous=(previous or {}).get(c["id"]), **(marks.get(c["id"]) or {k: v for k, v in (marks.get(u["id"]) or {}).items()
                                                                                          if k in ("missing_taps", "missing_says")}
@@ -2149,8 +2313,8 @@ def _classify(d: Dict[str, Any], us: Sequence[Dict[str, Any]], said: Dict[str, D
                 out.append({**e, "why": suspect[pc["id"]]})
             else:
                 us_ = shown.get(pc["id"]) or []
-                if us_ and all(u["state"] in (PROVEN, CONFIRMED) for u in us_):
-                    who = list(dict.fromkeys(_who(u["answer"]) for u in us_ if u["state"] == CONFIRMED and u.get("answer")))
+                if us_ and all(u["state"] in (PROVEN, CONFIRMED) or u.get("walls_said") for u in us_):
+                    who = list(dict.fromkeys(_who(u["answer"]) for u in us_ if (u["state"] == CONFIRMED or u.get("walls_said")) and u.get("answer")))
                     counted.append({**e, "by": " and ".join(who) or "a person"})
                 else:
                     u_ = next((u for u in us_ if u["state"] in (DISPUTED, MISSING)), None) \
@@ -2185,6 +2349,29 @@ def _refused_floors(rows: Sequence[Dict[str, Any]], seen_files: set) -> List[Dic
             floors=drawing_floors(r.get("sheet_title"), p.get("floor"), []), floor=p.get("floor"),
             reason=f"{what or 'this sheet'} was not read: {p.get('why') or 'refused'}"), blank=blank))
     return out
+
+
+def _words_elsewhere(floors: List[Dict[str, Any]], docs: Sequence[Dict[str, Any]]) -> None:
+    """An open word about floors of which this reading has no plan (their sheet was refused, or is in no drawing any more): it is said of the floor all
+    the same, on a line of its own where the floor has none."""
+    for a in docs:
+        lost = [{"entry": e, "how": NOT_FOUND, "ids": [], "keys": []} for e in _standing_lines(a.get("not_walls") or [])]
+        words = open_words(a, lost)
+        if not words:
+            continue
+        named = list(a.get("floors") or [])
+        on = [f for f in floors if f["track"] == a["track"] and f["status"] == NOT_FINISHED and not f["units"] and set(f["floors"]) & set(named)]
+        if not on:
+            sheet = next((o["entry"].get("sheet") for o in lost if o["entry"].get("sheet")), None)
+            f = _floor_record({"sheet_number": sheet, "sheet_title": "a plan that is not in this reading"}, drawing=f"words:{a.get('question_id')}", track=a["track"],
+                              viewport="", floors=named, floor=None, reason="this reading has no plan of it")
+            floors.append(f)
+            on = [f]
+        for f in on:
+            f["reason"] = "; ".join(OrderedDict.fromkeys([*f["reason"].split("; "), *_texts(words)]))
+            f["left_reasons"] = [f["reason"]]
+            f["doubt"] = "; ".join(OrderedDict.fromkeys([*filter(None, [f.get("doubt")]), *_texts(w for w in words if w["unsure"])]))
+            f["no_open"] = list(OrderedDict.fromkeys([*(f.get("no_open") or []), *_texts(words)]))
 
 
 def _floor_record(head: Dict[str, Any], *, drawing: str, track: str, viewport: str, floors: List[int], floor: Any,
@@ -2337,7 +2524,9 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]],
                     elif st["stale"] and st["answer"] not in (YES, NO):
                         for old in st["stale"]:
                             type_notes[f"Not counted, the walls read differently since: {old}"] = None
-            done = bool(counted) and not left and not left_open and not in_doubt
+            # FINAL ONLY WHEN NOBODY'S WORD IS OPEN (open_words)
+            words = [w for u in us for w in u["open_words"]]
+            done = bool(counted) and not left and not left_open and not in_doubt and not words
             by_type: Dict[str, float] = defaultdict(float)
             fur_lf = 0.0
             tagged: Dict[Tuple[str, str], float] = defaultdict(float)
@@ -2399,9 +2588,9 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]],
                 list(dict.fromkeys(_who(u["answer"]) for u in us if u["state"] == CONFIRMED and u.get("answer")))
             f.update({"state": "complete" if done else "waiting",
                       # why the walls counted here can be too many as well as too few: never "at least" then
-                      "doubt": "; ".join(OrderedDict.fromkeys(u["doubt"] for u in us if u.get("doubt"))),
-                      # every No that stands here, as the first page says it
-                      "no_open": [x for x in OrderedDict.fromkeys(u["reason"] if u.get("no_stands") or u["state"] == MISSING else u.get("said") or u.get("doubt")
+                      "doubt": "; ".join(_texts(w for w in words if w["unsure"])),
+                      # every word that is open here, as the first page says it
+                      "no_open": [x for x in OrderedDict.fromkeys(u["reason"] if u.get("no_stands") or u["state"] == MISSING else "; ".join(_texts(u["open_words"]))
                                                                   for u in us) if x],
                       # every wall read here counts, and only a person's No is open: the length is "at least"
                       "all_counted": bool(counted) and not left_open and not in_doubt and bool(left) and all(u.get("no_stands") for u in left),
@@ -2441,6 +2630,7 @@ def takeoff(rows: Sequence[Dict[str, Any]], answers: Dict[str, Dict[str, Any]],
         else:
             same.setdefault("notes", []).append(
                 f"A box on this sheet with no wall lines in it was not read ({x['reason'].split(': ', 1)[-1]}).")
+    _words_elsewhere(floors, qd["elsewhere"])
     for f in floors:
         f["why_not"] = "" if f["status"] != NOT_FINISHED else _why_not(f)
         if f.get("floors_doubt"):
@@ -2559,6 +2749,26 @@ def takeoff_rows(rows: Sequence[Dict[str, Any]], t: Dict[str, Any], *, drop_left
                 said = [str(x) for x in sorted(floors_)]
                 out.append({**part, "_id": f"{part['_id']}:{n}",
                             "payload": {**part["payload"], "typical_levels": said, "split_floors": said}})
+    return out
+
+
+def without_lines(rows: Sequence[Dict[str, Any]], taken_out: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The stored wall rows without the lines a person said are no walls (`taken_out` of questions()), for a reader of the bare rows: one that
+    asks where walls stand, not how long they are."""
+    gone = {i for lines in taken_out.values() for i in lines}
+    rowed = {i.rsplit("#", 1)[0] for i in gone}
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        rid, p = str(r.get("_id") or r.get("id") or ""), _p(r)
+        if rid not in rowed:
+            out.append(r)
+            continue
+        rects = p.get("pieces") or ([p["rect"]] if p.get("rect") else [])
+        keep = [n for n in range(len(rects)) if f"{rid}#{n}" not in gone]
+        if keep:
+            left = [rects[n] for n in keep]
+            out.append({**r, "payload": {**p, "pieces": left, "rect": [min(q[0] for q in left), min(q[1] for q in left), max(q[2] for q in left), max(q[3] for q in left)],
+                                         **({"quads": [p["quads"][n] for n in keep if n < len(p["quads"])]} if p.get("quads") else {})}})
     return out
 
 
