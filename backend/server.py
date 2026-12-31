@@ -97657,6 +97657,7 @@ _MODEL_PAGE_FIELDS = ("file_id", "sheet_number", "superseded_by")
 _PAGE_WORDS = ("raw_text", "spaces", "notes", "summary")
 _TAKEOFF_PAGE_FIELDS = _MODEL_PAGE_FIELDS + (
     "company_id", "discipline", "file_hash", "file_name", "page_number", "page_complete", "revision_date", "sheet_number_sure",
+    "sheet_number_doubt",
     "sheet_position", "sheet_title", "text_source", "indexed_at", "floor",
     # which sheet a page is, and what the ledger of sheets says of it (lib.plan_sheet_ledger)
     "title_read", "index_state", "kept_reading", "is_spec_page", "sheet_type")
