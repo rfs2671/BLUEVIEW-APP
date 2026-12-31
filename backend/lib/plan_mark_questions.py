@@ -470,9 +470,10 @@ def _and(names: Sequence[str], most: int = 4) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def _cards(gid: str, spots: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, Any]], Optional[Dict[str, Any]]]]:
-    """[(id, places, the answer they have)] of one kind: the places that wait, those of each answer given (the card keeps the id it was
-    answered under), and those an answer was carried over to"""
+def _cards(made: str, project: Any, spots: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, Any]], Optional[Dict[str, Any]]]]:
+    """[(id, places, the answer they have)] of one kind: the places that wait, those of each answer given, and those an answer was carried
+    over to. THE ID COMES FROM WHAT THE CARD HOLDS, its marks, outlines and places, and nothing else: a place is on one card, so no two
+    cards have one id, and a card that is answered as it stands keeps its own"""
     wait: List[Dict[str, Any]] = []
     told: Dict[Any, List[Dict[str, Any]]] = {}
     held: Dict[str, List[Dict[str, Any]]] = {}
@@ -486,13 +487,11 @@ def _cards(gid: str, spots: Sequence[Dict[str, Any]]) -> List[Tuple[str, List[Di
                 told.setdefault((by["at"][0], str(by.get("card")), str(by.get("answered_by")), now["is"]), []).append(p)
             else:
                 held.setdefault(now["is"], []).append(p)
-    out: List[Any] = [(gid, wait, None)] if wait else []
-    used = {gid} if wait else set()
-    for (at, card, _by, _is), ps in sorted(told.items(), key=lambda e: e[0], reverse=True):
-        mine = card if card and card not in used else f"{gid[:-20]}{_hash(gid, card, at)}"
-        used.add(mine)
-        out.append((mine, ps, ps[0]["now"]["by"]))
-    return out + [(f"{gid[:-20]}{_hash(gid, 'carried', is_)}", ps, ps[0]["now"]["by"]) for is_, ps in sorted(held.items())]
+    named = lambda ps: made + _hash(project, *sorted(                                                       # noqa: E731
+        f"{p['key']}:{p['mark']}:{_drawn(p['outline'])}:{p['sheet']}:{p['file_hash']}:{p['page_number']}:{p['box']}" for p in ps))
+    out: List[Any] = [(named(wait), wait, None)] if wait else []
+    out += [(named(ps), ps, ps[0]["now"]["by"]) for _k, ps in sorted(told.items(), key=lambda e: e[0], reverse=True)]
+    return out + [(named(ps), ps, ps[0]["now"]["by"]) for _is, ps in sorted(held.items())]
 
 
 def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -505,14 +504,10 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Di
     spots, _all = _settled(items, answers)
     groups = _groups(spots)
     many = len({k[0] for k, _s, _g in groups} | set(sets or {})) > 1
-    taken = set()
     for key, outline, of_kind in groups:
         track, tag, _kind = key
-        gid, made = "", "|".join([str(project_id), *key, *_drawn(outline)])
-        while not gid or gid in taken:                   # (two outlines are two questions, however alike they are when rounded)
-            gid, made = f"{prefix}k-{_hash(made)}", made + "|"
-        taken.add(gid)
-        for card, got, by in _cards(gid, of_kind):
+        slot = f"{prefix}k-{_hash(project_id, *key, *_drawn(outline))}"      # (one kind of mark is one of a set's few questions, whatever it holds by then)
+        for card, got, by in _cards(f"{prefix}k-", project_id, of_kind):
             first = items[min(p["of"] for p in got)]
             got = sorted(got, key=lambda p: (not p["door"], p["sheet"], p["mark"], p["box"]))         # (the picture shows the first)
             its = list({p["of"]: items[p["of"]] for p in got}.values())
@@ -540,7 +535,7 @@ def every(project_id: Any, items: Sequence[Dict[str, Any]], answers: Optional[Di
             said_by = by or unsure[0] or {}
             their = f"{'It is' if one else 'They are'} drawn like this set's {tag} tags, and {listed_words(first, one)}"
             out.append({
-                "kind": "spot", "group_id": card, "spot_id": card, "tag": ", ".join(marks), "track": track, "sheet": got[0]["sheet"],
+                "kind": "spot", "group_id": card, "spot_id": card, "slot": slot, "tag": ", ".join(marks), "track": track, "sheet": got[0]["sheet"],
                 "floor": ", ".join(sheets), "callout": "", "hidden": False,
                 "question": (f"Is {marks[0]} a {tag} tag" if one else f"Are {_and(marks)} {tag} tags")
                 + (f" ({(sets or {}).get(track) or _track_label(track, [])})" if many else "") + "?",

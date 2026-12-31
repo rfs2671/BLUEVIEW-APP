@@ -1316,8 +1316,11 @@ def rank(groups: Sequence[Dict[str, Any]], blockers: Optional[Dict[Tuple[str, st
 
 
 def article(tag: str) -> str:
-    """"an F1", "a D36": by how the first letter is said."""
-    return "an" if str(tag or "")[:1].upper() in "AEFHILMNORSX" else "a"
+    """"an F1", "a D36": by how the first letter is said; "an 18" door", "a 30" door": by how the number is."""
+    said = str(tag or "").strip()
+    if said[:1].isdigit():
+        return "an" if re.match(r"(?:8\d{0,2}|1[18])(?![\d,])", said) else "a"
+    return "an" if said[:1].upper() in "AEFHILMNORSX" else "a"
 
 
 def callout_text(group: Dict[str, Any], spot: Dict[str, Any]) -> str:

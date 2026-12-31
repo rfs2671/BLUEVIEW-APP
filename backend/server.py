@@ -95582,7 +95582,7 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
     """One "about W" answer: the question must still be the one shown, over the same doors, and unanswered by anyone
     else since the screen was loaded. Kept with who, their role and the time; audit-logged."""
     from lib import plan_width_questions as wq
-    from pymongo.errors import DuplicateKeyError
+    from pymongo.errors import BulkWriteError, DuplicateKeyError
     answers, items = await _width_answers(pid), wq.items_of(await _health_with_noes(pid, await _spot_health_docs(pid)))
     q = next((x for x in wq.every(pid, items, answers) if x["group_id"] == group_id), None)
     if q is None:
@@ -95603,12 +95603,17 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
            "answered_at": datetime.now(timezone.utc).isoformat()}
     before, seen = answers.get(group_id), None
     if q.get("asked"):          # ONE ROW FOR EACH MARK the person was shown, added to what was said before (lib.plan_mark_questions.docs_of)
-        rows = wq.docs_of(pid, q, doc, answers)
-        for row in rows:
-            try:
-                await db[wq.COLLECTION].insert_one(dict(row))
-            except DuplicateKeyError:
-                raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
+        rows, lost = wq.docs_of(pid, q, doc, answers), []
+        try:                    # in one step; a mark somebody else answered in that moment keeps their answer, and the person is told
+            await db[wq.COLLECTION].insert_many([dict(row) for row in rows], ordered=False)
+        except (DuplicateKeyError, BulkWriteError):
+            now = await _width_answers(pid)
+            if any(row["_id"] not in now for row in rows):
+                raise
+            lost = [row for row in rows if any(now[row["_id"]].get(k) != row[k] for k in ("answered_by", "answered_at", "answer"))]
+            rows = [row for row in rows if row not in lost]
+        if lost and not rows:
+            raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
         seen = next((x["seen"] for x in wq.every(pid, items, {**answers, **{r["_id"]: r for r in rows}}) if x["group_id"] == group_id), "")
     elif before is None:
         try:
@@ -95621,7 +95626,10 @@ async def _width_write_answer(pid: str, group_id: str, spot_id: str, body: "Spot
         if not getattr(res, "matched_count", 0):
             raise HTTPException(status_code=409, detail="someone else answered this since you loaded it")
     await audit_log("plan_spot_answered", who, "plan_width_answer", group_id,
-                    {"project_id": pid, "answer": answer, "doors": q["count"], "width": q["tag"], "track": q["track"]})
+                    {"project_id": pid, "answer": answer, "doors": q["count"], "width": q["tag"], "track": q["track"],
+                     **({"marks_stored": [r["mark"] for r in rows], "marks_not_stored": [r["mark"] for r in lost]} if q.get("asked") and lost else {})})
+    if q.get("asked") and lost:
+        raise HTTPException(status_code=409, detail={"message": wq.stored_in_part([r["mark"] for r in rows], [r["mark"] for r in lost])})
     return {"group_id": group_id, "spot_id": spot_id, "verdict": body.verdict, "answer": answer,
             "seen": wq.stamp({group_id: doc}, group_id) if seen is None else seen, "reset_completeness": False}
 

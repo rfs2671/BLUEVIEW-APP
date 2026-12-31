@@ -1,6 +1,7 @@
 """An answer to "Are C01 and C02 door tags?" belongs to each MARK it showed, in its outline, with the places the person saw. Whatever
 comes later (a floor added, taken out or renamed, a second outline, another trade's sheet, a second person) it is in effect or named
 with the reason why not, and no place is counted that nobody saw while something speaks against a door there. Made-up drawings only."""
+import copy
 import random
 import re
 import sys
@@ -103,7 +104,7 @@ def test_a_new_place_with_a_doubt_is_asked_and_the_answered_ones_stay_counted():
     assert "waits for an answer" in M._page(w)
     w.answer(q, NO)                                                             # it was asked about the new place alone
     (n, said, least), = M._checks(w, "C01", "Building")
-    assert (n, least) == (2, False) and "C01 on sheet A-102.00 is not in the number: Maria Lopez on " in said
+    assert (n, least) == (2, True) and "only the plans say it" in said and "C01 on sheet A-102.00 is not in the number: Maria Lopez on " in said
     # (the No is about a place with no door drawn: what is drawn at its door on another floor is counted on, and only that)
     _reads(w, {**more, "A-104.00": M._plan("pill", ["C01", "C01"], [1, 0])})
     assert [(q["where"], q["count"]) for q in M._qs(w)] == [("One place, on sheet A-104.00.", 1)] and _n(w, "C01") == [3]
@@ -200,6 +201,61 @@ def test_two_people_cannot_both_answer_the_same_card():
     assert getattr(e.value, "status_code", None) == 409 and _n(w, "C01") == [2]
 
 
+def test_of_two_people_at_once_each_mark_has_one_answer_and_the_second_is_told_which_of_theirs_is_stored():
+    from fastapi import HTTPException
+    w = M._world(("C01", "C02", "C04"), (1, 1, 1))
+    q, = M._qs(w)
+    S, col, steps = L.C.server, w.db["plan_width_answers"], []
+    ann = {"id": "ann", "full_name": "Ann Lee", "role": "admin"}
+    answers = lambda: {d["_id"]: d for d in col.docs}                                          # noqa: E731
+    bob = [dict(r, _id=r["_id"]) for r in mq.docs_of(T.PID, q, {"project_id": T.PID, "answer": "no", "answered_by": "bob", "answered_by_name": "Bob Roe",
+                                                                 "answered_at": "2026-12-31T00:00:00+00:00"}, answers(), prefix="wq-") if r["mark"] == "C02"]
+    many, one = col.insert_many, col.insert_one
+
+    async def in_that_moment(docs, **kw):               # Bob's answer to one of them is written between Ann's look and her answer
+        steps.append(len(docs))
+        for r in bob:
+            await one(dict(r))
+        return await many(docs, **kw)
+    col.insert_many = in_that_moment
+    with pytest.raises(HTTPException) as e:
+        w.run(lambda: S._width_write_answer(T.PID, q["group_id"], q["spot_id"], S.SpotAnswer(verdict=YES, shown=q["shown"], seen=q["seen"]), ann))
+    assert e.value.status_code == 409 and steps == [3]                                          # (one step for all of them)
+    assert {d["mark"]: d["answered_by"] for d in col.docs} == {"C01": "ann", "C02": "bob", "C04": "ann"}
+    told = e.value.detail["message"]                                                           # (the form the screen shows word for word)
+    assert "Your answer is stored for C01 and C04. C02 was answered by someone else" in told
+
+
+def _held(w):
+    """{the id of a card: what it holds}"""
+    out = {}
+    for c in M._cards(w):
+        out.setdefault(c["group_id"], []).append(sorted((p["sheet"], p["mark"], tuple(p["box"])) for p in c["places"]))
+    return out
+
+
+def test_no_two_cards_have_one_id_and_a_card_answered_as_it_stands_keeps_its_own():
+    w, base = _answered(("C01",))
+    base["A-102.00"] = M._plan("pill", ["C01"], [1])
+    _reads(w, dict(base, **{"A-104.00": M._plan("pill", ["C01"], [1])}))                        # (seen on one floor, carried to two)
+    two = dict(base)
+    two.pop("A-101.00")
+    _reads(w, two)
+    q, = [c for c in M._cards(w) if c["answer"]]
+    w.answer(q, YES)                                                                           # ... and said again of a floor it was carried to
+    assert [c["group_id"] for c in M._cards(w)] == [q["group_id"]]
+    _reads(w, dict(base, **{"A-104.00": M._plan("pill", ["C01"], [1])}))
+    got = _held(w)
+    assert len(got) == len(M._cards(w)) > 1 and all(len(v) == 1 for v in got.values())
+    # one answer to a card of two outlines' places is two cards where each is seen again
+    w = M._world(("C01", "C02"), (1, 1))
+    q, = M._qs(w)
+    w.answer(q, YES)
+    a, b = [h for h in w.db["plan_set_health"].docs if h.get("kind") == mq.UNLISTED and h.get("held")]
+    a["subject"], b["subject"] = "C01", "K01"
+    assert len(_held(w)) == len(M._cards(w))
+
+
 # ── the outline of the other kind's tags ──
 def _set(read, shared, extra=()):
     """the doors' and the windows' tags of a floor, of which only `read`'s schedule was read; the other kind is told by its own tags"""
@@ -234,6 +290,22 @@ def test_a_mark_counted_as_the_other_kind_is_never_one_this_kinds_schedule_leave
     told, found, health = _set(read, shared)
     assert (told in found) == shared                                        # (the outline alone takes it for this kind's)
     assert [h["subject"] for h in health] == [told] and health[0]["counted"] and M._questions(health) == []
+
+
+@pytest.mark.parametrize("read", ["door", "window"])
+def test_the_other_kinds_count_speaks_for_its_own_sheet_and_set_alone(read, monkeypatch):
+    was, before = op._of_the_other_kind, []
+    monkeypatch.setattr(op, "_of_the_other_kind", lambda h, f: (before.append(copy.deepcopy((h, f))), was(h, f)))
+    told, _found, _health = _set(read, True)
+    monkeypatch.undo()
+    for there in ({"sheet": "A-102.00"}, {"track": "construction"}):
+        health, fams = copy.deepcopy(before[0])
+        mine, = [h for h in health if h["kind"] == mq.UNLISTED]
+        health.append(dict(copy.deepcopy(mine), **there))
+        was(health, fams)
+        left, = [h for h in health if h["kind"] == mq.UNLISTED]
+        assert left["subject"] == told and all(left[k] == v for k, v in there.items()), there
+        assert not left.get("held") and left["no_schedule_read"] == {"door": "window", "window": "door"}[read]      # (said, never silence)
 
 
 @pytest.mark.parametrize("read, other", [("door", "window"), ("window", "door")])
@@ -390,6 +462,8 @@ def test_after_every_step_each_answer_is_in_effect_or_named_and_nothing_unseen_i
             for k, v in was.items():
                 if v[:2] not in its and v[:2] in answered:
                     assert state[k] == before[k], at
+        ids = [q["group_id"] for q in mq.every("p", w.items(), w.answers, prefix="wq-")]
+        assert len(ids) == len(set(ids)), at
         # every place that waits is in one question, and none that is settled
         asked = [(p["sheet"], p["box"][0] + 9) for q in mq.every("p", w.items(), w.answers, prefix="wq-") if q["answer"] not in ("yes", "no") for p in q["places"]]
         waits = [(s, p["x"]) for s, g in w.pages.items() for p in g["spots"] if state[(g["id"], p["x"])] == "waits" and not (p["mark"] == "K1" and "K1" in w.fan)]

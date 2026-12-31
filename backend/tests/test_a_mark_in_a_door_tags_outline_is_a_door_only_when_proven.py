@@ -319,7 +319,7 @@ def test_it_is_asked_again_for_another_outline_and_the_yes_stands():
     # each outline has the answer it was given
     w.answer(q, "these_are_not_tags")
     (n, said, least), = _checks(w, "C01", "Building")
-    assert (n, least) == (2, False) and _qs(w) == [] and "C01 in another outline on sheet A-102.00 is not in the number: Maria Lopez on " in said
+    assert (n, least) == (2, True) and "only the plans say it, no second drawing gives the number" in said and _qs(w) == [] and "C01 in another outline on sheet A-102.00 is not in the number: Maria Lopez on " in said
 
 
 def test_not_sure_counts_nothing_and_stays_asked():

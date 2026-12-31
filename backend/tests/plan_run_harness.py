@@ -27,7 +27,7 @@ for k, v in (("MONGO_URL", "mongodb://localhost:27017"), ("DB_NAME", "smoke_test
 
 import httpx  # noqa: E402
 from bson import ObjectId  # noqa: E402
-from pymongo.errors import DuplicateKeyError  # noqa: E402
+from pymongo.errors import BulkWriteError, DuplicateKeyError  # noqa: E402
 
 import server  # noqa: E402
 from async_fake_mongo import AsyncFakeCollection, AsyncFakeDB, _Result, matches  # noqa: E402
@@ -112,8 +112,16 @@ class YieldingCollection(AsyncFakeCollection):
 
     async def insert_many(self, docs, **kw):
         await asyncio.sleep(0)
-        for d in docs:
-            self._insert(d)
+        wrong = []                          # (as the server does: `ordered=False` writes every other document, then says which it did not)
+        for i, d in enumerate(docs):
+            try:
+                self._insert(d)
+            except DuplicateKeyError as e:
+                if kw.get("ordered", True):
+                    raise
+                wrong.append({"index": i, "code": 11000, "errmsg": str(e)})
+        if wrong:
+            raise BulkWriteError({"writeErrors": wrong, "nInserted": len(docs) - len(wrong)})
         return _Result(inserted_ids=[d["_id"] for d in docs])
 
     @staticmethod

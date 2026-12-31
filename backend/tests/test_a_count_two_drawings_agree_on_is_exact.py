@@ -64,8 +64,8 @@ def the_set(rows=None, schedules=None, status="settled", read=None, unread=(), m
     pages = [page(s, t, status) for s, (t, _p, _m) in FLOORS.items()]
     on = [(p["sheet_number"], p) for p in pages if p["sheet_number"] in (read or FLOORS)]
     kinds = {m: f for f, fam in fams.items() for m in fam["tags"]}
-    health = [dict(record_type="set_health", kind=sc.HEALTH, sheet=s, subject=s, track="filed", places=[], doubts=[], reads=[],
-                   marks=kinds, unlearned=sorted(fams), **(item or {})) for s, _p in on]
+    health = [dict(dict(record_type="set_health", kind=sc.HEALTH, sheet=s, subject=s, track="filed", places=[], doubts=[], reads=[],
+                        marks=kinds, unlearned=sorted(fams)), **(item or {})) for s, _p in on]
     pse.put(health, pse.facts(fams, schedules, on, list(unread), pages), sc.HEALTH)
     return rows + health + list(more)
 
@@ -274,3 +274,71 @@ def test_the_same_mark_in_two_tables_is_no_quantity_of_the_building(headed):
     if headed:
         a, b = (dict(x, row_places=[[r[0], w] for r in x["rows"]]) for x, w in ((a, "1ST FLOOR"), (b, "2ND FLOOR")))
     assert ("A-101", "W5") in open_marks(the_set(rows=_FIRST(), schedules=[a, b]))
+
+
+# ── every outline holds a tag: one drawing that agrees with itself (review, 2026-12-31) ──
+ALONE = {"unlearned": [], "alone": [DOORS, WINDOWS]}
+
+
+def _no_facts(recs):
+    return [{k: v for k, v in r.items() if k != "schedule_says"} for r in recs]
+
+
+def _said(recs, mark, whole=False):
+    return pte._untagged_check([r for r in sc.mark_open(recs) if r.get("label") == mark], whole)
+
+
+@pytest.mark.parametrize("item", [ALONE, {"unlearned": [], "named_at": [[400.0, 300.0]]}])
+def test_that_every_outline_holds_a_tag_takes_away_a_reason_and_never_the_at_least(item):
+    recs = _no_facts(the_set(item=item))
+    assert open_marks(recs) == ALL_DOORS | ALL_WINDOWS == open_marks(recs, True)
+    for whole in (False, True):
+        assert _said(recs, "W5", whole) == "at least this many: only the plans say it, no second drawing gives the number"
+
+
+def test_only_the_kind_of_tag_whose_outline_was_learned_that_way():
+    recs = _no_facts(the_set(item={"unlearned": [], "alone": [WINDOWS]}))
+    assert open_marks(recs) == ALL_WINDOWS == open_marks(recs, True)
+
+
+def test_a_schedule_with_the_same_number_makes_it_exact_and_one_with_another_does_not():
+    recs = the_set(item=ALONE)
+    assert open_marks(recs) == set() == open_marks(recs, True)
+    recs = the_set(item=ALONE, schedules=[door_schedule(), window_schedule({"W5": 6, "W6": 1})])
+    assert open_marks(recs) == {(s, "W5") for s in WINS["W5"]}
+    assert "only the plans say it" in _said(recs, "W5", True)
+
+
+@pytest.mark.parametrize("more, words", [
+    ({"open": 1, "places": [{"x": 1, "y": 1}]}, "waiting for an answer"),
+    ({"unlearned": [DOORS, WINDOWS]}, "the app could not check for tags it missed"),
+    ({"doubts": [{"mark": "W5", "why": ": a tag that reads W5X2 may stand for more than one", "x": 1, "y": 1}]}, "may stand for more than one")])
+def test_what_else_holds_it_open_is_the_reason_that_is_said(more, words):
+    recs = _no_facts(the_set(item=dict(ALONE, **more)))
+    assert words in _said(recs, "W5") and "only the plans" not in _said(recs, "W5")
+
+
+def test_a_person_who_says_every_tag_has_a_circle_settles_the_floor_as_before():
+    """what is exact by such an answer today stays exact"""
+    item = next(r for r in _no_facts(the_set(item=ALONE)) if r.get("kind") == sc.HEALTH and r["sheet"] == "A-101")
+    item = dict(item, named_at=[[400.0, 300.0]], reads=[], shapes={}, excused=[], sheet_title="1")
+    page_ = {"_id": "p", "page_id": "p", "file_id": "f", "file_hash": "h", "page_number": 1, "sheet_number": "A-101"}
+    doc = sc.build("p", item, page_, None, now="2026-12-31T00:00:00+00:00")
+    doc["completeness"] = {"answer": psq.YES, "tags": sc.signature(doc)}
+    pages = {("h", 1): page_}
+    assert sc.current(doc, psq.page_of(pages, doc))
+    got = {}
+    for n, places in enumerate(([], [{"answer": psq.NO, "x": 400.0, "y": 300.0, "words": "C01"}])):
+        doc["places"] = places
+        out, = [h for h in sc.apply([item], [doc], pages) if h.get("kind") == sc.HEALTH]
+        got[n] = (out["alone"], out["named_at"])
+    assert got == {0: ([], [[400.0, 300.0]]), 1: ([], [])}
+
+
+def test_a_mark_a_person_said_is_a_tag_is_counted_from_the_plans_alone():
+    odd = {"record_type": "set_health", "kind": sc.UNLISTED, "sheet": "A-101", "subject": "C09", "track": "filed", "family": DOORS,
+           "found_by_shape": True, "proven": {"count": 2, "places": [{"x": 1, "y": 1}, {"x": 90, "y": 1}]}}
+    for more, least in ((odd, True), ({k: v for k, v in odd.items() if k != "found_by_shape"}, False)):
+        h, = [r for r in sc.mark_open(the_set(item={"unlearned": []}, more=[more])) if r.get("kind") == sc.UNLISTED]
+        assert bool(h.get("open")) is least and bool(h.get("open_any")) is least
+        assert ("only the plans say it" in pte._unlisted_check([h], True)) is least

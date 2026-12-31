@@ -190,6 +190,8 @@ UNLOOKED_CHECK = "at least this many: the app could not check for tags it missed
 #: its tags were read from a picture of the plan (lib.plan_tag_ocr), and that is why
 IN_PICTURE_CHECK = "at least this many: the plan is a picture, and not all of its door and window tags could be read"
 UNLOOKED_SET_CHECK = "at least this many: the app could not check for tags it missed on the plans"
+#: every tag outline on the plans holds a tag, and that is one drawing agreeing with itself (lib.plan_sheet_check._opened)
+ONE_DRAWING_CHECK = "at least this many: only the plans say it, no second drawing gives the number"
 
 
 def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
@@ -206,6 +208,8 @@ def _untagged_check(rows: Sequence[Dict[str, Any]], whole: bool) -> str:
     if any(p.get("waiting_any" if whole else "waiting") for p in px):
         return UNASKED_CHECK if any(p.get("unasked_any" if whole else "unasked") for p in px) else OPEN_CHECK
     n = max((int(p.get("untagged_any" if whole else "untagged") or 0) for p in px), default=0)
+    if not n and any(p.get("alone_any" if whole else "alone") for p in px):
+        return ONE_DRAWING_CHECK
     if not n:
         return OPEN_CHECK
     on = list(dict.fromkeys(s for p in px for s in p.get("untagged_on") or [])) if whole else []
@@ -1197,7 +1201,8 @@ def _unlisted_counted(ctx: _Ctx, records: Sequence[Dict[str, Any]], ob: S.GlyphB
         per_sheet[str(h.get("sheet"))] = int(h["proven"]["count"])
         said_on[str(h.get("sheet"))] = _unlisted_check([h], False)
     named = sorted({str(w) for h in items for w in h["proven"].get("named_by") or []})
-    open_any = _unlisted_check(items, True) or waits
+    open_any = _unlisted_check(items, True)
+    open_any = waits if waits and open_any == ONE_DRAWING_CHECK else open_any or waits       # (what a person can still answer is the reason)
     asked_of = {str(h.get("sheet")): str(h["proven"]["said"]) for h in items if h["proven"].get("said")}      # what a person said, for each sheet
     floors: List[Tuple[str, int, List[Dict[str, Any]], str]] = []     # (level words, count, rows to cite, why "at least")
     for sheet, n in sorted(per_sheet.items()):

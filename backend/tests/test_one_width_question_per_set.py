@@ -60,3 +60,47 @@ def test_at_most_three_questions_a_set_and_an_answer_brings_up_no_other():
     got = wq().apply("p", items, _answer(qs[0]))
     assert [i["subject"] for i in got if not i["counted"]][-2:] == ['about 18" doors, from the drawing',
                                                                     'about 28" doors, from the drawing']
+
+
+def _asks(w, n=1, sets=None):
+    return wq().every("p", [_item("A-101", w, 2, n=n)], None, sets)[0]["question"]
+
+
+def test_a_width_is_said_with_the_right_word_before_it():
+    an = [w for w in range(6, 121) if _asks(w).startswith("Is this an ")]
+    assert an == [8, 11, 18, *range(80, 90)]
+    assert _asks(18) == 'Is this an 18" door?' and _asks(30) == 'Is this a 30" door?' and _asks(18, 2) == 'Is this a pair of 18" doors?'
+    assert _asks(8, 1, {"filed": "filed", "late": "late"}).startswith('Is this an 8" door (')
+    from lib.plan_spot_questions import article
+    assert [article(t) for t in ("18", '18"', "8", "80", "11", "110", "181", "118", "F1", "D36")] == ["an", "an", "an", "an", "an", "a", "a", "a", "an", "a"]
+
+
+def _taken_off(items):
+    """how many doors with no tag the takeoff counts"""
+    from lib import plan_takeoff_export as export
+    out = export.build([dict(i, kind="tags_counted_from_plans", record_type="set_health") for i in items])
+    return sum(int(ln.qty or 0) for ln in out.lines if ln.item == "Doors with no tag, by width")
+
+
+def test_the_question_says_what_a_yes_adds_and_the_takeoff_adds_just_that():
+    on = {"A-101": ["3"], "A-102": ["4", "5", "6"], "A-103": ["cellar", "1"]}
+    items = [dict(_item(s, 18, k, x=i * 900), levels=on[s], floor=f"plan {s}") for i, (s, k) in enumerate((("A-101", 5), ("A-102", 4), ("A-103", 2)))]
+    q, = wq().every("p", items)
+    assert q["count"] == 11 and q["finishes"] == ("A Yes adds 19 doors to the takeoff: 11 are drawn, and a plan that stands for several floors "
+                                                  "counts on each of them.")
+    assert _taken_off(items) == 0 and _taken_off(wq().apply("p", items, _answer(q))) == 19
+    assert wq().every("p", items[:1])[0]["finishes"] == "A Yes adds 5 doors to the takeoff."
+    assert wq().every("p", [dict(_item("A-101", 18, 1), levels=["3"])])[0]["finishes"] == "A Yes adds 1 door to the takeoff."
+
+
+def test_doors_on_a_sheet_whose_floor_is_not_read_are_not_asked_about():
+    """a Yes would change no number of the takeoff: they stay named, and nobody is asked"""
+    lost, known = dict(_item("A-109", 18, 3), levels=[], floor=""), dict(_item("A-101", 18, 2), levels=["3"])
+    assert wq().every("p", [lost]) == []
+    q, = wq().every("p", [lost, known])
+    assert q["count"] == 2 and q["floor"] == "A-101" and q["finishes"] == "A Yes adds 2 doors to the takeoff."
+    assert _taken_off([dict(lost, counted=True, subject='18" doors', width_in=18)]) == 0          # (this is why)
+    from lib import plan_plan_tags as ppt
+    said = dict(lost, detail='3 doors have no tag and are not in this count: no width is printed; drawn about 18" from the drawing (one answer settles all 3)')
+    assert "one answer" not in ppt._on_each(said, [])["detail"] and "is not asked" in ppt._on_each(said, [])["detail"]
+    assert "one answer settles all 3" in ppt._on_each(said, ["3"])["detail"]
