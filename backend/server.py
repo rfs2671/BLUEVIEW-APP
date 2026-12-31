@@ -70938,7 +70938,9 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                    # the notes it prints: the engineer's own rules on openings are read from them (plan_clash.opening_facts)
                    "notes": p.get("notes"),
                    "is_spec_page": p.get("is_spec_page"),
-                   "discipline": p.get("discipline")}
+                   "discipline": p.get("discipline"),
+                   # what tells which sheets may show doors nobody read (lib.plan_unread_sheets): kept apart, nothing else in the pass reads it
+                   "as_read": {k: p.get(k) for k in ("raw_text", "sheet_type", "spaces", "summary", "sheet_number_sure", "sheet_number_doubt")}}
             # THE FILE'S TRACK, ON EVERY PAGE (DRAWING_TRACKS): the rows placed
             # against this page carry it, and the render names a post-CO set
             frec = files.get(str(p.get("file_id"))) or {}

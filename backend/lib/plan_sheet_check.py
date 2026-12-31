@@ -1219,6 +1219,23 @@ def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return pcp.settle(pem.settle(pse.settle(_opened(records), **how), **how), **how)
 
 
+def how_sure(rows: Sequence[Dict[str, Any]], health: Sequence[Dict[str, Any]]) -> Tuple[set, set]:
+    """({(set, mark)} whose number over the whole set is a minimum, {(set, mark)} whose number stands on the plans alone), for every text
+    that counts the located symbols itself: it says of a number what the takeoff says of it."""
+    from lib import plan_counted_on_plans as pcp
+    least, plans = set(), set()
+    for r in mark_open([dict(h, record_type="set_health") for h in health] + [dict(r, record_type=r.get("record_type") or "glyph") for r in rows]):
+        p = r.get("payload")
+        if r.get("record_type") == "set_health" or not isinstance(p, dict) or not r.get("label"):
+            continue
+        key = (str(p.get("track") or "filed"), str(r["label"]))
+        if p.get("open_any"):
+            least.add(key)
+        elif p.get(pcp.PLANS_ANY):
+            plans.add(key)
+    return least, plans - least
+
+
 def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """THE ONE PLACE A ROW IS TOLD ITS COUNT IS NOT CONFIRMED (called after every answer is applied). A tag printed more
     often than it was read (`tag_count_refused`) or a sheet with an unanswered tag outline: the tag's rows on that sheet

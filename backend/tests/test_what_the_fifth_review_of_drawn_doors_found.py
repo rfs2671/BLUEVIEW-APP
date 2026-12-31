@@ -528,6 +528,8 @@ def test_the_other_door_sentences_say_what_the_takeoff_says(mode, tmp_path):
     from lib import plan_schedule_conflicts as conflicts, plan_set_questions as psq
     got = Several(tmp_path, [(_eight_tags(mode), "A-101.00", "1ST FLOOR PLAN", "floor", {})], [_marks(D1=36, D2=32)])
     health = [r for r in got.records if r.get("record_type") == "set_health"]
+    for r in got.rows:                      # (a person looked at the counts: only what the doors do not prove holds one open)
+        r["payload"]["looked"] = True
     counts = conflicts.counts_of(got.rows, health)
     assert "at least 7" in conflicts._doors_words(["D1"], counts), conflicts._doors_words(["D1"], counts)
     assert "at least" not in conflicts._doors_words(["D2"], counts)
@@ -535,6 +537,8 @@ def test_the_other_door_sentences_say_what_the_takeoff_says(mode, tmp_path):
                              (_eight_tags(mode), "A.1.2", "2ND FLOOR PLAN", "refused", {})], [_marks(D1=36, D2=32)], name="q")
     health = [r for r in got.records if r.get("record_type") == "set_health"]
     qid = got.summary["set_questions"][0]["id"]
+    for r in got.rows:
+        r["payload"]["looked"] = True
     said = " ".join(map(str, psq.change_lines({"figures": psq.figures(got.rows, qid, "filed", health), "pages": [1]})))
     assert "D1 doors: at least 7 without it, at least 14 with it" in said and "D2 doors: 4 without it, 8 with it" in said, said
 

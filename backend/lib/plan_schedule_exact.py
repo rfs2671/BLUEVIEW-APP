@@ -97,11 +97,13 @@ def family_facts(fams: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str, 
 
 def facts(fams: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str, Any]], read: Sequence[Tuple[str, Dict[str, Any]]],
           unread: Sequence[Dict[str, Any]], pages: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """`read`: (sheet, page) of every plan whose doors and windows were read; `unread`: the plans that were not."""
+    """`read`: (sheet, page) of every plan whose doors and windows were read; `unread`: the plans the pairing refused, beside every other page
+    of the set that may be one (lib.plan_unread_sheets)."""
     families = family_facts(fams, schedules)
     if not families:
         return None
     from lib import plan_title_block as ptb
+    from lib import plan_unread_sheets
     try:
         alone = {s for _f, s in ptb.single_source_floors(pages)}
     except Exception:                                       # titles that cannot be compared prove nothing
@@ -112,7 +114,7 @@ def facts(fams: Dict[str, Dict[str, Any]], schedules: Sequence[Dict[str, Any]], 
         return "" if status not in ("settled", "single") else "alone" if str(p.get("printed_sheet_number") or p.get("sheet_number") or "") in alone else "yes"
     planned = {lv for p in pages if re.search(r"(?i)\bPLANS?\b", str(p.get("sheet_title") or "")) for lv in levels_in(p.get("sheet_title"))}
     return {"families": families, "sheets": [[s, levels_of(p), proven(p)] for s, p in read],
-            "unread": [[str(p.get("sheet_number") or p.get("file_name") or ""), levels_of(p)] for p in unread], "levels": sorted(planned)}
+            "unread": [list(u) for u in plan_unread_sheets.unread(pages, [p for _s, p in read], unread)], "levels": sorted(planned)}
 
 
 def put(health: Sequence[Dict[str, Any]], got: Optional[Dict[str, Any]], kind: str) -> None:

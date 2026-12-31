@@ -2476,6 +2476,27 @@ def relatives_of(text: Any, family_of: Dict[str, str]) -> List[str]:
             or typed != t and _spelled(typed) == _spelled(m)]
 
 
+#: letters one is taken for the other, by whoever draws and by whoever reads
+_LOOK_ALIKE = ("ODQCG0", "VUYW", "PRB8", "EF", "MNHW", "S5", "IL1T", "Z2")
+
+
+def look_alikes_of(text: Any, family_of: Dict[str, str]) -> List[str]:
+    """The scheduled marks an unlisted tag may be, its letter written or read as one that looks like it: "O3" where the schedule has a D3.
+    The number is the same, and the schedule has no mark of the tag's own letter."""
+    m = re.fullmatch(r"([A-Z0-9])([-. ]?\d{1,3})", re.sub(r"\s+", " ", str(text or "").strip().upper()))
+    if not m or any(t[:1] == m.group(1) for t in family_of):
+        return []
+    return [t for t in sorted(family_of) if t[:1] != m.group(1) and t[:1].isalpha() and _spelled(t[1:]) == _spelled(m.group(2))
+            and any(m.group(1) in s and t[:1] in s for s in _LOOK_ALIKE)]
+
+
+def _at_an_opening(page, tag: Dict[str, Any]) -> bool:
+    """A door or a window is drawn beside this tag, on a layer of theirs."""
+    b = tag.get("box") or (tag["x"], tag["y"], tag["x"], tag["y"])
+    x, y, near = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, 3 * max(b[2] - b[0], b[3] - b[1], 8.0)
+    return any(d.get("rect") and _symbol_kind(d.get("layer") or "") and _dist_to_box(x, y, d["rect"]) <= near for d in page.drawings)
+
+
 def marks_written(cell: Any) -> List[str]:
     """the marks one schedule cell names together: "D08/D05E", "D1, D2 & D3", "D05A-D05F", "D1 THRU D5"; [] when it names none so"""
     out: List[str] = []
@@ -2523,7 +2544,7 @@ def _not_listed(mark: str, fams: Dict[str, Dict[str, Any]], family: Optional[str
     return "no door or window schedule lists it", {}
 
 
-def relative_doubts(tags: Sequence[Tuple[str, float, float]], family_of: Dict[str, str], unread: Sequence[str] = ()) -> List[Dict[str, Any]]:
+def relative_doubts(tags: Sequence[Tuple[str, float, float]], family_of: Dict[str, str], unread: Sequence[str] = (), of=relatives_of) -> List[Dict[str, Any]]:
     """what the unlisted tags (text, x, y) leave in doubt about the marks they may be one of (doubts_of). `unread`: the schedules
     whose marks could not be read: one may list the tag, so nobody says it does not"""
     from lib.plan_spot_questions import article
@@ -2533,7 +2554,7 @@ def relative_doubts(tags: Sequence[Tuple[str, float, float]], family_of: Dict[st
         return f", and the app could not read the marks of the {n}" if n else " and is not in the schedule"
     return [{"mark": m, "x": round(float(x), 2), "y": round(float(y), 2), "tag": t,
              "why": f": {t} is printed on the plan{said(m)}: it may be {article(m)} {m}"}
-            for t, x, y in tags for m in relatives_of(t, family_of)]
+            for t, x, y in tags for m in of(t, family_of)]
 
 
 def stray_relatives(page, got: Dict[str, Any], family_of: Dict[str, str], listed: Sequence[str], drawn: Dict[str, List[Dict[str, Any]]],
@@ -3316,6 +3337,8 @@ def doubts_of(page, sheet: str, got: Dict[str, Any], reads: Sequence[Dict[str, A
     except Exception as e:
         log.exception("unlisted tags of %s not looked for: %r", sheet, e)
     out += relative_doubts(relatives, family_of or {}, unread)
+    out += relative_doubts([(o["text"], o["x"], o["y"]) for o in got.get("orphans") or [] if "x" in o and _spelled(o["text"]) not in listed
+                            and look_alikes_of(o["text"], family_of or {}) and _at_an_opening(page, o)], family_of or {}, unread, look_alikes_of)
     try:
         tags = list(reads) + [{"mark": m, "x": x, "y": y} for m, u in (got.get("unlisted") or {}).items()
                               if u.get("proven") for x, y, _b in u.get("places") or []]

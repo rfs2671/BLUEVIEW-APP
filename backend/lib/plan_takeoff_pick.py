@@ -147,7 +147,7 @@ def _on_floors(r: P.Item, floors: Sequence[str], beside: Set[Tuple[str, str]] = 
     return r._replace(qty=qty, floors=mine, not_counted=gone, unfinished=unf, least_floors=tuple(f for f in r.least_floors if f in floors), minimum=least and not unf,
                       checked=not least and r.checked or bool(not least and (r.unfinished or r.least_floors or own)),
                       exact="" if least else _why_they_stand([stand[f] for f, _q in mine]) if own else r.exact, stands_on=tuple((f, w) for f, w in r.stands_on if f in floors), sizes="", numbers="",
-                      what=r.what if least or not r.what.endswith(P.AT_LEAST_NAME) else r.what[: -len(P.AT_LEAST_NAME)],
+                      what=r.what + P.AT_LEAST_NAME if r.qty is None and r.least_floors and least and not unf else r.what if least or not r.what.endswith(P.AT_LEAST_NAME) else r.what[: -len(P.AT_LEAST_NAME)],
                       minimum_why=(f"{at}: " if at else "") + (r.minimum_why or r.why or P.AT_LEAST_WHY) if least and not unf else "",
                       so_far=so_far,
                       why="" if not unf else f"At least this much on {at}: some walls there are still open" if not so_far else

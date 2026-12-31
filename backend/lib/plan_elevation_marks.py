@@ -16,7 +16,11 @@ same place of the building:
 
   A CONTRADICTION (`findings`) is a place where both drawings are proven on both sides of it and the two say different things: a
   mark the plan does not have, a mark the elevation does not have, or two marks at one opening. It is listed once per kind and
-  wall with its floors. Which of the two is right is the architect's to say, never the app's.
+  wall with its floors. Which of the two is right is the architect's to say, never the app's. It is listed only where all of these hold
+  (`_not_proven`, ruling 2026-12-31): the two numbers of the floor differ; one elevation covers that wall, or all that do say the same;
+  the opening on the plan lies in the outer wall's own line, as those beside it do; no tag of that mark is left unmatched at that place
+  along the wall, however deep; the floors of the elevation are printed, or no other floor would fit as well. Two elevations of one wall
+  that differ are said to, without the plan.
 
   An elevation is compared with the plans of ITS OWN FILE only: another issue of the drawings is another building.
 
@@ -47,6 +51,8 @@ OVER_FT = 1.5
 #: place holds at most this share of them
 FIT_MARKS, FIT_SHARE, FIT_RIVAL = 4, 0.7, 0.85
 SIDES = ("bottom", "top", "right", "left")
+#: openings whose lines are this near (feet) lie in one wall; the lines found at one tag are one wall's when no farther apart than this
+LINE_FT, WALL_THICK_FT = 0.6, 1.5
 
 _TITLE = re.compile(r"\bELEVATIONS?\b", re.I)
 _NOT_TITLE = re.compile(r"\b(?:INTERIOR|DETAILS?|SECTIONS?|KITCHEN|BATH\w*|LOBBY|STAIRS?|ELEVATOR|DOOR|WINDOW|MILLWORK|FRAMING|RAILINGS?|FENCE|EXIST\w*|DEMO\w*|CALL-?OUT|ENLARGED|PARTIAL)\b", re.I)
@@ -338,12 +344,21 @@ def _held(plans: Sequence[Dict[str, Any]], views: Sequence[Dict[str, Any]]) -> D
     return out
 
 
+def _shifted(v: Dict[str, Any], plans: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
+    """(how many of an elevation's marks stand at their tags, the most that would with its floors read one lower or one higher)"""
+    def at(d: int) -> int:
+        ms = [dict(m, storey=str(int(m["storey"]) + d) if str(m["storey"] or "").isdigit() else m["storey"]) for m in v["marks"]]
+        return sum(len(_pair(p, f, [dict(v, marks=ms)])[0]) for p in plans for f in p["floors"])
+    return at(0), max(at(-1), at(1))
+
+
 def placed(sheets: Sequence[Dict[str, Any]], plans: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], bool]:
     """(every elevation proven to stand along a side of the plans, whether every mark of these sheets is on one of them). An elevation that
     could stand in two places is tried again against the tags no other elevation shows."""
     taken: List[str] = []
     views: List[Dict[str, Any]] = []
     left = sorted(sheets, key=lambda s: (-len(s["marks"]), str(s.get("sheet"))))
+    lost = 0                                                   # (elevations found, whose floors are another floor's)
     for again in (False, True):
         rest = plans
         if again and views and left:
@@ -353,7 +368,13 @@ def placed(sheets: Sequence[Dict[str, Any]], plans: Sequence[Dict[str, Any]]) ->
         still = []
         for s in left:
             got, over = views_of(s, rest, taken)
-            views += got
+            for v in got:
+                v["shift"] = _shifted(v, plans)
+                if v["shift"][1] > v["shift"][0]:              # its floors are read one too high or too low: it proves nothing
+                    taken.remove(v["side"])
+                    lost += 1
+                else:
+                    views.append(v)
             if over:
                 still.append(dict(s, marks=over))
         left = still
@@ -364,7 +385,7 @@ def placed(sheets: Sequence[Dict[str, Any]], plans: Sequence[Dict[str, Any]]) ->
         n = sum(1 for h in held.values() for a, _j, _b in h["pairs"] if a == i)
         if n >= max(FIT_MARKS, FIT_SHARE * sum(len(h["on"][i]) for h in held.values())):
             good.append(v)
-    return good, not left and len(good) == len(views)
+    return good, not left and not lost and len(good) == len(views)
 
 
 # ── what the two drawings say ──────────────────────────────────────────────
@@ -410,7 +431,8 @@ def compare(plans: Sequence[Dict[str, Any]], sheets: Sequence[Dict[str, Any]], s
     """(the facts a count is settled by, the contradictions) of the plans and the elevations of ONE file.
 
     `plans`: [{"sheet", "page", "floors", "ppf", "marks": [{"mark", "flat", "kind", "x", "y", "box"}], "others": [(x, y)] of what else on the
-    plan may be a tag}]. `sheets`: [{"sheet", "page", "title", "titles", "ppf", "marks": [{"mark", "flat", "x", "y", "box", "storey"}],
+    plan may be a tag, "openings": what gives the lines of the openings at a tag}]. `sheets`: [{"sheet", "page", "title", "titles", "ppf",
+    "levels": how many floors are printed on it, "marks": [{"mark", "flat", "x", "y", "box", "storey"}],
     "strokes", "spots": what gives the lines and the boxes of all that is drawn}]. `sizes`: {flat mark: {"said", "width_in", "pair", "inside"}} of the schedules."""
     from lib import plan_disagree as pd
     twice = Counter(f for p in plans for f in p["floors"])
@@ -426,6 +448,7 @@ def compare(plans: Sequence[Dict[str, Any]], sheets: Sequence[Dict[str, Any]], s
     on_a_view = {id(m) for v in views for m in v["marks"]}
     # a mark on an elevation that found no place, or at a height that is no floor's: whether it is one of these is not known
     adrift = {m["flat"] for s in sheets for m in s["marks"] if id(m) not in on_a_view or not m["storey"]}
+    twins, stray = _twins(sheets, plans, on_a_view)
     planned = {f for p in plans for f in p["floors"]}
     adrift |= {m["flat"] for v in views for m in v["marks"] if m["storey"] not in planned}
     shown_somewhere = {m["flat"] for s in sheets for m in s["marks"]}
@@ -436,7 +459,18 @@ def compare(plans: Sequence[Dict[str, Any]], sheets: Sequence[Dict[str, Any]], s
         got = {(i, j): b for i, j, b in h["pairs"]}
         free_e = [(i, j) for i, ms in enumerate(h["on"]) for j in range(len(ms)) if (i, j) not in got]
         free_p = [b for b in range(len(p["marks"])) if b not in set(got.values())]
-        here = _disagree(p, f, views, h["on"], got, free_e, free_p, shown_somewhere)
+        here, unsure = [], set()
+        listed = _disagree(p, f, views, h["on"], got, free_e, free_p, shown_somewhere)
+        named = {d["b"] for d in listed if d["what"] == "renamed"}
+        for d in listed:
+            why = _not_proven(d, p, views, h["on"], free_e, [b for b in free_p if b not in named], twins, stray)
+            if not why:
+                here.append(d)
+            elif why != "inside":                              # (what is no contradiction may still be one more, or another)
+                unsure |= {_flat(d["mark"]), _flat(d.get("plan_mark"))}
+            if isinstance(why, dict):
+                found.append(why)
+        found += _two_marks(p, f, views, h["on"], twins, found)
         seen = {b for v in views for b in _seen_from(v["side"], p)[0]}
         found += here
         for flat in {q["flat"] for q in p["marks"]} | {h["on"][i][j]["flat"] for i, j in free_e}:
@@ -447,6 +481,7 @@ def compare(plans: Sequence[Dict[str, Any]], sheets: Sequence[Dict[str, Any]], s
                 "shown": sum(1 for b in got.values() if p["marks"][b]["flat"] == flat),
                 "more": sum(1 for i, j in free_e if h["on"][i][j]["flat"] == flat), "by": by,
                 "hidden": sum(1 for b in free_p if p["marks"][b]["flat"] == flat and b not in seen),       # (in a wall none of them looks at)
+                "unsure": flat in unsure,
                 "window": any(q["flat"] == flat and q["kind"] == "window" for q in p["marks"]),
                 "differs": [[d["what"], d["mark"], d.get("plan_mark") or "", views[d["view"]]["sheet"]["sheet"], d["kind"]] for d in here
                             if flat in (_flat(d["mark"]), _flat(d.get("plan_mark")))]})
@@ -474,7 +509,8 @@ def _disagree(p: Dict[str, Any], floor: str, views: Sequence[Dict[str, Any]], on
     along = lambda v, q: _along(v["side"], q["x"], q["y"], v["ppf"] / k) + v["c"]                      # noqa: E731
 
     def beside(i: int, x: float, deep: Optional[float]):
-        """the nearest proven place on each side of this one, in one wall with each other (or one that stands over it); None when there is no such proof"""
+        """the nearest proven place on each side of this one, in one wall with each other (or one that stands over it); None when there is no such proof
+        (each: along the elevation, behind the sheet's edge, which tag)"""
         v = views[i]
         row = sorted((on[a][j]["x"], _deep(v["side"], p["marks"][b]["x"], p["marks"][b]["y"]), b) for (a, j), b in got.items() if a == i)
         lo, hi = [r for r in row if r[0] < x and (deep is None or abs(r[1] - deep) <= WALL_FT * k)], [
@@ -499,7 +535,9 @@ def _disagree(p: Dict[str, Any], floor: str, views: Sequence[Dict[str, Any]], on
             continue
         named.add(near[0])
         named.add((i, j))
-        out.append({"what": "renamed", "view": i, "mark": m["mark"], "plan_mark": q["mark"], "kind": q["kind"], "floor": floor, "plan": p, "e": m, "q": q})
+        nb = beside(i, m["x"], _deep(v["side"], q["x"], q["y"]))
+        out.append({"what": "renamed", "view": i, "mark": m["mark"], "plan_mark": q["mark"], "kind": q["kind"], "floor": floor, "plan": p, "e": m, "q": q,
+                    "b": near[0], "by": [r[2] for r in nb]})
     for i, j in free_e:                                        # on the elevation only
         v, m = views[i], on[i][j]
         nb = beside(i, m["x"], None)
@@ -512,7 +550,7 @@ def _disagree(p: Dict[str, Any], floor: str, views: Sequence[Dict[str, Any]], on
         same = [b for b in free_p if p["marks"][b]["flat"] == m["flat"] and b in _seen_from(v["side"], p)[0]]
         if same or any(near(p["marks"][b]["x"], p["marks"][b]["y"], 2 * PAIR_FT) for b in free_p) or any(near(a, b, 2 * PAIR_FT) for a, b in p.get("others") or []):
             continue                                           # the plan has something there, or has this mark somewhere no elevation was matched
-        out.append({"what": "more", "view": i, "mark": m["mark"], "kind": kinds.get(m["flat"], m.get("kind") or "door"), "floor": floor, "plan": p, "e": m, "q": {"x": x, "y": y, "box": None}})
+        out.append({"what": "more", "view": i, "mark": m["mark"], "kind": kinds.get(m["flat"], m.get("kind") or "door"), "floor": floor, "plan": p, "e": m, "q": {"x": x, "y": y, "box": None}, "b": None, "by": []})
     tall = {(q["box"][3] - q["box"][1]) > (q["box"][2] - q["box"][0]) for q in p["marks"] if q.get("box")}
     for b in free_p:                                           # on the plan only
         q = p["marks"][b]
@@ -528,8 +566,100 @@ def _disagree(p: Dict[str, Any], floor: str, views: Sequence[Dict[str, Any]], on
             y = sum(ys) / len(ys)
             if any(abs(on[a][c]["x"] - x) <= 2 * PAIR_FT * v["ppf"] for a, c in free_e if a == i) or not _blank(v, x, y):
                 continue
-            out.append({"what": "fewer", "view": i, "mark": q["mark"], "kind": q["kind"], "floor": floor, "plan": p, "q": q, "e": {"x": x, "y": y, "box": None}})
+            out.append({"what": "fewer", "view": i, "mark": q["mark"], "kind": q["kind"], "floor": floor, "plan": p, "q": q, "e": {"x": x, "y": y, "box": None},
+                        "b": b, "by": [r[2] for r in nb]})
             break
+    return out
+
+
+def _twins(sheets: Sequence[Dict[str, Any]], plans: Sequence[Dict[str, Any]], on_a_view: set) -> Tuple[List[Dict[str, Any]], Optional[set]]:
+    """(the elevations of the file that stand along a side another one has taken, the marks that are on no elevation with a place: None when a
+    whole elevation is, for it may be of any wall)"""
+    twins: List[Dict[str, Any]] = []
+    stray: Optional[set] = set()
+    for s in sheets:
+        rest = [m for m in s["marks"] if id(m) not in on_a_view]
+        if not rest:
+            continue
+        got, over = views_of(dict(s, marks=rest), plans, [])
+        good = [t for t in got for n, other in [_shifted(t, plans)] if n >= other]
+        twins += [dict(t, sheet=s) for t in good]
+        over = [m for m in rest if not any(m is q for t in good for q in t["marks"])]
+        if len(over) >= FIT_MARKS and len(over) == len(s["marks"]):
+            stray = None
+        elif stray is not None:
+            stray |= {m["flat"] for m in over}
+    return twins, stray
+
+
+def _at(v: Dict[str, Any], t: Dict[str, Any], x: float) -> float:
+    """where a place on one elevation is on the other one of the same side"""
+    return (x - v["c"]) / v["ppf"] * t["ppf"] + t["c"]
+
+
+def _covers(t: Dict[str, Any], x: float) -> bool:
+    xs = [m["x"] for m in t["marks"]]
+    return min(xs) - PAIR_FT * t["ppf"] <= x <= max(xs) + PAIR_FT * t["ppf"]
+
+
+def _not_proven(d: Dict[str, Any], p: Dict[str, Any], views: Sequence[Dict[str, Any]], on: Sequence[Sequence[Dict[str, Any]]], free_e: Sequence[Tuple[int, int]],
+                free_p: Sequence[int], twins: Sequence[Dict[str, Any]], stray: Optional[set]) -> Any:
+    """What a place where the plan and an elevation say two things still wants to be a contradiction: "" when all of it is proven; "inside"
+    when the plan's opening is surely in another wall; what the two elevations say when they are the ones that differ."""
+    v, k, flats = views[d["view"]], p["ppf"], [_flat(x) for x in (d["mark"], d.get("plan_mark")) if x]
+    # the openings beside it on the plan stand in one line with it
+    if d["b"] is not None:
+        flat_wall = v["side"] in ("bottom", "top")
+        lines = lambda q: list(p["openings"](q["x"], q["y"], flat_wall)) if p.get("openings") else []             # noqa: E731
+        own, others = lines(d["q"]), [y for b in d["by"] for y in lines(p["marks"][b])]
+        if not own or not others or max(own) - min(own) > WALL_THICK_FT * k or max(others) - min(others) > WALL_FT * k:
+            return "wall"
+        if not all(any(abs(y - z) <= LINE_FT * k for z in others) for y in own):
+            return "inside"
+    # the two numbers of the floor differ
+    for flat in flats:
+        if sum(1 for b in range(len(p["marks"])) if p["marks"][b]["flat"] == flat) == sum(1 for ms in on for m in ms if m["flat"] == flat):
+            return "same number"
+    # nothing else of that mark is left at that place along the wall
+    along = lambda q: _along(v["side"], q["x"], q["y"], v["ppf"] / k) + v["c"]                                    # noqa: E731
+    if any(p["marks"][b]["flat"] in flats and b != d["b"] and abs(along(p["marks"][b]) - d["e"]["x"]) <= 2 * PAIR_FT * v["ppf"] for b in free_p):
+        return "one behind it"
+    if v["shift"][0] <= v["shift"][1] and int(v["sheet"].get("levels") or 0) < 2:
+        return "floors"
+    if stray is None or stray & set(flats):
+        return "an elevation with no place"
+    for t in twins:
+        x = _at(v, t, d["e"]["x"])
+        if t["side"] != v["side"] or not _covers(t, x):
+            continue
+        here = [m for m in t["marks"] if m["storey"] == d["floor"]]
+        near = sorted((m for m in here if abs(m["x"] - x) <= PAIR_FT * t["ppf"]), key=lambda m: abs(m["x"] - x))
+        if not here or d["what"] == "fewer":                   # (that both walls are bare there is not known)
+            return "another elevation"
+        if not any(m["flat"] == flats[0] for m in near):
+            other = next((m for m in near if m["kind"] == d["kind"] and abs(m["x"] - x) <= REACH_FT * t["ppf"]), None)
+            return {"what": "apart", "view": d["view"], "twin": t, "mark": d["mark"], "plan_mark": other["mark"] if other else "", "kind": d["kind"], "floor": d["floor"],
+                    "plan": p, "e": d["e"], "q": other or {"x": x, "y": d["e"]["y"], "box": None}}
+    return ""
+
+
+def _two_marks(p: Dict[str, Any], floor: str, views: Sequence[Dict[str, Any]], on: Sequence[Sequence[Dict[str, Any]]], twins: Sequence[Dict[str, Any]],
+               found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The places of one floor where two elevations of one wall have a mark each, and not the same one."""
+    out = []
+    for i, v in enumerate(views):
+        for t in twins:
+            if t["side"] != v["side"]:
+                continue
+            here = [m for m in t["marks"] if m["storey"] == floor]
+            for m in on[i]:
+                x = _at(v, t, m["x"])
+                near = [q for q in here if abs(q["x"] - x) <= PAIR_FT * t["ppf"]]
+                q = min((q for q in near if q["kind"] == m["kind"] and abs(q["x"] - x) <= REACH_FT * t["ppf"]), key=lambda q: abs(q["x"] - x), default=None)
+                if q is None or any(o["flat"] == m["flat"] for o in near) or any(o["flat"] == q["flat"] and abs(o["x"] - m["x"]) <= PAIR_FT * v["ppf"] for o in on[i]) \
+                        or any(f["what"] == "apart" and f["e"] is m for f in found):
+                    continue
+                out.append({"what": "apart", "view": i, "twin": t, "mark": m["mark"], "plan_mark": q["mark"], "kind": m["kind"], "floor": floor, "plan": p, "e": m, "q": q})
     return out
 
 
@@ -575,9 +705,13 @@ def floors_said(floors: Sequence[str]) -> str:
 def _listed(found: Sequence[Dict[str, Any]], plans: Sequence[Dict[str, Any]], views: Sequence[Dict[str, Any]], sizes: Dict[str, Dict[str, Any]], pd, track: str) -> List[Dict[str, Any]]:
     """One line for each kind of contradiction on each wall, with its floors, and a picture of both drawings."""
     groups: Dict[Tuple, List[Dict[str, Any]]] = defaultdict(list)
+    out: List[Dict[str, Any]] = []
     for d in found:
+        if d["what"] == "apart":
+            out.append(d)
+            continue
         groups[(d["what"], d["view"], d["mark"], d.get("plan_mark") or "")].append(d)
-    out = []
+    out = _apart(out, views, pd, track)
     for (what, i, mark, other), ds in sorted(groups.items(), key=lambda e: (e[0][1], e[0][0], e[0][2])):
         v = views[i]
         ds.sort(key=lambda d: _rank(d["floor"]))
@@ -619,6 +753,29 @@ def _listed(found: Sequence[Dict[str, Any]], plans: Sequence[Dict[str, Any]], vi
         places.append(pd._place(dict(ep["page"], label=el), _box(d["e"], v["ppf"]), "" if what == "fewer" else mark, "reference",
                                 f"On the elevation {el} it {on_elev}"))
         out.append(pd._item(KIND, pp["sheet"], f"{what}:{v['side']}:{other}:{mark}", track, line, places, floors=sorted(per, key=_rank), marks=[x for x in (other, mark) if x]))
+    return out
+
+
+def _apart(found: Sequence[Dict[str, Any]], views: Sequence[Dict[str, Any]], pd, track: str) -> List[Dict[str, Any]]:
+    """One line for two elevations of one wall that differ: which of them holds is not known, so the plan is held to neither."""
+    groups: Dict[Tuple, List[Dict[str, Any]]] = defaultdict(list)
+    for d in found:
+        a, b = (views[d["view"]]["sheet"]["sheet"], d["mark"], d["e"], views[d["view"]]), (d["twin"]["sheet"]["sheet"], d["plan_mark"], d["q"], d["twin"])
+        if a[1] and b[1]:
+            a, b = sorted((a, b), key=lambda s: pd._sheet_sort_key(s[0]))
+        groups[(d["view"], id(d["twin"]), a[0], a[1], b[0], b[1])].append((d, a, b))
+    out = []
+    for (i, _t, on, mark, off, other), ds in groups.items():
+        v, n, per = views[i], len(ds), Counter(d["floor"] for d, _a, _b in ds)
+        floors = sorted(per, key=_rank)
+        where = f"{v['wall'].capitalize() + ', ' if v['wall'] else ''}{floors_said(floors)}"
+        each = f", {per.most_common(1)[0][1]} on each floor" if len(per) > 1 and len(set(per.values())) == 1 else ""
+        line = (f"{where[0].upper()}{where[1:]}: the elevations {_sheets([on, off])} differ here: {n} place{' is' if n == 1 else 's are'} marked {mark} on {on} and "
+                f"{other + ' on ' + off if other else 'have no mark on ' + off if n > 1 else 'has no mark on ' + off}{each}. Ask the architect which one is right.")
+        _d, a, b = min(ds, key=lambda x: _rank(x[0]["floor"]))
+        places = [pd._place(dict(e[3]["sheet"]["page"], label=e[0]), _box(e[2], e[3]["ppf"]), e[1], role, f"On the elevation {e[0]} it {'says ' + e[1] if e[1] else 'has no mark here'}")
+                  for e, role in ((a, "flagged"), (b, "reference"))]
+        out.append(pd._item(KIND, on, f"apart:{v['side']}:{off}:{mark}:{other}", track, line, places, floors=floors, marks=[x for x in (mark, other) if x]))
     return out
 
 
@@ -678,7 +835,7 @@ def elevation_sheet(page: Dict[str, Any], pg: Any, known: Dict[str, str], floors
         return [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])) for a, b in _lines_of(pg)] + [tuple(b[1:5]) for b in boxes]
     return {"sheet": str(page.get("sheet_number") or ""), "page": page, "title": page.get("sheet_title"),
             "titles": [(ln["text"], (ln["bbox"][0] + ln["bbox"][2]) / 2) for ln in lines if _FACADE.search(ln["text"])],
-            "ppf": (floors or {}).get("ppf"), "marks": marks, "strokes": strokes, "spots": spots}
+            "ppf": (floors or {}).get("ppf"), "levels": len({s for s, _ft, _x, _y in level_marks(boxes) if _ft is not None}), "marks": marks, "strokes": strokes, "spots": spots}
 
 
 def schedule_sizes(schedules: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -737,7 +894,8 @@ def read(plans_read: Sequence[Tuple[str, Dict[str, Any]]], pages: Sequence[Dict[
             ms = [m for m in tags[s] if m["flat"] in known]
             ppi = plan_scale.proven_ppi(plan_scale.read_sheet(open_page(p))) if ms and floors else None
             if ppi:
-                plans.append({"sheet": s, "page": p, "floors": floors, "ppf": 12 * ppi, "marks": ms, "others": _others(s, open_page(p), tags[s], rows, health, check)})
+                plans.append({"sheet": s, "page": p, "floors": floors, "ppf": 12 * ppi, "marks": ms, "others": _others(s, open_page(p), tags[s], rows, health, check),
+                              "openings": _openings(open_page(p), ppi)})
         for s in sheets:                                       # an elevation whose levels are not proven: its marks are of no known floor
             s["ppf"] = s["ppf"] or 1.0
         got, more = compare(plans, sheets, schedule_sizes(schedules), track) if plans else (None, [])
@@ -775,6 +933,31 @@ def _plan_marks(sheet: str, page: Dict[str, Any], open_page, rows: Sequence[Dict
                 for t in at:
                     put(h["subject"], str(h.get("kind_of") or "door"), t["x"], t["y"], t["box"])
     return out
+
+
+def _openings(pg: Any, ppi: float) -> Callable[[float, float, bool], List[float]]:
+    """What gives the lines of the openings a tag may stand at: how far across the sheet the wall runs in which an opening is drawn beside
+    the tag (its two ends capped, each with the wall running on from it). `flat`: the wall runs along the sheet, not up it."""
+    from lib.plan_door_leaves import _walls_of
+    walls: List[Any] = []
+
+    def lines(x: float, y: float, flat: bool) -> List[float]:
+        if not walls:
+            walls.append(_walls_of(pg, ppi))
+        w, u = walls[0], (1.0, 0.0) if flat else (0.0, 1.0)
+        back, a_, d_ = (-u[0], -u[1]), 0 if flat else 1, 1 if flat else 0
+        at, deep, starts, ends = (x, y)[a_], (x, y)[d_], [], []
+        for a, b, _w, n in w.near((x, y), 14 * 12 * ppi):
+            lo, hi = sorted((a[d_], b[d_]))
+            if not 3 * ppi <= n <= 16 * ppi or abs(a[a_] - b[a_]) > 0.07 * n or abs((lo + hi) / 2 - deep) > WALL_FT * 12 * ppi:
+                continue
+            for way, into in ((back, starts), (u, ends)):
+                if w._face(a, way, 0) or w._face(b, way, 0):
+                    into.append(((a[a_] + b[a_]) / 2, lo, hi))
+        got = {round((l0 + h0 + l1 + h1) / 4, 1) for s0, l0, h0 in starts for s1, l1, h1 in ends if 14 * ppi <= s1 - s0 <= 170 * ppi
+               and s0 - 6 * ppi <= at <= s1 + 6 * ppi and min(h0, h1) - max(l0, l1) >= 0.5 * min(h0 - l0, h1 - l1)}
+        return sorted(got)
+    return lines
 
 
 def _others(sheet: str, pg: Any, marks: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], health: Sequence[Dict[str, Any]], check: str) -> List[List[float]]:
@@ -836,7 +1019,7 @@ def _why_open(flat: str, floors: Sequence[Dict[str, Any]], adrift: bool, inside:
         said.append(f"where the plan{'s have' if whole else ' has'} {len(fewer)} of them the elevation {_sheets(fewer)} shows a bare wall, ask the architect")
     if said:
         return ", and ".join(said), True
-    if extra or adrift:
+    if extra or adrift or any(f.get("unsure") for f in floors):
         return _APART, False
     if not shown:
         return (_INSIDE if inside else "the app found none of them on the elevations, and no second drawing that gives the number"), False
@@ -899,12 +1082,26 @@ def _alike(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
 
 def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlisted: str) -> List[Dict[str, Any]]:
     """The records with "at least" lifted from every count the elevations show place by place, and put on every one they contradict;
-    a count that stays "at least" for want of a second drawing says what the elevations do show of it."""
+    a count that stays "at least" for want of a second drawing says what the elevations do show of it.
+
+    WHAT THE APP KNOWS TO BE MISSING IS NOT CLOSED BY THEM (ruling 2026-12-31): a door of the type drawn with no tag, a plan that may show the
+    floor and was not read, a title that is not proven, a place that waits. The elevations then show the tags that were read, and no more."""
+    from lib import plan_counted_on_plans as pcp
     from lib import plan_schedule_exact as pse
+    from lib.plan_spot_questions import noun
     facts_of = {pse._track(h): h[FACTS] for h in records if h.get("record_type") == "set_health" and h.get(FACTS)}
     if not facts_of or any(h.get("record_type") == "set_health" and h.get("kind") == pse._CHANGED for h in records):
         return list(records)
     change: Dict[int, Dict[str, Any]] = {}
+    plans = pcp.plans_of(records, check=check, refused=refused, unlisted=unlisted)
+
+    def gaps(track, mark, kind, sheets):
+        """({sheet: what its count is known to want}, the same of the building's)"""
+        own = plans.get(track)
+        if own is None:
+            return {sh: pcp.NOT_CHECKED for sh in sheets}, pcp.NOT_CHECKED
+        here = {sh: own.gap(sh, kind, mark) for sh in sheets}
+        return here, next((w for w in here.values() if w), "") or own.of_building(list(sheets), kind, mark, True)
     for track, got in facts_of.items():
         health = [h for h in records if h.get("record_type") == "set_health" and pse._track(h) == track]
         rows = [r for r in records if r.get("record_type", "glyph") == "glyph" and isinstance(r.get("payload"), dict) and r["payload"].get("kind") == "opening"
@@ -916,7 +1113,8 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
             by[str(r["label"])][str(r.get("sheet_number"))].append(r)
         for mark, sheets in by.items():
             looks = {sh: s.look(sh, mark, [r["payload"].get("label_at") or (-1, -1) for r in rs]) for sh, rs in sheets.items()}
-            _tell(change, sheets, looks, lambda x: x["payload"], s.building(mark, looks))
+            family = str(next(iter(sheets.values()))[0]["payload"].get("family") or "")
+            _tell(change, sheets, looks, lambda x: x["payload"], s.building(mark, looks), *gaps(track, mark, noun(family), sheets))
         # the marks no schedule lists, and those of a set with no readable schedule, are counted on the sheets' own items
         items: Dict[Tuple[str, str], Dict[str, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
         for h in health:
@@ -930,7 +1128,9 @@ def settle(records: Sequence[Dict[str, Any]], *, check: str, refused: str, unlis
                 n = sum(int((h.get("proven") or h).get("count") or 0) for h in hs)
                 at = [p for h in hs for p in h.get("printed_at") or []] if kind == unlisted else (e.get("at") or [])
                 looks[sh] = s.look(sh, mark, at if len(at) == n else [])
-            _tell(change, sheets, looks, lambda x: x, s.building(mark, looks))
+            one = next(iter(sheets.values()))[0]
+            named = noun(one.get("family")) if one.get("family") else str(one.get("kind_of") or one.get("noun") or "door").split()[0]
+            _tell(change, sheets, looks, lambda x: x, s.building(mark, looks), *gaps(track, mark, named, sheets))
     out = []
     for r in records:
         new = change.get(id(r))
@@ -955,14 +1155,20 @@ def _waits(px: Dict[str, Any]) -> bool:
 
 
 def _tell(change: Dict[int, Dict[str, Any]], sheets: Dict[str, List[Dict[str, Any]]], looks: Dict[str, Optional[Dict[str, Any]]], of,
-          whole: Tuple[str, bool, bool]) -> None:
-    """What changes on the rows of one mark, sheet by sheet and for the building."""
+          whole: Tuple[str, bool, bool], gaps: Dict[str, str], gap_any: str) -> None:
+    """What changes on the rows of one mark, sheet by sheet and for the building. `gaps`, `gap_any`: what each of the numbers is known to want."""
+    from lib.plan_counted_on_plans import WHY, WHY_ANY
     rows = [of(r) for rs in sheets.values() for r in rs]
     held = lambda sh: any(of(r).get("open") for r in sheets[sh])                     # noqa: E731
-    good = {sh: bool(k and k["ok"]) for sh, k in looks.items()}
+    # (only the second drawing is missing, or the app could not look for more tags: anything else that holds a count open still does)
+    only = lambda px, end: not any(px.get(x + end) for x in ("untagged", "doubt")) and px.get("count_basis") != "tag_symbol_ocr" and (            # noqa: E731
+        not px.get("open" + end) or bool(px.get("alone" + end) or px.get("unlooked" + end)))
+    shown = {sh: bool(k and k["ok"]) and all(only(of(r), "") for r in sheets[sh]) for sh, k in looks.items()}
+    good = {sh: ok and not gaps[sh] for sh, ok in shown.items()}
     # the building's number is the sum of its floors': each shown by the elevations, or exact before
-    every = all(good[sh] or not held(sh) and not (looks[sh] or {}).get("differs") for sh in sheets) and any(good.values()) and not whole[2] and not any(
-        _waits(px) or px.get("doubt_any") or px.get("unasked_any") for px in rows)
+    fits = all(shown[sh] or not held(sh) and not (looks[sh] or {}).get("differs") for sh in sheets) and any(shown.values()) and not whole[2] and not any(
+        _waits(px) or px.get("unasked_any") or not only(px, "_any") for px in rows)
+    every = fits and not gap_any
     n = sum(k["n"] * len(k["floors"]) for k in looks.values() if k)
     by = _sheets([s for k in looks.values() if k for s in k["by"]])
     for sh, rs in sheets.items():
@@ -974,6 +1180,8 @@ def _tell(change: Dict[int, Dict[str, Any]], sheets: Dict[str, List[Dict[str, An
             elif good[sh] and (px.get("open") or "open" not in px):
                 new.update({"open": False, "alone": None, "unlooked": None,
                             "exact": f"the plan {sh} and the elevation{'s' if len(k['by']) > 1 else ''} {_sheets(k['by'])} show the same number: {k['n']}"})
+            elif shown[sh] and px.get("open"):                  # (its own reason, in place of "only the plans say it" or "could not look")
+                new.update({"alone": True, "unlooked": None, WHY: gaps[sh]})
             elif k and px.get("open"):
                 new[SECOND] = k["why"]
             if whole[1]:
@@ -982,6 +1190,8 @@ def _tell(change: Dict[int, Dict[str, Any]], sheets: Dict[str, List[Dict[str, An
                 new.update({"open_any": False, "alone_any": None, "unlooked_any": None, "exact_any": f"the plans and the elevations ({by}) show the same number: {n}"})
             elif every and px.get("open_any"):
                 new.update({"open_any": False, "alone_any": None, "unlooked_any": None, "exact_any": "the number of every floor is exact"})
+            elif fits and px.get("open_any"):
+                new.update({"alone_any": True, "unlooked_any": None, WHY_ANY: gap_any})
             elif px.get("open_any") and whole[0]:
                 new[SECOND_ANY] = whole[0]
             if new:
