@@ -922,10 +922,17 @@ def _words(ways: Optional[Sequence[str]]) -> str:
     return {(Z.UP, Z.DOWN): "UP & DN", (Z.UP,): "UP", (Z.DOWN,): "DN"}.get(tuple(ways or ()), "no direction")
 
 
+def _drop_alone(m: _Mark) -> bool:
+    """Whether DROP is the only word of the note that takes this pipe down."""
+    ls = [p["text"] for r in m.rows or () for p in Z.own_lines(r, m.service) if Z.DOWN in p["ways"]]
+    return bool(ls) and m.ways == (Z.DOWN,) and all(re.search(r"\bDROPS?\b", t) and not re.search(r"\b(?:DN|DOWN)\b", t) for t in ls)
+
+
 def _says(m: _Mark) -> str:
     """What a plan says of a pipe's way. A note that prints a way the app could not give to this pipe does not print none."""
     if m.ways:
-        return _words(m.ways)
+        drop = next((d for r in m.rows or () for d in [DR.read_by_picture(r)] if d), None)
+        return drop or ("DROP" if _drop_alone(m) else _words(m.ways))
     texts = [t for r in m.rows or () for t in [*(r.get("note_lines") or ()), *(x for ls in (r.get("note_strokes") or {}).values() for x in ls or ()), *(v for v in (r.get("note_ocr") or {}).values() if v)]]
     return "a direction the app could not read for this pipe" if any(re.search(r"\b(?:UP|DN|DOWN)\b", Z._plain(t)) for t in texts) else _words(None)
 
@@ -1246,7 +1253,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                                       f"; {tag_there(m) or none_there(m, m.at, True)}")
             add(m, None, "up_dn_note", f"{m.sheet} says {_says(m)}{tail}", m.at, far,
                 doubt=(f"{row_up[_row_of(m)][1]}, the floor below, draws a row of the same pipes going up {feet(row_up[_row_of(m)][0])} from this one, and nothing under it: they are probably these pipes, and the two plans do not agree on their place"
-                       if _row_of(m) in row_up else None) or tag_there(m) or f"{m.sheet} says {_says(m)}, and {none_there(m, m.at, True)}: only this floor's plan shows that it goes through" if sh and far is None else blind_below)
+                       if _row_of(m) in row_up else None) or tag_there(m) or (None if _open_drops(m) else f"{m.sheet} says {_says(m)}, and {none_there(m, m.at, True)}: only this floor's plan shows that it goes through") if sh and far is None else blind_below)
         elif m.ways == (Z.UP,) and floor in H.ROOFS and (m.through_roof or m.service == "vent"):
             line, vent = _to_the_roof(m)
             add(m, q, "up_dn_note", (f"{m.sheet} draws a vent that goes up from the roof" if vent else f"{m.sheet} draws {_name(m)} here and says \"{line}\"") + ": it comes through the roof's slab", m.at,
@@ -2616,7 +2623,7 @@ def read_sheets(*, plumbing: Sequence[dict], structure: Sequence[dict], scales: 
                             out["risers"].append(got)
                         except Exception:
                             logger.exception("a riser diagram could not be read")
-                            out["risers"].append({"sheet": str(ref.get("sheet_number")), "diagrams": [], "why": "it could not be read"})
+                            out["risers"].append({"sheet": str(ref.get("sheet_number")), "title": ref.get("sheet_title"), "diagrams": [], "why": "it could not be read"})
             finally:
                 try:
                     pg.close()

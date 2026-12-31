@@ -354,10 +354,11 @@ def read(held: Dict[str, Any], plumbing: Sequence[dict]) -> Optional[Dict[str, A
     from lib import plan_drops as DR, plan_sleeve_places as P
     if held.get("risers") is None:
         return None
-    S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, None, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
+    S = P._Set(plumbing, [], held.get("scales"), held.get("titles") or {}, {(str(a), str(b)): v for a, b, v in held.get("shifts") or ()}, held.get("proofs"), held.get("named") or (), held.get("unnamed") or (), None,
                held.get("more_marks"))
-    DR.settle(S, held["risers"])
     read_tags = {(str(p), tuple(t["at"])): t["tag"] for p, v in (held.get("pipe_names") or {}).items() for t in v.get("tags") or ()}
+    tags_of = lambda m: list(m.tags or ()) or [t for r in (m.rows or ())[:1] for t in [read_tags.get((str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ())))] if t]      # noqa: E731
+    DR.settle(S, held["risers"], tags_of, P.SAME_PIPE_IN)                              # as the sleeve drawing settles them (lib.plan_sleeve_places.build_floors)
     plan, pipes, unread, apart = _plan_risers(S, read_tags, PL.of(held.get("pipe_names")))
     diag, lost = _diagram_risers(held["risers"])
     # which floor stands under which: by every floor the plans or a diagram name

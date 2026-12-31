@@ -604,7 +604,7 @@ class _Sheet:
     """One riser sheet as drawn: its ink, sizes, floor lines, diagrams, tags and upright pipes."""
 
     def __init__(self, page, sheet_title: Any = None):
-        self.page = page
+        self.page, self.title = page, sheet_title
         ink = self.ink = _polys(page)
         near = self.near = _Near([(i, d["box"]) for i, d in enumerate(ink)])
         rows = _rows(page.directed_word_boxes)
@@ -991,7 +991,7 @@ def read(page, sheet: Optional[str] = None, title: Any = None) -> Dict[str, Any]
 
 
 def sheets(pages: Iterable[dict], open_page) -> List[Dict[str, Any]]:
-    """`read` of every plumbing sheet of these pages that is titled a riser diagram. One that will not open or read is left out: it proves nothing."""
+    """`read` of every plumbing sheet of these pages that is titled a riser diagram. One that will not open or read is named, with nothing read on it."""
     from lib import plan_sheet_kind as K
     out, seen = [], set()
     for p in pages:
@@ -1005,6 +1005,7 @@ def sheets(pages: Iterable[dict], open_page) -> List[Dict[str, Any]]:
             out.append(read(pg, str(p.get("sheet_number")), t))
         except Exception:
             logger.exception("the riser sheet %s was not read", p.get("sheet_number"))
+            out.append({"sheet": str(p.get("sheet_number")), "title": t, "diagrams": [], "why": "it could not be read"})
         finally:
             try:
                 pg.close()
@@ -1014,7 +1015,7 @@ def sheets(pages: Iterable[dict], open_page) -> List[Dict[str, Any]]:
 
 
 def _read(S: _Sheet, sheet: Optional[str] = None) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"sheet": sheet, "diagrams": [], "why": None}
+    out: Dict[str, Any] = {"sheet": sheet, "title": str(S.title) if S.title else None, "diagrams": [], "why": None}
     if not S.diagrams:
         out["why"] = "no floor lines with their names could be read on it"
         return out
@@ -1055,10 +1056,10 @@ STOPS_OVER, STOPS_CLEAR = 0.35, 0.3
 STOPS_PT, STOPS_BESIDE = 2.0, 2.0
 
 
-def _stops(S: _Sheet, d: dict, mine: Sequence[int], passes: Sequence[str]) -> List[Dict[str, Any]]:
+def _stops(S: _Sheet, d: dict, mine: Sequence[int], passes: Sequence[str], may_be: Sequence[int] = ()) -> List[Dict[str, Any]]:
     """[{"floor", "how": "above" | "at" its line, or "one" of the pipes here}]: the floors this pipe comes down to and ends on. Only when it is drawn through the line of the floor over it, ends
     just over this one's or on it, and no other upright stroke stands under its end: a line the reader lost on its way down is no end. "one": of the pipes drawn side by side under this
-    tag, whose lines the drawing does not tell apart, one ends here and another goes on."""
+    tag, whose lines the drawing does not tell apart, one ends here and another goes on. "pipes": how many pipes of this riser may be this one (`may_be`) where it comes down to this storey."""
     out = []
     for up, f in zip(d["floors"], d["floors"][1:]):
         if up["floor"] not in passes:
@@ -1083,7 +1084,7 @@ def _stops(S: _Sheet, d: dict, mine: Sequence[int], passes: Sequence[str]) -> Li
                 on = on or any(abs(a[1] - b[1]) >= 2.0 and abs(a[0] - b[0]) <= 0.2 * abs(a[1] - b[1]) and min(abs(a[0] - x), abs(b[0] - x)) <= STOPS_BESIDE and min(a[1], b[1]) < hi and max(a[1], b[1]) > lo
                                for a, b in zip(pl, pl[1:]))
         if not on:
-            out.append({"floor": f["floor"], "how": "one" if through else "at" if end >= f["y"] - STOPS_PT else "above"})
+            out.append({"floor": f["floor"], "how": "one" if through else "at" if end >= f["y"] - STOPS_PT else "above", "pipes": len({k for k in (*mine, *may_be) if S.up[k].covers(up["y"], 0.0)})})
     return out
 
 
@@ -1138,7 +1139,7 @@ def _risers(S: _Sheet, d: dict, g: dict) -> List[Dict[str, Any]]:
         marks = [i for n in S.notes for i in (n.get("mark") or ((),))[0]]
         joints = sorted({round(y, 1) for k in mine for y in S.joints(k, marks)} | {round(y, 1) for k in mine for y in (S.up[k].lo, S.up[k].hi)})
         out.append(dict(base, service=s, lines={f["floor"]: round(f["y"], 1) for f in d["floors"]}, joints=joints, sizes=sorted(found[s], key=lambda q: q["y"]), doubt=sorted(doubt[s], key=lambda q: q["y"]), passes=passes, why=None))
-        ends = _stops(S, d, mine, passes)
+        ends = _stops(S, d, mine, passes, [k for k in runs if of.get(k) is None])
         if ends:
             out[-1]["stops"] = ends
         on = sorted({t for k, t in g["on"] if k in mine})

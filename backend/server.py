@@ -71167,8 +71167,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
             stacks = got["rows"] + [_stacks.crosscheck_row(got)]
             # A DROP THAT ENDS AT ITS FIXTURE goes through no slab: one answer for the clash check, the takeoff, the 3D and the sleeves (lib.plan_drops)
             try:
-                from lib import plan_drops as _drops, plan_riser_sizes as _riser_sizes
-                stacks = await asyncio.to_thread(_drops.stamp, stacks, lambda: _riser_sizes.sheets([p_ for _t, ps_ in by_track for p_ in ps_], shown()))
+                from lib import plan_drops as _drops
+                stacks = await asyncio.to_thread(_drops.stamp, stacks, *_drops.sheets_of(by_track, shown()))
             except Exception as e:
                 logger.exception("the drops of %s were not told from the risers: %r", pid, e)
         except Exception as e:
@@ -71364,8 +71364,8 @@ async def _plan_glyph_pass(project_id: str, actor: Optional[str] = None,
                 pieces = await asyncio.to_thread(_split.split, [p for _t, ps in by_track for p in ps], shown(), {str((r.get("a_sheet") or {}).get("page_id")) for r in clash_input})
                 if pieces:
                     split_rows, again = await asyncio.to_thread(_split.stack_rows, by_track, pieces, shown(), door_inches=door_in)
-                    from lib import plan_drops as _drops, plan_riser_sizes as _riser_sizes
-                    split_rows = await asyncio.to_thread(_drops.stamp, split_rows, lambda: _riser_sizes.sheets([p_ for _t, ps_ in by_track for p_ in ps_], shown()))
+                    from lib import plan_drops as _drops
+                    split_rows = await asyncio.to_thread(_drops.stamp, split_rows, *_drops.sheets_of(by_track, shown()))
                     split = {"pieces": pieces, "rows": split_rows, "again": again}
             except Exception as e:
                 logger.exception("the plans of the sheets with several floors of %s were not read: %r", pid, e)
