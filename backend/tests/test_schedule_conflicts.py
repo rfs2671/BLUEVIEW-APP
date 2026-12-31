@@ -64,7 +64,7 @@ def test_the_unlisted_tag_item_says_the_takeoff_rows_building_number_in_one_sent
     hs = U._all()
     rows = [U._row(sh) for sh in U.SHEETS]
     (it,) = C.unlisted_items(hs, rows, {}, TITLES)
-    assert it["sentence"] == ("S18 (18 x 84): 56 doors on floors 1 to 7, not in the door schedule. "
+    assert it["sentence"] == ("S18 (18 x 84): at least 56 doors on floors 1 to 7, not in the door schedule. "
                               "Ask the architect for the type before ordering.")
     ctx = U._run(hs)
     (b,) = [ln for ln in ctx.out if ln.scope == "Building"]

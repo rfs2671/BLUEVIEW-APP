@@ -208,7 +208,7 @@ def _excused_item():
 def test_an_excused_place_asks_nothing_is_listed_and_one_answer_counts_it():
     w = SHEETS.World(_excused_item())
     before = {ln.tag: ln.qty for ln in w.lines()}
-    assert not any(ln.minimum for ln in w.lines()) and not [q for q in w.questions() if q["group_id"] == w.doc()["_id"]]
+    assert w.lines() and not any(SHEETS.held_open(ln) for ln in w.lines()) and not [q for q in w.questions() if q["group_id"] == w.doc()["_id"]]
     got = w.run(lambda: SHEETS.server.list_spot_questions(SHEETS.T.PID, current_user=SHEETS.T.MARIA))
     (row,) = got["not_counted"]
     assert row["mark"] == "D36" and "table" in row["why"] and row["counted"] is False and row["noun"] == "door"
@@ -233,7 +233,7 @@ def test_undo_leaves_the_place_as_if_nobody_had_said_anything():
     say("not_sure")
     (row,) = sc.not_counted([w.doc()])
     assert row["counted"] is False and {ln.tag: ln.qty for ln in w.lines()} == before
-    assert not any(ln.minimum for ln in w.lines()) and not [q for q in w.questions() if q["group_id"] == w.doc()["_id"]]
+    assert w.lines() and not any(SHEETS.held_open(ln) for ln in w.lines()) and not [q for q in w.questions() if q["group_id"] == w.doc()["_id"]]
     p = w.doc()["places"][0]
     read = dict(w.doc(), reads=w.doc()["reads"] + [{"x": p["x"], "y": p["y"], "mark": "D36", "noun": "door"}])
     rows = [{"record_type": "glyph", "sheet_number": SHEETS.SHEET, "page_id": "pg", "label": "D36",

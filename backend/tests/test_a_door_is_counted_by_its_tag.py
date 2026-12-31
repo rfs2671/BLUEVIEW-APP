@@ -650,7 +650,9 @@ class TheServerFetchesAndCensusesThem(unittest.TestCase):
         cen = [g for g in got if g.get("record_type") == S.GLYPH_CENSUS]
         self.assertTrue(cen and all(c.get("scope") == S.OPENING for c in cen))
         self.assertEqual({c.get("family") for c in cen if c["kind"] == "family"}, {INT, EXT})
-        self.assertTrue(_ok("The second floor has 10 type-F doors.", got))
+        # (one plan says it and no second drawing, so the sentence is "at least": ruling 2026-12-31)
+        self.assertTrue(_ok("The second floor has at least 10 type-F doors.", got))
+        self.assertFalse(_ok("The second floor has 10 type-F doors.", got))
         self.assertFalse(_ok("The second floor has 9 type-F doors.", got))
 
     def test_the_pass_hands_run_pass_the_door_schedules_and_appends_their_rows(self):

@@ -578,9 +578,10 @@ def settled_by_a_yes(records: Sequence[Dict[str, Any]], blocked: Any = ()) -> se
         if px.get("count_basis") == OCR_BASIS:
             pictured.add((track, mark))
             continue
-        if px.get("open") and not px.get("untagged") and not px.get("doubt"):
+        # (what the elevations contradict stays open whatever a person says of the plan: lib.plan_elevation_marks)
+        if px.get("open") and not px.get("untagged") and not px.get("doubt") and not px.get("differs"):
             out.add((track, str(r.get("sheet_number"))))
-        if px.get("open_any") and not px.get("untagged_any") and not px.get("doubt_any") and (track, mark) not in blocked:
+        if px.get("open_any") and not px.get("untagged_any") and not px.get("doubt_any") and not px.get("differs_any") and (track, mark) not in blocked:
             totals.add((track, mark))
     totals -= pictured
     for h in records:
@@ -946,6 +947,10 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
     by_key = {(d.get("track") or "filed", d.get("sheet_number")): d for d in docs
               if current(d, psq.page_of(pages, d))}
     pseudo, markers = [], []
+    seen: Dict[Tuple[str, str], Dict[str, Any]] = {}          # what a person looked at, sheet by sheet, and said every one is circled
+    for g in groups:
+        if psq._completeness(g) == psq.YES and psq.confirmed_count(g) is not None and current(g, psq.page_of(pages, g)):
+            seen.setdefault((str(g.get("track") or "filed"), str(g.get("sheet_number"))), {"marks": set(), "widths": False})["marks"].add(str(g.get("tag")))
     for key in {(str(h.get("track") or "filed"), str(h.get("sheet"))) for h in recs if h.get("record_type") == "set_health" and h.get("kind") == UNLISTED}:
         recs = _named_otherwise(recs, key, _said_on(key, by_key.get(key), groups))
     for h in list(recs):
@@ -974,6 +979,10 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
         # (a person who said a tag has no circle, and showed none, is not overruled by what the app finds itself)
         looked = floor_answer(doc)
         shown = any(p.get("tapped") for p in doc.get("places") or [])
+        if looked == psq.YES:                          # (a look given before the width tags had circles was not a look at them)
+            on = seen.setdefault(key, {"marks": set(), "widths": False})
+            on["marks"] |= {str(m) for m in doc.get("marks") or {}}
+            on["widths"] = bool(doc.get("widths")) and (doc.get("completeness") or {}).get("tags") == signature(doc)
         unlooked = looked == psq.NO and not shown or bool(h.get("unlearned") or doc.get("unlearned")) and looked != psq.YES
         # a check made from another reading of the sheet hides nothing: the sheet is open until it is built again
         old = stale(doc, h)
@@ -1040,7 +1049,22 @@ def apply(records: Sequence[Dict[str, Any]], docs: Sequence[Dict[str, Any]],
                 recs = [dict(r, open=max(1, r.get("open") or 0)) if r.get("record_type") == "set_health" and r.get("kind") == HEALTH
                         and str(r.get("sheet")) == g["sheet_number"] and str(r.get("track") or "filed") == g["track"] else r
                         for r in recs]
-    return settle_unread(recs, docs, groups, pages)
+    return _looked_at(settle_unread(recs, docs, groups, pages), seen)
+
+
+def _looked_at(records: List[Dict[str, Any]], seen: Dict[Tuple[str, str], Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A PERSON WHO SAID EVERY TAG IS CIRCLED LOOKED AT THOSE COUNTS (`looked`): of that drawing, and of the marks that picture circled."""
+    out = []
+    for r in records if seen else ():
+        px = r["payload"] if _opening_row(r) else r
+        on = seen.get((str(px.get("track") or "filed"), str(r.get("sheet_number") if px is not r else r.get("sheet"))))
+        if on and px is not r and str(r.get("label")) in on["marks"]:
+            r = dict(r, payload=dict(px, looked=True))
+        elif on and px is r and (r.get("kind") == UNLISTED and str(r.get("subject")) in on["marks"] or r.get("kind") == PLAN_TAGS and (
+                on["widths"] if r.get("class") in ("width", "sliding") else r.get("class") == "mark" and str(r.get("subject")) in on["marks"])):
+            r = dict(r, looked=True)
+        out.append(r)
+    return out if seen else records
 
 
 def _speaks_of(p: Dict[str, Any], at: Dict[str, Any]) -> bool:
@@ -1105,6 +1129,8 @@ def _more_unlisted(recs: List[Dict[str, Any]], doc: Dict[str, Any], mark: str, p
 OCR_BASIS = "tag_symbol_ocr"
 #: the health item of a mark the plans print and no schedule lists
 UNLISTED = "plan_tag_not_in_schedule"
+#: ... and of a count of tags or drawn doors no schedule row stands for (lib.plan_plan_tags)
+PLAN_TAGS = "tags_counted_from_plans"
 
 
 def _opening_row(r: Dict[str, Any]) -> bool:
@@ -1183,10 +1209,12 @@ def _unasked(here: bool, any_: bool) -> Dict[str, bool]:
 
 
 def mark_open(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """`_opened`, and then what a schedule settles: a count that is "at least" only because the app could not look for tags it missed
-    is exact when the schedule itself says the same number (lib.plan_schedule_exact)."""
+    """`_opened`, and then what a second drawing settles: a count that is "at least" only because the plans alone say it is exact when a
+    schedule says the same number (lib.plan_schedule_exact) or the elevations show the same ones (lib.plan_elevation_marks)."""
+    from lib import plan_elevation_marks as pem
     from lib import plan_schedule_exact as pse
-    return pse.settle(_opened(records), check=HEALTH, refused=psq.KIND, unlisted=UNLISTED)
+    how = dict(check=HEALTH, refused=psq.KIND, unlisted=UNLISTED)
+    return pem.settle(pse.settle(_opened(records), **how), **how)
 
 
 def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1195,11 +1223,11 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     say `open`, and every row of that tag in that drawing set says `open_any` (a building total holds that sheet). No row
     is removed: what was read is counted, as at least that many.
 
-    EVERY OUTLINE HOLDS A TAG is one drawing agreeing with itself: it takes away the reason "the app could not look for tags it missed",
-    never the "at least". Such a row says `alone` (`alone_any`): only the plans give its number. A schedule that prints the same
-    number settles it (mark_open); so does what a person says of the floor or of the place, as before."""
+    EXACT NEEDS A SECOND DRAWING OR A PERSON (ruling 2026-12-31). A plan whose every tag was read is one drawing agreeing with itself,
+    however it was read: a row nothing else holds open says `alone` (`alone_any`), only the plans give its number. A schedule or the
+    elevations that give the same number settle it (mark_open); so does a person who looked at that count (`looked`)."""
     sheets, tags, sets, everywhere = set(), set(), set(), set()
-    by_itself, whole = set(), set()       # (set, sheet, mark) and (set, sheet) that only the plan itself vouches for
+    whole = set()                         # (set, sheet) where a tag prints a mark no schedule lists
     asked: set = set()                    # what holds a count open besides the tags the app could not look for: ("on", ...) or ("in", ...)
     for h in records:
         if h.get("record_type") != "set_health":
@@ -1216,7 +1244,6 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 sets.add((track, sheet))
                 everywhere.add(track)
         if h.get("kind") == HEALTH:
-            by_itself |= {(track, sheet, str(m)) for m, f in (h.get("marks") or {}).items() if f in set(h.get("alone") or [])}
             whole |= {(track, sheet)} if h.get("named_at") else set()
         if h.get("kind") == psq.KIND:
             sheets.add((track, sheet, str(h.get("subject"))))
@@ -1250,15 +1277,15 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     # (counted by a person's yes, or to be: `held`, lib.plan_mark_questions)
     said_yes = {(str(h.get("track") or "filed"), str(h.get("subject"))) for h in records if h.get("record_type") == "set_health"
                 and h.get("kind") == UNLISTED and h.get("found_by_shape") and (h.get("proven") or h.get("held"))}
-    if not sheets and not sets and not tags and not blank and not with_others and not doubt and not by_itself and not whole and not said_yes:
-        return list(records)
-    in_set = {(t, m) for t, _s, m in by_itself}
+    # the counts no person looked at: (set, mark), of the schedule's marks and of the marks no schedule lists
+    unseen = {(str(r["payload"].get("track") or "filed"), str(r.get("label"))) for r in records if _opening_row(r) and r.get("label") and not r["payload"].get("looked")}
+    unseen |= {(str(h.get("track") or "filed"), str(h.get("subject"))) for h in records if h.get("record_type") == "set_health"
+               and h.get("kind") == UNLISTED and (h.get("proven") or h.get("held")) and not h.get("looked")}
 
-    def alone(track, sheet, mark, here, any_, listed=True):
-        """(this sheet's, the whole set's) number is only the plans', where nothing else holds it open; {} when neither is. Of a mark no
-        schedule lists (`listed` False) the kind's outline said nothing before either"""
-        one = not here and ((track, sheet) in whole or listed and (track, sheet, mark) in by_itself or (track, mark) in said_yes)
-        all_ = not any_ and (listed and (track, mark) in in_set or (track, mark) in said_yes or any(t == track for t, _s in whole))
+    def alone(track, sheet, mark, here, any_, looked):
+        """(this sheet's, the whole set's) number is only the plans', where nothing else holds it open; {} when neither is"""
+        one = not here and (not looked or (track, sheet) in whole or (track, mark) in said_yes)
+        all_ = not any_ and ((track, mark) in unseen or (track, mark) in said_yes or any(t == track for t, _s in whole))
         return {"alone": one, "alone_any": all_} if one or all_ else {}
 
     # nobody is asked about a sheet that draws several floors ("A-101 [level 1]"): its places are not "waiting for an answer"
@@ -1280,12 +1307,15 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             n_any = len({w for f in alike for w in blank.get((track, f), ())})
             here, any_ = (track, sheet) in sets or bool(r.get("also_in")), track in everywhere or (track, str(r.get("subject"))) in with_others
             d, d_any = doubt.get((track, sheet, str(r.get("subject"))), []), doubt.get((track, str(r.get("subject"))), [])
-            only = alone(track, sheet, str(r.get("subject")), here or n > 0 or bool(d), any_ or n_any > 0 or bool(d_any), False)
+            only = alone(track, sheet, str(r.get("subject")), here or n > 0 or bool(d), any_ or n_any > 0 or bool(d_any), bool(r.get("looked")))
             out.append(dict(r, open=here or n > 0 or bool(d) or bool(only.get("alone")), open_any=any_ or n_any > 0 or bool(d_any) or bool(only.get("alone_any")),
                             waiting=here, waiting_any=any_, **only,
                             untagged=n, untagged_any=n_any, untagged_on=sorted({s for f in alike for s in drawn_on(track, f)}),
                             **({"doubt": d, "doubt_any": d_any} if d_any else {}),
                             **_unasked(unasked(track, str(r.get("subject")), sheet), unasked(track, str(r.get("subject"))))) if here or any_ or n_any or d_any or only else r)
+            continue
+        if r.get("record_type") == "set_health" and r.get("kind") == PLAN_TAGS and r.get("counted") and not r.get("looked") and not r.get("person_confirmed"):
+            out.append(dict(r, open=True, alone=True))
             continue
         if not _opening_row(r) or _names_nothing(r):
             out.append(r)
@@ -1308,7 +1338,7 @@ def _opened(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         blind_any = any_ and not asked & {("in", track, None), ("in", track, mine)}
         if blind or blind_any:
             more = dict(more, unlooked=blind, unlooked_any=blind_any)
-        only = alone(track, key[1], mine, here or n > 0 or bool(d), any_ or n_any > 0 or bool(d_any))
+        only = alone(track, key[1], mine, here or n > 0 or bool(d), any_ or n_any > 0 or bool(d_any), bool(px.get("looked")))
         out.append(dict(r, payload=dict(px, open=here or n > 0 or bool(d) or bool(only.get("alone")),
                                         open_any=any_ or n_any > 0 or bool(d_any) or bool(only.get("alone_any")), **more, **only))
                    if here or any_ or n_any or d_any or only else r)

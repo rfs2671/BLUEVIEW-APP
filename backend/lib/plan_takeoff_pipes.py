@@ -478,6 +478,10 @@ def _no_height(h: Dict[str, Any], f: str, g: str) -> str:
 
 # ── the lines ──────────────────────────────────────────────────────────────
 
+def _sheets_word(n: int) -> str:
+    return {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}.get(n, str(n))
+
+
 def _apart_said(got: Dict[str, Any], sheets: Iterable[str]) -> str:
     """P-200, which draws the plans of two floors, and the app can't yet tell their risers apart."""
     whys = {s: w for v in (got.get("apart") or {}).values() for s, w in v["sheets"].items()}
@@ -944,7 +948,7 @@ def lines(got: Dict[str, Any], h: Dict[str, Any], label: str) -> Tuple[list, lis
             no.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, None, "ea", "riser number on the plan and on the riser diagram", sheets, seen, REFUSED, "", why))
             continue
         out.append(TLine(TRADE, item, r.service, COUNT_BASIS, level, sheets, label, 1.0, "ea", "the plan and the riser diagram both show this number and service at these floors" if r.at else
-                         "the riser diagram and the plans of two sheets show this number and service; on which of their floors is not known" if len(r.apart) > 1 else
+                         f"the riser diagram and the plans of {_sheets_word(len(r.plan_sheets))} sheets show this number and service; on which of their floors is not known" if len(r.apart) > 1 else
                          "the riser diagram takes this number and service through every floor the plan sheet draws", sheets, seen, VERIFIED,
                          "one riser number, whatever the number of floors it runs through" + same.get((r.tag, r.service), "")))
         for f, g, s in r.storeys:

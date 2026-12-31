@@ -11,7 +11,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import server  # noqa: E402
-from drawn_plan_world import DOORL, PID, TAGL, Sheet, World  # noqa: E402
+from drawn_plan_world import DOORL, PID, TAGL, Sheet, World, held_open  # noqa: E402
 from lib import plan_openings as op  # noqa: E402
 from lib import plan_spot_questions as psq  # noqa: E402
 
@@ -252,7 +252,7 @@ def unlisted(name, n=4):
 def d9(w, scope="Building"):
     """[(number, "exact" | "at least", why)] of every line that is about D9"""
     t = w.run(lambda: server._takeoff_for(PID))[0]
-    return [(ln.qty, "at least" if ln.minimum else "exact", ln.check or ln.reason) for ln in t.lines + t.refused
+    return [(ln.qty, "at least" if held_open(ln) else "exact", ln.check or ln.reason) for ln in t.lines + t.refused
             if "D9" in ln.tag and (ln.scope == scope or ln.qty is None)]
 
 

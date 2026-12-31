@@ -35,6 +35,12 @@ OUTLINES = {"hex": [(-11, 0), (-6, -8), (6, -8), (11, 0), (6, 8), (-6, 8)], "rec
             "tri": [(-13, 9), (13, 9), (0, -14)]}
 
 
+def held_open(ln):
+    """a line is at least for more than "only the plans say it", which every count of one drawing is until a second one gives the same
+    number or a person looked (ruling 2026-12-31): something on the plan speaks against it"""
+    return ln.minimum and TX.ONE_DRAWING_CHECK not in ln.check or "waiting for" in ln.check
+
+
 def wide(text, size):
     return sum(_WIDE.get(c, 556) for c in text) * size / 1000.0
 
@@ -188,12 +194,13 @@ class World:
         return [q for q in self.listed()["questions"] if q.get("answer") not in ("yes", "no")]
 
     def count(self, mark="D3", scope="Floor", level=""):
-        """(the number, "exact" | "at least") the takeoff shows, or ("refused", its reason)"""
+        """(the number, "at least" where something on the plans speaks against it, else "exact": held_open) the takeoff shows, or
+        ("refused", its reason)"""
         t = self.run(lambda: server._takeoff_for(PID))[0]
         for lines in (t.lines, t.refused):
             for ln in lines:
                 if ln.trade == TX.DOORS_WINDOWS and ln.tag.replace("Type ", "") == mark and ln.scope == scope and level in ln.level:
-                    return (ln.qty, "at least" if ln.minimum else "exact") if ln.qty is not None else ("refused", ln.reason)
+                    return (ln.qty, "at least" if held_open(ln) else "exact") if ln.qty is not None else ("refused", ln.reason)
         return None
 
     def sheet(self, name=TX.NOT_COUNTED_SHEET if hasattr(TX, "NOT_COUNTED_SHEET") else "Not counted, and why"):

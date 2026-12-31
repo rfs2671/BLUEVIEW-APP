@@ -135,7 +135,7 @@ class Item(NamedTuple):
 
     checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
     part_checked_by: Tuple[str, ...] = ()   # ... only some of it
-    exact: str = ""         # why the number is exact, in plain words: a schedule on another sheet says the same number
+    exact: str = ""         # why the number is exact, in plain words: a schedule or the elevations say the same number
     sizes: str = ""         # one line for every numbered door of a type: how many of each size
     numbers: str = ""       # ... and the doors' own numbers
 
@@ -732,7 +732,8 @@ def _mark_of(l) -> str:
 
 
 _SAME = re.compile(r"the (?:door|window) schedule (?:lists (?:this one|the same \d+) (?:doors?|windows?) (?:for the floor|of this type|of the type), (?:each )?read once on "
-                   r"(?:its|its floor's) plan|gives the same quantity: \d+(?: in the whole building)?)")
+                   r"(?:its|its floor's) plan|gives the same quantity: \d+(?: in the whole building)?)|the plans? [^;]*elevations? [^;]* show the same number: \d+"
+                   r"|the number of every floor is exact")
 _DRAWN_MORE = re.compile(r"\d+ more (?:is|are) drawn with no tag the app can read and (?:is|are) not in this number")
 
 
@@ -770,6 +771,11 @@ def _at_least_why(lns) -> str:
     return f"{said.rstrip('.')}. {again}" if again and again not in said else said
 
 
+#: what the elevations say of a count (lib.plan_elevation_marks._why_open): a contradiction, and why they do not settle it
+_ASK_ARCHITECT = re.compile(r"at least this many: ((?:the plans? |the elevations? |where the plans? )[^;]*, ask the architect)")
+_ELEVATIONS_SAY = re.compile(r"at least this many: ((?:the elevations |no elevation |the app could not match |the app found none of them )[^;]*)")
+
+
 def _why_at_least(lns) -> str:
     """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
     rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
@@ -779,6 +785,9 @@ def _why_at_least(lns) -> str:
     tail = f". {printed[0][:1].upper()}{printed[0][1:]}" if printed else ""
     if any("some tags on this floor could not be read" in c for c in checks):
         return AT_LEAST_WHY.rstrip(".") + tail if tail else AT_LEAST_WHY
+    asked = next((m.group(1) for c in checks[::-1] for m in [_ASK_ARCHITECT.search(c)] if m), "")
+    if asked:                       # (the plans and the elevations say two things: lib.plan_elevation_marks)
+        return f"At least this many - {asked}{tail}"
     lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
     if lost:
         return f"At least this many - {lost}{tail}"
@@ -827,8 +836,9 @@ def _why_at_least(lns) -> str:
             if marker in c:
                 parts.append(text)
                 break
-    alone = "only the plans say it, no second drawing gives the number"             # (said where the number itself says it, and nothing else is)
-    parts = list(dict.fromkeys(parts)) or [alone for c in checks[-1:] if alone in c]
+    alone = "only the plans say it, the app found no second drawing that gives the number"             # (said where the number itself says it, and nothing else is)
+    shown = [m.group(1) for c in checks[-1:] for m in [_ELEVATIONS_SAY.search(c)] if m]
+    parts = list(dict.fromkeys(parts)) or shown or [alone for c in checks[-1:] if alone in c]
     return "At least this many - " + "; ".join(parts) if parts else AT_LEAST_WHY
 
 

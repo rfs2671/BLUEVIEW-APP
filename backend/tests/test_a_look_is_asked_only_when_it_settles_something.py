@@ -53,10 +53,11 @@ def test_an_answer_stays_when_the_app_has_since_checked_the_floor_itself():
     assert w.doc()["unlearned"] == [] and w.doc()["completeness"]["answered_by_name"] == who
     assert [q["answer"] for q in _looks(w)] == ["yes"]
     assert {ln.tag: ln.qty for ln in w.lines()} == before and not any(ln.minimum for ln in w.lines())
-    # and one nobody answered is no question any more
+    # and one nobody answered is no question any more: nothing waits, and its counts are the plan's alone (exact needs a second drawing or a look)
     w = _world()
     _checked_since(w)
-    assert _looks(w) == [] and not any(ln.minimum for ln in w.lines())
+    from lib.plan_takeoff_export import ONE_DRAWING_CHECK
+    assert _looks(w) == [] and w.lines() and all(ln.minimum and ONE_DRAWING_CHECK in ln.check for ln in w.lines())
 
 
 def test_a_person_who_said_a_tag_is_missing_is_not_overruled():

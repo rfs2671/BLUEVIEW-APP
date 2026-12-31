@@ -10,6 +10,7 @@ export const KIND_ORDER = [
   'drawings_disagree_legend',
   'drawings_disagree_wall',
   'drawings_disagree_size',
+  'drawings_disagree_elevation',
   'drawings_disagree_schedule',
   'tag_not_in_schedule_counted',
   'schedule_type_not_on_plans',

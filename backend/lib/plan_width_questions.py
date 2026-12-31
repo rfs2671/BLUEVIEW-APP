@@ -67,7 +67,9 @@ def _adds(got: Sequence[Dict[str, Any]], k: int) -> str:
     """WHAT A YES CHANGES IN THE TAKEOFF, in one line: a typical plan's doors are added on each of its floors"""
     from lib.plan_takeoff_export import _each_floor
     n = sum(it["count"] * max(1, len(_each_floor(it.get("levels") or []))) for it in got)
-    return (f"A Yes adds {n} door{'s' if n > 1 else ''} to the takeoff"
+    pair = all(int(it.get("leaves") or 1) == 2 for it in got)           # (two leaves in one opening are one pair, not two doors and not one)
+    what = f"{'pairs' if n > 1 else 'pair'} of doors" if pair else f"door{'s' if n > 1 else ''}"
+    return (f"A Yes adds {n} {what} to the takeoff"
             + (f": {k} {'are' if k > 1 else 'is'} drawn, and a plan that stands for several floors counts on each of them." if n != k else "."))
 
 

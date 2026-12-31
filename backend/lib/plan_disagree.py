@@ -51,13 +51,15 @@ KIND_LA_ROOM = "drawings_disagree_light_air"
 KIND_LA_SHORT = "light_air_short"
 KIND_LA_MARGINAL = "light_air_marginal"
 KIND_LA_MISSING = "light_air_apt_missing"
+#: a door or window mark on the plans and on the elevations (lib.plan_elevation_marks)
+KIND_ELEVATION = "drawings_disagree_elevation"
 #: what was compared (never a finding): written whenever any check read something, so "no
 #: disagreement" is said as "compared N, found none" and never read off an empty collection
 KIND_CHECKED = "drawings_checked"
 #: the check itself failed: said, never read as "nothing disagrees"
 KIND_UNREAD = "drawings_check_unread"
 
-FINDING_KINDS = (KIND_SIZE, KIND_LA_ROOM, KIND_LA_SHORT, KIND_LA_MARGINAL, KIND_LA_MISSING)
+FINDING_KINDS = (KIND_SIZE, KIND_ELEVATION, KIND_LA_ROOM, KIND_LA_SHORT, KIND_LA_MARGINAL, KIND_LA_MISSING)
 KINDS = FINDING_KINDS + (KIND_CHECKED, KIND_UNREAD)
 
 #: a size label belongs to a tag only within this many drawing points (Baily: 9-10 pt on every one of 554)
