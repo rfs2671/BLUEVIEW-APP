@@ -1867,14 +1867,9 @@ def _kind_clause(scope: Optional[str]) -> Any:
     return OPENING if scope == OPENING else {"$ne": OPENING}
 
 
-def glyph_filter(project_id: str) -> Dict[str, Any]:
-    """every located symbol of a job, of every pass and every sheet it was read from"""
-    return {"project_id": str(project_id), "record_type": "glyph"}
-
-
-def glyphs_on(rows: Sequence[Dict[str, Any]], page_ids: Sequence[str]) -> List[Dict[str, Any]]:
-    on = set(map(str, page_ids))
-    return [r for r in rows if str(r.get("page_id")) in on]
+def glyph_filter(project_id: str, page_ids: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """every located symbol of a job, of every pass; `page_ids`: on these sheets, so that those of replaced ones take no room"""
+    return {"project_id": str(project_id), "record_type": "glyph", **({"page_id": {"$in": list(page_ids)}} if page_ids is not None else {})}
 
 
 def glyphs_of(rows: Sequence[Dict[str, Any]], kind: str, family: Optional[str], tags: Sequence[str], track: Optional[str] = None,
@@ -2187,9 +2182,9 @@ def glyph_book(records: Sequence[Dict[str, Any]]) -> GlyphBook:
         if len(cs) != 1:
             why = "two censuses for one schedule"
         elif len(mine) != c.get("count"):
-            why = f"{len(mine)} of {c.get('count')} rows in hand"
+            why = "the app could not load all the tags it read for this schedule"
         elif not refusals_complete:
-            why = "the sheets the pass refused are not all in hand"
+            why = "the drawings changed after these counts were made" if _read_since(records) else "the app could not load the list of the sheets it did not count"
         elif any(r.get("glyph_status") == _tally.RESOLVED
                  and (r.get("label") not in tags
                       or (r.get("payload") or {}).get("family") != name)

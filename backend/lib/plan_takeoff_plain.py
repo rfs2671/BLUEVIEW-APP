@@ -21,6 +21,7 @@ from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from lib import plan_count_questions as _pcq
+from lib.plan_printed_count import SAID as _SAID
 from lib import plan_floor_order as FO
 from lib import plan_light_said as _pls
 from lib import plan_takeoff_pipes as _pipes, plan_words as _W
@@ -391,6 +392,13 @@ def short_reason(trade: str, reason: str, level: str = "") -> str:
         return raw          # lib.plan_light_said writes it whole: where the lights are, and that they are not counted
     if _pcq.is_own(raw):
         return raw          # lib.plan_count_questions writes each whole: what was found, what the schedule says, what is asked
+    also = _AND_PRINTED.search(raw)
+    if also:                # the printed tags that are not counted stand behind any reason, and the sheets are named there
+        head = short_reason(trade, raw[:also.start()], level)
+        names = re.findall(r"\b[A-Z]{1,3}-\d{1,3}\b", head)
+        if names and all(re.search(rf"\b{n}\b", also.group(1)) for n in names):
+            head = re.sub(rf" \({_NAMES}\)", "", re.sub(rf"^the ((?:\w+ )*plan) {names[0]}\b", r"one \1", head))
+        return f"{head.rstrip('.')}. {also.group(1)}"
     if trade == "Plumbing":
         return raw          # lib.plan_plumbing_fixtures writes each reason whole, naming its mark and its numbers
     if re.match(r"\d+ (door|window)s? (is|are) drawn on sheet \S+ with no tag the app can read", raw):
@@ -737,20 +745,25 @@ _ELSEWHERE = re.compile(r"not one of them stands in its tag: ([^;]+)")
 
 
 #: printed tags that are in no number: which sheet has them, and why not (lib.plan_printed_count)
-_PRINTED_TOO = re.compile(r"at least this many: (sheet \S+ prints \d+ (?:more )?\S+ tags?\b.*)")
+_PRINTED_TOO = re.compile(rf"at least this many: ({_SAID}.*)")
+
+
+_AND_PRINTED = re.compile(rf"[.] ((?i:{_SAID}).*)$", re.S)
+_NAMES = r"[A-Z]{1,3}-\d{1,3}(?:(?:, | and | to )[A-Z]{1,3}-\d{1,3})*"
 
 
 def _at_least_why(lns) -> str:
     """The reason a row is "at least", chosen from what its own lines say. Only a row with a symbol count that
     rests on OCR-read tags says tags could not be read; a count the schedule just does not confirm says so."""
     checks = [str(getattr(ln, "check", "") or "") for ln in lns if getattr(ln, "minimum", False)]
-    if any("some tags on this floor could not be read" in c for c in checks):
-        return AT_LEAST_WHY
-    lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
-    if lost:
-        return f"At least this many - {lost}"
     # the building's line, which is last, names every sheet; a floor's its own
     printed = [m.group(1) for c in checks[::-1] for m in [_PRINTED_TOO.search(c)] if m]
+    tail = f". {printed[0][:1].upper()}{printed[0][1:]}" if printed else ""
+    if any("some tags on this floor could not be read" in c for c in checks):
+        return AT_LEAST_WHY.rstrip(".") + tail if tail else AT_LEAST_WHY
+    lost = next((m.group(0) for c in checks for m in [_LOST.search(c)] if m), "")
+    if lost:
+        return f"At least this many - {lost}{tail}"
     if printed:
         return f"At least this many - {printed[0]}"
     several = sum(1 for ln in lns if getattr(ln, "scope", "") == "Floor") > 1        # ("on this sheet" is one floor's; the building's is "on the plans")

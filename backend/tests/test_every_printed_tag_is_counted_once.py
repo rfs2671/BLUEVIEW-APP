@@ -150,7 +150,7 @@ class APrintedTagIsCounted(unittest.TestCase):
         self.assertEqual((counted(tk, "HP-1"), counted(tk, "HP-2")), (12, 4))
 
     def test_what_is_no_place_of_its_own_is_not_counted_and_is_named(self):
-        for more, why in (((1, "HP-1 HP-1 HP-1", 600, 600), None), ((1, "PROVIDE HP-1 AT EACH ROOM", 600, 600), "it stands in a line of print")):
+        for more, why in (((1, "HP-1 HP-1 HP-1", 600, 600), None), ((1, "PROVIDE HP-1 AT EACH ROOM", 600, 600), "it is part of a longer note")):
             s = Set({1: THREE}, {1: {0, 1, 2, 3}}, qty={"HP-1": 3, "HP-2": 1}, notes=[more])
             self.assertEqual(counted(s.takeoff(), "HP-1"), 3)
             if why:

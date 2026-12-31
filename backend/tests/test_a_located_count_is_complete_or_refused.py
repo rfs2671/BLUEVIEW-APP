@@ -280,8 +280,8 @@ class SixteenAgainstALimitOfEight(unittest.TestCase):
         census = [r for r in got if r.get("record_type") == S.GLYPH_CENSUS]
         fam = [c for c in census if c.get("family") == EF]
         self.assertEqual([c["count"] for c in fam], [16])
-        # (one count of all the job's symbols since 2026-12-30: a schedule's are picked out of the rows that were fetched with it)
-        self.assertTrue(any(f.get("record_type") == "glyph" and set(f) == {"project_id", "record_type"} for f in db.plan_records.counted),
+        # (one count of all the symbols of the sheets in use since 2026-12-30: a schedule's are picked out of the rows that were fetched with it)
+        self.assertTrue(any(f.get("record_type") == "glyph" and set(f) == {"project_id", "record_type", "page_id"} for f in db.plan_records.counted),
                         "the census was not asked of the database")
 
     def test_it_binds_when_every_row_is_in_hand(self):

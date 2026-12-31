@@ -137,13 +137,15 @@ def also_printed(rows: Sequence[Dict[str, Any]], subject: str, said: Iterable[st
     """The marks asked about with printed tags that are not counted, but those with a record already (`said`): the number the schedule
     agrees with, and a mark that has no number. In the take-off's words."""
     from lib import plan_search as S
+    from lib import plan_takeoff_export as X
     book = S.glyph_books(rows).totals
     out = []
     for name, fam in sorted(book.families.items()) if book is not None else ():
-        for it in _asked([{"mark": t} for t in sorted(fam.short or {}) if t not in said], subject):
+        for it in _asked([{"mark": t} for t in sorted(fam.short or {}) if t not in said and X.left_out(fam, t)], subject):
             t = it["mark"]
             n = S._building_count(book, fam, [t]) if t in fam.tags else None
-            out.append(_record(t, [f"{t}: {f'{n}, as the schedule says' if n else 'no number is given'}. {fam.short[t]['why'][:1].upper()}{fam.short[t]['why'][1:]}."]))
+            also = X.left_out(fam, t)
+            out.append(_record(t, [f"{t}: {f'{n}, as the schedule says' if n else 'no number is given'}. {also[:1].upper()}{also[1:]}."]))
     return out
 
 

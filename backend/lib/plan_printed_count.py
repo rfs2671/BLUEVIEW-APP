@@ -13,17 +13,20 @@ architect's plan prints the same tags for the same things, and a sheet that was 
 one floor in that trade goes by the rule for floors (lib.plan_floor_once). When none of these shows a floor and another sheet of
 the set prints a tag for it, nothing is counted from it, and the count says "at least" with that reason (`short`).
 
-NO SHEET IS LEFT OUT WITHOUT A WORD. A sheet of the trade that is no whole floor's plan by its title ("PART B", "MECHANICAL ROOM
-PLAN"), or that has no title, is not counted, and every tag it prints is named (`short`) and takes the proof from the mark. Only what
-its title proves to be no plan is passed over: schedules, riser diagrams, details, legends, notes, lists of drawings, and a floor as it
-is before things are taken out (lib.plan_tag_words.no_plan). Of another trade's sheet a tag that is proven to be that trade's own item
-(_their_own) says nothing.
+ONE LIST OF WHAT IS NOT COUNTED (`left`). Every tag printed on a sheet of the trade, in any ordinary spelling (spelled()), is a counted
+place or an entry of it, with its sheet, the words beside it and the reason; the last look at each sheet (_not_in_the_list) puts in what
+no rule had a reason for. Three kinds of entries:
+  open      nobody knows that it is no unit: it is named (`short`), and takes the proof from the mark
+  known     the reason is proven (KNOWN): a riser diagram, a detail, a plan of what is taken out, the notes, EXISTING. It is silent only
+            where the count is the schedule's number; where the schedule has another, or none, it is named like the others
+  never     it is a row of the schedule itself or of a legend, or another trade's own item: no unit, and never named
+A sheet that is the schedules, a legend or the list of drawings and nothing else is not looked at (lib.plan_tag_words.lists_only).
 
 WHAT IS PUT IN. A whole tag that stands alone, in the letters of the tags that were counted on that sheet, outside a list and
 outside the title block, where the picture did not read another tag. The picture must have read most of the sheet's printed tags
 itself: that says its text is what a person sees there. What fails one of these is not counted and not lost: `left` names it with
 the reason, and a person who is asked about the sheet can show it. The number of a mark with a printed tag nobody can tell for one
-more or not says so (`short`). A tag that is known to be none says nothing, for one of these reasons and no other: KNOWN.
+more or not says so (`short`).
 
 A MARK NO SCHEDULE LISTS is counted on its own row (`unlisted`) when its letters are those of marks one schedule lists ("AC-20"
 beside AC-7 and AC-9), or when the schedule has it only joined to another ("AC-7/AC-8" in one cell). Any other tag stays what it
@@ -247,9 +250,12 @@ def _is_place(r: Dict[str, Any]) -> bool:
     return r.get("record_type") == "glyph" and bool(r.get("label")) and isinstance(r.get("bbox"), (list, tuple)) and _p(r).get("kind") != "opening"
 
 
+IN_THE_NOTES, IN_THE_TITLE, LONGER, WRITTEN = "it is in the notes", "it stands in the title block", "it is part of a longer note", "it is written"
 #: why a printed tag is known to be no more units: how each reason begins
-KNOWN = ("it is printed twice in one place", "it is the name of a sheet", "it is a row under: ", "it is a row of a list", "print beside it says: ",
-         "it is printed in a note", "sheet ")               # (the last: "sheet M-101 shows the same one", by the rule for floors)
+KNOWN = ("it is printed twice in one place", "it is a row of a list", "print beside it says: ", IN_THE_NOTES, IN_THE_TITLE,
+         "a demolition plan", "a riser diagram", "a diagram", "a sheet of ", "the cover sheet", "sheet ")               # (the last: "sheet M-101 shows the same one", by the rule for floors)
+#: ... and to be no unit at all
+NEVER = ("it is the name of a sheet", "it is a row under: ", "it is a row of the schedule", "it is another trade's own item")
 
 
 def _in_list(b: Box, tag: str, tags: Iterable[Tuple[str, Box]]) -> bool:
@@ -288,9 +294,10 @@ def _trades(p: Optional[Dict[str, Any]]) -> Set[str]:
 def _floors(p: Dict[str, Any]) -> Set[str]:
     """the floors a sheet's title names, a sheet of what is taken out left aside"""
     from lib.plan_sheet_roles import title_levels
+    from lib.plan_tag_words import no_plan
     t = str(p.get("sheet_title") or "")
     try:
-        return set() if re.search(r"\bDEMO|\bREMOVALS?\b", t, re.I) else {str(x) for x in title_levels(t) or ()}
+        return set() if re.search(r"\bDEMO|\bREMOVALS?\b", t, re.I) and no_plan(t) else {str(x) for x in title_levels(t) or ()}
     except Exception:
         return set()
 
@@ -299,12 +306,28 @@ def _floors(p: Dict[str, Any]) -> Set[str]:
 EQUIPMENT_TRADE = "M"
 
 
-def _is_no_plan(p: Dict[str, Any]) -> bool:
-    """The sheet's title proves that it is no plan. One that two readers read two ways has no stored title: both have to say so."""
-    from lib.plan_tag_words import no_plan
+def _titles(p: Dict[str, Any]) -> List[str]:
+    """the sheet's title; one that two readers read two ways has no stored title, and what is said of it has to hold for both"""
     read = (p.get("title_read") or {}).get("sources") if isinstance(p.get("title_read"), dict) else None
-    titles = [p["sheet_title"]] if p.get("sheet_title") else [t for t in read.values() if t] if isinstance(read, dict) else []
-    return bool(titles) and all(map(no_plan, titles))
+    return [str(p["sheet_title"])] if p.get("sheet_title") else [str(t) for t in read.values() if t] if isinstance(read, dict) else []
+
+
+def _is_no_plan(p: Dict[str, Any]) -> bool:
+    """the sheet's title proves that it is no plan"""
+    from lib.plan_tag_words import no_plan
+    return bool(_titles(p)) and all(map(no_plan, _titles(p)))
+
+
+def _others(own: Dict[str, Dict[str, Any]], trades: Set[str], but: Iterable[str]) -> List[str]:
+    """The other sheets of the trade, or of no known one: those that are no plan by their title, and those the reading refused. No count is
+    made from them, and what they print is in the list too. The schedules themselves, a legend and a list of drawings are not."""
+    from lib.plan_tag_words import lists_only
+    but = set(but)
+    return sorted(i for i, p in own.items() if i not in but and (_trades(p) & trades or not _trades(p)) and not (_titles(p) and all(map(lists_only, _titles(p)))))
+
+
+def _trades_of(sample: Dict[str, Dict[str, Any]], own: Dict[str, Dict[str, Any]]) -> Set[str]:
+    return set().union(*(_trades(own.get(i) or r) for i, r in sample.items())) or {EQUIPMENT_TRADE}
 
 
 def sheets_of(track: Any, own: Dict[str, Dict[str, Any]], places: Sequence[Dict[str, Any]], refused: Iterable[str] = ()
@@ -317,7 +340,7 @@ def sheets_of(track: Any, own: Dict[str, Dict[str, Any]], places: Sequence[Dict[
     here = [r for r in places if _is_place(r) and (track is None or _p(r).get("track") == track)]
     sample = {str(r.get("page_id")): r for r in reversed(here)}
     refused = set(refused)
-    trades = set().union(*(_trades(own.get(i) or r) for i, r in sample.items())) or {EQUIPMENT_TRADE}
+    trades = _trades_of(sample, own)
     of_trade = {i for i, p in own.items() if _trades(p) & trades}
     bare = sorted(i for i in of_trade if i not in sample and i not in refused and floor_title(own[i].get("sheet_title")))
     shown = set().union(*(_floors(own.get(i) or r) | set(typical_levels(r)) for i, r in sample.items()),
@@ -331,8 +354,9 @@ def sheets_to_read(sets: Dict[Any, Sequence[Dict[str, Any]]], places: Sequence[D
     """the sheets whose stored print complete() looks at"""
     out: Set[str] = set()
     for track, ps in sets.items():
-        sample, bare, elsewhere = sheets_of(track, {_page_id(p): p for p in ps}, places)
-        out |= {*sample, *bare, *elsewhere}
+        own = {_page_id(p): p for p in ps}
+        sample, bare, elsewhere = sheets_of(track, own, places)
+        out |= {*sample, *bare, *elsewhere, *_others(own, _trades_of(sample, own), ())}
     return sorted(out)
 
 
@@ -381,20 +405,23 @@ def complete(rows: Sequence[Dict[str, Any]], censuses: Sequence[Dict[str, Any]],
         sample, bare, elsewhere = sheets_of(track, own, here, refused)
         if own:                                             # (a counted place on a sheet that was replaced since: nothing is added to it)
             sample = {i: r for i, r in sample.items() if i in own}
-        if not sample and not bare and not elsewhere:
+        trades = _trades_of(sample, own)
+        others = _others(own, trades, {*sample, *bare, *elsewhere})
+        if not sample and not bare and not elsewhere and not others:
             continue
         named = {TM.plain_tag(re.split(r"\.", str(p.get("sheet_number") or ""))[0]) for p in own.values()} - {""}
         page = lambda i: sample.get(i) or own.get(i) or {}  # noqa: B023,E731
         on_page: Dict[str, List[Dict[str, Any]]] = {}
         for r in here:
             on_page.setdefault(str(r.get("page_id")), []).append(r)
+        is_one = lambda t: t in owner or letters(t) in kinds and _no_zeros(t, owner) == t  # noqa: B023,E731       (one with zeros is another spelling: _in_print)
         sheets: Dict[str, _Sheet] = {}
         for pid in sorted(sample) + bare:
             if pid in refused or pid not in by_text:
                 continue
             st = Stored(by_text[pid], page(pid).get("sheet_number"))
             every_tag = TM.printed(st, math.inf)
-            tags = [(t, b) for t, b in every_tag if _mid(b)[0] <= st.edge and (t in owner or letters(t) in kinds)]
+            tags = [(t, b) for t, b in every_tag if _mid(b)[0] <= st.edge and is_one(t)]
             at = on_page.get(pid, [])
             got, other = _pair(tags, [(str(r["label"]).upper(), tuple(map(float, r["bbox"]))) for r in at])
             sheets[pid] = _Sheet(st, every_tag, tags, got, other, at)
@@ -445,7 +472,7 @@ def complete(rows: Sequence[Dict[str, Any]], censuses: Sequence[Dict[str, Any]],
                 elif (not b_ or a < SEEN * b_) and pid not in unread:
                     why, known = few, False
                 if why:
-                    left.append({"page_id": pid, "track": track, "mark": t, "box": b, "why": why, "line": t, **({} if known else {"open": True})})
+                    left.append({"page_id": pid, "track": track, "mark": t, "box": b, "why": why, "line": t, **_grade(why, known)})
                     continue
                 n_new += 1
                 fresh.append(_row(sample.get(pid) or next(iter(sample.values()), {}), None if pid in sample else own[pid],
@@ -474,15 +501,19 @@ def complete(rows: Sequence[Dict[str, Any]], censuses: Sequence[Dict[str, Any]],
         left += [{"page_id": str(r["page_id"]), "track": track, "mark": r["label"], "box": tuple(r["bbox"]),
                   "why": "the plans already show as many as the schedule says", "line": r["label"], "open": True} for r in fresh if id(r) not in kept]
         _prove(rows, [r for r in rows if _is_place(r) and of_track(r)], sheets, owner, track, prints)
+        find = _finder(owner, kinds)
         for pid, s in sheets.items():
-            left += _in_print(s.st, pid, track, owner, kinds, [r for i, r in enumerate(s.at) if i not in set(s.got.values())])
-        theirs = _their_schedules(schedules, own)
-        trades = set().union(*(_trades(own.get(i) or r) for i, r in sample.items())) or {EQUIPMENT_TRADE}
-        left += [dict(x, track=track) for pid in sorted(elsewhere, key=lambda i: (str(own[i].get("sheet_number")), i)) if pid in by_text
-                 for x in _on_no_plan(own[pid], elsewhere[pid], by_text[pid], owner, kinds, bool(_trades(own[pid]) & trades), theirs)]
+            left += [dict(x, track=track) for x in _in_print(s.st, pid, find, [r for i, r in enumerate(s.at) if i not in set(s.got.values())])]
+        for pid, s in sheets.items():
+            left += _not_in_the_list(s, pid, track, [t for t in s.every if is_one(t[0])], put, left)
+        theirs, no_floor = _their_schedules(schedules, own), {**dict.fromkeys([*others, *(i for i in [*sample, *bare] if i in refused and i in own)], set()), **elsewhere}
+        left += [dict(x, track=track) for pid in sorted(no_floor, key=lambda i: (str(own[i].get("sheet_number")), i)) if pid in by_text
+                 for x in _on_no_plan(own[pid], no_floor[pid], by_text[pid], owner, kinds, find, bool(_trades(own[pid]) & trades), theirs, pid in refused, on_page.get(pid, ()))]
         done = {str(r.get("page_id")) for r in rows if _is_place(r) and of_track(r)}
-        left = [dict(x, away=True) if x["track"] == track and x.get("open") and x["page_id"] not in done else x for x in left]
-        _say_short(rows, mine, track, _open_said([x for x in left if x["track"] == track], page, {str(r["label"]).upper() for r in rows if _is_place(r) and of_track(r)}), kinds)
+        tables = _tables(schedules, own, {str(c.get("family")).upper() for c in mine})
+        left = [x if x["track"] != track else {**{k: v for k, v in x.items() if k != "open"}, "why": NEVER[2], "never": True} if _in_table(x, tables)
+                else dict(x, away=True) if x["page_id"] not in done else x for x in left]
+        _say_short(rows, mine, track, _named([x for x in left if x["track"] == track], page, {str(r["label"]).upper() for r in rows if _is_place(r) and of_track(r)}), kinds)
     return rows, censuses, left
 
 
@@ -498,45 +529,103 @@ class _Sheet:
         self.st, self.every, self.tags, self.got, self.other, self.at = st, every, tags, got, other, at
 
 
+def _not_in_the_list(s: _Sheet, pid: str, track: Any, tags: Sequence[Tuple[str, Box]], put: Sequence[Dict[str, Any]], left: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """the whole tags of a sheet of the count that are neither a counted place nor in the list: those of the title block, and any that no
+    rule above had a word for"""
+    have = [*((s.tags[i][0], s.tags[i][1]) for i in s.got), *((str(r["label"]).upper(), r["bbox"]) for r in put if str(r["page_id"]) == pid),
+            *((str(x["mark"]).upper(), x["box"]) for x in left if x["page_id"] == pid and x["track"] == track)]
+    at: Dict[str, List[Tuple[float, float]]] = {}
+    for t, b in have:                                       # (a stored place is rounded: the same one within a point)
+        at.setdefault(t, []).append(_mid(b))
+    return [{"page_id": pid, "track": track, "mark": t, "box": b, "line": t, **({"why": IN_THE_TITLE} if _mid(b)[0] > s.st.edge else {"why": "the app could not tell what it is", "open": True})}
+            for t, b in tags if not any(math.dist(_mid(b), o) <= 1 for o in at.get(t, ()))]
+
+
 def _sheet_said(p: Dict[str, Any]) -> str:
     return str(p.get("sheet_number") or f"page {p.get('page_number')}")
 
 
-def _open_said(left: Sequence[Dict[str, Any]], page: Callable[[str], Dict[str, Any]], counted: Set[str]) -> Dict[str, List[Dict[str, Any]]]:
-    """{mark: [{"why": which printed tags of one sheet are not counted, "page", "levels": the sheet and its floors, "everywhere": nobody
-    knows of which floor, "floor": it is of one that no counted sheet shows, "away": nothing is counted on the sheet}]}. `counted`: the
-    marks with a counted place."""
+def _grade(why: str, known: bool) -> Dict[str, Any]:
+    return {"never": True} if why.startswith(NEVER) else {} if known else {"open": True}
+
+
+def _named(left: Sequence[Dict[str, Any]], page: Callable[[str], Dict[str, Any]], counted: Set[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """{mark: [the printed tags of one sheet that are not counted for one reason]}: {"n", "sheet", "why", "words": what stands there, "page",
+    "levels": the sheet's floors, "open": nobody knows that they are no units, "floor": for this floor, which no counted sheet shows,
+    "everywhere": nobody knows of which floor, "away": nothing is counted on the sheet, "more": others of the mark are counted}"""
     by: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
     for x in left:
-        if x.get("open"):
-            by.setdefault((str(x["mark"]), not x.get("floors"), _sheet_said(page(x["page_id"])), x["why"], x["page_id"]), []).append(x)
+        if not x.get("never"):
+            by.setdefault((str(x["mark"]), not x.get("floors"), not x.get("open"), _sheet_said(page(x["page_id"])), x["why"], x["page_id"]), []).append(x)
     out: Dict[str, List[Dict[str, Any]]] = {}
-    for (mark, _f, sheet, why, pid), xs in sorted(by.items()):
-        n, x = len(xs), xs[0]
-        tags = f"{n}{' more' if mark in counted else ''} {mark} tag{'s' if n != 1 else ''}"
-        said = f"sheet {sheet} prints {tags}, not counted ({re.sub(' *;', ',', re.sub('[.](?= |$|[)])', '', why))})"
-        if x.get("floors"):
-            said = f"sheet {sheet} prints {tags} for the {x['floors']}, and no sheet that {mark} is counted on shows that floor"
-        out.setdefault(mark, []).append({"why": said, "page": pid, "levels": sorted(_floors(page(pid))), "floor": bool(x.get("floors")),
-                                         "everywhere": bool(x.get("away")) and not _floors(page(pid)), "away": bool(x.get("away"))})
+    for (mark, _f, known, sheet, why, pid), xs in sorted(by.items()):
+        p, words = page(pid), list(dict.fromkeys(x.get("words") or "" for x in xs))
+        out.setdefault(mark, []).append({
+            "mark": mark, "n": len(xs), "sheet": sheet, "why": why, "words": words[0] + (", and others" if len(words) > 1 else ""), "page": pid, "levels": sorted(_floors(p)),
+            "open": not known, "floor": xs[0].get("floors") or "", "away": bool(xs[0].get("away")), "more": mark in counted,
+            "everywhere": bool(xs[0].get("away")) and not _floors(p) and not _is_no_plan(p)})
     return out
 
 
-#: how many sheets a reason says in full; the others are named after them
+#: how many sheets are said with their reason; the others with their number of tags
 IN_FULL = 3
 
 
-def short_of(parts: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """why a mark's number is short, in one text: a floor that is missing first, and no sheet left unnamed"""
-    parts = sorted(parts, key=lambda x: not x["floor"])
-    floor, rest = [x["why"] for x in parts if x["floor"]], [x["why"] for x in parts if not x["floor"]]
+def _reason(x: Dict[str, Any]) -> str:
+    words = x["words"] and ((" " if x["why"] == WRITTEN else ": ") + x["words"])
+    said = f"the {x['floor']}, which no sheet that {x['mark']} is counted on shows" if x["floor"] else f"{x['why']}{words}"
+    if x["n"] > 1:
+        said = re.sub(r"shows the same one$", "shows the same ones", said)
+    return re.sub(" *;", ",", re.sub("[.](?= |$|[)\"])", "", said))
 
-    def text(whys: List[str]) -> str:
-        whys = list(dict.fromkeys(whys))
-        more = sorted({m.group(1) for w in whys[IN_FULL:] for m in [re.match(r"sheet (\S+)", w)] if m})
-        return " and ".join(whys[:IN_FULL]) + (f", and so {'do' if len(more) > 1 else 'does'} {', '.join(more)}" if more else "")
-    away = [x["why"] for x in parts if x["away"]]
-    return {"why": "; ".join(t for t in (text(floor), text(rest)) if t), "floor": bool(floor), "away": text(away), "parts": list(parts)}
+
+def said_of(parts: Sequence[Dict[str, Any]]) -> str:
+    """Which printed tags of a mark are not counted, in one line: how many, on which sheets, and why. Each sheet once."""
+    of: Dict[str, List[Dict[str, Any]]] = {}
+    for x in {(x["page"], x["why"], x["floor"], x["open"]): x for x in parts}.values():                # (a sheet that two drawing sets have is one)
+        of.setdefault(x["sheet"], []).append(x)
+    if not of:
+        return ""
+    sheets = [(s, sum(x["n"] for x in xs), xs) for s, xs in of.items()]
+    sheets.sort(key=lambda q: (not any(x["floor"] for x in q[2]), not any(x["open"] for x in q[2])))
+    mark, more = parts[0]["mark"], " more" if any(x["more"] for x in parts) else ""
+
+    def why(xs: List[Dict[str, Any]]) -> str:
+        return _reason(xs[0]) if len(xs) == 1 else ", ".join(f"{x['n']}: {_reason(x)}" for x in xs)
+    if len(sheets) == 1:
+        (s, n, xs), = sheets
+        tags = f"{n}{more} {mark} tag{'s' if n != 1 else ''}"
+        if len(xs) == 1 and xs[0]["floor"]:
+            return f"sheet {s} prints {tags} for the {xs[0]['floor']}, and no sheet that {mark} is counted on shows that floor"
+        return f"sheet {s} prints {tags}, not counted ({why(xs)})"
+    alike: Dict[str, List[Tuple[str, int]]] = {}
+    for s, n, xs in sheets:
+        alike.setdefault(why(xs), []).append((s, n))
+    full, rest = list(alike.items())[:IN_FULL], [q for _w, on in list(alike.items())[IN_FULL:] for q in on]
+    bits = [f"{_and([f'{n} on {s}' for s, n in on])} ({_of_each(w) if len(on) > 1 else w})" for w, on in full] + [f"{n} on {s}" for s, n in rest]
+    return f"{sum(n for _s, n, _x in sheets)}{more} {mark} tags are printed and not counted: {_and(bits)}"
+
+
+def _of_each(why: str) -> str:
+    """a reason as it is said of several sheets"""
+    return f"each {why}" if why.startswith("a ") else re.sub(r"\bthis sheet\b", "these sheets", re.sub(r"\bcounted on it\b", "counted on them", why))
+
+
+def _and(xs: Sequence[str]) -> str:
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+#: a sentence of said_of()
+SAID = r"(?:sheet \S+ prints \d+ (?:more )?\S+ tags?(?:, not counted| for the )|\d+ (?:more )?\S+ tags are printed and not counted: )"
+
+
+def short_of(parts: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """What is said of the printed tags of a mark that are not in its number. "why": of those that nobody knows to be no units, all that is
+    said where the number is the schedule's; "all": of every one, said where it is not; "away", "away_all": the same two of those on sheets
+    nothing is counted on; "floor": whether a floor is missing."""
+    open_ = [x for x in parts if x["open"]]
+    return {"why": said_of(open_), "all": said_of(parts), "away": said_of([x for x in open_ if x["away"]]), "away_all": said_of([x for x in parts if x["away"]]),
+            "floor": any(x["floor"] for x in open_), "parts": list(parts)}
 
 
 def _their_schedules(schedules: Sequence[Dict[str, Any]], own: Dict[str, Dict[str, Any]]) -> List[Tuple[Set[str], Dict[str, frozenset]]]:
@@ -566,44 +655,81 @@ def _their_own(tag: str, trades: Set[str], owner: Dict[str, List[Dict[str, Any]]
     return bool(said) and all(g and not g & ours for g in said)
 
 
-def _on_no_plan(p: Dict[str, Any], missing: Set[str], texts: Sequence[Dict[str, Any]], owner: Dict[str, Any], kinds: Dict[str, Any], of_trade: bool,
-                theirs: Sequence[Tuple[Set[str], Dict[str, frozenset]]]) -> List[Dict[str, Any]]:
+def _tables(schedules: Sequence[Dict[str, Any]], own: Dict[str, Dict[str, Any]], names: Set[str]) -> Dict[str, List[Tuple[Box, Set[str]]]]:
+    """{sheet: [(the place on it of one of these schedules, the marks of its rows)]}"""
+    out: Dict[str, List[Tuple[Box, Set[str]]]] = {}
+    for s in schedules:
+        b = _p(s).get("bbox")
+        if s.get("tier") == "schedule_cell" and str(_p(s).get("name") or "").strip().upper() in names and isinstance(b, (list, tuple)) and len(b) == 4 and str(s.get("page_id")) in own:
+            out.setdefault(str(s.get("page_id")), []).append((tuple(map(float, b)), {str(r[0]).strip().upper() for r in _p(s).get("rows") or [] if r}))
+    return out
+
+
+def _in_table(x: Dict[str, Any], tables: Dict[str, List[Tuple[Box, Set[str]]]]) -> bool:
+    """the tag is the first cell of a row of a schedule that is stored with its place"""
+    (cx, cy), wide = _mid(x["box"]), x["box"][2] - x["box"][0]
+    return any(b[0] - 3 <= cx <= b[2] + 3 and b[1] - 3 <= cy <= b[3] + 3 and x["mark"] in marks and x["box"][0] - b[0] <= max(wide, 0.25 * (b[2] - b[0]))
+               for b, marks in tables.get(x["page_id"], ()))
+
+
+def _on_no_plan(p: Dict[str, Any], missing: Set[str], texts: Sequence[Dict[str, Any]], owner: Dict[str, Any], kinds: Dict[str, Any], find: Callable[..., Any], of_trade: bool,
+                theirs: Sequence[Tuple[Set[str], Dict[str, frozenset]]], refused: bool = False, at: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
     """The printed tags of a sheet nothing is counted from (`missing`: the floors of its title that no counted sheet shows), each with
     why. Of another trade's sheet: the scheduled marks, for these floors."""
+    from lib import plan_tag_words as TW
     from lib.plan_plumbing_fixtures import level_name
     pid, trades, out = _page_id(p), _trades(p), []
     st = Stored(texts, p.get("sheet_number"))
-    every = TM.printed(st, st.edge)
-    gone = TM.aside(st, st.edge, every)
+    every = TM.printed(st, math.inf)
+    gone = TM.aside(st, st.edge, [(t, b) for t, b in every if _mid(b)[0] <= st.edge])
     title = re.sub(r"\s+", " ", str(p.get("sheet_title") or "")).strip()
-    if of_trade:
+    known = not refused and _is_no_plan(p)
+    if refused:
+        why = "the app could not count this sheet"
+    elif known:
+        why = TW.kind_of_sheet(_titles(p)[0])
+    elif of_trade:
         why = f"{title[:60]} is not the title of a whole floor's plan" if title else "the app could not read the title of this sheet"
     else:
         why = "the trade of this sheet is not known"
     floors = " and ".join(level_name(f) for f in sorted(missing, key=lambda f: (not f.isdigit(), f.zfill(3))))
-    at = {"floors": floors, "why": why, "open": True}
+    ours = of_trade or not trades
     seen: List[Tuple[str, Box]] = []
+
+    def put(t: str, b: Box, line: str, own_why: str = "", sure: bool = True, words: str = "") -> None:
+        """`own_why`: a reason of the tag's own; one that is proven stands, and any other gives way to the sheet's"""
+        if own_why and sure:
+            out.append({"page_id": pid, "mark": t, "box": b, "line": line, "why": own_why, "words": words, **_grade(own_why, True)})
+        elif known:
+            out.append({"page_id": pid, "mark": t, "box": b, "line": line, "why": why})
+        else:
+            said = (own_why, words) if own_why and not floors else (why, "")
+            out.append({"page_id": pid, "mark": t, "box": b, "line": line, "why": said[0], "words": said[1], "floors": floors, "open": True})
     for t, b in every:
-        if not (t in owner or (of_trade or not trades) and letters(t) in kinds) or trades and not of_trade and (len(letters(t)) < 2 or _their_own(t, trades, owner, theirs)):
+        if not (t in owner or ours and letters(t) in kinds) or not ours and len(letters(t)) < 2 or _no_zeros(t, owner) != t:
+            continue
+        if not ours and _their_own(t, trades, owner, theirs):
+            put(t, b, t, NEVER[3])
             continue
         twice = any(u == t and TM._same_box(b, o) for u, o in seen)
         seen.append((t, b))
-        known = "it is printed twice in one place" if twice else gone[b][0] if gone.get(b, ("", False))[1] else ""
-        out.append({"page_id": pid, "mark": t, "box": b, "line": t, **({"why": known} if known else at)})
-    if of_trade or not trades:
-        out += [{**x, **({"floors": floors} if x.get("open") else {})} for x in _in_print(st, pid, None, owner, kinds, ())]
+        put(t, b, t, IN_THE_TITLE if _mid(b)[0] > st.edge else KNOWN[0] if twice else gone[b][0] if gone.get(b, ("", False))[1] else "")
+    for x in _in_print(st, pid, find, at):
+        if ours or x["mark"] in owner and not _their_own(x["mark"], trades, owner, theirs):
+            put(x["mark"], x["box"], x["line"], x["why"], not x.get("open"), x.get("words") or "")
     return out
 
 
-def _say_short(rows: List[Dict[str, Any]], mine: Sequence[Dict[str, Any]], track: Any, open_: Dict[str, List[Dict[str, Any]]], kinds: Dict[str, List[Dict[str, Any]]]) -> None:
+def _say_short(rows: List[Dict[str, Any]], mine: Sequence[Dict[str, Any]], track: Any, named: Dict[str, List[Dict[str, Any]]], kinds: Dict[str, List[Dict[str, Any]]]) -> None:
     """census["short"] = {mark: short_of()}: why a count is "at least", said by the take-off and the assistant alike
     (lib.plan_takeoff_export._mech_minimum), also for a mark that no schedule lists and nothing is counted of. The print proves none of
     these numbers, and with a floor missing the schedule does not either."""
-    for t, parts in open_.items():
+    for t, parts in named.items():
         of = [c for c in mine if t in {str(x).upper() for x in c["tags"]}] or kinds.get(letters(t), [])[:1]
         for c in of:
             name = next((str(x) for x in c["tags"] if str(x).upper() == t), t)
             c.setdefault("short", {})[name] = short_of(parts)
+    open_ = {t for t, parts in named.items() if any(x["open"] for x in parts)}
     for i, r in enumerate(rows):
         if _is_place(r) and str(r["label"]).upper() in open_ and (track is None or _p(r).get("track") == track) and _p(r).get("tag_printed"):
             rows[i] = dict(r, payload={**{k: v for k, v in _p(r).items() if k != "tag_printed"}, "text_checked": True})
@@ -759,44 +885,156 @@ def _prove(rows, places, sheets, owner, track, held) -> None:
             rows[i] = dict(r, payload=dict(_p(r), tag_printed=True))
 
 
-def _in_print(st: Stored, pid: str, track: Any, owner: Iterable[str], kinds: Iterable[str], at: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The tags that stand in a line of print ("PROVIDE AC-7 AT ...", "AC-7 (NEW)", "AC-7 AC-9"), in two pieces, or without their hyphen,
-    and that no counted place of `at` stands on. None is counted. One in a numbered or headed note is known to be no label, and one whose line says of it that
-    it is existing, removed or by others; of any other it is said."""
+#: what may stand between a tag's letters and its number where it is not written as the schedule writes it: HP–1, HP- 1, HP -1, HP#1, HP.1,
+#: HP NO. 1, HP 1, HP1
+_DASH = "-\u2010\u2011\u2012\u2013\u2014\u2212"
+_JOINT = rf"(?:\s?[{_DASH}]\s?|[._]|\s?#\s?|\s?\bNO\b\.?\s?|\s|)"
+#: what makes letters and a number ordinary print, where no hyphen joins them: a power or a floor ("5 HP 3 PH", "EF 2 ND FLOOR", "HP 1 1/2")
+_POWER_BEFORE = re.compile(r"(?:^|[^A-Z0-9(])\d+(?:[./ -]+\d+)*[\s-]*$")
+_AFTER = re.compile(r"\s*(?:(?:ST|ND|RD|TH|PH|PHASE|V|VOLTS?|VAC|HZ|KW|W|WATTS?|CFM|HP(?!\s?[-#.]?\s?\d)|GPM|GPH|GAL|GALLONS?|TONS?|AMPS?|MCA|MOCP|BTUH?|MBH|SF|LBS|PSI|FT|IN)\b|[%\"'\u201d\u2033\u00d8]"
+                    r"|X\s*\d|/\s*\d|[.,]\d|-\d|\s\d+\s*/\s*\d)")
+_POWER = frozenset("HP KW CFM GPM GPH KVA BTU MBH VAC AMP TON GAL PH HZ".split())
+#: a number of them, before the tag or after it. One in brackets after it is as often the unit's own number ("HP-1 (10)"): it is quoted, and
+#: nothing is said of what it means; a bracket before such a tag is the end of the one before
+_MANY_BEFORE = re.compile(r"(?:\(\s*(\d{1,2})\s*\)|(?:^\s*|(?<=\s)(?=\d+\s*[Xx\u00d7-]))(\d{1,2})\s*[Xx\u00d7-]?)\s*$")
+_MANY_AFTER = re.compile(r"\s*(?:\(\s*(?:\d{1,3}[A-Z]?|X\s*(\d{1,2})|(\d{1,2})\s*X)\s*\)|[Xx\u00d7]\s?(\d{1,2})(?![A-Z0-9]))")
+#: more numbers for the same letters: HP-1 & 2, HP-1, 2 AND 3, HP-1 THRU 4
+_ONE_MORE = re.compile(r"\s*(?:,|&|/|\+|\bAND\b)\s*(\d{1,3}[A-Z]?)(?![A-Z0-9./\"'-])")
+_UP_TO = re.compile(r"\s*(?:\bTHRU\b|\bTHROUGH\b|\bTO\b)\s*(?:([A-Z]{1,6})\s?-?\s?)?(\d{1,3})(?![A-Z0-9./\"'])")
+
+
+def _no_zeros(t: str, owner: Any) -> str:
+    """the schedule's own spelling of a tag that is printed with zeros before its number ("AC-07" for AC-7)"""
+    u = re.sub(r"-0+(?=\d)", "-", t)
+    return u if t not in owner and u in owner else t
+
+
+def _finder(owner: Iterable[str], kinds: Iterable[str]) -> Callable[[str], List[Tuple[str, int, int, int]]]:
+    """spelled() for these schedules' marks: `owner` each of them, `kinds` the letters of which another number is one of the kind too"""
+    owner, kinds = set(owner), set(kinds)
+    plain = {TM.plain_tag(t): t for t in sorted(owner)}
+    ls = sorted(kinds | {letters(t) for t in owner if _ID.match(t)}, key=lambda a: (-len(a), a))
+    ids = re.compile(rf"(?<![A-Z])({'|'.join(map(re.escape, ls))})({_JOINT})(\d{{1,3}}[A-Z]?)(?![A-Z0-9])") if ls else None
+    longer = {t: re.split(r"[^A-Z0-9]+", t) for t in owner if not _ID.match(t) and not _parts(t) and re.search(r"[A-Z]", t)}
+    whole = [(t, re.compile(rf"(?<![A-Z0-9{_DASH}])" + rf"\s?[{_DASH}._/ ]\s?".join(map(re.escape, filter(None, ps))) + rf"(?![A-Z0-9]|[{_DASH}.]\d)"))
+             for t, ps in sorted(longer.items(), key=lambda x: -len(x[0])) if len(list(filter(None, ps))) > 1 and re.search(r"\d", t)]
+    alone = {t for t in longer if not re.search(r"\d", t) and len(t) >= 2}
+
+    def spelled(text: str) -> List[Tuple[str, int, int, int]]:
+        """[(mark, where it begins and ends in the line, how many of it the line may mean)], each tag of a line of print"""
+        got: List[Tuple[str, int, int, int]] = []
+        for t, rx in whole:
+            got += [(t, *m.span(), 1) for m in rx.finditer(text) if not any(a < m.end() and m.start() < z for _t, a, z, _n in got)]
+        if text.strip() in alone:
+            got.append((text.strip(), 0, len(text), 1))
+        for m in ids.finditer(text) if ids else ():
+            a, joint, n = m.groups()
+            exact, before, after = joint == "-", text[:m.start()], text[m.end():]
+            if any(p < m.end() and m.start() < q for _t, p, q, _n in got) or re.search(r"[A-Z]\d+$", before):
+                continue
+            t = f"{a}-{n}"
+            t = _no_zeros(t, owner)
+            if t not in owner:
+                t = plain.get(TM.plain_tag(a + n), "") or (t if a in kinds and (exact or joint in _DASH and joint) else "")
+            if not t or len(a) < 2 and joint.strip() in ("", ".", "_") and _MANY_BEFORE.sub("", before).strip() + _MANY_AFTER.sub("", after).strip():
+                continue                                    # ("P 1", "P1": of one letter, only where nothing else is in the line)
+            if not exact and (_AFTER.match(after) or a in _POWER and _POWER_BEFORE.search(before) and not re.search(rf"(?<![A-Z0-9]){a}{_JOINT}\d{{1,3}}\s*$", before)):
+                continue
+            q, z = _MANY_BEFORE.search(before), _MANY_AFTER.match(after)
+            if q and not q.group(1) and a in _POWER and not exact:
+                q = None
+            many = max(1, next((int(v) for g in ([z] if z else [q] if q else []) for v in g.groups() if v), 1))
+            got.append((t, q.start() if q else m.start(), m.end() + (z.end() if z else 0), many))
+            at = m.end()
+            while (x := _ONE_MORE.match(text, at)):
+                if f"{a}-{x.group(1)}" not in owner or _AFTER.match(text[x.end():]):
+                    break
+                got.append((f"{a}-{x.group(1)}", m.start(), x.end(), 1))
+                at = x.end()
+            x = _UP_TO.match(text, at)
+            if x and x.group(1) in (None, a) and n.isdigit() and int(n) < int(x.group(2)):
+                got += [(f"{a}-{k}", m.start(), x.end(), 1) for k in range(int(n) + 1, int(x.group(2)) + 1) if f"{a}-{k}" in owner or k == int(x.group(2))]
+        return got
+    return spelled
+
+
+def _in_print(st: Stored, pid: str, find: Callable[[str], List[Tuple[str, int, int, int]]], at: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every other tag of the sheet's print: one in a line of words ("PROVIDE AC-7 AT ...", "AC-7 AC-9"), in two pieces, in another spelling
+    or with a number of them before it (_finder), and one in the title block, each that no counted place of `at` stands on. None is
+    counted. One in the notes column is known to be no label, and one whose line says of it that it is existing, removed or by others; of
+    any other it is said how it is written, or what line it is part of."""
     from lib import plan_tag_words as TW
     words = st.directed_word_boxes
     alone = {b for _t, b in TM.printed(st, math.inf)}
-    plain = {TM.plain_tag(t): t for t in owner if len(letters(t)) >= 2}
     left_over = [(str(r["label"]).upper(), tuple(map(float, r["bbox"]))) for r in at]
-    lines = TM._once(st, "every line", lambda: TW.lines(words))
+    rows = TM._once(st, "every line", lambda: TW.rows_of(words))
+    lines = [r[:3] for r in rows]
     near = TM._once(st, "near every line", lambda: TW.Near([ln[2] for ln in lines]))
-    ours = lambda t: t in owner or letters(t) in kinds  # noqa: E731
-    found: List[Tuple[str, Box, str]] = []
-    for w in words:
-        b, text = tuple(w[1:5]), str(w[0]).upper()
-        if b in alone or (b[0] + b[2]) / 2 > st.edge:
-            continue
-        for m in re.finditer(r"(?<![A-Z0-9-])[A-Z]{1,6}-?\d{1,3}[A-Z]?(?![A-Z0-9])", text):
-            t = m.group(0) if "-" in m.group(0) else plain.get(m.group(0), "")
-            if t and ours(t):
-                found.append((t, b, text))
-    found += [(t, b, t) for t, b in TM._pieces(words) if ours(t) and (b[0] + b[2]) / 2 <= st.edge]
+    found: List[Tuple[str, Box, str, str, int, Optional[int], bool]] = []          # (mark, box, line, as it is written, how many, the line's number, a piece by itself)
+    for i, (text, _h, _b, pieces) in enumerate(rows):
+        text, at_, ends = text.upper(), 0, []
+        for t, b in pieces:
+            ends.append((at_, at_ + len(t), b))
+            at_ += len(t) + 1
+        for t, a, z, many in find(text):
+            on = [q for q in ends if q[0] < z and a < q[1]] or ends[:1]
+            if len(on) == 1 and on[0][2] in alone and text[on[0][0]:on[0][1]] == t:
+                continue                                    # (a whole tag that stands alone: it has its reason, or is counted)
+            box = (min(q[2][0] for q in on), min(q[2][1] for q in on), max(q[2][2] for q in on), max(q[2][3] for q in on))
+            by_itself = len(on) == 1 and text[on[0][0]:on[0][1]].strip() == text[a:z].strip() and any(" " in t_ for t_, _o in pieces)
+            found.append((t, box, text, text[a:z].strip(), many, i, by_itself))
+    for t, b in [*TM._pieces(words), *_stacked(rows)]:
+        got = find(t)
+        if got and not any(u == got[0][0] and TM._over(b, o) for u, o, *_ in found):
+            found.append((got[0][0], b, t, t, 1, None, True))
     out = []
-    for t, b, text in found:
+    for t, b, line, said, many, i, by_itself in found:
         h = min(b[2] - b[0], b[3] - b[1])
-        here = next((i for i, (u, o) in enumerate(left_over) if TM.plain_tag(u) == TM.plain_tag(t) and (
+        here = next((k for k, (u, o) in enumerate(left_over) if TM.plain_tag(u) == TM.plain_tag(t) and (
             TM._over(b, o) or b[0] - h <= _mid(o)[0] <= b[2] + h and b[1] - h <= _mid(o)[1] <= b[3] + h)), None)
         if here is not None:
             left_over.pop(here)
             continue
-        i = next((i for i in near(b, 1.0) if lines[i][2][0] <= b[0] + 0.1 and lines[i][2][2] >= b[2] - 0.1 and lines[i][2][1] <= b[1] + 0.1 and lines[i][2][3] >= b[3] - 0.1), None)
-        line = lines[i][0].upper() if i is not None else text
-        x = {"page_id": pid, "track": track, "mark": t, "box": b, "why": "it stands in a line of print", "line": re.sub(re.escape(t), letters(t) + "-#", line)}
-        if i is not None and TM.in_a_note(i, lines, near):
-            x["why"] = "it is printed in a note"
-        elif line.strip() != t and TW.not_a_new_one(line, t):
-            x["why"] = f"print beside it says: {re.sub(re.escape(t), '', line).strip()[:40]}"
+        rest = " ".join(line.replace(said, " ", 1).split())
+        x: Dict[str, Any] = {"page_id": pid, "mark": t, "box": b, "line": line.replace(said, letters(t) + "-#"), "times": many}
+        if _mid(b)[0] > st.edge:
+            x["why"] = IN_THE_TITLE
+        elif i is not None and not by_itself and TM.in_the_notes(i, lines, near) and (_NUMBERED.match(line) or not line.startswith(said)):
+            x.update(why=IN_THE_NOTES, words=_first(line))
+        elif rest and TW.not_a_new_one(rest, t) and many == 1:
+            x["why"] = f"print beside it says: {rest[:40]}"
+        elif rest and many == 1:
+            x.update(why=LONGER, words=_first(line), open=True)
         else:
-            x["open"] = True
+            x.update(why=WRITTEN, words=f'"{said}"' + (f", which may mean {many} units" if many > 1 else ""), open=True)
         out.append(x)
+    return out
+
+
+_NUMBERED = re.compile(r"\s*(?:\d{1,2}|[A-Z])[.)]\s")
+
+
+def _first(line: str, most: int = 45) -> str:
+    """the first words of a line, as it is quoted"""
+    got = ""
+    for w in re.sub(r"^\s*(\d{1,2}|[A-Z])[.](?=\s)", r"\1)", line).split():
+        if len(got) + len(w) > most:
+            return f'"{got.strip()} ..."'
+        got += w + " "
+    return f'"{got.strip(" ,;")}"'
+
+
+def _stacked(rows: Sequence[Tuple[str, float, Box, Any]]) -> List[Tuple[str, Box]]:
+    """a tag whose number stands under its letters, each a line of its own: [("HP 1", the box round both)]"""
+    from lib import plan_tag_words as TW
+    tops = [r for r in rows if re.fullmatch(r"[A-Z]{2,6}", r[0].upper())]
+    low = [r for r in rows if re.fullmatch(r"\d{1,3}[A-Z]?", r[0].upper())]
+    if not tops or not low:
+        return []
+    near, out = TW.Near([r[2] for r in low]), []
+    for t, h, b, _w in tops:
+        for i in near(b, 2 * h):
+            n, k, o, _w = low[i]
+            if 0 <= o[1] - b[3] + 0.3 * h <= 1.1 * h and abs(_mid(o)[0] - _mid(b)[0]) <= 0.6 * h and max(h, k) <= TM.SAME_SIZE * min(h, k):
+                out.append((f"{t.upper()} {n.upper()}", (min(b[0], o[0]), b[1], max(b[2], o[2]), o[3])))
     return out

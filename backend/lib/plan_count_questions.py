@@ -56,7 +56,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from lib import plan_count_blocks
 from lib import plan_floor_once as FO
 from lib.plan_dates import day_words
-from lib.plan_printed_count import letters
+from lib.plan_printed_count import SAID, letters
 
 COLLECTION = "plan_count_answers"
 KIND = "count_ringed"
@@ -162,6 +162,7 @@ def equipment_kin(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     p["boxes"].append(r["bbox"])
                     p["printed"] = p.get("printed", True) and (r.get("payload") or {}).get("tag_printed") is True
                 out.append({"source": EQUIPMENT, "track": str(track or "filed"), "trade": X._trade(fam), "item": name, "mark": tag, "noun": tag,
+                            "away_all": ((getattr(fam, "short", None) or {}).get(tag) or {}).get("away_all", ""),
                             "set_label": gb.labels.get(track) or S._FILED_LABEL if per_set else "", "pages": list(pages.values()),
                             "says": S._qty_check(fam, [tag], S._resolved_n(fam, [tag]))[1],
                             "left": [x for (t, m), xs in left.items() if m == tag and (not per_set or t in (track, None)) for x in xs]})
@@ -215,9 +216,10 @@ def equipment_items(records: Sequence[Dict[str, Any]], sources: Dict[str, dict])
                                     f"we found {n} on the plans and the schedule says {q}, but the app cannot tell that each floor is counted once, "
                                     "so no number is given",
                             "against": f"the schedule says {q}", "pages": list(pages.values()), "scope": "building",
-                            "proven": proven, "short_floor": short["why"] if short and short["floor"] else "", "away": short["away"] if short else ""})
+                            "proven": proven, "short_floor": short["why"] if short and short["floor"] else "", "away": short["away"] if short else "",
+                            "away_all": short["away_all"] if short else "", "also": short["all"] if short else ""})
                 if short and not proven:                 # (a printed tag of it is not in the number: said with it)
-                    out[-1]["base"] += f". {_cap(short['why'])}"
+                    out[-1]["base"] += f". {_cap(short['all'])}"
     return out
 
 
@@ -951,8 +953,10 @@ def render(page: Any, u: Dict[str, Any], answers: Dict[str, Dict[str, Any]], *, 
 
 #: how a number got here that the plans prove by themselves
 PRINTED = "counted: the tag is printed at each place"
-_OWN = re.compile(r"^\S+: the plans show \d+, but the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
-                  r"^(?:\S+: )?sheet \S+ prints \d+ (?:more )?\S+ tags?(?:, not counted| for the )")
+#: ... and where the drawings print more of the mark than are in it
+FROM_TAGS = "counted from the tags on this plan"
+_OWN = re.compile(r"^\S+: the plans show \d+, (?:but|and) the schedule says |\bNot asked: the app |\btheir numbers are not added\b|[Qq]uestions? about it (?:is|are) open|\btook \d+ off on\b|\bshowed \d+ more on\b|\bsaid that not every one is counted on\b|\b[Aa] person (?:counted|said)\b|"
+                  r"^(?:\S+: )?" + SAID)
 
 
 def is_own(reason: Any) -> bool:
@@ -983,10 +987,11 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         if is_proven(it):
             new = [Line(it["trade"], it["item"], it["mark"], FLOOR, lv, float(len(p["boxes"])), "ea", it["set_label"], str(p.get("sheet_number") or ""),
                         f"{p.get('sheet_number')}: {p.get('file_name') or ''} p{p.get('page_number')}",
-                        "; ".join([PRINTED] + ([typical_check(p["typical"])] if p.get("typical") else [])), "")
+                        "; ".join([FROM_TAGS if it.get("also") else PRINTED] + ([typical_check(p["typical"])] if p.get("typical") else [])), "")
                    for p in it["pages"] for lv in p["levels"]]
             lines = [ln for ln in lines if not mine(ln)] + new
             refused = [ln for ln in refused if not any(ln is o for o in old)] + [old[0]._replace(scope=BUILDING, level="", counted=True, reason=(
+                f"{it['mark']}: the plans show {it['found']}, and {it['against']}. {_cap(it['also'])}" if it.get("also") else
                 f"{it['mark']}: the plans show {it['found']}, but {it['against']}. Ask the engineer which one is right"))]
             continue
         done, opened, said_no = [], 0, 0
@@ -1029,7 +1034,7 @@ def apply(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str, Any]
         if done and it["against"] and (whole or it["scope"] == "floor") and not (whole and it["says"] is not None and total == it["says"]):
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=(
                 f"{name}: a person counted {total} on {'the plans' if whole and it['scope'] == 'building' else on}, but {it['against']}. "
-                + (f"{_cap(it.get('short_floor') or it['away'])}. " if it.get("short_floor") or it.get("away") else "") + "Ask the engineer which one is right")))
+                + (_cap(it["away_all"]) if it.get("away_all") else "Ask the engineer which one is right"))))
         elif done and it.get("short_floor"):              # (confirmed on the plans there are, and a floor has none)
             refused.append(head._replace(scope=BUILDING, level="", counted=True, reason=f"{name}: a person counted {total} on {on}, and that is the least there are. {_cap(it['short_floor'])}"))
         elif done and it.get("away"):                     # (the plans that were shown are settled, and another sheet prints more)
@@ -1180,7 +1185,7 @@ def _also_shown(takeoff: Any, model: Dict[str, Any], answers: Dict[str, Dict[str
                 elif net:
                     refused.append(Line(m["trade"], m["item"], mark, BUILDING, "", None, "ea", label, sheet, src, "", "", (
                         f"{mark}: a person counted {abs(net)} {'more' if net > 0 else 'fewer'} on {_and(on)} than the app, but the schedule says {m['says']}. "
-                        "Ask the engineer which one is right"), counted=True))
+                        + (_cap(m["away_all"]) if m.get("away_all") else "Ask the engineer which one is right")), counted=True))
         if not u.get("asked"):
             new = [(pg, sum(r["by"] == "new" for r in vs[pg["key"]]["rings"])) for pg in u["pages"]]
             m = next((m for m in model.get("kin") or () if (m["source"], letters(m["mark"])) == (u["source"], u["kind"])), None)

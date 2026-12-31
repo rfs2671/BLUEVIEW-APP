@@ -6,7 +6,8 @@ Made-up drawings only.
   another trade's own item with the same letters is no unit of this one
   a floor whose own tag was left out says so on its own line, in the assistant's words as in the take-off's, and no other floor does
   a question brings all the located symbols and all the schedules in one trip each
-Every printed tag of the trade is counted, or named, or known to be none for one of the reasons of plan_printed_count.KNOWN.
+Every printed tag of the trade is counted, or named, or known to be none for one of the reasons of plan_printed_count.KNOWN, which is silent
+only beside the schedule's own number (test_every_skipped_tag_is_in_one_list.py).
 Run alone: python -m pytest tests/test_no_printed_tag_is_left_out_without_a_word.py
 """
 from __future__ import annotations
@@ -63,11 +64,11 @@ class ASheetThatIsNoWholeFloorsPlan(unittest.TestCase):
                 said = named(tk, "HP-1")
                 self.assertIn("heet M-109.00 prints 2 more HP-1 tags, not counted", said, title)
                 self.assertNotIn(PROVEN, said, title)
-                self.assertNotIn("Ask the engineer", said, "no contradiction with the schedule is claimed: " + title)
+                self.assertNotIn("Ask the engineer", "".join(said), "no contradiction with the schedule is claimed: " + title)
                 got = building(tk, "HP-1")
                 self.assertTrue(got is None or got[:2] == (3, True), (title, got))
                 self.assertEqual(counted(tk, "HP-1"), 3, "they are not counted into the number")
-                self.assertNotIn("M-109", named(tk, "HP-2"), "it prints none of these")
+                self.assertNotIn("M-109", "".join(named(tk, "HP-2")), "it prints none of these")
                 if not qty:
                     self.assertIn("M-109.00 prints 2 more HP-1", str(CC.at_least(s.recs, "HP-1")), title)
 
@@ -77,7 +78,7 @@ class ASheetThatIsNoWholeFloorsPlan(unittest.TestCase):
         s.pages[-1].update(sheet_title=None, title_read={"sources": {"a": "3RD FLOOR AND ROOF", "b": "3RD AND ROOF PLAN"}})
         self.assertIn("the app could not read the title of this sheet", named(s.takeoff(), "HP-1"))
         s.pages[-1]["title_read"] = {"sources": {"a": "MECHANICAL SCHEDULE", "b": "MECHANICAL SCHEDULES"}}
-        self.assertNotIn("M-109", named(s.takeoff(), "HP-1"), "both readings say that it is no plan")
+        self.assertNotIn("M-109", "".join(named(s.takeoff(), "HP-1")), "both readings say that it is no plan")
 
     def test_part_a_and_part_b(self):
         _s, tk = self.one("1ST FLOOR HVAC PLAN - PART B", first="1ST FLOOR HVAC PLAN - PART A")
@@ -87,7 +88,7 @@ class ASheetThatIsNoWholeFloorsPlan(unittest.TestCase):
     def test_what_is_proven_to_be_no_plan_stays_out(self):
         for title in NO_PLAN:
             _s, tk = self.one(title, {"HP-1": 3, "HP-2": 1})
-            self.assertNotIn("M-109", named(tk, "HP-1"), title)
+            self.assertNotIn("M-109", "".join(named(tk, "HP-1")), title)
             self.assertEqual(building(tk, "HP-1")[:2], (3, False), title)
 
     def test_it_says_so_where_the_schedule_agrees_in_one_short_line(self):
@@ -162,16 +163,18 @@ class OrdinaryPrintBesideATag(unittest.TestCase):
         s = on_sheet(*rows, ("14X8 SUPPLY DUCT", [1250, 351, 1330, 358]), near=(1198, 351))
         tk = s.takeoff()
         self.assertIn("1 more HP-1 tag, not counted", building(tk, "HP-1")[2])
-        self.assertNotIn("HP-2 tag", named(tk, "HP-2"), "a row of the legend is none")
+        self.assertNotIn("HP-2 tag", "".join(named(tk, "HP-2")), "a row of the legend is none")
 
     def test_a_tag_in_the_notes_is_no_label_and_one_in_a_leaders_text_may_be(self):
         lines = ("PROVIDE HP-1 ON THE ROOF", "ON A CURB WITH SPRING", "ISOLATORS AND A DRAIN", "TO THE NEAREST LEADER")
         block = lambda ls: [(t, [1100, 500 + 9 * i, 1100 + 4.2 * len(t), 507 + 9 * i]) for i, t in enumerate(ls)]  # noqa: E731
-        for ls, silent in ((lines, False), (("1. " + lines[0], *lines[1:]), True), (("GENERAL NOTES", *lines), True), (("NOTE:", *lines), True), (("2. RUN THE PIPE TO", *lines), True)):
-            s = on_sheet(*block(ls), qty={"HP-1": 5, "HP-2": 2})
-            self.assertEqual("not counted (it stands in a line of print)" not in named(s.takeoff(), "HP-1"), silent, ls)
-        s = on_sheet(*block(lines), ("3.", [1085, 500, 1093, 507]), qty={"HP-1": 5, "HP-2": 2})
-        self.assertNotIn("not counted", named(s.takeoff(), "HP-1"), "its number stands in a column of its own")
+        # (a note is a line of the notes column itself since 2026-12-30: a head over it, or items numbered one after the other; one number alone is no proof)
+        for ls, silent in ((lines, False), (("1. " + lines[0], *lines[1:]), False), (("GENERAL NOTES", *lines), True), (("NOTE:", *lines), True),
+                           (("2. RUN THE PIPE TO", *lines, "3. SEAL ALL OPENINGS"), True), (("1. " + lines[0], *lines[1:], "2. SEAL ALL OPENINGS"), True)):
+            s = on_sheet(*block(ls), qty={"HP-1": 5, "HP-2": 2})                  # (the fifth is a unit that stands alone, and is counted)
+            self.assertEqual("not counted" not in named(s.takeoff(), "HP-1"), silent, ls)
+        s = on_sheet(*block((*lines, "SEAL ALL OPENINGS")), ("3.", [1085, 500, 1093, 507]), ("4.", [1085, 536, 1093, 543]), qty={"HP-1": 5, "HP-2": 2})
+        self.assertNotIn("not counted", "".join(named(s.takeoff(), "HP-1")), "its number stands in a column of its own")
 
     def test_the_closed_list_of_words(self):
         from lib.plan_tag_words import not_a_new_one
@@ -309,12 +312,13 @@ class EveryPrintedTagHasAWord(unittest.TestCase):
                     if x.get("open"):
                         open_[(mark, sheet[t["page_id"]])] += 1
                     else:
-                        self.assertTrue(x["why"].startswith(PC.KNOWN), (n, x["why"]))
+                        self.assertTrue(x["why"].startswith(PC.NEVER if x.get("never") else PC.KNOWN), (n, x["why"]))
                         self.assertIn((t["page_id"], round(at[0]), round(at[1])), self.none, (n, "a unit, and it is silent", x))
         for (mark, number), k in open_.items():
             said = named(tk, mark)
-            most = max(sum(int(x) for x in re.findall(rf"heet {re.escape(number)} prints (\d+) (?:more )?{mark} tags?\b", part)) for part in said.split(" | "))
-            self.assertTrue(most == k or ", and so do" in said and number in said, (n, mark, number, k, said))
+            most = max((int(x or y) for x, y in re.findall(rf"heet {re.escape(number)} prints (\d+) (?:more )?{mark} tags?\b|\b(\d+) on {re.escape(number)}", said)), default=0)
+            known = sum(x["mark"] == mark and sheet[x["page_id"]] == number and not x.get("open") and not x.get("never") for x in s.left)
+            self.assertIn(most, (k, k + known), (n, mark, number, k, said))        # (those with a proven reason stand in the same line since the one list)
             self.assertNotIn(PROVEN, said, n)
             got = building(tk, mark)
             self.assertTrue(got is None or got[1] or "agrees" in got[2], (n, mark, got))
