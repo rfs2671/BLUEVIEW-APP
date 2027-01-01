@@ -524,9 +524,9 @@ class TestLL196AttestationData(unittest.TestCase):
         project = {"_id": "p1", "name": "Test Project", "company_id": "co_a"}
         workers = [
             {"name": "A", "trade": "Carp",
-             "certifications": [{"type": "SST_FULL", "expiration_date": "2027-01-01"}]},
+             "certifications": [{"type": "SST_FULL", "expiration_date": "2099-01-01"}]},
             {"name": "B", "trade": "Iron",
-             "certifications": [{"type": "SST_SUPERVISOR", "expiration_date": "2027-01-01"}]},
+             "certifications": [{"type": "SST_SUPERVISOR", "expiration_date": "2099-01-01"}]},
         ]
         now = datetime(2026, 5, 1, tzinfo=timezone.utc)
         out = ll196.build_attestation_data(
@@ -543,7 +543,7 @@ class TestLL196AttestationData(unittest.TestCase):
         project = {"_id": "p1", "name": "Test Project", "company_id": "co_a"}
         workers = [
             {"name": "A", "trade": "Carp",
-             "certifications": [{"type": "SST_FULL", "expiration_date": "2027-01-01"}]},
+             "certifications": [{"type": "SST_FULL", "expiration_date": "2099-01-01"}]},
             {"name": "B", "trade": "Iron",
              "certifications": []},
         ]
@@ -558,7 +558,7 @@ class TestLL196AttestationData(unittest.TestCase):
         project = {"_id": "p1", "name": "X", "company_id": "co_a"}
         workers = [
             {"name": "ZZGood", "trade": "",
-             "certifications": [{"type": "SST_FULL", "expiration_date": "2027-01-01"}]},
+             "certifications": [{"type": "SST_FULL", "expiration_date": "2099-01-01"}]},
             {"name": "AABad", "trade": "", "certifications": []},
         ]
         out = ll196.build_attestation_data(
@@ -578,7 +578,7 @@ class TestLL196HtmlRender(unittest.TestCase):
             workers=[
                 {"name": "Alice", "trade": "Carp",
                  "certifications": [{"type": "SST_FULL",
-                                     "expiration_date": "2027-01-01"}]},
+                                     "expiration_date": "2099-01-01"}]},
             ],
             year=2026, month=5,
         )
@@ -646,7 +646,7 @@ class TestLL196Orchestrator(unittest.TestCase):
         db.workers.find = MagicMock(return_value=_AsyncCursor([
             {"_id": "w1", "name": "A",
              "certifications": [{"type": "SST_FULL",
-                                 "expiration_date": "2027-01-01"}]},
+                                 "expiration_date": "2099-01-01"}]},
         ]))
         db.logbook_entries = MagicMock()
         db.logbook_entries.update_one = AsyncMock(
