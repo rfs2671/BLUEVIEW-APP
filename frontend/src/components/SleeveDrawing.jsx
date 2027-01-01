@@ -386,6 +386,8 @@ export default function SleeveDrawing({ projectId, data, set, from, online, deli
         <Segmented label="Which floor?" value={floor} onChange={setPicked} options={floorOptions(floors)} minWidth={104} />
         <Text style={[styles.body, text]}>{`${name}: ${floorLine(at)}`}</Text>
       </View> : null}
+      {(data.lacks || []).map((t) => <Text key={t} style={[styles.small, text]}>{t}</Text>)}
+      {doc && at && doc.key === floor ? (doc.lacks || []).map((x) => <Text key={x.text} selectable style={[styles.body, text, x.sure && styles.strong, x.sure && { color: colors.status.error }]}>{x.text}</Text>) : null}
 
       {drawn ? (
         <View style={styles.gap}>

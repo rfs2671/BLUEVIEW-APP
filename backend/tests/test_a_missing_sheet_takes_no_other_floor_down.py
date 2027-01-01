@@ -104,9 +104,9 @@ def test_the_ducts_of_a_floor_without_a_plumbing_plan_are_drawn_on_it_and_its_pi
     assert d["no_plan"] and "No plumbing plan of this floor was read" in " ".join(d["not_read"]) and THE[f] in d["reason"]
     assert SV.nothing_to_draw(d) is (not ducts) and [r["dims"] for r in d["ducts"]] == [r["dims"] for r in full["ducts"]]
     assert d["checked"]["framing"] and d["checked"]["text"] == full["checked"]["text"]
-    from lib import plan_sleeve_dxf as X, plan_sleeve_sheet as H
+    from lib import plan_sleeve_dxf as X, plan_sleeve_lacks as LA
     red = "PLUMBING: NOT IN THIS DRAWING"
-    assert H.lacks(d)[0].startswith(red) and not H.lacks(full)
+    assert LA.of(d)[0]["text"].startswith(red) and not LA.of(full)
     if ducts:                                                # beside the title of the sheet, and in the CAD file
         import io
         import pypdfium2 as pdfium
@@ -155,7 +155,7 @@ def test_what_fails_on_one_floor_is_a_named_row_there_and_nothing_else_is_lost(t
     for f in FLOORS:
         left = holes(full[f]) if f != "3" or trade == "compare" else {h for h in holes(full[f]) if h[0] != trade}
         assert holes(got[f]) == left, f
-        failed = [w for w in got[f]["failed"]] if got[f].get("failed") else []
+        failed = got[f].get("broke") or []
         assert bool(failed) == (f == "3")
     said = words(got["3"])
     assert "the app failed" in said and {"compare": "sleeve sheet"}.get(trade, trade) in said
@@ -188,7 +188,7 @@ def test_whatever_is_missing_or_cannot_be_laid_the_reading_ends_and_nothing_fail
     if any(x["plumbing_sheet"] for x in h["plumbing"]):
         assert set(FLOORS) <= set(got)
     for d in got.values():
-        assert not d.get("failed"), d["failed"]
+        assert not d.get("broke"), d["broke"]
         n = d["ledger"]["marks"]
         assert n == sum(d["ledger"][k] for k in ("holes", "outlets", "asked", "named"))
 

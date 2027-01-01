@@ -33,6 +33,10 @@ ok(S.firstFloor(FLS) === '3', 'the drawing opens on a floor that was checked and
 ok(typeof S.noFloorSheets === 'function' && /P-109/.test(S.noFloorSheets({ sheets_not_used: ['P-109, PLUMBING PENTHOUSE PLAN: its title names no floor that could be read', 'P-110: no title was read for this sheet'] })) && !S.noFloorSheets({}), 'a plan that was not used is named');
 ok(S.noFloorSheets({ sheets_not_used: ['P-110: no title was read for this sheet'] }) === 'Not used: P-110: no title was read for this sheet.', 'with its own reason, and no other');
 ok(S.noFloorSheets({ sheets_without_a_floor: ['P-109, PLUMBING PENTHOUSE PLAN'] }) === 'Not used: P-109, PLUMBING PENTHOUSE PLAN. Its title names no floor that could be read.' && S.noFloorSheets({ sheets_not_used: ['P-1: x'], sheets_without_a_floor: ['P-1: x'] }) === 'Not used: P-1: x.' && !S.noFloorSheets({ sheets_not_used: [], sheets_without_a_floor: [] }), 'a server of before, and one that sends both names, are read the same');
+const LESS = 'Missing: plumbing (no plumbing plan was found).';
+ok(S.floorLine({ drawn: true, placed: 0, ducts: { placed: 1 }, lacks: LESS }).startsWith(`${LESS} No sleeve, `) && S.floorLine({ drawn: false, lacks: LESS }) === `${LESS} No plan could be drawn.`, 'what a floor does not have is the first thing its line says');
+ok(S.floorOptions([{ key: '2', label: '2nd floor', drawn: true, placed: 1, lacks: LESS }])[0].hint.startsWith(`2nd floor. ${LESS}`) && !/Missing/.test(S.floorLine({ drawn: true, placed: 1, lacks: null })), 'so does the button of the floor; a whole floor says nothing of it');
+ok(/\(doc\.lacks \|\| \[\]\)\.map/.test(read('src/components/SleeveDrawing.jsx')) && /\(data\.lacks \|\| \[\]\)\.map/.test(read('src/components/SleeveDrawing.jsx')) && read('src/components/SleeveDrawing.jsx').indexOf('(doc.lacks || [])') < read('src/components/SleeveDrawing.jsx').indexOf('{drawn ? ('), 'all of it stands over the plan, and what no floor has is said once');
 ok(S.floorOptions([{ key: 'cellar', label: 'cellar', drawn: true, placed: 1, decide: 0, not_placed: 2 }])[0].hint === 'Cellar. 1 sleeve, 2 not placed.', 'a floor says its counts');
 ok(!/nothing for the engineer/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })) && /not checked against columns and walls/.test(S.floorLine({ drawn: true, placed: 1, decide: 0, checked: false })), 'a floor that was not checked never says all clear');
 const BATH = FIX.ready.floors['2'];
@@ -42,7 +46,7 @@ ok(BATH.outlets.some((o) => /12 in rough-in/.test(S.outletLine(o))) && /size to 
 ok(/doc\.outlets_not_placed\.map/.test(read('src/components/SleeveDrawing.jsx')) && /doc\.outlet_notes\.map/.test(read('src/components/SleeveDrawing.jsx')), 'the screen lists what has no place and the notes');
 ok(/2 to confirm/.test(S.floorLine({ drawn: true, placed: 5, decide: 0, confirm: 2 })), 'a floor says how many sleeves are not sure');
 ok(/^97 sleeves, 95 without a size, 90 not known which pipe/.test(S.floorLine({ drawn: true, placed: 97, no_size: 95, no_service: 90 })) && !/without a size|which pipe/.test(S.floorLine({ drawn: true, placed: 5 })), 'the count of a floor never stands without what is missing from it');
-ok(/^Pipes, 3 fixture outlets, and 2 holes for ducts and sprinkler risers\./.test(card(FIX.ready.list).note), 'the card names the outlets and the ducts beside the pipes');
+ok(/^Pipes, 3 fixture outlets, and 3 holes for ducts and sprinkler risers\./.test(card(FIX.ready.list).note), 'the card names the outlets and the ducts beside the pipes');
 ok(S.wantedSet({ sets: [{ track: 'filed' }] }, 'post_co') === null && S.wantedSet({ sets: [{ track: 'filed' }] }, 'filed') === 'filed', 'a set the drawing does not have is never asked for');
 
 ok(S.inchWords(2) === '2 inches' && S.inchWords(1) === '1 inch' && S.inchWords(1.5) === '1 1/2 inches' && S.inchWords(0.5) === '1/2 inch' && S.inchWords(0) === '', 'inches in words');

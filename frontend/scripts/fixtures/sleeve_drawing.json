@@ -50,6 +50,7 @@
 "dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
@@ -82,6 +83,7 @@
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
@@ -100,26 +102,27 @@
 "decide": 0,
 "confirm": 0,
 "ducts": {
-"placed": 0,
+"placed": 1,
 "ducts": 0,
-"risers": 0,
+"risers": 1,
 "sized": 0,
 "no_size": 0,
-"no_hole": 0,
-"not_placed": 1,
+"no_hole": 1,
+"not_placed": 0,
 "settled": 0
 },
-"checked": false,
+"checked": true,
 "questions": 0,
-"dimensions": false,
+"dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "Missing: plumbing (no plumbing plan was found); ducts (no mechanical plan was found). Not complete: sprinkler and standpipe risers (no sprinkler plan was found).",
 "added": 0,
 "added_open": 0,
 "electric": 0,
-"can_place": false,
+"can_place": true,
 "drops": 0,
-"drawn": false
+"drawn": true
 },
 {
 "key": "roof",
@@ -146,6 +149,7 @@
 "dimensions": false,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "To check: no plumbing, mechanical or sprinkler plan was found for this floor.",
 "added": 0,
 "added_open": 0,
 "electric": 0,
@@ -159,6 +163,7 @@
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
 "text": "This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each."
 },
+"lacks": [],
 "trades": [
 {
 "key": "electric",
@@ -196,6 +201,7 @@
 "title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -429,6 +435,7 @@
 "title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -1378,22 +1385,37 @@
 "3": {
 "key": "3",
 "label": "3rd floor",
-"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"title": "3RD FLOOR SLEEVE PLAN",
 "number": "SL-03",
 "draft": "DRAFT FOR ENGINEER REVIEW",
-"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"lacks": [
+{
+"text": "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found. The plumber must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "DUCTS: NOT IN THIS DRAWING. No mechanical plan of this floor was found. The mechanical contractor must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE. No sprinkler plan of this floor was found. Only what the plans of other floors or other sheets show of them is drawn. The sprinkler contractor must give the place and size of each other hole.",
+"sure": true
+}
+],
+"reason": null,
 "dims_why": null,
 "tolerance": null,
 "checked": {
-"framing": false,
-"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"framing": true,
+"text": "Nothing was found that a hole touches. Checked against 7 columns of S-103; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-102) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-103). The holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
+"PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.",
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
-"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"No sprinkler plan of this floor was found. The 1 hole of risers drawn here is known from the plan of the floor below only: any other must be added.",
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
@@ -1407,29 +1429,49 @@
 "settled": [],
 "decide": [],
 "ducts": {
-"rows": [],
-"counts": {
-"placed": 0,
-"ducts": 0,
-"risers": 0,
-"sized": 0,
-"no_size": 0,
-"no_hole": 0,
-"not_placed": 1,
-"settled": 0
-},
-"not_placed": [
+"rows": [
 {
-"count": 1,
-"names": [
-"FSP-1"
-],
-"sheet": "SP-102",
-"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "to confirm",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102, the floor below, says 4\" DN and 4\" UP",
+"decide": [],
+"confirm": [
+"only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+]
 }
 ],
+"counts": {
+"placed": 1,
+"ducts": 0,
+"risers": 1,
+"sized": 0,
+"no_size": 0,
+"no_hole": 1,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
 "settled": [],
-"confirm": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+},
+{
+"rows": "D-1",
+"text": "no rule for the size of the hole has been picked"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+}
+],
 "sheets": [],
 "notes": [
 "No mechanical plan of the 3rd floor was found in the set.",
@@ -1514,6 +1556,20 @@
 "title": "ROOF PLUMBING SLEEVE PLAN",
 "number": "SL-ROOF",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [
+{
+"text": "CHECK: No plumbing plan was found for the roof. Do pipes go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No mechanical plan was found for the roof. Do ducts go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No sprinkler plan was found for the roof. Do sprinkler and standpipe risers go through it? If they do, their holes are not in this drawing.",
+"sure": false
+}
+],
 "reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
 "dims_why": null,
 "tolerance": null,
@@ -1635,6 +1691,7 @@
 "dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
@@ -1667,6 +1724,7 @@
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
@@ -1685,26 +1743,27 @@
 "decide": 0,
 "confirm": 0,
 "ducts": {
-"placed": 0,
+"placed": 1,
 "ducts": 0,
-"risers": 0,
-"sized": 0,
+"risers": 1,
+"sized": 1,
 "no_size": 0,
 "no_hole": 0,
-"not_placed": 1,
+"not_placed": 0,
 "settled": 0
 },
-"checked": false,
+"checked": true,
 "questions": 0,
-"dimensions": false,
+"dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "Missing: plumbing (no plumbing plan was found); ducts (no mechanical plan was found). Not complete: sprinkler and standpipe risers (no sprinkler plan was found).",
 "added": 0,
 "added_open": 0,
 "electric": 0,
-"can_place": false,
+"can_place": true,
 "drops": 0,
-"drawn": false
+"drawn": true
 },
 {
 "key": "roof",
@@ -1731,6 +1790,7 @@
 "dimensions": false,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "To check: no plumbing, mechanical or sprinkler plan was found for this floor.",
 "added": 0,
 "added_open": 0,
 "electric": 0,
@@ -1744,6 +1804,7 @@
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
 "text": "This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each."
 },
+"lacks": [],
 "trades": [
 {
 "key": "electric",
@@ -1781,6 +1842,7 @@
 "title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -2014,6 +2076,7 @@
 "title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -2972,22 +3035,37 @@
 "3": {
 "key": "3",
 "label": "3rd floor",
-"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"title": "3RD FLOOR SLEEVE PLAN",
 "number": "SL-03",
 "draft": "DRAFT FOR ENGINEER REVIEW",
-"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"lacks": [
+{
+"text": "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found. The plumber must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "DUCTS: NOT IN THIS DRAWING. No mechanical plan of this floor was found. The mechanical contractor must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE. No sprinkler plan of this floor was found. Only what the plans of other floors or other sheets show of them is drawn. The sprinkler contractor must give the place and size of each other hole.",
+"sure": true
+}
+],
+"reason": null,
 "dims_why": null,
 "tolerance": null,
 "checked": {
-"framing": false,
-"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"framing": true,
+"text": "Nothing was found that a hole touches. Checked against 7 columns of S-103; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-102) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-103). The holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
+"PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.",
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
-"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"No sprinkler plan of this floor was found. The 1 hole of risers drawn here is known from the plan of the floor below only: any other must be added.",
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
@@ -3001,29 +3079,45 @@
 "settled": [],
 "decide": [],
 "ducts": {
-"rows": [],
-"counts": {
-"placed": 0,
-"ducts": 0,
-"risers": 0,
-"sized": 0,
-"no_size": 0,
-"no_hole": 0,
-"not_placed": 1,
-"settled": 0
-},
-"not_placed": [
+"rows": [
 {
-"count": 1,
-"names": [
-"FSP-1"
-],
-"sheet": "SP-102",
-"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "6\" round",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102, the floor below, says 4\" DN and 4\" UP",
+"decide": [],
+"confirm": [
+"only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+]
 }
 ],
+"counts": {
+"placed": 1,
+"ducts": 0,
+"risers": 1,
+"sized": 1,
+"no_size": 0,
+"no_hole": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
 "settled": [],
-"confirm": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+}
+],
 "sheets": [],
 "notes": [
 "No mechanical plan of the 3rd floor was found in the set.",
@@ -3108,6 +3202,20 @@
 "title": "ROOF PLUMBING SLEEVE PLAN",
 "number": "SL-ROOF",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [
+{
+"text": "CHECK: No plumbing plan was found for the roof. Do pipes go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No mechanical plan was found for the roof. Do ducts go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No sprinkler plan was found for the roof. Do sprinkler and standpipe risers go through it? If they do, their holes are not in this drawing.",
+"sure": false
+}
+],
 "reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
 "dims_why": null,
 "tolerance": null,
@@ -3229,6 +3337,7 @@
 "dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": null,
 "added": 0,
 "added_open": 1,
 "electric": 0,
@@ -3261,6 +3370,7 @@
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
+"lacks": null,
 "added": 1,
 "added_open": 0,
 "electric": 1,
@@ -3279,26 +3389,27 @@
 "decide": 0,
 "confirm": 0,
 "ducts": {
-"placed": 0,
+"placed": 1,
 "ducts": 0,
-"risers": 0,
-"sized": 0,
+"risers": 1,
+"sized": 1,
 "no_size": 0,
 "no_hole": 0,
-"not_placed": 1,
+"not_placed": 0,
 "settled": 0
 },
-"checked": false,
+"checked": true,
 "questions": 0,
-"dimensions": false,
+"dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "Missing: plumbing (no plumbing plan was found); ducts (no mechanical plan was found). Not complete: sprinkler and standpipe risers (no sprinkler plan was found).",
 "added": 0,
 "added_open": 1,
 "electric": 0,
-"can_place": false,
+"can_place": true,
 "drops": 0,
-"drawn": false
+"drawn": true
 },
 {
 "key": "roof",
@@ -3325,6 +3436,7 @@
 "dimensions": false,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "To check: no plumbing, mechanical or sprinkler plan was found for this floor.",
 "added": 0,
 "added_open": 1,
 "electric": 0,
@@ -3338,6 +3450,7 @@
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
 "text": "This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each."
 },
+"lacks": [],
 "trades": [
 {
 "key": "electric",
@@ -3375,6 +3488,7 @@
 "title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -3634,6 +3748,7 @@
 "title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -4625,22 +4740,37 @@
 "3": {
 "key": "3",
 "label": "3rd floor",
-"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"title": "3RD FLOOR SLEEVE PLAN",
 "number": "SL-03",
 "draft": "DRAFT FOR ENGINEER REVIEW",
-"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"lacks": [
+{
+"text": "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found. The plumber must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "DUCTS: NOT IN THIS DRAWING. No mechanical plan of this floor was found. The mechanical contractor must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE. No sprinkler plan of this floor was found. Only what the plans of other floors or other sheets show of them is drawn. The sprinkler contractor must give the place and size of each other hole.",
+"sure": true
+}
+],
+"reason": null,
 "dims_why": null,
 "tolerance": null,
 "checked": {
-"framing": false,
-"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"framing": true,
+"text": "Nothing was found that a hole touches. Checked against 7 columns of S-103; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-102) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-103). The holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
+"PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.",
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
-"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"No sprinkler plan of this floor was found. The 1 hole of risers drawn here is known from the plan of the floor below only: any other must be added.",
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each. E-1: the place on this floor must be shown again. No hole is drawn for it here.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
@@ -4654,29 +4784,45 @@
 "settled": [],
 "decide": [],
 "ducts": {
-"rows": [],
-"counts": {
-"placed": 0,
-"ducts": 0,
-"risers": 0,
-"sized": 0,
-"no_size": 0,
-"no_hole": 0,
-"not_placed": 1,
-"settled": 0
-},
-"not_placed": [
+"rows": [
 {
-"count": 1,
-"names": [
-"FSP-1"
-],
-"sheet": "SP-102",
-"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "6\" round",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102, the floor below, says 4\" DN and 4\" UP",
+"decide": [],
+"confirm": [
+"only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+]
 }
 ],
+"counts": {
+"placed": 1,
+"ducts": 0,
+"risers": 1,
+"sized": 1,
+"no_size": 0,
+"no_hole": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
 "settled": [],
-"confirm": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+}
+],
 "sheets": [],
 "notes": [
 "No mechanical plan of the 3rd floor was found in the set.",
@@ -4770,7 +4916,10 @@
 "floors_text": "the 1st floor to the roof",
 "by": "Pat Smith",
 "at": "2026-12-05T11:00:00",
-"at_pt": null,
+"at_pt": [
+424.0,
+176.0
+],
 "pipes": "3 x 4\"",
 "why": "the two plans show nothing at the same place"
 }
@@ -4784,6 +4933,20 @@
 "title": "ROOF PLUMBING SLEEVE PLAN",
 "number": "SL-ROOF",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [
+{
+"text": "CHECK: No plumbing plan was found for the roof. Do pipes go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No mechanical plan was found for the roof. Do ducts go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No sprinkler plan was found for the roof. Do sprinkler and standpipe risers go through it? If they do, their holes are not in this drawing.",
+"sure": false
+}
+],
 "reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
 "dims_why": null,
 "tolerance": null,

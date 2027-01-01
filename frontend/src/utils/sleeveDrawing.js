@@ -111,8 +111,12 @@ export function wantedSet(data, picked) {
   return picked && sets.some((s) => s.track === picked) ? picked : null;
 }
 
+/** One line for a floor. What its drawing lacks comes first, in the server's words: a floor without one of its plans must not look better than a whole one. */
 export function floorLine(f) {
   if (!f) return '';
+  return [f.lacks, holesLine(f)].filter(Boolean).join(' ');
+}
+function holesLine(f) {
   if (!f.drawn) return ['No plan could be drawn', addedLine(f)].filter(Boolean).join(', ') + '.';
   return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.drops ? `${n(f.drops, 'drop')} without a hole` : '', f.not_placed ? `${f.not_placed} not placed` : '',
     ductLine(f.ducts), addedLine(f), f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';

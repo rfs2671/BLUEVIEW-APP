@@ -113,6 +113,11 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
         notes += [[d["floor"]["label"], "To confirm", f"Sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}."] for nos, t in H.doubts(d) if any(t in (s.get("whole") or {}).values() for s in d["sleeves"])]
         notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]] + O.notes_xlsx(d)
     sheet("Notes", [("Floor", 14), ("What", 26), ("Text", 110)], notes)
+    gone = [[d["floor"]["label"], "missing" if x["sure"] else "to check", x["text"]] for d in docs for x in d.get("lacks") or ()] + [["every floor", "to check", x["text"]] for x in (docs[0].get("lacks_set") or () if docs else ())]
+    if gone:                                                 # the first thing that is seen of the book
+        sheet("Not in this drawing", [("Floor", 14), ("How sure", 14), ("What the drawing does not have", 120)], gone, lambda row: (2, 3) if row[1] == "missing" else ())
+        wb.move_sheet("Not in this drawing", -(len(wb.sheetnames) - 1))
+        wb.active = 0
     return wb
 
 

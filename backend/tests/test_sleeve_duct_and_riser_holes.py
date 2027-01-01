@@ -693,7 +693,7 @@ def test_a_document_of_a_reading_before_this_one_is_kept_as_it_was():
     h = {k: v for k, v in held([]).items() if k != "trades"}
     a = S.floors(h)
     b = [dict(d, ducts=[], duct_info=None) for d in P.build_floors(plumbing=h["plumbing"], structure=h["structure"], scales=h["scales"], titles={}, grids=h["grids"], rules=[], page_sizes={}, proofs={})]
-    new = ("added", "added_open", "electric", "not_read", "shafts")     # what is said of electric, the risers of a person and the shafts: none here
+    new = ("added", "added_open", "electric", "not_read", "shafts", "lacks", "lacks_set")     # what is said of electric, the risers of a person, the shafts and what the drawing lacks: none here
     for d, was in zip(a, b):                                            # it did not look for shafts or the edge of the slab: that is said, and no more
         c = d["checked"]
         more = c["not_held"][len(was["checked"]["not_held"]):]

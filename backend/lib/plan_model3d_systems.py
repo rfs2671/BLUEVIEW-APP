@@ -20,7 +20,7 @@ import re
 from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from lib import plan_model3d_heights as HIGH, plan_pipe_strokes as PS
+from lib import plan_model3d_heights as HIGH, plan_pipe_strokes as PS, plan_sleeve_lacks as LA
 from lib.plan_text import SHEET_LEAD
 
 Pt = Tuple[float, float]
@@ -1047,7 +1047,7 @@ def _one(names: Sequence[str]) -> str:
 # ── ducts and sprinkler pipes that go up and down: from the kept sleeve drawing ─────────────────────────────────────────────
 
 #: raised when `risers_of` gives something else: rows made by another are made again
-RISERS_VERSION = 3
+RISERS_VERSION = 4
 #: electric is only drawn from an electrical drawing
 NO_ELECTRIC = "no electrical drawing was read for these plans"
 NONE_ELECTRIC = "no electrical drawing was found in this set"
@@ -1090,6 +1090,9 @@ def risers_of(docs: Sequence[dict]) -> List[Dict[str, Any]]:
     # a riser whose place on a floor must be shown again is not drawn there, and that is said; so is one on a floor without a plan
     for d in docs:
         ask = [{k: x.get(k) for k in ("id", "no", "trade", "service", "why")} for x in d.get("added_open") or ()]
+        gaps = LA.for_the_3d(d)
+        if gaps:
+            next(f for f in out if f["floor"] == str(d["floor"]["key"]))["lacks"] = gaps
         if ask:
             own = next((f for f in out if f["floor"] == str(d["floor"]["key"])), None)
             if own is None:
@@ -1146,6 +1149,15 @@ def riser_gaps(floors: Sequence[dict], parts: Sequence[dict], building: Sequence
             lvls = sorted((k for k, v in its.items() if tuple(v) == kinds), key=_height_of)
             out.append({"kind": KINDS[kinds[0]], "kinds": [KINDS[k] for k in kinds], "what": _one([WHAT[k] for k in kinds]) + floors_said(lvls), "why": why, "levels": lvls})
     return out
+
+
+def pipe_gaps(floors: Sequence[dict], building: Sequence[str], floors_said) -> List[Dict[str, Any]]:
+    """What the set has no plumbing plan for, or none that could be used, floor by floor (lib.plan_sleeve_lacks): one line for the floors with one reason."""
+    at: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+    for f in floors:
+        for x in f.get("lacks") or () if level_token(f["floor"]) in set(building) else ():
+            at[(x["what"], x["why"])].append(level_token(f["floor"]))
+    return [{"kind": KINDS["pipe_riser"], "what": what + floors_said(sorted(lvls, key=_height_of)), "why": why, "levels": sorted(lvls, key=_height_of)} for (what, why), lvls in at.items()]
 
 
 def slabs_over(floors: Sequence[dict], building: Sequence[str], *, levels: Dict[str, dict], known: Iterable[str] = ()) -> set:

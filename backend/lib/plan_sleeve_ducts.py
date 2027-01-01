@@ -646,7 +646,7 @@ def _one_look(docs: List[dict]) -> List[dict]:
 
 def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
     f = doc["floor"]["key"]
-    go, no, ask, notes, broke = [], [], [], [], list(doc.get("failed") or ())
+    go, no, ask, notes, broke = [], [], [], [], list(doc.get("broke") or ())
     for trade in (MECHANICAL, SPRINKLER):
         mine: Tuple[list, list, list, list] = ([], [], [], [])
         try:
@@ -655,7 +655,7 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
             log.exception("the %s plans of %s could not be worked out", trade, f)
             why = P.failed_words(f"The {trade} plans", f, e)
             mine = ([], [_lost_row(trade, T, f, why)], [], [why])
-            broke.append(why)
+            broke.append({"trade": trade, "text": why})
         for to, x in zip((go, no, ask, notes), mine):
             to += x
     ppi = doc["frame"].get("ppi")
@@ -669,8 +669,9 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
             except Exception as e:
                 log.exception("a hole of %s could not be worked out", f)
                 x = g["m"] or g["q"]
-                broke.append(P.failed_words(f"The hole of a {x.name} on {x.sheet}", f, e))
-                no.append(dict(_lost_row(x.trade, T, f, broke[-1]), tag=x.tag, service=x.name, sheet=x.sheet, at_pt=[round(v, 2) for v in g["at"]]))
+                why = P.failed_words(f"The hole of a {x.name} on {x.sheet}", f, e)
+                broke.append({"trade": "hole", "name": f"a hole of {x.sheet}", "text": why})
+                no.append(dict(_lost_row(x.trade, T, f, why), tag=x.tag, service=x.name, sheet=x.sheet, at_pt=[round(v, 2) for v in g["at"]]))
                 made.append((g, None))
         rows = [r for _g, r in made if r]
         rows = NO.keep(rows, answers, f, ppi, "D-")
@@ -694,7 +695,7 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
             "counts": {"placed": len(rows), "ducts": sum(1 for r in rows if r["kind"] == "duct"), "risers": sum(1 for r in rows if r["kind"] != "duct"), "sized": sum(1 for r in rows if r["hole"]["text"]),
                        "no_size": sum(1 for r in rows if not r["size"].get("text")), "no_hole": sum(1 for r in rows if r["size"].get("text") and not r["hole"]["text"]),
                        "not_placed": sum(n["count"] for n in no if not n["settled"]), "settled": sum(1 for n in no if n["settled"])}}
-    return E.decided(dict(doc, ducts=rows, duct_info=info, questions=list(doc["questions"]) + ask, not_read=[*(w for w in broke if w not in doc["not_read"]), *_not_read(doc, f, T, rows, info)], **({"failed": broke} if broke else {})))
+    return E.decided(dict(doc, ducts=rows, duct_info=info, questions=list(doc["questions"]) + ask, not_read=[*(w["text"] for w in broke if w["text"] not in doc["not_read"]), *_not_read(doc, f, T, rows, info)], **({"broke": broke} if broke else {})))
 
 
 def _lost_row(trade: str, T: _Trades, f: str, why: str) -> dict:

@@ -46,6 +46,7 @@ from lib import plan_sleeve_numbers as NO
 from lib import plan_sleeve_outlets as O
 from lib import plan_sleeve_rows as R
 from lib import plan_sleeve_rule_words as W
+from lib import plan_sleeve_lacks as LA
 from lib import plan_sleeve_said as SD
 from lib import plan_sleeve_size_asks as SA
 from lib import plan_sleeve_sizes as Z
@@ -2078,11 +2079,22 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
 
 def _made(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_sizes: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
     """The document of one floor. A floor whose drawing the app cannot make says so by name, and the other floors keep theirs."""
+    from lib import plan_sleeve_ducts as DU
     try:
-        return (_floor if floor in S.sheets else _no_plan)(S, floor, rule, grids, answers, page_sizes, proofs, others, base)
+        doc = (_floor if floor in S.sheets else _no_plan)(S, floor, rule, grids, answers, page_sizes, proofs, others, base)
     except Exception as e:
         logger.exception("the sleeve drawing of %s could not be made", floor)
-        return _failed(S, floor, rule, grids, page_sizes, proofs, others, base, e)
+        doc = _failed(S, floor, rule, grids, page_sizes, proofs, others, base, e)
+    return dict(doc, plumbing_plans=_plans(S, floor), plumbing_maybe=DU.plumbing_maybe(S, floor))
+
+
+def _plans(S: _Set, floor: str) -> List[Dict[str, Any]]:
+    """The plumbing plans of a floor: what each is titled, why it was not used, and how many pipes of each service it draws (lib.plan_sleeve_lacks)."""
+    out = []
+    for pid, s in S.sheets.get(floor, {}).items():
+        on = [m for m in S.marks.get(floor, ()) if m.sheet == s["sheet"]]
+        out.append({"sheet": s["sheet"], "title": S.titles.get(pid) or "", "why": s["why_not"], "groups": LA.groups([v for m in on for v in (m.group or (m.service,))]), "unnamed": any(not m.service and not m.group for m in on)})
+    return out
 
 
 def failed_words(what: str, floor: str, e: Exception) -> str:
@@ -2105,7 +2117,7 @@ def _failed(S: _Set, floor: str, rule: dict, grids: dict, page_sizes: dict, proo
     empty = dict(_nothing(S, floor, others), **parts)
     doc = {"contract_version": CONTRACT_VERSION, "record_type": "sleeve_floor", **base, "draft_label": DRAFT,
            "floor": {"key": floor, "label": N.said(floor), "slab": _slab(floor), "on_grade": floor == S.storeys[0], "typical_of": None}, "frame": view, "sheets_used": _sheets_used(S, floor, view["ppi"], proofs),
-           "hole_rule": rule, "comparison": None, **dict(empty, not_read=[why, *empty["not_read"]]), "status": "refused", "reason": why, "no_plan": True, "failed": [why]}
+           "hole_rule": rule, "comparison": None, **dict(empty, not_read=[why, *empty["not_read"]]), "status": "refused", "reason": why, "no_plan": True, "broke": [{"trade": LA.PLUMBING, "text": why}]}
     book = L.Ends(S.book, S.book.of[floor])
     book.give(book.due, L.NAMED, why)
     return _counted(dict(doc, ledger=book.closed()), no)

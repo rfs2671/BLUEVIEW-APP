@@ -168,6 +168,8 @@ AS_IS = tuple(map(_shape, (
     "<s> show none that passes the slab over this floor",
     "<s> shows none that passes the slab over this floor",
     "no <w> plan of the floor over it was found in this set",
+    "no <w> plan of this floor was found in this set",
+    "<s>, the <w> plan of this floor, could not be used",
     "<s>, the <w> plan of the floor over it, could not be used",
     # (lib.plan_sleeve_ducts.maybe_said)
     "<s> has a plan of the floor over it, and was not used for it: the app read that sheet for <w> only",
