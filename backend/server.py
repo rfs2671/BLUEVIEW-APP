@@ -100042,7 +100042,7 @@ async def _sleeve_look(pid: str, pages: List[dict], page: int, wide: int) -> dic
 
 @api_router.get("/projects/{project_id}/sleeve-drawings/{floor}/picture",
                 dependencies=[Depends(require_approved), Depends(require_project_access), Depends(get_current_user_header_only)])
-async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1, le=200),
+async def get_sleeve_picture(project_id: str, floor: str, view: str = Query("plan", pattern="^(plan|sheet|ends|yes_no|drops|riser|beside|decide)$"), page: int = Query(1, ge=1),
                              large: bool = False, set: Optional[str] = None, current_user=Depends(get_project_admin_user), line: str = ""):
     """A picture of the floor's sheet: its plan (`plan`), a whole sheet (`sheet`, with `page`), or the drawing itself round the places one question
     (`line`: its id) asks about (`ends`, `yes_no`, `drops`: one of its `page`s, as the floor's list names them), the piece of the riser diagram one asks about (`riser`), the piece round one `line` of what the engineer must decide (`decide`), or the draft over the job's own sleeve sheet (`beside`: on this screen only, never in a file). base64 in JSON like the clash list's pictures."""

@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_sleeve_sizes as Z
 from lib.plan_sleeve_tails import FIXTURES
@@ -242,14 +242,14 @@ class Diagrams:
     def shows(self, tags: Sequence[str], service: str, floor: str, have: Optional[set] = None) -> Dict[str, Any]:
         """{"state", "sheets", "why", "short", "riser"} of a pipe at a floor's line, one of DIAGRAM. `why`: what of the diagram is missing or what it shows, in words; `short`: the same in a
         few. `riser`: a diagram draws this very riser. `have`: the numbers the floor's plans have. What a diagram says against the pipe's end goes before what another says for
-        it; an end that is shown goes before a sheet that could not be read, unless it is the lowest line of its diagram: the pipe may go on on the other sheet.
-        "against": something on a diagram speaks against the end, whatever else could not be read: nobody is asked in common about such a pipe (`may_ask`)."""
+        it; an end that is shown goes before a sheet that could not be read, unless it is the lowest line of its diagram: the pipe may go on on the other sheet. What speaks
+        against the pipe's end is not told by the state, which stops at what could not be read: `against` goes through all of it."""
         if not self.kept:
-            return {"against": False, "state": "not_kept", "sheets": [], "why": "the riser diagrams were not kept with this reading", "short": "The riser diagrams were not read", "riser": False}
+            return {"state": "not_kept", "sheets": [], "why": "the riser diagrams were not kept with this reading", "short": "The riser diagrams were not read", "riser": False}
         from lib import plan_riser_sizes as RS
         tags, lone = [str(t) for t in tags], defaultdict(list)
         mine_, note = _nums(tags), lambda state, sheet, why="", riser=False, short="", low=False: lone[state].append((sheet, why, riser, short or f"{sheet} could not be read at this riser", low))      # noqa: E731
-        here, seen, signs = f"the {_said(floor)}", set(), set()
+        here, seen = f"the {_said(floor)}", set()
         for sheet, r, ds in self.sheets:
             may = RS.draws(r.get("title")) if r.get("title") else ()
             if not ds:
@@ -274,14 +274,12 @@ class Diagrams:
                     elif floor not in (q.get("lines") or {}):
                         lower = [f for f in {*(q.get("passes") or ()), *(e["floor"] for e in q.get("stops") or ())} if self.rank(f) < self.rank(floor)]
                         if lower:
-                            signs.add("lower")                 # it is drawn on a floor under this one: it goes on down, though this floor's line could not be read
                             note("partly", sheet, f"has no line of {here} that could be read, and draws this pipe on the {_said(max(lower, key=self.rank))}", True, f"{sheet} draws it on a lower floor")
                         else:
                             note("elsewhere", sheet, f"has no line of {here} that could be read", True, f"{sheet} has no line of this floor")
                     elif not ends:
                         note(*(("goes_on", sheet) if floor in (q.get("passes") or ()) else ("partly", sheet, f"shows this riser, and not where its {service} ends", True, f"{sheet} does not show its end")))
                     elif q.get("goes_on"):
-                        signs.add("other number")
                         note("partly", sheet, f"takes this pipe on under {_and(q['goes_on'])}", True, f"{sheet} takes it on under {_and(q['goes_on'])}")
                     elif pipes != {1}:
                         note("partly", sheet, f"draws {max(pipes)} pipes of this riser side by side there, and which is the {service} could not be told" if None not in pipes else
@@ -289,8 +287,6 @@ class Diagrams:
                     else:
                         note("ends", sheet, "ends it on this floor", True, low=not any(self.rank(f) < self.rank(floor) for f in lines))
                 for q in qs if not mine else [q for q in qs if not q.get("service")]:
-                    if floor in (q.get("passes") or ()) and (not q.get("service") or q["service"] in _same_kind(service)):
-                        signs.add("may be it")                 # a pipe of this riser goes through the floor, and it may be this one
                     if q.get("service"):
                         note("partly", sheet, f"shows this riser, and which of its pipes is the {service} could not be told", True)
                     elif not on:
@@ -318,7 +314,7 @@ class Diagrams:
         bare_ = self.passing_without_a_number(service, floor)
         told = [f"riser diagram {_and(sorted(more_))} takes the {service} of {_and(names_[:8])}{' and more' if len(names_) > 8 else ''} through this floor, and no plan of the floor has {'those numbers' if len(names_) > 1 else 'that number'}"
                 for names_ in [sorted({t for v in more_.values() for t in v}, key=_key)] if names_] + ([f"riser diagram {_and(bare_)} takes a {service} pipe without a number through this floor"] if bare_ else [])
-        out = lambda state, got: {"against": bool(signs or told or state in ("one", "goes_on")), "state": state, "sheets": sorted({x[0] for x in got}), "riser": any(x[2] for x in got), "short": got[0][3], "why": "; ".join([say(got), *(told if state in ("partly", "elsewhere", "unread", "not_on_it") else [])])}                          # noqa: E731
+        out = lambda state, got: {"state": state, "sheets": sorted({x[0] for x in got}), "riser": any(x[2] for x in got), "short": got[0][3], "why": "; ".join([say(got), *(told if state in ("partly", "elsewhere", "unread", "not_on_it") else [])])}                          # noqa: E731
         for state in ("one", "goes_on", "partly", "ends", "elsewhere", "unread", "not_on_it"):
             got = lone.get(state)
             if not got:
@@ -338,7 +334,69 @@ class Diagrams:
                                 why=(say(got) + ", but " if state == "ends" else say(got) + ", and ") + f"riser diagram {_and(sorted(lost_))} takes the {service} of {_and(names[:8])}{' and more' if len(names) > 8 else ''} through this floor, and "
                                 f"no plan of the floor has {'those numbers' if many else 'that number'}: one of the numbers may be wrong")
             return out("partly" if state == "elsewhere" else state, got)
-        return {"against": False, "state": "absent", "sheets": [], "why": "no riser diagram was found for it", "short": "No riser diagram was found for it", "riser": False}
+        return {"state": "absent", "sheets": [], "why": "no riser diagram was found for it", "short": "No riser diagram was found for it", "riser": False}
+
+    def against(self, tags: Sequence[str], service: str, floor: str, have: Optional[set] = None) -> List[Dict[str, Any]]:
+        """Everything on any diagram that speaks against a pipe's end at this floor, whatever else of the diagrams could not be read (`against`)."""
+        nums, at, out = _nums(tags), self.rank(floor), []
+        through, past = defaultdict(set), defaultdict(set)     # the risers whose number no plan of the floor has: {riser: [sheet]}, by whether this floor's line shows it
+        name = lambda f: f"the {_said(f)}"                                                                           # noqa: E731
+
+        def add(sheet, says, short, weight=2, known=()):
+            out.append({"why": f"riser diagram {sheet} {says}", "known": (says, *known), "short": f"{sheet} {short}", "weight": weight})
+        for sheet, _r, ds in self.sheets:
+            for d in ds:
+                named, rs = list(d.get("services") or ()), d.get("risers") or ()
+                own = any(number(q.get("tag")) in nums and q.get("service") == service for q in rs)
+                for q in rs:
+                    sv, passes, stops = q.get("service"), list(q.get("passes") or ()), list(q.get("stops") or ())
+                    drawn, sizes = {*passes, *(e["floor"] for e in stops)}, [*((z, True) for z in q.get("sizes") or ()), *((z, False) for z in q.get("doubt") or ())]
+                    if sv is None and named and service not in named:
+                        continue
+                    if number(q.get("tag")) not in nums:
+                        if have is not None and sv in (None, service) and number(q.get("tag")) not in have:
+                            floors = drawn | {f for z, sure in sizes if sure for f in (z.get("from"), z.get("to")) if f}
+                            if floor in passes:
+                                through[str(q["tag"])].add(sheet)
+                            elif _past(floors, floor, self.rank):
+                                past[str(q["tag"])].add(sheet)
+                        continue
+                    if sv != service and (own and sv is not None or sv not in {None, *_same_kind(service)}):
+                        continue
+                    ends = [e for e in stops if e["floor"] == floor]
+                    lower = [f for f in drawn if self.rank(f) < at]
+                    if floor in passes:
+                        add(sheet, "takes a pipe of this number through this floor", "takes it through this floor", known=(f"riser diagram {sheet} draws two pipes side by side at this riser",))
+                    if any(e["how"] == "one" for e in ends):
+                        add(sheet, "draws two pipes side by side at this riser", "ends one pipe here, not both")
+                    elif len(ends) > 1 or any((e.get("pipes") or 1) > 1 for e in ends):
+                        add(sheet, f"draws {max([len(ends), *(e.get('pipes') or 1 for e in ends)])} pipes of this riser side by side there", "draws more pipes there")
+                    if sv == service and not ends and floor not in passes and floor in (q.get("lines") or {}):
+                        add(sheet, f"shows this riser, and not where its {service} ends", "does not show its end")
+                    if lower:
+                        add(sheet, f"draws {'this pipe' if sv == service else 'a pipe of this riser'} on {name(max(lower, key=self.rank))}", "draws it on a lower floor")
+                    under = [(z, sure) for z, sure in sizes if (z.get("from") is None or self.rank(z["from"]) < at) and z.get("to") and self.rank(z["to"]) <= at]
+                    for z, sure in sorted(under, key=lambda x: not x[1])[:1]:
+                        add(sheet, f"prints {z.get('text') or 'a size'} at this riser " + (f"between {name(z['from'])} and {name(z['to'])}" if z.get("from") else f"under {name(z['to'])}"),
+                            "prints its size under this floor", 2 if sure else 1)
+                    if q.get("goes_on"):
+                        add(sheet, f"takes this pipe on under {_and(q['goes_on'])}", f"takes it on under {_and(q['goes_on'])}")
+                for q in d.get("loose") or ():
+                    passes = q.get("passes") or ()
+                    if q.get("service") in (None, service) and (floor in passes or _past(passes, floor, self.rank)):
+                        add(sheet, f"takes a {service} pipe without a number {'through' if floor in passes else 'past'} this floor", "has a pipe without a number", 0)
+        for got, how in ((through, "through"), (past, "past")):
+            if got:
+                names, sheets = sorted(got, key=_key), sorted({x for v in got.values() for x in v})
+                add(_and(sheets), f"takes the {service} of {_and(names[:8])}{' and more' if len(names) > 8 else ''} {how} this floor, and no plan of the floor has {'those numbers' if len(names) > 1 else 'that number'}",
+                    f"also has {names[0]}, not on this plan" if len(names) == 1 else "has other riser numbers than this plan")
+        return out
+
+
+def _past(floors: Iterable[str], floor: str, rank) -> bool:
+    """Whether a pipe drawn on these floors goes by this one, whose own line does not show it: it is drawn over it and under it."""
+    at = [rank(f) for f in floors]
+    return bool(at) and min(at) < rank(floor) < max(at)
 
 
 # ── what the plans show of a place ─────────────────────────────────────────
@@ -391,11 +449,9 @@ def _may_be(service: str, sv: Optional[str], group: Optional[Sequence[str]]) -> 
 
 def numbers_on(S, floor: str, tag_of) -> set:
     """Every riser number the plans of a floor print, at a pipe or beside one that was not found."""
-    from lib.plan_sleeve_places import _names
     out = {n for m in S.marks.get(floor, ()) for n in _nums(tag_of(m))}
     for m in S.marks.get(floor, ()):                              # a tag of several numbers has each of them
-        letter, ns = _names(getattr(m, "list_tag", None) or "")
-        out |= {number(f"{letter}-{n}") for n in ns} | _nums(re.findall(r"[A-Z]+-?\d+[A-Z]?", str(getattr(m, "list_tag", None) or "").upper()))
+        out |= _listed(m)
     return out | _nums(x["row"].get("tag_id") for x in S.loose.get(floor, ()))
 
 
@@ -517,8 +573,8 @@ def _below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_i
         return _no_plan_below(S, floor)
     names, nums = _and(sorted({str(sh["sheet"]) for sh in sheets.values()})), _nums(tags)
 
-    def got(state, why, short="", sheet=None, up=None, there=False):
-        return {"against": there or state in ("up", "riser"), "state": state, "sheets": [sheet or names], "why": f"{_low_plan(low, sheet or names)} {why}", "short": f"{sheet or names} below {short}" if short else "", "up": up}
+    def got(state, why, short="", sheet=None, up=None):
+        return {"state": state, "sheets": [sheet or names], "why": f"{_low_plan(low, sheet or names)} {why}", "short": f"{sheet or names} below {short}" if short else "", "up": up}
     up = _up_below(S, low, mates, tags, service, reach_in, tag_of)
     if up:
         up = dict(up, plan=_low_plan(low, up["sheet"]))
@@ -536,7 +592,7 @@ def _below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_i
             return got("unread", *lost, str(sh["sheet"]))
         if pid not in S.looked.get(low, ()):
             return got("unread", "was not searched for pipes without a tag", "was not read whole", str(sh["sheet"]))
-    marks, there, more = S.marks.get(low, ()), None, False
+    marks, there = S.marks.get(low, ()), None
     for q in marks:
         if not _may_be(service, q.service, q.group):
             continue
@@ -544,9 +600,8 @@ def _below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_i
         if not same and close is None:
             return got("unread", *lost, q.sheet)
         if (same or close) and not q.service and not q.group:
-            return got("unknown", "draws a pipe there that could not be named", "has an unnamed pipe", q.sheet, there=True)
+            return got("unknown", "draws a pipe there that could not be named", "has an unnamed pipe", q.sheet)
         if same or close:
-            more = more or not _drop_too(q.rows, service)
             there = there or got("there", f"draws a pipe there that may be this one ({'/'.join(tag_of(q)) or q.service}), and does not say that it goes up", "draws a pipe there", q.sheet)
     for x in S.loose.get(low, ()):
         r = x["row"]
@@ -554,15 +609,15 @@ def _below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_i
                 and not (x.get("at_arch") and _near(S, mates, _arch_page(r), x["at_arch"], reach_in) is False):
             if x.get("at_arch") and _near(S, mates, _arch_page(r), x["at_arch"], reach_in) is None:
                 return got("unread", *lost, str(r.get("plumbing_sheet")))
-            return got("unknown", "draws a mark that could not be read" + (" there" if x.get("at_arch") else ", and where it stands is not known"), "has an unread mark", str(r.get("plumbing_sheet")), there=bool(x.get("at_arch")))
+            return got("unknown", "draws a mark that could not be read" + (" there" if x.get("at_arch") else ", and where it stands is not known"), "has an unread mark", str(r.get("plumbing_sheet")))
     for sheet, page, at in _others(S, low):
         close = _near(S, mates, page, at, reach_in) if at else True
         if close is None:
             return got("unread", *lost, sheet)
         if close:
-            return got("unknown", "draws a round mark " + ("there that could not be told" if at else "that could not be told, and where it stands is not known"), "has an unknown mark", sheet, there=bool(at))
+            return got("unknown", "draws a round mark " + ("there that could not be told" if at else "that could not be told, and where it stands is not known"), "has an unknown mark", sheet)
     if there:
-        return dict(there, against=more)                        # a drop of its own under this one speaks for neither
+        return there
     used = {str(sh["sheet"]) for sh in sheets.values()}
     named = [u for u in [*_maybe_plans(S, low), *(getattr(S, "titled", None) or {}).get(low, ())] if low in _floors_named(u) and str(u.get("sheet")) not in used]          # a second plan of that floor is in the set: what it draws there was not seen
     silent = low == BELOW_SLAB or not any(m.service in SUPPLY[:3] or set(m.group or ()) & set(SUPPLY[:3]) for m in marks)
@@ -574,6 +629,61 @@ def _below(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_i
     if silent:
         return got("silent", "draws no water pipes", "draws no water pipes")
     return got("clean", "was read whole and draws no riser mark for it there", "draws nothing there")
+
+
+def _plans_against(S, floor: str, mates: Sequence[Any], tags: set, service: str, reach_in: float, tag_of) -> List[Dict[str, Any]]:
+    """Everything on the plan of any lower floor that speaks against a pipe's end at this floor (`against`): a riser of its number, whatever its note says but a drop of its own, and on
+    the floor right below what stands at the place. Also of a plan that was read in part, could not be laid under this one or was not searched for pipes without a tag."""
+    rank, nums, out, next_ = S.rank, _nums(tags), [], S.below(floor)
+    lows = sorted((f for f in {*S.marks, *S.loose} if rank(f) < rank(floor)), key=rank, reverse=True)
+    parts = lambda t: _nums([t]) | _nums(re.findall(r"[A-Z]+-?\d+[A-Z]?", str(t).upper()))                              # noqa: E731
+
+    def add(low, sheet, says, short, weight=1, known=()):
+        plan = _low_plan(low, sheet)
+        out.append({"why": f"{plan} {says}", "known": (f"{plan} {says}", *(f"{plan} {k}" for k in known)), "short": f"{sheet} below {short}", "weight": weight})
+
+    def riser(low, sheet, rows, tag, own):
+        """`own`: it carries this riser's number; else it stands at the place."""
+        up = next((t for r in rows or () for t in [_up(r, service)] if t), None)
+        note = up or next((" / ".join(note_of(r)[:4]) for r in rows or () if note_of(r)), None)
+        who = "this riser" if own else f"riser {tag} at this place" if tag else "a pipe without a number at this place"
+        add(low, sheet, f"{'sends' if up else 'draws'} {who}{' up' if up else ''}" + (f' ("{note}")' if note else ""), "sends it up" if up else "draws this riser too" if own else "draws a pipe there",
+            2 if up and low == lows[0] else 1, (f"draws a pipe there that may be this one ({tag or service})", f"sends riser {tag} up ", *(["draws a pipe there that could not be named"] if not tag else [])))
+    for low in lows:
+        for q in S.marks.get(low, ()):
+            if not _may_be(service, q.service, q.group) or q.rows and _drop_too(q.rows, service):
+                continue
+            own = bool(nums & (_nums(tag_of(q)) | _listed(q)))
+            if own or low == next_ and _near(S, mates, q.page, q.at, reach_in):
+                riser(low, q.sheet, q.rows, next(iter(tag_of(q)), None), own)
+        for x in S.loose.get(low, ()):
+            r = x["row"]
+            if not _may_be(service, x.get("service") or r.get("tag_system"), r.get("group_systems")) or r.get("record_type") == "stack" and _drop_too([r], service):
+                continue
+            if r.get("tag_id") and nums & parts(r["tag_id"]):
+                riser(low, str(r.get("plumbing_sheet")), [r], str(r["tag_id"]), True)
+            elif low == next_ and x.get("at_arch") and _near(S, mates, _arch_page(r), x["at_arch"], reach_in):
+                add(low, str(r.get("plumbing_sheet")), "draws a mark that could not be read there", "has an unread mark")
+        for sheet, page, at in _others(S, low) if low == next_ else ():
+            if at and _near(S, mates, page, at, reach_in):
+                add(low, sheet, "draws a round mark there that could not be told", "has an unknown mark")
+    return out
+
+
+def _listed(m: Any) -> set:
+    """The numbers of a tag that names several risers."""
+    from lib.plan_sleeve_places import _names
+    letter, ns = _names(getattr(m, "list_tag", None) or "")
+    return {number(f"{letter}-{n}") for n in ns} | _nums(re.findall(r"[A-Z]+-?\d+[A-Z]?", str(getattr(m, "list_tag", None) or "").upper()))
+
+
+def against(S, D: "Diagrams", floor: str, mates: Sequence[Any], tags: set, service: str, reach_in: float, tag_of, have: Optional[set] = None) -> List[Dict[str, Any]]:
+    """EVERY SIGN THAT A DROP DOES NOT END ON ITS FLOOR, from everything that was read, on the riser diagrams and on the plans of the floors under it. What could not be read takes no part
+    in it: it can hide no sign. [{"why": the sentence, "known": the words by which it is known where it was said already, "short": the same in a few,
+    "weight"}]. With one of them nobody is asked in common, and the hole stays with the sign named; only with none may something unread lead to the common question. "weight": 2 holds against
+    an end that a riser diagram draws too, 1 against a floor below that was read whole and draws nothing there, 0 against neither: a pipe without a number, that may be anybody's."""
+    got = {s["why"]: s for s in [*D.against(sorted(tags), service, floor, have), *_plans_against(S, floor, mates, tags, service, reach_in, tag_of)]}
+    return list(got.values())
 
 
 def _floors_named(u: dict) -> set:
@@ -595,10 +705,11 @@ DIAGRAM = ("absent", "not_kept", "unread", "partly", "one", "ends", "stranger", 
 BELOW = ("absent", "unread", "unknown", "there", "riser", "silent", "clean", "up")
 
 
-def proofs(service: str, note: Dict[str, Any], place: Dict[str, Any], diagram: Dict[str, Any], below: Dict[str, Any]) -> Dict[str, Any]:
+def proofs(service: str, note: Dict[str, Any], place: Dict[str, Any], diagram: Dict[str, Any], below: Dict[str, Any], signs: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """{"state", "proofs": [{"by", "sheets", "why"}], "missing": [words], "short"}: THE ONLY WAY A HOLE GOES WITHOUT A PERSON. Each of the four is {"state", "sheets", "why", "short"} (NOTE, PLACE,
     DIAGRAM, BELOW). `state` is "ends" or "called" when `proofs` is whole and nothing is missing; "through" when a drawing takes the pipe on; else "open": the hole is kept, `missing` is what
-    to say in the list, and `short` the first of it in a few words."""
+    to say in the list, and `short` the first of it in a few words. `signs` (`against`): with any of them the hole stays, and it is named; against a proof only those count that
+    weigh as much."""
     twice = place["state"] == "twice"                                               # what is said of its number may be said of the other place: only what stands here is said of it
     if below["state"] == "up" and (not twice or (below.get("up") or {}).get("here")) or diagram["state"] == "goes_on" and not twice:
         return {"state": "through", "proofs": [], "missing": [], "short": ""}
@@ -622,20 +733,23 @@ def proofs(service: str, note: Dict[str, Any], place: Dict[str, Any], diagram: D
         more = [diagram] + [below] * (below["state"] != "riser")
         if diagram["state"] == "absent" and below.get("short"):                     # that there is no diagram is the less of the two
             more[0] = dict(diagram, short=below["short"])
-    lack += more
-    if lack:
-        return {"state": "open", "proofs": [], "missing": [x["why"] for x in lack], "short": next((x["short"] for x in lack if x.get("short")), "")}
+    first, lack = list(lack), lack + more
+    signs = [s for s in signs if s["weight"] >= {"diagram": 2, "below": 1}.get(have[-1]["by"], 0)]
+    if lack or signs:
+        said = "; ".join(x["why"] for x in lack)
+        new = [s for s in signs if not any(k in said for k in s["known"])]                       # what could not be read is said first, and then each sign once
+        return {"state": "open", "proofs": [], "missing": [x["why"] for x in lack] + [s["why"] for s in new], "short": next((x["short"] for x in [*first, *new, *more] if x.get("short")), "")}
     return {"state": state, "proofs": have, "missing": [], "short": ""}
 
 
-def may_ask(note: Dict[str, Any], place: Dict[str, Any], diagram: Dict[str, Any], below: Dict[str, Any], state: str) -> bool:
+def may_ask(note: Dict[str, Any], place: Dict[str, Any], diagram: Dict[str, Any], below: Dict[str, Any], state: str, signs: Sequence[Dict[str, Any]] = ()) -> bool:
     """Whether a drop belongs in the question that is asked of all of them at once: ONLY one of which nothing is known but that a sheet is missing or could not be read. Its note is read from
     the drawing's own letters and is a plain drop, and the word reader, where it read the note, reads a drop as well; nothing else stands at its place, and no pipe of its service without
-    a number beside it; its riser diagram is absent, unread or read in part, and the floor below draws nothing there but a drop of its own; and NOTHING on any of these sheets speaks against its end. Every other one
-    keeps its hole, to be confirmed, with what the sheets show."""
-    return (state in ("open", "called") and note["state"] == "plain" and note.get("alike", True) and place["state"] == "alone" and not place.get("bare")
-            and diagram["state"] in ("absent", "not_kept", "unread", "partly", "not_on_it") and not diagram.get("against")
-            and below["state"] in ("absent", "unread", "unknown", "there", "silent", "clean") and not below.get("against"))
+    a number beside it; its riser diagram is absent, unread or read in part; and NOTHING that was read on any riser diagram or any lower floor's plan speaks against its end (`signs`, of
+    `against`). Every other one keeps its hole, to be confirmed, with what the sheets show."""
+    return (not signs and state in ("open", "called") and note["state"] == "plain" and note.get("alike", True) and place["state"] == "alone" and not place.get("bare")
+            and diagram["state"] in ("absent", "not_kept", "unread", "partly", "not_on_it")
+            and below["state"] in ("absent", "unread", "unknown", "there", "silent", "clean"))
 
 
 def said_of(line: str, sheet: str, got: Dict[str, Any]) -> Optional[str]:
@@ -688,14 +802,15 @@ def settle(S, readings: Optional[Sequence[dict]] = None, tag_of=None, reach_in: 
             for line, sv in drops_of(r):
                 note, place = _note(r, line), _place(S, floor, mates, tags, sv, tag_of, r)
                 dia, low = D.shows(sorted(tags), sv, floor, have[floor]), _below(S, floor, mates, tags, sv, reach_in, tag_of)
-                got = proofs(sv, note, place, dia, low)
-                asks = may_ask(note, place, dia, low, got["state"])
+                signs = against(S, D, floor, mates, tags, sv, reach_in, tag_of, have[floor])
+                got = proofs(sv, note, place, dia, low, signs)
+                asks = may_ask(note, place, dia, low, got["state"], signs)
                 got = told.settled(got, [(m.page, m.at) for m in mates if m.at], floor, sv) if told else got
                 x = {"floor": floor, "sheet": r.get("plumbing_sheet"), "page": str(r.get("plumbing_page_id")), "note_at": list(r.get("tag_at") or ()), "tags": sorted(tags), "service": sv, "line": line,
                      "plain": note["state"] == "plain", "shown": {"plan": low["up"], "diagrams": dia["sheets"] if dia["state"] == "goes_on" else []},
                      "looked": {"note": note["state"], "place": place["state"], "diagram": dia["state"], "below": low["state"]},
                      "riser": low.get("riser"),
-                     "ask": asks,
+                     "ask": asks, "signs": [s["why"] for s in signs], "now": signs[0]["short"] if signs else got["short"] or None,
                      "no_numbers": D.without_numbers(sv, floor), "at": [list(m.at) for m in mates if m.at], **got, "said": said_of(line, r.get("plumbing_sheet"), got),
                      "short": short_of(sv, got) if got["state"] == "open" else None}
                 out.append(x)
@@ -910,6 +1025,29 @@ def spot(floor: str, service: Optional[str], at: Sequence[float], tag: Optional[
     return {"id": hashlib.sha1(f"{floor}|{service}|{tag}|{round(at[0])}|{round(at[1])}".encode()).hexdigest()[:10], "floor": str(floor), "service": service, "at_pt": at, "tag": tag, "line": line, "sheet": sheet, **({"note": note} if note else {})}
 
 
+def set_aside(S, answers: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """{id of an answer: [what of it no longer counts, and what the drawings show now]}. A person's word about a drop never goes against the sheets: where a later reading shows more than
+    the one the answer was given on, that is said with the answer, and not only done."""
+    from lib import plan_sleeve_said as SD
+    out: Dict[str, List[str]] = {}
+    for qid, rec in ((answers or {}).get(SD.KEY) or {}).items():
+        by: Dict[str, List[str]] = defaultdict(list)
+        for floor, sv, at, said in rec["places"] if qid.split(":")[0] == QUESTION else ():
+            here = lambda p, page: math.dist(p, at) <= SD.SAME_IN * (S.scales.get(str(page)) or 1.0)                  # noqa: E731
+            marks = [m for m in S.marks.get(floor, ()) if m.at and here(m.at, m.page)]
+            pages = {str(m.page) for m in marks}
+            x = next((x for x in S.drops if x["floor"] == floor and x["service"] == sv and any(here(p, page) for p in x["at"] for page in pages)), None)
+            if said not in ("ends", "through") or x is not None and (x["ask"] or x["state"] in NO_HOLE and said == "ends" or x["state"] == "through" and said == "through"):
+                continue
+            tag = next((t for t in (x or {}).get("tags") or [t for m in marks if m.service == sv for t in m.tags or ()]), None)
+            note = next((" / ".join(n) for m in marks if m.service == sv for r in m.rows or () for n in [note_of(r)[:4]] if n), None)
+            why = (x["proofs"][-1]["why"] if x["state"] in NO_HOLE else x["now"] or "the drawings now show more there") if x else f'the plan now says "{note}" there' if note else "no pipe marked DROP stands there now"
+            by[why].append(f"{tag or sv or 'the pipe'} on the {_said(floor)}")
+        if by:
+            out[qid] = [f"No longer counts for {_and(list(dict.fromkeys(v)))}: {why}." for why, v in by.items()]
+    return out
+
+
 def where_words(floors: Sequence[str]) -> str:
     """on the 2nd floor | on floors 2 to 4 | on the 2nd floor, the 4th floor and the roof"""
     fs = list(floors)
@@ -930,4 +1068,4 @@ def question(qid: str, spots: Sequence[Dict[str, Any]], floors: Sequence[str], a
             "choices": choices, "places": [{k: s[k] for k in ("id", "floor", "service", "at_pt")} for s in spots], "at_pt": None, "answer": None}
 
 
-__all__ = ["settle", "stamp", "sheets_of", "Diagrams", "ended", "ended_words", "for_the_engineer", "apart", "lines_of", "plain", "note_of", "proofs", "said_of", "read_by_picture", "NOTE", "PLACE", "DIAGRAM", "BELOW", "floors_of", "mislabeled", "two_numbers", "SUPPLY", "NO_HOLE", "QUESTION", "question", "spot", "number", "with_unopened", "short_of"]
+__all__ = ["settle", "stamp", "sheets_of", "Diagrams", "ended", "ended_words", "for_the_engineer", "apart", "lines_of", "plain", "note_of", "proofs", "against", "set_aside", "said_of", "read_by_picture", "NOTE", "PLACE", "DIAGRAM", "BELOW", "floors_of", "mislabeled", "two_numbers", "SUPPLY", "NO_HOLE", "QUESTION", "question", "spot", "number", "with_unopened", "short_of"]

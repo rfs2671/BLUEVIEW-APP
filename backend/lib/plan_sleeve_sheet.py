@@ -377,15 +377,17 @@ class _Plan:
             return None, None, None
         name = f"The architect's plan{' ' + str(fr['a_sheet']) if fr.get('a_sheet') else ''}"
         copy = f"The rooms under the holes are the architect's plan as {self.background['rooms']} draws it, shown for orientation only, not to scale off." if self.rooms else None
-        if not (any(s["lineup"].get("usable") for s in d["sheets_used"] if s["role"] == "plumbing") or any(s.get("used") for s in (d.get("duct_info") or {}).get("sheets") or ())
-                or d.get("added")):                      # a hole a person placed was placed on this very plan
+        lined = any(s["lineup"].get("usable") for s in d["sheets_used"] if s["role"] == "plumbing") or any(s.get("used") for s in (d.get("duct_info") or {}).get("sheets") or ())
+        if not (lined or d.get("added")):                # a hole a person placed was placed on this very plan
             return None, None, f"{name} is not shown under the holes: no sheet that draws them is lined up with it."
         data = under.get(str(fr.get("a_page_id")))
         if not data:
             return None, None, copy or f"{name} is not shown under the holes: it was not kept with this reading. Read the drawings again to have it."
         pic = U.picture(data)
+        if pic and lined and not self.rooms:             # it has no lines for the sheet to be lined up with
+            return None, None, f"{name} is not shown under the holes: it is a scan, and no sheet that draws them has a copy of it, so where the holes lie on it is not proven."
         lines = None if pic else [r * self.k for r in U.placed(data, None)]
-        if lines and self.rooms and not U.lies_true(self.rooms, lines):
+        if self.rooms and not (U.lies_true_on_picture([r / self.k for r in self.rooms], pic) if pic else U.lies_true(self.rooms, lines) if lines else True):
             of, self.rooms, self.background["rooms"] = self.background["rooms"], None, None
             return None, None, f"{name} is not shown under the holes: its lines and the copy of it on {of} do not fall on one another, so where the holes lie on it is not proven."
         return lines, pic, f"{name} is shown for orientation only, not to scale off."

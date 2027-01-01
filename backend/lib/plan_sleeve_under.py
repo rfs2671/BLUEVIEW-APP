@@ -155,6 +155,8 @@ def placed(data: bytes, reg: Optional[Dict[str, Any]], shift=(0.0, 0.0)) -> List
 _PICTURE, _DPI = b"GREY", 100
 #: two lines this near (points) are one; a sheet's grey copy of the plan is moved this far each way, and must lie worse there than where its line-up puts it
 _NEAR, _STEP, _BETTER = 2.0, 4.0, 1.1
+#: of the greys of a scan: ink, also of a thin line
+_DARK = 200
 
 
 def plan(page) -> Optional[bytes]:
@@ -232,6 +234,20 @@ def lies_true(copy: Sequence[np.ndarray], own: Sequence[np.ndarray]) -> bool:
     return bool(copy and own) and (_peaks(copy, own) or _peaks(own, copy))
 
 
+def lies_true_on_picture(copy: Sequence[np.ndarray], pic: Tuple[np.ndarray, Tuple[float, float]]) -> bool:
+    """The same of a scan of the architect's plan: more of the copy lies on what is dark in the picture than with the copy moved a little in any direction. A picture that is dark
+    everywhere, or blank under the copy, proves nothing."""
+    grey, (w, h) = pic
+    if not copy:
+        return False
+    dark = grey < _DARK
+    on = np.zeros((dark.shape[0] + 2, dark.shape[1] + 2), bool)                      # a dot of the picture round it too
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            on[dy:dy + dark.shape[0], dx:dx + dark.shape[1]] |= dark
+    return _best(on, _dots(copy, 4.0), np.array([dark.shape[1] / w, dark.shape[0] / h]))
+
+
 def _peaks(copy: Sequence[np.ndarray], own: Sequence[np.ndarray]) -> bool:
     p = np.floor(_dots(own, 1.0)).astype(np.int64)
     p -= (low := p.min(0))
@@ -240,11 +256,15 @@ def _peaks(copy: Sequence[np.ndarray], own: Sequence[np.ndarray]) -> bool:
     for dx in (0, 1, 2):
         for dy in (0, 1, 2):
             on[p[:, 1] + dy, p[:, 0] + dx] = True
-    q = _dots(copy, 4.0)
-    q = q[:: len(q) // 20000 + 1] - low + 1
+    return _best(on, _dots(copy, 4.0) - low, np.ones(2))
+
+
+def _best(on: np.ndarray, q: np.ndarray, per_pt: np.ndarray) -> bool:
+    """Whether more of the points `q` falls on the cells `on` (one cell of rim round them, `per_pt` cells to a point) where they are than moved a little."""
+    q = q[:: len(q) // 20000 + 1]
 
     def share(dx, dy):
-        x, y = (np.floor(q[:, k] + d).astype(np.int64) for k, d in ((0, dx), (1, dy)))
+        x, y = (np.floor((q[:, k] + d) * per_pt[k]).astype(np.int64) + 1 for k, d in ((0, dx), (1, dy)))
         ok = (x >= 0) & (y >= 0) & (x < on.shape[1]) & (y < on.shape[0])
         return float(on[y[ok], x[ok]].sum()) / len(q)
     d = _STEP * 0.7071
@@ -271,4 +291,4 @@ def read(plumbing_pages: Sequence[dict], framing_pages: Sequence[dict], open_pag
     return out
 
 
-__all__ = ["rooms", "frame", "plan", "picture", "inside", "lies_true", "pack", "unpack", "placed", "read"]
+__all__ = ["rooms", "frame", "plan", "picture", "inside", "lies_true", "lies_true_on_picture", "pack", "unpack", "placed", "read"]

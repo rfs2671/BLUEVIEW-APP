@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import pickle
 import time
@@ -766,6 +767,18 @@ def missing_of(doc: dict) -> Dict[str, int]:
     return {"no_size": sum(1 for s in doc["sleeves"] if not s["pipe_size"].get("inches")), "no_service": sum(1 for s in doc["sleeves"] if str(s["service"]).startswith("one of "))}
 
 
+def _still_open(a: dict, person: Optional[dict], docs: Sequence[dict]) -> int:
+    """How many of the places nobody had opened when this answer was given are still asked about: not those that somebody answered since, or a later reading settled."""
+    from lib.plan_sleeve_said import SAME_IN
+    if not a.get("not_looked_at"):
+        return 0
+    seen, left = {p.get("id") for p in a.get("places") or ()}, _left(person)
+    ppi = {d["floor"]["key"]: float(d["frame"].get("ppi") or 1.0) for d in docs}
+    now = {c["id"]: c for d in docs for q in d["questions"] if _drops(q) and q["id"] not in left for c in q["choices"]}.values()
+    return sum(any(c["floor"] == p.get("floor") and c.get("service") == p.get("service") and math.dist(c["at_pt"], p["at_pt"]) <= SAME_IN * ppi.get(c["floor"], 1.0) for c in now)
+               for p in a.get("choices") or () if p.get("id") not in seen)
+
+
 def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
     """The project's own rule, whether it is used or a person picked another: with it the screen can offer the way back."""
     own = rule if rule.get("source") == "project_note" else rule.get("project_note")
@@ -785,7 +798,8 @@ def floor_payload(doc: dict, person: Optional[dict], docs: Sequence[dict] = ()) 
                           for i, x in enumerate(q.get("choices") or (), 1)],
               "pages": LK.listed(LK.pages(q, docs, doc))}
              for q in doc["questions"] if q["id"] != "hole_rule" and q["id"] not in _left(person)]
-    said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ()), **({"open": a["not_looked_at"]} if a.get("not_looked_at") else {})}
+    said = [{"id": a["id"], "text": a.get("text"), "value": a["value"], "by": a.get("by"), "at": a.get("at"), "of": len(a.get("choices") or ()), **({"open": n} if (n := _still_open(a, person, docs or [doc])) else {}),
+             **({"aside": w} if (w := (doc.get("drops_aside") or {}).get(a["id"])) else {})}
             for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or _drops(a) or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
             "reason": doc.get("reason") if not _has_holes(doc) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),

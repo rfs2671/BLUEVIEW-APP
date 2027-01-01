@@ -10,5 +10,10 @@ export const nextToLook = (q, looked, n) => {
   return -1;
 };
 export const lookedWords = (q, looked) => `${q.plans.filter((p) => lookedPlan(p, looked)).length} of ${q.plans.length} looked at`;
-/** `looked` with one more; the oldest go first. */
-export const withLooked = (looked, key, picture, most = 200) => Object.fromEntries([...Object.entries(looked).filter(([k]) => k !== key), [key, picture]].slice(-most));
+/** `looked` with one more. The oldest of other questions go first; those of the question on the screen (`plans`) all stay, however many it has: each counts for its Yes. */
+export const withLooked = (looked, key, picture, plans = [], most = 200) => {
+  const mine = new Set([key, ...plans.map((p) => p.key)]);
+  const all = [...Object.entries(looked).filter(([k]) => k !== key), [key, picture]];
+  let over = all.length - Math.max(most, all.filter(([k]) => mine.has(k)).length);
+  return Object.fromEntries(all.filter(([k]) => mine.has(k) || (over -= 1) < 0));
+};

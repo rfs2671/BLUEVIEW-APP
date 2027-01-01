@@ -266,7 +266,7 @@ export function saveLine({ onBusy, onDone }) {
 export function answeredLine(a) {
   const v = a.value;
   const said = Array.isArray(v) && /^drops(:|$)/.test(a.id || '') ? `Not all: ${v.length}${a.of ? ` of ${a.of}` : ''} ${v.length === 1 ? 'goes' : 'go'} through${a.open ? `, ${a.open} not looked at and still open` : ''}` : Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
-  return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.`;
+  return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.${(a.aside || []).map((w) => ` ${w}`).join('')}`;
 }
 
 export function comparisonLine(c) {
