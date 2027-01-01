@@ -179,7 +179,10 @@ def _plumbing(docs: Sequence[dict], i: int, K: _Kinds) -> List[Dict[str, Any]]:
             out.append(_item(docs, i, PLUMBING, _order(gone), "not_used", plan=word(k), whole=k == "", why=why, sheet=_names([p["sheet"] for p in its])))
             have |= gone
     for k in K.shows:
-        gone = K.shows[k] - have - frozenset(s for s in SERVICES if n[s] >= 2)
+        role = isinstance(k, frozenset) and any(isinstance(K.of(p), frozenset) and K.of(p) & k for p in good)      # a plan of this floor does the same work under another title
+        others = [[p for p in q.get("plumbing_plans") or () if K.of(p) != k] for j, q in enumerate(docs) if j != i and q["floor"]["key"] in K.on[k]]
+        beside = {s: sorted(sum(p["groups"].get(s, 0) for p in ps) for ps in others)[len(others) // 2] if others else 0 for s in SERVICES}      # what the other plans draw of it where this one is there too
+        gone = K.shows[k] - have - frozenset(s for s in SERVICES if n[s] >= (1 if role else 2) and n[s] > 2 * beside[s])
         if k != "" and gone and not any(K.of(p) == k for p in plans) and _most(K.on[k], docs, i):
             out.append(_item(docs, i, PLUMBING, _order(gone), "no_plan", plan=word(k), whole=False, on=K.on[k], maybe=" ".join(t for t in d.get("plumbing_maybe") or () if of_title(t) & gone)))
             have |= gone
