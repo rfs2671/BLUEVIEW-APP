@@ -147,6 +147,7 @@ def dxf(doc: dict, meta: Optional[dict] = None, under: Optional[Dict[str, bytes]
             f.text("DRAFT-NOTE", (0.0, -14.0 * i), 8.0, t)
         return f.bytes((0.0, -14.0 * len(lines)), (600.0, 20.0))
     plan, notes = made
+    head += H.lacks(doc)
     k = plan.ppi
     (ox, oy), zero = _zero(plan)
 

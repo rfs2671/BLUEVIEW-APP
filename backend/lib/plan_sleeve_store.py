@@ -714,7 +714,12 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     if holes:
         from lib import plan_sleeve_compare as C
         for d in docs:
-            d["comparison"] = C.compare(d, holes, dates=held.get("dates"))
+            try:
+                d["comparison"] = C.compare(d, holes, dates=held.get("dates"))
+            except Exception as e:                                  # the drawing stands without it, and says that it was not compared
+                logger.exception("%s could not be held against the job's sleeve sheet", d["floor"]["key"])
+                said_ = f"This floor was NOT compared with the job's own sleeve sheet: the app failed on it ({type(e).__name__}), which is a fault of the app and not of the drawings. Compare them by hand."
+                d.update(comparison=None, notes=[*(d.get("notes") or ()), said_], failed=[*(d.get("failed") or ()), said_])
     return docs
 
 
@@ -845,7 +850,7 @@ def _one_place(doc: dict) -> List[dict]:
 
 def nothing_to_draw(doc: dict) -> bool:
     """A floor whose sheet would be empty: no sleeve, and no mark that could be shown on a plan of it. It is a line on the cover list instead."""
-    return bool(doc.get("no_plan")) or not _has_holes(doc) and not (doc["frame"].get("ppi") and any(n.get("at_pt") and (n.get("mark") or n.get("drop")) for n in doc["not_placed"]))
+    return not _has_holes(doc) and (bool(doc.get("no_plan")) or not (doc["frame"].get("ppi") and any(n.get("at_pt") and (n.get("mark") or n.get("drop")) for n in doc["not_placed"])))
 
 
 def cover(docs: Sequence[dict], meta: dict) -> bytes:

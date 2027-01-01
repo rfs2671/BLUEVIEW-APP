@@ -345,19 +345,26 @@ class _Set:
             fs = _floors_of_sheet(r, titles)
             if fs and fs != [BELOW_SLAB] and (r.get("plumbing_sheet"), fs) not in order:
                 order.append((r.get("plumbing_sheet"), fs))
-        self.mezz = self._mezz(order)
+        for no, f in sorted({(str((r.get("s_sheet") or {}).get("sheet_number")), f) for f, rs in self.members.items() for r in rs}, key=lambda x: (x[0], floor_rank(x[1]))):
+            if order and order[-1][0] == no:
+                order[-1][1].append(f)
+            else:
+                order.append((no, [f]))
+        self.mezz = self._mezz(order, [*named, *self.marks, *self.sheets, *self.members])
         self.floors = sorted({f for f in list(self.marks) + list(self.sheets) + list(self.members) if f != BELOW_SLAB}, key=self._order)
         self.missing = self._missing(named)
         self.storeys = sorted({f for f in self.floors if f in self.sheets} | set(self.missing), key=self._order)
         self._aside()
 
     @staticmethod
-    def _mezz(order) -> Optional[float]:
+    def _mezz(order, floors: Sequence[str] = ()) -> Optional[float]:
+        """Where the mezzanine stands, by the order of the plumbing and of the framing plans. A run of sheets that lacks the top floor of the set (`floors`) does not show what is under it."""
+        top = max((n[1] for n in map(_numbered, floors) if n), default=None)
         by: Dict[str, List] = defaultdict(list)                       # one trade's run of sheets: P-100.. and P-200.. are two
         for s, fs in order:
             m = re.match(r"([A-Za-z\-]*\d)", str(s))
             by[m.group(1) if m else ""].append((s, fs))
-        got = {H._mezzanine(v) for v in by.values()} - {None}
+        got = {H._mezzanine(v, top) for v in by.values()} - {None}
         return got.pop() if len(got) == 1 else None
 
     def rank(self, f: str) -> float:
@@ -1142,7 +1149,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
     elif below is None:
         i = S.storeys.index(floor)
         gone = f"No plumbing plan of {the_floor(S.storeys[i - 1])} was read" if i and S.storeys[i - 1] in S.missing else "No plan of what is below this floor was read"
-        notes.append(gone + ", so a pipe is judged by this floor's plan alone.")
+        notes.append(gone + ", so a pipe is judged by this floor's plan alone" + (": a pipe that only the missing plan shows coming up through this slab is not in this drawing." if i and S.storeys[i - 1] in S.missing else "."))
     step, laid, over = _over(here, lows, sh, ppi)
     S.step_in[floor] = off = math.hypot(step["dx"], step["dy"]) / ppi if step and math.hypot(step["dx"], step["dy"]) / ppi > STEP_SAID_IN else 0.0
     if off:
@@ -2055,8 +2062,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     S.drops = DR.again(S, seen, S.drops, SAME_PIPE_IN)
     hole = Z.rule_for(rules, rule)
     base = dict(project_id=project_id, company_id=company_id, track=track, made_at=made_at)
-    docs = [_floor(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) if f in S.sheets else _no_plan(S, f, hole, answers, proofs or {}, others, base) for f in S.storeys
-            if f in S.sheets or f in S.missing]
+    docs = [_made(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) for f in S.storeys if f in S.sheets or f in S.missing]
     _ask_of_drops(S, docs, answers)
     aside = DR.set_aside(S, answers)
     for d in docs if aside else ():
@@ -2065,8 +2071,63 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     return [E.decided(dict(d, size_asks=asks)) if asks else d for d in docs for asks in [SA.asks(d)]]
 
 
-def _no_plan(S: _Set, floor: str, rule: dict, answers: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
-    """The document of a floor the set has and no plumbing plan could be read for: no drawing, the reason, and the pipes the floor below sends up to it."""
+def _made(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_sizes: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
+    """The document of one floor. A floor whose drawing the app cannot make says so by name, and the other floors keep theirs."""
+    try:
+        return (_floor if floor in S.sheets else _no_plan)(S, floor, rule, grids, answers, page_sizes, proofs, others, base)
+    except Exception as e:
+        logger.exception("the sleeve drawing of %s could not be made", floor)
+        return _failed(S, floor, rule, grids, page_sizes, proofs, others, base, e)
+
+
+def failed_words(what: str, floor: str, e: Exception) -> str:
+    """What is said of a step that broke: whose, on which floor, and that its holes are missing."""
+    return f"{what} of {the_floor(floor)} could not be worked out: the app failed there ({type(e).__name__}), which is a fault of the app and not of the drawings. What is missing by it is NOT in this drawing and must be added."
+
+
+def _failed(S: _Set, floor: str, rule: dict, grids: dict, page_sizes: dict, proofs: dict, others: Optional[dict], base: dict, e: Exception) -> Dict[str, Any]:
+    """The document of a floor whose pipes the app failed on: no pipe is drawn, each that the plans tag is listed, and what the other trades show can still be drawn."""
+    why = failed_words("The pipes", floor, e)
+    sheets = sorted({str(s["sheet"]) for s in S.sheets.get(floor, {}).values()})
+    no = [{"tag": "/".join(m.tags) or None, "service": m.service, "count": 1, "sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "at_pt": None, "reason": why, "settled": False, "mark": False} for m in S.marks.get(floor, ())]
+    no = no or [{"tag": None, "service": None, "count": 1, "sheet": ", ".join(sheets) or None, "at_sheet_pt": None, "at_pt": None, "reason": why, "settled": False, "mark": False}]
+    try:
+        view, parts = _without_pipes(S, floor, grids, page_sizes)
+    except Exception:                                         # it is the structure or the plan itself that broke: then nothing can stand on this floor
+        logger.exception("the plan of %s could not be used", floor)
+        S.page_of.pop(floor, None)
+        view, parts = _without_pipes(S, floor, {}, {})
+    empty = dict(_nothing(S, floor, others), **parts)
+    doc = {"contract_version": CONTRACT_VERSION, "record_type": "sleeve_floor", **base, "draft_label": DRAFT,
+           "floor": {"key": floor, "label": N.said(floor), "slab": _slab(floor), "on_grade": floor == S.storeys[0], "typical_of": None}, "frame": view, "sheets_used": _sheets_used(S, floor, view["ppi"], proofs),
+           "hole_rule": rule, "comparison": None, **dict(empty, not_read=[why, *empty["not_read"]]), "status": "refused", "reason": why, "no_plan": True, "failed": [why]}
+    book = L.Ends(S.book, S.book.of[floor])
+    book.give(book.due, L.NAMED, why)
+    return _counted(dict(doc, ledger=book.closed()), no)
+
+
+def _without_pipes(S: _Set, floor: str, grids: dict, page_sizes: dict) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """(the frame, the structure and the grid on it) of a floor no pipe is drawn on: on the architect's plan its sheets lie on, where that and its scale are known.
+    The holes of the other trades stand on it."""
+    frame = S.page_of.get(floor)
+    a, ppi = S.pages.get(frame) or {}, None if S.several.get(str(frame)) else S.scales.get(frame or "")
+    if not frame or not ppi:
+        return {"a_page_id": None, "a_sheet": None, "a_title": None, "file_id": None, "file_name": None, "page_number": None, "ppi": None}, {}
+    members, openings = _members(S, floor, frame, ppi)
+    named_beams, no_lines = _beams(S, floor, frame, ppi, members)
+    members += named_beams
+    below, held = _under(S, floor, frame, ppi, members)
+    members += below
+    notes = [m.pop("two_ends") for m in members if m.get("two_ends")]
+    grid = _grids(S, floor, frame, grids)
+    grid.pop("registration", None)
+    return {"a_page_id": frame, "a_sheet": a.get("sheet_number"), "a_title": a.get("sheet_title"), "file_id": a.get("file_id"), "file_name": a.get("file_name"), "page_number": a.get("page_number"), "ppi": ppi,
+            **(page_sizes.get(frame) or {})}, {"grids": grid, "frame_members": members, "openings": openings, "crossed": _crossed(S, floor, frame), "notes": notes, "checked": _checked(S, floor, frame, members, no_lines, held)}
+
+
+def _no_plan(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_sizes: dict, proofs: dict, others: Optional[dict], base: dict) -> Dict[str, Any]:
+    """The document of a floor the set has and no plumbing plan could be read for: no pipe, the reason, and the pipes the floor below sends up to it. Where its
+    framing plan lies on an architect's plan, that plan is its frame, and what the other trades draw on the floor can stand on it."""
     i = S.storeys.index(floor)
     low = S.storeys[i - 1] if i else None
     no: List[dict] = []
@@ -2078,11 +2139,14 @@ def _no_plan(S: _Set, floor: str, rule: dict, answers: dict, proofs: dict, other
             no.append({"tag": "/".join(m.tags) or None, "service": m.service or (", ".join(m.group) if m.group else None), "count": 1, "sheet": m.sheet, "at_sheet_pt": [round(v, 2) for v in m.sheet_at], "at_pt": None,
                        "reason": f"{m.sheet}, the floor below, {what}, and no plumbing plan of {the_floor(floor)} was read: whether and where it goes through this slab could not be seen", "settled": False, "mark": False})
     from lib import plan_sleeve_ducts as DU
-    why = " ".join([f"No plumbing plan of {the_floor(floor)} was read, so no sleeve drawing of it could be made.", *DU.plumbing_maybe(S, floor)])
+    view, parts = _without_pipes(S, floor, grids, page_sizes)
+    why = " ".join([f"No plumbing plan of {the_floor(floor)} was read, so {'no hole of its pipes could be drawn' if view['ppi'] else 'no sleeve drawing of it could be made'}.", *DU.plumbing_maybe(S, floor)])
+    empty = dict(_nothing(S, floor, others), **parts)
+    if view["ppi"]:
+        empty["not_read"] = ["PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.", *empty["not_read"]]
     doc = {"contract_version": CONTRACT_VERSION, "record_type": "sleeve_floor", **base, "draft_label": DRAFT,
            "floor": {"key": floor, "label": N.said(floor), "slab": _slab(floor), "on_grade": not i, "typical_of": None},
-           "frame": {"a_page_id": None, "a_sheet": None, "a_title": None, "file_id": None, "file_name": None, "page_number": None, "ppi": None}, "sheets_used": _sheets_used(S, floor, None, proofs),
-           "hole_rule": rule, "comparison": None, **_nothing(S, floor, others), "status": "refused", "reason": why, "no_plan": True}
+           "frame": view, "sheets_used": _sheets_used(S, floor, view["ppi"], proofs), "hole_rule": rule, "comparison": None, **empty, "status": "refused", "reason": why, "no_plan": True}
     ids = S.book.of[floor] + (_from_below(S, low) if up_ else [])
     book = L.Ends(S.book, ids)
     book.give([i for m in up_ for i in m.ids], L.NAMED, why)
@@ -2232,6 +2296,9 @@ def _floor(S: _Set, floor: str, rule: dict, grids: dict, answers: dict, page_siz
         notes.append(("A pipe of a row carries its service where the plans show it, floor over floor or by a name along its line; the others are named as one of several" if told else "Which pipe of a row is which service is not known") +
                      f": at {n} row{'s' if n > 1 else ''} of this set ({', '.join(sorted({str(k[0]) for k in S.order_against}))}) the {'plans' if told else 'pipes of the floor below'} show that the circles do NOT stand in the order of the "
                      "note, so that order is not taken for any row.")
+    over = S.storeys[S.storeys.index(floor) + 1:][:1]
+    if over and over[0] in S.missing and S.marks.get(floor):
+        notes.append(f"No plumbing plan of {the_floor(over[0])}, the floor above, was read: the holes its pipes make are in no drawing of this set.")
     if floor in H.ROOFS and sleeves and W.floors_only(rule.get("quote")):
         notes.append("The note the size of the holes is taken from speaks of floors and not of the roof: ask the engineer whether it holds for the holes of this roof.")
     if scaled:

@@ -200,6 +200,12 @@ def in_plain_words(doc: dict) -> dict:
     return out
 
 
+def lacks(doc: dict) -> List[str]:
+    """What a drawing with holes on it does not have, in red beside its title: a floor whose ducts are drawn and whose pipes are not must never look like a whole one."""
+    bare = "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was read. The plumber must give the place and size of each hole."
+    return [bare] * bool(doc.get("no_plan") and not doc.get("failed")) + list(doc.get("failed") or ())
+
+
 def title_of(doc: dict) -> str:
     return f"{doc['floor']['label'].upper()} {'' if doc.get('ducts') or doc.get('added') else 'PLUMBING '}SLEEVE PLAN"
 
@@ -1705,7 +1711,7 @@ def _sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None, k: 
         plan.names(first, taken)
         e = doc.get("electric")
         end = _plan_title(first, plan, left + 26, y0 + bh + around, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   Holes through the {doc['floor']['slab']}, seen from above{'. Riser pipes spread: ' + SP.MARK if SP.done(doc) else ''}", measured(doc),
-                          [(all_words(doc), INK)] + ([(plan.arch_words, INK)] if plan.arch_words else []) + ([(f"{e['head']}. {e['text']}", RED)] if e else []), right - left - 52)
+                          [(all_words(doc), INK)] + ([(plan.arch_words, INK)] if plan.arch_words else []) + [(t, RED) for t in lacks(doc)] + ([(f"{e['head']}. {e['text']}", RED)] if e else []), right - left - 52)
         below = end + 19
     else:
         first.text(left + 26, top + 60, f"NO SLEEVE PLAN OF THE {doc['floor']['label'].upper()} CAN BE DRAWN", 20, RED, bold=True)
