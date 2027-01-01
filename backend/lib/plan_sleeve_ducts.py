@@ -18,6 +18,7 @@ Pure but for `read_sheets`."""
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 from collections import Counter, defaultdict
@@ -41,6 +42,8 @@ from lib.plan_align import to_sheet_point
 from lib.plan_lineup import scale_of
 from lib.plan_stacks import to_arch
 from lib.plan_text import sheet_letters
+
+log = logging.getLogger(__name__)
 
 MECHANICAL, SPRINKLER = "mechanical", "sprinkler"
 #: what a printed size and the drawn outline may differ by and still be one (real inches)
@@ -470,7 +473,15 @@ class _Trades:
         self.shared: Dict[str, set] = {}                     # by trade: the tags that stand at more than one duct of a sheet
         for sh in sheets:
             for f in sh["floors"]:
-                self._floor(sh, f)
+                try:
+                    self._floor(sh, f)
+                except Exception as e:                       # this sheet is not used on this floor, and that is said there
+                    log.exception("the sheet %s could not be laid on %s", sh["sheet"], f)
+                    key = (f, sh["trade"])
+                    for by in (self.marks, self.lost, self.bare, self.spots):
+                        by[key] = [x for x in by[key] if sh["sheet"] not in ((x["sheet"],) if isinstance(x, dict) else (x.sheet,) if isinstance(x, _Duct) else x)]
+                    self.used[key] = [s for s in self.used[key] if s is not sh]
+                    self.unused[key].append((sh, f"the app failed on it ({type(e).__name__}), which is a fault of the app and not of the sheet"))
 
     def _floor(self, sh, f):
         key, pid = (f, sh["trade"]), self.S.page_of.get(f)
@@ -635,14 +646,33 @@ def _one_look(docs: List[dict]) -> List[dict]:
 
 def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
     f = doc["floor"]["key"]
-    go, no, ask, notes = [], [], [], []
+    go, no, ask, notes, broke = [], [], [], [], list(doc.get("broke") or ())
     for trade in (MECHANICAL, SPRINKLER):
-        _cross(doc, S, T, f, trade, go, no, ask, notes, answers)
+        mine: Tuple[list, list, list, list] = ([], [], [], [])
+        try:
+            _cross(doc, S, T, f, trade, *mine, answers)
+        except Exception as e:                               # the other trade, the pipes and the other floors stand without it
+            log.exception("the %s plans of %s could not be worked out", trade, f)
+            why = P.failed_words(f"The {trade} plans", f, e)
+            mine = ([], [_lost_row(trade, T, f, why)], [], [why])
+            broke.append({"trade": trade, "text": why})
+        for to, x in zip((go, no, ask, notes), mine):
+            to += x
     ppi = doc["frame"].get("ppi")
     rows: List[dict] = []
     if ppi:
         go.sort(key=lambda g: (math.floor(g["at"][1] / (60.0 * ppi)), round(g["at"][0], 1), round(g["at"][1], 1)))
-        made = [(g, _row(doc, S, g, ppi, no, answers)) for g in go]
+        made = []
+        for g in go:
+            try:
+                made.append((g, _row(doc, S, g, ppi, no, answers)))
+            except Exception as e:
+                log.exception("a hole of %s could not be worked out", f)
+                x = g["m"] or g["q"]
+                why = P.failed_words(f"The hole of a {x.name} on {x.sheet}", f, e)
+                broke.append({"trade": "hole", "name": f"a hole of {x.sheet}", "text": why})
+                no.append(dict(_lost_row(x.trade, T, f, why), tag=x.tag, service=x.name, sheet=x.sheet, at_pt=[round(v, 2) for v in g["at"]]))
+                made.append((g, None))
         rows = [r for _g, r in made if r]
         rows = NO.keep(rows, answers, f, ppi, "D-")
         number = {id(g): r["no"] if r else None for g, r in made}
@@ -665,7 +695,13 @@ def _add(doc: dict, S, T: _Trades, answers: dict) -> dict:
             "counts": {"placed": len(rows), "ducts": sum(1 for r in rows if r["kind"] == "duct"), "risers": sum(1 for r in rows if r["kind"] != "duct"), "sized": sum(1 for r in rows if r["hole"]["text"]),
                        "no_size": sum(1 for r in rows if not r["size"].get("text")), "no_hole": sum(1 for r in rows if r["size"].get("text") and not r["hole"]["text"]),
                        "not_placed": sum(n["count"] for n in no if not n["settled"]), "settled": sum(1 for n in no if n["settled"])}}
-    return E.decided(dict(doc, ducts=rows, duct_info=info, questions=list(doc["questions"]) + ask, not_read=_not_read(doc, f, T, rows, info)))
+    return E.decided(dict(doc, ducts=rows, duct_info=info, questions=list(doc["questions"]) + ask, not_read=[*(w["text"] for w in broke if w["text"] not in doc["not_read"]), *_not_read(doc, f, T, rows, info)], **({"broke": broke} if broke else {})))
+
+
+def _lost_row(trade: str, T: _Trades, f: str, why: str) -> dict:
+    """The row of a trade, or of one of its holes, that the app failed on: in the list of what is not placed, never as settled."""
+    sheets = [str(s["sheet"]) for s in T.used.get((f, trade), ())] + [str(s["sheet"]) for s, _w in T.unused.get((f, trade), ())]
+    return {"tag": None, "service": "ducts" if trade == MECHANICAL else "sprinkler and standpipe risers", "count": 1, "sheet": ", ".join(sheets) or None, "at_sheet_pt": None, "at_pt": None, "reason": why, "settled": False, "mark": False, "trade": trade}
 
 
 def _rms(reg, ppi):
@@ -1029,6 +1065,10 @@ class _Proof:
         s = next((s for s in self.T.sheets if s["sheet"] == sheet and s["trade"] == self.trade), None)
         return np.asarray([b["at"] for b in s["boxes"]] + [r[:2] for r in s["rings"]] if s else [], float).reshape(-1, 2)
 
+    def reach(self, reg) -> Optional[float]:
+        """How far on a sheet two marks of one duct may stand from each other; None when the scale of the floor, or how the sheet lies on it, is not known: then nothing of it can be compared."""
+        return P.SAME_PIPE_IN * self.ppi / scale_of(reg) if self.ppi and reg else None
+
     def shift(self, side, a, b, reg) -> Optional[Tuple[float, float]]:
         """How far the plan on sheet b (the holes') stands from the plan on sheet a (the rows'), when the ducts of the two say so: three of them or more, each on one
         of its own size, and no other shift that brings nearly as many together, or as many of all the outlines the sheets draw."""
@@ -1037,8 +1077,9 @@ class _Proof:
         from scipy.spatial import cKDTree
         low, up = self.ducts(self.keys["m"], a if side == "m" else b, D.UP), self.ducts(self.keys["q"], b if side == "m" else a, D.DOWN)
         A, B = (low, up) if side == "m" else (up, low)
-        tol = P.SAME_PIPE_IN * self.ppi / scale_of(reg)
-        got = None
+        tol, got = self.reach(reg), None
+        if tol is None:
+            return None
         fits = np.array([[_same_size(p[1], q[1], 0.1) and not _apart(p[2], q[2]) for q in B] for p in A], bool).reshape(len(A), len(B))
         off = np.array([[(q[0][0] - p[0][0], q[0][1] - p[0][1]) for q in B] for p in A], float).reshape(len(A), len(B), 2)
         may = off[fits]
@@ -1065,16 +1106,16 @@ class _Proof:
         if x["sheet"] == y["sheet"] and math.dist(x["place"], y["place"]) < 0.5:        # one plan of both floors: the one mark on it
             return True
         reg = next((r for s in self.T.sheets if s["sheet"] == y["sheet"] and s["trade"] == self.trade for r in s["regs"].values() if r.get("usable")), None)
-        v = self.shift("m", x["sheet"], y["sheet"], reg) if reg and self.ppi else None
-        return v is not None and math.dist((x["place"][0] + v[0], x["place"][1] + v[1]), y["place"]) <= P.SAME_PIPE_IN * self.ppi / scale_of(reg)
+        v = self.shift("m", x["sheet"], y["sheet"], reg)
+        return v is not None and math.dist((x["place"][0] + v[0], x["place"][1] + v[1]), y["place"]) <= self.reach(reg)
 
     def by_place(self, x, g, side, rows) -> bool:
         """Whether a row stands where the hole's own plan draws it."""
         o = g[side]
         if x["place"]:
             v = self.shift(side, x["sheet"], o.sheet, o.reg)
-            return v is not None and math.dist((x["place"][0] + v[0], x["place"][1] + v[1]), o.sheet_at) <= P.SAME_PIPE_IN * self.ppi / scale_of(o.reg)
-        if not x.get("laid") or not self.sh:
+            return v is not None and math.dist((x["place"][0] + v[0], x["place"][1] + v[1]), o.sheet_at) <= self.reach(o.reg)
+        if not x.get("laid") or not self.sh or not self.ppi:
             return False
         # a note whose outline is not known: its sheet draws one without a note where the hole is, and the tag, or that no other is left, says it is the note's
         key, size, near = self.keys[side], x["size"], P.SAME_PIPE_IN + self.sh["err_in"]

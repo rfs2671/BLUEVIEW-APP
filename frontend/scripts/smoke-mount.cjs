@@ -1645,7 +1645,13 @@ async function sleeveRiserChecks(page, errors, { tag, shot, waits, tap, phone })
   const seenAt = await page.evaluate(() => { const e = [...document.querySelectorAll('*')].find((x) => x.children.length === 0 && /^E-1\. ?Electric riser\./.test((x.textContent || '').replace(/[\u2060]/g, '').replace(/\u2011/g, '-').replace(/\u00a0/g, ' '))); return e ? e.getBoundingClientRect().top : null; });
   if (seenAt === null || seenAt < 0 || seenAt > (page.viewportSize() || { height: 800 }).height) errors.push(`${tag}: after it is saved the riser is not on the screen (${seenAt})`);
   await shot('riser-added');
-  await tap(/^3rd floor\./);
+  // the 3rd floor of the made-up building has no plumbing plan: that is the first thing its line says, and it stands in full over the plan
+  await tap(/^3rd floor\. Missing: plumbing \(no plumbing plan was found\)/);
+  await waits('PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found.');
+  await waits('SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE.');
+  await shot('floor-lacks');
+  await tap(/^Roof\./);
+  await waits('CHECK: No plumbing plan was found for the roof. Do pipes go through it?');
   await waits('there is no plan of this floor to show its place on');
   await tap(/^1st floor\./);
   await waits('where is it on this floor?');
@@ -1754,7 +1760,7 @@ async function sleeveChecks(page, errors, theme, phone) {
   await tap(/The hole is 2 inches bigger than the pipe/);
   await waits('Hole size: the pipe size plus 2 inches');
   if (JSON.stringify(seen.sleevePuts) !== '[["/ask",{}],["/rule",{"add_in":2}]]') errors.push(`${tag}: picking 2 inches sent ${JSON.stringify(seen.sleevePuts)}`);
-  if (!phone) await waits('Draft of 2 floors');
+  if (!phone) await waits('Draft of 3 floors');
   if (!(await text()).includes('DRAFT FOR ENGINEER REVIEW')) errors.push(`${tag}: the panel does not say DRAFT FOR ENGINEER REVIEW`);
   await tap(/^1st floor\./);
   await waits(`${SLEEVES.ready.floors['1'].checked.text} The engineer still has to check the whole drawing.`);

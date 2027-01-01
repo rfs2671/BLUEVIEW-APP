@@ -16,6 +16,7 @@ import numpy as np
 from lib import plan_sleeve_added_sheet as AS
 from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
+from lib import plan_sleeve_lacks as LA
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
 from lib import plan_sleeve_spread as SP
@@ -142,11 +143,12 @@ def dxf(doc: dict, meta: Optional[dict] = None, under: Optional[Dict[str, bytes]
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"
         from lib.plan_sleeve_pdf import wrap
-        lines = head + [ln for t in (f"No sleeve plan of this floor can be drawn: {why}", *AS.text_lines(doc)) for ln in wrap(t, 1.0, 50.0)]      # what the sheet says of electric and of the risers people put through here
+        lines = head + [ln for t in (f"No sleeve plan of this floor can be drawn: {why}", *(x["text"] for x in LA.of(doc)), *AS.text_lines(doc)) for ln in wrap(t, 1.0, 50.0)]      # what the sheet says of electric and of the risers people put through here
         for i, t in enumerate(lines):
             f.text("DRAFT-NOTE", (0.0, -14.0 * i), 8.0, t)
         return f.bytes((0.0, -14.0 * len(lines)), (600.0, 20.0))
     plan, notes = made
+    head += [x["text"] for x in LA.of(doc)]
     k = plan.ppi
     (ox, oy), zero = _zero(plan)
 

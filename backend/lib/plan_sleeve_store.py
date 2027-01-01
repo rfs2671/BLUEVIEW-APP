@@ -690,7 +690,7 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     `given`: the numbers the holes were given before (lib.plan_sleeve_numbers). `electric`: what the job's sheets show of electric today
     (lib.plan_electric_sheets.of_pages); without it what the reading saw. `walls`: {page: the architect's walls} (lib.plan_sleeve_walls.of_pages): shafts, stairs and
     the edge of the building are outlined by them."""
-    from lib import plan_sleeve_added as AD, plan_floor_names as FN, plan_sleeve_ducts as DU, plan_sleeve_numbers as NO, plan_sleeve_places as P, plan_sleeve_said as SD, plan_sleeve_shafts as SF
+    from lib import plan_sleeve_added as AD, plan_floor_names as FN, plan_sleeve_ducts as DU, plan_sleeve_lacks as LA, plan_sleeve_numbers as NO, plan_sleeve_places as P, plan_sleeve_said as SD, plan_sleeve_shafts as SF
     person = person or {}
     said = {a["id"]: a["value"] for a in person.get("answers") or () if a["value"] != NOT_SURE}
     said[SD.KEY] = SD.records(person)
@@ -714,8 +714,13 @@ def floors(held: Dict[str, Any], person: Optional[dict] = None, holes: Optional[
     if holes:
         from lib import plan_sleeve_compare as C
         for d in docs:
-            d["comparison"] = C.compare(d, holes, dates=held.get("dates"))
-    return docs
+            try:
+                d["comparison"] = C.compare(d, holes, dates=held.get("dates"))
+            except Exception as e:                                  # the drawing stands without it, and says that it was not compared
+                logger.exception("%s could not be held against the job's sleeve sheet", d["floor"]["key"])
+                said_ = f"This floor was NOT compared with the job's own sleeve sheet: the app failed on it ({type(e).__name__}), which is a fault of the app and not of the drawings. Compare them by hand."
+                d.update(comparison=None, notes=[*(d.get("notes") or ()), said_], broke=[*(d.get("broke") or ()), {"trade": "compare", "name": "the comparison with the job's own sleeve sheet", "text": said_}])
+    return LA.mark(docs)
 
 
 def not_used(held: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -739,7 +744,7 @@ def _left(person: Optional[dict]) -> set:
 
 
 def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence[dict], track: str, made_at: Any, date: str, unnamed: Sequence[dict] = ()) -> Dict[str, Any]:
-    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_ducts as DU, plan_sleeve_sheet as H
+    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_ducts as DU, plan_sleeve_lacks as LA, plan_sleeve_sheet as H
     from lib.plan_sleeve_sizes import SUGGESTED
     rule = docs[0]["hole_rule"] if docs else {}
     needs = any(s["pipe_size"]["status"] == "printed" for d in docs for s in d["sleeves"])
@@ -749,9 +754,10 @@ def list_payload(docs: Sequence[dict], person: Optional[dict], *, sets: Sequence
             "floors": [{"key": d["floor"]["key"], "label": d["floor"]["label"], "number": H.number_of(d["floor"]), "placed": len(d["sleeves"]), **missing_of(d), "not_placed": d["counts"]["not_placed"],
                         "decide": len(d["trouble"]), "confirm": sum(1 for s in d["sleeves"] if s.get("doubt")), "ducts": (d.get("duct_info") or {}).get("counts"), "checked": bool((d.get("checked") or {}).get("framing")) and _has_holes(d), "questions": sum(q["id"] != "hole_rule" and q["id"] not in _left(person) for q in d["questions"]), "dimensions": d["grids"]["status"] == "proven" and _has_holes(d),
                         "outlets": len(d.get("outlets") or ()), "outlets_not_placed": (d.get("outlet_counts") or {}).get("not_placed", 0),
-                        "added": len(d.get("added") or ()), "added_open": len(d.get("added_open") or ()), "electric": ((d.get("electric") or {}).get("placed") or 0),
+                        "lacks": LA.first_words(d), "added": len(d.get("added") or ()), "added_open": len(d.get("added_open") or ()), "electric": ((d.get("electric") or {}).get("placed") or 0),
                         "can_place": bool(d["frame"].get("ppi") and d["frame"].get("a_page_id")), "drops": d["counts"].get("drops", 0), "drawn": bool(d["frame"].get("ppi") and (_has_holes(d) or d["counts"].get("drops")))} for d in docs],
             "electric": next(({"status": d["electric"]["status"], "head": AS.NOT_IN, "text": f"{AS.seen_words(d['electric']['status'], d['electric'])} The electrician must give the place and size of each."} for d in docs if d.get("electric")), None),
+            "lacks": [x["text"] for x in (docs[0].get("lacks_set") or ())] if docs else [],
             "trades": [{"key": k, "one": t.one, "many": t.many} for k, t in AS.TRADES.items()],
             "sheets_not_used": [DU.unused_said(u) for u in unnamed],
             # a phone that still runs the screen of before knows the list by this name, and says itself that their titles name no floor
@@ -788,7 +794,7 @@ def _note_of(rule: dict) -> Optional[Dict[str, Any]]:
 def floor_payload(doc: dict, person: Optional[dict], docs: Sequence[dict] = ()) -> Dict[str, Any]:
     """`docs`: the set's floors, for a question about places on more than one of them."""
     from lib.plan_sleeve_said import shown
-    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_drop_sheet as DP, plan_sleeve_duct_sheet as DS, plan_sleeve_looks as LK, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
+    from lib import plan_sleeve_added_sheet as AS, plan_sleeve_drop_sheet as DP, plan_sleeve_duct_sheet as DS, plan_sleeve_lacks as LA, plan_sleeve_looks as LK, plan_sleeve_outlet_sheet as O, plan_sleeve_sheet as H, plan_sleeve_spread as SP
     datum = doc["grids"].get("datum")
     c = doc.get("comparison")
     key = doc["floor"]["key"]
@@ -802,7 +808,7 @@ def floor_payload(doc: dict, person: Optional[dict], docs: Sequence[dict] = ()) 
              **({"aside": w} if (w := (doc.get("drops_aside") or {}).get(a["id"])) else {})}
             for a in (person or {}).get("answers") or () if a["id"] in ("row_order", "row_pattern", "riser_corner", "duct_rule") or _drops(a) or str(a.get("floor")) == str(key)]
     return {"key": key, "label": doc["floor"]["label"], "title": H.title_of(doc), "number": H.number_of(doc["floor"]), "draft": H.DRAFT,
-            "reason": doc.get("reason") if not _has_holes(doc) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
+            "lacks": LA.lines(doc), "reason": doc.get("reason") if not _has_holes(doc) else None, "dims_why": None if doc["grids"]["status"] == "proven" else doc["grids"].get("why"),
             "tolerance": (doc.get("tolerance") or {}).get("text"), **({"spread": " ".join(SP.words(doc))} if SP.done(doc) else {}),
             "checked": {"framing": bool((doc.get("checked") or {}).get("framing")), "text": " ".join([H.clear_words(doc)[0], *H.not_held(doc)]), "not_held": H.not_held(doc)}, "opening_notes": list(doc.get("opening_notes") or ()), "not_in": list(doc["not_read"]), "grids_left_out": doc["grids"].get("left_out") or [],
             "confirm": [{"sleeves": nos, "text": t} for nos, t in H.doubts(doc)], "settled": H.not_placed_groups(doc, True),
@@ -845,7 +851,7 @@ def _one_place(doc: dict) -> List[dict]:
 
 def nothing_to_draw(doc: dict) -> bool:
     """A floor whose sheet would be empty: no sleeve, and no mark that could be shown on a plan of it. It is a line on the cover list instead."""
-    return bool(doc.get("no_plan")) or not _has_holes(doc) and not (doc["frame"].get("ppi") and any(n.get("at_pt") and (n.get("mark") or n.get("drop")) for n in doc["not_placed"]))
+    return not _has_holes(doc) and (bool(doc.get("no_plan")) or not (doc["frame"].get("ppi") and any(n.get("at_pt") and (n.get("mark") or n.get("drop")) for n in doc["not_placed"])))
 
 
 def cover(docs: Sequence[dict], meta: dict) -> bytes:

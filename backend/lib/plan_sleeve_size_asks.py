@@ -68,6 +68,8 @@ def _reason(s: dict, open_rows: bool, open_corner: bool) -> Optional[str]:
         return None if open_rows else "row"
     if z.get("corner"):
         return None if open_corner else "corner"
+    if z.get("only_below") and "different sizes" not in str(z.get("why")):
+        return "below"
     if z.get("against") or z.get("differ") or "different sizes" in str(z.get("why")):
         return "differ"
     return "not_through" if z.get("not_through") else "none"
@@ -82,7 +84,7 @@ def asks(doc: dict) -> List[Dict[str, Any]]:
         if why:
             by[(why, s["service"] if why in ("none", "not_through") else "")].append(s)
     out = []
-    for (why, service), rows in sorted(by.items(), key=lambda x: ("vent", "drain", "next", "differ", "not_through", "none", "row", "corner").index(x[0][0])):
+    for (why, service), rows in sorted(by.items(), key=lambda x: ("vent", "drain", "next", "below", "differ", "not_through", "none", "row", "corner").index(x[0][0])):
         n, z = len(rows), rows[0]["pipe_size"]
         many = n > 1
         if why in ("vent", "drain"):
@@ -95,6 +97,8 @@ def asks(doc: dict) -> List[Dict[str, Any]]:
                     f"the {sizes} printed at each storey on {sheets} stands beside the drain and its vent. At other risers of the sheet it is the drain's; here the drawing does not show it. {'Are these drains' if many else 'Is this drain'} {sizes}?")
         elif why == "next":
             text = "no size is printed right under or over this floor. The one of the next storey is used: " + "; ".join(f"{t}" + (f" ({_nos(ss)})" if len(rows) > len(ss) else "") for t, ss in _same(rows, lambda s: s["pipe_size"]["unsure"].split("; ")[0].split(" and nothing")[0])) + f". Is it the size here{' too' if not many else ', for each of them'}?"
+        elif why == "below":
+            text = "; ".join((f"{_nos(ss)}: " if len(rows) > len(ss) else "") + t for t, ss in _same(rows, lambda s: s["pipe_size"]["only_below"])) + f". {'Are those these pipes' if many else 'Is that this pipe'}?"
         elif why == "differ":
             text = "the sheets print two sizes for one pipe, or two in one place. Which holds? " + "; ".join((f"{_nos(ss)}: " if len(rows) > len(ss) else "") + str(t).rstrip(".") for t, ss in _same(rows, lambda s: s["pipe_size"]["why"]))
         elif why == "not_through":

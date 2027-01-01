@@ -1172,12 +1172,8 @@ def _flag_item(kind: str, el: dict, entries: List[dict], floor: str, typical: Se
                track: Any, source: str, residual: Optional[dict], ppi: float, sheet_label: str,
                structure_note: Optional[str], drawn_as: str, tolerance: bool, pair_basis=None) -> dict:
     name = _element_name(el)
-    base_label = C.TOLERANCE_LABEL if tolerance else C.FLAG_LABEL
-    fid = C._flag_id(*(["tolerance"] if tolerance else []), kind, track, (a_sheet or {}).get("page_id"), floor,
-                     el.get("tag"), source, round(_centre(el["polygon_a"])[0], 1), round(_centre(el["polygon_a"])[1], 1))
-    item = {"record_type": "clash_within_tolerance" if tolerance else "clash_flag", "emit_version": C.EMIT_VERSION,
-            "label": base_label, "kind": C.KIND_TOLERANCE if tolerance else kind,
-            "of_kind": kind if tolerance else None, "concrete": True, "source": source,
+    item = {"record_type": None, "emit_version": C.EMIT_VERSION,
+            "label": None, "kind": None, "of_kind": None, "concrete": True, "source": source,
             "track": track, "level": level_name(floor), "floor": floor, "typical_floors": list(typical),
             "a_sheet": a_sheet,
             "frame": {"label": f"{(el.get('s_sheet') or {}).get('sheet_number') or 'structure'} {name}",
@@ -1188,20 +1184,61 @@ def _flag_item(kind: str, el: dict, entries: List[dict], floor: str, typical: Se
             "plumbing": {"sheet_number": sheet_label},
             "registration_margins": {"s_to_a": (el.get("registration") or {}).get("margin")},
             "structure_note": structure_note, "tolerance_in": 0.0, "system": None,
-            "entries": entries, "flag_id": fid, "pair_basis": pair_basis,
+            "entries": entries, "flag_id": None, "pair_basis": pair_basis,
             "counts": {"entries": len(entries), "runs": 0, "risers": 0},
             "scale_pt_per_in": ppi}
-    item["overlap_in"] = max((e["overlap_in"] for e in entries if e.get("overlap_in") is not None), default=None)
-    if tolerance and entries and all("as drawn" in str(e.get("tolerance_basis")) for e in entries):
-        item["overlap_in"] = None            # it touches the face as drawn: no overlap amount is claimed
-    item["centre_depth_in"] = max((e.get("centre_depth_in") or 0.0 for e in entries), default=0.0)
     item["residual"] = residual
     item["residual_in"] = None if residual is None else residual["residual_in"]
     item["residual_rule"] = C.RESIDUAL_RULE if residual is not None else (
         "not applied: the structure's or the sheet's registration carries no max_in")
     for e in entries:
         e.setdefault("residual_in", item["residual_in"])
+    return _as_class(item, kind, tolerance)
+
+
+def _as_class(item: dict, kind: str, tolerance: bool) -> dict:
+    """`item` as a finding, or as a place to check on site: what its name, its mark and its numbers are then, from its entries."""
+    fr, entries = item["frame"], item["entries"]
+    at = _centre(fr["polygon_a"])
+    item.update(record_type="clash_within_tolerance" if tolerance else "clash_flag", label=C.TOLERANCE_LABEL if tolerance else C.FLAG_LABEL, kind=C.KIND_TOLERANCE if tolerance else kind,
+                of_kind=kind if tolerance else None,
+                flag_id=C._flag_id(*(["tolerance"] if tolerance else []), kind, item["track"], (item.get("a_sheet") or {}).get("page_id"), item["floor"], fr.get("tag"), item["source"],
+                                   round(at[0], 1), round(at[1], 1)))
+    item["overlap_in"] = max((e["overlap_in"] for e in entries if e.get("overlap_in") is not None), default=None)
+    if tolerance and entries and all("as drawn" in str(e.get("tolerance_basis")) for e in entries):
+        item["overlap_in"] = None            # it touches the face as drawn: no overlap amount is claimed
+    item["centre_depth_in"] = max((e.get("centre_depth_in") or 0.0 for e in entries), default=0.0)
     return item
+
+
+def classed_again(rows: Sequence[dict]) -> List[dict]:
+    """The stored places of one member on one floor, findings and places to check on site, after the class of some of their pipes became another one (plan_clash_beam_floor.class_of):
+    each pipe stands in the one of the two that it is now. What nothing changed in is as it was stored."""
+    if all(bool(e["within_tolerance"]) == (r["record_type"] == "clash_within_tolerance") for r in rows for e in r["entries"]):
+        return list(rows)
+    out = []
+    for tolerance in (False, True):
+        mine = [(r, i, e) for r in rows for i, e in enumerate(r["entries"]) if bool(e["within_tolerance"]) == tolerance]
+        if not mine:
+            continue
+        base = next((r for r in rows if (r["record_type"] == "clash_within_tolerance") == tolerance), mine[0][0])
+        item = dict(base, entries=[e for _r, _i, e in mine], counts=dict(base["counts"], entries=len(mine)), plumbing=dict(
+            base["plumbing"], sheet_number=", ".join(sorted({str(e["plumbing_sheet"]) for _r, _i, e in mine if e.get("plumbing_sheet")})) or base["plumbing"].get("sheet_number")))
+        known = [e["residual_in"] for _r, _i, e in mine]
+        item["residual_in"] = None if None in known else min(known)
+        item["residual"] = next((r["residual"] for r, _i, _e in mine if r.get("residual") and r["residual"]["residual_in"] == item["residual_in"]), base.get("residual")) if None not in known else None
+        ev = base.get("evidence")
+        if ev and all(len((r.get("evidence") or {}).get("per_pipe") or ()) == len(r["entries"]) for r in rows):
+            per, of = [r["evidence"]["per_pipe"][i] for r, i, _e in mine], list({id(r): r for r, _i, _e in mine}.values())
+            holes = [s for k, r in enumerate(of) for s in r["evidence"].get("holes") or () if not any(s in (q["evidence"].get("holes") or ()) for q in of[:k])]
+            item["evidence"] = dict(ev, per_pipe=per, holes=holes, none_within_match=_no_hole_near(per, holes), plumbing_sheets=sorted({s for r in of for s in r["evidence"].get("plumbing_sheets") or ()}))
+        out.append(_as_class(item, base.get("of_kind") or base["kind"], tolerance))
+    return out
+
+
+def _no_hole_near(per: Sequence[dict], holes: Sequence[dict]) -> bool:
+    """No sleeve within reach of any of these pipes. A mark in their colour that could not be read may be their hole: then it is not said."""
+    return all(x["nearest_sleeve_in"] is None or x["nearest_sleeve_in"] > MATCH_IN for x in per) and not any(sl.get("state") == "left_out" for sl in holes)
 
 
 def _coverage_row(track, a_sheet, floor, typical, checked: List[str], not_checked: List[str],
@@ -1496,8 +1533,7 @@ def _riser_evidence(things: Sequence[dict], sleeves: Sequence[dict], floor: str,
             "sleeve_sheets": sorted({str(s_.get("sheet_title") or s_.get("sheet")) for s_ in sleeves if s_.get("sheet_title") or s_.get("sheet")}),
             "sleeve_dates": sdates, "sleeves_on_floor": len(sleeves), "per_pipe": per, "match_in": MATCH_IN,
             "sleeves_around": around[:60],
-            # a mark in the colour of these pipes that could not be read may be their hole: "no hole" is not said
-            "none_within_match": all(x["nearest_sleeve_in"] is None or x["nearest_sleeve_in"] > MATCH_IN for x in per) and not any(sl.get("state") == "left_out" for sl in holes),
+            "none_within_match": _no_hole_near(per, holes),
             "note": notes[0] if notes else None, "holes": holes}
 
 
@@ -1748,8 +1784,9 @@ def check_concrete(structure: Sequence[dict], plumbing: Sequence[dict], sleeves:
                                 continue
                             ent = dict(ent, **_thing_label(t), plumbing_sheet=t.get("plumbing_sheet") or t.get("sheet"),
                                        residual=res)
-                            if t.get("site_why"):
-                                ent.update(within_tolerance=True, site_why=t["site_why"], tolerance_basis=t["site_why"].rstrip("."))
+                            if source == "riser" and elem == "beam":
+                                ent["measured"] = {k: ent[k] for k in ("within_tolerance", "tolerance_basis")}
+                                ent = plan_clash_beam_floor.class_of(dict(ent, **({"from_below": True} if t.get("from_below") else {})), t.get("passes"))
                             if proven_drop(t.get("row")):
                                 ent["called_drop"] = f"{t['row']['drop']['line']} on {_plain_sheet_no({'sheet_number': t.get('plumbing_sheet')})}"
                             ent["_thing"] = t
@@ -2053,13 +2090,19 @@ def without_pipes(row: dict, gone: Sequence[int], slots_gone: Sequence[int]) -> 
                 **_no_hole_words(slots, len(left), systems, row.get("floor"), (row.get("riser") or {}).get("plumbing_sheet")))
 
 
-def recounted(summary: dict, states: Sequence[str]) -> dict:
-    """The stored counts of a floor without the pipes whose slots were in these states."""
+def recounted(summary: dict, states: Sequence[str], ended: Sequence[str] = ()) -> dict:
+    """The stored counts of a floor without the pipes whose slots were in these states. `ended`: why each of those pipes needs no hole: a place that is gone from the list says so here."""
     c = dict(summary["counts"])
     for st in states:
         c["risers"] -= 1
         c[COUNTED_AS[st]] = max(0, c.get(COUNTED_AS[st], 0) - 1)
-    return dict(summary, counts=c, message=_summary_words(summary.get("floor"), c))
+    return dict(summary, counts=c, message=_summary_words(summary.get("floor"), c), **({"drops_end": list(ended)} if ended else {}))
+
+
+def _ended_plain(ended: Sequence[str]) -> str:
+    n, words = len(ended), list(dict.fromkeys(ended))
+    return (f" {n} more {'are' if n != 1 else 'is'} called a drop and need{'' if n != 1 else 's'} no hole, because {'they end' if n != 1 else 'it ends'} at {'their fixtures' if n != 1 else 'its fixture'} ("
+            + "; ".join(words[:12]) + (f"; and {len(words) - 12} more" if len(words) > 12 else "") + ").") if n else ""
 
 
 def _is_bare(slots: Sequence[dict]) -> bool:
@@ -2566,7 +2609,7 @@ def _geo_of(it: dict) -> dict:
             "riser_pts": [(e["x"], e["y"]) for e in ents if "x" in e], "labels": it.get("labels") or [],
             "sleeve_sizes": sorted({str(e.get("size") or e.get("printed_text") or "") for e in ents if e.get("what") == "sleeve"} - {""}),
             "tag": fr.get("label"), "tags": sorted({str(e["tag"]) for e in ents if e.get("what") == "riser" and e.get("tag")}), "sides": _sides_of(it), "ppi": it.get("scale_pt_per_in"), "laid": it.get("laid"),
-            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in", "site_why", "called_drop")}
+            "measures": [{k: e.get(k) for k in ("what", "overlap_in", "centre_depth_in", "gap_in", "symbol_overlap_in", "centre_gap_in", "line_in", "within", "size_unread", "usual_size_in", "site_why", "called_drop", "goes_on")}
                          for e in ents],
             "member_c": _centre(fr["polygon_a"]) if fr.get("polygon_a") else None}
 
@@ -3458,6 +3501,13 @@ def _one_place(cl: List[dict], floors_words) -> dict:
         for said_drop, f_ in dropped.items():
             is_ = "is taken" if said_drop.endswith("; to be checked") else "is shown" if "; " not in said_drop else "is said"
             story.append(on_floors(f"{'One of these pipes' if n_hi > 1 else 'This pipe'} is called a drop on the plan ({said_drop}): it {is_} to end at its fixture and may not reach the concrete.", f_, floors, floors_words))
+        on_: Dict[str, List[str]] = defaultdict(list)
+        for m in base:
+            for e in m["_geo"].get("measures") or []:
+                if e.get("goes_on") and str(m.get("floor")) not in on_[e["goes_on"]]:
+                    on_[e["goes_on"]].append(str(m.get("floor")))
+        for why_, f_ in on_.items():                       # why it counts: its own note does not say that it passes the slab
+            detail.append({"label": "Through the floor", "value": on_floors(why_, f_, floors, floors_words)})
         if extra:
             detail.append({"label": "Extra circles", "value": extra})
         if inside and have:
@@ -4258,7 +4308,7 @@ def _same_spot(a: dict, b: dict) -> bool:
     """Whether two pipe groups of two floors are one place: the same set, standing within SAME_SPOT_IN, and no two different tags."""
     return a.get("track") == b.get("track") and str(a.get("floor")) != str(b.get("floor")) \
         and _real_dist({"ppi": a.get("scale_pt_per_in")}, {"ppi": b.get("scale_pt_per_in")}, a["centre_pt"], b["centre_pt"]) <= SAME_SPOT_IN \
-        and (not a.get("tag_id") or not b.get("tag_id") or RT.may_be(a["tag_id"], b["tag_id"]))
+        and (not a.get("tag_id") or not b.get("tag_id") or RT.relation(a["tag_id"], b["tag_id"]) not in (None, RT.MAYBE))
 
 
 def _over_floors(rows: Sequence[dict]) -> List[List[dict]]:
@@ -4597,7 +4647,7 @@ def _merge_inconsistencies_one(inc: Sequence[dict], floors_words) -> List[dict]:
             note += (f"; {tot.get('none_within_30', 0)} have none within {NEAR_MAX_IN:g} in. How many have a hole of their own is not said: "
                      "this list is from an older check, run it again")
         out.append({"id": "riser-sleeve-summary", "level": None, "track": summ[0].get("track"), "where": fl,
-                    "plain": _riser_plain(tot, fl, [q for r in summ for q in r.get("not_told") or []]),
+                    "plain": _riser_plain(tot, fl, [q for r in summ for q in r.get("not_told") or []]) + _ended_plain([w for r in summ for w in r.get("drops_end") or ()]),
                     "action": "The places where a hole is missing are in the list above." if tot.get("groups_listed") else "", "note": note + ". Two drawings differ: nothing here is a clash"})
     groups = [r for r in inc if r.get("difference") == "no_sleeve" and not r.get("crop")]      # with a picture they are places (no_hole_places)
     cl: List[List[dict]] = []

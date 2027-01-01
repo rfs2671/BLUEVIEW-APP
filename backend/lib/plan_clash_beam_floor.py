@@ -10,6 +10,9 @@ the pipes of a floor over that floor's slab, and the note at a pipe says which w
     UP, and the floor above has no framing plan here    the same: the place to look at is said, with the reason
     a DROP that is shown to end at its fixture (lib.plan_drops)    it stays in the list where it stands at a beam, as a place to look at, and the place says that it is called a drop
 
+How far a pipe stands in the beam ("measured") and what is known of its way through the slab ("passes") are two facts, and they are kept as two. `class_of` alone makes of them what
+the place is, when the drawings are read and each time a person says something of the pipe (lib.plan_drops_told.clash_rows).
+
 A sleeve is a hole in the slab of its own floor and needs none of this. Pure: stored rows in, plain data out."""
 from __future__ import annotations
 
@@ -52,8 +55,8 @@ def way_of(t: dict) -> str:
     return w if w in ("up", "down") else ""
 
 
-def called_drop(t: dict) -> Optional[str]:
-    """What is said of a pipe whose note calls it a DROP, where it stands at a beam: it stays in the list, as what it is."""
+def called_drop(t: dict) -> Optional[Dict[str, str]]:
+    """What is known of a pipe whose note calls it a DROP, where it stands at a beam ("passes" of `class_of`): it stays in the list, as what it is."""
     from lib import plan_drops as DR
     from lib.plan_drops_told import proven
     row = t.get("row") or {}
@@ -61,7 +64,8 @@ def called_drop(t: dict) -> Optional[str]:
     line = (row.get("drop") or {}).get("line") or DR.only_drop(row)
     if not line:
         return None
-    return drop_words(line, "ends" if sure else "open")
+    state = "ends" if sure else "shown" if row.get("drop_goes_on") else "open"
+    return {"state": state, "why": drop_words(line, state), "line": line}
 
 
 CALLED = "The pipe is called a drop on the plan ("
@@ -73,7 +77,33 @@ def drop_words(line: str, state: str, by: Optional[str] = None) -> str:
     return f"{CALLED}{line}): " + {
         "ends": "it is shown to end at" + stays, "called": "it is taken to end, to be checked, at" + stays, "person": f"{by} said that it ends at{stays}",
         "through": f"{by} said that it goes on through this floor, so it passes where the beam is.",
+        "shown": "the drawings show that it goes on through this floor, so it passes where the beam is.",
     }.get(state, "a drop ends at its fixture. If this one goes on through this floor, it passes where the beam is: look at the riser diagram.")
+
+
+#: what is known of a pipe's way through the slab a beam hangs under, where its place in the beam counts as it is measured
+GOES_THROUGH = ("through", "shown")
+DERIVED = ("within_tolerance", "tolerance_basis", "site_why", "goes_on")
+
+
+def not_through(by: Optional[str]) -> str:
+    return f"{by or 'A person'} said that this pipe does not go through this floor's slab, so it may not reach the beam."
+
+
+def said_through(by: Optional[str]) -> str:
+    return f"{by or 'A person'} said that this pipe goes through this floor's slab, so it passes where the beam is."
+
+
+def class_of(entry: dict, passes: Optional[dict] = None) -> dict:
+    """THE ONE PLACE THAT SAYS WHAT A PIPE AT A BEAM IS. `entry["measured"]`: {"within_tolerance", "tolerance_basis"} as its place was measured; `passes`: {"state", "why"}, what is known of
+    its way through the slab, None when its own note tells it. A pipe that passes the slab is what it measures. Of any other nobody can say that it reaches the beam: a place to look at,
+    with the reason. Nothing of an earlier answer is left: it is made of the two facts each time."""
+    out = {k: v for k, v in entry.items() if k not in DERIVED + ("passes",)}
+    if passes:
+        out["passes"] = passes
+    if passes and passes["state"] not in GOES_THROUGH:
+        return dict(out, within_tolerance=True, site_why=passes["why"], tolerance_basis=passes["why"].rstrip("."))
+    return dict(out, **entry["measured"], **({"goes_on": passes["why"]} if passes else {}))
 
 
 def crosses(prow: dict, poly: Sequence[Sequence[float]]) -> bool:
@@ -158,7 +188,7 @@ class Floors:
         return self._shift[k]
 
     def for_beams(self, track: Any, page: str, floor: str, own: Sequence[dict], ppi: float) -> List[dict]:
-        """What is held against the beams of this floor: the pipes that pass its slab, and with `site_why` those nobody can say it of."""
+        """What is held against the beams of this floor: the pipes that pass its slab, and with `passes` (`class_of`) those whose own note does not say it."""
         floors = list(self.at.get(track, {}))
         order = FO.ordered(floors)
         came: List[dict] = []
@@ -182,12 +212,12 @@ class Floors:
                 came = [c for c in came if not any(c is u for u in up)]
                 out.append(t)
             elif called and not w:
-                out.append(dict(t, site_why=called))
+                out.append(dict(t, passes=called))
             elif not w:
-                out.append(dict(t, site_why="The note at the pipe that says UP or DN was not read, so the app does not know if the pipe passes this floor, where the beam is."))
+                out.append(dict(t, passes={"state": "open", "why": "The note at the pipe that says UP or DN was not read, so the app does not know if the pipe passes this floor, where the beam is."}))
             elif why_up:
-                out.append(dict(t, site_why=f"The pipe is marked UP: it starts on this floor and passes the slab above. The beams there were not checked, because {why_up}."))
+                out.append(dict(t, passes={"state": "above", "why": f"The pipe is marked UP: it starts on this floor and passes the slab above. The beams there were not checked, because {why_up}."}))
         return out + came
 
 
-__all__ = ["Floors", "next_up", "way_of", "SAME_IN"]
+__all__ = ["Floors", "next_up", "way_of", "SAME_IN", "class_of"]

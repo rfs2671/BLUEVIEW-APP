@@ -180,7 +180,7 @@ def _refusals(pages, names, with_plan="2", old=False):
 def test_a_floor_without_a_plumbing_plan_names_every_sheet_that_may_be_it_with_its_own_reason():
     got, _h = _refusals(PLUMBING, ["cellar", "1", "2", "4", "roof"])
     unsure, two, none = "the app could not tell for certain which floor its title names", "the drawings give this sheet two different titles, and the app used neither", "no title was read for this sheet"
-    head = lambda f: f"No plumbing plan of {f} was read, so no sleeve drawing of it could be made."      # noqa: E731
+    head = lambda f: f"No plumbing plan of {f} was read, so no hole of its pipes could be drawn."      # noqa: E731
     p1 = f'P-1 ("PLUMBING - CELLAR AND 1ST FLOOR PLAN") may be the plumbing plan of this floor, and was not used: {unsure}.'
     assert got["cellar"] == f"{head('the cellar')} {p1}"
     assert got["1"] == f"{head('the 1st floor')} {p1} P-6 (\"UNDERGROUND & 1ST FLOOR PLUMBING PLAN\") may be the plumbing plan of this floor, and was not used: the app read that sheet for what runs under the lowest slab only."
@@ -191,7 +191,7 @@ def test_a_floor_without_a_plumbing_plan_names_every_sheet_that_may_be_it_with_i
 def test_a_reading_of_before_says_what_it_knows_and_nothing_false():
     got, _h = _refusals(PLUMBING, ["cellar", "1", "2", "4"], old=True)
     assert "P-1 (" in got["cellar"] and "P-1 (" in got["1"] and "could not tell for certain" in got["1"]
-    assert got["4"] == "No plumbing plan of the 4th floor was read, so no sleeve drawing of it could be made."
+    assert got["4"] == "No plumbing plan of the 4th floor was read, so no hole of its pipes could be drawn."
     assert not any("does not name a floor" in t for t in got.values())
 
 

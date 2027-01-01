@@ -22,6 +22,7 @@ from lib import plan_sleeve_added_sheet as AS
 from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_engineer as E
+from lib import plan_sleeve_lacks as LA
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_place_text as T
 from lib import plan_sleeve_spread as SP
@@ -159,21 +160,27 @@ def number_of(floor: dict) -> str:
     return "SL-" + (f"{int(k):02d}" if k.isdigit() else _SHORT.get(k.lower(), k.replace("_", " ").upper()))
 
 
+def _program(t: str) -> bool:
+    """Whether a reason holds words of the program; the number of a sheet is none."""
+    from lib.plan_clash_pages import is_program
+    return is_program(re.sub(r"\b" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?", "", t)) or "pipe circle" in t
+
+
+def plain_words(t: Any) -> Any:
+    """One reason, said for somebody who builds."""
+    from lib.plan_clash_pages import plain_reason
+    titled = N.title_refused(t) if t else t                          # a sheet refused for its title is said with the title, whatever else its sentence holds
+    if titled != t and not _program(titled):
+        return titled
+    if not t or not _program(t):
+        return t
+    first, *more = re.split(r"\. (?=[A-Z][a-z]* [a-z])", t)          # what the app adds behind the program's own sentence is said as it stands
+    return ". ".join([plain_reason(first)] + [x for x in more if not _program(x)])
+
+
 def in_plain_words(doc: dict) -> dict:
     """The document with the reasons it was given said for somebody who builds: words of the program do not get out. Nothing else is changed."""
-    from lib.plan_clash_pages import is_program, plain_reason
-
-    def program(t):
-        return is_program(re.sub(r"\b" + SHEET_LEAD + r"[A-Z]{1,3}-?\d+(?:\.\d+)?", "", t)) or "pipe circle" in t
-
-    def say(t):
-        titled = N.title_refused(t) if t else t                      # a sheet refused for its title is said with the title, whatever else its sentence holds
-        if titled != t and not program(titled):
-            return titled
-        if not t or not program(t):
-            return t
-        first, *more = re.split(r"\. (?=[A-Z][a-z]* [a-z])", t)      # what the app adds behind the program's own sentence is said as it stands
-        return ". ".join([plain_reason(first)] + [x for x in more if not program(x)])
+    say, program = plain_words, _program
     lead = "the plan could not be lined up with the architect's plan: "
 
     def reason(t):
@@ -1703,9 +1710,8 @@ def _sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None, k: 
         notes = annotate(plan, taken)
         _draw_notes(first, plan, notes)
         plan.names(first, taken)
-        e = doc.get("electric")
         end = _plan_title(first, plan, left + 26, y0 + bh + around, title_of(doc), f"SCALE {scale_words(plan.ppi)}{'' if measured(doc) else ', not for layout'}   |   Holes through the {doc['floor']['slab']}, seen from above{'. Riser pipes spread: ' + SP.MARK if SP.done(doc) else ''}", measured(doc),
-                          [(all_words(doc), INK)] + ([(plan.arch_words, INK)] if plan.arch_words else []) + ([(f"{e['head']}. {e['text']}", RED)] if e else []), right - left - 52)
+                          [(all_words(doc), INK)] + ([(plan.arch_words, INK)] if plan.arch_words else []) + [(x["text"], RED if x["sure"] else INK) for x in LA.of(doc, True)], right - left - 52)
         below = end + 19
     else:
         first.text(left + 26, top + 60, f"NO SLEEVE PLAN OF THE {doc['floor']['label'].upper()} CAN BE DRAWN", 20, RED, bold=True)
@@ -1713,8 +1719,8 @@ def _sheets(doc: dict, under: Dict[str, bytes], meta: Optional[dict] = None, k: 
         for ln in wrap(_cap(doc.get("reason") or "no plan of this floor could be used."), 13, right - left - 60):
             first.text(left + 26, below + 13, ln, 13, INK)
             below += 18
-        for ln in wrap(f"{doc['electric']['head']}. {doc['electric']['text']}", 13, right - left - 60, True) if doc.get("electric") else ():
-            first.text(left + 26, below + 13, ln, 13, RED, bold=True)
+        for ln, sure in ((ln, x["sure"]) for x in LA.of(doc, True) for ln in wrap(x["text"], 13, right - left - 60, True)):
+            first.text(left + 26, below + 13, ln, 13, RED if sure else INK, bold=True)
             below += 18
         below += 30
     sw = STRIP - 24
@@ -1865,6 +1871,9 @@ def cover_page(docs: Sequence[dict], meta: Optional[dict] = None) -> Page:
         page.text(x, y + 12, _cap(d["floor"]["label"]), 13, INK, bold=True)
         for ln in wrap(_cap(d.get("reason") or "no pipe could be shown to go through this slab."), 12, w - 150):
             page.text(x + 150, y + 12, ln, 12, INK)
+            y += 16
+        for ln in wrap(LA.first_words(d) or "", 12, w - 150, True) if d.get("lacks") else ():
+            page.text(x + 150, y + 12, ln, 12, RED if any(z["sure"] for z in d["lacks"]) else INK, bold=True)
             y += 16
         n = d["counts"]["not_placed"]
         if n:
