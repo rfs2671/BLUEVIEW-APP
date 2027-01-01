@@ -1263,8 +1263,11 @@ export default function PlanQuestionsScreen() {
       if (turn === sending.current) { setSaved({ text: 'It counts again.', n: Date.now() }); if (!d) setNoteFor(LAST_NOT_SAVED); }
     } catch (e) {
       const changed = answeredSince(e);
-      if (changed) { keepId.current = name; await load({ quiet: true, turn }); }          // the line is gone from the list: show the list as it is now
-      if (turn === sending.current) setNoteFor(changed || 'It was not put back. Try again.', name);
+      // the line is gone from the list: the list is read again, and said for the screen when the question itself is gone too
+      if (changed) keepId.current = name;
+      const d = changed ? await load({ quiet: true, turn }) : null;
+      const there = !changed || !d || d.questions.some((x) => nameOf(x) === name);
+      if (turn === sending.current) setNoteFor(changed ? (d ? `${changed} Here is the list as it is now.` : changed) : 'It was not put back. Try again.', there ? name : undefined);
     } finally {
       if (turn === sending.current) { setSaving(false); setSavingKey(''); }
     }

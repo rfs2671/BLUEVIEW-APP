@@ -96907,7 +96907,7 @@ async def put_wall_back(project_id: str, question_id: str, body: WallPutBack, cu
     if line is None:
         # (the drawings were read again, or the place is gone: pressing again can never help, so the app is told to show the list anew)
         raise HTTPException(status_code=409, detail={"reason": "list_changed", "message":
-                            "This list has changed since you opened it. Nothing was put back. Here is the list as it is now."})
+                            "This list has changed since you opened it. Nothing was put back."})
     if left is None:                                               # pressed again: it counts already, and nothing else is touched
         return {"id": question_links.link_id(u["id"]), "wall": body.wall, "put_back": True, "already": True}
     # (the place's own answer: one given under a name the drawing no longer has is written anew under the one it has)
