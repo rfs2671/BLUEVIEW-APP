@@ -2152,7 +2152,7 @@ def _write_plain(wb, takeoff: "Takeoff", project_name: str, generated: str, only
     wf = wb.create_sheet(FLOOR_SHEET)
     wf.append(["By floor"])
     wf["A1"].font = Font(bold=True, size=16)
-    wf.append([_pl.BY_FLOOR_INTRO])
+    wf.append([_pl.by_floor_intro(p.rows)])
     if not floors:
         wf.append([_pl.no_floors(p)])
     for k in [k for k in sets if floors and any(r.set_key == k for r in p.rows)]:
@@ -2236,8 +2236,7 @@ def _write_walls(wb, takeoff: "Takeoff", only: Optional[str], banner, head, on: 
         for what, entries in (("left out", f["excluded"]), ("still open", f["open"]), ("counted", f["counted"])):
             for e in entries:
                 why = e.get("why") or (f"confirmed by {e['by']}" if e.get("by") else "read from the drawings")
-                if e.get("check"):
-                    why += "; " + e["check"]
+                why += "".join("; " + e[k] for k in ("check", "marked") if e.get(k))
                 made = {"concrete": "concrete wall", "block": "block wall (CMU)",
                         "conflict": "the drawing and the legend disagree"}.get(e.get("material"))
                 if made:

@@ -66,7 +66,7 @@ class Answering(unittest.TestCase):
     def test_yes_confirms_no_and_not_sure_do_not_and_say_why(self):
         self.assertEqual(self.state(ans(self.u, "yes"))["state"], wc.CONFIRMED)
         no = self.state(ans(self.u, "no"))
-        self.assertEqual((no["state"], no["reason"]), (wc.MISSING, "a person said walls are missing"))
+        self.assertEqual((no["state"], no["reason"]), (wc.MISSING, wc.said_no(ans(self.u, "no")[self.u["id"]])))
         ns = self.state(ans(self.u, "not_sure"))
         self.assertEqual((ns["state"], ns["reason"]), (wc.NOT_CONFIRMED, "not confirmed"))
         self.assertEqual(self.state({})["reason"], "not confirmed")
@@ -130,7 +130,7 @@ class TheTakeoff(unittest.TestCase):
         t = wc.takeoff(rows, a)
         f2 = next(f for f in t["floors"] if f["sheet"] == "A-15")
         self.assertEqual((f2["state"], f2["lf_total"]), ("waiting", None))
-        self.assertIn("a person said walls are missing", "\n".join(wc.takeoff_text(t)))
+        self.assertIn("that walls are missing or wrong", "\n".join(wc.takeoff_text(t)))
 
 
 class SheetrockFromTheDeckAnswers(unittest.TestCase):

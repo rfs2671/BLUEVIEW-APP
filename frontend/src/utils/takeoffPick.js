@@ -26,7 +26,7 @@ export function amount(row) {
   const q = Number(row.qty);
   const n = q.toLocaleString('en-US', { maximumFractionDigits: 1 });
   const unit = row.unit === 'each' ? '' : ` ${row.unit}`;
-  return `${row.at_least ? 'At least ' : ''}${n}${unit}`;
+  return `${row.at_least ? 'At least ' : ''}${n}${unit}${row.so_far ? ' so far, not settled' : ''}`;
 }
 
 /** The row's name without the "(at least)" its number already says. */
@@ -36,7 +36,8 @@ export function rowName(row) {
 
 /** Why a row is not finished, as one short sentence; the long story is in the files. */
 export function rowWhy(row) {
-  const t = String(row.why || '').replace(/^Not finished\.\s*/, '').replace(/^At least [\d,.]+ [a-z ]+ - (?=\S)/i, '').trim();
+  const t = String(row.why || '').replace(/^Not finished\.\s*/, '').replace(/^At least [\d,.]+ [a-z ]+ - (?=\S)/i, '')
+    .replace(/^[\d,.]+ [a-z ]*counted so far, not settled: (?=\S)/i, '').trim();
   const first = t.split(/(?<=[a-z)\]]{2})[.;] (?=[A-Z0-9])/)[0].trim();
   const short = first.length > 170 ? `${first.slice(0, 160).replace(/\s+\S*$/, '')}...` : first;
   return short ? `${short.charAt(0).toUpperCase()}${short.slice(1)}${/[.!?]$/.test(short) ? '' : '.'}` : '';

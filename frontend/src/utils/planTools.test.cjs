@@ -642,6 +642,8 @@ const qTradeNone = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, t
 ok(/^Nothing could be counted from these drawings yet/.test(qTradeNone.badge) && qTradeNone.lines.length === 1, 'headline: no trade counted anything -> says so, with the trade line');
 // a count that is "at least" is listed above: the card never says nothing could be counted
 const AL = [{ trade: 'Doors and windows', text: 'Doors and windows: 0 of 5 types counted.', counted: 0, at_least: 3, of: 5, unit: 'types' }];
+const qSoFar = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 9, by_trade: [{ ...AL[0], at_least: 0, so_far: 3 }] }) });
+ok(/"not settled"/.test(qSoFar.badge) && !/at least/.test(qSoFar.badge), 'walls a person said are missing or wrong are not called "at least"');
 const qLeast = M.quantitiesCard({ load: 'ok', reading: rd(done), now: NOW, takeoff: sumOf({ checked: 0, not_checked: 9, by_trade: AL }) });
 ok(!/Nothing could be counted/.test(qLeast.badge) && /at least/.test(qLeast.badge) && !/Ready/.test(qLeast.badge), 'headline: only "at least" counts -> says so, never "nothing"');
 ok(M.tradeLines({}).length === 0 && M.tradeLines({ by_trade: [{ text: '' }, null] }).length === 0, 'headline: no list from an older server -> no lines');

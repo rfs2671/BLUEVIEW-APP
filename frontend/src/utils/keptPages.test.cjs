@@ -355,11 +355,11 @@ const UNSENT = ['blueview_offline_queue', 'logbook_draft:j1:x', 'bv_orientation_
     const other = [d.last.lastKey('anna', 'all', 'cover-home'), d.last.lastKey('anna', 'j1', 'cover-files')];
     for (const k of [...mine, ...other]) await d.last.keepLast(k, { x: 1 });
     await d.last.dropPlanPages('anna');
-    ok(mine.length === 18 && !mine.some((k) => d.store.has(k)) && other.every((k) => d.store.has(k)), 'its pages go, of every job, and the others stay');
+    ok(mine.length === 20 && !mine.some((k) => d.store.has(k)) && other.every((k) => d.store.has(k)), 'its pages go, of every job, and the others stay');
     const parts = ['app/projects/[id]/plan-tools.jsx', 'app/projects/[id]/plan-questions.jsx', 'src/components/PlanQuestionsBanner.jsx'].flatMap((f) => {
       const s = code(f);
       return [...s.matchAll(/(?:lastKey\([^)]*, |\{ key: kept\()'([\w-]+)'\)/g)].map((m) => m[1]).concat([...s.matchAll(/useCover\(who, projectId, '([\w-]+)'/g)].map((m) => `cover-${m[1]}`)); });
-    ok(parts.length === 9 && parts.every((p) => d.last.PLAN_PARTS.includes(p)), `every page those screens keep is on the list (${parts.join(', ')})`);
+    ok(parts.length === 10 && parts.every((p) => d.last.PLAN_PARTS.includes(p)), `every page those screens keep is on the list (${parts.join(', ')})`);
     ok(/if \([^;]*user && !canUsePlanTools\(user\)\) dropPlanPages\(/.test(code('app/_layout.jsx')), 'on every start, wherever the app sends them');
   });
 

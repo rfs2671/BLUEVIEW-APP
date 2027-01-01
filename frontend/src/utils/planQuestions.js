@@ -344,6 +344,88 @@ export function dropReadByApp(questions, summary) {
 // ── the wall questions (backend lib/plan_wall_confirm.py): "Do the blue lines cover every wall inside apartment 3M?" ──
 export const isWallQuestion = (q) => !!q && q.kind === 'wall_confirm';
 
+// ── ONE CARD FOR THE CORRIDOR, STAIRS AND OUTER WALLS OF A SET (backend lib/plan_wall_confirm._one_card): a picture for every plan, one
+// Yes for all of them, and a No about the plan it was marked on ──
+export const isWallCard = (q) => isWallQuestion(q) && q.unit === 'core' && Array.isArray(q.plans) && q.plans.length > 1;
+// A YES IS FOR THE PLANS THAT WERE LOOKED AT (2026-12-31). `looked`: { plan key: the picture that was really on the screen } (never one that was
+// only fetched ahead); a plan whose picture is another one now has to be looked at again.
+const lookedPlan = (p, looked) => !!looked[p.key] && looked[p.key] === p.picture;
+export const allLooked = (q, looked) => !isWallCard(q) || q.plans.every((p) => lookedPlan(p, looked));
+/** The next plan nobody looked at yet, after plan `n` and round the end; -1: none but the one on the screen. */
+export const nextToLook = (q, looked, n) => {
+  const m = q.plans.length;
+  for (let k = 1; k < m; k += 1) if (!lookedPlan(q.plans[(n + k) % m], looked)) return (n + k) % m;
+  return -1;
+};
+export const lookedWords = (q, looked) => `${q.plans.filter((p) => lookedPlan(p, looked)).length} of ${q.plans.length} looked at`;
+/** What a Yes to the card is about: every plan whose picture was up, with that picture. */
+export const cardAbout = (q, value, looked = {}) => (isWallCard(q) && value === 'yes'
+  ? { plans: q.plans.filter((p) => lookedPlan(p, looked)).map((p) => ({ plan: p.key, picture: looked[p.key] })) } : undefined);
+/** What a No is about: the plans with places marked on them, else the plan on the screen. `marks`: { plan key: taps }. */
+export const cardMarks = (q, marks, n = 0) => {
+  const on = q.plans.filter((p) => (marks[p.key] || []).length).map((p) => ({ plan: p.key, taps: sentTaps(marks[p.key]) }));
+  return { marks: on.length ? on : [{ plan: q.plans[n].key, taps: [] }] };
+};
+export const CARD_TAP_TITLE = 'Which plan isn\'t right? Tap the place that is wrong';
+export const CARD_TAP_HELP = 'Turn to that plan with the buttons above it. Nothing is saved yet, and the other plans are asked once more.';
+export const CARD_NEXT = 'Saved. Now the other plans.';
+
+// ── WHAT IS WRONG AT A MARK (2026-12-31): a wall is missing there, or the line there isn't a wall. The second takes exactly that line out of
+// the total, so the line is shown before anything is saved, and where a finger covers several the person says which ──
+export const SAYS_MISSING = 'A wall is missing here';
+export const SAYS_NOT_WALL = 'This line isn\'t a wall';
+/** The lines of a picture ({ width, height, reach, walls }, as the server sends it) that a finger at `t` can mean, nearest first. */
+export function linesUnder(t, pic) {
+  const W = Number(pic && pic.width) || 0, H = Number(pic && pic.height) || 0;
+  const away = (w) => {
+    let [x0, y0, x1, y1] = w.at.map((v, i) => v * (i % 2 ? H : W)), px = t.x * W, py = t.y * H;
+    if (w.turn !== undefined) {
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = (-w.turn * Math.PI) / 180, dx = px - cx, dy = py - cy;
+      px = cx + dx * Math.cos(a) - dy * Math.sin(a); py = cy + dx * Math.sin(a) + dy * Math.cos(a);
+      x0 = cx - (w.long * W) / 2; x1 = cx + (w.long * W) / 2; y0 = cy - (w.thick * W) / 2; y1 = cy + (w.thick * W) / 2;
+    }
+    return Math.hypot(Math.max(x0 - px, 0, px - x1), Math.max(y0 - py, 0, py - y1));
+  };
+  return W && H ? (pic.walls || []).map((w) => [away(w), w]).filter(([d]) => d <= pic.reach * W).sort((a, b) => a[0] - b[0]).map(([, w]) => w) : [];
+}
+export const lineWords = (w) => `${(Math.round(Number(w.lf) * 10) / 10).toLocaleString('en-US', { minimumFractionDigits: 1 })} ft, ${w.type}`;
+/** The marks with what the person said of mark `i`. One line under the finger is that line; of several none is guessed. */
+export function withPick(taps, i, says, pic) {
+  const under = says === 'not_wall' ? linesUnder(taps[i], pic) : [];
+  return taps.map((t, k) => (k !== i ? t : { x: t.x, y: t.y, says, ...(under.length === 1 ? { wall: under[0].key } : {}) }));
+}
+export const withLine = (taps, i, key) => taps.map((t, k) => (k === i ? { ...t, wall: key } : t));
+export const markDone = (t) => t.says === 'missing' || (t.says === 'not_wall' && !!t.wall);
+/** The mark the buttons are about: the first that is not finished, else the last; -1 with none. */
+export const markAt = (taps) => { const i = (taps || []).findIndex((t) => !markDone(t)); return i >= 0 ? i : (taps || []).length - 1; };
+/** The first plan of the card with a mark that is not finished, or -1. */
+export const cardUndone = (q, marks) => q.plans.findIndex((p) => (marks[p.key] || []).some((t) => !markDone(t)));
+export const sentTaps = (taps) => (taps || []).map((t) => ({ x: t.x, y: t.y, ...(t.says ? { says: t.says } : {}), ...(t.wall ? { wall: t.wall } : {}) }));
+const feet = (v) => (Math.round(Number(v) * 10) / 10).toLocaleString('en-US');
+/** What is said of mark `i` under its buttons. `floors`: the floors the plan is for (a typical plan's line leaves the total of each). A wall that
+ * stands where one is said to be missing is said at once: it may be the wrong one. */
+export function markWords(taps, i, pic, floors) {
+  const t = taps[i], of = taps.length > 1 || i ? ` at mark ${i + 1}` : ' there';
+  if (!t.says) return `What is wrong${of}?`;
+  const under = linesUnder(t, pic), on = under.find((w) => w.key === t.wall), n = (floors || []).length;
+  if (t.says === 'missing' && under.length) {
+    return `${under.length === 1 ? `There is a wall in the list here, ${lineWords(under[0])}: is it the wrong one?` : `There are ${under.length} walls in the list here: is one of them the wrong one?`} `
+      + `Then press "${SAYS_NOT_WALL}".`;
+  }
+  if (t.says === 'missing') return `A wall is missing${of}. It is not counted; the plan is marked for a look.`;
+  if (on) {
+    return `This line, ${lineWords(on)}, comes out of the total${n > 1 ? ` on each of floors ${floors.slice(0, -1).join(', ')} and ${floors[n - 1]} (${feet(on.lf * n)} ft)` : ''}.`;
+  }
+  return under.length ? 'Which line? Tap its letter.' : `No line${of}. Tap the mark to take it away, then tap on the line itself.`;
+}
+
+/** The button that saves the No: how many places, or only which plan. */
+export const cardSaveWords = (q, marks, n = 0) => {
+  const on = q.plans.filter((p) => (marks[p.key] || []).length);
+  const places = on.reduce((k, p) => k + marks[p.key].length, 0);
+  return places ? `Save ${places === 1 ? 'this place' : `these ${places} places`}` : `Save: ${q.plans[n].sheet} isn't right`;
+};
+
 /** A button's value as what is sent: 'type:P2' is a yes with the type P2 (a "these walls have no tag" question). */
 export const wallSend = (value) => (String(value).startsWith('type:')
   ? { answer: 'yes', choice: String(value).slice(5) } : { answer: value, choice: null });
@@ -486,8 +568,13 @@ export function wallProgressShare(questions) {
 /** What a button leaves behind, said in plain words under it, so nobody wonders what "No" does. */
 export const WALL_ANSWER_NOTES = {
   yes: 'Yes: these walls are counted. A person confirmed them.',
-  no: 'No: these walls are not counted. The takeoff says a person said walls are missing.',
+  no: 'No: only the walls the drawings prove are counted. The takeoff says what you said of this place.',
   not_sure: 'Not sure: these walls are not counted. The takeoff says they are not confirmed.',
+};
+
+export const wallNote = (q) => {
+  const n = q.answer === 'no' ? (q.taken_out || []).filter((l) => !l.open).length : 0;       // (`open`: one that is not out in this reading)
+  return n ? `No: ${n} line${n === 1 ? ' is' : 's are'} taken out, and every other wall the drawings prove is counted.` : WALL_ANSWER_NOTES[q.answer];
 };
 
 /** Zoom steps for the big picture: times the width of the screen. */
@@ -651,11 +738,11 @@ export function placesFailWords(error) {
   return `The places ${status ? 'were not' : 'may not be'} saved. Your No is saved. Try again, or tap "Skip".`;
 }
 
-// ── "Tap where a wall is missing": the optional follow-up after a No on a wall question ──────────────────────────────────
-// A tap is stored as a fraction (0 to 1) of the picture's width and height, from its top left. It counts nothing: it tells
-// us where the tracing fails (backend lib/plan_wall_confirm.make_answer, `missing_taps`).
+// ── "Tap the place that is wrong": the follow-up after a No on a wall question, which can be skipped ─────────────────────
+// A tap is stored as a fraction (0 to 1) of the picture's width and height, from its top left, with what the person says of it (above;
+// backend lib/plan_wall_confirm.make_answer, `missing_taps` and `missing_says`).
 export const MAX_TAPS = 24;
-export const TAP_TITLE = 'Tap where a wall is missing';
+export const TAP_TITLE = 'Tap the place that is wrong';
 
 // ── "No, one has no circle": tap the tag on the floor picture; each place is then asked "which mark is it?" ──
 export const TAG_TAP_TITLE = 'Tap each tag with no circle';
@@ -694,8 +781,7 @@ export const markValue = (mark) => `mark:${mark}`;
 export const markOf = (value) => (String(value).startsWith('mark:') ? String(value).slice(5) : null);
 /** A question about several floors' lists, or several places: answered in one call. */
 export const answersMany = (q) => isGroupQuestion(q) || !!(q && q.members && q.members.length);
-export const TAP_HELP = 'Tap the picture on each wall the blue lines miss. This is optional: you can skip it. '
-  + 'It does not change any count; it only tells us where the app missed a wall.';
+export const TAP_HELP = 'Then say what is wrong there: a wall is missing, or the line isn\'t a wall. You can skip this: your No is saved.';
 
 // PLACES THE APP DID NOT COUNT WITHOUT ASKING (server `not_counted`): each is named with its reason and its picture, and one
 // button counts it. A place a PERSON said is not a tag is listed too, with who and when. Undo leaves the place as if nobody had said anything ("not sure"): it is not a person's "this is no door".

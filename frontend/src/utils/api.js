@@ -2468,16 +2468,24 @@ export const planToolsAPI = {
     return response.data;
   },
   // answer: 'yes' | 'no' | 'not_sure'; geometryHash: the hash of the walls the picture showed (a stale one is a 409)
-  // missingTaps (only after a No, optional): [{ x, y }] as fractions of the picture, where a wall is missing. Counts nothing.
+  // missingTaps (only after a No, optional): [{ x, y, says, wall }] as fractions of the picture: a wall is missing here ('missing'), or the
+  // line `wall` (its key in the picture's `walls`) isn't a wall ('not_wall'), which takes it out of every total.
   // version: { rev, evidence_hash } of the question as the screen got it (one answer document per place: a missing or
   // stale one is a 409 that names who answered since). The answer's reply carries the new ones.
   // choice: the legend type picked on a "these walls have no tag" question (answer 'yes').
-  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps, version, choice) => {
+  // about: for the card about the corridor of several plans, what the answer is about (cardAbout, cardMarks): { plans } or { marks }
+  wallAnswer: async (projectId, id, answer, geometryHash, missingTaps, version, choice, about) => {
     const body = { answer, geometry_hash: geometryHash, ...answerVersion(version) };
     if (choice) body.choice = choice;
+    if (about) Object.assign(body, about);
     if (answer === 'no' && Array.isArray(missingTaps) && missingTaps.length) body.missing_taps = missingTaps;
     const response = await apiClient.post(
       `/api/projects/${projectId}/wall-questions/${encodeURIComponent(id)}/answer`, body);
+    return response.data;
+  },
+  // a line taken out as "not a wall" counts again: `line` is one of a question's `taken_out`
+  wallPutBack: async (projectId, line) => {
+    const response = await apiClient.post(`/api/projects/${projectId}/wall-questions/${encodeURIComponent(line.place)}/put-back`, { wall: line.key });
     return response.data;
   },
   // IS THIS A COLUMN? (backend lib/plan_column_questions.py): one question per place the structural reader could not
