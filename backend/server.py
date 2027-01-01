@@ -19177,8 +19177,25 @@ async def _r2_delete_keys(client, bucket: str, keys) -> int:
     return deleted
 
 
-async def _r2_delete_prefix(client, bucket: str, prefix: str) -> int:
-    """Delete every object under `prefix`. Paginates past the 1000-key
+async def _files_others_use(keys, prefix: str, own_ids) -> Optional[set]:
+    """Of the stored drawings `keys`, and of those under `prefix`, the ones a file row of ANOTHER project names, as its drawing or as the version
+    its pages were read from. `own_ids`: the project's own ids, whose rows hold nothing. None when it could not be looked up: then all are kept."""
+    keys = {k for k in keys if k}
+    named = [{f: {"$in": sorted(keys)}} for f in ("r2_key", "read_r2_key")]
+    if prefix:
+        named += [{f: {"$regex": "^" + re.escape(prefix)}} for f in ("r2_key", "read_r2_key")]
+    try:
+        rows = await db.project_files.find(
+            {"project_id": {"$nin": list(own_ids)}, "$or": named}, {"r2_key": 1, "read_r2_key": 1, "project_id": 1}).to_list(None)
+    except Exception as e:
+        logger.error(f"[hard_delete] could not tell which files other projects use: {e!r}")
+        return None
+    return {k for r in rows if r.get("project_id") not in own_ids for k in (r.get("r2_key"), r.get("read_r2_key"))
+            if k and (k in keys or prefix and k.startswith(prefix))}
+
+
+async def _r2_delete_prefix(client, bucket: str, prefix: str, keep=()) -> int:
+    """Delete every object under `prefix`, but for those in `keep`. Paginates past the 1000-key
     ListObjectsV2 cap. Best-effort: returns the count deleted and never raises,
     so one storage hiccup can't abort the purge.
 
@@ -19234,7 +19251,7 @@ async def _r2_delete_prefix(client, bucket: str, prefix: str) -> int:
             page = await asyncio.to_thread(client.list_objects_v2, **kwargs)
             for obj in (page.get("Contents") or []):
                 key = obj.get("Key")
-                if not key:
+                if not key or key in keep:
                     continue
                 try:
                     await asyncio.to_thread(
@@ -19411,12 +19428,18 @@ async def hard_delete_project(
         )
         report["document_page_chunks"] = getattr(chunk_res, "deleted_count", 0) or 0
 
-    # ── R2: per-file keys recorded on project_files rows.
+    # ── R2: per-file keys recorded on project_files rows. ONE THAT A ROW OF
+    # ANOTHER PROJECT NAMES STAYS, and when that cannot be looked up, all stay:
+    # a file nobody needs can go later, a lost drawing cannot come back.
     r2_deleted = 0
-    if _r2_client and R2_BUCKET_NAME:
-        for f in file_docs:
-            key = f.get("r2_key")
-            if not key:
+    own_keys = list(dict.fromkeys(f["r2_key"] for f in file_docs if f.get("r2_key")))
+    own_prefix = f"{company_id}/{project_id}/" if company_id else ""
+    shared = await _files_others_use(own_keys, own_prefix, (project_id, drawing_files.next_id(project_id)))
+    report["r2_objects_kept_shared"] = len(shared or ())
+    report["r2_objects_kept_unchecked"] = len(own_keys) if shared is None else 0
+    if _r2_client and R2_BUCKET_NAME and shared is not None:
+        for key in own_keys:
+            if key in shared:
                 continue
             try:
                 await asyncio.to_thread(
@@ -19484,9 +19507,9 @@ async def hard_delete_project(
     r2_deleted += await _r2_delete_prefix(
         _r2_client, R2_BUCKET_NAME, f"logbook-photos/{project_id}/",
     )
-    if company_id:
+    if own_prefix and shared is not None:
         r2_deleted += await _r2_delete_prefix(
-            _r2_client, R2_BUCKET_NAME, f"{company_id}/{project_id}/",
+            _r2_client, R2_BUCKET_NAME, own_prefix, keep=shared,
         )
     try:
         from card_audit import _r2_client as _ca_client, CARD_AUDIT_BUCKET_NAME, CARD_AUDIT_KEY_PREFIX
