@@ -158,6 +158,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(len(h.db[wc.COLLECTION].docs), 1)                           # one answer per question: the last one
 
     def test_taps_after_a_no_are_stored_count_nothing_and_are_validated(self):
+        server._WALL_PAGES.clear()       # (no drawing here: another test file's page of the same made-up file is not this one's)
         h = Harness()
         q = run(h.send("admin", "GET", "wall-questions")).json()["questions"][2]
         base = {"geometry_hash": q["geometry_hash"]}

@@ -27,7 +27,7 @@ NOT_FOUND = r"59 ft P1A taken out on \w+ \d+ is not found in this reading"
 
 
 def moved(dx=0.0, dy=0.0, *, page=22, only=None, **row):
-    """The rows read again with the plan of `page` moved, or only its wall of `only` feet; `row`: what else is new of them."""
+    """The rows read again with the plan of `page` moved, its printed words too, or only its wall of `only` feet; `row`: what else is new of them."""
     out = rows()
     for r in out:
         p = r["payload"]
@@ -36,6 +36,13 @@ def moved(dx=0.0, dy=0.0, *, page=22, only=None, **row):
         if p.get("rect"):
             p["rect"] = [p["rect"][0] + dx, p["rect"][1] + dy, p["rect"][2] + dx, p["rect"][3] + dy]
             p["pieces"] = [list(p["rect"])]
+        for m in p.get("room_marks") or []:
+            m["x"], m["y"] = m["x"] + dx, m["y"] + dy
+        for a in p.get("apartments") or []:
+            if "x" in a:
+                a["x"], a["y"] = a["x"] + dx, a["y"] + dy
+        for m in ([] if only is not None else [m for looks in p.get("looks") or [] for m in looks]):
+            m[1], m[2] = m[1] + dx, m[2] + dy
         r.update(copy.deepcopy(row))
     return out
 
@@ -194,6 +201,87 @@ class ALineTakenOutIsNotFoundAgain(Words):
         self.assertEqual([said[n]["lf_total"] for n in ("2nd floor", "3rd floor", "4th floor")], [307.0, None, None])
 
 
+class AnotherWallStandsWhereItWas(Words):
+    """The same page of the same file, read at another position: an equally long wall can stand just where the one taken out was."""
+    SPOT = [300.0, 500.0, 1100.0, 506.0]
+
+    def read_with_a_twin(self, dy):
+        out = moved(0, dy)
+        twin = copy.deepcopy(next(r for r in rows() if r["page_number"] == 22 and r["payload"].get("lf") == 59.0))
+        self.assertEqual(twin["payload"]["rect"], self.SPOT)
+        twin["_id"] += "twin"
+        self.h.read(out + [twin])
+
+    def test_the_removal_does_not_go_over_to_it(self):
+        for dy in (150, 40, -60):
+            with self.subTest(dy=dy):
+                self.start()
+                self.take_out()
+                self.read_with_a_twin(dy)
+                self.named("59 ft P1A taken out on .*the plan moved", counted=366.0)
+                f = third(self.h)
+                self.assertEqual(f["excluded_lf"], 0)
+                self.assertEqual([e["at"][1] for e in f["counted"] if e.get("marked")], [500 + dy])      # that very line, where it stands now
+
+    def test_taking_the_wall_there_out_too_leaves_two_words(self):
+        """Somebody says that the wall which stands there now is none either: the first line is still to be looked at."""
+        self.start()
+        first = self.take_out()
+        self.read_with_a_twin(150)
+        q, n = self.on_third()
+        pic = crop(self.h, q, n or 0)
+        high = min((w for w in pic["walls"] if w["lf"] == 59.0), key=lambda w: w["at"][1])
+        tap = {"x": (high["at"][0] + high["at"][2]) / 2, "y": (high["at"][1] + high["at"][3]) / 2}
+        self.assertEqual(self.say("no", [{**tap, "says": "not_wall", "wall": high["key"]}]).status_code, 200)
+        self.assertEqual(high["key"], first["key"])                          # the same place of the same page
+        self.named("59 ft P1A taken out on .*the plan moved", counted=307.0)
+        f = third(self.h)
+        self.assertEqual((f["excluded_lf"], [e["at"][1] for e in f["counted"] if e.get("marked")]), (59.0, [650]))
+        q, n = self.on_third()
+        two = (q["plans"][n] if n is not None else q)["taken_out"]
+        self.assertEqual(len({x["key"] for x in two}), 2)
+        x = next(x for x in two if not x.get("open"))                        # put back, it is that one alone that is back
+        self.assertEqual(run(self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]})).status_code, 200)
+        self.named("59 ft P1A taken out on .*the plan moved", counted=366.0)
+
+    def test_nor_when_it_cannot_be_told_how_far_the_plan_moved(self):
+        self.start()
+        self.take_out()
+        out = [r for r in moved(0, 150) if r["page_number"] != 22 or not r["payload"].get("rect")]
+        kept = [r for r in moved(0, 150) if r["page_number"] == 22 and r["payload"].get("rect")]
+        twin = copy.deepcopy(next(r for r in rows() if r["page_number"] == 22 and r["payload"].get("lf") == 59.0))
+        self.h.read(out + kept[:2] + [twin])
+        f = third(self.h)
+        self.assertEqual((f["excluded_lf"], f["lf_total"]), (0, None))
+        self.assertRegex(f["why_not"], NOT_FOUND)
+
+    def test_a_page_that_stands_still_keeps_it_out(self):
+        self.start()
+        self.take_out()
+        for dy in (0, 1, 2):
+            self.h.read(moved(0, dy))
+            self.assertEqual((third(self.h)["excluded_lf"], third(self.h)["counted_lf"]), (59.0, 248.0))
+
+
+class AYesFromBeforeThisVersion(Words):
+    """It was stored without the places whose answers stood there when it was given (`also`), so it answers what was said of its own place only."""
+    def setUp(self):
+        super().setUp()
+        self.yes = dict(answer="yes", _id="old yes", answered_at=datetime(2026, 12, 22, 17, tzinfo=timezone.utc))
+
+    def test_it_does_not_answer_a_no_that_came_over_from_an_apartment_that_is_gone(self):
+        old_no(self.h, 22, _id="old gone", question_id="pg22:filed:3RD FLOOR:apartment:9Z", unit="apartment", name="9Z")
+        old_no(self.h, 22, **self.yes)
+        self.named("a person said on Dec 21 that walls are missing or wrong", counted=307.0,
+                   asked="said No on Dec 21, 2026 about apartment 9Z: walls are missing or wrong")
+        self.assertEqual(self.say("yes").status_code, 200)              # somebody who sees it now answers it
+        self.assertEqual(third(self.h)["lf_total"], 307.0)
+
+    def test_it_answers_the_no_of_its_own_place(self):
+        old_no(self.h, 22, **self.yes, history=[{"answer": "no", "answered_at": datetime(2026, 12, 21, 17, tzinfo=timezone.utc), "answered_by_name": "Dana"}])
+        self.assertEqual(third(self.h)["lf_total"], 307.0)
+
+
 class ANoWithoutAMark(Words):
     DANA = r"Dana \(Admin\) said No on Dec 21, 2026: walls are missing or wrong"
 
@@ -334,12 +422,21 @@ class Walk:
         return out
 
     def new_reading(self):
-        p, how = self.rng.choice(list(FLOORS)), self.rng.choice(("move", "move", "file", "one", "gone", "long", "nothing"))
+        p, how = self.rng.choice(list(FLOORS)), self.rng.choice(("move", "move", "file", "one", "gone", "long", "twin", "nothing"))
         mine = [k for k, r in self.walls.items() if k[0] == p and r["payload"].get("rect")]
         self.log.append((how, p))
         if how in ("move", "file"):
             self.page[p]["dx"] += self.rng.choice((0, 5, 8, 40, -12))
             self.page[p]["dy"] += self.rng.choice((0, 7, 9, 30, -20))
+        if how == "twin":                                         # the page moves, and an equally long wall stands where one was taken out
+            lines = [w for w in self.words if w["kind"] == "line" and w["open"] and w["wall"][0] == p and self.out_now(w)]
+            if lines:
+                w = self.rng.choice(lines)
+                new = copy.deepcopy(self.walls[w["wall"]])
+                self.page[p]["dy"] += 150.0
+                at, r, i = self.page[p], w["at"][2], f"twin{len(self.log)}"
+                new["_id"], new["payload"]["rect"] = i, [r[0] - at["dx"], r[1] - at["dy"], r[2] - at["dx"], r[3] - at["dy"]]
+                self.walls[(p, i)] = new
         if how == "file":
             self.page[p].update(file=f"N{len(self.log)}", id=self.rng.choice((self.page[p]["id"], f"pn{p}-{len(self.log)}")))
         if how in ("one", "gone", "long") and len(mine) > 2:
@@ -425,6 +522,9 @@ class Walk:
             page = f["floors"][0] + 19
             said = "; ".join([f["why_not"], *f["no_open"]])
             out = [e for e in f["excluded"] if e.get("taken_out")]
+            said_of = {w["wall"][1] for w in self.words if w["kind"] == "line"}
+            if any(e["row"] not in said_of for e in out):
+                bad.append(("a wall is out that nobody took out", f["name"], [e["row"] for e in out if e["row"] not in said_of]))
             still, maybe = 0, any(w["open"] is None for w in self.words if w["unit"][0] == page)
             for w in self.words:
                 if w["unit"][0] != page or not w["open"]:

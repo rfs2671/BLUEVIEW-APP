@@ -711,7 +711,7 @@ def _same_page(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bool
 
 def open_noes(a: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Every No nobody has answered since, oldest first. A YES ANSWERS THEM ALL, but for one said of another place that came here later (`of`; `also`
-    of a Yes names the places whose answers stood here when it was given: _carry). Short of it a No is answered place by place: a mark, by a later
+    of a Yes names the places whose answers stood here when it was given: _carry; a Yes from before that was stored names none). Short of it a No is answered place by place: a mark, by a later
     mark of the same meaning at that place; one of which nobody knows the meaning, by any later mark there that says it, or by the line there
     being taken out. A No without a mark is about the whole picture, so only a Yes answers it. One that only says which line isn't a wall
     complains of nothing else: its lines are words of their own (open_words)."""
@@ -720,7 +720,7 @@ def open_noes(a: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     said = list(a.get("history") or []) + [a]
 
     def by_a_yes(no, later):
-        return any(e.get("answer") == YES and ("also" not in e or no.get("of") in (None, e.get("of"), *e["also"])) for e in later)
+        return any(e.get("answer") == YES and no.get("of") in (None, e.get("of"), *(e.get("also") or [])) for e in later)
     since = [e for n, e in enumerate(said) if e.get("answer") == NO and not by_a_yes(e, said[n + 1:])]
 
     def marks(no):
@@ -956,15 +956,53 @@ def not_a_wall(pc: Dict[str, Any], sheet: Any, tap: Sequence[float], *, user_id:
             **({"on_page": page_of(plan)} if plan else {})}
 
 
+def _join_lines(had: Iterable[Dict[str, Any]], new: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """`had` with the later entries `new`: of one line the latest word counts. TWO WALLS CAN STAND AT ONE PLACE OF A PAGE, one after the other, when
+    the plan moved between the two words (on_page): they are two lines, both stay, and the later one gets a key of its own."""
+    out = list(had)
+    for e in new:
+        at = e["key"].split("~")[0]
+        like = [n for n, x in enumerate(out) if x["key"].split("~")[0] == at]
+        same = [n for n in like if not _stood_elsewhere(out[n], e)]
+        if same:
+            e = {**e, "key": out[same[-1]]["key"]}
+        elif like:
+            used = {out[n]["key"] for n in like}
+            e = {**e, "key": next(k for k in (f"{at}~{n}" for n in range(1, len(like) + 2)) if k not in used)}
+        out = [x for n, x in enumerate(out) if n not in same[-1:]] + [e]
+    return out
+
+
+def _stood_elsewhere(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """True when the plan the line `a` was taken out of did not stand where that of `b` did, or nobody can tell that it did."""
+    then, now = a.get("on_page"), b.get("on_page")
+    if not then or not now:
+        return False
+    by = moved_by(then, [{"rect": r} for r in now.get("rects") or []], now)
+    return by is None or max(map(abs, by)) > SAME_PT
+
+
 def _standing_lines(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The lines still taken out: not put back, and not looked at again since the drawings read them otherwise."""
     return [e for e in entries if not e.get("undone_at") and not e.get("closed_at")]
 
 
+def _line_moved(e: Dict[str, Any], pieces: Sequence[Dict[str, Any]]) -> Optional[Tuple[float, float]]:
+    """How far the plan a line was taken out of stands from where it stood then (moved_by), None when that cannot be told. An entry without its
+    plan (`on_page`) is held against the place itself."""
+    page = {k: pieces[0].get(k) for k in ("file_hash", "page_number")} if pieces else {}
+    by = moved_by({"file_hash": e.get("file_hash"), "page_number": e.get("page_number"), **(e.get("on_page") or {})}, pieces, page)
+    return (0.0, 0.0) if by is None and not e.get("on_page") else by
+
+
 def _lines_out(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """{piece id: entry}: the lines that are out. A line is out where the same stretch of the same page of the same file is read."""
+    """{piece id: entry}: the lines that are out. A line is out where the same stretch of the same page of the same file is read, AND THE PLAN STANDS
+    WHERE IT STOOD: on a page read at another position the wall at that place is another wall (the line is an open word then: _lines_open)."""
     out: Dict[str, Dict[str, Any]] = {}
     for e in _standing_lines(entries):
+        by = _line_moved(e, pieces)
+        if by is None or max(map(abs, by)) > SAME_PT:
+            continue
         same = [pc for pc in pieces if pc["axis"] == e.get("axis") and _same_page(pc, e) and _same_stretch(pc["rect"], e["rect"])]
         if same:
             out[min(same, key=lambda pc: sum(abs(a - b) for a, b in zip(pc["rect"], e["rect"])))["id"]] = e
@@ -982,12 +1020,10 @@ def _lines_open(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, An
     wall was taken out by a later word is answered."""
     got = []
     for e in _standing_lines(entries):
-        if any(x is e or x["key"] == e["key"] for x in out.values()):
+        by = _line_moved(e, pieces)
+        # (a wall between two places is out by the word said at either; where the plan moved, what is out at that place is another wall)
+        if any(x is e or x["key"] == e["key"] and by is not None and max(map(abs, by)) <= SAME_PT for x in out.values()):
             continue
-        page = {k: pieces[0].get(k) for k in ("file_hash", "page_number")} if pieces else {}
-        by = moved_by({"file_hash": e.get("file_hash"), "page_number": e.get("page_number"), **(e.get("on_page") or {})}, pieces, page)
-        if by is None and not e.get("on_page"):                       # (an entry without its page is held against the place itself)
-            by = (0.0, 0.0)
         r = [v + (by or (0.0, 0.0))[n % 2] for n, v in enumerate(e["rect"])]
         same = [] if by is None else [pc for pc in pieces if pc["axis"] == e.get("axis") and _same_stretch(pc["rect"], r)]
         here = same or ([] if by is None else [pc for pc in pieces if _on_the_same_line(pc["rect"], r)])
@@ -1117,11 +1153,7 @@ def _carry(out: Dict[str, Dict[str, Any]], u: Dict[str, Any], a: Dict[str, Any])
     entries.sort(key=_when_key)
     newest = {**entries[-1], "carried_from": list(OrderedDict.fromkeys([*((out.get(u["id"]) or {}).get("carried_from") or []), a.get("question_id")]))}
     # (the lines taken out go along; of one line the latest word counts)
-    lines: Dict[str, Dict[str, Any]] = OrderedDict()
-    for e in (e for x in (a, out.get(u["id"])) if x for e in x.get("not_walls") or []):
-        if e["key"] not in lines or _line_when(e) >= _line_when(lines[e["key"]]):
-            lines[e["key"]] = e
-    newest["not_walls"] = list(lines.values())
+    newest["not_walls"] = _join_lines([], sorted((e for x in (a, out.get(u["id"])) if x for e in x.get("not_walls") or []), key=_line_when))
     newest["history"] = [{k: v for k, v in e.items() if k != "history"} for e in entries[:-1]]
     out[u["id"]] = newest
 
@@ -2079,8 +2111,7 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
     closed = {o["entry"]["key"] for o in u.get("lines_open") or [] if answer == YES or o["keys"] and set(o["keys"]) <= said_now}
     had = [({**e, "closed_at": now} if e["key"] in closed and not e.get("undone_at") else e)
            for e in (u.get("not_walls") or (previous or {}).get("not_walls") or [])]
-    lines = list(OrderedDict((e["key"], e) for e in lines).values())               # (two marks on one line are one line)
-    had = [e for e in had if e["key"] not in {x["key"] for x in lines}] + lines
+    had = _join_lines(had, lines)                                                  # (two marks on one line are one line)
     walls = u.get("walls") if u.get("walls") and isinstance(u["walls"][0], str) else [pc["id"] for pc in u.get("pieces") or []]
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
             "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"], "floors": u["floors"],
