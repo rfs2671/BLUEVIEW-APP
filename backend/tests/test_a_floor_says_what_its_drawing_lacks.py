@@ -80,6 +80,49 @@ def test_a_floor_that_lost_one_of_its_two_plumbing_plans_names_the_pipes(titles,
     assert all(first[g] is None or first[g].startswith("Not complete") and int(g) == int(f) + 1 for g in FLOORS if g != f), first
 
 
+def test_a_plan_that_draws_the_pipes_has_them_whatever_its_title_says():
+    """One sheet's title leaves the vents out that it draws: nothing is missing, on that floor and on the one over it."""
+    h = two_kinds()
+    for i, f in enumerate(FLOORS):
+        say = {"1": "UP", "4": "DN"}.get(f, "UP&DN")
+        h["plumbing"] += [dict(T.riser(f, f"V-{n}", "vent", 540 + 20 * n, 120, f'2" {say}'), plumbing_sheet=f"P-20{f}", plumbing_page_id=f"P-20{f}") for n in (7, 8, 9)]
+    h["titles"]["P-201"] = "1ST FLOOR SANITARY PLAN"
+    first, _all = listed(M.read(h))
+    assert set(first.values()) == {None}
+    h["plumbing"] = [r for r in h["plumbing"] if (r["plumbing_sheet"], r["tag_system"]) != ("P-201", "vent")]      # and when it draws none of them, they are missing
+    assert "vent" in listed(M.read(h))[0]["1"]
+
+
+@pytest.mark.parametrize("titles", [("PLUMBING PLAN", "DRAINAGE PLAN"), ("WATER PLAN", "PLUMBING PLAN"), ("PLUMBING PLAN - EAST", "PLUMBING PLAN - WEST")])
+@pytest.mark.parametrize("f", ["2", "3"])
+def test_a_service_that_runs_below_and_above_a_floor_is_asked_about_there_whatever_the_titles_say(titles, f):
+    whole = two_kinds(titles)
+    assert set(listed(M.read(whole))[0].values()) == {None}
+    docs = M.read(dict(whole, plumbing=[r for r in whole["plumbing"] if r["plumbing_sheet"] != f"P-20{f}"]))
+    first, _all = listed(docs)
+    assert "sanitary" in (first[f] or "") and any("sanitary" in t.lower() for t in above(docs[f]))
+    from lib import plan_sleeve_lacks as LA
+    assert any("anitary" in x["what"] for x in LA.for_the_3d(docs[f]))
+
+
+def test_the_question_about_a_service_with_no_pipe_reads_as_one():
+    h = M.whole()
+    h["plumbing"] = [r for r in h["plumbing"] if (r["plumbing_sheet"][-1], r["tag_system"]) != ("3", "sanitary")]
+    docs = M.read(h)
+    first, _all = listed(docs)
+    assert first["3"] == "To check: no sanitary pipe was read on the plans of this floor." and first["4"] is None
+    assert above(docs["3"])[0].startswith("CHECK: No sanitary pipe was read on the plans of this floor, and floors below and above it have them.") and not any(x["sure"] for x in docs["3"]["lacks"])
+
+
+def test_a_plan_whose_number_could_not_be_read_is_not_called_none():
+    from lib import plan_sleeve_lacks as LA
+    docs = M.read(dict(M.whole(), scales={k: v for k, v in M.whole()["scales"].items() if k != "A2"}))
+    raw = [dict(d, plumbing_plans=[dict(p, sheet=None) for p in d["plumbing_plans"]]) for d in docs.values()]
+    d = next(d for d in LA.mark(raw) if d["floor"]["key"] == "2")
+    said = " ".join([LA.first_words(d), *[x["text"] for x in LA.lines(d)], *[x["why"] for x in LA.for_the_3d(d)]])
+    assert "None" not in said and "its plumbing plan could not be used" in said
+
+
 def test_one_more_sheet_of_a_floor_makes_no_second_kind():
     """A plan drawn larger for one floor is no kind of plan that the others lack."""
     h = M.whole()

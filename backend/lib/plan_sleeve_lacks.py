@@ -5,11 +5,12 @@ and the 3D all read what `mark` writes:
     doc["lacks_set"]  the same for what no floor of the set has: said once for the set
 
 `what`: "no_plan" no plan of it was found for this floor; "not_used" there is one, and it could not be used; "failed" the app broke on it; "below" the floor under this one
-lacks it, and a pipe that only that plan shows coming up is missing here.
+lacks it, and a pipe that only that plan shows coming up is missing here; "no_pipe" its plans draw none of a service that a floor below and a floor above both have.
 
 HOW IT IS KNOWN. From the floor's own sheets against what the set has on its other floors. The plumbing plans of a set are of one kind (one plan shows every pipe) or of
 several (water and gas on one, sanitary and storm on another). The title says which; where no title names a service and two series of sheets run side by side floor after
-floor, the series does, with the pipes they draw. A kind that most of the other floors have and this one has not is missing. `sure` is False where a floor may well have
+floor, the series does, with the pipes they draw. A kind that most of the other floors have and this one has not is missing. What a plan draws it has, whatever its title
+says; and a service that runs on below and above a floor whose own plans draw nothing of it is asked about there, whatever the sheets are called. `sure` is False where a floor may well have
 none (a roof, a bulkhead, a cellar, a mezzanine): there it is a question to check, and no error."""
 from __future__ import annotations
 
@@ -32,6 +33,10 @@ def _and(xs: Sequence[str]) -> str:
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1] if xs else ""
 
 
+def _or(xs: Sequence[str]) -> str:
+    return _and(xs).replace(" and ", " or ")
+
+
 def _order(gs) -> List[str]:
     return [s for s in SERVICES if s in gs]
 
@@ -45,6 +50,11 @@ def of_title(title: Any) -> FrozenSet[str]:
 def groups(services: Sequence[Any]) -> Dict[str, int]:
     """How many pipes of each service a sheet draws."""
     return dict(Counter(g for s in services for g in [_GROUP.get(str(s))] if g))
+
+
+def _names(sheets: Sequence[Any]) -> str:
+    """The numbers of the sheets; empty where none could be read."""
+    return _and([str(s) for s in sheets if s not in (None, "", "None")])
 
 
 def _series(sheet: Any) -> str:
@@ -158,6 +168,7 @@ def _plumbing(docs: Sequence[dict], i: int, K: _Kinds) -> List[Dict[str, Any]]:
     if K.every and not any(K.of(p) == "" for p in good):      # a plan without a service in its title that stands alone shows what it draws
         have |= frozenset(g for p in good if isinstance(K.of(p), str) for g, n in p["groups"].items() if n >= 2)
     word = lambda k: f"{_and(_order(K.names[k]))} plan" if K.names[k] else "plumbing plan"                     # noqa: E731
+    n = Counter({s: sum(p["groups"].get(s, 0) for p in good) for s in SERVICES})      # what this floor's own plans draw
     bad = [p for p in plans if p not in good]
     kinds = list(dict.fromkeys(K.of(p) for p in bad))
     for k in kinds:
@@ -165,13 +176,20 @@ def _plumbing(docs: Sequence[dict], i: int, K: _Kinds) -> List[Dict[str, Any]]:
         its = [p for p in bad if K.of(p) == k]
         if gone:
             why = "; ".join(dict.fromkeys(_bare(p["why"], p["sheet"]) for p in its if p["why"])) or _bare(d.get("reason"), "")
-            out.append(_item(docs, i, PLUMBING, _order(gone), "not_used", plan=word(k), whole=k == "", why=why, sheet=_and([str(p["sheet"]) for p in its])))
+            out.append(_item(docs, i, PLUMBING, _order(gone), "not_used", plan=word(k), whole=k == "", why=why, sheet=_names([p["sheet"] for p in its])))
             have |= gone
     for k in K.shows:
-        gone = K.shows[k] - have
+        gone = K.shows[k] - have - frozenset(s for s in SERVICES if n[s] >= 2)
         if k != "" and gone and not any(K.of(p) == k for p in plans) and _most(K.on[k], docs, i):
             out.append(_item(docs, i, PLUMBING, _order(gone), "no_plan", plan=word(k), whole=False, on=K.on[k], maybe=" ".join(t for t in d.get("plumbing_maybe") or () if of_title(t) & gone)))
             have |= gone
+    told = {s for x in out for s in x["services"]}
+    on = lambda ds, s: any(p["groups"].get(s) for q in ds for p in q.get("plumbing_plans") or () if not p["why"])                     # noqa: E731
+    none = [s for s in SERVICES if good and s not in told and not n[s] and on(docs[:i], s) and on(docs[i + 1:], s)]
+    if none:
+        what = f"no {_or(none)} pipe was read on the plans of this floor"
+        out.append({"trade": PLUMBING, "some": False, "services": none, "what": "no_pipe", "sure": False, "whole": False, "name": f"{_and(none)} pipes", "plan": "", "short": what, "why": None, "sheet": None,
+                    "text": f"CHECK: {what[0].upper()}{what[1:]}, and floors below and above it have them. If they run through it, their holes are not in this drawing. Look whether one of its plumbing plans is missing."})
     return out
 
 
@@ -187,7 +205,7 @@ def _trade(docs: Sequence[dict], i: int, trade: str) -> List[Dict[str, Any]]:
     if any(s["used"] for s in its):
         return []
     if its:
-        return [_item(docs, i, trade, (), "not_used", plan=plan, whole=True, sheet=_and([str(s["sheet"]) for s in its]), why="; ".join(dict.fromkeys(_bare(s["why_not"], s["sheet"]) for s in its if s["why_not"])))]
+        return [_item(docs, i, trade, (), "not_used", plan=plan, whole=True, sheet=_names([s["sheet"] for s in its]), why="; ".join(dict.fromkeys(_bare(s["why_not"], s["sheet"]) for s in its if s["why_not"])))]
     on = {d["floor"]["key"] for d in docs if any(s["trade"] == trade for s in (d.get("duct_info") or {}).get("sheets") or ())}
     if not on or not _most(on, docs, i):
         return []
@@ -210,7 +228,7 @@ def _of_set(docs: Sequence[dict]) -> List[Dict[str, Any]]:
     if seen and not any(p.get("unnamed") for p in plans):      # a pipe whose service could not be read may be any
         gone = [s for s in SERVICES if s not in seen]
         if gone:
-            out.append(one(PLUMBING, gone, f"No {_and(gone).replace(' and ', ' or ')} pipe was read on any plumbing plan of this set. If the building has any, their holes are not in these drawings."))
+            out.append(one(PLUMBING, gone, f"No {_or(gone)} pipe was read on any plumbing plan of this set. If the building has any, their holes are not in these drawings."))
     infos = [d["duct_info"] for d in docs if d.get("duct_info") is not None]
     for trade in (MECHANICAL, SPRINKLER) if docs else ():
         if not any(s["trade"] == trade for info in infos for s in info.get("sheets") or ()):
@@ -260,10 +278,11 @@ def first_words(doc: dict) -> Optional[str]:
                 sure[x["short"]].append(x["name"])
         if sure:
             out.append(f"{head}: {'; '.join(f'{_and(v)} ({k})' for k, v in sure.items())}.")
-    ask = [x["plan"] for x in got if not x["sure"]]
+    ask = [x["plan"] for x in got if not x["sure"] and x["what"] != "no_pipe"]
     if ask:
         words = [p.removesuffix(" plan") for p in ask]
         out.append(f"To check: no {words[0] if len(words) == 1 else ', '.join(words[:-1]) + ' or ' + words[-1]} plan was found for this floor.")
+    out += [f"To check: {x['short']}." for x in got if x["what"] == "no_pipe"]
     out += [f"Not complete: {x['short']}." for x in doc.get("lacks") or () if x["what"] == "below"]
     return " ".join(out) or None
 
@@ -272,9 +291,10 @@ def for_the_3d(doc: dict) -> List[Dict[str, str]]:
     """What the model lacks of the pipes of this floor: [{"what", "why"}]."""
     out = []
     for x in of(doc):
-        if x["trade"] == PLUMBING and x["what"] in ("no_plan", "not_used"):
+        if x["trade"] == PLUMBING and x["what"] in ("no_plan", "not_used", "no_pipe"):
+            why = {"no_plan": f"no {x['plan']} of this floor was found in this set", "no_pipe": x["short"], "not_used": f"{x['sheet'] + ', the' if x['sheet'] else 'the'} {x['plan']} of this floor{',' if x['sheet'] else ''} could not be used"}[x["what"]]
             out.append({"what": "Plumbing pipes" if x["whole"] else f"{_and(x['services'])[0].upper()}{_and(x['services'])[1:]} pipes",
-                        "why": f"no {x['plan']} of this floor was found in this set" if x["what"] == "no_plan" else f"{x['sheet']}, the {x['plan']} of this floor, could not be used"})
+                        "why": why})
     return out
 
 
