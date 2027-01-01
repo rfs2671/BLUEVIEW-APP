@@ -3997,6 +3997,7 @@ class WorkerCertification(BaseModel):
 # The definition moved BELOW both consumers rather than being imported upward:
 # server.py imports ll196 and score, so a lib module importing server would be
 # circular. Same names, same values, one address.
+from lib.cert_dates import days_to_expiry, expiring_window  # noqa: E402
 from lib.cert_vocab import (  # noqa: E402  (import placed with its subject)
     SST_CLASS_TYPES,
     SST_UNSPECIFIED,
@@ -4559,7 +4560,7 @@ def _sst_cert_state(cert: dict, now: datetime) -> str:
             exp = None                         # unparseable — never silently valid
     if isinstance(exp, datetime):
         exp = exp if exp.tzinfo is not None else exp.replace(tzinfo=timezone.utc)
-        if exp <= now:
+        if days_to_expiry(exp, now) <= 0:
             return "expired"                   # definitive, regardless of class
         ctype = str(cert.get("type", ""))
         if ctype not in SST_CLASS_TYPES:
@@ -5604,7 +5605,6 @@ def validate_worker_certifications(worker: dict, project: dict = None) -> dict:
         })
 
     # Check 3: 30-day expiration warnings
-    thirty_days = now + timedelta(days=30)
     for c in certs:
         exp = c.get("expiration_date")
         if exp:
@@ -5617,7 +5617,7 @@ def validate_worker_certifications(worker: dict, project: dict = None) -> dict:
             # Coerce naive datetimes to UTC so the comparison below works.
             if exp_dt and exp_dt.tzinfo is None:
                 exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-            if exp_dt and now < exp_dt <= thirty_days:
+            if exp_dt and 0 < days_to_expiry(exp_dt, now) <= 30:
                 warnings.append({
                     "type": "CERT_EXPIRING_SOON",
                     "detail": f"{c.get('type')} expires {exp_dt.strftime('%Y-%m-%d')} (within 30 days).",
@@ -47051,7 +47051,8 @@ async def nightly_compliance_check():
         # read notifications after READ_RETENTION_DAYS -- and that row IS the
         # inbox's dedup key. A digest built off these alert rows is how this
         # gets pushed later, not a per-cert dispatch.
-        thirty_days_out = now + timedelta(days=30)
+        # The same days the gate counts, or the query and its verdict disagree.
+        window_start, window_end = expiring_window(now, 30)
 
         # `is_deleted: False` EXACTLY, not the `$ne: True` the rest of this file
         # uses. worker_cert_expiry carries
@@ -47061,7 +47062,7 @@ async def nightly_compliance_check():
         # query's -- recorded in followups.md.
         cert_window_filter = {
             "is_deleted": False,
-            "certifications.expiration_date": {"$gt": now, "$lte": thirty_days_out},
+            "certifications.expiration_date": {"$gte": window_start, "$lt": window_end},
         }
 
         # TWO BLIND SPOTS, COUNTED RATHER THAN ASSUMED AWAY. The range query
@@ -47075,7 +47076,7 @@ async def nightly_compliance_check():
         try:
             loose_count = await db.workers.count_documents({
                 "is_deleted": {"$ne": True},
-                "certifications.expiration_date": {"$gt": now, "$lte": thirty_days_out},
+                "certifications.expiration_date": {"$gte": window_start, "$lt": window_end},
             })
             covered_count = await db.workers.count_documents(cert_window_filter)
             string_typed = await db.workers.count_documents({
@@ -68139,11 +68140,11 @@ def _sst_from_worker(worker: dict, now: Optional[datetime] = None) -> tuple:
     expiry_unknown = (
         not isinstance(exp, datetime) or bool(cert.get("expiration_raw_rejected"))
     )
-    if isinstance(exp, datetime) and exp <= now:
+    if isinstance(exp, datetime) and days_to_expiry(exp, now) <= 0:
         return "expired", exp
     if class_unknown or expiry_unknown:
         return "unknown", exp if isinstance(exp, datetime) else None
-    if exp <= now + timedelta(days=30):
+    if days_to_expiry(exp, now) <= 30:
         return "expiring_soon", exp
     return "valid", exp
 

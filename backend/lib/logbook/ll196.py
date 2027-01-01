@@ -44,6 +44,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from lib.cert_dates import days_to_expiry
 from lib.cert_vocab import SST_CLASS_TYPES
 from lib.logbook.schema import (
     CATEGORY_LL196,
@@ -95,7 +96,8 @@ def _worker_sst_status(
     (status, expiration_iso_or_none) where status is:
 
       "current"      — has at least one SST cert with a valid
-                       (today < expiration) expiration date.
+                       (today < expiration) expiration date,
+                       today being the day on the job site.
       "no_expiry"    — has an SST cert with NO expiration date
                        on file. We treat as current (operator
                        didn't enter expiration yet) but flag for
@@ -134,7 +136,7 @@ def _worker_sst_status(
         if exp_dt and (best_expiry is None or exp_dt > best_expiry):
             best_expiry = exp_dt
 
-    if best_expiry is not None and best_expiry > cur_now:
+    if best_expiry is not None and days_to_expiry(best_expiry, cur_now) > 0:
         return "current", best_expiry.strftime("%Y-%m-%d")
     if has_no_expiry:
         return "no_expiry", None

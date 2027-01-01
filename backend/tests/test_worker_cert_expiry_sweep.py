@@ -55,7 +55,8 @@ _HERE = Path(__file__).resolve().parent
 _BACKEND = _HERE.parent
 sys.path.insert(0, str(_BACKEND))
 
-import server  # noqa: E402
+import server
+from lib.cert_dates import site_day  # noqa: E402
 
 
 # ── Minimal async Mongo fakes ─────────────────────────────────────────────
@@ -161,7 +162,9 @@ class _FakeDb:
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
-NOW = datetime.now(timezone.utc)
+# A card prints a date and it is stored as midnight UTC of that date; `days` is counted from
+# the day on the job site, which between 19:00 and midnight is not the UTC day.
+NOW = datetime.combine(site_day(datetime.now(timezone.utc)), datetime.min.time(), timezone.utc)
 
 
 def _worker(wid="w1", *, days, cert_type="SST_SUPERVISOR", company_id="co1",
