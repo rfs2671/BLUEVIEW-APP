@@ -130,6 +130,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from lib import plan_empty
 from lib import plan_floor_order as FO
 from lib import plan_registration as reg
+from lib import plan_riser_tags as RT
 from lib import plan_words as _W
 from lib.plan_align import position_basis, position_words
 from lib.plan_dates import local_day
@@ -656,7 +657,7 @@ def _riser_readings(plumbing: Iterable[dict], tol: float) -> Dict[Tuple, List[di
     rows: Dict[Tuple, Dict[str, List[dict]]] = defaultdict(lambda: defaultdict(list))
     for r in plumbing:
         if r.get("record_type") == "stack" and r.get("footprint_arch") and r.get("tag_id"):
-            rows[(r.get("track"), _series(r.get("plumbing_sheet")), r["tag_id"])][str(r.get("plumbing_sheet"))].append(r)
+            rows[(r.get("track"), _series(r.get("plumbing_sheet")), RT.number(r["tag_id"]))][str(r.get("plumbing_sheet"))].append(r)
     out: Dict[Tuple, List[dict]] = {}
     for key, by_sheet in rows.items():
         at = lambda r: (r["footprint_arch"]["x"], r["footprint_arch"]["y"])
@@ -667,7 +668,7 @@ def _riser_readings(plumbing: Iterable[dict], tol: float) -> Dict[Tuple, List[di
             if len(rs) != 1 and not (len({_a_page_id(r) for r in rs}) == len(rs) and all(_K.row_levels(r) for r in rs)):
                 continue
             fl = sorted({l for r in rs for l in _K.row_levels(r)} or set(_K.floors_of((rs[0].get("a_sheet") or {}).get("sheet_title"))), key=_climb)
-            got.append({"sheet": sh, "at": rs[0]["footprint_arch"], "floors": fl, "file": rs[0].get("file_digest")})
+            got.append({"sheet": sh, "at": rs[0]["footprint_arch"], "floors": fl, "file": rs[0].get("file_digest"), "tag": rs[0]["tag_id"]})
         out[key] = sorted(got, key=lambda g: (
             _climb(g["floors"][0]) if all(x["floors"] for x in got) else (0.0, ""), _K.plan_number(g["sheet"]) or ("", 0), g["sheet"]))
     return out
@@ -686,7 +687,8 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN, ruled:
     tol = pts(agree_in)
     outvoted: Dict[Tuple, dict] = {}
     asked: Dict[Tuple, dict] = {}
-    for (track, _ser, tag), got in _riser_readings(plumbing, tol).items():
+    for (track, _ser, no), got in _riser_readings(plumbing, tol).items():
+        tag = got[0]["tag"]
         groups: List[List[dict]] = []
         for g in got:
             home = next((h for h in groups if math.dist((g["at"]["x"], g["at"]["y"]), (h[0]["at"]["x"], h[0]["at"]["y"])) <= tol), None)
@@ -703,11 +705,11 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN, ruled:
             idx = [got.index(g) for g in h]
             beside = any(b - a == 1 for a, b in itertools.combinations(sorted(idx), 2)) or any(len(g["floors"]) > 1 for g in h)
             off = round(inches(math.dist((h[0]["at"]["x"], h[0]["at"]["y"]), (cx, cy))), 1)
-            named = any({g["file"] for g in h} == {f} and tag == t and tuple(sorted(g["sheet"] for g in h)) == sh and abs(off - o) <= 0.5
+            named = any({g["file"] for g in h} == {f} and RT.same(tag, t) and tuple(sorted(g["sheet"] for g in h)) == sh and abs(off - o) <= 0.5
                         for f, t, sh, o in RULED_DRAFTING)
             if ruled and clear and off > agree_in and (named or not beside):
                 for g in h:
-                    outvoted[(track, g["sheet"], tag)] = {
+                    outvoted[(track, g["sheet"], no)] = {
                         "tag_id": tag, "plumbing_sheet": g["sheet"], "track": track,
                         "drawn": {k: g["at"][k] for k in "xyr"}, "agreed": {"x": round(cx, 2), "y": round(cy, 2), "r": g["at"]["r"]},
                         "offset_in": round(inches(math.dist((g["at"]["x"], g["at"]["y"]), (cx, cy))), 1),
@@ -729,7 +731,7 @@ def riser_places(plumbing: Iterable[dict], *, agree_in: float = AGREE_IN, ruled:
         says = f"{tag} is " + (parts[0] + " and " + parts[1] if len(parts) == 2 else ", ".join(parts)) + ": ask which is right, or whether it steps."
         for h, _off in low:
             for g in h:
-                asked[(track, g["sheet"], tag)] = {"tag_id": tag, "plumbing_sheet": g["sheet"], "track": track, "says": says}
+                asked[(track, g["sheet"], no)] = {"tag_id": tag, "plumbing_sheet": g["sheet"], "track": track, "says": says}
     return outvoted, asked
 
 
@@ -998,7 +1000,7 @@ def check(structure: Iterable[dict], plumbing: Iterable[dict], *,
                          "overlap_in": round(inches(circle_penetration(fp["x"], fp["y"], fp["r"], poly)), 2),
                          "p_to_a": _margin_view(s.get("registration"))}
                 entry["residual"] = residual_for(entry["p_to_a"], f.get("registration"))
-                info = off_stacks.get((s.get("track"), str(s.get("plumbing_sheet")), s.get("tag_id")))
+                info = off_stacks.get((s.get("track"), str(s.get("plumbing_sheet")), RT.number(s.get("tag_id"))))
                 if info:
                     off_here.append((entry, info))
                 else:
@@ -2507,7 +2509,7 @@ def _inconsistency_lines(inc: List[dict]) -> List[dict]:
     for r in sorted(inc, key=_flag_order):
         g = r.get("agreed") or {}
         if r.get("kind") == KIND_INCONSISTENCY and r.get("stack") and g.get("sheets"):
-            moved.setdefault((r.get("track"), r["stack"].get("tag_id"), tuple(g["sheets"])), []).append(r)
+            moved.setdefault((r.get("track"), RT.number(r["stack"].get("tag_id")), tuple(g["sheets"])), []).append(r)
     done = {id(r) for v in moved.values() for r in v}
     out = [_moved_pipe_line(v) for v in moved.values()]
     return out + [{"id": r.get("flag_id"), "level": r.get("level"), "track": r.get("track"),

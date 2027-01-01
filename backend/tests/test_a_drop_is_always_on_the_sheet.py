@@ -17,6 +17,7 @@ from lib import plan_drops as DR  # noqa: E402
 from lib import plan_sleeve_compare as C  # noqa: E402
 from lib import plan_sleeve_drop_sheet as DP  # noqa: E402
 from lib import plan_sleeve_places as P  # noqa: E402
+from lib import plan_riser_tags as RT  # noqa: E402
 from lib import plan_sleeve_said as SD  # noqa: E402
 from lib import plan_sleeve_sheet as H  # noqa: E402
 from lib import plan_sleeve_store as SV  # noqa: E402
@@ -241,6 +242,11 @@ def dia(*risers, sheet="P-501", **k):
     return D.with_(D.diagram(*risers, services=(CW,), sheet=sheet), **k)
 
 
+def with_together(s, g):
+    s["diagrams"][0]["together"] = [g]
+    return s
+
+
 SIGNS = {
     "its riser, whose service was not read, on the floor under a line that was not read": (TWO, [dia(("P-1", None, ["3", "1"], []), lines=THREE_ONE)], "2", "riser diagram P-501 draws a pipe of this riser on the 1st floor"),
     "a number no plan has, over and under a line that was not read": (TWO, [*LOST_1, dia(("P-7X", CW, ["3", "1"], []), sheet="P-502", lines=THREE_ONE)], "2",
@@ -265,21 +271,73 @@ SIGNS = {
     "UP and DN two floors down, and the diagrams were not kept": ([drop("3", "P-1", 100), drop("1", "P-1", 100, "CW UP & DN"), D.LOOKED, D.WATER], None, "3", 'the 1st floor plan on P-101 sends this riser up ("CW UP & DN")')}
 
 
+def tagged(f, printed=None, tag=None, x=250, note="CW DN", **k):
+    """A pipe of a lower plan whose tag is written in any way; `printed`: as the second reader reads the ring ("1,4")."""
+    q = T.riser(f, tag, CW, x, 100, note, tag_at=(200.0, 77.0), **k)
+    return q if printed is None else dict(q, pipe_systems=[CW], system=CW)
+
+
+def names(*lists, tags=()):
+    return {"pipe_names": {T.riser(f, None, None, 0, 0, None)["plumbing_page_id"]: {"tags": [{"at": [200.0, 77.0], "tag": t} for t in tags], "lists": [{"at": [200.0, 77.0], "letters": "P", "printed": p, "members": RT.members(p)} for p in lists]} for f in "1"}}
+
+
+#: a tag names the riser in any of these ways, or may name it: (how it is printed, what is said of it)
+WAYS = {"P-01": "this riser", "P 1": "this riser", "P-1-4": "riser P-1-4, which may be this riser,", "P-1-16": "riser P-1-16, which may be this riser,", "P-1/4": "riser P-1/4, which names this riser with others,",
+        "P 1 & 4": "riser P 1 & 4, which names this riser with others,", "P-1A": "riser P-1A, which may be this riser,", "P 1,4": "riser P 1,4, which names this riser with others,",
+        "P 1-3,9": "riser P 1-3,9, which names this riser with others,"}
+SIGNS.update({f"the tag {t} on the floor below": ([*TWO, tagged("1", tag=t)], LOST_1, "2", f'the 1st floor plan on P-101 draws {w} ("CW DN")') for t, w in WAYS.items()})
+SIGNS.update({f"the tag {t} on the floor below, whose pipe was not found": ([*TWO, tagged("1", tag=t, placement_refused="no walls")], LOST_1, "2", f'the 1st floor plan on P-101 draws {w} ("CW DN")') for t, w in WAYS.items()})
+SIGNS.update({f"the list {p}, read by the second reader, {how}": ([*TWO, tagged("1", p, **k)], LOST_1, "2", f'the 1st floor plan on P-101 draws riser P {p}, which names this riser with others, ("CW DN")', names(p))
+              for p in ("1,4", "1-3,9") for how, k in (("at a pipe", {}), ("with no pipe", {"placement_refused": "no walls"}))})
+SIGNS["a number only the second reader read, with no pipe"] = ([*TWO, tagged("1", "", placement_refused="no walls")], LOST_1, "2", 'the 1st floor plan on P-101 draws this riser ("CW DN")', names(tags=["P-1"]))
+SIGNS.update({f"the tag {t} on a riser diagram that takes it on": (TWO, [*LOST_1, dia((t, CW, ["3", "2", "1"], []), sheet="P-502")], "2", "riser diagram P-502 takes " + (f"the cold water of {t} through this floor, and no plan of the floor has that number" if "may be" in w else w[6:] + " through this floor")) for t, w in WAYS.items() if w != "this riser"})
+SIGNS["a list on a riser diagram under this floor"] = (TWO, [*LOST_1, with_together(dia(("P-9", CW, [], [("3", "above")]), sheet="P-502"), {"letters": "P", "numbers": ["1", "4"], "service": CW, "storey": ["1", "2"], "at": [1, 1]})], "2",
+                                                       "riser diagram P-502 runs this riser together with others (P 1,4) under this floor")
+SIGNS["a size between the line under it and the line over it"] = (TWO, [dia(("P-1", CW, ["3"], []), lines=THREE_ONE, sizes=[{"from": "1", "to": "3", "inches": 2.0, "text": '2"', "y": 250.0}])], "2",
+                                                                  'riser diagram P-501 prints 2" at this riser between the 1st floor and the 3rd floor, and has no line of the 2nd floor that could be read')
+
+
 @pytest.mark.parametrize("name", list(SIGNS))
 def test_a_sign_that_a_drop_goes_on_is_seen_whatever_else_was_not_read(name):
     """It is asked of nobody together with the others; its hole stays, to confirm, and the sign is named once."""
-    rows, sheets, floor, sign = SIGNS[name]
-    docs = build(rows=rows, sheets=sheets)
+    rows, sheets, floor, sign, *more = SIGNS[name]
+    docs = build(rows=rows, sheets=sheets, **(more[0] if more else {}))
     assert not asked(docs), name
     s, = [s for s in docs[floor]["sleeves"] if s["tag"] == "P-1"]
     said = " | ".join(D.whole(s))
-    assert said.count(sign) == 1 and any("may end here" in c and len(c.split()) <= 13 for c in s["doubt"]) and not rings(docs[floor]), said
+    words = lambda c: len(next((c.replace(t, "P-1") for t in WAYS if " " in t and t in c), c).split())              # noqa: E731
+    assert said.count(sign) == 1 and any("may end here" in c and words(c) <= 13 for c in s["doubt"]) and not rings(docs[floor]), said
 
 
 def test_what_was_not_read_alone_is_asked_and_a_drop_of_its_own_on_a_lower_floor_is_no_sign():
     for sheets in (LOST_1, [], None):
         assert asked(build(rows=[*TWO[:-1], FAR, TWO[-1]], sheets=sheets)), sheets
         assert "3" in asked(build(rows=[drop("3", "P-1", 100), drop("1", "P-1", 100), D.LOOKED, D.WATER], sheets=sheets)), sheets
+
+
+@pytest.mark.parametrize("tag", ["P-1", "P-01", "P 1"])
+def test_a_diagram_that_takes_the_same_number_on_takes_the_pipe_on(tag):
+    docs = build(rows=TWO, sheets=[*LOST_1, dia((tag, CW, ["3", "2", "1"], []), sheet="P-502")])
+    assert not asked(docs) and "only riser diagram P-502 shows it going through the slab" in " | ".join(D.whole(docs["2"]["sleeves"][0]))
+
+
+@pytest.mark.parametrize("rows, sheets, sign", [
+    (TWO, [*LOST_1, dia(("P-1A", CW, ["2", "1"], []), sheet="P-502")], True),                                                                       # the plan says P-1 and the diagram P-1A: it may be that riser
+    (TWO, [*LOST_1, dia(("P-1A", CW, ["2", "1"], []), ("P-1", "hot water", ["3"], []), sheet="P-502")], False),                                       # the diagram has both: two risers
+    ([*TWO, T.riser("2", "P-1A", CW, 400, 200, "CW UP & DN")], [*LOST_1, dia(("P-1A", CW, ["2", "1"], []), sheet="P-502")], False)])                     # the plan has both
+def test_a_letter_more_is_another_riser_only_where_one_drawing_has_both(rows, sheets, sign):
+    s, = [s for s in build(rows=rows, sheets=sheets)["2"]["sleeves"] if s["tag"] == "P-1"]
+    assert ("P-1A, which may be this riser" in " | ".join(D.whole(s))) == sign
+
+
+def test_a_tag_of_several_pipes_without_a_service_says_nothing_of_one_of_them_and_a_lone_risers_does():
+    """The row's tag stands on the floor below because its other pipe goes down there; nothing was read beside it, and no pipe was found."""
+    low = dict(T.riser("1", "", None, 250, 100, None, tag_at=(200.0, 77.0), placement_refused="no walls"), pipe_systems=[], system=None, tag_system=None)
+    for note, signs in ((["CW DROP"], True), (["S UP & DN", "CW DROP"], False)):
+        rows = [*TWO[:-1], *D.row_of("2", "P-1", 100, note), TWO[-1], low] if len(note) > 1 else [*TWO, low]
+        for s in build(rows=rows, sheets=LOST_1, **names(tags=["P-1"]))["2"]["sleeves"]:
+            if s["service"] == CW or len(note) > 1:
+                assert ("the 1st floor plan on P-101 draws this riser" in " | ".join(D.whole(s))) == signs, (note, D.whole(s))
 
 
 def test_a_riser_of_its_number_that_comes_up_on_a_plan_that_could_not_be_laid_goes_through():
@@ -300,7 +358,7 @@ def test_a_sign_at_any_place_with_anything_else_unread_is_never_asked(seed):
     def sheet(q, name):
         s = D.diagram(("P-1", CW, [], []), services=(CW,), sheet=name)
         s["diagrams"][0]["floors"] = list(order)
-        return D.with_(s, **{"lines": dict(ys), **q})
+        return D.with_(s, **{"lines": dict(ys), "tag": r.choice(["P-1", *WAYS]), **q})
     f = r.choice(lower)
     blind = {k: v for k, v in ys.items() if k != floor and r.random() < 0.8}
     kinds = [("lower", {"passes": [f], "service": r.choice([CW, None]), "lines": blind}), ("size", {"passes": list(upper), "sizes": [{"from": r.choice([None, *order[at + 2:]]) if f == order[-1] else order[order.index(f) + 1],
@@ -316,7 +374,7 @@ def test_a_sign_at_any_place_with_anything_else_unread_is_never_asked(seed):
     for g in lower:
         have = r.choice([[], clean(g), clean(g)[:1], clean(g)[:2], [*clean(g), dict(T.riser(g, "P-8", "sanitary", 40, 40, "S UP"), placement_refused="no walls")]])
         if plan and g == f:
-            have = [*have, T.riser(g, "P-1", CW, r.choice([100, 100, 250]), 100, note, **({"placement_refused": "no walls"} if r.random() < 0.4 else {}))]
+            have = [*have, T.riser(g, r.choice(["P-1", *WAYS]), CW, r.choice([100, 100, 250]), 100, note, **({"placement_refused": "no walls"} if r.random() < 0.4 else {}))]
         rows += have
     sheets += r.sample([dict(bad, sheet="P-502"), D.bare(CW), D.lost(CW, unread_tags=[{"read": "P-?", "services": [CW], "at": [1, 1]}]), {"sheet": "P-504", "title": None, "diagrams": [], "why": "it could not be opened"}], r.randint(0, 3))
     r.shuffle(sheets)

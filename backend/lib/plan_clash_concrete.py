@@ -65,6 +65,7 @@ from lib import plan_clash_hung
 from lib import plan_clash_match
 from lib import plan_fill_styles
 from lib import plan_member_marks
+from lib import plan_riser_tags as RT
 from lib import plan_clash_beam_floor
 from lib.plan_drops_told import proven as proven_drop
 from lib import plan_scheduled_beams
@@ -1099,10 +1100,10 @@ def _once(risers: List[dict], ppi: Optional[float]) -> List[dict]:
     for r in risers:
         pg = str((r["row"] or {}).get("plumbing_page_id"))
         x, y = r["footprint_arch"]["x"], r["footprint_arch"]["y"]
-        same = next((q for q in by[r.get("tag_id")] if str((q["row"] or {}).get("plumbing_page_id")) != pg
+        same = next((q for q in by[RT.number(r.get("tag_id"))] if str((q["row"] or {}).get("plumbing_page_id")) != pg
                      and math.hypot(q["footprint_arch"]["x"] - x, q["footprint_arch"]["y"] - y) <= SAME_PIPE_IN * ppi), None) if r.get("tag_id") else None
         if same is None:
-            by[r.get("tag_id")].append(r)
+            by[RT.number(r.get("tag_id"))].append(r)
             out.append(r)
         elif set(r["systems"]) - set(same["systems"]):
             same["systems"] = list(same["systems"]) + [s for s in r["systems"] if s not in same["systems"]]
@@ -1938,7 +1939,7 @@ def _dist(a: dict, b: dict) -> float:
 
 def _group_key(rz: dict) -> Tuple:
     r = rz.get("row") or {}
-    return (rz.get("plumbing_sheet"), rz.get("tag_id") or tuple(r.get("tag_at") or ()) or id(rz))
+    return (rz.get("plumbing_sheet"), RT.number(rz.get("tag_id")) or tuple(r.get("tag_at") or ()) or id(rz))
 
 
 #: under what riser_sleeve_differences counts a pipe whose slot is in this state
@@ -4257,7 +4258,7 @@ def _same_spot(a: dict, b: dict) -> bool:
     """Whether two pipe groups of two floors are one place: the same set, standing within SAME_SPOT_IN, and no two different tags."""
     return a.get("track") == b.get("track") and str(a.get("floor")) != str(b.get("floor")) \
         and _real_dist({"ppi": a.get("scale_pt_per_in")}, {"ppi": b.get("scale_pt_per_in")}, a["centre_pt"], b["centre_pt"]) <= SAME_SPOT_IN \
-        and (not a.get("tag_id") or not b.get("tag_id") or a["tag_id"] == b["tag_id"])
+        and (not a.get("tag_id") or not b.get("tag_id") or RT.may_be(a["tag_id"], b["tag_id"]))
 
 
 def _over_floors(rows: Sequence[dict]) -> List[List[dict]]:

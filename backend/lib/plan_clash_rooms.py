@@ -39,6 +39,7 @@ import numpy as np
 from lib import plan_clash_ceiling as CE
 from lib import plan_clash_more as M
 from lib import plan_floor_order as FO
+from lib import plan_riser_tags as RT
 
 log = logging.getLogger(__name__)
 
@@ -728,7 +729,7 @@ def marked_items(read: Sequence[Dict[str, Any]], track: Any) -> List[dict]:
     by: Dict[Tuple[Any, Any], List[Tuple[dict, dict]]] = defaultdict(list)
     for sh in read:
         for q in sh.get("marked") or []:
-            key = (q["what"], q["mark"]) if q["mark"] else (q["what"], q["row"].get("tag_id") or (round(q["row"]["_xy"][0] / 40), round(q["row"]["_xy"][1] / 40)))
+            key = (q["what"], q["mark"]) if q["mark"] else (q["what"], RT.number(q["row"].get("tag_id")) or (round(q["row"]["_xy"][0] / 40), round(q["row"]["_xy"][1] / 40)))
             by[key].append((sh, q))
     out = []
     for (what, _k), hits in by.items():
@@ -2670,12 +2671,12 @@ def check(ctx: "M.Ctx") -> Dict[str, List[dict]]:
     floor_no = lambda r: min((FO.rank(f) for f in X.floors_of(pages[str(r["plumbing_page_id"])].get("sheet_title"))), default=99)
     for t_, by_ in by_track.items():
         for r in (r for rs in by_.values() for r in rs if r.get("tag_id")):
-            lowest[(t_, r["tag_id"])] = min(lowest.get((t_, r["tag_id"]), 99), floor_no(r))
+            lowest[(t_, RT.number(r["tag_id"]))] = min(lowest.get((t_, RT.number(r["tag_id"])), 99), floor_no(r))
     for t_, by_ in by_track.items():
         for k, rs in by_.items():
             # a second circle of the same tag on this sheet is the other end of a pipe that moves over here: the UP is then the whole note of this one
-            moved = lambda r: any(q is not r and q.get("tag_id") == r["tag_id"] and math.dist(q["stack_at"], r["stack_at"]) > 6.0 * float(r.get("stack_radius_pt") or 3.0) for q in rs)
-            by_[k] = [dict(r, _below=lowest[(t_, r["tag_id"])] < floor_no(r) and not moved(r)) if r.get("tag_id") else r for r in rs]
+            moved = lambda r: any(q is not r and RT.same(q.get("tag_id"), r["tag_id"]) and math.dist(q["stack_at"], r["stack_at"]) > 6.0 * float(r.get("stack_radius_pt") or 3.0) for q in rs)
+            by_[k] = [dict(r, _below=lowest[(t_, RT.number(r["tag_id"]))] < floor_no(r) and not moved(r)) if r.get("tag_id") else r for r in rs]
         every = [r for rs in by_.values() for r in rs]
         if CE.signs_proven(every):
             for k, rs in by_.items():

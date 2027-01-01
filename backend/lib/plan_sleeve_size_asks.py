@@ -11,15 +11,17 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from lib import plan_riser_tags as RT
 from lib import plan_sleeve_sizes as Z
 
 
 def by_the_floors(sizes, docs: Sequence[dict]) -> None:
     by: Dict[str, Dict[str, List[tuple]]] = defaultdict(lambda: defaultdict(list))
+    spelled = RT.Spelled()
     for d in docs:
         for s in d.get("sleeves") or ():
-            if s.get("tag") and "/" not in str(s["tag"]):
-                by[str(s["service"])][str(s["tag"])].append((d, s))
+            if len(RT.split(s.get("tag"))) == 1:
+                by[str(s["service"])][spelled(s["tag"])].append((d, s))
     for service, risers in by.items():
         got = sizes.by_floors(service, {t: {d["floor"]["key"] for d, _s in rows} for t, rows in risers.items()})
         for tag, g in got.items():

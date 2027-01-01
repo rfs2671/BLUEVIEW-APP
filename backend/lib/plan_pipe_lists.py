@@ -19,29 +19,15 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_riser_sizes as RS
+from lib import plan_riser_tags as RT
 from lib import plan_stroke_text as T
 
 #: how much wider squeezed figures may be than they are drawn
 WIDER = (1.0, 1.4, 1.8)
-_ONE = r"\d{1,3}(?:-\d{1,3})?"
-_LIST = re.compile(rf"{_ONE}(?:,{_ONE})+")
+_LIST = RT.LIST
 _TAG = re.compile(r"\d{1,3}(?:\.[A-Z])?")
-#: a range longer than this is no list of risers
-MOST = 60
-
-
-def members(printed: str) -> Optional[List[int]]:
-    """"11-17,19" -> [11, ..., 17, 19]; None when it is no list that goes up."""
-    if not _LIST.fullmatch(str(printed or "")):
-        return None
-    out: List[int] = []
-    for part in printed.split(","):
-        a, _dash, b = part.partition("-")
-        lo, hi = int(a), int(b or a)
-        if hi < lo or hi - lo > MOST or (b and hi == lo) or (out and lo <= out[-1]):
-            return None
-        out += range(lo, hi + 1)
-    return out
+#: "11-17,19" -> [11, ..., 17, 19]
+members = RT.members
 
 
 def _figures(polys: Sequence[Any], wider: float) -> Optional[str]:
@@ -135,15 +121,31 @@ def of(names: Optional[Dict[str, dict]]) -> Dict[tuple, dict]:
     return {(str(p), tuple(x["at"])): x for p, v in (names or {}).items() for x in v.get("lists") or ()}
 
 
+def put_on(S: Any, names: Optional[Dict[str, dict]]) -> None:
+    """Every pipe of a set (lib.plan_sleeve_places._Set) whose tag only this reading read gets its name: `read_tag`, or `list_tag` as it is printed when it names several risers. A tag whose
+    pipe was not found gets it too ("printed"): it stands on its floor all the same."""
+    one, many = {(str(p), tuple(t["at"])): t["tag"] for p, v in (names or {}).items() for t in v.get("tags") or ()}, of(names)
+    at = lambda r: (str(r.get("plumbing_page_id")), tuple(r.get("tag_at") or ()))                              # noqa: E731
+    for m in (m for ms in S.marks.values() for m in ms if m.rows and not m.tags):
+        k = at(m.rows[0])
+        m.read_tag = one.get(k) if k[1] else None
+        m.list_tag = said(many[k]) if not m.read_tag and k in many else None
+    for x in (x for xs in S.loose.values() for x in xs if x["row"].get("tag_at") and not x["row"].get("tag_id")):
+        k = at(x["row"])
+        got = one.get(k) or (said(many[k]) if k in many else None)
+        if got:
+            x["printed"] = got
+
+
 def said(x: dict) -> str:
     return f"{x['letters']} {x['printed']}"
 
 
 def alone(x: dict, services: Sequence[str], known: Iterable[Tuple[str, str]]) -> List[str]:
     """`known`: (tag, service) of every riser with a tag of its own. The numbers of the list that are none of them."""
-    known = set(known)
-    has = lambda t: all((t, s) in known for s in services) if services else any(k == t for k, _s in known)       # noqa: E731
+    known = {(RT.number(t), s) for t, s in known}
+    has = lambda t: all((RT.number(t), s) in known for s in services) if services else any(k == RT.number(t) for k, _s in known)       # noqa: E731
     return [t for t in (f"{x['letters']}-{n}" for n in x["members"]) if not has(t)]
 
 
-__all__ = ["read", "members", "of", "said", "alone"]
+__all__ = ["read", "members", "of", "put_on", "said", "alone"]

@@ -13,6 +13,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from lib import plan_riser_tags as RT
+
 #: how far the piece goes to each side and up and down, in heights of the size's own lettering, and never less than so many points
 WIDE, HIGH, LEAST_PT = 20.0, 12.0, 70.0
 #: a set asks one question of this sort: from here on more pieces would only take room
@@ -101,7 +103,7 @@ def of(readings: Optional[Iterable[dict]], sheet: Any, tag: Any, at: Any) -> Opt
     for r in readings or ():
         if str(r.get("sheet")) == str(sheet):
             for k in r.get("looks") or ():
-                if k["tag"] == tag and list(k["at"]) == list(at):
+                if RT.same(k["tag"], tag) and list(k["at"]) == list(at):
                     return dict(k, sheet=str(sheet))
     return None
 

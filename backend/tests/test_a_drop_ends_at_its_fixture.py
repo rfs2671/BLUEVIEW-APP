@@ -503,6 +503,26 @@ def test_a_row_of_a_reading_that_kept_no_riser_diagrams_keeps_every_hole():
     assert [(s["service"], any("called a drop" in c for c in whole(s))) for s in d["sleeves"]] == [("vent", False), ("sanitary", False), ("hot water", True)]
 
 
+def _at_a_mark(x, lines=("V UP & DN", "S UP & DN", "CW DROP")):
+    """A row of three pipes 12 in apart, an unknown round mark of the floor below under the one at `x`."""
+    row = [dict(r, at_arch=((100 + 12 * i) * T.PPI, 150.0), stack_at=((100 + 12 * i) * T.PPI, 150.0)) for i, r in enumerate(row_of("2", "P-4", 100, list(lines)))]
+    return [*LOW[:1], T.ends("1", (500, 200, "sanitary", {}), (x, 100, None, {})), *row]
+
+
+@pytest.mark.parametrize("x, free", [(100, True), (112, True), (124, False)])
+def test_once_the_order_is_known_each_drop_is_looked_at_where_it_stands(x, free):
+    """What stands under the circle beside it is that one's: it keeps no drop out of the question. Under its own circle it does."""
+    d = T.build(_at_a_mark(x), answers={"row_order": "yes"}, riser_sheets=[])["2"]
+    assert len(d["sleeves"]) == 3 - free and bool([n for n in d["not_placed"] if n["tag"] == "P-4" and "called a drop" in n["reason"]]) == free
+    d = T.build(_at_a_mark(x), riser_sheets=[])["2"]
+    assert len(d["sleeves"]) == 3                                                                     # nobody said which is which: any of them may be it
+
+
+def test_what_the_note_says_more_on_another_line_holds_after_the_order_is_known():
+    d = T.build(row_of("2", "P-1", 100, ["CW DROP", "HW DROP TO CELLAR", "G DROP", "V UP & DN"]), answers={"row_order": "yes"}, riser_sheets=[], floors="23")["2"]
+    assert sorted(s["service"] for s in d["sleeves"]) == ["cold water", "gas", "hot water", "vent"]
+
+
 @pytest.mark.parametrize("seed", range(24))
 def test_no_pipe_of_a_row_that_goes_down_is_ever_lost(seed):
     r = random.Random(seed)

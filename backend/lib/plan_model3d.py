@@ -73,6 +73,7 @@ from lib import plan_model3d_systems as LINES
 from lib import plan_model3d_views as VIEWS
 from lib import plan_shafts as SHAFTS
 from lib import plan_parts as PARTS
+from lib import plan_riser_tags as RT
 from lib import plan_scale
 from lib import plan_stair_direction
 
@@ -1510,7 +1511,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
             size = LINES.riser_size(s, system)
             # one circle of a sheet that two notes point at is one pipe: the same middle, the same tag, and no two systems. The note that names its system is kept
             here = (fp["x"] - dx, fp["y"] - dy)
-            twin = next((e for e in stood[(_read_sheet_of(s) or _sheet_of(s), level, s.get("tag_id"))] if math.dist(e["shapes"][0][1:3], here) <= SAME_RISER_FT * ppf
+            twin = next((e for e in stood[(_read_sheet_of(s) or _sheet_of(s), level, RT.number(s.get("tag_id")))] if math.dist(e["shapes"][0][1:3], here) <= SAME_RISER_FT * ppf
                          and (e["extra"]["system"] == system or None in (e["extra"]["system"], system)) and (e["size"] == size or None in (e["size"], size))), None)
             if twin is not None:
                 refused.add("stack", _rid(s), _sheet_of(s), level, f"the same pipe is on {_read_sheet_of(s) or _sheet_of(s)} once more at this place", "stack", drawn=True)
@@ -1532,7 +1533,7 @@ def build_track(track: str, *, wall_rows: Sequence[dict], structure_rows: Sequen
                              "status": s.get("status"), "height_status": ltl, "tag": s.get("tag_id"),
                              "label": f"stack {s.get('tag_id')}", "ppf": ppf, "size": size, "extra": said,
                              **({"rid": f"{_rid(s)}@{level}"} if note else {})})
-            stood[(_read_sheet_of(s) or _sheet_of(s), level, s.get("tag_id"))].append(elements[-1])
+            stood[(_read_sheet_of(s) or _sheet_of(s), level, RT.number(s.get("tag_id")))].append(elements[-1])
     # areas ----------------------------------------------------------------
     for a in areas:
         box = (a.get("payload") or {}).get("printed_box")

@@ -30,6 +30,7 @@ from lib import plan_note_wraps as NW
 from lib import plan_drain_marks as DM
 from lib import plan_open_rings as OR
 from lib import plan_pipe_lists as PL
+from lib import plan_riser_tags as RT
 from lib import plan_pipe_names as PN
 from lib import plan_riser_look as RL
 from lib import plan_riser_sizes as RS
@@ -292,11 +293,11 @@ def _by_their_tag(rows: Sequence[dict]) -> List[dict]:
     single = lambda r: r.get("record_type") == "stack" and r.get("tag_id") and r.get("tag_read") is not False and int(r.get("row_size") or 1) == 1 and len(r.get("group_systems") or ()) <= 1
     for r in rows:
         if single(r) and _service(r):
-            said[str(r["tag_id"])].add(_service(r))
+            said[RT.number(r["tag_id"])].add(_service(r))
     out = []
     for r in rows:
-        if single(r) and (not _service(r) or r.get("row_index") is not None and not r.get("system")) and len(said.get(str(r["tag_id"]), ())) == 1 and not r.get("pipe_systems") and not any(p is None or p["service"] for p in R.lines(r)):
-            sv, = said[str(r["tag_id"])]
+        if single(r) and (not _service(r) or r.get("row_index") is not None and not r.get("system")) and len(said.get(RT.number(r["tag_id"]), ())) == 1 and not r.get("pipe_systems") and not any(p is None or p["service"] for p in R.lines(r)):
+            sv, = said[RT.number(r["tag_id"])]
             r = dict(r, system=sv) if r.get("row_index") is not None else dict(r, tag_system=sv)
         out.append(r)
     return out
@@ -493,7 +494,7 @@ class _Set:
                 more = {s for r in m.rows for p in Z.note_lines(r) for s in p.get("also") or () if p["service"] == m.service}
                 ppi = self.scales.get(m.page or "")
                 for sv in more if ppi else ():
-                    if any(x.service == sv and set(x.tags) & set(m.tags) and math.dist(x.at, m.at) / ppi <= BESIDE_IN for x in ms if x.sheet == m.sheet):
+                    if any(x.service == sv and RT.same(x.tags, m.tags) and math.dist(x.at, m.at) / ppi <= BESIDE_IN for x in ms if x.sheet == m.sheet):
                         continue                        # each mark of a riser that steps aside has its own companion
                     near = sorted((math.dist(x.at, m.at) / ppi, k) for k, x in enumerate(ms) if x.service == sv and not x.rows and x.sheet == m.sheet and x.kind == "pipe" and math.dist(x.at, m.at) / ppi <= BESIDE_IN)
                     if near and (len(near) == 1 or near[1][0] > 2 * near[0][0]):
@@ -634,7 +635,7 @@ class _Set:
         for f, ms in self.marks.items():
             for m in ms:
                 if m.page in tag and len(m.tags) == 1 and m.service:
-                    tag[m.page][(m.tags[0], m.service)].add(m.at)
+                    tag[m.page][(RT.number(m.tags[0]), m.service)].add(m.at)
         d = [(q[0] - p[0], q[1] - p[1]) for k in sorted(set(tag[a]) & set(tag[b])) if len(tag[a][k]) == len(tag[b][k]) == 1 for p in tag[a][k] for q in tag[b][k]]
         given = self._given.get((a, b))
         back = self._given.get((b, a))
@@ -673,7 +674,7 @@ def _one_pipe(marks: List[_Mark], ppi: float) -> List[_Mark]:
             out.append(_Mark(**{n: getattr(m, n) for n in _Mark.__slots__}))
             continue
         same.service = same.service or m.service
-        same.tags = same.tags + [t for t in m.tags if t not in same.tags]
+        same.tags = same.tags + [t for t in m.tags if not RT.same(t, same.tags)]
         same.ids = same.ids + [i for i in m.ids if i not in same.ids]
         same.rows = same.rows + m.rows
         same.ways = tuple(w for w in (Z.UP, Z.DOWN) if w in (same.ways or ()) + (m.ways or ())) or None
@@ -690,7 +691,7 @@ def _one_pipe(marks: List[_Mark], ppi: float) -> List[_Mark]:
 
 def _same_name(a: _Mark, b: _Mark) -> bool:
     """Two marks with one tag, one of which carries a service and the other nothing of its own that says another: the letters of its note could not be read."""
-    return bool(set(a.tags) & set(b.tags)) and not a.group and not b.group and bool(a.service) != bool(b.service)
+    return RT.same(a.tags, b.tags) and not a.group and not b.group and bool(a.service) != bool(b.service)
 
 
 def _alike(a: _Mark, b: _Mark) -> bool:
@@ -699,7 +700,7 @@ def _alike(a: _Mark, b: _Mark) -> bool:
     if _same_name(a, b):
         return True
     if a.group and b.group:
-        return bool(set(a.tags) & set(b.tags)) if a.tags and b.tags else bool(set(a.group) & set(b.group))
+        return RT.same(a.tags, b.tags) if a.tags and b.tags else bool(set(a.group) & set(b.group))
     return bool(a.service and a.service in (b.group or ()) or b.service and b.service in (a.group or ()))
 
 
@@ -718,7 +719,7 @@ def _pairs(up: List[_Mark], lo: List[_Mark], sh: dict, ppi: float) -> Dict[int, 
         for j, q in enumerate(lo):
             d = math.hypot(q.at[0] - sh["dx"] - m.at[0], q.at[1] - sh["dy"] - m.at[1])
             if d <= reach and _alike(m, q):
-                c.append((d - (0.5 * ppi if set(m.tags) & set(q.tags) else 0.0), i, j))
+                c.append((d - (0.5 * ppi if RT.same(m.tags, q.tags) else 0.0), i, j))
     out, used = {}, set()
     for _d, i, j in sorted(c):
         if i not in out and j not in used:
@@ -916,20 +917,11 @@ def _same_rows(here: List[_Mark], lows: List[_Mark], pair: Dict[int, int], sh: O
     return {r: (d, alone[1][s][0][1].sheet) for d, r, s in one}, {s: (d, alone[0][r][0][1].sheet) for d, r, s in one}
 
 
-def _names(tag: str) -> Tuple[str, set]:
-    """V-13-17 -> ("V", {13..17})."""
-    m = re.fullmatch(r"([A-Z]+)\s*-?\s*(\d+)(?:\s*[-/]\s*(\d+))?", str(tag).upper())
-    if not m:
-        return str(tag).upper(), set()
-    a, b = int(m.group(2)), int(m.group(3) or m.group(2))
-    return m.group(1), set(range(a, b + 1)) if a <= b <= a + 60 else {a, b}
-
-
 def _named_apart(m: _Mark, q: Optional[_Mark]) -> bool:
     """Both plans name the pipe at this place, and no name of the one can be one of the other."""
     if q is None or not m.tags or not q.tags:
         return False
-    return not any(a == b or a[0] == b[0] and a[1] & b[1] for a in map(_names, m.tags) for b in map(_names, q.tags))
+    return RT.relation(m.tags, q.tags) in (None, RT.TAIL)
 
 
 def _words(ways: Optional[Sequence[str]]) -> str:
@@ -1220,7 +1212,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         return None
     def apart(m, others):
         """How far the same tag and service stands from here on the other floor's plan (in); None when that plan does not draw it."""
-        d = [math.hypot(o.at[0] - sh["dx"] - m.at[0], o.at[1] - sh["dy"] - m.at[1]) / ppi for o in others if set(o.tags) & set(m.tags) and _alike(m, o)] if sh else []
+        d = [math.hypot(o.at[0] - sh["dx"] - m.at[0], o.at[1] - sh["dy"] - m.at[1]) / ppi for o in others if RT.same(o.tags, m.tags) and _alike(m, o)] if sh else []
         return min(d) if d else None
     def listed_below(i, m):
         """The mark below of another pipe of this one's riser group, when the note down there lists the whole group without this service."""
@@ -1234,9 +1226,9 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         return None
     def hole_at_other(m):
         """How far away (in) another mark of this riser stands over the pipe that comes up from the floor below, when that floor sends up no second one."""
-        if not sh or not m.tags or any(k not in below_met and set(x.tags) & set(m.tags) and _alike(m, x) and Z.UP in (x.ways or (Z.UP,)) for k, x in enumerate(lows)):
+        if not sh or not m.tags or any(k not in below_met and RT.same(x.tags, m.tags) and _alike(m, x) and Z.UP in (x.ways or (Z.UP,)) for k, x in enumerate(lows)):
             return None
-        d = [math.dist(x.at, m.at) / ppi for k, x in enumerate(here) if x is not m and k in pair and not x.group and set(x.tags) & set(m.tags) and _alike(m, x)
+        d = [math.dist(x.at, m.at) / ppi for k, x in enumerate(here) if x is not m and k in pair and not x.group and RT.same(x.tags, m.tags) and _alike(m, x)
              and Z.UP in (lows[pair[k]].ways or ()) and (not x.ways or Z.DOWN in x.ways)]
         return min(d) if d else None
     below_met = set(pair.values())
@@ -1342,7 +1334,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             add(m, q, "up_dn_note", (f"{m.sheet} draws a vent that goes up from the roof" if vent else f"{m.sheet} draws {_name(m)} here and says \"{line}\"") + ": it comes through the roof's slab", m.at,
                 doubt=f"{none_there(m, m.at, True)}: this may be the far end of a pipe that comes up elsewhere and steps aside on the roof, and then it is no hole" if sh and q is None else blind_below if q is None else None)
         elif m.ways == (Z.UP,):
-            twin = [x for x in lows if set(x.tags) & set(m.tags) and _alike(m, x) and Z.UP in (x.ways or ())] if q is None and sh else []
+            twin = [x for x in lows if RT.same(x.tags, m.tags) and _alike(m, x) and Z.UP in (x.ways or ())] if q is None and sh else []
             if m.unsure and q is None:
                 question(m, None, f"{_says_up(m)}, and {m.unsure}: it may say that the pipe goes down too", m.at)
             elif twin:
@@ -1353,8 +1345,8 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
                 under.append(m)
                 stays(m, f"{_says_up(m)}: it starts on this floor, on the lowest slab. A drain stack runs down to a main: if the main lies under the slab this one needs a hole, and no plan that could be used shows it")
             else:
-                low_end = sorted((math.dist(x.at, m.at) / ppi, x.sheet, _says(x)) for x in here if x is not m and set(x.tags) & set(m.tags) and (_alike(m, x) or _one_tag(m, x)) and Z.DOWN in (x.ways or ()))
-                tag_down = next((x["row"] for x in lost if x["row"].get("tag_id") in m.tags and x["row"].get("tag_system") == m.service and Z.DOWN in (Z.ways_of(x["row"], m.service) or ())), None)
+                low_end = sorted((math.dist(x.at, m.at) / ppi, x.sheet, _says(x)) for x in here if x is not m and RT.same(x.tags, m.tags) and (_alike(m, x) or _one_tag(m, x)) and Z.DOWN in (x.ways or ()))
+                tag_down = next((x["row"] for x in lost if RT.same(x["row"].get("tag_id"), m.tags) and x["row"].get("tag_system") == m.service and Z.DOWN in (Z.ways_of(x["row"], m.service) or ())), None)
                 if low_end:                                    # the riser steps aside on this floor: its lower end stands elsewhere on this very plan
                     stays(m, f"{_says_up(m)}: from this mark the riser goes on through the slab above. {low_end[0][1]} draws the same riser with {low_end[0][2]} {feet(low_end[0][0])} away: what goes through this slab is told there", settled=True)
                 elif tag_down is not None:
@@ -1384,7 +1376,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
     tag_of: Dict[int, dict] = {}
     end_of: Dict[int, Tuple[_Mark, float]] = {}
     for j, q in enumerate(lows if sh else ()):
-        if j in pair.values() or Z.UP not in (q.ways or ()) + tuple(q.some or ()) or q.through_roof and floor in H.ROOFS or any(g["m"].tags and set(g["m"].tags) & set(q.tags) and (_alike(g["m"], q) or _one_tag(g["m"], q)) and any(g["m"] is x for x in here) for g in go):
+        if j in pair.values() or Z.UP not in (q.ways or ()) + tuple(q.some or ()) or q.through_roof and floor in H.ROOFS or any(g["m"].tags and RT.same(g["m"].tags, q.tags) and (_alike(g["m"], q) or _one_tag(g["m"], q)) and any(g["m"] is x for x in here) for g in go):
             continue
         x = next((x for x in lost if not any(x is y for y in used + list(tag_of.values())) and _same_tag(x["row"], q) and Z.DOWN in (Z.ways_of(x["row"], q.service) or ())), None)
         if x is None:
@@ -1451,7 +1443,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
             if q.aside is None and q.shared and any(x.shared and x.row == q.row for k, x in enumerate(lows) if k in taken):
                 book.give(q.ids, L.NAMED, "the riser steps aside on the floor below: its other mark there is the one that comes up here")
                 continue
-            same = [x for x in here if set(x.tags) & set(q.tags) and (_alike(x, q) or _one_tag(x, q))]
+            same = [x for x in here if RT.same(x.tags, q.tags) and (_alike(x, q) or _one_tag(x, q))]
             tagged = tag_of.get(j)
             off = _outside(outline, at, ppi)
             if q.floor in H.ROOFS and off > YARD_IN and (q.through_roof or q.service == "vent"):
@@ -1510,7 +1502,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
         for q in lows:
             if Z.UP not in (q.ways or ()) + tuple(q.some or ()) and (q.kind != "riser" or q.ways or q.some):
                 continue
-            mine = next((x for x in here if set(x.tags) & set(q.tags) and _alike(x, q) and book.has(x.ids[:1])), None)
+            mine = next((x for x in here if RT.same(x.tags, q.tags) and _alike(x, q) and book.has(x.ids[:1])), None)
             if mine:
                 book.give(q.ids, *book.end[mine.ids[0]])
             elif not book.has(q.ids):
@@ -1536,7 +1528,7 @@ def _through(S: _Set, floor: str, frame: str, ppi: float, answers: Dict[str, Any
     _twice_on_the_roof(go, floor, ppi)
     for g in go:
         for q in lows if g["low"] is None and sh else ():
-            if set(q.tags) & set(g["m"].tags) and not _alike(g["m"], q) and _one_tag(g["m"], q) and Z.UP in (q.ways or ()):
+            if RT.same(q.tags, g["m"].tags) and not _alike(g["m"], q) and _one_tag(g["m"], q) and Z.UP in (q.ways or ()):
                 g["doubt"] = "; ".join(x for x in (g["doubt"], f"{q.sheet}, the floor below, draws the line of {_tag_of(g['m'])} as {q.service}, and {g['m'].sheet} draws it as {g['m'].service}") if x)
                 break
     return go, no, ask, notes, given, below, book.closed()
@@ -1559,7 +1551,7 @@ def _tags_below(S: "_Set", floor: str, below: Optional[str], here: Optional[List
         r = x["row"]
         if x.get("mark") or Z.UP not in (Z.ways_of(r, x["service"]) or ()) or book.has(x["ids"]):
             continue
-        mine = next((m for m in here or () if (r["tag_id"] in m.tags if r.get("tag_id") else _same_tag(r, m)) and book.has(m.ids[:1])), None)
+        mine = next((m for m in here or () if (RT.same(r["tag_id"], m.tags) if r.get("tag_id") else _same_tag(r, m)) and book.has(m.ids[:1])), None)
         if mine:
             book.give(x["ids"], *book.end[mine.ids[0]])
             continue
@@ -1645,7 +1637,7 @@ def _surplus(here: List[_Mark], pair: Dict[int, int], lows: List[_Mark]) -> Dict
 def _one_tag(a: _Mark, b: _Mark) -> bool:
     """Two marks of one tag whose lines are drawn as two services, one of them against its own tag: one riser all the same."""
     said_ = lambda m: {r.get("tag_system") for r in m.rows if r.get("tag_system")}
-    return bool(set(a.tags) & set(b.tags) and said_(a) & said_(b) and (_against(a) or _against(b)))
+    return bool(RT.same(a.tags, b.tags) and said_(a) & said_(b) and (_against(a) or _against(b)))
 
 
 def _same_tag(row: dict, q: _Mark) -> bool:
@@ -1654,7 +1646,7 @@ def _same_tag(row: dict, q: _Mark) -> bool:
     if not q.rows or (row.get("tag_system") != q.service and not any(r.get("tag_system") == row.get("tag_system") for r in q.rows)):
         return False
     if row.get("tag_id") or q.tags:
-        return bool(row.get("tag_id") and row["tag_id"] in q.tags)
+        return RT.same(row.get("tag_id"), q.tags)
     at = row.get("tag_at")
     return bool(at) and any(r.get("tag_letter") == row.get("tag_letter") and r.get("tag_at") and math.dist(r["tag_at"], at) <= SAME_TAG_PT for r in q.rows)
 
@@ -1669,7 +1661,7 @@ def _twice_on_the_roof(go: List[dict], floor: str, ppi: float) -> None:
         return _row_of(m) if 0 < n <= k else None
     for i, g in enumerate(go):
         m = g["m"]
-        twin = [x for k, x in enumerate(go) if k != i and m.tags and set(x["m"].tags) & set(m.tags) and _alike(x["m"], m) and not (listed(m) and listed(m) == _row_of(x["m"]))]
+        twin = [x for k, x in enumerate(go) if k != i and m.tags and RT.same(x["m"].tags, m.tags) and _alike(x["m"], m) and not (listed(m) and listed(m) == _row_of(x["m"]))]
         if twin and g["basis"] != "both_floors" or any(x["basis"] != "both_floors" for x in twin):
             far = min(math.dist(x["at"], g["at"]) for x in twin) / ppi
             g["doubt"] = "; ".join(x for x in (g["doubt"], f"a second hole of {_tag_of(m)} is drawn {feet(far)} away: they may be one pipe that steps aside at the roof, and then one of the two is no hole") if x)
@@ -2012,16 +2004,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     S.fixtures, S.fixture_floors, S.answers = fixtures, {}, answers
     NO.settle(answers, [*S.floors, *S.storeys])
     S.order_said = str(answers.get("row_order") or "").lower() in ("yes", "no")
-    for pid, v in S.pipe_names.items():
-        got = {tuple(q["at"]): q["tag"] for q in v.get("tags") or ()}
-        for ms in S.marks.values() if got else ():
-            for m in ms:
-                if m.rows and not m.tags and str(m.rows[0].get("plumbing_page_id")) == pid and m.rows[0].get("tag_at"):
-                    m.read_tag = got.get(tuple(m.rows[0]["tag_at"]))
-    lists = PL.of(S.pipe_names)                          # a tag of several numbers is shown as it is printed, and matches no riser of another floor
-    for m in (m for ms in S.marks.values() for m in ms if m.rows and not m.tags and not m.read_tag) if lists else ():
-        x = lists.get((str(m.rows[0].get("plumbing_page_id")), tuple(m.rows[0].get("tag_at") or ())))
-        m.list_tag = PL.said(x) if x else None
+    PL.put_on(S, S.pipe_names)                           # a tag of several numbers is shown as it is printed, and matches no riser of another floor
     seen = DR.with_unopened(riser_sheets, (others or {}).get("diagrams") or (), (others or {}).get("diagram_titles"))
     S.drops, S.diagram_ends, S.drop_asks = DR.settle(S, seen, reach_in=SAME_PIPE_IN), DR.Diagrams(seen, S.rank), []
     shown = _order_shown(S)
@@ -2059,6 +2042,7 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
                 m.shown = (left[0], "the plans show which circles the other pipes of its row are")
             else:
                 m.left = [m.group[n] for n in left]
+    S.drops = DR.again(S, seen, S.drops, SAME_PIPE_IN)
     hole = Z.rule_for(rules, rule)
     base = dict(project_id=project_id, company_id=company_id, track=track, made_at=made_at)
     docs = [_floor(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) if f in S.sheets else _no_plan(S, f, hole, answers, proofs or {}, others, base) for f in S.storeys
@@ -2573,8 +2557,8 @@ def _questions(ask: List[dict], sleeves: List[dict], rule: dict, S: _Set, floor:
                     "why": ("the size in the red box stands as near to the branch as to the blue riser. " if look else "the size stands as near to the branch as to the riser. Look at the riser diagram: ") + ("A" if look else "a") + " yes takes such a size for the riser at every riser of the set", "sleeve_nos": [x["no"] for x in corner], "answer": None, "at_pt": None, **({"piece": look} if look else {})})
     ppi = S.scales.get(S.page_of.get(floor) or "") or 1.0
     for q in ask:
-        tags, sv = set(q.pop("tags", None) or ()), q.pop("service", None)
-        same = [(math.dist(s["at_pt"], q["at_pt"]) / ppi, s["no"]) for s in sleeves if tags & set((s["tag"] or "").split("/")) and s["service"] == sv] if tags and q.get("at_pt") else []
+        tags, sv = list(q.pop("tags", None) or ()), q.pop("service", None)
+        same = [(math.dist(s["at_pt"], q["at_pt"]) / ppi, s["no"]) for s in sleeves if RT.same(tags, RT.split(s["tag"])) and s["service"] == sv] if tags and q.get("at_pt") else []
         if same:
             d, no = min(same)
             q["why"] += f". Sleeve {no} of this drawing is the same riser, {feet(d)} away: a yes here draws a second hole for it"

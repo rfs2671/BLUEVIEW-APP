@@ -21,6 +21,7 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_clash_holes as H
+from lib import plan_riser_tags as RT
 from lib import plan_sleeve_sizes as Z
 from lib import plan_sleeve_titles as N
 from lib import plan_stroke_text as T
@@ -1019,7 +1020,7 @@ def _groups(S: _Sheet, d: dict) -> List[Dict[str, Any]]:
     tags = [t for t in _tags_of(S, d) if t["tag"]]
     by: Dict[str, dict] = {}
     for t in tags:
-        g = by.setdefault(t["tag"], {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None, "on": []})
+        g = by.setdefault(RT.number(t["tag"]), {"tag": t["tag"], "letters": t["letters"], "runs": [], "at": [], "why": None, "on": []})
         g["at"].append(t["at"])
         k = _led(S, t, d)
         k = _by_side(S, t, d) if k is None else k
@@ -1383,18 +1384,16 @@ class Sizes:
         self.readings = list(readings or ())
         self.corner = corner                                 # a person's word that the size in the corner of a riser and its branch is the riser's
         self.by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
-        self.tags: Dict[str, set] = defaultdict(set)
         self.why: Dict[Tuple[str, str], str] = {}
         for r in self.readings:
             for d in r.get("diagrams") or ():
                 for q in d["risers"]:
-                    for s in [q["service"]] if q["service"] else d["services"]:
-                        self.tags[q["tag"]].add(s)
+                    no = RT.number(q["tag"])
                     if q["service"]:
-                        self.by[(q["tag"], q["service"])].append(dict(q, sheet=r["sheet"], floors=d["floors"]))
+                        self.by[(no, q["service"])].append(dict(q, sheet=r["sheet"], floors=d["floors"]))
                     elif q["why"]:
                         for s in d["services"]:
-                            self.why[(q["tag"], s)] = f"{r['sheet']} draws riser {q['tag']}, and {q['why']}"
+                            self.why[(no, s)] = f"{r['sheet']} draws riser {q['tag']}, and {q['why']}"
 
     def by_floors(self, service: str, risers: Dict[str, set]) -> Dict[str, Dict[str, Any]]:
         """{riser: its size} from the diagrams of this service that carry no tags. `risers`: {a riser of the plans: the floors it goes through}. A pipe of such a diagram is
@@ -1423,9 +1422,9 @@ class Sizes:
         None when no riser diagram draws the pipe at that floor. "says" is where the size is from, in words."""
         if not tag or not service:
             return None
-        rows = [q for q in self.by.get((tag, service), ()) if floor in q["lines"]]
+        rows = [q for q in self.by.get((RT.number(tag), service), ()) if floor in q["lines"]]
         if not rows:
-            why = self.why.get((tag, service))
+            why = self.why.get((RT.number(tag), service))
             return self._no(why) if why else None
         got = [self._one(q, tag, service, floor) for q in rows]
         ok = [g for g in got if g["status"] == "printed"]

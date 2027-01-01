@@ -81,6 +81,7 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lib import plan_parts as PARTS
+from lib import plan_riser_tags as RT
 from lib import plan_sheet_kind as _KIND
 from lib.plan_lineup import scale_of
 from lib.plan_text import sheet_letters
@@ -2472,10 +2473,7 @@ def where(units, x: float, y: float) -> Tuple[Optional[str], str]:
 def expand_id(tag_id: Optional[str]) -> List[str]:
     """'V-1-2' (one vent through the roof for stacks 1 and 2) -> ['V-1',
     'V-2']; 'S-3' -> ['S-3']; unread -> []."""
-    m = re.fullmatch(r"([A-Z]{1,2})-(\d{1,2})(?:-(\d{1,2}))?", str(tag_id or ""))
-    if not m:
-        return []
-    return [f"{m.group(1)}-{m.group(2)}"] + ([f"{m.group(1)}-{m.group(3)}"] if m.group(3) else [])
+    return sorted(RT.printed(tag_id), key=_id_key)
 
 
 def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Optional[str]]]
@@ -2484,7 +2482,8 @@ def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Opt
 
     `plans`: sheet -> the tag ids it prints (None = unread); `risers`: riser
     sheet -> its tag ids. A combined riser tag (V-1-2) names each stack it
-    joins. Mismatches, every one listed:
+    joins; V-1-4 may be a range, so V-2 and V-3 are on a side that prints it
+    and no mismatch of the other. Mismatches, every one listed:
       on_plans_not_riser   an ID a plan tags that no riser diagram does
       on_riser_not_plans   an ID a riser diagram tags that no plan does
       unread               a tag on either whose text was not decided
@@ -2492,6 +2491,8 @@ def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Opt
     on_plans: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     on_riser: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
     unread = []
+    in_plans, in_riser = (RT.sure(i for v in side.values() for i in v) | {x for v in side.values() for i in v for x in RT.of(i).maybe}
+                          for side in (plans, risers))
     for src, store in ((plans, on_plans), (risers, on_riser)):
         for sheet, ids in src.items():
             for i in ids:
@@ -2506,14 +2507,14 @@ def crosscheck(plans: Dict[str, List[Optional[str]]], risers: Dict[str, List[Opt
     return {"ids": {i: {"plans": sorted([k, v] for k, v in on_plans.get(i, {}).items()),
                         "risers": sorted([k, v] for k, v in on_riser.get(i, {}).items())}
                     for i in ids},
-            "on_plans_not_riser": [i for i in ids if i in on_plans and i not in on_riser],
-            "on_riser_not_plans": [i for i in ids if i in on_riser and i not in on_plans],
+            "on_plans_not_riser": [i for i in ids if i in on_plans and i not in in_riser],
+            "on_riser_not_plans": [i for i in ids if i in on_riser and i not in in_plans],
             "unread": sorted(Counter(unread).items())}
 
 
 def _id_key(i: str):
-    m = re.fullmatch(r"([A-Z]+)-(\d+)", i)
-    return (m.group(1), int(m.group(2))) if m else (i, 0)
+    m = re.fullmatch(r"([A-Z]+)-(\d+)(.*)", i)
+    return (m.group(1), int(m.group(2)), m.group(3)) if m else (i, 0, "")
 
 
 # ── the rows C1 reads ──────────────────────────────────────────────────────
@@ -2768,14 +2769,14 @@ def continuity(rows: Sequence[dict], tol_in: float = 6.0) -> List[Dict[str, Any]
     by: Dict[Tuple[str, str], List[dict]] = defaultdict(list)
     for r in rows:
         if r.get("status") == "located" and r.get("at_arch") and r.get("tag_id"):
-            by[(r["track"], r["tag_id"])].append(r)
+            by[(r["track"], RT.number(r["tag_id"]))].append(r)
     out = []
-    for (track, tid), rs in sorted(by.items(), key=lambda kv: (kv[0][0], _id_key(kv[0][1]))):
+    for (track, _no), rs in sorted(by.items(), key=lambda kv: (kv[0][0], _id_key(kv[0][1]))):
         pts = [r["at_arch"] for r in rs]
         cx = sum(p[0] for p in pts) / len(pts)
         cy = sum(p[1] for p in pts) / len(pts)
         spread = max(inches(math.dist(p, (cx, cy))) for p in pts)
-        out.append({"track": track, "id": tid,
+        out.append({"track": track, "id": rs[0]["tag_id"],
                     "floors": sorted({r["plumbing_sheet"] for r in rs}),
                     "stacks": len(rs), "max_from_mean_in": round(spread, 1),
                     "same_place": spread <= tol_in})
