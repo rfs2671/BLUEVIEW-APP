@@ -917,11 +917,11 @@ def _same_rows(here: List[_Mark], lows: List[_Mark], pair: Dict[int, int], sh: O
     return {r: (d, alone[1][s][0][1].sheet) for d, r, s in one}, {s: (d, alone[0][r][0][1].sheet) for d, r, s in one}
 
 
-def _named_apart(m: _Mark, q: Optional[_Mark]) -> bool:
-    """Both plans name the pipe at this place, and no name of the one can be one of the other."""
+def _named_apart(m: _Mark, q: Optional[_Mark], surely: bool = False) -> bool:
+    """Both plans name the pipe at this place, and no name of the one can be one of the other. `surely`: or only perhaps, which is not enough to take a size over."""
     if q is None or not m.tags or not q.tags:
         return False
-    return RT.relation(m.tags, q.tags) in (None, RT.TAIL)
+    return not RT.surely(m.tags, q.tags) if surely else RT.relation(m.tags, q.tags) in (None, RT.TAIL)
 
 
 def _words(ways: Optional[Sequence[str]]) -> str:
@@ -2432,7 +2432,7 @@ def _size(m: _Mark, q: Optional[_Mark], floor: str) -> Dict[str, Any]:
         return {"status": "to_confirm", "inches": None, "text": None, "quote": None, "sheet": m.sheet, "why": _size_in_a_row(m)}
     out = Z.agreed(got)
     out.setdefault("sheet", m.sheet)
-    if out["status"] == "printed" and _named_apart(m, q):          # two names at one place: the size must stand on both plans
+    if out["status"] == "printed" and _named_apart(m, q, surely=True):          # two names at one place: the size must stand on both plans
         own = sorted({p["inches"] for r in m.rows for p in Z.note_lines(r) if p["inches"] and Z.DOWN in p["ways"]})
         if own != [out["inches"]]:
             return dict(out, status="to_confirm", inches=None, text=None, differ=True, why=(f"{m.sheet} prints {' and '.join(map(Z.said, own))} at {'/'.join(m.tags)}, and " if own else "")

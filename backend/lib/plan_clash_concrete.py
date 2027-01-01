@@ -4308,7 +4308,7 @@ def _same_spot(a: dict, b: dict) -> bool:
     """Whether two pipe groups of two floors are one place: the same set, standing within SAME_SPOT_IN, and no two different tags."""
     return a.get("track") == b.get("track") and str(a.get("floor")) != str(b.get("floor")) \
         and _real_dist({"ppi": a.get("scale_pt_per_in")}, {"ppi": b.get("scale_pt_per_in")}, a["centre_pt"], b["centre_pt"]) <= SAME_SPOT_IN \
-        and (not a.get("tag_id") or not b.get("tag_id") or RT.may_be(a["tag_id"], b["tag_id"]))
+        and (not a.get("tag_id") or not b.get("tag_id") or RT.relation(a["tag_id"], b["tag_id"]) not in (None, RT.MAYBE))
 
 
 def _over_floors(rows: Sequence[dict]) -> List[List[dict]]:

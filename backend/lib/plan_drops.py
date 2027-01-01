@@ -559,7 +559,7 @@ def _riser_under(S, floor: str, low: str, mates: Sequence[Any], tags: set, servi
             sh = {m.page: S.shift(q.page, m.page) for m in S.marks.get(floor, ())}
             over = [m for m in S.marks.get(floor, ()) if not any(m is x for x in mates) and _may_be(service, m.service, m.group) and sh.get(m.page) and S.scales.get(str(q.page))
                     and math.dist(q.at, (m.at[0] - sh[m.page]["dx"], m.at[1] - sh[m.page]["dy"])) <= (P.SAME_PIPE_IN + sh[m.page]["err_in"]) * S.scales[str(q.page)]]
-            if over or RT.sure(printed(q, tag_of)) & have:
+            if over or RT.sure(printed(q, tag_of)) & have and not RT.may_be(printed(q, tag_of), tags, have):          # (a tag that names another riser of this floor may name this one too)
                 continue
         found.append({"sheet": q.sheet, "tag": "/".join(printed(q, tag_of)) or None, "line": line, "away": d})
     return min(found, key=lambda f: f["away"], default=None)

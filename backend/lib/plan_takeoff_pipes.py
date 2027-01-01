@@ -572,7 +572,7 @@ def explained(got: Dict[str, Any], service: str) -> set:
                 out.add((r.tag, "high"))
         for t in got.get("together") or ():
             at = [n[f] for f in t["storey"] if f in n]
-            if len(nums) != 1 or t["service"] != service or not RT.may_be(r.tag, f"{t['letters']} {','.join(map(str, t['numbers']))}") or t["sheet"] not in sheets or not at:
+            if len(nums) != 1 or t["service"] != service or not RT.surely(r.tag, f"{t['letters']} {','.join(map(str, t['numbers']))}") or t["sheet"] not in sheets or not at:
                 continue
             to_low, to_high = (min(abs(x - end) for x in at) for end in (low, high))
             if min(to_low, to_high) <= 1 and to_low != to_high:
