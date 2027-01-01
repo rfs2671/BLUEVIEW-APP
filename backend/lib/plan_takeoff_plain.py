@@ -131,6 +131,8 @@ class Item(NamedTuple):
     minimum_why: str = ""   # why it is "at least", per row; "" falls back to AT_LEAST_WHY (tags could not be read)
     least_floors: Tuple[str, ...] = ()   # the floors whose own number is "at least"; the others stand proven
     unfinished: Tuple[str, ...] = ()   # floors whose walls are not finished: their cell is "at least"
+    so_far: Tuple[str, ...] = ()   # floors where a person said that walls are missing or wrong: the number can be too high as well as too low,
+    #                                so it is "counted so far, not settled" (lib.plan_wall_confirm.SO_FAR) and never "at least"
     total: bool = False     # the sum of the rows above it (or a part of them by another name): not a type of its own
 
     checked_by: Tuple[str, ...] = ()        # the people who confirmed EVERY line of this row from the drawing
@@ -1187,6 +1189,26 @@ def short_on_sheet(l) -> str:
     return f"sheet {l.sheet}: {note.split(';')[1].strip() if ';' in note else 'part of it waits for an answer'}" if note.startswith("at least:") else ""
 
 
+def _walls_not_whole(qty: float, unit: str, reasons: Sequence[str], so_far: Sequence[str]) -> str:
+    """Why a wall figure is not the whole of it: "No, at least 177 feet - not finished: ...", or, where it can be too high as well,
+    "No, 177 feet counted so far, not settled: ..."."""
+    from lib import plan_wall_confirm as wc
+    said = "; ".join(reasons)
+    if so_far:
+        return f"No, {_feet(qty)} {unit} {wc.SO_FAR}: " + re.sub(r"^not finished: ", "", said)
+    return f"No, at least {_feet(qty)} {unit} - " + said
+
+
+def _open_reason(r: "Item") -> str:
+    """The reason of such a figure, without its number."""
+    return r.minimum_why.split(": " if r.so_far else " - ", 1)[-1]
+
+
+def _doubted(fs: Sequence[dict]) -> List[str]:
+    """The By floor columns of the drawings where a person's No can mean a wall too many as well as one too few."""
+    return list(dict.fromkeys(k for f in fs if f.get("doubt") for k in (_wall_keys(f) or [f["name"]])))
+
+
 def _type_names(items: Sequence[str]) -> str:
     """{"Wall type W1", "Wall type P2"} -> "P2, W1": the types a "not given" line means."""
     return ", ".join(sorted(str(x)[len("Wall type "):] if str(x).startswith("Wall type ") else
@@ -1255,7 +1277,7 @@ def _wall_area_rows(takeoff, sk: str, fs: Sequence[dict]) -> Tuple[List[Item], s
             short = short or (sorted(fl, key=_floor_order) if least else [])
             rows.append(Item(sk, TRADE_NAME["Walls"], f"Wall type {typ} {basis}", _r(qty), "SF", not least, "",
                              tuple((k, _r(fl.get(k, 0.0))) for k in keys), minimum=least, caveat=note,
-                             minimum_why=f"No, at least {_feet(qty)} SF - " + "; ".join(why_parts) if least else "",
+                             minimum_why=_walls_not_whole(qty, "SF", why_parts, _doubted(fs)) if least else "", so_far=tuple(_doubted(fs)),
                              unfinished=tuple(short), total=True, **_checked_by([chose, []])))
     return rows, spoken
 
@@ -1283,13 +1305,15 @@ def _floor_area_rows(takeoff, spoken: set, rows: Sequence[Item]) -> Tuple[List[I
                        for f in floor_keys(l.level) if f not in d["fl"]}, key=_floor_order)
         length = next((r for r in rows if r.set_key == sk and r.what.startswith(f"{item} (length") and r.minimum), None)
         why = ([f"no wall height yet for {floors_phrase(none)}"] if none else []) + \
-              ([f"the length of these walls is at least what it says: {length.minimum_why.split(' - ', 1)[-1]}"] if length else [])
+              ([f"the length of these walls is {'not settled' if length.so_far else 'at least what it says'}: {_open_reason(length)}"] if length else [])
         qty = round(sum(d["fl"].values()), 2)
-        made.append(Item(sk, TRADE_NAME["Walls"], f"{item} {basis}" + (AT_LEAST_NAME if why else ""), _r(qty), "SF", not why, "",
+        made.append(Item(sk, TRADE_NAME["Walls"], f"{item} {basis}" + (AT_LEAST_NAME if why and not (length and length.so_far) else ""), _r(qty), "SF", not why, "",
                          tuple((f, _r(v)) for f, v in d["fl"].items()), minimum=bool(why), total=True, not_counted=tuple(none),
                          caveat="Wall length x wall height" + (" x layers of board" if basis == "sheetrock board" else "")
                                 + f" ({'; '.join(d['notes'])}), door and window openings " + ("taken out" if basis == "sheetrock board" else "not taken out"),
-                         minimum_why=f"At least this many - {'; '.join(why)}" if why else "", **_checked_by([*d["who"], []])))
+                         so_far=length.so_far if length else (),
+                         minimum_why=(f"No, {_feet(qty)} SF counted so far, not settled: " if length and length.so_far else "At least this many - ") + "; ".join(why)
+                         if why else "", **_checked_by([*d["who"], []])))
     return made, {k[:2] for k in got}
 
 
@@ -1404,7 +1428,7 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         keys.sort(key=_floor_order)
         unfinished.sort(key=_floor_order)
 
-        types_open = bool(result.get("types_open"))
+        types_open, doubted = bool(result.get("types_open")), _doubted(fs)
         said_of: "OrderedDict[int, OrderedDict]" = OrderedDict()           # concrete thickness -> the notes on it
         for f in fs:
             for c in f.get("concrete") or []:
@@ -1424,11 +1448,11 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
             qty = round(sum(fl.values()), 2)
             reasons = (["not finished: " + "; ".join(said)] if said else []) + list(open_)
             short_on = list(unfinished) if not open_ else sorted(set(unfinished) | set(fl), key=_floor_order)
-            why = f"No, at least {_feet(qty)} feet - " + "; ".join(reasons) if reasons else ""
+            why = _walls_not_whole(qty, "feet", reasons, doubted) if reasons else ""
             short_on = short_on or (list(fl) if reasons else [])     # a plan that counts nothing is on no floor: all say it
             return Item(sk, TRADE_NAME[trade], what, _r(qty), "LF", not reasons, "",
                         tuple((k, _r(round(v, 2))) for k, v in fl.items()), minimum=bool(reasons), caveat=cav,
-                        minimum_why=why, unfinished=tuple(short_on), total=total,
+                        minimum_why=why, unfinished=tuple(short_on), total=total, so_far=tuple(doubted) if reasons else (),
                         **_checked_by([x for k in of for x in behind.get(k) or []]))
         unanswered = [_types_why(result)] if types_open else []
         disagreed = [DISAGREE_WHY] if bad or two else []
@@ -1476,6 +1500,12 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
             on = ", ".join(dict.fromkeys(f["name"] for f, _e in check))
             notes.append(f"Please check {_feet(feet)} feet of this ({on}): counted because the drawings prove it, though it "
                          "looks like it could be something else (under a room label, or on a column)")
+        marked = [(f, e) for f in fs for e in f["counted"] if e.get("marked")]
+        if marked:
+            feet = sum(e["lf"] * wc.floor_count(f) for f, e in marked)
+            on = ", ".join(dict.fromkeys(f["name"] for f, _e in marked))
+            notes.append(f"Please check {_feet(feet)} feet of this ({on}): a person marked a place at these walls and nobody knows whether one is "
+                         "missing there or one of them isn't a wall (listed on Walls by floor)")
         if tr is not None:
             mult = lambda l: len(l.typical) or 1  # noqa: E731
             wall_lines = [l for l in lines if l.item != "Wall type furring"]
@@ -1523,7 +1553,7 @@ def _wall_rows(takeoff) -> Tuple[List[Item], set, set]:
         rows[first:] = [r if not (r.total and r.unit == "LF" and not r.qty) else
                         r._replace(what=r.what.replace(" (length)", "") + NONE_YET, qty=None, minimum=False, caveat="",
                                    floors=tuple((k, 0.0) for k in keys), unfinished=tuple(keys), minimum_why="",
-                                   why=r.minimum_why.split(" - ", 1)[-1])
+                                   why=_open_reason(r), so_far=())
                         for r in rows[first:] if r.qty or r.minimum or not (r.total and r.unit == "LF")]
     return rows, covered, area_types
 
@@ -1639,8 +1669,8 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     rows += result_rows
     by_result = {r.set_key for r in result_rows}
     #: (set) -> why a wall figure of it is only "at least"
-    short_walls = {r.set_key: (r.unfinished, r.minimum_why) for r in result_rows
-             if r.minimum and r.unit == "LF" and "not finished: " in r.minimum_why}
+    short_walls = {r.set_key: (r.unfinished, _open_reason(r) if r.so_far else r.minimum_why.split("not finished: ", 1)[-1], r.so_far) for r in result_rows
+             if r.minimum and r.unit == "LF" and ("not finished: " in r.minimum_why or r.so_far)}
     held: "OrderedDict[tuple, Dict[str, float]]" = OrderedDict()
     only_held: "OrderedDict[tuple, list]" = OrderedDict()
     if tr is not None:
@@ -1883,7 +1913,9 @@ def plain(takeoff, height: Optional[dict] = None) -> Plain:
     rows.sort(key=lambda r: (rank[r.set_key], order.get(r.trade, 99)))
     # any other wall figure of a set with an unfinished floor (square feet from a picked height) is "at least" too
     rows = [r._replace(checked=False, minimum=True, unfinished=short_walls[r.set_key][0],
-                       minimum_why=f"No, at least {_fmt(r.qty)} - not finished: " + short_walls[r.set_key][1].split("not finished: ", 1)[-1])
+                       so_far=short_walls[r.set_key][2],
+                       minimum_why=(f"No, {_fmt(r.qty)} counted so far, not settled: " if short_walls[r.set_key][2] else
+                                    f"No, at least {_fmt(r.qty)} - not finished: ") + short_walls[r.set_key][1])
             if r.trade == TRADE_NAME["Walls"] and r.set_key in short_walls and r.qty is not None and not r.minimum else r
             for r in rows]
     notc = [NotChecked(sk, t, (", ".join(marks[(sk, t, w)]) + ": " + w) if marks.get((sk, t, w)) and not w.startswith("The app found ") else w, n, "gap",
@@ -2002,11 +2034,12 @@ def printed_who(q: "PrintedRoom") -> str:
 def _counted_words(rows: Sequence[Item]) -> str:
     """How many rows of these show a number, those that are sure and those that are "at least" apart."""
     rows = [r for r in rows if not is_sum_row(r)]
-    sure, least = sum(1 for r in rows if r.checked), sum(1 for r in rows if not r.checked and r.minimum and r.qty is not None)
-    be = "is" if least == 1 else "are"
+    sure, open_ = sum(1 for r in rows if r.checked), [r for r in rows if not r.checked and r.minimum and r.qty is not None]
+    parts = [(sum(1 for r in open_ if not r.so_far), "\"at least\""), (sum(1 for r in open_ if r.so_far), "not settled")]
     if not sure:
-        return f"No count is final yet: {least} {be} \"at least\"" if least else "No items are counted"
-    return f"{sure} item{'s are' if sure != 1 else ' is'} counted" + (f", and {least} more {be} counted as \"at least\"" if least else "")
+        return "No count is final yet: " + " and ".join(f"{n} {'is' if n == 1 else 'are'} {w}" for n, w in parts if n) if open_ else "No items are counted"
+    return f"{sure} item{'s are' if sure != 1 else ' is'} counted" + "".join(
+        f", and {n} more {'is' if n == 1 else 'are'} counted {'as ' if w.startswith(chr(34)) else 'so far, '}{w}" for n, w in parts if n)
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -2095,13 +2128,16 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
             summed = [r for r in rows if r.total and r.qty is not None]      # walls counted by the foot: no "types" among them
             rows = [r for r in rows if not r.total]
             exact = [r for r in rows if r.checked]
-            least = [r for r in rows if r.minimum]
+            least, so_far = [r for r in rows if r.minimum and not r.so_far], [r for r in rows if r.minimum and r.so_far]
             none = [r for r in rows if not r.checked and not r.minimum]
             total = len(rows) + tgaps
             if total:
                 line = f"{label}: {len(exact)} of {_plural(total, 'type', 'types')} counted"
+                line += " exactly" if least or so_far else ""
                 if least:
-                    line += f" exactly; {len(least)} more " + ("is an \"at least\" count" if len(least) == 1 else "are \"at least\" counts")
+                    line += f"; {len(least)} more " + ("is an \"at least\" count" if len(least) == 1 else "are \"at least\" counts")
+                if so_far:
+                    line += f"; {len(so_far)} more {'is' if len(so_far) == 1 else 'are'} counted so far, not settled"
                 if none:
                     line += f". Not counted: {_names([_not_counted_name(r) for r in none])}"
                 if pl_refused:
@@ -2110,8 +2146,8 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
                     line += f"{'. ' if not none else '; '}{_plural(tgaps, 'more type', 'more types')} could not be matched to the drawings"
             elif summed:
                 line = f"{label}: counted " + "; ".join(
-                    f"{r.what.replace(' (length)', '')}, {'at least ' if r.minimum else ''}{_fmt(r.qty)} "
-                    f"{'feet' if r.unit == 'LF' else r.unit}" for r in summed)
+                    f"{r.what.replace(' (length)', '')}, {'at least ' if r.minimum and not r.so_far else ''}{_fmt(r.qty)} "
+                    f"{'feet' if r.unit == 'LF' else r.unit}{' so far, not settled' if r.so_far else ''}" for r in summed)
             else:
                 line = "; ".join(r.what for r in all_rows if r.what.endswith(NONE_YET)) or f"{label}: nothing could be counted"
             # entries that are not types (riser tags, sheets) are said in their own unit, beside the count, never in it
@@ -2132,7 +2168,7 @@ def tallies(p: Plain, heights: Optional[Dict[str, int]] = None) -> List[Dict[str
             if look:
                 line += f". {_plural(len(look), 'counted item needs', 'counted items need')} a look (\"{CHECK_TITLE}\" in the PDF)"
             out.append({"trade": tname, "set": k, "text": pre + line + ".", "counted": len(exact), "of": total,
-                        "unit": "types", "at_least": len(least)})
+                        "unit": "types", "at_least": len(least), "so_far": len(so_far)})
         t = area_totals(p, k)
         if t["rooms"] or t["unread"] or t["disagree"]:
             out.append({"trade": TRADE_NAME["Areas"], "set": k, "text": pre + TRADE_NAME["Areas"] + ": " + area_words(t) + ".",
@@ -2195,7 +2231,7 @@ def summary(p: Plain, heights: Optional[Dict[str, int]] = None) -> dict:
             # in the numbers, and worth a look: never among what was left out
             "to_check": [{"trade": n.trade, "what": n.what, "count": n.count} for n in p.please_check() + p.may_be_more()],
             "by_trade": [{"trade": t["trade"], "text": t["text"], "counted": t["counted"], "of": t["of"], "unit": t["unit"],
-                          "at_least": t.get("at_least", 0)}
+                          "at_least": t.get("at_least", 0), **({"so_far": t["so_far"]} if t.get("so_far") else {})}
                          for t in tallies(p, heights)],
             "room_areas": areas, "finishes": p.finishes}
 
@@ -2296,6 +2332,12 @@ BY_FLOOR_INTRO = ("The same numbers, split by floor. The last column is the whol
                   "counted there. Doors and windows drawn with no tag are on the Not checked list.")
 
 
+def by_floor_intro(rows: Sequence["Item"]) -> str:
+    """... with the word for a floor whose walls a person said are missing or wrong, where there is one."""
+    return BY_FLOOR_INTRO + (" \"So far, not settled\" means a person said walls are missing or wrong there: the number can still go up or down."
+                             if any(r.so_far for r in rows) else "")
+
+
 def floor_name_cell(r: "Item") -> str:
     """A by-floor row's first cell: the unit is said where the name does not."""
     plain_name = r.unit == "each" or "(length" in r.what or r.what.endswith(NONE_YET)
@@ -2323,10 +2365,10 @@ def floor_cells(r: "Item", floors: Sequence[str]) -> List[Any]:
         if f in r.not_counted:
             return NOT_COUNTED_CELL
         if f in r.unfinished:
-            return f"at least {_fmt(d[f])}" if d.get(f) else NOT_FINISHED_CELL
+            return NOT_FINISHED_CELL if not d.get(f) else f"{_fmt(d[f])} so far, not settled" if f in r.so_far else f"at least {_fmt(d[f])}"
         return f"at least {_fmt(d[f])}" if f in r.least_floors and f in d else d.get(f)
     whole = "none counted yet" if r.what.endswith(NONE_YET) else NOT_COUNTED_CELL if r.qty is None else \
-        f"at least {_fmt(r.qty)}" if r.unfinished else r.qty
+        f"{_fmt(r.qty)} so far, not settled" if r.so_far else f"at least {_fmt(r.qty)}" if r.unfinished else r.qty
     return [cell(f) for f in floors] + [whole]
 
 
@@ -2439,7 +2481,7 @@ def html(p: Plain, *, project_name: str = "", generated: str = "", only: Optiona
                     out.append(f"<tr><td>{e(printed_who(q))}</td><td>{e(q.name.title())}</td>"
                                f"<td class='{cls}'>{e(q.sentence)}</td><td>{e(q.sheets)}</td></tr>")
             out.append("</table>")
-    out.append(f"<h1 class='pb'>By floor</h1><p class='intro'>{e(BY_FLOOR_INTRO)}</p>")
+    out.append(f"<h1 class='pb'>By floor</h1><p class='intro'>{e(by_floor_intro(p.rows))}</p>")
     if not floors:
         out.append(f"<p>{e(no_floors(p))}</p>")
     for k in [k for k in sets if floors and any(r.set_key == k for r in p.rows)]:

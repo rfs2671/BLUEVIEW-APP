@@ -47,6 +47,8 @@ PASSWORD_HASH = server.hash_password("pw-made-up-1")
 
 
 def db_with(*docs):
+    for c in (server._SLEEVE_FLOORS, server._SLEEVE_SHEETS, server._SLEEVE_PICTURES):      # what the last test's rows were worked out to is of no use to these
+        c.clear()
     db = AsyncFakeDB()
     db.projects.docs.append({"_id": PROJ, "company_id": CO, "name": "Made Up House", "status": "active", "is_deleted": False})
     for who, (role, co, more) in PEOPLE.items():
@@ -118,7 +120,7 @@ def test_a_floor_its_picture_and_its_files():
     from openpyxl import load_workbook
     from pypdf import PdfReader
     assert "DRAFT FOR ENGINEER REVIEW" in PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text() and len(PdfReader(io.BytesIO(allpdf.content)).pages) >= 3
-    assert load_workbook(io.BytesIO(xlsx.content)).sheetnames[0] == "Plumbing sleeves" and dxf.content.startswith(b"999\r\nDRAFT FOR ENGINEER REVIEW") and dxf.content.endswith(b"  0\r\nEOF\r\n")
+    assert load_workbook(io.BytesIO(xlsx.content)).sheetnames[:2] == ["Not in this drawing", "Plumbing sleeves"] and dxf.content.startswith(b"999\r\nDRAFT FOR ENGINEER REVIEW") and dxf.content.endswith(b"  0\r\nEOF\r\n")
     for r, ext in ((pdf, "pdf"), (xlsx, "xlsx"), (dxf, "dxf")):
         assert "DRAFT" in r.headers["content-disposition"] and r.headers["content-disposition"].endswith(f'.{ext}"')
     assert none.status_code == bad.status_code == 404

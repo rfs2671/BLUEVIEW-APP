@@ -143,9 +143,43 @@ ok(M.wallProgressWords([{ kind: 'spot' }]) === '', 'no wall questions says nothi
 const mw = M.mergeWalls({ state: 'ready', questions: [{ spot_id: 's', number: 1, of: 1 }] }, { questions: wl });
 ok(mw.questions.length === 5 && mw.questions[0].of === 1 && mw.state === 'ready', 'the walls come after the others and do not renumber them');
 ok(M.mergeWalls({ state: 'none' }, null).state === 'none' && M.mergeWalls({ state: 'none' }, { questions: [] }).state === 'none', 'no wall list changes nothing');
-ok(/No: these walls are not counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
+ok(/No: only the walls the drawings prove are counted/.test(M.WALL_ANSWER_NOTES.no) && /not confirmed/.test(M.WALL_ANSWER_NOTES.not_sure), 'No and Not sure say what they leave behind');
 ok(/wallAnswer\(projectId, q\.id, sent\.answer, q\.geometry_hash, null, versionOf\(q\), sent\.choice\)/.test(scr) && /wall-questions/.test(read('src/utils/api.js')) && /wallCrop\(projectId, q\.id, q\.plan_n \|\| 0\)/.test(read('src/utils/questionsAhead.js')),
   'the screen answers a wall question against the geometry its picture showed, through its own endpoint');
+
+// ONE CARD FOR THE CORRIDOR, STAIRS AND OUTER WALLS OF A SET: a picture for every plan, one Yes for all, a No about the plan it was marked on
+const CARD = { ...WQ('core', null), unit: 'core', plans: [{ key: 'a', sheet: 'A-1', name: '1st floor', picture: 'pa' }, { key: 'b', sheet: 'A-2', name: '2nd floor', picture: 'pb' }, { key: 'c', sheet: 'A-3', name: '3rd floor', picture: 'pc' }] };
+ok(M.isWallCard(CARD) && !M.isWallCard({ ...CARD, plans: undefined }) && !M.isWallCard({ ...CARD, plans: [CARD.plans[0]] }) && !M.isWallCard({ ...CARD, unit: 'wall_type' }) && !M.isWallCard(KQ0()), 'the card is told by its unit and its plans');
+function KQ0() { return { kind: 'count_ringed', unit: 'core', plans: CARD.plans }; }
+// A YES IS FOR THE PLANS THAT WERE LOOKED AT (2026-12-31): each with the picture that was up; Yes stays away until it is every one of them
+const SEEN = { a: 'pa', c: 'an older picture' };
+ok(JSON.stringify(M.cardAbout(CARD, 'yes', SEEN)) === '{"plans":[{"plan":"a","picture":"pa"}]}' && M.cardAbout(CARD, 'not_sure', SEEN) === undefined && M.cardAbout(wl[0], 'yes', SEEN) === undefined, 'a Yes names only the plans whose picture was up, as it is now');
+ok(M.lookedWords(CARD, SEEN) === '1 of 3 looked at' && M.nextToLook(CARD, SEEN, 0) === 1 && M.nextToLook(CARD, SEEN, 1) === 2 && M.nextToLook(CARD, SEEN, 2) === 1, '"Next plan" goes to the next one nobody looked at, round the end too');
+ok(M.nextToLook(CARD, { ...SEEN, b: 'pb' }, 2) === -1 && !M.allLooked(CARD, { ...SEEN, b: 'pb' }) && M.allLooked(CARD, { a: 'pa', b: 'pb', c: 'pc' }) && M.allLooked(wl[0], {}), 'on the last one Yes takes its place, and waits for its picture; one picture is looked at by itself');
+ok(JSON.stringify(M.cardMarks(CARD, { c: [{ x: 0.1, y: 0.2 }], a: [] }, 1)) === '{"marks":[{"plan":"c","taps":[{"x":0.1,"y":0.2}]}]}', 'a No is about the plan the places were tapped on, not the one that is up');
+ok(JSON.stringify(M.cardMarks(CARD, {}, 1)) === '{"marks":[{"plan":"b","taps":[]}]}' && M.cardSaveWords(CARD, {}, 1) === 'Save: A-2 isn\'t right', 'with no place tapped it is about the plan on the screen, and the button says which');
+ok(M.cardSaveWords(CARD, { a: [1], c: [1, 2] }, 1) === 'Save these 3 places' && M.cardSaveWords(CARD, { a: [1] }, 1) === 'Save this place', 'the button says how many places');
+// EACH MARK SAYS WHAT IS WRONG THERE: a wall is missing, or this line isn't a wall; which line is asked where a finger covers two
+const PIC = { width: 1000, height: 500, reach: 0.02, walls: [{ key: 'k1', place: 'u', at: [0.1, 0.2, 0.5, 0.21], lf: 12.4, type: 'P1A' }, { key: 'k2', place: 'u', at: [0.5, 0.2, 0.51, 0.8], lf: 30, type: 'type not shown' },
+  { key: 'k3', place: 'u', at: [0.6, 0.6, 0.8, 1], turn: 45, long: 0.28, thick: 0.01, lf: 8, type: 'W1' }] };
+ok(M.linesUnder({ x: 0.3, y: 0.23 }, PIC).map((w) => w.key).join() === 'k1' && M.linesUnder({ x: 0.5, y: 0.21 }, PIC).length === 2 && M.linesUnder({ x: 0.3, y: 0.5 }, PIC).length === 0 && M.linesUnder({ x: 0.3, y: 0.2 }, {}).length === 0, 'the lines a finger can mean, as the server tells them');
+ok(M.linesUnder({ x: 0.7, y: 0.8 }, PIC).map((w) => w.key).join() === 'k3' && M.linesUnder({ x: 0.62, y: 0.95 }, PIC).length === 0, 'a line drawn at an angle is where it is drawn, not all of the box round it');
+const T3 = [{ x: 0.3, y: 0.2 }, { x: 0.5, y: 0.21 }];
+const mine = M.withPick(T3, 0, 'not_wall', PIC), both = M.withPick(mine, 1, 'not_wall', PIC);
+ok(mine[0].wall === 'k1' && M.markDone(mine[0]) && !both[1].wall && !M.markDone(both[1]) && M.markDone(M.withLine(both, 1, 'k2')[1]) && M.markDone(M.withPick(both, 1, 'missing', PIC)[1]) && !M.withPick(mine, 0, 'missing', PIC)[0].wall, 'one line under the finger is taken, of two none is guessed');
+ok(M.markAt(T3) === 0 && M.markAt(mine) === 1 && M.markAt(M.withLine(both, 1, 'k2')) === 1 && M.markAt([]) === -1, 'the first mark not finished is asked, else the last one can be changed');
+ok(M.markWords(mine, 0, PIC, [5, 6, 7]) === 'This line, 12.4 ft, P1A, comes out of the total on each of floors 5, 6 and 7 (37.2 ft).'
+  && M.markWords(mine, 0, PIC, [3]) === 'This line, 12.4 ft, P1A, comes out of the total.', 'a line of a plan for several floors leaves the total of each, and it says so');
+ok(/^There is a wall in the list here, 12\.4 ft, P1A: is it the wrong one\? Then press "This line isn't a wall"\.$/.test(M.markWords([{ ...mine[0], says: 'missing', wall: undefined }], 0, PIC))
+  && /^A wall is missing there\./.test(M.markWords([{ x: 0.99, y: 0.01, says: 'missing' }], 0, PIC)), 'a wall said to be missing where one stands: that is said at once');
+ok(/^No: 1 line is taken out/.test(M.wallNote({ answer: 'no', taken_out: [{ key: 'a' }, { key: 'b', open: true }] })), 'a line that is not found in this reading is not called taken out');
+ok(M.lineWords(PIC.walls[0]) === '12.4 ft, P1A' && M.markWords(mine, 0, PIC) === 'This line, 12.4 ft, P1A, comes out of the total.' && /^Which line\?/.test(M.markWords(both, 1, PIC)) && /What is wrong at mark 2\?/.test(M.markWords(mine, 1, PIC)) && /No line/.test(M.markWords(M.withPick([{ x: 0.3, y: 0.5 }], 0, 'not_wall', PIC), 0, PIC)), 'and it is said in plain words, with its length and type');
+ok(M.cardUndone(CARD, { a: mine, c: [] }) === 0 && M.cardUndone(CARD, { a: M.withLine(both, 1, 'k2') }) === -1, 'the plan with a mark that is not finished');
+ok(JSON.stringify(M.cardMarks(CARD, { c: mine }, 0).marks[0].taps) === '[{"x":0.3,"y":0.2,"says":"not_wall","wall":"k1"},{"x":0.5,"y":0.21}]', 'what is sent is the place, what it says and the line');
+ok(/No: 1 line is taken out, and every other wall the drawings prove is counted/.test(M.wallNote({ answer: 'no', taken_out: [{}] })) && M.wallNote({ answer: 'no' }) === M.WALL_ANSWER_NOTES.no && !/walls are missing/.test(M.WALL_ANSWER_NOTES.no), 'a No says what it left behind');
+ok(/isWallCard\(q\) \? planToolsAPI\.wallAnswer\(projectId, q\.id, value, q\.geometry_hash, null, versionOf\(q\), null, cardAbout\(q, value, plansSeen\.current\)\)/.test(scr)
+  && /if \(isWallCard\(q\) && value === 'no'\) \{[^}]*setNoteFor/.test(scr) && /if \(f\.card && !send\) \{ setFollow\(null\); setNoteFor\(''\); return; \}/.test(scr)
+  && /if \(about\) Object\.assign\(body, about\)/.test(read('src/utils/api.js')), 'a No to the card saves nothing before its plan is marked, and there is a way back');
 
 // ── "Is this a column?" (backend lib/plan_column_questions.py): a yes / no question with its own endpoints ──
 const CQ = (id, answer) => ({ kind: 'column_confirm', id, group_id: 'columns', spot_id: id, answer, geometry_hash: 'h' });
@@ -228,8 +262,8 @@ ok(/backAt\.current = mine\.y;\s*setIndex\(i\);\s*const its = pictureHere\(qs\[i
 ok(/const side = \(wall \|\| sizeQ \|\| outline \|\| isPickQuestion\(q\)\) && isDesktop/.test(screen) && /const outline = \(isColumnQuestion\(q\) && !isCountQuestion\(q\)\) \|\| isLayerQuestion\(q\);/.test(screen) && /sideBySide/.test(screen), 'a wall question on a laptop shows the picture beside the question');
 ok(/maxHeight=\{picHeight\}/.test(screen) && /maxHeight \? \{ maxHeight \}/.test(zoomSrc), 'the picture is held to a share of the screen height');
 ok(/onPress=\{\(\) => ready && show\(\)\}/.test(zoomSrc) && /const show = [^\n]*setOpen\(true\)/.test(zoomSrc), 'tapping the picture makes it bigger (with Bigger / Smaller buttons and sliding)');
-// ── "Tap where a wall is missing": optional, after a No, counts nothing ──
-ok(M.TAP_TITLE === 'Tap where a wall is missing' && /optional/.test(M.TAP_HELP) && /does not change any count/.test(M.TAP_HELP), 'the follow-up says it is optional and changes no count');
+// ── "Tap the place that is wrong": after a No, can be skipped ──
+ok(M.TAP_TITLE === 'Tap the place that is wrong' && /You can skip this/.test(M.TAP_HELP) && !/does not change any count/.test(M.TAP_HELP), 'the follow-up can be skipped, and a line that is no wall does change the count');
 const R = M.pictureRect(400, 400, 2);
 ok(R.w === 400 && R.h === 200 && R.x === 0 && R.y === 100, 'a wide picture in a square box sits letterboxed in the middle');
 const t1 = M.tapFraction(200, 200, 400, 400, 2);
@@ -248,7 +282,7 @@ ok(many.length === M.MAX_TAPS, 'never more than the server accepts');
 ok(M.tapWords(0) === 'No places marked yet.' && /^1 place marked/.test(M.tapWords(1)) && /^3 places marked/.test(M.tapWords(3)), 'the count of places in words');
 const apiSrc = read('src/utils/api.js');
 ok(/missing_taps/.test(apiSrc) && /answer === 'no' && Array\.isArray\(missingTaps\)/.test(apiSrc), 'the taps ride only on a No');
-ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, f\.taps, \{ rev: f\.rev, evidence_hash: f\.evidence_hash \}\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
+ok(/wallAnswer\(projectId, f\.id, 'no', f\.hash, sentTaps\(f\.taps\), \{ rev: f\.rev, evidence_hash: f\.evidence_hash \}\)/.test(screen) && /finishFollow\(false\)/.test(screen) && /title="Skip"/.test(screen),
   'the screen saves the No first, then offers the taps with a Skip');
 ok(/if \(value === 'no' && wallNoAsksWhere\(q\)\)/.test(screen), 'only a No on a wall question goes to the follow-up');
 ok(/MARKER = 48/.test(read('src/components/TapPicture.jsx')), 'the markers are big (48pt)');

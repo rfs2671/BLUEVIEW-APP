@@ -60,7 +60,8 @@ export function ductNote(floors) {
 }
 export function ductLine(c) {
   if (!c) return '';
-  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
+  // the size of the duct and the size of its hole are two things: a duct with its size printed may wait for the rule alone
+  return [c.placed ? n(c.placed, 'duct or riser hole', 'duct and riser holes') : '', c.no_size ? `${c.no_size} of them with no duct or pipe size on the plans` : '', c.no_hole ? `${c.no_hole} with the size known and the size of the hole not yet` : '', c.not_placed ? `${n(c.not_placed, 'duct or riser', 'ducts and risers')} not placed` : ''].filter(Boolean).join(', ');
 }
 
 /** The holes people put in, on one floor: "1 electric riser and 2 other holes put in by a person". */
@@ -110,10 +111,14 @@ export function wantedSet(data, picked) {
   return picked && sets.some((s) => s.track === picked) ? picked : null;
 }
 
+/** One line for a floor. What its drawing lacks comes first, in the server's words: a floor without one of its plans must not look better than a whole one. */
 export function floorLine(f) {
   if (!f) return '';
+  return [f.lacks, holesLine(f)].filter(Boolean).join(' ');
+}
+function holesLine(f) {
   if (!f.drawn) return ['No plan could be drawn', addedLine(f)].filter(Boolean).join(', ') + '.';
-  return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.not_placed ? `${f.not_placed} not placed` : '',
+  return [f.placed || !((f.ducts && f.ducts.placed) || f.outlets) ? n(f.placed, 'sleeve') : 'No sleeve', f.no_size ? `${f.no_size} without a size` : '', f.no_service ? `${f.no_service} not known which pipe` : '', f.outlets ? n(f.outlets, 'fixture outlet') : '', f.outlets_not_placed ? `${n(f.outlets_not_placed, 'fixture')} with no place for the outlet` : '', f.decide ? `${n(f.decide, 'thing')} for the engineer` : '', f.confirm ? `${f.confirm} to confirm` : '', f.drops ? `${n(f.drops, 'drop')} without a hole` : '', f.not_placed ? `${f.not_placed} not placed` : '',
     ductLine(f.ducts), addedLine(f), f.checked === false ? 'not checked against columns and walls' : ''].filter(Boolean).join(', ') + '.';
 }
 
@@ -202,6 +207,27 @@ export function endsAnswer(choices, picked) {
   if (!ids.length) return 'none';
   return ids.length === (choices || []).length ? 'all' : ids;
 }
+export const DROPS_LINE = 'Pipes the plans mark DROP that end on this floor. No hole: they are drawn with a thin broken ring, so a mistake can be seen.';
+/** Whether a question comes with pieces of the drawing itself to page through. */
+export const shownOnPlan = (q) => !!(q && q.pages && q.pages.length);
+/** The pictures of a question, each with the choices whose numbers are on it: [{ sheet, floor, name, choices }]. */
+export function questionPages(q) {
+  const by = {};
+  (q.choices || []).forEach((c) => { by[c.n] = c; });
+  return (q.pages || []).map((p) => ({ ...p, choices: (p.n || []).map((n) => by[n]).filter(Boolean) }));
+}
+/** "2 of 15. Riser P-2, 2nd floor, P-302.00" under a picture. */
+export const pageWords = (p, i, of) => `${of > 1 ? `${i + 1} of ${of}. ` : ''}${[p.name ? `Riser ${p.name}` : '', p.floor, p.sheet].filter(Boolean).join(', ')}`;
+/** The pictures of a question as utils/lookedAt knows them. `made`: when the drawings were read; after another reading each is looked at again. */
+export const pagesToLook = (q, made) => ({ plans: questionPages(q).map((_p, i) => ({ key: `${q.id}|${q.shown || ''}|${i}`, picture: String(made || 'now') })) });
+/** The choices whose picture was up. */
+export const lookedChoices = (q, plans, looked) => questionPages(q).flatMap((p, i) => (looked[plans[i].key] === plans[i].picture ? p.choices.map((c) => c.id) : []));
+/** What is said beside the numbers while some of the places were not opened. */
+export const leftOpen = (n) => (n ? ` ${n === 1 ? 'The place you did not open stays open and is asked again.' : `The ${n} places you did not open stay open and are asked again.`}` : '');
+/** What is sent when some go through: their ids, in the order of the question. */
+export const dropsThrough = (choices, picked) => (choices || []).filter((c) => picked.has(c.id)).map((c) => c.id);
+/** One drop in the list. */
+export const dropLine = (d) => `${d.note} on ${d.sheet}. No hole: ${d.why}.${d.check ? ' (?)' : ''}`;
 /** What the open floor and its pictures were made of: they are fetched again when the drawings were read again, or when something was saved here. */
 export function revisionOf(data, saved) {
   return `${(data && data.made_at) || ''}|${saved || 0}`;
@@ -243,8 +269,8 @@ export function saveLine({ onBusy, onDone }) {
 }
 export function answeredLine(a) {
   const v = a.value;
-  const said = Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
-  return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.`;
+  const said = Array.isArray(v) && /^drops(:|$)/.test(a.id || '') ? `Not all: ${v.length}${a.of ? ` of ${a.of}` : ''} ${v.length === 1 ? 'goes' : 'go'} through${a.open ? `, ${a.open} not looked at and still open` : ''}` : Array.isArray(v) ? `${v.length}${a.of ? ` of ${a.of}` : ''} picked` : { yes: 'Yes', no: 'No', all: 'All of them', none: 'None of them', not_sure: 'Not sure, left to confirm' }[v] || String(v);
+  return `${a.text || 'Question'} ${said}${a.by ? `, said ${a.by}` : ''}.${(a.aside || []).map((w) => ` ${w}`).join('')}`;
 }
 
 export function comparisonLine(c) {

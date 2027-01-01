@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from lib import plan_clash_more as M
 from lib import plan_floor_order as FO
+from lib import plan_riser_tags as RT
 
 #: a pipe of the floor below stands at the same place: within this (in), of the same kind of pipe, and of any kind
 SAME_IN, SAME_ANY_IN = 6.0, 2.0
@@ -103,7 +104,7 @@ def hangs(read: Sequence[Dict[str, Any]], way_of) -> Dict[str, Dict[str, int]]:
             for r, p in zip(g["rows"], g["places"]):
                 fam, w = family(r), turns(r, way_of)
                 if fam and r.get("_met") and w in ("up", "down") and p["where"] in ("wall", "chase", "open"):
-                    seen.setdefault((fam, w, r.get("tag_id") or "", round(r["_xy"][0] / (12 * sh["ppi"])), round(r["_xy"][1] / (12 * sh["ppi"]))), (fam, w, p["where"] != "open"))
+                    seen.setdefault((fam, w, RT.number(r.get("tag_id")), round(r["_xy"][0] / (12 * sh["ppi"])), round(r["_xy"][1] / (12 * sh["ppi"]))), (fam, w, p["where"] != "open"))
     out = {}
     for fam in ("drain", "other"):
         q = {k: 0 for k in ("down_in", "down", "up_in", "up")}

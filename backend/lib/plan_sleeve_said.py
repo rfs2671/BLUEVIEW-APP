@@ -6,7 +6,8 @@ a later reading adds, or finds somewhere else, was not among them: it is open an
     next_id(answers, base)             the id of the question for those that are left: the answer given before keeps its own
     shown(question)                    a short mark of what a question shows: an answer that carries another was given to an older screen
 
-Bound to places so: the pipe ends without a tag ("ends:"), the toilets without a tank ("hung:"), the floor drain marks without a tag ("fd_mark"). The ids of
+Bound to places so: the pipe ends without a tag ("ends:"), the toilets without a tank ("hung:"), the floor drain marks without a tag ("fd_mark"), the pipes marked DROP
+("drops": yes, they all end at their fixtures, or the ids of those that go through). The ids of
 "pass:" and "duct:" are made of the place itself. A fact of the building or a rule for the whole set ("under:", "row_order", "duct_rule") has no places.
 Pure."""
 from __future__ import annotations
@@ -21,7 +22,7 @@ KEY = "answers with their places"
 #: a place that a later reading finds this near (inches) is the place it was; further off it has moved
 SAME_IN = 1.0
 NOT_SURE = "not_sure"
-BOUND = ("ends", "hung", "fd_mark")
+BOUND = ("ends", "hung", "fd_mark", "drops")
 
 
 def bound(qid: Any) -> bool:
@@ -38,10 +39,25 @@ def records(person: Optional[dict]) -> Dict[str, Dict[str, Any]]:
         if str(a["id"]).startswith("ends:"):
             said = lambda c: "yes" if v == "all" or isinstance(v, (list, tuple)) and c.get("id") in v else "no"      # noqa: E731
             got = [(str(a.get("floor")), c.get("service"), c.get("at_pt"), said(c)) for c in a.get("choices") or ()]
+        elif str(a["id"]).split(":")[0] == "drops":
+            got = [(str(p.get("floor")), p.get("service"), p.get("at_pt"), drop_said(v, p.get("id"))) for p in a.get("places") or ()]
         else:
             got = [(str(p.get("floor")), p.get("service"), p.get("at_pt"), str(v).lower()) for p in a.get("places") or ()]
-        out[a["id"]] = {"value": v, "places": [g for g in got if g[2]]}
+        out[a["id"]] = {"value": v, "places": [g for g in got if g[2]], "by": a.get("by"), "at": a.get("at")}
     return out
+
+
+def drop_said(value: Any, place: Any) -> str:
+    """What an answer to the question of the drops says of one of them: "ends", "through" or "not_sure"."""
+    if isinstance(value, (list, tuple, set)):
+        return "through" if place in value else "ends"
+    return "ends" if str(value).lower() == "yes" else NOT_SURE
+
+
+def who(answers: Optional[Dict[str, Any]], qid: str) -> Dict[str, Any]:
+    """{"by", "at"} of an answer that holds for places."""
+    r = ((answers or {}).get(KEY) or {}).get(qid) or {}
+    return {"by": r.get("by"), "at": r.get("at")}
 
 
 def _mine(answers: Optional[Dict[str, Any]], base: str) -> Dict[str, Dict[str, Any]]:
@@ -55,6 +71,8 @@ def of(answers: Optional[Dict[str, Any]], base: str, spots: Sequence[dict], ppi:
         v = (answers or {}).get(base)
         if v is None or not isinstance(v, (list, tuple, set)) and str(v).lower() not in ("all", "yes", "none", "no"):
             return out
+        if base == "drops":
+            return [(drop_said(v, s.get("id")), base) for s in spots]
         yes = (lambda s: s.get("id") in v) if isinstance(v, (list, tuple, set)) else lambda s: str(v).lower() in ("all", "yes")
         return [("yes" if yes(s) else "no", base) for s in spots]
     near = []
@@ -94,4 +112,4 @@ def shown(q: dict) -> str:
                                    default=str).encode()).hexdigest()[:12]
 
 
-__all__ = ["KEY", "SAME_IN", "bound", "records", "of", "next_id", "again", "shown"]
+__all__ = ["KEY", "SAME_IN", "bound", "records", "drop_said", "who", "of", "next_id", "again", "shown"]

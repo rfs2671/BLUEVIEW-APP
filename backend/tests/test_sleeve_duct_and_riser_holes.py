@@ -493,6 +493,30 @@ def test_sprinkler_and_standpipe_risers_are_pipes_in_their_holes_and_ducts_never
     assert any(q["id"].startswith("duct:") for q in d["questions"])                # the round duct under it is not taken for the standpipe
 
 
+@pytest.mark.parametrize("low, over, at, holes", [
+    ('4" FDC DN', '4" FDC DN', 300, 0),                       # one pipe on its way down: it arrives on the lowest floor
+    ('4" FDC DN', '3" RISER DN', 300, 1),                     # another size
+    ('4" FDC DN', '4" RISER UP', 300, 1),                     # the pipe above goes the other way
+    ('4" FDC DN', '4" FDC DN', 200, 1)])                      # another place
+def test_a_sprinkler_pipe_that_comes_down_to_the_lowest_floor_makes_no_hole_in_it(low, over, at, holes):
+    sp = lambda f, note, x: sheet(f, [mark(x, 60, note, d=4)], trade="sprinkler")
+    got = floors([sp("1", low, 300), sp("2", over, at)])
+    assert len(got["1"]["ducts"]) == holes
+    if not holes:
+        assert any("comes down to the 1st floor" in t and '4" DN' in t for t in reasons(got["1"])) and len(got["2"]["ducts"]) == 1
+
+
+@pytest.mark.parametrize("over, holes", [
+    ([(300, "UP/DN"), (303, "DN")], 1),                       # the riser itself stands over it, and the other is another pipe
+    ([(303, "UP/DN"), (300, "DN")], 0),
+    ([(300.4, "UP/DN"), (300, "DN")], 1),                     # which of the two is its own is not clear: the hole stays
+    ([(298, "UP/DN"), (302, "DN")], 1)])
+def test_of_two_risers_side_by_side_the_nearest_mark_is_the_pipes_own(over, holes):
+    sp = lambda f, *ms: sheet(f, [mark(x, 60, f'4" SPR RISER {w}', d=4) for x, w in ms], trade="sprinkler")                      # noqa: E731
+    got = floors([sp("1", (300, "DN")), sp("2", *over)])
+    assert len(got["1"]["ducts"]) == holes and got["2"]["ducts"]
+
+
 def test_a_row_of_plain_marks_is_one_question_and_the_answer_places_them():
     low = sheet("1", [mark(300, 60, "4Ø UP", d=4, alike=[[300 * PPI, (60 + 6 * k) * PPI] for k in (1, 2, 3)])])
     d = floors([low, sheet("2", [mark(300, 60, "4Ø DN", d=4)])])["2"]
@@ -669,7 +693,7 @@ def test_a_document_of_a_reading_before_this_one_is_kept_as_it_was():
     h = {k: v for k, v in held([]).items() if k != "trades"}
     a = S.floors(h)
     b = [dict(d, ducts=[], duct_info=None) for d in P.build_floors(plumbing=h["plumbing"], structure=h["structure"], scales=h["scales"], titles={}, grids=h["grids"], rules=[], page_sizes={}, proofs={})]
-    new = ("added", "added_open", "electric", "not_read", "shafts")     # what is said of electric, the risers of a person and the shafts: none here
+    new = ("added", "added_open", "electric", "not_read", "shafts", "lacks", "lacks_set")     # what is said of electric, the risers of a person, the shafts and what the drawing lacks: none here
     for d, was in zip(a, b):                                            # it did not look for shafts or the edge of the slab: that is said, and no more
         c = d["checked"]
         more = c["not_held"][len(was["checked"]["not_held"]):]

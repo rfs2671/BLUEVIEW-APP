@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_clash_more as M
+from lib import plan_riser_tags as RT
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,7 @@ def frame_shifts(rows: Sequence[dict], stacks: Sequence[dict]) -> Dict[str, Tupl
     for r in stacks:
         f = r.get("footprint_arch")
         if f and r.get("tag_id"):
-            spots[_page_of(r)][("pipe", str(r.get("plumbing_sheet"))[:4], r["tag_id"])].append((f["x"], f["y"]))
+            spots[_page_of(r)][("pipe", str(r.get("plumbing_sheet"))[:4], RT.number(r["tag_id"]))].append((f["x"], f["y"]))
     single = {p: {k: v[0] for k, v in s.items() if len(v) == 1} for p, s in spots.items()}
     out: Dict[str, Tuple[float, float]] = {}
     for p in sorted(single, key=lambda p: (-len(single[p]), p)):
