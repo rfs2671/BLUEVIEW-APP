@@ -2064,9 +2064,14 @@ def build_floors(*, plumbing: Sequence[dict], structure: Sequence[dict] = (), sc
     base = dict(project_id=project_id, company_id=company_id, track=track, made_at=made_at)
     docs = [_made(S, f, hole, grids or {}, answers, page_sizes or {}, proofs or {}, others, base) for f in S.storeys if f in S.sheets or f in S.missing]
     _ask_of_drops(S, docs, answers)
-    aside = DR.set_aside(S, answers)
+    over: List[dict] = []
+    aside = DR.set_aside(S, answers, over)
     for d in docs if aside else ():
         d["drops_aside"] = aside
+        for o in over:                                       # the engineer reads it at the hole too, where the drawing has one again
+            ids = [s["id"] for s in d["sleeves"] if d["floor"]["key"] == o["floor"] and str(o["service"] or "") in str(s["service"]) and math.dist(s["at_pt"], o["at"]) <= SD.SAME_IN * d["frame"]["ppi"]]
+            if ids:
+                d["disagree"] = [*(d.get("disagree") or ()), {"ids": ids, "kind": "label", "text": f"{o['by']} said{' on ' + _day_said(o['on']) if _day_said(o['on']) else ''} that {o['what']}"}]
     SA.by_the_floors(S.risers, docs)
     return [E.decided(dict(d, size_asks=asks)) if asks else d for d in docs for asks in [SA.asks(d)]]
 
@@ -2502,7 +2507,10 @@ def _size(m: _Mark, q: Optional[_Mark], floor: str) -> Dict[str, Any]:
     if out["status"] == "printed" and _named_apart(m, q, surely=True):          # two names at one place: the size must stand on both plans
         own = sorted({p["inches"] for r in m.rows for p in Z.note_lines(r) if p["inches"] and Z.DOWN in p["ways"]})
         if own != [out["inches"]]:
-            return dict(out, status="to_confirm", inches=None, text=None, differ=True, why=(f"{m.sheet} prints {' and '.join(map(Z.said, own))} at {'/'.join(m.tags)}, and " if own else "")
+            if not own:                                      # one size, at a tag that is not surely this pipe's
+                one = f"{Z.said(out['inches'])} is printed on the floor below ({q.sheet}) at {'/'.join(q.tags)}"
+                return dict(out, status="to_confirm", inches=None, text=None, differ=True, only_below=one, why=f"{one}, and it is not certain that this is the same pipe")
+            return dict(out, status="to_confirm", inches=None, text=None, differ=True, why=(f"{m.sheet} prints {' and '.join(map(Z.said, own))} at {'/'.join(m.tags)}, and ")
                         + f"{q.sheet}, the floor below, {Z.said(out['inches'])} at {'/'.join(q.tags)}")
     return out
 
@@ -2535,7 +2543,7 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
         return size
     got = [g for t in tags for g in [S.risers.through(t, m.service, floor)] if g]
     if not got:
-        return size if size["status"] == "printed" else dict(size, why=f"{size['why']}, and the riser diagrams that were read do not draw a {m.service} pipe of riser {'/'.join(tags)} at this floor")
+        return size if size["status"] == "printed" else dict(size, why=f"{size['why']}, and " + _not_on_a_diagram(S, tags, m.service, floor))
     ok = [g for g in got if g["status"] == "printed"]
     if size["status"] == "printed":                          # a size that is not sure says nothing against one the plan prints
         ok = [g for g in ok if not g.get("unsure")]
@@ -2552,11 +2560,23 @@ def _by_riser(S: _Set, m: _Mark, q: Optional[_Mark], floor: str, size: Dict[str,
     own = sorted({p["inches"] for mark in (m, q) if mark for r in mark.rows for p in Z.own_lines(r, m.service) if p["inches"]})
     changes = ok and len(own) > 1 and set(own) <= set(g["sides"]) and g["inches"] == max(own)      # the plans over and under the floor print what the diagram prints over and under it
     if not changes and (len(own) > 1 or own and ok and own != [g["inches"]]):         # the plans do not agree among themselves: the diagram is said beside them and settles nothing
-        return dict(size, why=f"{size['why']}. {g['sheet']} prints {g['text']} for the riser") if ok else size
+        return dict(size, why=f"{size['why']}. {g['sheet']} prints {g['text']} for the riser", only_below=None) if ok else size
     if ok:
         return {"status": "printed", "inches": g["inches"], "text": g["text"], "quote": g["quote"], "why": None, "sheet": g["sheet"], "on_plan": False, "riser": g["says"],
                 **({"unsure": g["unsure"], "unsure_kind": g["unsure_kind"]} if g.get("unsure") else {})}
-    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), **({"not_through": True} if g.get("not_through") else {}), **({"differ": True} if g.get("clash") else {}), corner=g.get("on") if g.get("corner") else None, **({"corner_at": g["at"]} if g.get("corner") else {}))
+    return dict(size, why=g["why"], quote=size.get("quote") or g["quote"], maybe=g.get("maybe"), **({"not_through": True} if g.get("not_through") else {}), **({"differ": True, "only_below": None} if g.get("clash") else {}), corner=g.get("on") if g.get("corner") else None, **({"corner_at": g["at"]} if g.get("corner") else {}))
+
+
+def _not_on_a_diagram(S: _Set, tags: Sequence[str], service: Optional[str], floor: str) -> str:
+    """Why the riser diagrams give this pipe no size: none draws it there, or one draws a pipe whose tag names it with others or only may name it ("P-1 THRU 4", "P-1-4")."""
+    name = "/".join(tags)
+    near: Dict[str, set] = defaultdict(set)
+    for sh, t in {(str(q["sheet"]), str(q["tag"])) for (_no, sv), qs in S.risers.by.items() if sv == service for q in qs if floor in q["lines"] and RT.may_be(q["tag"], tags)}:
+        near[sh].add(t)
+    if near:
+        say = "; ".join(f"{sh} draws {', '.join(sorted(ts)[:3])}{' and more' if len(ts) > 3 else ''}" for sh, ts in sorted(near.items()))
+        return f"on the riser diagrams that were read, no pipe that is surely {name} alone has a size there ({say})"
+    return f"the riser diagrams that were read do not draw a {service} pipe of riser {name} at this floor"
 
 
 def _by_mark(S: _Set, x: dict, floor: str, size: Dict[str, Any]) -> Dict[str, Any]:

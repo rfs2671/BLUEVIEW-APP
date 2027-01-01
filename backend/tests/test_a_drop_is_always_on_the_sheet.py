@@ -127,6 +127,23 @@ def test_an_answer_that_a_new_reading_sets_aside_says_so_in_the_list(said, rows,
         assert line.get("aside") == aside and line["value"] == person["answers"][0]["value"], line.get("aside")
 
 
+def test_the_engineer_is_told_when_a_drawing_goes_against_what_a_person_said():
+    docs = build()
+    person = answer(docs, "yes")
+    assert not [t for d in build(person).values() for t in d["trouble"]]
+    new = build(person, sheets=[*LOST, D.diagram(("P-2", "cold water", ["3", "2"], []), services=("cold water",), sheet="P-502")])
+    said = [t["text"] for t in new["2"]["trouble"] if "Pat" in t["text"]]
+    assert said == ["Sleeve 1: Pat said on December 30, 2026 that P-2 ends here. That no longer counts, and its hole is drawn: P-502 takes it through this floor. Which is right?"], said
+    assert not [t for t in build(answer(docs, [asked(docs)["2"]["choices"][1]["id"]]), sheets=[*LOST, dict(D.ended("cold water", "P-2"), sheet="P-502")])["2"]["trouble"] if "Pat" in t["text"]]      # no hole there
+
+
+def test_another_tag_that_may_name_the_riser_is_not_called_its_second_place():
+    for other, says in (("P-1-2", "may name"), ("P-1/P-3", "names"), ("P-1 THRU 3", "names")):
+        s, = [s for s in build(rows=[*TWO[:-1], drop("2", "P-1-1" if other == "P-1-2" else "P-1", 100), T.riser("2", other, CW, 400, 200, "CW UP & DN")], sheets=LOST_1)["2"]["sleeves"] if s["tag"] in ("P-1", "P-1-1")]
+        text = " | ".join(D.whole(s))
+        assert f"{says} this riser too, " in text and "second place" not in text and "two places" not in " | ".join(s["doubt"]), (other, text)
+
+
 def test_not_all_keeps_the_holes_of_the_marked_ones_and_not_sure_keeps_every_hole():
     docs = build()
     ids = [c["id"] for c in asked(docs)["2"]["choices"]]
@@ -284,10 +301,10 @@ def names(*lists, tags=()):
 #: a tag names the riser in any of these ways, or may name it: (how it is printed, what is said of it)
 WAYS = {"P-01": "this riser", "P 1": "this riser", "P-1-4": "riser P-1-4, which may be this riser,", "P-1-16": "riser P-1-16, which may be this riser,", "P-1/4": "riser P-1/4, which names this riser with others,",
         "P 1 & 4": "riser P 1 & 4, which names this riser with others,", "P-1A": "riser P-1A, which may be this riser,", "P 1,4": "riser P 1,4, which names this riser with others,",
-        "P 1-3,9": "riser P 1-3,9, which names this riser with others,"}
+        "P 1-3,9": "riser P 1-3,9, which may be this riser,"}
 SIGNS.update({f"the tag {t} on the floor below": ([*TWO, tagged("1", tag=t)], LOST_1, "2", f'the 1st floor plan on P-101 draws {w} ("CW DN")') for t, w in WAYS.items()})
 SIGNS.update({f"the tag {t} on the floor below, whose pipe was not found": ([*TWO, tagged("1", tag=t, placement_refused="no walls")], LOST_1, "2", f'the 1st floor plan on P-101 draws {w} ("CW DN")') for t, w in WAYS.items()})
-SIGNS.update({f"the list {p}, read by the second reader, {how}": ([*TWO, tagged("1", p, **k)], LOST_1, "2", f'the 1st floor plan on P-101 draws riser P {p}, which names this riser with others, ("CW DN")', names(p))
+SIGNS.update({f"the list {p}, read by the second reader, {how}": ([*TWO, tagged("1", p, **k)], LOST_1, "2", f'the 1st floor plan on P-101 draws {WAYS[f"P {p}"]} ("CW DN")', names(p))
               for p in ("1,4", "1-3,9") for how, k in (("at a pipe", {}), ("with no pipe", {"placement_refused": "no walls"}))})
 SIGNS["a number only the second reader read, with no pipe"] = ([*TWO, tagged("1", "", placement_refused="no walls")], LOST_1, "2", 'the 1st floor plan on P-101 draws this riser ("CW DN")', names(tags=["P-1"]))
 SIGNS.update({f"the tag {t} on a riser diagram that takes it on": (TWO, [*LOST_1, dia((t, CW, ["3", "2", "1"], []), sheet="P-502")], "2", "riser diagram P-502 takes " + (f"the cold water of {t} through this floor, and no plan of the floor has that number" if "may be" in w else w[6:] + " through this floor")) for t, w in WAYS.items() if w != "this riser"})

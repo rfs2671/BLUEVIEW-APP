@@ -518,6 +518,10 @@ def _place(S, floor: str, mates: Sequence[Any], tags: set, service: str, tag_of,
         if same and not is_own(q) and _may_be(service, q.service, q.group) and (d := _away(S, mates, q.page, q.at)) is not None:
             from lib.plan_sleeve_places import feet
             says = next((" / ".join(note_of(r)[:4]) for r in q.rows or () if note_of(r)), None)
+            if not RT.same(same[0], tags):                     # P-1-2 beside P-1-1: another tag, which names this riser too or may name it
+                may = "names" if RT.surely(same[0], tags) else "may name"
+                return {"state": "twice", "why": f"{q.sheet} has {same[0]}, which {may} this riser too, {feet(d)} away{f', with {chr(34)}{says}{chr(34)}' if says else ''}: what the riser diagram and the plan below say of this riser may be said of that one",
+                        "short": f"{same[0]} {may} this riser too"}
             return {"state": "twice", "why": f"{q.sheet} has {same[0]} at a second place of this floor, {feet(d)} away{f', with {chr(34)}{says}{chr(34)}' if says else ''}: what the riser diagram and the plan below say of {same[0]} may be said of that one",
                     "short": f"{same[0]} stands at two places on this floor"}
     # a pipe of its service without a number stands by it: a pipe jogs in its wall, and that one may be this one's own riser. It takes no proof away, and nobody is asked in common
@@ -1104,9 +1108,9 @@ def spot(floor: str, service: Optional[str], at: Sequence[float], tag: Optional[
     return {"id": hashlib.sha1(f"{floor}|{service}|{tag}|{round(at[0])}|{round(at[1])}".encode()).hexdigest()[:10], "floor": str(floor), "service": service, "at_pt": at, "tag": tag, "line": line, "sheet": sheet, **({"note": note} if note else {})}
 
 
-def set_aside(S, answers: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
+def set_aside(S, answers: Optional[Dict[str, Any]], over: Optional[List[dict]] = None) -> Dict[str, List[str]]:
     """{id of an answer: [what of it no longer counts, and what the drawings show now]}. A person's word about a drop never goes against the sheets: where a later reading shows more than
-    the one the answer was given on, that is said with the answer, and not only done."""
+    the one the answer was given on, that is said with the answer, and not only done. `over` takes each place where a person said that the pipe ends and its hole stands again."""
     from lib import plan_sleeve_said as SD
     out: Dict[str, List[str]] = {}
     for qid, rec in ((answers or {}).get(SD.KEY) or {}).items():
@@ -1122,6 +1126,8 @@ def set_aside(S, answers: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
             note = next((" / ".join(n) for m in marks if m.service == sv for r in m.rows or () for n in [note_of(r)[:4]] if n), None)
             why = (x["proofs"][-1]["why"] if x["state"] in NO_HOLE else x["now"] or "the drawings now show more there") if x else f'the plan now says "{note}" there' if note else "no pipe marked DROP stands there now"
             by[why].append(f"{tag or sv or 'the pipe'} on the {_said(floor)}")
+            if over is not None and said == "ends":
+                over.append({"floor": floor, "service": sv, "at": at, "by": str(rec.get("by") or "a person"), "on": rec.get("at"), "what": f"{tag or 'the ' + str(sv or 'pipe')} ends here. That no longer counts, and its hole is drawn: {why}. Which is right?"})
         if by:
             out[qid] = [f"No longer counts for {_and(list(dict.fromkeys(v)))}: {why}." for why, v in by.items()]
     return out

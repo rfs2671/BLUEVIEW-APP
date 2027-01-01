@@ -289,6 +289,7 @@ AGAINST = {("note", "plain"): (2,),                         # the word reader do
            ("below", "unknown"): (2, 3, 5), ("below", "there"): (0, 1, 2, 3)}          # something stands right under it on the floor below
 #: a sign that the sentence of its own sheet does not name yet, or that is named though another sheet decides
 SIGNS = {("diagram", "partly", 1, "hot water"): "riser diagram P-501 takes a pipe of this number through this floor",
+         **{("diagram", "stranger", 2, sv): f"riser diagram P-502 takes 1, which may be this riser, through this floor; riser diagram P-502 takes the {sv} of CW-1 through this floor, and no plan of the floor has that number" for sv in WORD},            # a number without its letter
          **{("below", s, i, sv): f"the 1st floor plan on P-101 draws {t}" for sv in WORD for s, i, t in (
              ("there", 0, f'this riser ("{WORD[sv]} DN")'), ("there", 1, "this riser"), ("there", 2, "a pipe without a number at this place"), ("there", 3, f'riser P-8 at this place ("{WORD[sv]} DN")'),
              ("unknown", 2, "a round mark there that could not be told"), ("unknown", 3, "a mark that could not be read there"), ("unknown", 5, "a pipe without a number at this place"))}}

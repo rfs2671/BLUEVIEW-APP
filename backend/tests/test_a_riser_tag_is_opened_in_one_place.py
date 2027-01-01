@@ -310,3 +310,30 @@ def test_the_numbers_of_a_list_are_looked_for_by_their_number():
 
 def test_two_tags_written_as_one_are_told_from_a_list():
     assert RT.split("P-1/P-4") == ["P-1", "P-4"] and RT.split("P-1/4") == ["P-1/4"] and RT.split(None) == [] and RT.split("P-A/CW-2") == ["P-A", "CW-2"]
+
+
+# ── what is said where a tag only may name the pipe ────────────────────────
+
+def _one_over(tag, low, up=None, sheets=()):
+    import test_a_drop_ends_at_its_fixture as D
+    T = D.T
+    d = T.build([T.riser("1", low, "vent", 100, 100, '4" UP'), T.riser("2", tag, "vent", 100, 100, up)], riser_sheets=list(sheets))["2"]
+    s, = d["sleeves"]
+    return s, [t["text"] for t in d["trouble"] if t["kind"] == "size"]
+
+
+def test_one_size_at_a_tag_that_may_be_this_pipes_is_asked_as_one_size():
+    s, said = _one_over("V-1", "V-1-2")
+    assert s["pipe_size"]["inches"] is None and s["pipe_size"]["why"] == '4" is printed on the floor below (P-101) at V-1-2, and it is not certain that this is the same pipe'
+    assert said == ['Sleeve 1: 4" is printed on the floor below (P-101) at V-1-2. Is that this pipe?'], said
+    s, said = _one_over("V-1", "V-1-2", '3" DN')                     # two sizes are printed: that stays the question
+    assert s["pipe_size"]["inches"] is None and "the sheets print two sizes for one pipe" in said[0] and '3" and 4"' in said[0], said
+
+
+@pytest.mark.parametrize("drawn, near", [("V-1-4", True), ("V-1 THRU 4", True), ("V-7", False)])
+def test_a_diagram_that_draws_the_riser_under_a_wider_tag_is_not_said_to_have_none(drawn, near):
+    import test_a_drop_ends_at_its_fixture as D
+    s, said = _one_over("V-1", "V-1-2", sheets=[D.diagram((drawn, "vent", ["3", "2"], []), services=("vent",))])
+    why = s["pipe_size"]["why"]
+    assert (f"no pipe that is surely V-1 alone has a size there (P-501 draws {drawn})" in why) == near and ("do not draw a vent pipe of riser V-1 at this floor" in why) != near, why
+    assert said == ['Sleeve 1: 4" is printed on the floor below (P-101) at V-1-2. Is that this pipe?']
