@@ -14,10 +14,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_sleeve_added_sheet as AS
+from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
+from lib import plan_sleeve_lacks as LA
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
 from lib import plan_sleeve_spread as SP
+from lib import plan_sleeve_under as U
 
 DRAFT = H.DRAFT
 #: AutoCAD's colour numbers, as near the sheet's as they come
@@ -61,6 +64,13 @@ class _File:
 
     def line(self, layer: str, a, b, colour: Optional[int] = None):
         self.put((0, "LINE"), (8, layer), *(((62, colour),) if colour else ()), (10, float(a[0])), (20, float(a[1])), (30, 0.0), (11, float(b[0])), (21, float(b[1])), (31, 0.0))
+
+    def path(self, layer: str, pts: Sequence[Sequence[float]]):
+        """A run of lines of the background, to a hundredth of an inch."""
+        q = [(round(x, 2), round(y, 2)) for x, y in pts]
+        for a, b in zip(q, q[1:]):
+            if a != b:
+                self.out.append(f"  0\r\nLINE\r\n  8\r\n{layer}\r\n 10\r\n{a[0]:.2f}\r\n 20\r\n{a[1]:.2f}\r\n 30\r\n0.0\r\n 11\r\n{b[0]:.2f}\r\n 21\r\n{b[1]:.2f}\r\n 31\r\n0.0\r\n")
 
     def circle(self, layer: str, c, r: float, colour: Optional[int] = None, line: Optional[str] = None):
         self.put((0, "CIRCLE"), (8, layer), *(((6, line),) if line else ()), *(((62, colour),) if colour else ()), (10, float(c[0])), (20, float(c[1])), (30, 0.0), (40, float(r)))
@@ -119,21 +129,26 @@ def _zero(plan) -> Tuple[Tuple[float, float], str]:
 SUGGESTED = "-SUGGESTED-NOT-ON-PLANS"
 
 
-def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
-    """One floor. A floor without a plan gives a file that says so."""
+#: the architect's own plan under a floor whose walls were not read: a layer that can be turned off and is not to be measured
+ORIENT = "ARCHITECT-PLAN-ORIENTATION-ONLY"
+
+
+def dxf(doc: dict, meta: Optional[dict] = None, under: Optional[Dict[str, bytes]] = None) -> bytes:
+    """One floor. A floor without a plan gives a file that says so. `under`: the kept lines that may lie under it (plan_sleeve_store.under_ids)."""
     f = _File()
     f.layer("DRAFT-NOTE", RED)
     meta = meta or {}
-    head = [f"{DRAFT}. Do not build from this drawing.", *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
-    made = H.plan_alone(doc)
+    head = [f"{DRAFT}. Do not build from this drawing.", *([f"{H.sketch_words(doc)}."] if H.sketch_words(doc) else []), *([f"SUGGESTED SPREAD OF RISER PIPES, {SP.MARK}"] if SP.done(doc) else []), f"{meta.get('project') or 'Project'}   {H.title_of(doc)}   {meta.get('date') or ''}"]
+    made = H.plan_alone(doc, under)
     if made is None:
         why = doc.get("reason") or "no plan of this floor could be used"
         from lib.plan_sleeve_pdf import wrap
-        lines = head + [ln for t in (f"No sleeve plan of this floor can be drawn: {why}", *AS.text_lines(doc)) for ln in wrap(t, 1.0, 50.0)]      # what the sheet says of electric and of the risers people put through here
+        lines = head + [ln for t in (f"No sleeve plan of this floor can be drawn: {why}", *(x["text"] for x in LA.of(doc)), *AS.text_lines(doc)) for ln in wrap(t, 1.0, 50.0)]      # what the sheet says of electric and of the risers people put through here
         for i, t in enumerate(lines):
             f.text("DRAFT-NOTE", (0.0, -14.0 * i), 8.0, t)
         return f.bytes((0.0, -14.0 * len(lines)), (600.0, 20.0))
     plan, notes = made
+    head += [x["text"] for x in LA.of(doc)]
     k = plan.ppi
     (ox, oy), zero = _zero(plan)
 
@@ -142,6 +157,11 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
 
     def on(p):
         return at(plan.at(p))
+    if plan.arch_words:
+        x0, y0, x1, y1 = plan.on
+        for r in U.inside([r + np.array([plan.dx, plan.dy]) for r in plan.arch or ()], (x0 - 34, y0 - 34, x1 + 34, y1 + 34)):
+            f.path(f.layer(ORIENT, 9), [at(p) for p in r.tolist()])
+        head.append(plan.arch_words + (" It is a scan, so it is in the PDF alone." if plan.arch_picture else " They are in the PDF alone." if plan.rooms and not plan.arch else ""))
     for m in doc["frame_members"]:
         name = f.layer("STRUCTURE-" + ("UNDER-THIS-SLAB-" if m.get("under") else "") + str(m["kind"]).upper().replace("_", "-"), 8, "DASHED" if "beam" in m["kind"] or m.get("under") else "CONTINUOUS")
         f.ring(name, [on(p) for p in m["polygon_pt"]])
@@ -203,6 +223,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
             f.circle(name, (x, y), 5.0 / k)
             f.text(name, (x, y - 2.4 / k), 5.6 / k, "?", side=1)
     O.dxf(f, doc, notes, on, at, k)
+    DP.dxf(f, doc, notes, on, at, k)
     trade = {s["no"]: _TRADE_OF.get(s["kind"]) or AS.LOOK[s["kind"]][2] if "rel" in s else "PLUMBING" for s in H._all(doc)}
     for s, x, foot, _w, p, e in notes["tags"]:             # the writing of each trade on a layer of its own: a trade is put out of sight with all it says
         c, name = RED if H.is_red(s) else None, f.layer(trade[s["no"]] + "-TAGS", 7)
@@ -224,6 +245,7 @@ def dxf(doc: dict, meta: Optional[dict] = None) -> bytes:
     high = 9.0 / k
     say = head + [H.clear_words(doc)[0], *H.not_held(doc), *(f"{x['sheet']} says of openings: \"{x['text']}\"" for x in doc.get("opening_notes") or ()), *(f"TO CONFIRM, sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}." for nos, t in H.doubts(doc)),
                   *(f"TO CONFIRM, {DS.nos(nos)}: {t}." for nos, t in DS.confirms(doc)),
+                  *DP.text_lines(doc),
                   *AS.text_lines(doc),
                   f"One unit is one inch. The zero is {zero}.", *H.note_lines(doc, "the PDF sheet, under NOT PLACED,"), "Sheets used: " + ", ".join(dict.fromkeys(
         [str(doc["frame"].get("a_sheet"))] + [str(s["sheet_number"]) for s in doc["sheets_used"] if s["lineup"].get("usable")] + [str(s["sheet"]) for s in (doc.get("duct_info") or {}).get("sheets") or () if s["used"]])) + ".", "Size of the holes: " + H.rule_words(doc["hole_rule"]), *O.text_lines(doc)]

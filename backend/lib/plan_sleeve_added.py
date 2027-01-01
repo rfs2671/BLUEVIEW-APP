@@ -27,6 +27,7 @@ Pure: dicts in, dicts out."""
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -34,7 +35,10 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import numpy as np
 
 from lib import plan_electric_sheets as ES
+from lib import plan_sleeve_looks as LK
 from lib import plan_sleeve_sizes as Z
+
+log = logging.getLogger(__name__)
 
 
 class Trade(NamedTuple):
@@ -391,8 +395,12 @@ def add(docs: Sequence[dict], held: Dict[str, Any], person: Optional[dict] = Non
             if why:
                 at = at_dims((place or next(iter(r["places"].values()), {})).get("dims"), by[f])
                 again[f].append(dict(_said(r, span), why=why, at_pt=[round(v, 2) for v in at] if at else None))
-            else:
+                continue
+            try:
                 rows[f].append(_row(r, span, place, by[f]))
+            except Exception as e:                           # a hole somebody put in is never lost without a word
+                log.exception("an added hole of %s could not be worked out", f)
+                again[f].append(dict(_said(r, span), why=f"the app failed on it ({type(e).__name__}), which is a fault of the app: it is not in this drawing", at_pt=None))
         if lost:
             again[span[0] if span else order[0]].append(dict(_said(r, span or [order[0]]), why=f"it was put through {_and([_the(f) for f in lost])} too, and the drawings have no such floor now", at_pt=None))
     known = sheets if sheets is not None else held.get("electric_sheets")      # {.., "not_read": [files and pages], "looked": False when today's sheets could not be asked}
@@ -546,7 +554,7 @@ def _rooms(docs: Sequence[dict], held: Dict[str, List[dict]], person: Optional[d
             rooms.append({"text": r["text"], "at_pt": r["at_pt"], "answer": r["answer"]})
             if r["answer"] not in ("yes", "no"):
                 ask.append({"id": r["id"], "text": text(g), "why": "no drawing that was read shows the electric risers. No hole is drawn from this answer: after a yes a person puts the riser in its place", "sleeve_nos": [], "choices": None,
-                            "at_pt": r["at_pt"], "answer": None, **({"same": same} if len(g) > 1 else {})})
+                            "at_pt": r["at_pt"], "answer": None, "looks": [LK.look(None, [r["at_pt"]], LK.ROOM)], **({"same": same} if len(g) > 1 else {})})
     return out
 
 

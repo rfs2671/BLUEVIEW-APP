@@ -40,6 +40,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 3
 },
@@ -48,39 +50,45 @@
 "dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
 "can_place": true,
+"drops": 0,
 "drawn": true
 },
 {
 "key": "2",
 "label": "2nd floor",
 "number": "SL-02",
-"placed": 31,
-"no_size": 0,
+"placed": 34,
+"no_size": 3,
 "no_service": 0,
 "not_placed": 7,
 "decide": 3,
-"confirm": 0,
+"confirm": 3,
 "ducts": {
 "placed": 2,
 "ducts": 1,
 "risers": 1,
 "sized": 0,
+"no_size": 0,
+"no_hole": 2,
 "not_placed": 1,
 "settled": 0
 },
 "checked": true,
-"questions": 8,
+"questions": 9,
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
 "can_place": true,
+"drops": 0,
 "drawn": true
 },
 {
@@ -94,23 +102,27 @@
 "decide": 0,
 "confirm": 0,
 "ducts": {
-"placed": 0,
+"placed": 1,
 "ducts": 0,
-"risers": 0,
+"risers": 1,
 "sized": 0,
-"not_placed": 1,
+"no_size": 0,
+"no_hole": 1,
+"not_placed": 0,
 "settled": 0
 },
-"checked": false,
+"checked": true,
 "questions": 0,
-"dimensions": false,
+"dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "Missing: plumbing (no plumbing plan was found); ducts (no mechanical plan was found). Not complete: sprinkler and standpipe risers (no sprinkler plan was found).",
 "added": 0,
 "added_open": 0,
 "electric": 0,
-"can_place": false,
-"drawn": false
+"can_place": true,
+"drops": 0,
+"drawn": true
 },
 {
 "key": "roof",
@@ -127,6 +139,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 0
 },
@@ -135,10 +149,12 @@
 "dimensions": false,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "To check: no plumbing, mechanical or sprinkler plan was found for this floor.",
 "added": 0,
 "added_open": 0,
 "electric": 0,
 "can_place": false,
+"drops": 0,
 "drawn": false
 }
 ],
@@ -147,6 +163,7 @@
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
 "text": "This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each."
 },
+"lacks": [],
 "trades": [
 {
 "key": "electric",
@@ -174,7 +191,8 @@
 "many": "other risers"
 }
 ],
-"sheets_not_used": []
+"sheets_not_used": [],
+"sheets_without_a_floor": []
 },
 "floors": {
 "1": {
@@ -183,6 +201,7 @@
 "title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -201,7 +220,8 @@
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -238,6 +258,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 3
 },
@@ -323,7 +345,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "b7ab2f57181f",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:3262e3e3e0b1",
@@ -332,7 +363,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "8e53499dc54e",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:2dd5e2f3fb7d",
@@ -341,7 +381,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "73c16bd38e1a",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 }
 ],
 "answered": [],
@@ -367,6 +416,7 @@
 "outlet_notes": [
 "No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
 ],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -385,6 +435,7 @@
 "title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -401,10 +452,20 @@
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
-"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing."
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
-"confirm": [],
+"confirm": [
+{
+"sleeves": [
+19,
+24,
+25
+],
+"text": "CW DROP on P-102: called a drop on the plan, and whether it ends on this floor or goes on through the slab is not certain: riser diagram P-501 shows this riser, and the app could not read its pipe there"
+}
+],
 "settled": [],
 "decide": [
 {
@@ -471,6 +532,8 @@
 "ducts": 1,
 "risers": 1,
 "sized": 0,
+"no_size": 0,
+"no_hole": 2,
 "not_placed": 1,
 "settled": 0
 },
@@ -552,7 +615,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "da8ea88d9a39",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:2614afbe8a0f",
@@ -561,7 +633,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "d485e931210b",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:4d75ba8f8241",
@@ -570,7 +651,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "7fc97b0f8c14",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:e15abf89af00",
@@ -579,7 +669,16 @@
 "why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
 "kind": "yes_no",
 "shown": "2dac80b04124",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "ends:2",
@@ -604,6 +703,85 @@
 "n": 3,
 "service": "vent"
 }
+],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": [
+1,
+2,
+3
+]
+}
+]
+},
+{
+"id": "drops",
+"n": null,
+"text": "3 pipes on the 2nd floor are marked DROP. Do they end at the fixtures?",
+"why": "a pipe that ends at its fixture needs no hole in the slab. For these the sheets do not settle it, and the list says why at each. If you are not sure, leave them: they stay to confirm",
+"kind": "drops",
+"shown": "406cde9219c4",
+"choices": [
+{
+"id": "3ae061509f",
+"n": 1,
+"service": "cold water",
+"riser": "W-21",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+},
+{
+"id": "f36a032f13",
+"n": 2,
+"service": "cold water",
+"riser": "W-22",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+},
+{
+"id": "40487573cf",
+"n": 3,
+"service": "cold water",
+"riser": "W-23",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+}
+],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-21",
+"n": [
+1
+]
+},
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-22",
+"n": [
+2
+]
+},
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-23",
+"n": [
+3
+]
+}
 ]
 },
 {
@@ -613,7 +791,16 @@
 "why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there. The place is 0'-0 1/2\" outside the columns and walls the framing plan draws",
 "kind": "yes_no",
 "shown": "646632b57446",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "PLAN",
+"sheet": "M-101",
+"title": "PLAN",
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "duct_rule",
@@ -622,7 +809,8 @@
 "why": "no note that could be read says how much larger than a duct its hole is. 1 in on every side is the app's suggestion, not the engineer's; the maker of the fire damper may ask for more",
 "kind": "yes_no",
 "shown": "5190686b7fe9",
-"choices": []
+"choices": [],
+"pages": []
 },
 {
 "id": "electric_room:2:db1ac83591",
@@ -631,7 +819,16 @@
 "why": "no drawing that was read shows the electric risers. No hole is drawn from this answer: after a yes a person puts the riser in its place",
 "kind": "yes_no",
 "shown": "fa7213ad5051",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "A-102",
+"title": "SECOND FLOOR PLAN",
+"name": null,
+"n": []
+}
+]
 }
 ],
 "answered": [],
@@ -886,6 +1083,21 @@
 },
 {
 "no": 19,
+"service": "cold water",
+"code": "CW",
+"riser": "W-21",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "5'-0\" right of 1",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 20,
 "service": "hot water",
 "code": "HW",
 "riser": "T-28",
@@ -898,7 +1110,7 @@
 "confirm": []
 },
 {
-"no": 20,
+"no": 21,
 "service": "hot water",
 "code": "HW",
 "riser": "T-30",
@@ -911,7 +1123,7 @@
 "confirm": []
 },
 {
-"no": 21,
+"no": 22,
 "service": "storm",
 "code": "ST",
 "riser": "T-32",
@@ -924,7 +1136,7 @@
 "confirm": []
 },
 {
-"no": 22,
+"no": 23,
 "service": "sanitary",
 "code": "S",
 "riser": "T-33",
@@ -937,7 +1149,37 @@
 "confirm": []
 },
 {
-"no": 23,
+"no": 24,
+"service": "cold water",
+"code": "CW",
+"riser": "W-22",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "on 3",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 25,
+"service": "cold water",
+"code": "CW",
+"riser": "W-23",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "15'-0\" right of 3",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 26,
 "service": "hot water",
 "code": "HW",
 "riser": "T-24",
@@ -950,7 +1192,7 @@
 "confirm": []
 },
 {
-"no": 24,
+"no": 27,
 "service": "storm",
 "code": "ST",
 "riser": "T-25",
@@ -963,7 +1205,7 @@
 "confirm": []
 },
 {
-"no": 25,
+"no": 28,
 "service": "sanitary",
 "code": "S",
 "riser": "T-18",
@@ -976,7 +1218,7 @@
 "confirm": []
 },
 {
-"no": 26,
+"no": 29,
 "service": "hot water",
 "code": "HW",
 "riser": "T-6",
@@ -989,7 +1231,7 @@
 "confirm": []
 },
 {
-"no": 27,
+"no": 30,
 "service": "vent",
 "code": "V",
 "riser": "T-7",
@@ -1002,7 +1244,7 @@
 "confirm": []
 },
 {
-"no": 28,
+"no": 31,
 "service": "hot water",
 "code": "HW",
 "riser": "T-8",
@@ -1015,7 +1257,7 @@
 "confirm": []
 },
 {
-"no": 29,
+"no": 32,
 "service": "vent",
 "code": "V",
 "riser": "T-9",
@@ -1028,7 +1270,7 @@
 "confirm": []
 },
 {
-"no": 30,
+"no": 33,
 "service": "sanitary",
 "code": "S",
 "riser": "T-10",
@@ -1041,7 +1283,7 @@
 "confirm": []
 },
 {
-"no": 31,
+"no": 34,
 "service": "sanitary",
 "code": "S",
 "riser": "T-11",
@@ -1118,6 +1360,7 @@
 "Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
 "A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
 ],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -1142,55 +1385,93 @@
 "3": {
 "key": "3",
 "label": "3rd floor",
-"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"title": "3RD FLOOR SLEEVE PLAN",
 "number": "SL-03",
 "draft": "DRAFT FOR ENGINEER REVIEW",
-"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"lacks": [
+{
+"text": "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found. The plumber must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "DUCTS: NOT IN THIS DRAWING. No mechanical plan of this floor was found. The mechanical contractor must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE. No sprinkler plan of this floor was found. Only what the plans of other floors or other sheets show of them is drawn. The sprinkler contractor must give the place and size of each other hole.",
+"sure": true
+}
+],
+"reason": null,
 "dims_why": null,
 "tolerance": null,
 "checked": {
-"framing": false,
-"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"framing": true,
+"text": "Nothing was found that a hole touches. Checked against 7 columns of S-103; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-102) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-103). The holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
+"PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.",
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
-"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"No sprinkler plan of this floor was found. The 1 hole of risers drawn here is known from the plan of the floor below only: any other must be added.",
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
 "settled": [],
 "decide": [],
 "ducts": {
-"rows": [],
-"counts": {
-"placed": 0,
-"ducts": 0,
-"risers": 0,
-"sized": 0,
-"not_placed": 1,
-"settled": 0
-},
-"not_placed": [
+"rows": [
 {
-"count": 1,
-"names": [
-"FSP-1"
-],
-"sheet": "SP-102",
-"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "to confirm",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102, the floor below, says 4\" DN and 4\" UP",
+"decide": [],
+"confirm": [
+"only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+]
 }
 ],
+"counts": {
+"placed": 1,
+"ducts": 0,
+"risers": 1,
+"sized": 0,
+"no_size": 0,
+"no_hole": 1,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
 "settled": [],
-"confirm": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+},
+{
+"rows": "D-1",
+"text": "no rule for the size of the hole has been picked"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+}
+],
 "sheets": [],
 "notes": [
 "No mechanical plan of the 3rd floor was found in the set.",
@@ -1256,6 +1537,7 @@
 "outlets_not_placed": [],
 "outlets_not_placed_count": 0,
 "outlet_notes": [],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -1274,6 +1556,20 @@
 "title": "ROOF PLUMBING SLEEVE PLAN",
 "number": "SL-ROOF",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [
+{
+"text": "CHECK: No plumbing plan was found for the roof. Do pipes go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No mechanical plan was found for the roof. Do ducts go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No sprinkler plan was found for the roof. Do sprinkler and standpipe risers go through it? If they do, their holes are not in this drawing.",
+"sure": false
+}
+],
 "reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
 "dims_why": null,
 "tolerance": null,
@@ -1292,7 +1588,8 @@
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -1305,6 +1602,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 0
 },
@@ -1326,6 +1625,7 @@
 "outlets_not_placed": [],
 "outlets_not_placed_count": 0,
 "outlet_notes": [],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -1381,6 +1681,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 3
 },
@@ -1389,39 +1691,45 @@
 "dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
 "can_place": true,
+"drops": 0,
 "drawn": true
 },
 {
 "key": "2",
 "label": "2nd floor",
 "number": "SL-02",
-"placed": 31,
-"no_size": 0,
+"placed": 34,
+"no_size": 3,
 "no_service": 0,
 "not_placed": 7,
 "decide": 5,
-"confirm": 0,
+"confirm": 3,
 "ducts": {
 "placed": 2,
 "ducts": 1,
 "risers": 1,
 "sized": 2,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 1,
 "settled": 0
 },
 "checked": true,
-"questions": 7,
+"questions": 8,
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
+"lacks": null,
 "added": 0,
 "added_open": 0,
 "electric": 0,
 "can_place": true,
+"drops": 0,
 "drawn": true
 },
 {
@@ -1435,23 +1743,27 @@
 "decide": 0,
 "confirm": 0,
 "ducts": {
-"placed": 0,
+"placed": 1,
 "ducts": 0,
-"risers": 0,
-"sized": 0,
-"not_placed": 1,
+"risers": 1,
+"sized": 1,
+"no_size": 0,
+"no_hole": 0,
+"not_placed": 0,
 "settled": 0
 },
-"checked": false,
+"checked": true,
 "questions": 0,
-"dimensions": false,
+"dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "Missing: plumbing (no plumbing plan was found); ducts (no mechanical plan was found). Not complete: sprinkler and standpipe risers (no sprinkler plan was found).",
 "added": 0,
 "added_open": 0,
 "electric": 0,
-"can_place": false,
-"drawn": false
+"can_place": true,
+"drops": 0,
+"drawn": true
 },
 {
 "key": "roof",
@@ -1468,6 +1780,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 0
 },
@@ -1476,10 +1790,12 @@
 "dimensions": false,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "To check: no plumbing, mechanical or sprinkler plan was found for this floor.",
 "added": 0,
 "added_open": 0,
 "electric": 0,
 "can_place": false,
+"drops": 0,
 "drawn": false
 }
 ],
@@ -1488,6 +1804,7 @@
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
 "text": "This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each."
 },
+"lacks": [],
 "trades": [
 {
 "key": "electric",
@@ -1515,7 +1832,8 @@
 "many": "other risers"
 }
 ],
-"sheets_not_used": []
+"sheets_not_used": [],
+"sheets_without_a_floor": []
 },
 "floors": {
 "1": {
@@ -1524,6 +1842,7 @@
 "title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -1542,7 +1861,8 @@
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -1579,6 +1899,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 3
 },
@@ -1664,7 +1986,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "b7ab2f57181f",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:3262e3e3e0b1",
@@ -1673,7 +2004,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "8e53499dc54e",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:2dd5e2f3fb7d",
@@ -1682,7 +2022,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "73c16bd38e1a",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 }
 ],
 "answered": [],
@@ -1708,6 +2057,7 @@
 "outlet_notes": [
 "No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
 ],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -1726,6 +2076,7 @@
 "title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -1742,10 +2093,20 @@
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
-"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing."
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
-"confirm": [],
+"confirm": [
+{
+"sleeves": [
+19,
+24,
+25
+],
+"text": "CW DROP on P-102: called a drop on the plan, and whether it ends on this floor or goes on through the slab is not certain: riser diagram P-501 shows this riser, and the app could not read its pipe there"
+}
+],
 "settled": [],
 "decide": [
 {
@@ -1831,6 +2192,8 @@
 "ducts": 1,
 "risers": 1,
 "sized": 2,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 1,
 "settled": 0
 },
@@ -1904,7 +2267,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "da8ea88d9a39",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:2614afbe8a0f",
@@ -1913,7 +2285,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "d485e931210b",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:4d75ba8f8241",
@@ -1922,7 +2303,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "7fc97b0f8c14",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:e15abf89af00",
@@ -1931,7 +2321,16 @@
 "why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
 "kind": "yes_no",
 "shown": "2dac80b04124",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "ends:2",
@@ -1956,6 +2355,85 @@
 "n": 3,
 "service": "vent"
 }
+],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": [
+1,
+2,
+3
+]
+}
+]
+},
+{
+"id": "drops",
+"n": null,
+"text": "3 pipes on the 2nd floor are marked DROP. Do they end at the fixtures?",
+"why": "a pipe that ends at its fixture needs no hole in the slab. For these the sheets do not settle it, and the list says why at each. If you are not sure, leave them: they stay to confirm",
+"kind": "drops",
+"shown": "406cde9219c4",
+"choices": [
+{
+"id": "3ae061509f",
+"n": 1,
+"service": "cold water",
+"riser": "W-21",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+},
+{
+"id": "f36a032f13",
+"n": 2,
+"service": "cold water",
+"riser": "W-22",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+},
+{
+"id": "40487573cf",
+"n": 3,
+"service": "cold water",
+"riser": "W-23",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+}
+],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-21",
+"n": [
+1
+]
+},
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-22",
+"n": [
+2
+]
+},
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-23",
+"n": [
+3
+]
+}
 ]
 },
 {
@@ -1965,7 +2443,16 @@
 "why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there. The place is 0'-0 1/2\" outside the columns and walls the framing plan draws",
 "kind": "yes_no",
 "shown": "646632b57446",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "PLAN",
+"sheet": "M-101",
+"title": "PLAN",
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "electric_room:2:db1ac83591",
@@ -1974,7 +2461,16 @@
 "why": "no drawing that was read shows the electric risers. No hole is drawn from this answer: after a yes a person puts the riser in its place",
 "kind": "yes_no",
 "shown": "fa7213ad5051",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "A-102",
+"title": "SECOND FLOOR PLAN",
+"name": null,
+"n": []
+}
+]
 }
 ],
 "answered": [],
@@ -2237,6 +2733,21 @@
 },
 {
 "no": 19,
+"service": "cold water",
+"code": "CW",
+"riser": "W-21",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "5'-0\" right of 1",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 20,
 "service": "hot water",
 "code": "HW",
 "riser": "T-28",
@@ -2249,7 +2760,7 @@
 "confirm": []
 },
 {
-"no": 20,
+"no": 21,
 "service": "hot water",
 "code": "HW",
 "riser": "T-30",
@@ -2262,7 +2773,7 @@
 "confirm": []
 },
 {
-"no": 21,
+"no": 22,
 "service": "storm",
 "code": "ST",
 "riser": "T-32",
@@ -2275,7 +2786,7 @@
 "confirm": []
 },
 {
-"no": 22,
+"no": 23,
 "service": "sanitary",
 "code": "S",
 "riser": "T-33",
@@ -2288,7 +2799,37 @@
 "confirm": []
 },
 {
-"no": 23,
+"no": 24,
+"service": "cold water",
+"code": "CW",
+"riser": "W-22",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "on 3",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 25,
+"service": "cold water",
+"code": "CW",
+"riser": "W-23",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "15'-0\" right of 3",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 26,
 "service": "hot water",
 "code": "HW",
 "riser": "T-24",
@@ -2301,7 +2842,7 @@
 "confirm": []
 },
 {
-"no": 24,
+"no": 27,
 "service": "storm",
 "code": "ST",
 "riser": "T-25",
@@ -2314,7 +2855,7 @@
 "confirm": []
 },
 {
-"no": 25,
+"no": 28,
 "service": "sanitary",
 "code": "S",
 "riser": "T-18",
@@ -2327,7 +2868,7 @@
 "confirm": []
 },
 {
-"no": 26,
+"no": 29,
 "service": "hot water",
 "code": "HW",
 "riser": "T-6",
@@ -2340,7 +2881,7 @@
 "confirm": []
 },
 {
-"no": 27,
+"no": 30,
 "service": "vent",
 "code": "V",
 "riser": "T-7",
@@ -2353,7 +2894,7 @@
 "confirm": []
 },
 {
-"no": 28,
+"no": 31,
 "service": "hot water",
 "code": "HW",
 "riser": "T-8",
@@ -2366,7 +2907,7 @@
 "confirm": []
 },
 {
-"no": 29,
+"no": 32,
 "service": "vent",
 "code": "V",
 "riser": "T-9",
@@ -2379,7 +2920,7 @@
 "confirm": []
 },
 {
-"no": 30,
+"no": 33,
 "service": "sanitary",
 "code": "S",
 "riser": "T-10",
@@ -2392,7 +2933,7 @@
 "confirm": []
 },
 {
-"no": 31,
+"no": 34,
 "service": "sanitary",
 "code": "S",
 "riser": "T-11",
@@ -2469,6 +3010,7 @@
 "Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
 "A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
 ],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -2493,55 +3035,89 @@
 "3": {
 "key": "3",
 "label": "3rd floor",
-"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"title": "3RD FLOOR SLEEVE PLAN",
 "number": "SL-03",
 "draft": "DRAFT FOR ENGINEER REVIEW",
-"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"lacks": [
+{
+"text": "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found. The plumber must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "DUCTS: NOT IN THIS DRAWING. No mechanical plan of this floor was found. The mechanical contractor must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE. No sprinkler plan of this floor was found. Only what the plans of other floors or other sheets show of them is drawn. The sprinkler contractor must give the place and size of each other hole.",
+"sure": true
+}
+],
+"reason": null,
 "dims_why": null,
 "tolerance": null,
 "checked": {
-"framing": false,
-"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"framing": true,
+"text": "Nothing was found that a hole touches. Checked against 7 columns of S-103; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-102) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-103). The holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
+"PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.",
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
-"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"No sprinkler plan of this floor was found. The 1 hole of risers drawn here is known from the plan of the floor below only: any other must be added.",
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
 "settled": [],
 "decide": [],
 "ducts": {
-"rows": [],
-"counts": {
-"placed": 0,
-"ducts": 0,
-"risers": 0,
-"sized": 0,
-"not_placed": 1,
-"settled": 0
-},
-"not_placed": [
+"rows": [
 {
-"count": 1,
-"names": [
-"FSP-1"
-],
-"sheet": "SP-102",
-"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "6\" round",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102, the floor below, says 4\" DN and 4\" UP",
+"decide": [],
+"confirm": [
+"only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+]
 }
 ],
+"counts": {
+"placed": 1,
+"ducts": 0,
+"risers": 1,
+"sized": 1,
+"no_size": 0,
+"no_hole": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
 "settled": [],
-"confirm": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+}
+],
 "sheets": [],
 "notes": [
 "No mechanical plan of the 3rd floor was found in the set.",
@@ -2607,6 +3183,7 @@
 "outlets_not_placed": [],
 "outlets_not_placed_count": 0,
 "outlet_notes": [],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -2625,6 +3202,20 @@
 "title": "ROOF PLUMBING SLEEVE PLAN",
 "number": "SL-ROOF",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [
+{
+"text": "CHECK: No plumbing plan was found for the roof. Do pipes go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No mechanical plan was found for the roof. Do ducts go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No sprinkler plan was found for the roof. Do sprinkler and standpipe risers go through it? If they do, their holes are not in this drawing.",
+"sure": false
+}
+],
 "reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
 "dims_why": null,
 "tolerance": null,
@@ -2643,7 +3234,8 @@
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -2656,6 +3248,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 0
 },
@@ -2677,6 +3271,7 @@
 "outlets_not_placed": [],
 "outlets_not_placed_count": 0,
 "outlet_notes": [],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -2732,6 +3327,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 3
 },
@@ -2740,39 +3337,45 @@
 "dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": null,
 "added": 0,
 "added_open": 1,
 "electric": 0,
 "can_place": true,
+"drops": 0,
 "drawn": true
 },
 {
 "key": "2",
 "label": "2nd floor",
 "number": "SL-02",
-"placed": 31,
-"no_size": 0,
+"placed": 34,
+"no_size": 3,
 "no_service": 0,
 "not_placed": 7,
 "decide": 5,
-"confirm": 0,
+"confirm": 3,
 "ducts": {
 "placed": 2,
 "ducts": 1,
 "risers": 1,
 "sized": 2,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 1,
 "settled": 0
 },
 "checked": true,
-"questions": 7,
+"questions": 8,
 "dimensions": true,
 "outlets": 3,
 "outlets_not_placed": 1,
+"lacks": null,
 "added": 1,
 "added_open": 0,
 "electric": 1,
 "can_place": true,
+"drops": 0,
 "drawn": true
 },
 {
@@ -2786,23 +3389,27 @@
 "decide": 0,
 "confirm": 0,
 "ducts": {
-"placed": 0,
+"placed": 1,
 "ducts": 0,
-"risers": 0,
-"sized": 0,
-"not_placed": 1,
+"risers": 1,
+"sized": 1,
+"no_size": 0,
+"no_hole": 0,
+"not_placed": 0,
 "settled": 0
 },
-"checked": false,
+"checked": true,
 "questions": 0,
-"dimensions": false,
+"dimensions": true,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "Missing: plumbing (no plumbing plan was found); ducts (no mechanical plan was found). Not complete: sprinkler and standpipe risers (no sprinkler plan was found).",
 "added": 0,
 "added_open": 1,
 "electric": 0,
-"can_place": false,
-"drawn": false
+"can_place": true,
+"drops": 0,
+"drawn": true
 },
 {
 "key": "roof",
@@ -2819,6 +3426,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 0
 },
@@ -2827,10 +3436,12 @@
 "dimensions": false,
 "outlets": 0,
 "outlets_not_placed": 0,
+"lacks": "To check: no plumbing, mechanical or sprinkler plan was found for this floor.",
 "added": 0,
 "added_open": 1,
 "electric": 0,
 "can_place": false,
+"drops": 0,
 "drawn": false
 }
 ],
@@ -2839,6 +3450,7 @@
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
 "text": "This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each."
 },
+"lacks": [],
 "trades": [
 {
 "key": "electric",
@@ -2866,7 +3478,8 @@
 "many": "other risers"
 }
 ],
-"sheets_not_used": []
+"sheets_not_used": [],
+"sheets_without_a_floor": []
 },
 "floors": {
 "1": {
@@ -2875,6 +3488,7 @@
 "title": "1ST FLOOR PLUMBING SLEEVE PLAN",
 "number": "SL-01",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -2893,7 +3507,8 @@
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -2930,6 +3545,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 3
 },
@@ -3015,7 +3632,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "b7ab2f57181f",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:3262e3e3e0b1",
@@ -3024,7 +3650,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "8e53499dc54e",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:2dd5e2f3fb7d",
@@ -3033,7 +3668,16 @@
 "why": "P-101 draws it here, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "73c16bd38e1a",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "1st floor",
+"sheet": "P-101",
+"title": null,
+"name": null,
+"n": []
+}
+]
 }
 ],
 "answered": [],
@@ -3059,6 +3703,7 @@
 "outlet_notes": [
 "No sheet of this floor could be looked at for fixtures, so none of their outlets is drawn. P-101 was not looked at for fixtures: its scale or its page could not be read. A-101 was not looked at for fixtures: its scale or its page could not be read."
 ],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -3103,6 +3748,7 @@
 "title": "2ND FLOOR SLEEVE PLAN",
 "number": "SL-02",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [],
 "reason": null,
 "dims_why": null,
 "tolerance": "Places are read from the drawings to within 3/4\".",
@@ -3119,10 +3765,20 @@
 "ELECTRIC RISERS: 1 PLACED BY A PERSON, NOT TAKEN FROM A DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrical engineer must confirm it, and any other electric riser must be added.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
-"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing."
+"Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
-"confirm": [],
+"confirm": [
+{
+"sleeves": [
+19,
+24,
+25
+],
+"text": "CW DROP on P-102: called a drop on the plan, and whether it ends on this floor or goes on through the slab is not certain: riser diagram P-501 shows this riser, and the app could not read its pipe there"
+}
+],
 "settled": [],
 "decide": [
 {
@@ -3208,6 +3864,8 @@
 "ducts": 1,
 "risers": 1,
 "sized": 2,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 1,
 "settled": 0
 },
@@ -3281,7 +3939,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "da8ea88d9a39",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:2614afbe8a0f",
@@ -3290,7 +3957,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "d485e931210b",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:4d75ba8f8241",
@@ -3299,7 +3975,16 @@
 "why": "P-102 draws it here, and its note reads \"zz UP&DN\": the app does not know the word ZZ, and takes no way from a line it does not understand; P-101 below draws it at the same place, and its note reads \"zz UP\": the app does not know the word ZZ, and takes no way from a line it does not understand",
 "kind": "yes_no",
 "shown": "7fc97b0f8c14",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "pass:e15abf89af00",
@@ -3308,7 +3993,16 @@
 "why": "the two plans disagree: P-102 says UP and P-101, below, says DN",
 "kind": "yes_no",
 "shown": "2dac80b04124",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "ends:2",
@@ -3333,6 +4027,85 @@
 "n": 3,
 "service": "vent"
 }
+],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": null,
+"n": [
+1,
+2,
+3
+]
+}
+]
+},
+{
+"id": "drops",
+"n": null,
+"text": "3 pipes on the 2nd floor are marked DROP. Do they end at the fixtures?",
+"why": "a pipe that ends at its fixture needs no hole in the slab. For these the sheets do not settle it, and the list says why at each. If you are not sure, leave them: they stay to confirm",
+"kind": "drops",
+"shown": "406cde9219c4",
+"choices": [
+{
+"id": "3ae061509f",
+"n": 1,
+"service": "cold water",
+"riser": "W-21",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+},
+{
+"id": "f36a032f13",
+"n": 2,
+"service": "cold water",
+"riser": "W-22",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+},
+{
+"id": "40487573cf",
+"n": 3,
+"service": "cold water",
+"riser": "W-23",
+"note": "CW DROP",
+"sheet": "P-102",
+"floor": "2nd floor"
+}
+],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-21",
+"n": [
+1
+]
+},
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-22",
+"n": [
+2
+]
+},
+{
+"floor": "2nd floor",
+"sheet": "P-102",
+"title": null,
+"name": "W-23",
+"n": [
+3
+]
+}
 ]
 },
 {
@@ -3342,7 +4115,16 @@
 "why": "M-101, the floor below, says 8 x 8 in UP at this place, and the mechanical plan of this floor draws nothing there. The place is 0'-0 1/2\" outside the columns and walls the framing plan draws",
 "kind": "yes_no",
 "shown": "646632b57446",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "PLAN",
+"sheet": "M-101",
+"title": "PLAN",
+"name": null,
+"n": []
+}
+]
 },
 {
 "id": "electric_room:2:db1ac83591",
@@ -3351,7 +4133,16 @@
 "why": "no drawing that was read shows the electric risers. No hole is drawn from this answer: after a yes a person puts the riser in its place",
 "kind": "yes_no",
 "shown": "fa7213ad5051",
-"choices": []
+"choices": [],
+"pages": [
+{
+"floor": "2nd floor",
+"sheet": "A-102",
+"title": "SECOND FLOOR PLAN",
+"name": null,
+"n": []
+}
+]
 }
 ],
 "answered": [],
@@ -3614,6 +4405,21 @@
 },
 {
 "no": 19,
+"service": "cold water",
+"code": "CW",
+"riser": "W-21",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "5'-0\" right of 1",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 20,
 "service": "hot water",
 "code": "HW",
 "riser": "T-28",
@@ -3626,7 +4432,7 @@
 "confirm": []
 },
 {
-"no": 20,
+"no": 21,
 "service": "hot water",
 "code": "HW",
 "riser": "T-30",
@@ -3639,7 +4445,7 @@
 "confirm": []
 },
 {
-"no": 21,
+"no": 22,
 "service": "storm",
 "code": "ST",
 "riser": "T-32",
@@ -3652,7 +4458,7 @@
 "confirm": []
 },
 {
-"no": 22,
+"no": 23,
 "service": "sanitary",
 "code": "S",
 "riser": "T-33",
@@ -3665,7 +4471,37 @@
 "confirm": []
 },
 {
-"no": 23,
+"no": 24,
+"service": "cold water",
+"code": "CW",
+"riser": "W-22",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "on 3",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 25,
+"service": "cold water",
+"code": "CW",
+"riser": "W-23",
+"pipe": "to confirm",
+"pipe_from": null,
+"hole": "to confirm",
+"x": "15'-0\" right of 3",
+"y": "2'-11\" above B",
+"decide": [],
+"confirm": [
+"CW DROP: may end here. P-501 could not be read at this riser"
+]
+},
+{
+"no": 26,
 "service": "hot water",
 "code": "HW",
 "riser": "T-24",
@@ -3678,7 +4514,7 @@
 "confirm": []
 },
 {
-"no": 24,
+"no": 27,
 "service": "storm",
 "code": "ST",
 "riser": "T-25",
@@ -3691,7 +4527,7 @@
 "confirm": []
 },
 {
-"no": 25,
+"no": 28,
 "service": "sanitary",
 "code": "S",
 "riser": "T-18",
@@ -3704,7 +4540,7 @@
 "confirm": []
 },
 {
-"no": 26,
+"no": 29,
 "service": "hot water",
 "code": "HW",
 "riser": "T-6",
@@ -3717,7 +4553,7 @@
 "confirm": []
 },
 {
-"no": 27,
+"no": 30,
 "service": "vent",
 "code": "V",
 "riser": "T-7",
@@ -3730,7 +4566,7 @@
 "confirm": []
 },
 {
-"no": 28,
+"no": 31,
 "service": "hot water",
 "code": "HW",
 "riser": "T-8",
@@ -3743,7 +4579,7 @@
 "confirm": []
 },
 {
-"no": 29,
+"no": 32,
 "service": "vent",
 "code": "V",
 "riser": "T-9",
@@ -3756,7 +4592,7 @@
 "confirm": []
 },
 {
-"no": 30,
+"no": 33,
 "service": "sanitary",
 "code": "S",
 "riser": "T-10",
@@ -3769,7 +4605,7 @@
 "confirm": []
 },
 {
-"no": 31,
+"no": 34,
 "service": "sanitary",
 "code": "S",
 "riser": "T-11",
@@ -3846,6 +4682,7 @@
 "Toilets, tubs, showers and floor drains are known by their shape and their tag. One that is drawn in another way is not here: count them on the plumbing plan.",
 "A lavatory, a sink, a urinal and a washer are taken to drain into the wall behind them: no hole is drawn for them here. One that stands away from a wall, in an island, does need a hole, and the plumber adds it. A pipe end the plan draws at one of them is in the question about pipe ends."
 ],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: 1 PLACED BY A PERSON, NOT TAKEN FROM A DRAWING",
@@ -3903,55 +4740,89 @@
 "3": {
 "key": "3",
 "label": "3rd floor",
-"title": "3RD FLOOR PLUMBING SLEEVE PLAN",
+"title": "3RD FLOOR SLEEVE PLAN",
 "number": "SL-03",
 "draft": "DRAFT FOR ENGINEER REVIEW",
-"reason": "No plumbing plan of the 3rd floor was read, so no sleeve drawing of it could be made.",
+"lacks": [
+{
+"text": "PLUMBING: NOT IN THIS DRAWING. No plumbing plan of this floor was found. The plumber must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "DUCTS: NOT IN THIS DRAWING. No mechanical plan of this floor was found. The mechanical contractor must give the place and size of each hole.",
+"sure": true
+},
+{
+"text": "SPRINKLER AND STANDPIPE RISERS: NOT COMPLETE. No sprinkler plan of this floor was found. Only what the plans of other floors or other sheets show of them is drawn. The sprinkler contractor must give the place and size of each other hole.",
+"sure": true
+}
+],
+"reason": null,
 "dims_why": null,
 "tolerance": null,
 "checked": {
-"framing": false,
-"text": "No sleeve is drawn on this sheet, so nothing was checked.",
+"framing": true,
+"text": "Nothing was found that a hole touches. Checked against 7 columns of S-103; no walls and no beams and no stairs could be read there; the columns and walls of the floor below (S-102) stand at the same places. The holes were held against the elevator shafts, the stairs, the duct shafts and the outer walls too (A-103). The holes of ducts and risers were held against one another too. What was not read is in the notes.",
 "not_held": []
 },
 "opening_notes": [],
 "not_in": [
+"PLUMBING IS NOT IN THIS DRAWING. No plumbing plan of this floor was read: the holes of its pipes must be added.",
 "Stud rails (shear studs) at columns are not read: check each hole near a column against them.",
 "Ducts are NOT in this drawing: no mechanical plan of this floor was found. Their holes must be added.",
-"Sprinkler and standpipe risers are NOT in this drawing: no sprinkler plan of this floor was found. Their holes must be added.",
+"No sprinkler plan of this floor was found. The 1 hole of risers drawn here is known from the plan of the floor below only: any other must be added.",
 "ELECTRIC RISERS: NOT IN THIS DRAWING. This set has a lighting plan (E-100) but no drawing that shows the electric risers. The electrician must give the place and size of each. E-1: the place on this floor must be shown again. No hole is drawn for it here.",
 "Fire alarm and low voltage cables are not in this drawing: their holes must be added.",
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
 "settled": [],
 "decide": [],
 "ducts": {
-"rows": [],
-"counts": {
-"placed": 0,
-"ducts": 0,
-"risers": 0,
-"sized": 0,
-"not_placed": 1,
-"settled": 0
-},
-"not_placed": [
+"rows": [
 {
-"count": 1,
-"names": [
-"FSP-1"
-],
-"sheet": "SP-102",
-"reason": "SP-102, the floor below, says 4\" DN and 4\" UP, and no plan of this floor could be used: its place on this slab is not known"
+"no": "D-1",
+"service": "standpipe",
+"kind": "standpipe",
+"riser": "FSP-1",
+"size": "4\"",
+"hole": "6\" round",
+"x": "11'-8\" right of 3",
+"y": "5'-10\" above B",
+"how": "SP-102, the floor below, says 4\" DN and 4\" UP",
+"decide": [],
+"confirm": [
+"only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+]
 }
 ],
+"counts": {
+"placed": 1,
+"ducts": 0,
+"risers": 1,
+"sized": 1,
+"no_size": 0,
+"no_hole": 0,
+"not_placed": 0,
+"settled": 0
+},
+"not_placed": [],
 "settled": [],
-"confirm": [],
+"confirm": [
+{
+"rows": "D-1",
+"text": "only SP-102, the floor below, shows it: no sprinkler plan of this floor could be used, and the standpipe FSP-1 may step aside above the ceiling"
+},
+{
+"rows": "D-1",
+"text": "the sprinkler standard asks for a hole 4 in larger than a pipe of 4 in and up (2 in for smaller pipes) where the building must resist earthquakes: confirm with the sprinkler contractor"
+}
+],
 "sheets": [],
 "notes": [
 "No mechanical plan of the 3rd floor was found in the set.",
@@ -4017,6 +4888,7 @@
 "outlets_not_placed": [],
 "outlets_not_placed_count": 0,
 "outlet_notes": [],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -4044,7 +4916,10 @@
 "floors_text": "the 1st floor to the roof",
 "by": "Pat Smith",
 "at": "2026-12-05T11:00:00",
-"at_pt": null,
+"at_pt": [
+424.0,
+176.0
+],
 "pipes": "3 x 4\"",
 "why": "the two plans show nothing at the same place"
 }
@@ -4058,6 +4933,20 @@
 "title": "ROOF PLUMBING SLEEVE PLAN",
 "number": "SL-ROOF",
 "draft": "DRAFT FOR ENGINEER REVIEW",
+"lacks": [
+{
+"text": "CHECK: No plumbing plan was found for the roof. Do pipes go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No mechanical plan was found for the roof. Do ducts go through it? If they do, their holes are not in this drawing.",
+"sure": false
+},
+{
+"text": "CHECK: No sprinkler plan was found for the roof. Do sprinkler and standpipe risers go through it? If they do, their holes are not in this drawing.",
+"sure": false
+}
+],
 "reason": "No plumbing plan of the roof was read, so no sleeve drawing of it could be made.",
 "dims_why": null,
 "tolerance": null,
@@ -4076,7 +4965,8 @@
 "Refrigerant and condensate pipes are not read from the mechanical plans: where one goes through this slab its hole must be added.",
 "Registers, grilles, dampers and units that print no size with UP or DN are taken as no hole. A crossed outline without a note is asked about where this floor's plan and the plan of the floor below both draw it; one that only one of them draws is not in this drawing.",
 "The floor outlets of toilets, tubs, showers and sinks are not in this drawing unless the plumbing plan marks the pipe itself.",
-"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan."
+"A floor drain that the plan only letters (FD) and does not draw with a drain mark that could be read is not in this drawing: check each FD on the plan.",
+"No pipe size is from riser diagram P-501: no size on it could be tied to a riser."
 ],
 "grids_left_out": [],
 "confirm": [],
@@ -4089,6 +4979,8 @@
 "ducts": 0,
 "risers": 0,
 "sized": 0,
+"no_size": 0,
+"no_hole": 0,
 "not_placed": 0,
 "settled": 0
 },
@@ -4110,6 +5002,7 @@
 "outlets_not_placed": [],
 "outlets_not_placed_count": 0,
 "outlet_notes": [],
+"drops": [],
 "electric": {
 "status": "lighting",
 "head": "ELECTRIC RISERS: NOT IN THIS DRAWING",
@@ -4808,6 +5701,18 @@
 "no": "19",
 "name": "sleeve 19",
 "at": [
+90.0,
+352.5
+],
+"r": 1.0,
+"tol": 0.75,
+"trade": "cold water",
+"colour": "#0D54C7"
+},
+{
+"no": "20",
+"name": "sleeve 20",
+"at": [
 125.85,
 340.06
 ],
@@ -4817,8 +5722,8 @@
 "colour": "#DE6B00"
 },
 {
-"no": "20",
-"name": "sleeve 20",
+"no": "21",
+"name": "sleeve 21",
 "at": [
 157.36,
 340.06
@@ -4829,8 +5734,8 @@
 "colour": "#DE6B00"
 },
 {
-"no": "21",
-"name": "sleeve 21",
+"no": "22",
+"name": "sleeve 22",
 "at": [
 177.8,
 340.06
@@ -4841,8 +5746,8 @@
 "colour": "#5E2E8F"
 },
 {
-"no": "22",
-"name": "sleeve 22",
+"no": "23",
+"name": "sleeve 23",
 "at": [
 299.98,
 303.02
@@ -4853,8 +5758,32 @@
 "colour": "#78450F"
 },
 {
-"no": "23",
-"name": "sleeve 23",
+"no": "24",
+"name": "sleeve 24",
+"at": [
+630.0,
+352.5
+],
+"r": 1.0,
+"tol": 0.75,
+"trade": "cold water",
+"colour": "#0D54C7"
+},
+{
+"no": "25",
+"name": "sleeve 25",
+"at": [
+900.0,
+352.5
+],
+"r": 1.0,
+"tol": 0.75,
+"trade": "cold water",
+"colour": "#0D54C7"
+},
+{
+"no": "26",
+"name": "sleeve 26",
 "at": [
 132.27,
 379.59
@@ -4865,8 +5794,8 @@
 "colour": "#DE6B00"
 },
 {
-"no": "24",
-"name": "sleeve 24",
+"no": "27",
+"name": "sleeve 27",
 "at": [
 156.02,
 379.59
@@ -4877,8 +5806,8 @@
 "colour": "#5E2E8F"
 },
 {
-"no": "25",
-"name": "sleeve 25",
+"no": "28",
+"name": "sleeve 28",
 "at": [
 165.18,
 403.08
@@ -4889,8 +5818,8 @@
 "colour": "#78450F"
 },
 {
-"no": "26",
-"name": "sleeve 26",
+"no": "29",
+"name": "sleeve 29",
 "at": [
 840.7,
 423.85
@@ -4901,8 +5830,8 @@
 "colour": "#DE6B00"
 },
 {
-"no": "27",
-"name": "sleeve 27",
+"no": "30",
+"name": "sleeve 30",
 "at": [
 863.25,
 423.85
@@ -4913,8 +5842,8 @@
 "colour": "#0D7838"
 },
 {
-"no": "28",
-"name": "sleeve 28",
+"no": "31",
+"name": "sleeve 31",
 "at": [
 882.31,
 423.85
@@ -4925,8 +5854,8 @@
 "colour": "#DE6B00"
 },
 {
-"no": "29",
-"name": "sleeve 29",
+"no": "32",
+"name": "sleeve 32",
 "at": [
 902.22,
 423.85
@@ -4937,8 +5866,8 @@
 "colour": "#0D7838"
 },
 {
-"no": "30",
-"name": "sleeve 30",
+"no": "33",
+"name": "sleeve 33",
 "at": [
 913.28,
 423.85
@@ -4949,8 +5878,8 @@
 "colour": "#78450F"
 },
 {
-"no": "31",
-"name": "sleeve 31",
+"no": "34",
+"name": "sleeve 34",
 "at": [
 932.03,
 423.85

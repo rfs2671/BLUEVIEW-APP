@@ -80,6 +80,7 @@ class Page:
         self.w, self.h = float(w), float(h)
         self.ops: List[bytes] = []
         self._state: tuple = ()
+        self.pictures: List[tuple] = []
 
     # ── ink ────────────────────────────────────────────────────────────────
     def _pen(self, color: Color, w: float, dash: Sequence[float]):
@@ -150,6 +151,12 @@ class Page:
             self.ops.append(("\n".join(out) + " S").encode())
 
 
+    def picture(self, grey: Any, x0: float, y0: float, x1: float, y1: float):
+        """A grey picture (an array of rows of bytes) in a box of the page."""
+        self.pictures.append(grey)
+        self.ops.append(f"q {_n(x1 - x0)} 0 0 {_n(y1 - y0)} {_n(x0)} {_n(self.h - y1)} cm /P{len(self.pictures)} Do Q".encode())
+
+
 def write(pages: Sequence[Page], title: str = "", subject: str = "") -> bytes:
     """The file."""
     objs: List[bytes] = []
@@ -167,11 +174,18 @@ def write(pages: Sequence[Page], title: str = "", subject: str = "") -> bytes:
     add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
     add(b"<< /Title " + said(title) + b" /Subject " + said(subject) + b" /Producer " + said("LeveLog") + b" >>")
+    first = 6 + 2 * n_pages                       # the pictures come after the pages
+    pictures = [g for p in pages for g in p.pictures]
     for i, p in enumerate(pages):
-        add((f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_n(p.w)} {_n(p.h)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> "
+        mine = " ".join(f"/P{k} {first + k - 1} 0 R" for k in range(1, len(p.pictures) + 1))
+        first += len(p.pictures)
+        add((f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_n(p.w)} {_n(p.h)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> {f'/XObject << {mine} >> ' if mine else ''}>> "
              f"/Contents {7 + 2 * i} 0 R >>").encode())
         body = zlib.compress(b"1 J 1 j\n" + b"\n".join(p.ops), 6)
         add(f"<< /Length {len(body)} /Filter /FlateDecode >>\nstream\n".encode() + body + b"\nendstream")
+    for g in pictures:
+        body = zlib.compress(g.tobytes(), 6)
+        add(f"<< /Type /XObject /Subtype /Image /Width {g.shape[1]} /Height {g.shape[0]} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {len(body)} /Filter /FlateDecode >>\nstream\n".encode() + body + b"\nendstream")
     out, at = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n"), []
     for i, o in enumerate(objs, 1):
         at.append(len(out))

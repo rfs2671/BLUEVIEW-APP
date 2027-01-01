@@ -896,6 +896,7 @@ const ProblemsPanel = React.memo(function ProblemsPanel({ clash, set, colors, on
   return (
     <View style={styles.panelBody} pointerEvents={still ? 'none' : 'auto'}>
       <PanelBeta />
+      {clash.beingUpdated ? <StatusPill tone="wait">{clash.beingUpdated}</StatusPill> : null}
       {toCheckWords(count) ? <Text style={[styles.problemLine, { color: colors.text.primary }]}>{toCheckWords(count)}</Text> : null}
       {sum.headline ? (
         <Text style={[toCheckWords(count) ? styles.small : styles.problemLine, { color: colors.text.primary }]}>{toCheckWords(count) ? `The whole list: ${sum.headline}` : sum.headline}</Text>
@@ -1664,6 +1665,7 @@ export default function ProjectPlanToolsScreen() {
                     {cardQ.lines.map((l) => <TradeLine key={l} line={l} colors={colors} wide={isDesktop} />)}
                   </View>
                 ) : null}
+                {cardQ.canOpen && summaryPart.data && summaryPart.data.being_updated ? <StatusPill tone="wait">{summaryPart.data.being_updated}</StatusPill> : null}
                 {cardQ.canOpen && summaryPart.data && summaryPart.data.finishes ? (
                   <Text selectable style={[styles.small, { color: colors.text.secondary }]}>{summaryPart.data.finishes}</Text>
                 ) : null}

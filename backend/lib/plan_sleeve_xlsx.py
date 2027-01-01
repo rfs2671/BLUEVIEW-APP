@@ -7,6 +7,7 @@ import re
 from typing import Any, List, Optional, Sequence, Tuple
 
 from lib import plan_sleeve_added_sheet as AS
+from lib import plan_sleeve_drop_sheet as DP
 from lib import plan_sleeve_duct_sheet as DS
 from lib import plan_sleeve_outlet_sheet as O
 from lib import plan_sleeve_sheet as H
@@ -27,6 +28,8 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
 
     moved = any(SP.done(d) for d in docs)
     mark = f" SUGGESTED SPREAD of riser pipes: places marked as moved are {SP.MARK}." if moved else ""
+    loose = [d["floor"]["label"] for d in docs if H.sketch_words(d)]
+    mark += f" SKETCH ONLY, no grid dimensions: {', '.join(loose)}." if loose else ""
 
     def sheet(name: str, columns: List[Tuple[str, int]], rows: List[Sequence[Any]], why_red=lambda row: ()):
         ws = wb.create_sheet(name)
@@ -97,16 +100,24 @@ def workbook(docs: Sequence[dict], meta: Optional[dict] = None):
     if any(H.not_placed_groups(d, True) for d in docs):
         sheet("Not through this slab", [("Floor", 14), ("How many", 10), ("Which", 40), ("Sheet", 14), ("Why this slab has no hole for it", 90)],
               [[d["floor"]["label"], g["count"], ", ".join(g["names"]) or "pipe with no tag", g["sheet"], g["reason"]] for d in docs for g in H.not_placed_groups(d, True)])
+    DP.sheets_xlsx(sheet, docs)
     O.sheets_xlsx(sheet, docs)
     notes = []
     for d in docs:
+        notes += [[d["floor"]["label"], "Sketch only", H.sketch_words(d) + "."]] if H.sketch_words(d) else []
         notes += [[d["floor"]["label"], "Size of the holes", H.rule_words(d["hole_rule"])]] + [[d["floor"]["label"], "Checked against", H.clear_words(d)[0]]] + [[d["floor"]["label"], "Not checked", t] for t in H.not_held(d)] \
             + [[d["floor"]["label"], f"{x['sheet']} on openings", x["text"]] for x in d.get("opening_notes") or ()] + [[d["floor"]["label"], "Note", t] for t in H.note_lines(d)]
         notes += [[d["floor"]["label"], "Sheet used" if s["lineup"].get("usable") else "Sheet not used", f"{s['sheet_number']}, {'plumbing' if s['role'] == 'plumbing' else 'framing'} plan"
                    + (f": {s['lineup']['why_not']}" if s["lineup"].get("why_not") else "")] for s in d["sheets_used"]]
         notes += [[d["floor"]["label"], "Sheet used" if ok else "Sheet not used", t] for t, ok in DS.sources(d)]
+        notes += [[d["floor"]["label"], "To confirm", f"Sleeve{'s' if len(nos) > 1 else ''} {', '.join(map(str, nos))}: {t}."] for nos, t in H.doubts(d) if any(t in (s.get("whole") or {}).values() for s in d["sleeves"])]
         notes += [[d["floor"]["label"], "Question not yet answered", q["text"]] for q in d["questions"]] + O.notes_xlsx(d)
     sheet("Notes", [("Floor", 14), ("What", 26), ("Text", 110)], notes)
+    gone = [[d["floor"]["label"], "missing" if x["sure"] else "to check", x["text"]] for d in docs for x in d.get("lacks") or ()] + [["every floor", "to check", x["text"]] for x in (docs[0].get("lacks_set") or () if docs else ())]
+    if gone:                                                 # the first thing that is seen of the book
+        sheet("Not in this drawing", [("Floor", 14), ("How sure", 14), ("What the drawing does not have", 120)], gone, lambda row: (2, 3) if row[1] == "missing" else ())
+        wb.move_sheet("Not in this drawing", -(len(wb.sheetnames) - 1))
+        wb.active = 0
     return wb
 
 

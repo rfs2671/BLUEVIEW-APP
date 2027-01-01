@@ -1,8 +1,9 @@
 """WHAT LIES UNDER THE SLEEVES: the lines of the project's own sheets, kept by the reading so that a drawing is made without opening a drawing again.
 
-Two sorts, both drawn pale under the sleeves:
+Three sorts, all drawn pale under the sleeves:
   frame  the framing plan's lines (slab edge, beams, walls, columns), without its lettering, bars and notes;
   rooms  the architect's plan as the plumbing sheet itself draws it in grey behind its pipes: walls, doors, fixtures. Its own work is black and stays out.
+  plan   the architect's own plan, for a floor whose walls no framing plan gave: its lines without lettering and hatches, or a picture of it when it is a scan.
 A sheet with no grey background gives no rooms; nothing is guessed for it.
 
 Kept small: points to 1/20 of a page point, packed. Pure: a page's drawings in, plain data out."""
@@ -149,15 +150,136 @@ def placed(data: bytes, reg: Optional[Dict[str, Any]], shift=(0.0, 0.0)) -> List
     return [q for q in np.split(pts, ends[:-1]) if len(q) > 1]
 
 
-def read(plumbing_pages: Sequence[dict], framing_pages: Sequence[dict], open_page, progress=None) -> Dict[str, bytes]:
-    """{page id: packed lines} of every sheet the floors stand on. A page that will not open is left out."""
+# ── the architect's own plan ───────────────────────────────────────────────
+
+_PICTURE, _DPI = b"GREY", 100
+#: two lines this near (points) are one; a sheet's grey copy of the plan is moved this far each way, and must lie worse there than where its line-up puts it
+_NEAR, _STEP, _BETTER = 2.0, 4.0, 1.1
+#: of the greys of a scan: ink, also of a thin line
+_DARK = 200
+
+
+def plan(page) -> Optional[bytes]:
+    """An architect's plan: its lines, thinned; a picture of a page that has none (a scan). None when it shows nothing."""
+    data = frame(page.drawings)
+    if data and len(unpack(data)[0]) >= FEWEST:
+        return pack(_once(placed(data, None)))
+    img = np.asarray(page.render((0.0, 0.0, page.width, page.height), _DPI).convert("L"), dtype=np.uint8)
+    if (img < 200).mean() < 0.002:
+        return None
+    img = (img // 32) * 32 + 31                                                      # eight greys: it is a background
+    return _PICTURE + np.array(img.shape[::-1], "<u4").tobytes() + np.array([page.width, page.height], "<f4").tobytes() + zlib.compress(img.tobytes(), 9)
+
+
+def picture(data: bytes) -> Optional[Tuple[np.ndarray, Tuple[float, float]]]:
+    """(the picture, the size of its page in points) of what `plan` kept of a scan; None for lines."""
+    if data[:4] != _PICTURE:
+        return None
+    w, h = np.frombuffer(data, "<u4", 2, 4)
+    size = np.frombuffer(data, "<f4", 2, 12)
+    return np.frombuffer(zlib.decompress(data[20:]), np.uint8).reshape(int(h), int(w)), (float(size[0]), float(size[1]))
+
+
+def _once(runs: Sequence[np.ndarray]) -> List[np.ndarray]:
+    """Each line once, and points that lie on the way between their neighbours left out."""
+    out, seen = [], set()
+    for r in runs:
+        keep = [r[0]]
+        for a, b in zip(r[1:-1], r[2:]):
+            p, q = a - keep[-1], b - keep[-1]
+            n = float(np.hypot(*q))
+            if n < 1e-6 or abs(float(p[0] * q[1] - p[1] * q[0])) / n > 0.12 or float(p @ q) < 0 or float(p @ p) > n * n:
+                keep.append(a)
+        q = np.array(keep + [r[-1]])
+        k = min(tuple(np.round(q * 2).astype(int).ravel()), tuple(np.round(q[::-1] * 2).astype(int).ravel()))
+        if k not in seen:
+            seen.add(k)
+            out.append(q)
+    return out
+
+
+def inside(runs: Sequence[np.ndarray], box: Sequence[float]) -> List[np.ndarray]:
+    """The lines that touch a box; the rest of a page is not carried into a file that shows the box alone."""
+    x0, y0, x1, y1 = box
+    out = []
+    for r in runs:
+        a, b = np.minimum(r[:-1], r[1:]), np.maximum(r[:-1], r[1:])
+        on = (a[:, 0] <= x1) & (b[:, 0] >= x0) & (a[:, 1] <= y1) & (b[:, 1] >= y0)
+        if on.all():
+            out.append(r)
+            continue
+        i = 0
+        while i < len(on):
+            j = i
+            while j < len(on) and on[j]:
+                j += 1
+            if j > i:
+                out.append(r[i:j + 1])
+            i = j + 1
+    return out
+
+
+def _dots(runs: Sequence[np.ndarray], step: float) -> np.ndarray:
+    a, b = np.concatenate([r[:-1] for r in runs]), np.concatenate([r[1:] for r in runs])
+    n = np.ceil(np.hypot(*(b - a).T) / step).astype(int) + 1
+    i = np.repeat(np.arange(len(a)), n)
+    t = (np.arange(len(i)) - np.repeat(np.cumsum(n) - n, n)) / np.maximum(np.repeat(n, n) - 1, 1)
+    return a[i] + (b - a)[i] * t[:, None]
+
+
+def lies_true(copy: Sequence[np.ndarray], own: Sequence[np.ndarray]) -> bool:
+    """Whether a sheet's grey copy of the architect's plan, laid on it by the sheet's line-up, lies on the architect's own lines: more of it does there than with the
+    copy moved a little in any direction. How much does is no proof: the copy carries lettering and hatches that the plan's lines were kept without, so what is not so
+    of the copy may still be so of the plan's own lines on the copy."""
+    return bool(copy and own) and (_peaks(copy, own) or _peaks(own, copy))
+
+
+def lies_true_on_picture(copy: Sequence[np.ndarray], pic: Tuple[np.ndarray, Tuple[float, float]]) -> bool:
+    """The same of a scan of the architect's plan: more of the copy lies on what is dark in the picture than with the copy moved a little in any direction. A picture that is dark
+    everywhere, or blank under the copy, proves nothing."""
+    grey, (w, h) = pic
+    if not copy:
+        return False
+    dark = grey < _DARK
+    on = np.zeros((dark.shape[0] + 2, dark.shape[1] + 2), bool)                      # a dot of the picture round it too
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            on[dy:dy + dark.shape[0], dx:dx + dark.shape[1]] |= dark
+    return _best(on, _dots(copy, 4.0), np.array([dark.shape[1] / w, dark.shape[0] / h]))
+
+
+def _peaks(copy: Sequence[np.ndarray], own: Sequence[np.ndarray]) -> bool:
+    p = np.floor(_dots(own, 1.0)).astype(np.int64)
+    p -= (low := p.min(0))
+    w, h = (int(v) + 3 for v in p.max(0))
+    on = np.zeros((h + 2, w + 2), bool)                                              # where a line of the plan is, a point round it too
+    for dx in (0, 1, 2):
+        for dy in (0, 1, 2):
+            on[p[:, 1] + dy, p[:, 0] + dx] = True
+    return _best(on, _dots(copy, 4.0) - low, np.ones(2))
+
+
+def _best(on: np.ndarray, q: np.ndarray, per_pt: np.ndarray) -> bool:
+    """Whether more of the points `q` falls on the cells `on` (one cell of rim round them, `per_pt` cells to a point) where they are than moved a little."""
+    q = q[:: len(q) // 20000 + 1]
+
+    def share(dx, dy):
+        x, y = (np.floor((q[:, k] + d) * per_pt[k]).astype(np.int64) + 1 for k, d in ((0, dx), (1, dy)))
+        ok = (x >= 0) & (y >= 0) & (x < on.shape[1]) & (y < on.shape[0])
+        return float(on[y[ok], x[ok]].sum()) / len(q)
+    d = _STEP * 0.7071
+    return share(0, 0) > _BETTER * max(share(a, b) for a, b in ((_STEP, 0), (-_STEP, 0), (0, _STEP), (0, -_STEP), (d, d), (d, -d), (-d, d), (-d, -d)))
+
+
+def read(plumbing_pages: Sequence[dict], framing_pages: Sequence[dict], open_page, progress=None, plans: Sequence[dict] = ()) -> Dict[str, bytes]:
+    """{page id: packed lines} of every sheet the floors stand on. A page that will not open is left out. `plans`: the architect's plans of floors without walls."""
     out: Dict[str, bytes] = {}
-    todo = [(rooms, p) for p in plumbing_pages] + [(frame, p) for p in framing_pages]
+    todo = [(lambda pg: rooms(pg.drawings), p) for p in plumbing_pages] + [(lambda pg: frame(pg.drawings), p) for p in framing_pages] + [(plan, p) for p in plans]
     for i, (what, ref) in enumerate(todo):
         try:
             pg = open_page(ref)
             try:
-                got = what(pg.drawings)
+                got = what(pg)
             finally:
                 pg.close()
             if got:
@@ -169,4 +291,4 @@ def read(plumbing_pages: Sequence[dict], framing_pages: Sequence[dict], open_pag
     return out
 
 
-__all__ = ["rooms", "frame", "pack", "unpack", "placed", "read"]
+__all__ = ["rooms", "frame", "plan", "picture", "inside", "lies_true", "lies_true_on_picture", "pack", "unpack", "placed", "read"]
