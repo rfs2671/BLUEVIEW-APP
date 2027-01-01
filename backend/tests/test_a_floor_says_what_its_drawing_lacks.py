@@ -93,6 +93,32 @@ def test_a_plan_that_draws_the_pipes_has_them_whatever_its_title_says():
     assert "vent" in listed(M.read(h))[0]["1"]
 
 
+def test_what_another_plan_always_draws_of_a_service_does_not_stand_for_its_own_plan():
+    """Every floor's water plan draws two gas pipes, and a gas plan draws three more: without the gas plan of the third floor its pipes are missing there."""
+    def rows(f, no, n0, n):
+        say = {"1": "UP", "4": "DN"}.get(f, "UP&DN")
+        return [dict(T.riser(f, f"G-{i}", "gas", 60 + 45 * i, 320, f'1" {say}'), plumbing_sheet=no, plumbing_page_id=no) for i in range(n0, n0 + n)]
+    h = two_kinds(("WATER PLAN", "SANITARY AND VENT PLAN"))
+    for f in FLOORS:
+        h["plumbing"] += rows(f, f"P-10{f}", 1, 2) + rows(f, f"P-30{f}", 3, 3)
+        h["titles"][f"P-30{f}"] = f"{T.ORD[f]} FLOOR GAS PLAN"
+    assert set(listed(M.read(h))[0].values()) == {None}
+    first, _all = listed(M.read(dict(h, plumbing=[r for r in h["plumbing"] if r["plumbing_sheet"] != "P-303"])))
+    assert "gas pipes (no gas plan was found)" in (first["3"] or "") and "no gas plan of the 3rd floor, the floor below, was used" in (first["4"] or "")
+
+
+def test_one_pipe_is_enough_where_the_plan_does_the_same_work_under_another_title():
+    """All drains of a floor stand on one plan; on one floor its title leaves the vents out, and it draws one."""
+    h = two_kinds(("DOMESTIC WATER PLAN", "SANITARY AND VENT PLAN"))
+    for f in FLOORS:
+        say = {"1": "UP", "4": "DN"}.get(f, "UP&DN")
+        h["plumbing"] += [dict(T.riser(f, f"V-{n}", "vent", 540 + 20 * n, 120, f'2" {say}'), plumbing_sheet=f"P-20{f}", plumbing_page_id=f"P-20{f}") for n in ((7,) if f == "2" else (7, 8, 9))]
+    h["plumbing"] = [r for r in h["plumbing"] if not (r["plumbing_sheet"] == "P-202" and r["tag_system"] == "vent" and r["tag_id"] != "V-7")]
+    h["titles"]["P-202"] = "2ND FLOOR SANITARY PLAN"
+    assert sum(r["plumbing_sheet"] == "P-202" and r["tag_system"] == "vent" for r in h["plumbing"]) == 1
+    assert "vent" not in (listed(M.read(h))[0]["2"] or "")
+
+
 @pytest.mark.parametrize("titles", [("PLUMBING PLAN", "DRAINAGE PLAN"), ("WATER PLAN", "PLUMBING PLAN"), ("PLUMBING PLAN - EAST", "PLUMBING PLAN - WEST")])
 @pytest.mark.parametrize("f", ["2", "3"])
 def test_a_service_that_runs_below_and_above_a_floor_is_asked_about_there_whatever_the_titles_say(titles, f):
