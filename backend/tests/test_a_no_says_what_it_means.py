@@ -167,15 +167,15 @@ class TheLineIsNotAWall(unittest.TestCase):
         r = run(
             self.h.send("pm_full", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]}))
         self.assertEqual(r.status_code, 200, r.text[:300])
-        self.assertEqual(x["key"], w["key"])
         f = third(self.h)
         self.assertEqual((f["counted_lf"], f["excluded"], f["lf_total"]), (307.0, [], None))      # (what that line had answered is open again)
         doc = next(d for d in self.h.db[wc.COLLECTION].docs if d.get("not_walls"))
+        self.assertEqual([(e["id"], e["key"]) for e in doc["not_walls"]], [(x["key"], w["key"])])      # (the button names the removal, the picture the place)
         self.assertEqual([bool(e.get("undone_at")) for e in doc["not_walls"]], [True])          # kept, with who put it back
         self.assertEqual(doc["not_walls"][0]["said_by_name"], "Admin")
         again = run(
             self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]}))
-        self.assertEqual(again.status_code, 200)
+        self.assertEqual((again.status_code, again.json()["already"]), (200, True))
 
     def test_a_later_yes_keeps_it_out(self):
         self.h = App(rows(corridor="unproven"))
@@ -309,11 +309,10 @@ class ALineTakenOutUnderAnOldNo(unittest.TestCase):
         tap, w = tap_on(crop(self.h, q), 59.0)
         r = reply(self.h, q, "no", missing_taps=[{**tap, "says": "not_wall", "wall": w["key"]}])
         self.assertEqual(r.status_code, 200, r.text[:300])
-        return w
 
     def test_the_place_that_is_not_explained_stays_open(self):
         old_no(self.h, 22, [at(700, 503), at(103, 500)])
-        w = self.take_out()
+        self.take_out()
         f = third(self.h)
         self.assertEqual((f["counted_lf"], f["lf_total"]), (248.0, None))
         self.assertIn("a person said on Dec 21 that walls are missing or wrong", f["why_not"])
@@ -321,7 +320,7 @@ class ALineTakenOutUnderAnOldNo(unittest.TestCase):
         q = self.mine()
         self.assertIsNone(q["answer"])                               # somebody is asked to look at the other place
         self.assertIn("the place marked then", q["callout"])           # (one place is left of the two)
-        self.assertEqual(run(self.h.send("admin", "POST", f"wall-questions/{q['id']}/put-back", json={"wall": w["key"]})).status_code, 200)
+        self.assertEqual(run(self.h.send("admin", "POST", f"wall-questions/{q['id']}/put-back", json={"wall": q["taken_out"][0]["key"]})).status_code, 200)
         self.assertIn("of the 2 places marked then", next(q for q in cores(self.h) if q["sheet"] == "A-22")["callout"])
 
     def mine(self):
@@ -329,10 +328,10 @@ class ALineTakenOutUnderAnOldNo(unittest.TestCase):
 
     def test_the_place_that_is_explained_settles_it_and_putting_it_back_opens_it_again(self):
         old_no(self.h, 22, [at(700, 503)])
-        w = self.take_out()
+        self.take_out()
         self.assertEqual((third(self.h)["counted_lf"], third(self.h)["lf_total"]), (248.0, 248.0))
         q = self.mine()
-        self.assertEqual(run(self.h.send("admin", "POST", f"wall-questions/{q['id']}/put-back", json={"wall": w["key"]})).status_code, 200)
+        self.assertEqual(run(self.h.send("admin", "POST", f"wall-questions/{q['id']}/put-back", json={"wall": q["taken_out"][0]["key"]})).status_code, 200)
         f = third(self.h)
         self.assertEqual((f["counted_lf"], f["lf_total"]), (307.0, None))
         self.assertIn("missing or wrong", f["why_not"])

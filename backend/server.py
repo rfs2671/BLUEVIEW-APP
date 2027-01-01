@@ -96867,7 +96867,7 @@ def _wall_answer_reason(a: dict) -> str:
 
 
 class WallPutBack(BaseModel):
-    wall: str = Field(max_length=40)       # the line's key (a question's `taken_out`)
+    wall: str = Field(max_length=40)       # which removal (`key` of a question's `taken_out`: lib.plan_wall_confirm.removal_id)
 
 
 @api_router.post("/projects/{project_id}/wall-questions/{question_id:printed}/put-back",
@@ -96881,17 +96881,16 @@ async def put_wall_back(project_id: str, question_id: str, body: WallPutBack, cu
     pid = str(project_id)
     inp = await _wall_inputs(pid)
     u = question_links.find(inp["built"]["units"], question_id)
-    line = next((e for e in reversed((u or {}).get("not_walls") or []) if e["key"] == body.wall), None)
+    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
+    line, left = wc.put_back((u or {}).get("not_walls") or [], body.wall, datetime.now(timezone.utc), who,
+                             (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member")
     if line is None:
         raise HTTPException(status_code=404, detail="that line is not among those taken out")
-    if line.get("undone_at"):
-        return {"id": question_links.link_id(u["id"]), "wall": body.wall, "put_back": True}
-    who = str((current_user or {}).get("id") or (current_user or {}).get("_id") or "")
-    now = {"undone_at": datetime.now(timezone.utc), "undone_by": who,
-           "undone_by_name": (current_user or {}).get("full_name") or (current_user or {}).get("name") or "a team member"}
+    if left is None:                                               # pressed again: it counts already, and nothing else is touched
+        return {"id": question_links.link_id(u["id"]), "wall": body.wall, "put_back": True, "already": True}
     # (the place's own answer: one given under a name the drawing no longer has is written anew under the one it has)
     a = {k: v for k, v in (inp["answers"].get(u["id"]) or u.get("answer") or {}).items() if k not in ("_id", "rev")}
-    doc = {**a, "project_id": pid, "question_id": u["id"], "not_walls": [{**e, **now} if e["key"] == body.wall else e for e in u["not_walls"]]}
+    doc = {**a, "project_id": pid, "question_id": u["id"], "not_walls": left}
     ok, cur = await _store_answer(db[wc.COLLECTION], wc.answer_doc_id(pid, u["id"]), int(u.get("rev") or 0), doc)
     if not ok:
         raise HTTPException(status_code=409, detail=_answered_since(cur, "question", who))
@@ -99452,9 +99451,9 @@ class SleeveAnswerBody(BaseModel):
 async def _sleeve_arch_read(pid: str) -> str:
     """When the architect's walls and doors were read last: a drawing kept in memory is made again after that. Only the rows _sleeve_arch_rows takes: what the 3D
     keeps for itself beside them changes no sleeve."""
-    from lib import plan_model3d as _m3
+    from lib import plan_model3d as _m3, plan_wall_confirm as wc
     # (a line a person took out of the walls, or put back, changes them too)
-    out = [hashlib.sha1(repr(sorted((str(a.get("question_id")), e["key"], str(e.get("undone_at") or ""), str(e.get("closed_at") or ""))
+    out = [hashlib.sha1(repr(sorted((str(a.get("question_id")), wc.removal_id(e), str(e.get("undone_at") or ""), str(e.get("closed_at") or ""))
                                     for a in await _wall_lines_said(pid) for e in a["not_walls"])).encode()).hexdigest()[:16]]
     for name, only in (("plan_walls", {"payload.kind": "wall"}), (_m3.COLLECTION, {"record_type": _m3.RECORD_DOORS})):
         row = await db[name].find_one({"project_id": pid, **only}, {"created_at": 1}, sort=[("created_at", -1)])

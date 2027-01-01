@@ -7,6 +7,7 @@ Run alone: python -m pytest tests/test_a_persons_word_stays_open.py
 from __future__ import annotations
 
 import copy
+import itertools
 import random
 import sys
 import unittest
@@ -153,14 +154,13 @@ class ALineTakenOutIsNotFoundAgain(Words):
         for how in ("yes", "put back"):
             with self.subTest(how=how):
                 self.start()
-                w = self.take_out()
+                self.take_out()
                 self.h.read(without(59.0))
                 q, n = self.on_third()
                 if how == "yes":
                     self.assertEqual(self.say("yes").status_code, 200)
                 else:
                     x = next(x for x in (q["plans"][n] if n is not None else q)["taken_out"])
-                    self.assertEqual(x["key"], w["key"])
                     self.assertRegex(x["text"], "not found in this reading")
                     r = run(self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]}))
                     self.assertEqual(r.status_code, 200, r.text[:300])
@@ -261,6 +261,109 @@ class AnotherWallStandsWhereItWas(Words):
         for dy in (0, 1, 2):
             self.h.read(moved(0, dy))
             self.assertEqual((third(self.h)["excluded_lf"], third(self.h)["counted_lf"]), (59.0, 248.0))
+
+
+class EachRemovalHasItsOwnName(Words):
+    """Three walls, A, B and C, stood at one spot of a page one after the other, and each was taken out there. "Put it back" means the wall it stood
+    beside when it was pressed, however often and in whatever order, and wherever the answer with A is kept by then."""
+    GONE = {"question_id": "pg22:filed:3RD FLOOR:apartment:9Z", "unit": "apartment", "name": "9Z"}
+
+    def reading(self, k):
+        """The plan stands k * 150 points lower, and one more wall of that length at the spot."""
+        out = moved(0, 150 * k)
+        for j in range(1, k + 1):
+            t = copy.deepcopy(next(r for r in rows() if r["page_number"] == 22 and r["payload"].get("lf") == 59.0))
+            y = 500.0 + 150 * (k - j)
+            t["_id"] += f"t{j}"
+            t["payload"].update(rect=[300.0, y, 1100.0, y + 6], pieces=[[300.0, y, 1100.0, y + 6]])
+            out.append(t)
+        return out
+
+    def take_at_the_spot(self):
+        q, n = self.on_third()
+        pic = crop(self.h, q, n or 0)
+        w = min((w for w in pic["walls"] if w["lf"] == 59.0), key=lambda w: w["at"][1])
+        tap = {"x": (w["at"][0] + w["at"][2]) / 2, "y": (w["at"][1] + w["at"][3]) / 2}
+        self.assertEqual(self.say("no", [{**tap, "says": "not_wall", "wall": w["key"]}]).status_code, 200)
+
+    def docs(self):
+        return [d for d in self.h.db[wc.COLLECTION].docs if d.get("not_walls")]
+
+    def listed(self):
+        q, n = self.on_third()
+        return list((q["plans"][n] if n is not None else q)["taken_out"]) if q else []
+
+    def press(self, x):
+        r = run(self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]}))
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        return r.json()
+
+    def back(self):
+        """Which of the three are put back, by where the plan stood when each was taken out (0, 1, 2)."""
+        return {round((e["on_page"]["rects"][0][1] - 200) / 150) for d in self.docs() for e in d["not_walls"] if e.get("undone_at")}
+
+    def scene(self, *, a_elsewhere, old=False):
+        self.start()
+        self.take_at_the_spot()
+        if a_elsewhere:
+            self.docs()[0].update(copy.deepcopy(self.GONE), _id="gone")
+        for k in (1, 2):
+            self.h.read(self.reading(k))
+            self.take_at_the_spot()
+        if old:                                            # as stored before a removal had a name of its own
+            for d in self.docs():
+                for e in d["not_walls"]:
+                    e.pop("id")
+        which = {wc.removal_id(e): round((e["on_page"]["rects"][0][1] - 200) / 150) for d in self.docs() for e in d["not_walls"]}
+        got = {which[x["key"]]: x for x in self.listed()}
+        self.assertEqual(sorted(got), [0, 1, 2])
+        return got
+
+    def test_every_pair_of_presses(self):
+        for a_elsewhere, old in ((True, False), (False, False), (True, True)):
+            for first, second in itertools.product(range(3), repeat=2):
+                with self.subTest(a_elsewhere=a_elsewhere, old=old, pressed=(first, second)):
+                    lines = self.scene(a_elsewhere=a_elsewhere, old=old)
+                    self.assertEqual(third(self.h)["excluded_lf"], 59.0)           # (C; A and B are asked about, where they stand now)
+                    self.assertNotIn("already", self.press(lines[first]))
+                    self.assertEqual(self.back(), {first})
+                    kept = copy.deepcopy(self.docs())
+                    self.assertEqual(self.press(lines[second]).get("already"), True if first == second else None)
+                    self.assertEqual(self.back(), {first, second})
+                    if first == second:
+                        self.assertEqual(self.docs(), kept)
+                    self.assertEqual(third(self.h)["excluded_lf"], 0 if 2 in (first, second) else 59.0)
+                    self.assertEqual({x["key"] for x in self.listed()}, {lines[n]["key"] for n in range(3) if n not in (first, second)})
+
+    def test_two_answers_that_hold_the_same_place(self):
+        """A in an apartment's answer, B in the corridor's; then the apartment is gone, and later it is back. Each keeps its name."""
+        self.scene(a_elsewhere=True)
+        one, two = self.docs()
+        two["not_walls"] = [e for e in two["not_walls"] if e["on_page"]["rects"][0][1] == 350.0]          # B alone, as the corridor's answer held it
+        self.assertEqual({e["key"] for e in one["not_walls"]}, {e["key"] for e in two["not_walls"]})
+        a, b = one["not_walls"][0]["id"], two["not_walls"][0]["id"]
+        self.assertEqual([x["key"] for x in self.listed()], [a, b])
+        self.press(next(x for x in self.listed() if x["key"] == a))
+        self.assertEqual([x["key"] for x in self.listed()], [b])
+        units = [{"id": i, "track": "filed", "kind": k, "name": n, "floors": [3]} for i, k, n in
+                 ((one["question_id"], "apartment", "9Z"), (two["question_id"], "core", "core"))]
+        got = wc._carried_answers(units, {d["question_id"]: d for d in self.docs()})                     # the apartment is read again
+        self.assertEqual([(e["id"], bool(e.get("undone_at"))) for e in got[one["question_id"]]["not_walls"]], [(a, True)])
+        self.assertEqual([(e["id"], bool(e.get("undone_at"))) for e in got[two["question_id"]]["not_walls"]], [(a, True), (b, False)])
+
+    def test_a_name_is_never_given_again(self):
+        self.start()
+        names = []
+        for _n in range(3):
+            self.take_at_the_spot()
+            x = self.listed()[0]
+            self.press(x)
+            names.append(x)
+        self.assertEqual(len({x["key"] for x in names}), 3)
+        self.take_at_the_spot()
+        for x in names:                                    # the buttons of old screens
+            self.assertTrue(self.press(x)["already"])
+        self.assertEqual(third(self.h)["excluded_lf"], 59.0)
 
 
 class AYesFromBeforeThisVersion(Words):
@@ -374,7 +477,7 @@ class TheSmallerThings(Words):
         self.start()
         with patch.object(server, "db", self.h.db):
             before, mark = rects(), run(server._sleeve_arch_read(str(PROJ)))
-        w = self.take_out()
+        self.take_out()
         with patch.object(server, "db", self.h.db):
             after, mark2 = rects(), run(server._sleeve_arch_read(str(PROJ)))
         self.assertEqual(set(before) - set(after), {(300.0, 500.0, 1100.0, 506.0)})
@@ -382,7 +485,6 @@ class TheSmallerThings(Words):
         self.assertNotEqual(mark, mark2)                                     # a drawing kept in memory is made anew
         q, _n = self.on_third()
         x = q["taken_out"][0]
-        self.assertEqual(x["key"], w["key"])
         run(self.h.send("admin", "POST", f"wall-questions/{x['place']}/put-back", json={"wall": x["key"]}))
         with patch.object(server, "db", self.h.db):
             self.assertEqual(rects(), before)
@@ -397,7 +499,7 @@ class Walk:
         self.rng, self.now, self.answers = random.Random(seed), datetime(2026, 1, 1, 17, tzinfo=timezone.utc), {}
         self.walls = {(r["page_number"], r["_id"]): copy.deepcopy(r) for r in rows(corridor=self.rng.choice(("typed", "typed", "unproven")))}
         self.page = {p: {"dx": 0.0, "dy": 0.0, "file": "H", "id": f"pg{p}"} for p in FLOORS}
-        self.words, self.log = [], []
+        self.words, self.log, self.wrong = [], [], []
 
     # the reading
     def read(self):
@@ -480,15 +582,18 @@ class Walk:
         # (what was said of an apartment with no wall left is said of the corridor beside it now)
         there = {(page, x["kind"]) for x in every if x["floors"] == u["floors"]}
         more, standing = {}, [w for w in self.words if (w["unit"] == unit or unit == (page, wc.CORE) and w["unit"][0] == page and w["unit"] not in there) and w["open"] is not False]
-        if how == "back":
-            lines = [w for w in standing if w["kind"] == "line" and w["open"]]
+        if how == "back":                                         # any button a screen ever had, one pressed before included
+            lines = [w for w in self.words if w["kind"] == "line" and w["id"] in {e["id"] for e in u["not_walls"]}]
             if not lines:
                 return
             w = self.rng.choice(lines)
-            a = {k: v for k, v in (self.answers.get(u["id"]) or u["answer"]).items()}
-            a["not_walls"] = [{**e, "undone_at": self.now} if e["key"] == w["key"] else e for e in u["not_walls"]]
-            self.answers[u["id"]] = {**a, "question_id": u["id"]}
-            w["open"] = False
+            for press in range(self.rng.choice((1, 2))):
+                e, left = wc.put_back(next(x for x in wc.questions(rs, self.answers)["units"] if x["id"] == u["id"])["not_walls"], w["id"], self.now, "u", "D")
+                if (e or {}).get("id") != w["id"] or left is None and w["open"] or left is not None and w["open"] is False:
+                    self.wrong.append(("the button means another wall, or works twice", press, w))
+                if left is not None:
+                    self.answers[u["id"]] = {**(self.answers.get(u["id"]) or u["answer"]), "question_id": u["id"], "not_walls": left}
+                w["open"] = False
             return
         if how == "line":
             pc = self.rng.choice(u["pieces"])
@@ -498,7 +603,7 @@ class Walk:
             for w in self.words:                                  # an answer about that same line
                 if w["kind"] == "line" and w["wall"] == wall and w["open"]:
                     w["open"] = None                              # (or, where nobody can tell that it is the same line, still open)
-            self.words.append({"kind": "line", "unit": unit, "day": day, "open": True, "wall": wall, "at": copy.deepcopy(self.place_of(wall)), "key": e["key"]})
+            self.words.append({"kind": "line", "unit": unit, "day": day, "open": True, "wall": wall, "at": copy.deepcopy(self.place_of(wall)), "id": e["id"]})
         elif how == "missing":
             more = dict(missing_taps=[[.5, .5]], missing_says=["missing"], missing_at=[[2000.0 + 50 * len(self.words), 0.0]], reach=5.0, near_then=[[]],
                         on_page=wc.page_of(here))
@@ -515,7 +620,7 @@ class Walk:
     # the rule
     def faults(self):
         t = wc.takeoff(self.read(), self.answers)
-        bad = []
+        bad = list(self.wrong)
         for f in t["floors"]:
             if not f["floors"]:
                 continue

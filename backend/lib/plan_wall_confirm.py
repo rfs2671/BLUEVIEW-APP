@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import uuid
 from collections import OrderedDict, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -949,37 +950,51 @@ def moved_by(then: Dict[str, Any], pieces: Sequence[Dict[str, Any]], page: Dict[
 
 def not_a_wall(pc: Dict[str, Any], sheet: Any, tap: Sequence[float], *, user_id: str, name: str, role: str, now: Any,
                plan: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
-    """The entry of a stretch a person says is no wall. `plan`: every wall of its drawing, by which it is found again (page_of)."""
-    return {"key": wall_key(pc), "rect": [float(v) for v in pc["rect"]], "axis": pc["axis"], "file_hash": pc.get("file_hash"),
+    """The entry of a stretch a person says is no wall. `plan`: every wall of its drawing, by which it is found again (page_of). `key` is the place
+    it was said at; `id` is the removal itself (removal_id)."""
+    return {"id": uuid.uuid4().hex[:16], "key": wall_key(pc), "rect": [float(v) for v in pc["rect"]], "axis": pc["axis"], "file_hash": pc.get("file_hash"),
             "page_number": pc.get("page_number"), "sheet": sheet, "lf": round(float(pc["lf"]), 2), "type": pc["type"], "thick_in": pc["thick_in"],
             "tap": [float(v) for v in tap], "said_by": user_id, "said_by_name": name, "said_by_role": role, "said_at": now,
             **({"on_page": page_of(plan)} if plan else {})}
 
 
-def _join_lines(had: Iterable[Dict[str, Any]], new: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """`had` with the later entries `new`: of one line the latest word counts. TWO WALLS CAN STAND AT ONE PLACE OF A PAGE, one after the other, when
-    the plan moved between the two words (on_page): they are two lines, both stay, and the later one gets a key of its own."""
-    out = list(had)
-    for e in new:
-        at = e["key"].split("~")[0]
-        like = [n for n, x in enumerate(out) if x["key"].split("~")[0] == at]
-        same = [n for n in like if not _stood_elsewhere(out[n], e)]
-        if same:
-            e = {**e, "key": out[same[-1]]["key"]}
-        elif like:
-            used = {out[n]["key"] for n in like}
-            e = {**e, "key": next(k for k in (f"{at}~{n}" for n in range(1, len(like) + 2)) if k not in used)}
-        out = [x for n, x in enumerate(out) if n not in same[-1:]] + [e]
-    return out
+def removal_id(e: Dict[str, Any]) -> str:
+    """WHAT A REMOVAL IS CALLED, given once with the word that took the line out and never again: no order, reading, move or carry changes it, and no
+    other removal ever gets it, one that was put back included. "Put it back" names it. An entry stored without one is called by what never
+    changes of it: its place, and who said it when."""
+    if e.get("id"):
+        return str(e["id"])
+    return hashlib.sha1(repr((_place_key(e), _when_key({"answered_at": e.get("said_at")})[:23], str(e.get("said_by") or ""))).encode()).hexdigest()[:16]
 
 
-def _stood_elsewhere(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    """True when the plan the line `a` was taken out of did not stand where that of `b` did, or nobody can tell that it did."""
+def _place_key(e: Dict[str, Any]) -> str:
+    """The place a line was taken out at (wall_key): two walls can stand there one after the other, so it names a place and never a removal."""
+    return str(e["key"]).split("~")[0]
+
+
+def _with_ids(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [e if e.get("id") else {**e, "id": removal_id(e)} for e in entries]
+
+
+def _same_wall(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """True when two removals were said of one wall: of the same place, on a plan that stood where it stood. Nobody can tell: False."""
+    if _place_key(a) != _place_key(b):
+        return False
     then, now = a.get("on_page"), b.get("on_page")
     if not then or not now:
-        return False
+        return True
     by = moved_by(then, [{"rect": r} for r in now.get("rects") or []], now)
-    return by is None or max(map(abs, by)) > SAME_PT
+    return by is not None and max(map(abs, by)) <= SAME_PT
+
+
+def put_back(entries: Sequence[Dict[str, Any]], called: str, now: Any, user_id: str, name: str) -> Tuple[Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+    """(the removal `called` so, the entries once it is undone). (None, None): it is not among them. (the removal, None): that line counts already, so
+    nothing changes. Another removal of the SAME wall goes with it, or the wall would stay out; another wall is never touched."""
+    line = next((e for e in entries if removal_id(e) == called), None)
+    if line is None or not _standing_lines([line]):
+        return line, None
+    return line, [{**e, "undone_at": now, "undone_by": user_id, "undone_by_name": name} if e is line or _standing_lines([e]) and _same_wall(e, line) else e
+                  for e in entries]
 
 
 def _standing_lines(entries: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -996,7 +1011,8 @@ def _line_moved(e: Dict[str, Any], pieces: Sequence[Dict[str, Any]]) -> Optional
 
 
 def _lines_out(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """{piece id: entry}: the lines that are out. A line is out where the same stretch of the same page of the same file is read, AND THE PLAN STANDS
+    """{piece id: entry}: the lines that are out (of two removals of one wall, the later said). A line is out where the same stretch of the same
+    page of the same file is read, AND THE PLAN STANDS
     WHERE IT STOOD: on a page read at another position the wall at that place is another wall (the line is an open word then: _lines_open)."""
     out: Dict[str, Dict[str, Any]] = {}
     for e in _standing_lines(entries):
@@ -1022,7 +1038,7 @@ def _lines_open(entries: Sequence[Dict[str, Any]], pieces: Sequence[Dict[str, An
     for e in _standing_lines(entries):
         by = _line_moved(e, pieces)
         # (a wall between two places is out by the word said at either; where the plan moved, what is out at that place is another wall)
-        if any(x is e or x["key"] == e["key"] and by is not None and max(map(abs, by)) <= SAME_PT for x in out.values()):
+        if any(x is e or _place_key(x) == _place_key(e) and by is not None and max(map(abs, by)) <= SAME_PT for x in out.values()):
             continue
         r = [v + (by or (0.0, 0.0))[n % 2] for n, v in enumerate(e["rect"])]
         same = [] if by is None else [pc for pc in pieces if pc["axis"] == e.get("axis") and _same_stretch(pc["rect"], r)]
@@ -1116,6 +1132,7 @@ def _carried_answers(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[st
     corridor of the same floors, else of every plan with one of its floors - so somebody can settle it. One whose floors are on no plan of
     this reading is added to `elsewhere`."""
     ids = {u["id"] for u in units}
+    answers = _one_word_per_removal(answers)
     out = {u["id"]: answers[u["id"]] for u in units if u["id"] in answers}
     for qid, a in answers.items():
         # (a Yes that answered such words, or closed a line, goes along with them)
@@ -1143,6 +1160,14 @@ def _carried_answers(units: Sequence[Dict[str, Any]], answers: Dict[str, Dict[st
     return out
 
 
+def _one_word_per_removal(answers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The answers with every removal called by its id, and put back in all of them when it was put back in one: an answer that was carried to
+    another place keeps its own document, and the place may come back."""
+    mine = {qid: _with_ids(a["not_walls"]) for qid, a in answers.items() if a.get("not_walls")}
+    undone = {e["id"]: {k: e[k] for k in ("undone_at", "undone_by", "undone_by_name") if k in e} for es in mine.values() for e in es if e.get("undone_at")}
+    return {qid: {**a, "not_walls": [{**e, **undone.get(e["id"], {})} for e in mine[qid]]} if qid in mine else a for qid, a in answers.items()}
+
+
 def _carry(out: Dict[str, Dict[str, Any]], u: Dict[str, Any], a: Dict[str, Any]) -> None:
     """The answer `a`, given under another id, joins what is said of `u` in `out`."""
     entries = [{**e, "of": e.get("of") or (u["id"] if x is not a else a.get("question_id"))}
@@ -1152,8 +1177,12 @@ def _carry(out: Dict[str, Dict[str, Any]], u: Dict[str, Any], a: Dict[str, Any])
             e.setdefault("about", e.get("name"))
     entries.sort(key=_when_key)
     newest = {**entries[-1], "carried_from": list(OrderedDict.fromkeys([*((out.get(u["id"]) or {}).get("carried_from") or []), a.get("question_id")]))}
-    # (the lines taken out go along; of one line the latest word counts)
-    newest["not_walls"] = _join_lines([], sorted((e for x in (a, out.get(u["id"])) if x for e in x.get("not_walls") or []), key=_line_when))
+    # (the lines taken out go along, each once: where both answers have it, with the later word)
+    lines: Dict[str, Dict[str, Any]] = {}
+    for e in (e for x in (a, out.get(u["id"])) if x for e in x.get("not_walls") or []):
+        if e["id"] not in lines or _line_when(e) >= _line_when(lines[e["id"]]):
+            lines[e["id"]] = e
+    newest["not_walls"] = sorted(lines.values(), key=lambda e: (_when_key({"answered_at": e.get("said_at")}), e["id"]))
     newest["history"] = [{k: v for k, v in e.items() if k != "history"} for e in entries[:-1]]
     out[u["id"]] = newest
 
@@ -1929,7 +1958,7 @@ def _said(a: Dict[str, Any]) -> str:
 
 def _lines_said(u: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The lines a person took out of this place, as the screen lists them, each with its "Put it back"."""
-    return [{"key": e["key"], "place": link_id(u["id"]), "lf": round(float(e["lf"]), 2), "type": e["type"], "sheet": e.get("sheet"),
+    return [{"key": removal_id(e), "place": link_id(u["id"]), "lf": round(float(e["lf"]), 2), "type": e["type"], "sheet": e.get("sheet"),
              "by": str(e.get("said_by_name") or ""), "on": _when(e.get("said_at")),
              "text": f"{float(e['lf']):,.1f} ft, {e['type']}: taken out, not a wall. {e.get('said_by_name') or 'A person'}, {_when(e.get('said_at')).split(',')[0]}"
                      + ("" if how is None else f"; {_LINE_SAYS[how]}"), **({} if how is None else {"open": True})}
@@ -2108,10 +2137,13 @@ def make_answer(project_id: Any, company_id: Any, u: Dict[str, Any], answer: str
     now is taken out; by no other answer. `on_page` (page_of) is the page the places are on.
     `previous` is the place's answer this one replaces: it moves to `history`, never dropped."""
     said_now = {e["key"] for e in lines}
-    closed = {o["entry"]["key"] for o in u.get("lines_open") or [] if answer == YES or o["keys"] and set(o["keys"]) <= said_now}
-    had = [({**e, "closed_at": now} if e["key"] in closed and not e.get("undone_at") else e)
-           for e in (u.get("not_walls") or (previous or {}).get("not_walls") or [])]
-    had = _join_lines(had, lines)                                                  # (two marks on one line are one line)
+    still = {removal_id(o["entry"]): o for o in u.get("lines_open") or []}
+    closed = {i for i, o in still.items() if answer == YES or o["keys"] and set(o["keys"]) <= said_now}
+    had = [({**e, "closed_at": now} if e["id"] in closed and not e.get("undone_at") else e)
+           for e in _with_ids(u.get("not_walls") or (previous or {}).get("not_walls") or [])]
+    for e in _with_ids(lines):                                                     # (two marks on one line are one line, and one that is out is out)
+        if not any(x["id"] not in still and _same_wall(x, e) for x in _standing_lines(had)):
+            had.append(e)
     walls = u.get("walls") if u.get("walls") and isinstance(u["walls"][0], str) else [pc["id"] for pc in u.get("pieces") or []]
     return {"project_id": str(project_id), "company_id": company_id, "question_id": u["id"], "answer": answer,
             "geometry_hash": u["geometry_hash"], "unit": u["kind"], "name": u["name"], "floors": u["floors"],
@@ -2336,7 +2368,7 @@ def _classify(d: Dict[str, Any], us: Sequence[Dict[str, Any]], said: Dict[str, D
             elif pc["id"] in (d.get("taken_out") or {}):
                 line = d["taken_out"][pc["id"]]
                 out.append({**e, "why": taken_out_words({**line, "lf": pc["lf"]}, pc["type"]), "taken_out": {
-                    "key": line["key"], "place": link_id(line.get("place")), "by": _line_who(line), "on": _when(line.get("said_at"))}})
+                    "key": removal_id(line), "place": link_id(line.get("place")), "by": _line_who(line), "on": _when(line.get("said_at"))}})
             elif not _unproven(pc):
                 check = suspect.get(pc["id"])
                 counted.append({**e, "by": "", **({"check": "counted because the drawings prove it, but check it: " + check} if check else {})})
